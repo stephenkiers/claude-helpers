@@ -202,3 +202,55 @@ actually happened. The driver could look for the issue number in the commits it 
 
 Trial totals at this stop: 1h21m, 29 model calls, $8.69, one of nine units finished. Most of the
 elapsed time and seven of the stops were driver defects (entries 5 to 12), not the ticket.
+
+## 14. Second trial: a small ticket, stopped at ship on a red the driver could not explain (2026-11-27)
+
+A one-unit front-end ticket in a private project, run after decisions 38 to 41. The flow took 7
+minutes and $2.52 over 30 model calls, asked no questions, and stopped at ship as `check` with the
+fast check red. It reached review, fix and ship for the first time on a real repo. Nothing was
+pushed.
+
+What worked as designed: the red tree was measured once and reused three times; the fixer said it
+was blocked and was not retried on a stronger model; no bookkeeping question reached the human.
+
+The red was the spec tests, not the implementation. The test author sent a status payload with a
+session id of `"A"`; the repo's schema requires a UUID there, so the hook dropped every status event
+and four of six tests failed. The author had flagged the payload shape as an assumption.
+
+Still open:
+
+- **The trimmed check output hid the failures.** The log was 24,149 lines of ANSI-coloured test
+  output. `checks.trim` kept the last 67 lines and 14 "interesting" lines, and all 14 were console
+  noise from passing tests that contain the word `Error`. The four failing test names and their
+  Expected/Received lines were cut. The fixer correctly said it could not see what failed. Trim
+  should strip ANSI codes and prefer a test runner's failure blocks (`(fail)`, `Expected:`,
+  `Received:`, `error:` at line start) over lines that merely mention an error. **Done (PROGRESS decision 43).**
+- **A spec test that fails on arrival has no owner.** Spec tests are protected, so the implementer,
+  the check fixer and the review fixer may not edit them. When the only failing tests are the ones
+  the flow just wrote, the driver should either send them back to the test author with the failure
+  or stop with a card that says so. Today it stops as a bare `check`. **Done (PROGRESS decision 44):** the judge reads them, and a
+  wrong test is corrected or carded.
+- **Review and fix ran on a tree known to be red.** After the blocked fixer, implement finished as
+  done and the red was left "for the merge gate" (decision 40). Twenty review calls then ran on work
+  whose tests did not pass. A blocked check fixer at the end of implement should stop there. **Done (PROGRESS
+  decision 44).**
+- **A test author's stated assumption was not checked.** "I assumed the payload has this field" is a
+  checkable fact; a scout reading the schema would have caught the UUID rule before any test was
+  written. **Done as prompt text only (PROGRESS decision 45).**
+- The stop reason says only "the fast check still fails". It should name the failing tests. **Done (PROGRESS
+  decision 43).**
+- **The plan settled a judgment question without showing it (from the human).** Plan experts raised
+  three questions. Two were facts and the plan checked them in the code, which is right. The third
+  was a scope choice: the ticket's first acceptance test is unreachable as written, so either test
+  the closest reachable case or add the missing behaviour. The plan took the recommended option,
+  listed the other as a non-goal, and no card or decision record was written. The human's rule:
+  until the driver has earned trust, every question that is not straightforward reaches the human as
+  a card with the question, the options, the recommendation and the impact of each, to be
+  rubber-stamped. "Reversible, with a recommendation" is not grounds to settle it silently. Fewer
+  questions is the goal later, and it should be reached by an explicit opt-in, not by default.
+
+Earlier related work: issues #570 ("only show a card when the question is one a human alone can
+answer") and #572 ("a fixer that says it cannot fix from here is not a shortfall"), both closed.
+
+Note for landing: sibling branches fix/flow3-spec-test-repair and fix/flow3-plan-asks-judgment-questions
+also touch docs/v3, so check for overlap and conflicts in these files before landing this one.

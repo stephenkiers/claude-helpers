@@ -12,9 +12,11 @@ card is open and picks up from the saved phase when the answers arrive.
 """
 
 import json
+import os
+import re
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, prompts, questions, record, schemas, voice
+from scripts.flow3 import checks, config, gitops, heal, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -309,10 +311,54 @@ class _Stage:
         run, blocked = work.check_unit_or_blocked(self.ctx, self._fix_files(unit, final), raise_on_fail=False,
                                                   use_fixer=final)
         if blocked is not None:
-            # A blocked fixer is not retried: the red stays for the merge gate and no judge is called.
-            self.d["check_blocked"] = True
-            return self._green(unit)
+            return self._after_blocked_fixer(unit, run, blocked)
         return self._settle(unit, final, run)
+
+    def _after_blocked_fixer(self, unit: Dict[str, Any], run: CheckRun, blocked: "heal.Blocked") -> bool:
+        """
+        A check fixer said it cannot fix the red check from where it is. It is not retried. The judge
+        reads the tests only when the fixer named a spec test file it may not edit and that file is
+        among the failing tests, which no fixer may edit; a `human` need or any other file always raises
+        the Blocked stop as a card. A green recheck does not stop the stage, except for a `human` need,
+        which is a person's question and is always raised.
+        """
+        if run.ok and blocked.needs != "human":
+            return self._green(unit)
+        uid = str(unit["id"])
+        failing = self._blocked_spec_files(run, blocked)
+        if not self._judgeable(uid, failing):
+            raise blocked
+        record.journal(self.ctx.flow, "The failing tests are this flow's own spec tests (%s), which a fixer may "
+                                      "not edit, so a judge reads them next." % ", ".join(failing))
+        return self._judge(unit, run, failing)
+
+    def _judgeable(self, uid: str, failing: List[str]) -> bool:
+        """
+        A judge call is made only when there is a failing spec file to judge and this unit has not been
+        judged already.
+        """
+        return bool(failing) and uid not in self.d["judged"]
+
+    def _blocked_spec_files(self, run: CheckRun, blocked: "heal.Blocked") -> List[str]:
+        """
+        The spec files the judge should read for a blocked fixer. Empty unless the need is judge-routable
+        and names a file; otherwise the spec files that are failing, returned only when the named file is
+        one of them.
+        """
+        if blocked.needs not in heal.JUDGE_ROUTABLE_NEEDS or not blocked.what:
+            return []
+        names = heal.failing_tests(run)
+        # A failing name's file part is what precedes "::", a space or "(". Compare it for equality, not as a
+        # substring, so "old/tests/a.py.bak" does not count as "tests/a.py".
+        named = {os.path.normpath(re.split(r"::|\s|\(", n, maxsplit=1)[0]) for n in names}
+        failing = [f for f in self.spec_files if os.path.normpath(f) in named]
+        what = blocked.what.strip()
+        if os.path.isabs(what):
+            what = os.path.relpath(what, self.wt)
+        needed = os.path.normpath(what)
+        if any(needed == os.path.normpath(f) for f in failing):
+            return failing
+        return []
 
     def _fix_files(self, unit: Dict[str, Any], final: bool) -> List[str]:
         """Files a check fixer may edit: the unit's, or every unit's when one check covers the stage."""
@@ -368,7 +414,11 @@ class _Stage:
                        % (uid, len(rows), "; ".join(rows)))
 
     def _spec_files_in(self, run: CheckRun) -> List[str]:
-        text = work.read_text(run.output_path, run.trimmed) + "\n" + run.trimmed
+        # The trimmed output is the failure blocks when the runner marks failed tests. A runner that
+        # lists every test file it ran would otherwise make every red look like a spec test's.
+        text = run.trimmed
+        if not any(checks.FAILED_TEST.search(ln) for ln in text.splitlines()):
+            text = checks.strip_ansi(work.read_text(run.output_path, run.trimmed)) + "\n" + run.trimmed
         return [f for f in self.spec_files if f in text]
 
     def _settle(self, unit: Dict[str, Any], final: bool, run: CheckRun) -> bool:
@@ -382,11 +432,15 @@ class _Stage:
                 d["units"][uid]["deferred_red"] = failing
                 return self._green(unit)
             run, blocked = work.check_unit_or_blocked(ctx, self._fix_files(unit, final), raise_on_fail=False)
-            if blocked is not None or run.ok:
+            if blocked is not None:
+                return self._after_blocked_fixer(unit, run, blocked)
+            if run.ok:
                 return self._green(unit)
             failing = self._spec_files_in(run)
-        if not failing or uid in d["judged"]:
-            raise FlowStop("check", "the fast check still fails after unit %s (%s)" % (uid, run.command),
+        if not self._judgeable(uid, failing):
+            named = heal.failing_text(run)
+            raise FlowStop("check", "the fast check still fails after unit %s (%s)%s"
+                           % (uid, run.command, ". " + named if named else ""),
                            evidence=run.output_path or None,
                            tried=["re-ran the check", "two fixer rounds"] + (["a judge call"] if uid in d["judged"] else []))
         return self._judge(unit, run, failing)
@@ -426,7 +480,7 @@ class _Stage:
             _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
                                             "flow3 #%d: fix code the judge found wrong" % ctx.issue)
             if blocked is not None:
-                return self._green(unit)  # a blocked fixer is not retried: the red stays for the merge gate
+                raise blocked  # not retried, and the stage does not go on with a red check
             return self._recheck(unit)
         if verdict == "test_wrong" and not weakens:
             self._edit_tests(row, approved=False)
@@ -509,12 +563,9 @@ class _Stage:
         for u in ordered_units(self.plan):
             allowed += [str(f) for f in u["files"] if str(f) not in allowed]
         # A recorded pass for an unchanged tree is reused, so this only runs when something changed.
-        if d.get("check_blocked"):
-            # A check fixer already said it cannot fix this from here: do not launch another, and leave
-            # the red check for the merge gate.
-            work.check_unit_or_blocked(ctx, allowed, raise_on_fail=False, use_fixer=False)
-        else:
-            work.check_unit_or_blocked(ctx, allowed)
+        _, blocked = work.check_unit_or_blocked(ctx, allowed)
+        if blocked is not None:
+            raise blocked
         d["phase"] = "done"
         self.save()
         sections: List[Tuple[str, str]] = []

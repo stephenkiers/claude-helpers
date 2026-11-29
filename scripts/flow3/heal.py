@@ -30,12 +30,18 @@ _MISSING_DEP = re.compile(
     r"ModuleNotFoundError|No module named|command not found|Cannot find module|ERR_MODULE_NOT_FOUND"
     r"|node_modules[^\n]*(?:not found|missing|no such)|(?:missing|no such)[^\n]*node_modules",
     re.IGNORECASE)
+# Name-extracting patterns for failed-test lines. checks.FAILED_TEST detects the same runners' failure
+# lines without extracting names. A new runner format must be added to both.
 _FAILED_TEST_LINES = (
     re.compile(r"^\s*(?:FAILED|FAIL|ERROR)[: ]+(\S.*?)\s*$"),
-    re.compile(r"^\s*(?:✗|✘|×)\s*(\S.*?)\s*$"),
+    re.compile(r"^\s*(?:✗|✘|×|\(fail\))\s*(\S.*?)\s*$"),
+    re.compile(r"^test (\S.*?) \.\.\. FAILED\s*$"),
     re.compile(r"^\s*not ok \d+\s*-?\s*(\S.*?)\s*$"),
 )
 _MAX_NAMES = 10
+_OUTPUT_READ_CAP = 16 * 1024 * 1024
+_DEP_READ_CAP = 200 * 1024
+_TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
 _BLOCKED_TEXT_CAP = 300
 
 
@@ -111,12 +117,28 @@ def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
     return Failure("transient", "the %s call failed (%s)" % (result.role, result.subtype or "unknown"))
 
 
-def _read_output(run: CheckRun) -> str:
+def _read_last(run: CheckRun, cap: int) -> str:
+    """The last `cap` bytes of the run's output, decoded and with colour codes removed."""
     try:
-        text = Path(run.output_path).read_text(encoding="utf-8", errors="replace")
-        return text[-200000:]
+        with open(run.output_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - cap))
+            data = fh.read()
+        return checks.strip_ansi(data.decode("utf-8", errors="replace"))
     except (OSError, ValueError):
-        return run.trimmed
+        return checks.strip_ansi(run.trimmed)
+
+
+def _read_output(run: CheckRun) -> str:
+    # Colour codes hide line starts from the patterns here, and a big suite prints its failures
+    # far above the tail, so the whole log is read (up to a size no real check output reaches).
+    return _read_last(run, _OUTPUT_READ_CAP)
+
+
+def _read_tail(run: CheckRun) -> str:
+    """The end of the output, for dependency classification only (never for failing-test names)."""
+    return _read_last(run, _DEP_READ_CAP)
 
 
 def _failing_tests(output: str) -> List[str]:
@@ -125,7 +147,7 @@ def _failing_tests(output: str) -> List[str]:
         for pattern in _FAILED_TEST_LINES:
             match = pattern.match(line)
             if match:
-                name = match.group(1)[:200]
+                name = _TIMING.sub("", match.group(1))[:200]
                 if name not in names:
                     names.append(name)
                 break
@@ -134,13 +156,32 @@ def _failing_tests(output: str) -> List[str]:
     return names
 
 
+def failing_text(run: CheckRun, limit: int = 4) -> str:
+    """A sentence naming the tests a red check failed, or "" when the output names none."""
+    if run.ok:
+        return ""
+    names = _failing_tests(_read_output(run))
+    if not names:
+        return ""
+    if len(names) > limit and len(names) >= _MAX_NAMES:
+        more = " and at least %d more" % (len(names) - limit)
+    else:
+        more = " and %d more" % (len(names) - limit) if len(names) > limit else ""
+    return "Failing: %s%s." % ("; ".join(n if len(n) <= 100 else n[:100] + "…" for n in names[:limit]), more)
+
+
+def failing_tests(run: CheckRun) -> List[str]:
+    """Names of the failed tests in the whole check log, or [] when the log names none."""
+    return _failing_tests(_read_output(run))
+
+
 def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure:
     """Classify a failed check. `rerun` is the immediate second run, when one was made."""
     if first.timed_out:
         return Failure("environment", "the check timed out", evidence=first.output_path,
                        detail={"kind": "timeout"})
     output = _read_output(first)
-    if first.exit_code == 127 or _MISSING_DEP.search(output):
+    if first.exit_code == 127 or _MISSING_DEP.search(_read_tail(first)):
         return Failure("environment", "the check could not find a dependency or tool",
                        evidence=first.output_path, detail={"kind": "missing-dependency"})
     if rerun is not None and rerun.ok:
@@ -185,6 +226,10 @@ assert set(BLOCKED_NEEDS.keys()) == set(schemas.BLOCKED_NEEDS), (
     "BLOCKED_NEEDS keys %s do not match schemas.BLOCKED_NEEDS %s; they must stay in sync"
     % (sorted(BLOCKED_NEEDS.keys()), sorted(schemas.BLOCKED_NEEDS))
 )
+
+# A blocked fixer's need may go to the judge only when it is a file it may not edit; `human` always becomes a card.
+JUDGE_ROUTABLE_NEEDS = frozenset({"other_file"})
+assert JUDGE_ROUTABLE_NEEDS <= set(BLOCKED_NEEDS.keys()), "JUDGE_ROUTABLE_NEEDS must be a subset of BLOCKED_NEEDS"
 
 
 class Blocked(FlowStop):
@@ -516,7 +561,7 @@ def _external_missing(ctx: Ctx, run: CheckRun) -> List[str]:
                 parts = str(f).split("/")
                 planned.extend(parts[:-1] + [parts[-1].rsplit(".", 1)[0]])
     out: List[str] = []
-    for name in _NO_MODULE.findall(_read_output(run)):
+    for name in _NO_MODULE.findall(_read_tail(run)):
         top = name.split(".")[0]
         local = (ctx.worktree / top).exists() or (ctx.worktree / (top + ".py")).exists() or top in planned
         if not local and top not in out:
@@ -541,7 +586,9 @@ def _passed(ctx: Ctx, run: CheckRun) -> CheckRun:
 
 
 def _stop_check(ctx: Ctx, cls: str, run: CheckRun, reason: str, tried: List[str]) -> FlowStop:
-    return _stop(ctx, cls, "%s (%s)" % (reason, run.command), run.output_path, tried)
+    named = failing_text(run)
+    return _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + named if named else ""),
+                 run.output_path, tried)
 
 
 def _measure(ctx: Ctx, mode: str, command: str) -> CheckRun:
