@@ -107,7 +107,7 @@ If this session restarts: read this file first, then continue from the first uni
 29. **A fixer that cannot finish leaves its findings open for the merge gate.** In the fix stage an
     unfinished unit after the one escalation no longer stops the flow: the work that was done is
     checked and kept, the verifier rules per finding, and the rest shows as open at the gate. The
-    implement stage still stops (for implement see decision 43). Found by the fleet run, where the
+    implement stage still stops (for implement see decision 44). Found by the fleet run, where the
     remaining work sat in protected tests.
 30. **A worker's question that names a protected path is a risk.** Whatever kind the step gave it, the
     driver sends it to the human and no principle or default answers it. Found by the fleet run: a
