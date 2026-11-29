@@ -142,7 +142,7 @@ def is_test_case_path(path: str) -> bool:
 
     Returns True if:
     - is_test_path(path) is True, AND
-    - basename matches one of: test_*.py, *_test.py, *_test.go, *.test.{js,jsx,ts,tsx,mjs,cjs},
+    - basename matches one of: test_*.py, *_test.py, *_test.go, *_test.rs, *.test.{js,jsx,ts,tsx,mjs,cjs},
       *.spec.{js,jsx,ts,tsx,mjs,cjs}, *_spec.rb, AND
     - path is not conftest.py, __init__.py, jest.config.*, vitest.config.*, AND
     - path has no segment named fixtures, __fixtures__, or helpers
@@ -163,13 +163,16 @@ def is_test_case_path(path: str) -> bool:
     # Reject paths with fixture/helper segments
     parts = path.split("/")
     if any(p in ("fixtures", "__fixtures__", "helpers") for p in parts):
-        return False
+        # A .jsonl wire-format fixture holds recorded data, never executable test logic; a
+        # human-approved edit to one is a data edit, so it is the one fixture kind allowed.
+        return base.endswith(".jsonl")
 
     # Check basename against allowed patterns
     allowed_patterns = (
         "test_*.py",
         "*_test.py",
         "*_test.go",
+        "*_test.rs",
         "*.test.js",
         "*.test.jsx",
         "*.test.ts",
