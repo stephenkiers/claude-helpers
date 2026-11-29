@@ -17,6 +17,10 @@ from .safety import Unknown, fail_closed
 
 DEFAULT_TIMEOUT = 30
 
+# Removing a worktree deletes its whole tree (node_modules, target/), which routinely exceeds
+# DEFAULT_TIMEOUT on multi-GB checkouts and leaves the worktree half-deleted.
+WORKTREE_REMOVE_TIMEOUT = 600
+
 # Git resolves which repository/worktree to operate on via these vars before
 # consulting cwd at all. Git sets GIT_DIR automatically inside hooks, and any
 # of them can leak from a prior `GIT_DIR=... git ...` invocation in the same
@@ -506,7 +510,7 @@ def remove_worktree(path: Path, force: bool = False, cwd: Optional[Path] = None)
         return False, Unknown(reason or "mutation not allowed")
 
     try:
-        run_git_command(args, cwd=cwd)
+        run_git_command(args, cwd=cwd, timeout=WORKTREE_REMOVE_TIMEOUT)
         return True, None
     except subprocess.CalledProcessError as e:
         return False, Unknown(f"Failed to remove worktree {path}: {e}")

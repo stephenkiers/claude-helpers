@@ -108,6 +108,7 @@ def is_test_case_path(path: str) -> bool:
         "test_*.py",
         "*_test.py",
         "*_test.go",
+        "*_test.rs",
         "*.test.js",
         "*.test.jsx",
         "*.test.ts",
