@@ -34,6 +34,6 @@ bump procedure above requires.
 
 | path | sha256 | reviewed | ref |
 |---|---|---|---|
-| commands/expert-flow.md | 61fdcfc9f8964ec3b04c810ead8860fa7f99a47241c591a4df48e5fc5859692e | 2026-11-23 | #538 |
+| commands/expert-flow.md | 27e065494fbfaecc0204f8b8d1ff540c902aad9ee8ad65efca46f01dc60a9796 | 2026-11-30 | #538 |
 | prompts/flow-step-contract.md | 1c64d110d1429a9f6752e1ee8cec7477960053984c5f432152b5964b97c82eeb | 2026-11-23 | #538 |
 | prompts/flow-reference.md | 284091779252430b8a758f34c1e767b24f1e36a6b32a48488df504a2bf7ce0a5 | 2026-11-23 | #538 |
