@@ -349,5 +349,13 @@ h.test_result("F17: questions.trust is exact: Normal (capitalised) is rejected",
               raises(BASE_YAML + "questions:\n  trust: Normal\n", "questions.trust"))
 
 
+# round 3: {files} anywhere inside a quoted span is rejected
+for tmpl in ('sh -c "pytest {files}"', 'pytest "--junitxml=x {files}"', "sh -c 'pytest {files}'", 'pytest "{files}"'):
+    h.test_result("round 3: check.tests %s is rejected, naming the placeholder" % tmpl,
+                  raises('provider: local\ncheck:\n  full: "true"\n  tests: %s\n' % json.dumps(tmpl), "{files}"))
+for tmpl in ("pytest -q {files}", 'pytest -k "a b" {files}', "FOO='x y' pytest {files}"):
+    tt = repoconfig.parse('provider: local\ncheck:\n  full: "true"\n  tests: %s\n' % json.dumps(tmpl))
+    h.test_result("round 3: check.tests %s still parses" % tmpl, tt.check_tests == tmpl)
+
 
 h.summarize_and_exit()

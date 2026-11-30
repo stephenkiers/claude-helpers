@@ -241,7 +241,7 @@ class _Stage:
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
                 "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]},
                 repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
-                                                     [str(f) for f in unit["files"]], message, "unit-%s-repair" % uid))
+                                                     [str(f) for f in unit["files"]], message, "fix-unit-%s-repair" % uid))
             if cards:
                 p["pending"] = {"unit": uid, "session": result.session_id}
                 p["phase"] = "waiting_unit"

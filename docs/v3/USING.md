@@ -38,8 +38,11 @@ questions:
 ```
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` checks the command's program exists and notes when the key is missing. The `{files}`
-placeholder is already substituted shell-quoted, so do not put quotes around it. A pipe, `;` or `&&` in the
+red; `doctor` notes when the key is missing, and otherwise runs the whole `check.tests` command once in its
+`tests` step with `{files}` blank, so it runs the full suite and a red suite is a doctor failure. Doctor no longer
+resolves the program separately, so a `check.tests` program that does not exist shows up there as exit 127. The
+`{files}` placeholder is already substituted shell-quoted, so do not put quotes around it, and do not place it
+inside any quoted span (`sh -c "pytest {files}"` is rejected). A pipe, `;` or `&&` in the
 template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
 falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle

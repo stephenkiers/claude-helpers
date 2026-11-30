@@ -36,6 +36,31 @@ Trust = Literal["low", "normal"]
 TESTS_PLACEHOLDER = "{files}"
 # The driver quotes the substituted paths itself, so a template that quotes the placeholder breaks them.
 _QUOTED_PLACEHOLDER = re.compile(r"""['"]\{files\}['"]""")
+
+
+def _placeholder_in_quotes(template: str) -> bool:
+    """True when {files} sits inside a single- or double-quoted span of the shell template."""
+    quote = ""
+    i = 0
+    while i < len(template):
+        ch = template[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            elif template.startswith(TESTS_PLACEHOLDER, i):
+                return True
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch in "'\"":
+            quote = ch
+        i += 1
+    return False
+
+
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _MERGE_KEYS = ("method", "command", "pre_merge", "post_merge")
 _BUDGET_KEYS = ("soft_usd", "hard_usd")
@@ -174,7 +199,7 @@ def parse(text: str) -> RepoConfig:
     tests = _string(chk, "tests", "check.tests", None)
     if tests is not None and TESTS_PLACEHOLDER not in tests:
         raise ConfigError("check.tests: must contain %s where the test file paths go" % TESTS_PLACEHOLDER)
-    if tests is not None and _QUOTED_PLACEHOLDER.search(tests):
+    if tests is not None and (_QUOTED_PLACEHOLDER.search(tests) or _placeholder_in_quotes(tests)):
         raise ConfigError("check.tests: remove the quotes around %s; the driver quotes the paths itself"
                           % TESTS_PLACEHOLDER)
 

@@ -1012,5 +1012,18 @@ h.test_result("F3: a missing dependency that no unit plans runs the install heal
               "ok=%s installs=%d runs=%d" % (run_f3.ok, f3.installs(), f3.runs()))
 
 
+# -- round 3: run_once honours check.confirm_red
+ro1 = Box("runonce-confirm-off")
+ro1.results("fail", "pass")
+ro_run = heal.run_once(without_confirm(ro1), "fast", ro1.ctx.cfg.check_fast)
+h.test_result("round 3: run_once with confirm_red off runs the command once and returns the red",
+              not ro_run.ok and ro1.runs() == 1, "runs=%d" % ro1.runs())
+ro2 = Box("runonce-confirm-on")
+ro2.results("fail", "pass")
+ro_run2 = heal.run_once(ro2.ctx, "fast", ro2.ctx.cfg.check_fast)
+h.test_result("round 3: run_once with confirm_red on re-runs a red once", ro_run2.ok and ro2.runs() == 2,
+              "runs=%d" % ro2.runs())
+
+
 if __name__ == "__main__":
     h.summarize_and_exit()

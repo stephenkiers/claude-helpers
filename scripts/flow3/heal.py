@@ -620,7 +620,7 @@ def run_once(ctx: Ctx, mode: str, command: str) -> CheckRun:
     if run.ok:
         return run
     run, _ = _heal_environment(ctx, run, mode, command, [])
-    if run.ok:
+    if run.ok or not ctx.cfg.check_confirm_red:
         return run
     rerun = _run_check(ctx, mode, command)
     if rerun.ok:

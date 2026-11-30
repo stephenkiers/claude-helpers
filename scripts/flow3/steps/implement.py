@@ -13,7 +13,6 @@ card is open and picks up from the saved phase when the answers arrive.
 """
 
 import json
-import os
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, prompts, questions, record, schemas, voice
@@ -330,7 +329,7 @@ class _Stage:
             auto, cards = questions.resolve(
                 ctx, STAGE, qs, owner=self._owner(unit),
                 repair=worker_repair(ctx, "implementer", result.session_id, prompt, [str(f) for f in unit["files"]],
-                                     message, "unit-%s-repair" % uid))
+                                     message, "implement-unit-%s-repair" % uid))
             if cards:
                 d["pending"] = {"kind": "worker", "unit": uid, "session": result.session_id}
                 self.park("waiting_unit")
@@ -382,10 +381,12 @@ class _Stage:
         return heal.check(self.ctx, "fast", fixer=None, raise_on_fail=False)
 
     def _failing_specs(self, run: CheckRun) -> List[str]:
-        """The spec test files the red run's output names, or every spec file when the output names none."""
-        text = run.trimmed or work.read_text(run.output_path)
-        named = [f for f in self.spec_files if f in text or os.path.basename(f) in text]
-        return named or list(self.spec_files)
+        """
+        Every spec test file. A runner may name a failing file by path, basename, module stem or dotted module
+        name, or name only some of them, so the output is not trusted to narrow the scope: narrowing could
+        leave the file that really failed out of the judge's and the test fixer's reach.
+        """
+        return list(self.spec_files)
 
     def _fast(self, unit: Dict[str, Any], final: bool) -> bool:
         """
@@ -491,8 +492,15 @@ class _Stage:
         verdict = str(out["verdict"])
         weakens = bool(out.get("edit_weakens"))
         row = {"unit": uid, "verdict": verdict, "reason": str(out.get("reason") or ""), "files": list(files),
-               "edit_weakens": weakens, "test_edit": str(out.get("test_edit") or "")}
-        d["judgements"].append(row)
+               "edit_weakens": weakens, "test_edit": str(out.get("test_edit") or ""), "round": d["rounds"]}
+        last_row = d["judgements"][-1] if d["judgements"] else None
+        if (last_row and last_row.get("unit") == uid and last_row.get("round") == d["rounds"]
+                and not d["pending"]):
+            # A crash after the last verdict was saved and before its action committed: this is the same
+            # round judged again, so it replaces that row rather than adding a second one.
+            d["judgements"][-1] = row
+        else:
+            d["judgements"].append(row)
         # The round is spent only after the action this verdict leads to has committed (see _spend_round).
         # A crash between the verdict and that action re-judges on resume instead of losing the verdict.
         self.save()

@@ -3,6 +3,7 @@
 Tests for scripts/flow3/steps/implement.py: units in order, the judge on a red spec test, and the
 existing-test edit rule (PLAN.md sections 7.4 and 12). Fake claude binary only.
 """
+import dataclasses
 import json
 import os
 import subprocess
@@ -24,6 +25,7 @@ os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import context, gitops, heal, questions, runner  # noqa: E402
+from scripts.flow3.types import CheckRun  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
@@ -742,6 +744,54 @@ ls19 = labels(b)
 h.test_result("F19: without check.tests a lint-only red takes the fallback, never a spec run, and ends with a result",
               b.spec_runs() == [] and kind19 != "stop:EMPTY" and len(ls19) >= 2 and ls19[1] in ("fix-r1", "judge-u1"),
               "%s %s" % (kind19, ls19))
+
+
+# -- round 3: spec-file scope, judge-row resume, local cards, repair label
+b = mkbox("r3-scope", mkplan(two=False), files={"tests/test_b.py": "def test_two():\n    assert True\n"})
+b.flow.set_data("spec_tests", {"files": ["tests/test_a.py", "tests/test_b.py"], "commit": None, "skipped": ""})
+st3 = implement._Stage(b.ctx)
+stem_run = CheckRun(ok=False, command="x", mode="tests", exit_code=1, timed_out=False, duration_secs=0.0,
+                    tree="t", output_path="", trimmed="FAILED test_a::test_one - assert 1 == 2", reused=False)
+h.test_result("round 3: output naming only a module stem keeps every spec file in scope",
+              st3._failing_specs(stem_run) == ["tests/test_a.py", "tests/test_b.py"], str(st3._failing_specs(stem_run)))
+dotted_run = dataclasses.replace(stem_run, trimmed="FAIL tests.test_b.TestX.test_two")
+h.test_result("round 3: output naming only a dotted module keeps every spec file in scope",
+              st3._failing_specs(dotted_run) == ["tests/test_a.py", "tests/test_b.py"])
+
+b = mkbox("r3-resume-row", mkplan(two=False))
+b.flow.set_data("implement", {"phase": "units", "start_head": gitops.head_sha(b.clone), "rounds": 0,
+                              "judgements": [{"unit": "u1", "verdict": "code_wrong", "reason": "first", "files": SPEC,
+                                              "edit_weakens": False, "test_edit": "", "round": 0}]})
+b.spec_results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py"), judge("code_wrong", "second"),
+          w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+kind_r = outcome(b)
+rows_r = b.flow.data("implement")["judgements"]
+h.test_result("round 3: re-judging a round whose action never committed replaces the last row, not appends",
+              kind_r == "done" and len(rows_r) == 1 and rows_r[0]["reason"] == "second" and rows_r[0]["round"] == 0,
+              "%s %s" % (kind_r, rows_r))
+
+b = mkbox("r3-local-card", mkplan(two=False))
+lq = implement._question("lc1", "Should the test change?", "Unit u1 is finished but the spec tests are red.",
+                         "The test would be weakened.",
+                         [("apply", "Change the test", "It is edited."), ("keep", "Keep the test", "Code is fixed.")], "keep")
+lauto, lcards = questions.resolve(b.ctx, "implement", [lq], repair=implement._local_repair([lq]))
+h.test_result("round 3: a local card with only the _question fields can be shown (ticket, decision and why are filled)",
+              len(lcards) == 1 and questions.card_missing(lcards[0]) == [] and lcards[0]["decision"]
+              and lcards[0]["why"] and lcards[0]["ticket"]["title"], str(lcards))
+
+b = mkbox("r3-label", mkplan(two=False))
+bad_q = question("wq1", "risk")
+bad_q["recommended"] = "zzz"
+b.script([w("unit-u1", "src/a.py", output={"status": "needs_answers", "summary": "ok", "questions": [bad_q]}),
+          {"role": "implementer", "label": "implement-unit-u1-repair", "output": {"status": "needs_answers", "summary": "restated",
+           "questions": [question("wq1", "risk")]}}], default={"output": DONE})
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+h.test_result("round 3: the implement repair resume is labelled with the stage name",
+              "implement-unit-u1-repair" in labels(b) and "unit-u1-repair" not in labels(b), str(labels(b)))
 
 
 if __name__ == "__main__":
