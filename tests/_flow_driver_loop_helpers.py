@@ -8,6 +8,7 @@ Not a test suite by itself: run_all.py only picks up test_*.py files.
 
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from scripts.flow_driver import receipts  # noqa: E402
 
 MAIN = REPO_ROOT / "scripts" / "flow_driver" / "__main__.py"
 NEXT_LINE_RE = re.compile(r"NEXT: (SPAWN|RESUME|WAIT|ASK|PARK|STOP|DONE|MERGE) (/\S+)")
+REPLY_DELIMITER_RE = re.compile(r"REPLY-DELIMITER: [0-9a-f]{32}")
 HAPPY_STEPS = ["worktree", "plan", "track", "implement", "review", "fix", "verify", "ship"]
 
 FAKE_GH = """#!/bin/sh
@@ -83,14 +85,23 @@ def run_cli(home: Path, *args: str, extra_env: Optional[Dict[str, str]] = None) 
 
 
 def next_line(stdout: str) -> Tuple[str, Path]:
-    """The stdout must be exactly one NEXT line. Returns (verb, directive file)."""
+    """
+    The stdout must be exactly one NEXT line, except an assess SPAWN, which must be the NEXT line followed by exactly
+    one `REPLY-DELIMITER: <32 hex>` line. Returns (verb, directive file).
+    """
     lines = stdout.splitlines()
-    if len(lines) != 1:
-        raise AssertionError(f"expected exactly one stdout line, got {lines!r}")
+    if not lines:
+        raise AssertionError(f"expected a NEXT line on stdout, got {lines!r}")
     match = NEXT_LINE_RE.fullmatch(lines[0])
     if match is None:
         raise AssertionError(f"stdout line does not match the NEXT contract: {lines[0]!r}")
-    return match.group(1), Path(match.group(2))
+    verb, dfile = match.group(1), Path(match.group(2))
+    if verb == "SPAWN" and dfile.name.startswith("spawn-assess-"):
+        if len(lines) != 2 or REPLY_DELIMITER_RE.fullmatch(lines[1]) is None:
+            raise AssertionError(f"an assess SPAWN must print the NEXT line and one REPLY-DELIMITER line, got {lines!r}")
+    elif len(lines) != 1:
+        raise AssertionError(f"expected exactly one stdout line, got {lines!r}")
+    return verb, dfile
 
 
 def load_json(path: Path) -> Dict[str, Any]:
@@ -141,11 +152,34 @@ def make_home(base: Path) -> Path:
     prompts = REPO_ROOT / "prompts"
     if prompts.is_dir():
         os.symlink(str(prompts), str(home / ".claude" / "prompts"))
-    (home / "wt").mkdir()
+    # The per-spawn agent preflight reads settings.json for the three guard hooks registered with `--agent auto`.
+    guards = ("flow-bash-guard.py", "flow-skill-guard.py", "flow-agent-guard.py")
+    settings = {
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "*", "hooks": [{"type": "command", "command": f"{scripts / g} --agent auto"} for g in guards]}
+            ]
+        }
+    }
+    (home / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    # The ticket worktree is a linked worktree beside a main checkout, so the merge run dir resolves from the ship spawn on (D15).
     git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-    for git_args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "init"]):
-        subprocess.run(["git", "-C", str(home / "wt"), *git_args], check=True, capture_output=True, env=git_env)
+    for git_args in (
+        ["init", "-q", "-b", "main", str(home / "main")],
+        ["-C", str(home / "main"), "commit", "-q", "--allow-empty", "-m", "init"],
+        ["-C", str(home / "main"), "worktree", "add", "-q", "-b", "ticket", str(home / "wt")],
+    ):
+        subprocess.run(["git", *git_args], check=True, capture_output=True, env=git_env)
     return home
+
+
+def unlink_worktree(home: Path) -> None:
+    """Replace the linked ticket worktree with a standalone repo that has no sibling main checkout."""
+    shutil.rmtree(home / "wt")
+    shutil.rmtree(home / "main")
+    git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    for git_args in (["init", "-q", str(home / "wt")], ["-C", str(home / "wt"), "commit", "-q", "--allow-empty", "-m", "init"]):
+        subprocess.run(["git", *git_args], check=True, capture_output=True, env=git_env)
 
 
 def write_receipt(flow: Path, step: str, attempt: int, decision: str = "OK", extra: str = "") -> None:

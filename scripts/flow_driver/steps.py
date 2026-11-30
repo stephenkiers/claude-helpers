@@ -17,7 +17,7 @@ from typing import ClassVar, Dict, Literal, Optional, Tuple, Union, get_args
 
 from . import driver, receipts, relay
 from .model import AFTER_EVENTS, GENERAL_PURPOSE_AGENT, AfterEvent, assert_never, parse_after
-from .state import ALLOWED_TRANSITIONS, LiveRecord, ParkedQuestion, PendingSpawn, Step, V2State
+from .state import ALLOWED_TRANSITIONS, STEPS, AttemptOutcome, LiveRecord, ParkedQuestion, PendingSpawn, Step, V2State
 
 # The happy path the driver spawns step by step. Ship is the last SPAWN; what follows it (the merge gate and MERGE) is
 # decided by gates.py in the loop and reaches transition() as a GateFact.
@@ -60,7 +60,11 @@ StopCode = Literal[
     "zero-unit-plan-incomplete",
     "subagent-gone-no-receipt",
     "notification-unattributed",
+    "spawn-failed",
+    "run-dir-unresolved",
 ]
+# The StopCode set is closed: a new code needs a StopCode entry here and a matching rules row in docs/v2-inventory/rules.md.
+# The inventory (docs/v2-inventory/README.md) documents the closed set.
 STOP_CODES: Tuple[StopCode, ...] = get_args(StopCode)
 _STOP_BY_NAME: Dict[str, StopCode] = {code: code for code in STOP_CODES}
 
@@ -92,6 +96,11 @@ class Reentry:
 @dataclass(frozen=True)
 class SpawnLaunched:
     """The stub launched the spawned step agent."""
+
+
+@dataclass(frozen=True)
+class SpawnFailed:
+    """The Task launch of a spawned step agent (or assessor) errored with no agent id (v1 parity: launch failure)."""
 
 
 @dataclass(frozen=True)
@@ -140,6 +149,7 @@ Event = Union[
     Start,
     Reentry,
     SpawnLaunched,
+    SpawnFailed,
     ResumeSent,
     ResumeFailed,
     WaitSettled,
@@ -152,6 +162,7 @@ Event = Union[
 _EVENT_BY_LABEL: Dict[AfterEvent, Event] = {
     "start": Start(),
     "spawn-launched": SpawnLaunched(),
+    "spawn-failed": SpawnFailed(),
     "resume-sent": ResumeSent(),
     "resume-failed": ResumeFailed(),
     "wait-settled": WaitSettled(),
@@ -180,11 +191,47 @@ def event_from_label(label: Optional[str], nonce: Optional[str] = None) -> Event
 
 
 # Directives. The closed union; the verb is a class constant, never a field.
-AgentType = Literal["general-purpose"]
-_SPAWN_AGENT: AgentType = "general-purpose"
-# The spawn agent type is a Literal here so the directive is typed; it must equal the model constant.
-if _SPAWN_AGENT != GENERAL_PURPOSE_AGENT:
-    raise RuntimeError("steps._SPAWN_AGENT does not match model.GENERAL_PURPOSE_AGENT")
+# The five restricted step agents: the ones with a guard profile. flow-assessor has no hooks block, so it is not one.
+RestrictedAgent = Literal["flow-plan", "flow-implement", "flow-review", "flow-ship", "flow-merge"]
+AgentType = Union[RestrictedAgent, Literal["general-purpose", "flow-assessor"]]
+# The steps that run a flow command (their spawn is a restricted agent, or the merge step).
+FlowCommandStep = Literal["plan", "implement", "fix", "review", "ship", "merge"]
+STEP_AGENTS: Dict[Step, AgentType] = {
+    "worktree": "general-purpose",
+    "plan": "flow-plan",
+    "track": "general-purpose",
+    "implement": "flow-implement",
+    "fix": "flow-implement",
+    "review": "flow-review",
+    "verify": "general-purpose",
+    "assess": "flow-assessor",
+    "ship": "flow-ship",
+    "merge": "flow-merge",
+}
+# The map is keyed by state.STEPS; a step added to or removed from the state without a matching entry fails at import.
+if set(STEP_AGENTS) != set(STEPS):
+    raise RuntimeError("steps.STEP_AGENTS keys do not match state.STEPS")
+if STEP_AGENTS["worktree"] != GENERAL_PURPOSE_AGENT:
+    raise RuntimeError("steps.STEP_AGENTS['worktree'] does not match model.GENERAL_PURPOSE_AGENT")
+# The merge agent is a Literal so MergeDirective is typed; it must equal the step map entry.
+MERGE_AGENT: Literal["flow-merge"] = "flow-merge"
+if MERGE_AGENT != STEP_AGENTS["merge"]:
+    raise RuntimeError("steps.MERGE_AGENT does not match STEP_AGENTS['merge']")
+# The flow-command steps are exactly the steps whose agent is restricted (the merge step included).
+if set(get_args(FlowCommandStep)) != {step for step, agent in STEP_AGENTS.items() if agent in get_args(RestrictedAgent)}:
+    raise RuntimeError("steps.FlowCommandStep does not match the steps whose STEP_AGENTS entry is a RestrictedAgent")
+
+
+@dataclass(frozen=True)
+class ReplyChannel:
+    """
+    How a reply-only agent (flow-assessor, which has no Write tool) returns its output. `command` is run with the reply on
+    stdin through a heredoc. The heredoc's quoted delimiter is the `REPLY-DELIMITER:` line that `next` prints on stdout
+    beside the SPAWN line, minted fresh per emission and never stored in the directive file. So there is no delimiter
+    field here: the directive file carries only `command`.
+    """
+
+    command: str
 
 
 @dataclass(frozen=True)
@@ -196,6 +243,7 @@ class SpawnDirective:
     step: Step
     attempt: int
     nonce: str
+    reply: Optional[ReplyChannel] = None  # set only for the assess SPAWN
 
 
 @dataclass(frozen=True)
@@ -256,7 +304,7 @@ class DoneDirective:
 class MergeDirective:
     verb: ClassVar[Literal["MERGE"]] = "MERGE"
     next_command: str
-    agent_type: AgentType
+    agent_type: Literal["flow-merge"]
     prompt_file: str
     step: Step
     attempt: int
@@ -343,6 +391,8 @@ class Facts:
     failed_stop: Optional[Tuple[StopCode, str]] = None
     # the worktree residue summary for a gone fact (a pure read); set if and only if receipt is "gone"
     gone_residue: Optional[str] = None
+    # the nonce the caller says the failed launch carried (`next --nonce`); None when the caller did not pass one
+    spawn_nonce: Optional[str] = None
 
     def __post_init__(self) -> None:
         """A failed_stop exists only for a FAILED receipt. Any other pairing is a wiring defect in loop.py, never a STOP."""
@@ -380,7 +430,7 @@ def _spawn(state: V2State, facts: Facts, step: Step) -> Tuple[V2State, Directive
     new_state = dataclasses.replace(_with_pending(state, pending), step=step, attempts=attempts)
     spawn = SpawnDirective(
         next_command=driver.next_command(facts.flow),
-        agent_type=_SPAWN_AGENT,
+        agent_type=STEP_AGENTS[step],
         prompt_file=str(step_prompt_path(facts.flow, step, attempt, facts.nonce)),
         step=step,
         attempt=attempt,
@@ -496,6 +546,55 @@ def _wait_timed_out(state: V2State, facts: Facts) -> Optional[Tuple[V2State, Dir
     return _stop(state, facts, "wait-timeout", detail)
 
 
+def _spawn_failed(state: V2State, facts: Facts) -> Tuple[V2State, Directive]:
+    """
+    A launch that produced no agent id (v1 parity). The live spawned record (the assessor's, the audit's, else the step's)
+    is cleared with no failure recorded, and the flow pauses on spawn-failed so the human can restart and resume. A merge
+    keeps its approved merge_gate. A duplicate delivery against a flow already paused on spawn-failed returns that same
+    stop unchanged (idempotent), so it cannot mask the stop or flip the status. With no live spawned record and no earlier
+    spawn-failed stop this is the invalid-event stop.
+
+    The event is bound to the spawn when the caller passes `next --nonce` (Facts.spawn_nonce): a nonce that is not the live
+    spawned record's nonce is the invalid-event stop and changes no record. A caller that passes no nonce is matched by the
+    spawned state alone (the stub's label carries none), so the binding is opt-in, not enforced.
+    """
+    gate = state.assess_gate
+    pending = state.pending_spawn
+    audit = state.audit_gate
+    if facts.spawn_nonce is not None:
+        live_nonces = [r.nonce for r in (gate, pending, audit) if r is not None and r.state == "spawned"]
+        if live_nonces and facts.spawn_nonce not in live_nonces:
+            return _stop(state, facts, "unknown-event", f"spawn-failed names nonce {facts.spawn_nonce}, which is not the live spawn's")
+    if gate is not None and gate.state == "spawned":
+        who = f"the {STEP_AGENTS['assess']} agent for assess"
+        cleared = dataclasses.replace(state, assess_gate=None)
+    elif pending is not None and pending.state == "spawned":
+        who = f"the {STEP_AGENTS[pending.step]} agent for {pending.step}"
+        outcomes: Dict[Step, Dict[int, AttemptOutcome]] = {s: dict(p) for s, p in state.attempt_log.items()}
+        if pending.attempt in outcomes.get(pending.step, {}):
+            raise RuntimeError(f"attempt_log {pending.step} attempt {pending.attempt} already has an outcome")
+        outcomes.setdefault(pending.step, {})[pending.attempt] = "cleared"
+        cleared = dataclasses.replace(_with_pending(state, None), attempt_log=outcomes)
+    elif audit is not None and audit.state == "spawned":
+        who = f"the fidelity audit for {audit.step}"
+        cleared = dataclasses.replace(state, audit_gate=None)
+    else:
+        prior_code, _ = parse_stop_reason(state.stop_reason.get(state.step, ""))
+        if state.status == "paused" and prior_code == "spawn-failed":
+            # A duplicate or late delivery after the first spawn-failed stop: report that stop again, change nothing.
+            return state, StopDirective(next_command=driver.next_command(facts.flow), reason=state.stop_reason[state.step])
+        return _stop(state, facts, "unknown-event", "spawn-failed with no live spawned record")
+    detail = (
+        f"{who} did not launch; "
+        "restart the session (or run /setup-local) and resume with recover --choice resume"
+    )
+    reason = stop_reason("spawn-failed", detail)
+    reasons: Dict[Step, str] = dict(cleared.stop_reason)
+    reasons[state.step] = reason
+    paused = dataclasses.replace(cleared, status="paused", stop_reason=reasons)
+    return paused, StopDirective(next_command=driver.next_command(facts.flow), reason=reason)
+
+
 def transition(state: V2State, event: Event, facts: Facts) -> Tuple[V2State, Directive]:
     """
     The one pure transition. Returns the state to commit and the directive to emit. Replaying an event against the
@@ -508,6 +607,8 @@ def transition(state: V2State, event: Event, facts: Facts) -> Tuple[V2State, Dir
         return _stop(state, facts, "unknown-event", f"label {event.label!r} is not a stub event")
     if isinstance(event, ResumeFailed):
         return _stop(state, facts, "resume-failed", f"the resume of step {state.step} failed")
+    if isinstance(event, SpawnFailed):
+        return _spawn_failed(state, facts)
     if isinstance(event, WaitTimeout):
         timed = _wait_timed_out(state, facts)
         if timed is not None:
