@@ -693,10 +693,14 @@ h.test_result("F4: handoff path comparison uses normalised equality",
 
 # -- round 2 (spec-blind author): F1 blocked or empty test edit, F6 judge round, F8 fast-fixer re-measure,
 #    F19 lint-only red without check.tests
-b = edit_box("f1-empty", OLD, [])
+b = mkbox("f1-empty", mkplan(two=False))
+b.spec_results("fail", "fail")
+b.script([w("unit-u1", "src/a.py"), judge("test_wrong", "the assertion is too strict", weakens=False, edit="loosen it"),
+          {"role": "fixer", "label": "fix-test-u1", "output": DONE}])
 res_out = outcome(b)
-h.test_result("F1: a test-edit step that changes nothing stops and no unit runs",
-              res_out != "done" and "unit-u1" not in labels(b), "%s %s" % (res_out, labels(b)))
+h.test_result("F1: a judge-directed test edit that changes nothing stops the stage and records no edit",
+              res_out == "stop:check" and "fix-test-u1" in labels(b) and b.flow.data("implement")["test_edits"] == [],
+              "%s %s" % (res_out, labels(b)))
 
 b = mkbox("f1-blocked", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
 b.script([{"role": "implementer", "label": "test-edits",
