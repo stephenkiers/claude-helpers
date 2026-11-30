@@ -334,6 +334,9 @@ SCENARIOS = {
     "spec wrong: a card": (
         ["fail"], [], [judge("spec_wrong", "contradicts the ticket")],
         "needs_human", ["unit-u1", "judge-u1"]),
+    "the spec tests could not be run: a config stop, no fixer": (
+        ["fail"], [], [judge("tests_cannot_run", "the runner cannot load this kind of file")],
+        "stop:config", ["unit-u1", "judge-u1"]),
 }
 results: Dict[str, Dict[str, Any]] = {}
 for style in ("pytest", "bun"):
@@ -875,6 +878,40 @@ h.test_result("F19: a lint-only red without check.tests routes to the code fixer
               kl == "done" and labels(b) == ["unit-u1", "fix-judged-u1-r1"] and b.flow.data("implement")["judgements"] == [],
               "%s %s" % (kl, labels(b)))
 
+
+# -- tests_cannot_run: no fixer, no round spent, and a resume measures again -----------------------
+from scripts.flow3.steps import work  # noqa: E402
+
+b = mkbox("i-cannot-run", mkplan(two=False))
+b.spec_results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py"), judge("tests_cannot_run", "RUNNERMARK cannot load this file")])
+stop = expect_stop(lambda: implement.run(b.ctx), "config")
+h.test_result("tests_cannot_run stops as config with the judge's reason and the command, and no fixer ran",
+              stop is not None and "RUNNERMARK" in stop.reason and "check.py" in stop.reason
+              and labels(b) == ["unit-u1", "judge-u1"], "%s %s" % (labels(b), stop and stop.reason))
+b.script([])
+res = implement.run(b.ctx)
+h.test_result("after the command is fixed a resume re-enters the last unit, measures again and finishes: no judge, no fixer",
+              res.kind == "done" and labels(b) == ["unit-u1"] and b.flow.data("implement")["rounds"] == 0,
+              "%s %s" % (res.kind, labels(b)))
+
+# -- a per-pattern check.tests: files are grouped by command, each command runs once ---------------
+b = mkbox("i-grouped", mkplan(two=False))
+spec_cmd = str(b.ctx.cfg.check_tests)
+b.ctx.cfg = b.ctx.cfg.__class__(**{**b.ctx.cfg.__dict__, "check_tests": None, "check_tests_by_pattern": (
+    ("*.rs", spec_cmd.replace("{files}", "{names}")), ("*", spec_cmd))})
+run = work.run_spec_tests(b.ctx, ["tests/test_a.py", "crate/a_test.rs", "tests/test_b.py"])
+h.test_result("a mapping runs one command per group of files and is green when every group is",
+              run.ok and len(b.spec_runs()) == 2, "%s %s" % (run.ok, b.spec_runs()))
+# a red is confirmed by one immediate re-run, so it is scripted twice
+b.spec_results("pass", "fail", "fail")
+# other files than above, so the commands differ and no result recorded for this tree is reused
+run = work.run_spec_tests(b.ctx, ["tests/test_c.py", "crate/b_test.rs"])
+h.test_result("a red group makes the result red", not run.ok and len(b.spec_runs()) == 5, "%s %s" % (run.ok, b.spec_runs()))
+b.ctx.cfg = b.ctx.cfg.__class__(**{**b.ctx.cfg.__dict__, "check_tests_by_pattern": (("*.py", spec_cmd),)})
+stop = expect_stop(lambda: work.run_spec_tests(b.ctx, ["tests/test_a.py", "crate/a_test.rs"]), "config")
+h.test_result("measuring a file with no command is a config stop, never a silent skip",
+              stop is not None and "crate/a_test.rs" in stop.reason, str(stop))
 
 if __name__ == "__main__":
     h.summarize_and_exit()

@@ -37,6 +37,26 @@ questions:
   trust: low                # low (default) | normal
 ```
 
+`check.tests` may also be a mapping, for a repo with tests in more than one language:
+
+```yaml
+check:
+  tests:
+    "*.rs": "cd crate && cargo test -- {names}"
+    "*": "bun test {files}"
+```
+
+The first pattern that matches a spec test file gives the command that runs it. `{files}` becomes the file paths
+and `{names}` the files' names without the extension, for a runner such as cargo that selects tests by name. You
+do not have to edit the file by hand: `python3 -m scripts.flow3 tests-command '*.rs' 'cd crate && cargo test -- {names}'
+--repo-root <project>` adds the entry first, keeps a one-command `check.tests` as the `*` entry, leaves the rest of
+the file alone and keeps an existing doctor pass. When a ticket plans a spec test file that no pattern matches, the
+flow stops before any test is written and prints that command with the pattern filled in; save the command and
+resume. With the one-command form the driver cannot make that comparison, so a ticket in a second language is only
+caught later, when the judge reports that the tests could not be run. Two limits: a name filter that matches no
+test still exits green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads
+as passing; and the saved command is not run by `doctor` until you run `doctor --checks`.
+
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
 red; `doctor` notes when the key is missing. The `tests` step runs the whole `check.tests` command once with
 `{files}` blank, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints

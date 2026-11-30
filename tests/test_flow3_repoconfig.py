@@ -404,4 +404,106 @@ h.test_result("comments.trust_org_members rejects string value",
 h.test_result("comments.trust_org_members rejects number",
               raises("check: {full: x}\ncomments:\n  trust_org_members: 1\n", "comments.trust_org_members"))
 
+# check.tests as a mapping from file pattern to command, and {names}
+MAP_YAML = ('provider: local\ncheck:\n  full: "true"\n  tests:\n    "*.rs": "cargo test -- {names}"\n'
+            '    "web/": "bun test {files}"\n    "*": "pytest {files}"\n')
+mp = repoconfig.parse(MAP_YAML)
+h.test_result("check.tests may be a mapping: the pairs are kept in the order written and there is no one command",
+              mp.check_tests is None and mp.check_tests_by_pattern == (
+                  ("*.rs", "cargo test -- {names}"), ("web/", "bun test {files}"), ("*", "pytest {files}")),
+              str(mp.check_tests_by_pattern))
+h.test_result("the first matching pattern gives the command, at any depth",
+              repoconfig.tests_command_for(mp, "crate/src/deep/a_test.rs") == "cargo test -- {names}"
+              and repoconfig.tests_command_for(mp, "web/src/a.test.ts") == "bun test {files}"
+              and repoconfig.tests_command_for(mp, "tests/test_a.py") == "pytest {files}")
+narrow = repoconfig.parse('provider: local\ncheck:\n  full: "true"\n  tests:\n    "*.ts": "bun test {files}"\n')
+h.test_result("a file no pattern matches has no command", repoconfig.tests_command_for(narrow, "src/a_test.rs") is None
+              and repoconfig.tests_command_for(narrow, "src/a.test.ts") == "bun test {files}")
+one = repoconfig.parse('provider: local\ncheck:\n  full: "true"\n  tests: "pytest {files}"\n')
+h.test_result("the one-command form runs every file and has_tests is true for both forms",
+              repoconfig.tests_command_for(one, "src/a_test.rs") == "pytest {files}" and repoconfig.has_tests(one)
+              and repoconfig.has_tests(mp) and not repoconfig.has_tests(repoconfig.parse(BASE_YAML)))
+h.test_result("tests_commands lists each distinct command once",
+              repoconfig.tests_commands(mp) == ("cargo test -- {names}", "bun test {files}", "pytest {files}")
+              and repoconfig.tests_commands(one) == ("pytest {files}",))
+filled = repoconfig.fill_tests_command("run {files} -- {names}", Path("/w t"), ["a/my_test.rs", "b/x.test.ts"])
+h.test_result("{files} becomes absolute quoted paths and {names} the names without the extension",
+              filled == "run '/w t/a/my_test.rs' '/w t/b/x.test.ts' -- my_test x.test", filled)
+h.test_result("a mapping command with neither placeholder is rejected, naming the pattern",
+              raises('provider: local\ncheck:\n  full: "true"\n  tests:\n    "*.rs": "cargo test"\n', "check.tests[*.rs]"))
+h.test_result("a quoted {names} is rejected",
+              raises('provider: local\ncheck:\n  full: "true"\n  tests:\n    "*.rs": "cargo test \'{names}\'"\n', "quotes"))
+h.test_result("an empty mapping is rejected",
+              raises('provider: local\ncheck:\n  full: "true"\n  tests: {}\n', "empty"))
+h.test_result("render writes a mapping back as a mapping that parses to the same pairs",
+              repoconfig.parse(repoconfig.render({"provider": "local", "check": {
+                  "full": "true", "tests": {"*.rs": "cargo test -- {names}", "*": "pytest {files}"}}})
+              ).check_tests_by_pattern == (("*.rs", "cargo test -- {names}"), ("*", "pytest {files}")))
+
+# doctor: a note for the one-command form, every mapping command run under --checks
+write_tests_cfg(nt, "true {files}")
+rep = repoconfig.doctor(nt)
+h.test_result("doctor notes that a one-command check.tests cannot tell languages apart",
+              rep.ok and any(x.startswith("note check.tests is one command") for x in rep.lines), "\n".join(rep.lines))
+(nt / ".claude" / "flow.yaml").write_text(
+    'provider: local\ncheck:\n  full: "true"\n  tests:\n    "*.rs": "true {names}"\n    "*": "no-such-test-runner-xyz {files}"\n')
+sh(["git", "add", "-A"], nt)
+sh(["git", "commit", "-q", "-m", "cfg3"], nt)
+sh(["git", "push", "-q", "origin", "main"], nt)
+rep = repoconfig.doctor(nt, run_checks=True)
+h.test_result("doctor --checks runs every mapping command: the good one is ok, the missing one FAILS",
+              not rep.ok and any(x.startswith("ok   tests:") for x in rep.lines)
+              and any(x.startswith("FAIL tests:") and "no-such-test-runner-xyz" in x and "127" in x for x in rep.lines)
+              and not any("check.tests is one command" in x for x in rep.lines), "\n".join(rep.lines))
+
+# set_tests_command: the save behind `flow3 tests-command`
+st, _ = make_repo("settests", {"ok.txt": "yes\n"})
+COMMENTED = ('provider: local\n# how this repo is checked\ncheck:\n  # the whole thing\n  full: "true"\n'
+             '  tests: "bun test {files}"  # frontend only\n  timeout_secs: 60\nbudget:\n  soft_usd: 15.0\n  hard_usd: 40.0\n')
+(st / ".claude").mkdir(exist_ok=True)
+(st / ".claude" / "flow.yaml").write_text(COMMENTED)
+sh(["git", "add", "-A"], st)
+sh(["git", "commit", "-q", "-m", "cfg"], st)
+sh(["git", "push", "-q", "origin", "main"], st)
+h.test_result("doctor passes before the save", repoconfig.doctor(st).ok and repoconfig.doctor_passed(st))
+saved = repoconfig.set_tests_command(st, "*.rs", "cargo test -- {names}")
+after = repoconfig.load(st)
+text = saved.read_text()
+h.test_result("saving a pattern puts it first and keeps the old one command under *",
+              after.check_tests is None and after.check_tests_by_pattern == (
+                  ("*.rs", "cargo test -- {names}"), ("*", "bun test {files}")), str(after.check_tests_by_pattern))
+h.test_result("the rest of the file is untouched, comments included",
+              "# how this repo is checked" in text and "# the whole thing" in text and "timeout_secs: 60" in text
+              and after.check_timeout_secs == 60 and after.soft_usd == 15.0, text)
+h.test_result("a doctor pass is kept across the save", repoconfig.doctor_passed(st))
+repoconfig.set_tests_command(st, "*.go", "go test -run {names}")
+repoconfig.set_tests_command(st, "*.rs", "cargo nextest run {names}")
+after = repoconfig.load(st)
+h.test_result("a second pattern goes first; saving an existing pattern replaces its command",
+              after.check_tests_by_pattern == (("*.rs", "cargo nextest run {names}"), ("*.go", "go test -run {names}"),
+                                               ("*", "bun test {files}")), str(after.check_tests_by_pattern))
+(st / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n')
+repoconfig.set_tests_command(st, "*.rs", "cargo test -- {names}")
+h.test_result("with no tests key yet the mapping is added under check",
+              repoconfig.load(st).check_tests_by_pattern == (("*.rs", "cargo test -- {names}"),)
+              and repoconfig.load(st).check_full == "true")
+h.test_result("without a doctor pass the save does not make one", not repoconfig.doctor_passed(st))
+(st / ".claude" / "flow.yaml").write_text('provider: local\ncheck: {full: "true"}\n')
+try:
+    repoconfig.set_tests_command(st, "*.rs", "cargo test -- {names}")
+    msg = ""
+except ConfigError as e:
+    msg = str(e)
+h.test_result("an inline check block is not edited: the error gives the lines to add by hand and the file is unchanged",
+              "by hand" in msg and '"*.rs": "cargo test -- {names}"' in msg
+              and (st / ".claude" / "flow.yaml").read_text() == 'provider: local\ncheck: {full: "true"}\n', msg)
+for bad_pattern, bad_command, needle in (("", "cargo test {names}", "pattern"), ("*.rs", "cargo test", "{files}")):
+    try:
+        repoconfig.set_tests_command(st, bad_pattern, bad_command)
+        msg = ""
+    except ConfigError as e:
+        msg = str(e)
+    h.test_result("set_tests_command rejects pattern %r with command %r" % (bad_pattern, bad_command), needle in msg, msg)
+
+
 h.summarize_and_exit()

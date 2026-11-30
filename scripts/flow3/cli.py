@@ -66,6 +66,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--checks", action="store_true",
                    help="also run the checks on the untouched base (slow; the base is assumed green otherwise)")
 
+    p = sub.add_parser("tests-command", help="save the command that runs one kind of spec test file")
+    p.add_argument("pattern", help="which test files, e.g. '*.rs'")
+    p.add_argument("test_command", metavar="command",
+                   help="the command; {files} becomes the file paths, {names} their names without the extension")
+    p.add_argument("--repo-root", default=".")
     pr = sub.add_parser("principles", help="starter principles file; candidate principles")
     psub = pr.add_subparsers(dest="pcommand", parser_class=_Parser)
     p = psub.add_parser("init", help="write a starter principles file (outside the repo)")
@@ -303,6 +308,17 @@ def cmd_doctor(args: Any) -> int:
         print(line)
     print("Doctor %s." % ("passed: `%s run <issue>` is allowed" % DRIVER if report.ok else "FAILED"))
     return 0 if report.ok else 1
+
+
+def cmd_tests_command(args: Any) -> int:
+    root = _root(args)
+    path = repoconfig.set_tests_command(root, args.pattern, args.test_command)
+    cfg = repoconfig.load(root)
+    print("Saved in %s. check.tests now runs:" % path)
+    for pattern, command in cfg.check_tests_by_pattern:
+        print("  %s  ->  %s" % (pattern, command))
+    print("The first pattern that matches a test file is used. A flow stopped for this can be resumed now.")
+    return 0
 
 
 def _chosen_seeds(args: Any) -> List[principles.Principle]:
@@ -590,6 +606,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_init(args)
         if cmd == "doctor":
             return cmd_doctor(args)
+        if cmd == "tests-command":
+            return cmd_tests_command(args)
         if cmd == "principles":
             return cmd_principles(args)
         if cmd in ("run", "start"):

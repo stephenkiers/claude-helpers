@@ -290,4 +290,17 @@ h.test_result("fleet needs a subcommand", call(["fleet"])[0] == 1)
 rc, out, err = call(["fleet", "start", "1>x", "--repo-root", str(proj)])
 h.test_result("fleet start with a bad spec is one error line", rc == 1 and err.count("\n") == 1, err)
 
+# ---- tests-command ----------------------------------------------------------------------------
+tc = make_repo("testscmd")
+rc, out, err = call(["doctor", "--repo-root", str(tc)])
+rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc)])
+h.test_result("tests-command saves the entry, prints the list and keeps the doctor pass",
+              rc == 0 and "*.rs  ->  cargo test -- {names}" in out
+              and repoconfig.load(tc).check_tests_by_pattern == (("*.rs", "cargo test -- {names}"),)
+              and repoconfig.doctor_passed(tc), out + err)
+rc, out, err = call(["tests-command", "*.rs", "cargo test", "--repo-root", str(tc)])
+h.test_result("tests-command with no placeholder is one error line and exit 1",
+              rc == 1 and "{files}" in err and err.count("\n") == 1, err)
+
+
 h.summarize_and_exit()

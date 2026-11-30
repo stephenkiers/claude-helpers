@@ -35,12 +35,15 @@ _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
 TESTS_PLACEHOLDER = "{files}"
+# For runners that select tests by name and not by path (cargo, go): the files' names without the extension.
+NAMES_PLACEHOLDER = "{names}"
+_TESTS_PLACEHOLDERS = (TESTS_PLACEHOLDER, NAMES_PLACEHOLDER)
 # The driver quotes the substituted paths itself, so a template that quotes the placeholder breaks them.
-_QUOTED_PLACEHOLDER = re.compile(r"""['"]\{files\}['"]""")
+_QUOTED_PLACEHOLDER = re.compile(r"""['"]\{(?:files|names)\}['"]""")
 
 
 def _placeholder_in_quotes(template: str) -> bool:
-    """True when {files} sits inside a single- or double-quoted span of the shell template."""
+    """True when {files} or {names} sits inside a single- or double-quoted span of the shell template."""
     quote = ""
     i = 0
     while i < len(template):
@@ -51,7 +54,7 @@ def _placeholder_in_quotes(template: str) -> bool:
                 continue
             if ch == quote:
                 quote = ""
-            elif template.startswith(TESTS_PLACEHOLDER, i):
+            elif template.startswith(_TESTS_PLACEHOLDERS, i):
                 return True
         elif ch == "\\":
             i += 2
@@ -103,11 +106,76 @@ class RepoConfig:
     # The command that runs named test files, with {files} where the paths go (absolute, shell-quoted,
     # space-separated). With it the driver measures this flow's spec tests on their own, by exit code.
     check_tests: Optional[str] = None
+    # The same, per kind of file: (pattern, command) pairs from a `check.tests` mapping, in the order
+    # written. The first pattern that matches a spec test file gives its command; a command may use
+    # {names} (the files' names without the extension) where the runner selects tests by name. A spec
+    # test file that no pattern matches stops the flow before any test is written.
+    check_tests_by_pattern: Tuple[Tuple[str, str], ...] = ()
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
+
+
+def tests_commands(cfg: RepoConfig) -> Tuple[str, ...]:
+    """Every distinct `check.tests` command, in the order written."""
+    out = [cfg.check_tests] if cfg.check_tests else []
+    out += [command for _, command in cfg.check_tests_by_pattern]
+    return tuple(dict.fromkeys(out))
+
+
+def has_tests(cfg: RepoConfig) -> bool:
+    """True when `check.tests` is set in either form, so spec tests can be measured on their own."""
+    return bool(cfg.check_tests or cfg.check_tests_by_pattern)
+
+
+def tests_command_for(cfg: RepoConfig, path: str) -> Optional[str]:
+    """
+    The `check.tests` command that runs the test file at `path` (relative to the repo root), or None
+    when no pattern matches it. The one-command form runs every file. A pattern matches like a
+    protected path: `*.rs` matches at any depth, `tauri/src/` matches everything below it.
+    """
+    for pattern, command in cfg.check_tests_by_pattern:
+        if gitops.match_any(path, [pattern]):
+            return command
+    return cfg.check_tests
+
+
+def fill_tests_command(template: str, worktree: Path, files: List[str]) -> str:
+    """Put the files into a `check.tests` command: {files} as absolute quoted paths, {names} as quoted stems."""
+    paths = " ".join(shlex.quote(str(worktree / f)) for f in files)
+    names = " ".join(shlex.quote(Path(f).stem) for f in files)
+    return template.replace(TESTS_PLACEHOLDER, paths).replace(NAMES_PLACEHOLDER, names)
+
+
+def _tests_template(value: Any, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError("%s: expected a non-empty command" % where)
+    command = value.strip()
+    if not any(ph in command for ph in _TESTS_PLACEHOLDERS):
+        raise ConfigError("%s: must contain %s where the test file paths go (or %s for their names without "
+                          "the extension)" % (where, TESTS_PLACEHOLDER, NAMES_PLACEHOLDER))
+    if _QUOTED_PLACEHOLDER.search(command) or _placeholder_in_quotes(command):
+        raise ConfigError("%s: remove the quotes around %s; the driver quotes the paths itself"
+                          % (where, TESTS_PLACEHOLDER))
+    return command
+
+
+def _tests_rules(value: Any) -> Tuple[Optional[str], Tuple[Tuple[str, str], ...]]:
+    """`check.tests` as (the one command, or None; the per-pattern pairs)."""
+    if value is None:
+        return None, ()
+    if isinstance(value, dict):
+        if not value:
+            raise ConfigError("check.tests: the mapping is empty; give at least one pattern and its command")
+        pairs = []
+        for pattern, command in value.items():
+            if not isinstance(pattern, str) or not pattern.strip():
+                raise ConfigError("check.tests: each key must be a file pattern such as \"*.rs\"")
+            pairs.append((pattern.strip(), _tests_template(command, "check.tests[%s]" % pattern.strip())))
+        return None, tuple(pairs)
+    return _tests_template(value, "check.tests"), ()
 
 
 @dataclass(frozen=True)
@@ -206,12 +274,7 @@ def parse(text: str) -> RepoConfig:
                                        or max_concurrent < 1):
         raise ConfigError("check.max_concurrent: expected a positive integer")
 
-    tests = _string(chk, "tests", "check.tests", None)
-    if tests is not None and TESTS_PLACEHOLDER not in tests:
-        raise ConfigError("check.tests: must contain %s where the test file paths go" % TESTS_PLACEHOLDER)
-    if tests is not None and (_QUOTED_PLACEHOLDER.search(tests) or _placeholder_in_quotes(tests)):
-        raise ConfigError("check.tests: remove the quotes around %s; the driver quotes the paths itself"
-                          % TESTS_PLACEHOLDER)
+    tests, tests_by_pattern = _tests_rules(chk.get("tests"))
 
     qst = _mapping(raw.get("questions"), "questions")
     _no_unknown(qst, _QUESTION_KEYS, "questions.")
@@ -261,7 +324,8 @@ def parse(text: str) -> RepoConfig:
                       principles=principles, soft_usd=soft, hard_usd=hard, models=models,
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
-                      check_tests=tests, questions_trust="normal" if trust == "normal" else "low",
+                      check_tests=tests, check_tests_by_pattern=tests_by_pattern,
+                      questions_trust="normal" if trust == "normal" else "low",
                       comments_trust_org_members=comments_trust)
 
 
@@ -406,6 +470,13 @@ def _qlist(values: Any) -> str:
     return "[" + ", ".join(_q(str(v)) for v in values) + "]"
 
 
+def _tests_lines(value: Any, indent: str) -> List[str]:
+    """The `tests:` key as YAML lines: one quoted command, or a block mapping of pattern to command."""
+    if isinstance(value, dict):
+        return [indent + "tests:"] + ["%s  %s: %s" % (indent, _q(str(k)), _q(str(v))) for k, v in value.items()]
+    return ["%stests: %s" % (indent, _q(str(value)))]
+
+
 def render(values: Dict[str, Any]) -> str:
     """
     The flow.yaml text for `values` (the shape `detect` returns, plus optional `merge`,
@@ -461,8 +532,10 @@ def render(values: Dict[str, Any]) -> str:
             lines += ["  max_concurrent: %d" % int(chk["max_concurrent"])]
         if chk.get("tests"):
             lines += ["  # The command that runs named test files; {files} is replaced by their paths. Lets the",
-                      "  # driver measure a flow's own spec tests by exit code.",
-                      "  tests: %s" % _q(str(chk["tests"]))]
+                      "  # driver measure a flow's own spec tests by exit code. It may also be a mapping from a",
+                      "  # file pattern to a command, one per kind of test file; {names} is the files' names",
+                      "  # without the extension, for runners that select tests by name."]
+            lines += _tests_lines(chk["tests"], "  ")
         else:
             lines += ["  # tests: <the command that runs named test files; {files} is replaced by their paths;",
                       "  #         lets the driver measure a flow's own spec tests by exit code>"]
@@ -532,9 +605,10 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     except ConfigError as exc:
         return DoctorReport(False, ("FAIL config: %s" % exc,))
     lines.append("ok   config: %s parsed" % config_file(repo_root))
-    if cfg.check_tests and any(op in cfg.check_tests for op in ("|", ";", "&&")):
-        lines.append("WARN tests: check.tests `%s` has a pipe, `;` or `&&`; a pipe or chain can hide the test "
-                     "command's exit code, so a failure may read as a pass" % cfg.check_tests)
+    for command in tests_commands(cfg):
+        if any(op in command for op in ("|", ";", "&&")):
+            lines.append("WARN tests: check.tests `%s` has a pipe, `;` or `&&`; a pipe or chain can hide the test "
+                         "command's exit code, so a failure may read as a pass" % command)
 
     ref = ""
     for candidate in ("origin/" + cfg.base, cfg.base):
@@ -561,12 +635,13 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         if cfg.install:
             steps.append(("install", cfg.install, "install"))
         if run_checks:
-            if cfg.check_tests:
+            for index, command in enumerate(tests_commands(cfg)):
                 # Run once with no files named, so a broken spec command is found before a ticket runs. It is
                 # gated with the other check runs: a runner that fails when it is given nothing to run would
                 # otherwise FAIL a healthy repo. A non-zero exit is a FAIL like any other command check, and
                 # a program that does not exist surfaces as exit 127.
-                steps.append(("tests", cfg.check_tests.replace(TESTS_PLACEHOLDER, ""), "tests"))
+                steps.append(("tests" if not index else "tests-%d" % (index + 1),
+                              fill_tests_command(command, wt, []), "tests"))
             if cfg.check_fast != cfg.check_full:
                 steps.append(("fast", cfg.check_fast, "fast check"))
             steps.append(("full", cfg.check_full, "full check"))
@@ -589,7 +664,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         shutil.rmtree(str(tmp), ignore_errors=True)
     if ok and not run_checks:
         lines.append("skip checks: the base is assumed green%s (run `doctor --checks` to prove it)"
-                     % (", and check.tests is not run" if cfg.check_tests else ""))
+                     % (", and check.tests is not run" if has_tests(cfg) else ""))
     if ok:
         lines.append("note questions.trust is %s" % ("normal" if cfg.questions_trust == "normal"
                                                        else "low (default)"))
@@ -609,7 +684,11 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         lines.append("note check.max_concurrent is %d: at most %s of this repo runs at a time on this "
                      "machine; others wait in order" % (cfg.check_max_concurrent,
                      "one check" if cfg.check_max_concurrent == 1 else "%d checks" % cfg.check_max_concurrent))
-    if ok and cfg.check_tests is None:
+    if ok and cfg.check_tests:
+        lines.append("note check.tests is one command for every test file. If this repo has tests in more than "
+                     "one language, make it a mapping from file pattern to command (`tests-command`), so a "
+                     "ticket in the other language is not measured with the wrong runner.")
+    if ok and not has_tests(cfg):
         lines.append("note check.tests is not set, so the driver cannot measure a flow's spec tests on their "
                      "own. It falls back to the fast check plus a judge call.")
     if ok and cfg.merge_method == "command":
@@ -644,3 +723,88 @@ def doctor_passed(repo_root: Path) -> bool:
         return rec.get("config_hash") == config_hash(repo_root)
     except OSError:
         return False
+
+
+# ---------------------------------------------------------------------------------------------
+# Saving a spec-test command
+# ---------------------------------------------------------------------------------------------
+
+_KEY_LINE = re.compile(r"^(\s*)([A-Za-z_][\w-]*)\s*:(.*)$")
+
+
+def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
+    """
+    Save `command` as the `check.tests` command for files matching `pattern`, in the flow.yaml in force,
+    and return that file's path. The rest of the file, comments included, is left as it is.
+
+    The new pattern goes first, so it wins over a broader one already there. A one-command
+    `check.tests` is kept as the last entry under the pattern `*`, so every other file runs as before.
+    A doctor pass that matched the file before the edit is kept: doctor never runs `check.tests`
+    without `--checks`, so this edit changes nothing it proved.
+
+    Raises ConfigError when the pattern or command is not usable, or when the file's `check:` block is
+    not written in a shape this can edit (the message says to edit it by hand).
+    """
+    pattern = pattern.strip()
+    if not pattern:
+        raise ConfigError("the file pattern is empty; give one such as \"*.rs\"")
+    command = _tests_template(command, "the command")
+    path = config_file(repo_root)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        raise ConfigError("no flow.yaml at %s (run `flow3 init`)" % path)
+    cfg = parse(text)
+    passed_before = doctor_passed(repo_root)
+
+    rules: Dict[str, str] = {pattern: command}
+    for old_pattern, old_command in cfg.check_tests_by_pattern:
+        rules.setdefault(old_pattern, old_command)
+    if cfg.check_tests:
+        rules.setdefault("*", cfg.check_tests)
+
+    lines = text.splitlines()
+    by_hand = ConfigError("could not find where to write check.tests in %s; add it by hand under `check:` as\n%s"
+                          % (path, "\n".join(_tests_lines(rules, "  "))))
+    start = next((i for i, line in enumerate(lines) if re.match(r"^check\s*:\s*(#.*)?$", line)), None)
+    if start is None:
+        raise by_hand
+    end = start + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end][:1] in (" ", "\t", "#")):
+        end += 1
+    indent = ""
+    at: Optional[int] = None
+    stop = end
+    for i in range(start + 1, end):
+        m = _KEY_LINE.match(lines[i])
+        if not m or not m.group(1):
+            continue
+        if not indent:
+            indent = m.group(1)
+        if m.group(1) == indent and m.group(2) == "tests":
+            at = i
+            stop = i + 1
+            while stop < end and lines[stop].strip() and len(lines[stop]) - len(lines[stop].lstrip()) > len(indent):
+                stop += 1
+            break
+    if not indent:
+        raise by_hand
+    block = _tests_lines(rules, indent)
+    if at is None:
+        lines[start + 1:start + 1] = block
+    else:
+        lines[at:stop] = block
+    new_text = "\n".join(lines) + "\n"
+    try:
+        after = parse(new_text)
+    except ConfigError:
+        raise by_hand
+    if after.check_tests_by_pattern != tuple(rules.items()) or after.check_full != cfg.check_full:
+        raise by_hand
+    atomic_write_text(path, new_text)
+    if passed_before:
+        doctor_file = repo_dir(repo_name(repo_root)) / "doctor.json"
+        record = read_json_object(doctor_file) or {}
+        record["config_hash"] = config_hash(repo_root)
+        atomic_write_text(doctor_file, json.dumps(record, indent=1) + "\n")
+    return path

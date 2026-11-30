@@ -15,7 +15,7 @@ card is open and picks up from the saved phase when the answers arrive.
 import json
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, prompts, questions, record, schemas, voice
+from scripts.flow3 import config, gitops, heal, prompts, questions, record, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -378,7 +378,7 @@ class _Stage:
         """The spec tests' own run (`check.tests`), else the fast check without a fixer; None with no spec tests."""
         if not self.spec_files:
             return None
-        if self.ctx.cfg.check_tests:
+        if repoconfig.has_tests(self.ctx.cfg):
             return work.run_spec_tests(self.ctx, self.spec_files)
         # Without `check.tests` the fast check stands in, and it runs the spec tests too. Its red goes to the
         # judge as a spec-test red, lint included: a lint-only red is a code problem, which the judge sends
@@ -493,7 +493,7 @@ class _Stage:
                            evidence=run.output_path or None,
                            tried=["%d judge rounds" % d["rounds"], "the fixes the judge called for"])
         failure = work.cap(run.trimmed or work.read_text(run.output_path), 8000)
-        if not ctx.cfg.check_tests and not self._names_spec(run):
+        if not repoconfig.has_tests(ctx.cfg) and not self._names_spec(run):
             # The fast check stands in for the spec run and its red names no spec test file: it is a lint or
             # type problem in the code, so a fixer takes it directly and no judge call is spent on it.
             record.journal(ctx.flow, "Unit %s: the fast check is red and names no spec test file; "
@@ -503,7 +503,7 @@ class _Stage:
             return self._diagnose(unit)
         diff = work.cap(gitops.git(["diff", d["start_head"], "HEAD"], wt))
         spec_rows = [str(t.get("behaviour")) for t in self.plan.get("test_spec") or [] if isinstance(t, dict)]
-        measured = ("the spec tests on their own" if ctx.cfg.check_tests else "the fast check, which runs them")
+        measured = ("the spec tests on their own" if repoconfig.has_tests(ctx.cfg) else "the fast check, which runs them")
         files = self._failing_specs(run)
         prompt = prompts.render("judge", spec=work.list_text(spec_rows), test_files=work.list_text(files),
                                 measured=measured, failure=failure, diff=diff)
@@ -533,6 +533,18 @@ class _Stage:
         # A crash between the verdict and that action re-judges on resume instead of losing the verdict.
         self.save()
         record.journal(ctx.flow, "Judge on unit %s (round %d): %s. %s" % (uid, d["rounds"] + 1, verdict, row["reason"]))
+        if verdict == "tests_cannot_run":
+            # Not a spec failure at all: the command did not run these tests. No fixer may touch code or
+            # tests over it, and no judge round is spent, so a resume after the config is fixed measures again.
+            raise FlowStop(
+                "config",
+                "the spec tests could not be run, so their red result says nothing about the code. The judge "
+                "said: %s The command was `%s`. No code or test was changed over it. If that command is wrong "
+                "for these files (%s), save the right one with `flow3 tests-command <pattern> '<command>' "
+                "--repo-root <project>` and resume. If the command is right and the test files are not part of "
+                "any test target, tell the flow what to do with `say` and resume."
+                % (row["reason"], run.command, ", ".join(files)),
+                evidence=run.output_path or None, tried=["one judge call; no fixer"])
         if verdict == "code_wrong":
             self._fix_code(unit, failure, "The spec tests are red. A judge found the tests are right and the code is "
                                           "wrong: %s" % row["reason"])

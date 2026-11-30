@@ -2,7 +2,7 @@
 
 The tests below were written from the ticket before the code existed. The code has now been written,
 and the driver ran {{measured}}: it is red. Nobody has tried to fix anything yet; you are the first to
-look. Read the tests, the behaviour spec, the code and the failure, and decide which of three things
+look. Read the tests, the behaviour spec, the code and the failure, and decide which of four things
 is wrong:
 
 - `code_wrong`: the test states the behaviour correctly and the code does not do it.
@@ -15,6 +15,12 @@ is wrong:
   `edit_weakens` to true if that change removes or loosens an assertion, so the test would prove less
   than it did; false if it only corrects or tightens.
 - `spec_wrong`: the spec itself contradicts the ticket or cannot be satisfied as written.
+- `tests_cannot_run`: the failure says nothing about behaviour, because the command never ran these
+  tests: the runner found no tests in the files it was given, the runner is for another language than
+  these test files, or the command itself is malformed. Use it only when no test in these files
+  started. A test that started and then failed, or a test file that does not compile because of the
+  code under test, is one of the three above. Say in `reason` what the output shows and what kind of
+  command these files need.
 
 The failure output is only a hint to where to look. Open the test files and the code yourself.
 

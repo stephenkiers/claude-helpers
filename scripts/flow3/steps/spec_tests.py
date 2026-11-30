@@ -7,7 +7,7 @@ their paths as protected. The check is not run here: the tests are meant to be r
 from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import gitops, heal, prompts, questions, record, voice
+from scripts.flow3 import gitops, heal, prompts, questions, record, repoconfig, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement, work
 from scripts.flow3.types import FlowStop, StageResult
@@ -67,8 +67,14 @@ def _prompt(ctx: Ctx, plan: Dict[str, Any], files: List[str]) -> str:
     # directions. Never units, steps, the goal, or expert advice.
     return prompts.render(
         "test_author", test_spec=_spec_text(ctx, plan), interfaces=work.interfaces_text(plan),
-        test_command=ctx.cfg.check_fast, files=work.list_text(files),
+        test_command=_how_run(ctx, files), files=work.list_text(files),
         directions=voice.directions_text(ctx.flow))
+
+
+def _how_run(ctx: Ctx, files: List[str]) -> str:
+    """What the test author is told about running tests: the commands for these files, else the fast check."""
+    commands = [c for c in dict.fromkeys(repoconfig.tests_command_for(ctx.cfg, f) for f in files) if c]
+    return "\n".join(commands) or ctx.cfg.check_fast
 
 
 def _finish(ctx: Ctx, files: List[str], commit: Optional[str], skipped: str, summary: str) -> StageResult:
@@ -95,6 +101,9 @@ def run(ctx: Ctx) -> StageResult:
     if not plan.get("test_spec"):
         reason = str(plan.get("untestable_reason") or "").strip() or "the plan has no test spec"
         return _finish(ctx, [], None, reason, "skipped, the plan says it cannot be tested: %s" % reason)
+
+    # Before a test is written: every spec test file must have a command that can run it. No model call.
+    work.require_spec_commands(ctx, files)
 
     wt = ctx.worktree
     prompt = _prompt(ctx, plan, files)
