@@ -336,5 +336,18 @@ write_tests_cfg(nt, "no-such-test-runner-xyz {files}")
 rep = repoconfig.doctor(nt)
 h.test_result("doctor FAILS when the check.tests program is missing", not rep.ok and any(x.startswith("FAIL tests:") for x in rep.lines),
               "\n".join(rep.lines))
+# -- round 2 (spec-blind author): F4 doctor runs check.tests once; F17 trust value is case-sensitive
+import tempfile as _tempfile  # noqa: E402
+cnt_dir = Path(_tempfile.mkdtemp(prefix="f4-count-")).resolve()
+(cnt_dir / "count.py").write_text("open(%r, 'a').write('x')\n" % str(cnt_dir / "runs.txt"))
+write_tests_cfg(nt, "python3 %s {files}" % (cnt_dir / "count.py"))
+repoconfig.doctor(nt)
+runs_txt = cnt_dir / "runs.txt"
+n_tests_runs = len(runs_txt.read_text()) if runs_txt.exists() else 0
+h.test_result("F4: doctor runs check.tests exactly once", n_tests_runs == 1, "runs=%d" % n_tests_runs)
+h.test_result("F17: questions.trust is exact: Normal (capitalised) is rejected",
+              raises(BASE_YAML + "questions:\n  trust: Normal\n", "questions.trust"))
+
+
 
 h.summarize_and_exit()

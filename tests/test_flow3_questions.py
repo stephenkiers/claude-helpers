@@ -685,5 +685,27 @@ script([{"role": "resolver", "label": "n2", "output": verdict("n2", "none")}])
 auto, human = questions.resolve(ctx_norm, "plan", [q("n2", "detail")])
 h.test_result("normal trust: a detail with no principle takes the recommendation",
               auto["n2"].source == "assumed" and human == [], repr((auto, human)))
+# -- round 2 (spec-blind author): F5 a worker's detail question at trust low gets a repair path
+ctx_wl = make_ctx(trust="low")
+seen_wl = []
+
+
+def fix_wl(items):
+    seen_wl.append(copy.deepcopy(items))
+    return [q("wd1", "detail")]
+
+
+script([{"role": "resolver", "output": verdict("wd1", "none")}], default={"output": verdict("wd1", "none")})
+err_wl = None
+auto_wl, human_wl = {}, []
+try:
+    auto_wl, human_wl = questions.resolve(ctx_wl, "implement", [q("wd1", "detail", context="")], repair=fix_wl)
+except Exception as exc:  # noqa: BLE001 - recorded and asserted below
+    err_wl = exc
+h.test_result("F5: at trust low an incomplete worker detail question is repaired, not a runner stop",
+              err_wl is None and len(seen_wl) == 1 and len(human_wl) == 1 and questions.card_missing(human_wl[0]) == [],
+              "err=%r repairs=%d" % (err_wl, len(seen_wl)))
+
+
 
 h.summarize_and_exit()

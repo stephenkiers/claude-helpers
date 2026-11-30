@@ -691,5 +691,54 @@ h.test_result("F4: handoff path comparison uses normalised equality",
               handoffs[0]["text"] == "src/b.py: pass the new argument to f()",
               f"done={res.kind=='done'}, handoffs={handoffs}")
 
+# -- round 2 (spec-blind author): F1 blocked or empty test edit, F6 judge round, F8 fast-fixer re-measure,
+#    F19 lint-only red without check.tests
+b = edit_box("f1-empty", OLD, [])
+res_out = outcome(b)
+h.test_result("F1: a test-edit step that changes nothing stops and no unit runs",
+              res_out != "done" and "unit-u1" not in labels(b), "%s %s" % (res_out, labels(b)))
+
+b = mkbox("f1-blocked", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits",
+           "output": blocked("human", "tests/test_old.py", "I cannot tell which assertions to keep.")},
+          w("unit-u1", "src/a.py")])
+res_out = outcome(b)
+h.test_result("F1: a blocked test-edit worker stops the stage, the test file is untouched, and no unit runs",
+              res_out != "done" and "unit-u1" not in labels(b) and b.read("tests/test_old.py") == OLD,
+              "%s %s" % (res_out, labels(b)))
+
+b = weak_box("f6-parked")
+res_park = implement.run(b.ctx)
+h.test_result("F6: a judge round is not spent while its edit waits for an answer",
+              res_park.kind == "needs_human" and b.flow.data("implement").get("rounds", 0) == 0,
+              "%s %s" % (res_park.kind, str(b.flow.data("implement").get("rounds"))))
+b.spec_results("pass")
+questions.apply_reply(b.ctx, "judge-u1: apply")
+res = implement.run(b.ctx)
+h.test_result("F6: on resume the judge's verdict is kept and the judge is not called again",
+              res.kind == "done" and len(b.flow.data("implement")["judgements"]) == 1 and labels(b).count("judge-u1") == 1,
+              "%s %s" % (res.kind, labels(b)))
+
+b = mkbox("f8-remeasure", mkplan(two=False))
+b.spec_results("pass", "fail", "fail")
+b.results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n", role="fixer"),
+          judge("code_wrong", "f returns 1"), w("fix-judged-u1-r1", "src/a.py", "x = 3\n", role="fixer")])
+kind8 = outcome(b)
+ls8 = labels(b)
+h.test_result("F8: a fast-check fixer edit is re-measured against the spec tests, so a spec test it broke reaches the judge",
+              "judge-u1" in ls8 and "fix-r1" in ls8 and ls8.index("fix-r1") < ls8.index("judge-u1")
+              and len(b.spec_runs()) >= 3, "%s %s spec_runs=%d" % (kind8, ls8, len(b.spec_runs())))
+
+b = mkbox("f19-lint-only", mkplan(two=False), spec_cmd=False)
+b.results("lint", "lint", "pass")
+b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n", role="fixer")])
+kind19 = outcome(b)
+ls19 = labels(b)
+h.test_result("F19: without check.tests a lint-only red takes the fallback, never a spec run, and ends with a result",
+              b.spec_runs() == [] and kind19 != "stop:EMPTY" and len(ls19) >= 2 and ls19[1] in ("fix-r1", "judge-u1"),
+              "%s %s" % (kind19, ls19))
+
+
 if __name__ == "__main__":
     h.summarize_and_exit()

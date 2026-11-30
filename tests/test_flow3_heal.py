@@ -1002,5 +1002,15 @@ h.test_result("every heal event is a heal with a cls and an action",
               all("cls" in e and "action" in e for b in (box, e1, w3, s2, u1, p1)
                   for e in b.flow.events() if e["kind"] == "heal"))
 
+# -- round 2 (spec-blind author): F3 an unplanned missing module is a dependency and reaches the install heal
+f3 = Box("f3-dep-install", install=True, files={"src/__init__.py": ""})
+f3.flow.set("protected", ["tests/test_new.py"])
+f3.results("specdep", "pass")
+run_f3 = heal.check(f3.ctx, "fast")
+h.test_result("F3: a missing dependency that no unit plans runs the install heal once and re-checks green",
+              run_f3.ok and f3.installs() == 1 and f3.runs() == 2,
+              "ok=%s installs=%d runs=%d" % (run_f3.ok, f3.installs(), f3.runs()))
+
+
 if __name__ == "__main__":
     h.summarize_and_exit()
