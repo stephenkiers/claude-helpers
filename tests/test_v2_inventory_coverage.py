@@ -643,9 +643,10 @@ def test_drift_check_runs_no_git():
 PINNED_STOP_CODES = frozenset({
     "assess-error", "audit-error", "audit-rejected", "auto-merge-refused", "existing-test-edit", "expected-head-mismatch",
     "gate-aborted", "gate-paused", "gh-error", "heal-cap", "hook-preflight", "ledger-error", "malformed-cap",
-    "merge-head-mismatch", "merge-held", "merge-not-built", "merge-not-merged", "north-star-preflight", "plan-test-paths",
+    "merge-head-mismatch", "merge-held", "merge-not-built", "merge-not-merged", "north-star-preflight",
+    "notification-unattributed", "plan-test-paths",
     "planned-change-breaks-test", "rebase-cap", "redo-cap", "resume-failed", "retry-cap", "run-dir-unresolved",
-    "ship-head-differs", "ship-pr-closed", "spawn-failed", "step-failed", "take-over", "test-only-plan",
+    "ship-head-differs", "ship-pr-closed", "spawn-failed", "step-failed", "subagent-gone-no-receipt", "take-over", "test-only-plan",
     "test-path-in-units", "uncarried-direction", "unknown-event", "wait-timeout", "zero-unit-plan-incomplete",
 })
 PINNED_DECISION_VALUES = frozenset({"OK", "FAILED"})
