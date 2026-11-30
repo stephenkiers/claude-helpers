@@ -27,8 +27,11 @@ CONFIG_RELPATH = ".claude/flow.yaml"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
-             "budget", "models")
-_CHECK_KEYS = ("fast", "full", "timeout_secs", "base", "per_unit", "confirm_red")
+             "budget", "models", "questions")
+_CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red")
+_QUESTION_KEYS = ("trust",)
+_TRUST = ("low", "normal")
+TESTS_PLACEHOLDER = "{files}"
 _MERGE_KEYS = ("method", "command", "pre_merge", "post_merge")
 _BUDGET_KEYS = ("soft_usd", "hard_usd")
 DEFAULT_PRINCIPLES = "docs/principles.md"
@@ -64,6 +67,12 @@ class RepoConfig:
     check_per_unit: bool = False
     # Re-run a failing check once to rule out a flaky test before a fixer is called.
     check_confirm_red: bool = True
+    # The command that runs named test files, with {files} where the paths go (absolute, shell-quoted,
+    # space-separated). With it the driver measures this flow's spec tests on their own, by exit code.
+    check_tests: Optional[str] = None
+    # low (default): a principle or a step's recommendation never answers a judgment question; it is
+    # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
+    questions_trust: str = "low"
 
 
 @dataclass(frozen=True)
@@ -157,6 +166,16 @@ def parse(text: str) -> RepoConfig:
     if not isinstance(confirm_red, bool):
         raise ConfigError("check.confirm_red: expected true or false")
 
+    tests = _string(chk, "tests", "check.tests", None)
+    if tests is not None and TESTS_PLACEHOLDER not in tests:
+        raise ConfigError("check.tests: must contain %s where the test file paths go" % TESTS_PLACEHOLDER)
+
+    qst = _mapping(raw.get("questions"), "questions")
+    _no_unknown(qst, _QUESTION_KEYS, "questions.")
+    trust = qst.get("trust", "low")
+    if trust not in _TRUST:
+        raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
+
     mrg = _mapping(raw.get("merge"), "merge")
     _no_unknown(mrg, _MERGE_KEYS, "merge.")
     method = _string(mrg, "method", "merge.method", "squash") or "squash"
@@ -192,7 +211,8 @@ def parse(text: str) -> RepoConfig:
                       pre_merge=pre, post_merge=post, protected_paths=protected,
                       principles=principles, soft_usd=soft, hard_usd=hard, models=models,
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
-                      check_per_unit=per_unit, check_confirm_red=confirm_red)
+                      check_per_unit=per_unit, check_confirm_red=confirm_red,
+                      check_tests=tests, questions_trust=str(trust))
 
 
 def external_config_file(repo_root: Path) -> Path:
