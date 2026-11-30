@@ -290,6 +290,17 @@ If this session restarts: read this file first, then continue from the first uni
     so a repo that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
     coupling is deliberate and is revisited if flow3's configuration moves. Issue #448 tracks the per-repo part
     (implemented here); #448 stays open for the machine-wide limit and watchdog.
+51. **The planners read the issue's comments, as comments (2026-11-30, from the human).** The provider
+    returns them beside the body, oldest first, hidden and empty ones dropped. The experts, the
+    synthesis and the auditor get them under their own heading, each labelled with its number, author,
+    date and whether the author is a project member (GitHub's owner, member or collaborator). The body
+    stays the ticket; a planner decides for each comment whether it changes the work and names the
+    comment it acted on. A project member's comment carries the same weight as the body, a later one
+    wins over an earlier one, and a contradiction the planner cannot settle becomes a question. A
+    comment from anyone else is information only: on a public repo anyone can comment, so it must not
+    be able to change what the ticket asks for. The newest 30 are shown and a comment is cut at 6000
+    characters. The router does not get them, and `Depends on` lines are still read from the body only.
+    Implementers and reviewers still work from the plan, so a comment reaches them only through it.
 
 ## Spend (notional USD, real model calls)
 

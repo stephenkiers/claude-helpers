@@ -32,6 +32,23 @@ class BaseMoved(ProviderError):
     """The merge was refused because base moved (or the branch no longer applies to it)."""
 
 
+# GitHub author associations that mark a commenter as part of the project.
+MEMBER_ASSOCIATIONS = ("owner", "member", "collaborator")
+
+
+@dataclass(frozen=True)
+class IssueComment:
+    """One comment left on an issue. `association` is lower case, and empty when the provider has none."""
+    author: str
+    association: str
+    created: str
+    body: str
+
+    @property
+    def from_member(self) -> bool:
+        return self.association in MEMBER_ASSOCIATIONS
+
+
 @dataclass(frozen=True)
 class Issue:
     number: int
@@ -39,6 +56,9 @@ class Issue:
     body: str
     state: str
     depends_on: Tuple[int, ...]
+    # Oldest first. Comments are kept apart from the body: the body is the ticket, comments are what
+    # people said about it afterwards.
+    comments: Tuple[IssueComment, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,7 +134,24 @@ class LocalProvider(Provider):
             deps += [int(n) for n in re.findall(r"#(\d+)", match.group(1))]
         closed = (self.data / "issues" / ("%d.closed" % number)).exists()
         return Issue(number=number, title=title, body=rest.strip("\n"),
-                     state="closed" if closed else "open", depends_on=tuple(deps))
+                     state="closed" if closed else "open", depends_on=tuple(deps),
+                     comments=self._comments(number))
+
+    def _comments(self, number: int) -> Tuple[IssueComment, ...]:
+        """Comments from the optional `<number>.comments.json`: a list of author/association/created/body."""
+        path = self.data / "issues" / ("%d.comments.json" % number)
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return ()
+        except (OSError, ValueError):
+            raise ProviderError("issue #%d: its comments file is not readable JSON" % number)
+        if not isinstance(rows, list):
+            raise ProviderError("issue #%d: its comments file must hold a list" % number)
+        return tuple(IssueComment(author=str(r.get("author") or "unknown"),
+                                  association=str(r.get("association") or "owner").lower(),
+                                  created=str(r.get("created") or ""), body=str(r.get("body") or ""))
+                     for r in rows if isinstance(r, dict) and str(r.get("body") or "").strip())
 
     def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
         with self._lock("issues"):
@@ -278,7 +315,7 @@ class GithubProvider(Provider):
                            state=str(rec.get("state") or "").lower())
 
     def get_issue(self, number: int) -> Issue:
-        rec = self._json(["issue", "view", str(number), "--json", "number,title,body,state"])
+        rec = self._json(["issue", "view", str(number), "--json", "number,title,body,state,comments"])
         if not isinstance(rec, dict):
             raise ProviderError("issue #%d: unexpected gh output" % number)
         body = str(rec.get("body") or "")
@@ -286,7 +323,25 @@ class GithubProvider(Provider):
         for match in _DEPENDS_LINE.finditer(body):
             deps += [int(n) for n in re.findall(r"#(\d+)", match.group(1))]
         return Issue(number=int(rec.get("number") or number), title=str(rec.get("title") or ""), body=body,
-                     state=str(rec.get("state") or "").lower(), depends_on=tuple(dict.fromkeys(deps)))
+                     state=str(rec.get("state") or "").lower(), depends_on=tuple(dict.fromkeys(deps)),
+                     comments=self._as_comments(rec.get("comments")))
+
+    @staticmethod
+    def _as_comments(rows: Any) -> Tuple[IssueComment, ...]:
+        """gh's `comments` field, oldest first; hidden (minimized) and empty comments are left out."""
+        out: List[IssueComment] = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or row.get("isMinimized"):
+                continue
+            text = str(row.get("body") or "")
+            if not text.strip():
+                continue
+            who = row.get("author")
+            login = who.get("login") if isinstance(who, dict) else None
+            out.append(IssueComment(author=str(login or "unknown"),
+                                    association=str(row.get("authorAssociation") or "").lower(),
+                                    created=str(row.get("createdAt") or ""), body=text))
+        return tuple(sorted(out, key=lambda c: c.created))
 
     def find_pr(self, branch: str) -> Optional[PullRequest]:
         rows = self._json(["pr", "list", "--head", branch, "--state", "all", "--limit", "20", "--json",

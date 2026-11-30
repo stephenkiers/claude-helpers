@@ -138,6 +138,34 @@ def _spec(ctx: Ctx, role: str, prompt: str, label: str, resume: Optional[str] = 
 
 # -- inputs and experts -----------------------------------------------------------------------
 
+# The newest comments are kept when an issue has more than this many, and a long comment is cut.
+MAX_COMMENTS = 30
+MAX_COMMENT_CHARS = 6000
+
+
+def comments_text(issue: Any) -> str:
+    """
+    The issue's comments as one labelled block for a planning prompt, oldest first. Each comment names its
+    author, whether they are a project member, and its date, so a planner can say which comment it acted on.
+    """
+    comments = list(getattr(issue, "comments", ()) or ())
+    if not comments:
+        return "(no comments)"
+    total = len(comments)
+    first = max(total - MAX_COMMENTS, 0)
+    parts: List[str] = []
+    if first:
+        parts.append("(%d older comments are not shown)" % first)
+    for index, c in enumerate(comments[first:], start=first + 1):
+        who = "project member" if c.from_member else "not a project member"
+        body = c.body.strip()
+        if len(body) > MAX_COMMENT_CHARS:
+            body = body[:MAX_COMMENT_CHARS] + "\n(comment cut here; it is longer)"
+        parts.append("### Comment %d of %d, by %s (%s), %s\n\n%s" % (index, total, c.author, who,
+                                                                    c.created[:10] or "date unknown", body))
+    return "\n\n".join(parts)
+
+
 def _inputs(ctx: Ctx) -> Dict[str, str]:
     issue = ctx.provider.get_issue(ctx.issue)
     goal, plist = principles.load_for(ctx)
@@ -146,6 +174,7 @@ def _inputs(ctx: Ctx) -> Dict[str, str]:
     return {
         "title": issue.title,
         "body": issue.body,
+        "comments": comments_text(issue),
         "principles": text or "(no principles recorded)",
         "file_map": common.file_map(ctx.worktree),
         "directions": directions,
@@ -196,8 +225,8 @@ def _run_experts(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     def one(name: str) -> Dict[str, Any]:
         prompt = prompts.render(
             "plan_expert", expert=name, persona=common.persona_text(entries[name]), title=inp["title"],
-            body=inp["body"], principles=inp["principles"], directions=inp["directions"],
-            file_map=inp["file_map"])
+            body=inp["body"], comments=inp["comments"], principles=inp["principles"],
+            directions=inp["directions"], file_map=inp["file_map"])
         return _output(_call(ctx, _spec(ctx, "plan_expert", prompt, name)), "%s expert" % name)
 
     failure: Optional[BaseException] = None
@@ -253,7 +282,8 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
 
 def _first_synthesis(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     prompt = prompts.render(
-        "plan_synthesis", title=inp["title"], body=inp["body"], principles=inp["principles"],
+        "plan_synthesis", title=inp["title"], body=inp["body"], comments=inp["comments"],
+        principles=inp["principles"],
         directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d))
     _take(ctx, d, _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis")), "plan synthesis")
 
@@ -330,7 +360,8 @@ def _repair_prompt(notes: str, wanted: List[Dict[str, Any]]) -> str:
 
 def _run_audit(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     prompt = prompts.render(
-        "plan_auditor", title=inp["title"], body=inp["body"], plan=_dumps(d["syn"]["plan"]),
+        "plan_auditor", title=inp["title"], body=inp["body"], comments=inp["comments"],
+        plan=_dumps(d["syn"]["plan"]),
         answers=_qa_text(d), raised=_raised_text(d), directions=inp["directions"], principles=inp["principles"])
     result = _call(ctx, _spec(ctx, "plan_auditor", prompt, "audit"))
     d["audit"] = _output(result, "plan audit")

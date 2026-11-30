@@ -94,6 +94,23 @@ h.test_result("get_issue parses fields", issue.number == 7 and issue.title == "A
               and issue.state == "open", str(issue))
 h.test_result("depends_on parsed from Depends on / Blocked by lines", issue.depends_on == (12, 13, 14),
               str(issue.depends_on))
+h.test_result("get_issue asks gh for the comments too",
+              "comments" in argv[argv.index("--json") + 1].split(","), str(argv))
+h.test_result("an issue with no comments field has no comments", issue.comments == ())
+fixture(issue_view=ok({"number": 7, "title": "Add a thing", "state": "OPEN", "body": "The ticket.", "comments": [
+    {"author": {"login": "later"}, "authorAssociation": "NONE", "createdAt": "2026-03-02T10:00:00Z", "body": "second"},
+    {"author": {"login": "owner1"}, "authorAssociation": "OWNER", "createdAt": "2026-03-01T10:00:00Z", "body": "first"},
+    {"author": {"login": "spam"}, "authorAssociation": "NONE", "createdAt": "2026-03-03T10:00:00Z", "body": "hidden",
+     "isMinimized": True},
+    {"author": None, "authorAssociation": "MEMBER", "createdAt": "2026-03-04T10:00:00Z", "body": "  "},
+    {"author": None, "authorAssociation": "COLLABORATOR", "createdAt": "2026-03-05T10:00:00Z", "body": "third"}]}))
+ic = prov.get_issue(7)
+h.test_result("comments are kept apart from the body", ic.body == "The ticket." and len(ic.comments) == 3, str(ic))
+h.test_result("comments are oldest first, hidden and empty ones dropped",
+              [c.body for c in ic.comments] == ["first", "second", "third"], str(ic.comments))
+h.test_result("a comment carries its author and whether they are a project member",
+              [(c.author, c.from_member) for c in ic.comments]
+              == [("owner1", True), ("later", False), ("unknown", True)], str(ic.comments))
 fixture(issue_view=ok({"number": 8, "title": "t", "state": "CLOSED", "body": None}))
 i8 = prov.get_issue(8)
 h.test_result("closed issue with null body", i8.state == "closed" and i8.body == "" and i8.depends_on == ())

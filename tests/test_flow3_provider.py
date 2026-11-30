@@ -93,6 +93,22 @@ h.test_result("issue parsed: title, deps, state", i2.title == "Second thing" and
 (origin / "flow3" / "issues" / "9.md").write_text("# Hand written\n\nSome text\nDepends on: #4, #5\n")
 i9 = prov.get_issue(9)
 h.test_result("hand-written issue with Depends on", i9.title == "Hand written" and i9.depends_on == (4, 5), str(i9))
+h.test_result("an issue with no comments file has no comments", i9.comments == ())
+(origin / "flow3" / "issues" / "9.comments.json").write_text(
+    '[{"author": "ann", "created": "2026-03-01", "body": "Use the short form."},'
+    ' {"author": "bob", "association": "none", "body": "Drive-by."}, {"author": "cy", "body": ""}]')
+c9 = prov.get_issue(9).comments
+h.test_result("local comments file: read in order, empty dropped, member unless it says otherwise",
+              [(c.author, c.from_member, c.body) for c in c9]
+              == [("ann", True, "Use the short form."), ("bob", False, "Drive-by.")], str(c9))
+(origin / "flow3" / "issues" / "9.comments.json").write_text("{not json")
+try:
+    prov.get_issue(9)
+    ok = False
+except ProviderError:
+    ok = True
+h.test_result("a broken comments file raises ProviderError", ok)
+(origin / "flow3" / "issues" / "9.comments.json").unlink()
 (origin / "flow3" / "issues" / "9.closed").write_text("")
 h.test_result("closed marker gives state closed", prov.get_issue(9).state == "closed")
 try:
