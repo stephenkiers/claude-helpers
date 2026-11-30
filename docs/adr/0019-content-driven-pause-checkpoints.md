@@ -357,3 +357,11 @@ This amendment supersedes the 2026-11-12 "Test-only plan" stop bullet (above). A
 - **All items declined.** A zero-unit run in which every Test changes item is declined still reports OK, with each item `OUTSTANDING`, as in #511.
 - **Parity.** The "No Round 1 work left" difference row in the parity table is closed by this amendment. `test-only-plan` is a legacy code that is never emitted.
 - **Fleet evidence.** The deterministic fleet contract test is the merge gate. One recorded fleet run is required evidence. If fleet is not runnable at ship, record `OUTSTANDING: fleet-run (fleet-not-runnable: #<blocking ticket>)` as an item instead.
+
+## Amendment (2026-11-30): the flow3 judge may apply a non-weakening spec-test edit unattended
+
+This ADR reserves "the spec was wrong" for a human. The flow3 driver (`scripts/flow3/steps/implement.py`) diverges from that in one narrow case, recorded here so the divergence is visible from the ADR:
+
+- **What diverges.** When a red spec-test measurement is judged `test_wrong` and the judge self-reports `edit_weakens: false`, the judge's edit is applied without a human, and recorded in the stage's `test_edits` and the journal.
+- **What does not.** A weakening edit, and any `spec_wrong` verdict, still go to a human card. This is not governed by `questions.trust` (PROGRESS decisions 47 and 48), so it also applies at `low`.
+- **Caveat.** The `edit_weakens` flag is the judge's own report. The merge gate lists the recorded edits so a human can overrule them there.

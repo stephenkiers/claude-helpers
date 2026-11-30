@@ -253,7 +253,8 @@ Revisit if: The type would cost more ceremony than the mistake it prevents.
 ```
 
 Principles are a lens the work is done through, not law: every use is cited, listed at the merge
-gate, and can be overruled there. `flow3 principles init` writes a starter file from a short
+gate, and can be overruled there. `Revisit if` says when a principle should be reconsidered; it never
+switches the principle off by itself, and only the human edits the file. `flow3 principles init` writes a starter file from a short
 interview (goal first), seeded with the themes in section 12.
 
 ### Learning
@@ -332,12 +333,15 @@ After the last unit the stage runs in this order:
    Test wrong, and the edit tightens or corrects without weakening: the judge's edit is applied and
    recorded, then the spec tests run again. Test wrong and the edit weakens or removes an assertion,
    or spec wrong: a `risk` question to the human, leading with the risk. There are at most two judge
-   rounds, then a `check` stop that says what the judge found.
+   rounds, then a `check` stop that says what the judge found. The judge may name the spec test files its
+   verdict is about; only spec files count, and none named means all of them. A human answer resets the
+   round count, and a resume after the cap stop starts a fresh budget.
 3. **Only when the spec tests are green does the fast check run.** A red there goes to the fixer as
    before. A blocked fixer there is a plain stop, with no route to the judge.
 
 When `check.tests` is not set, the fast check runs first without a fixer; if it is red and the flow
-has spec tests, the judge goes first in the same way. The driver never decides the route from the
+has spec tests, the judge goes first in the same way, except that a red naming no spec test file (a lint
+or type problem) goes straight to the code fixer. The driver never decides the route from the
 text of check output.
 
 The flow3 judge may apply a non-weakening `test_wrong` edit to a spec test unattended. This diverges
@@ -465,7 +469,8 @@ models: {}                   # overrides for the table in section 7
   scripts, lockfile type, an existing `.claude/project.yaml` or `repo-cache.json`, an existing
   merge script) and asking about the rest once.
 - `check.tests` lets the driver run a flow's own spec tests alone and know by exit code whether they
-  are red. `doctor` checks that the command's program exists and notes when the key is missing.
+  are red. `doctor` notes when the key is missing and, under `doctor --checks`, runs the command once with `{files}`
+  blank (a missing program shows as exit 127); without `--checks` it prints a skip note, not a warning.
 - `questions.trust` is `low` or `normal` (default `low`); section 6 says what it changes.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
   untouched base, and dry-runs the merge procedure as far as it safely can. A repo that fails doctor
