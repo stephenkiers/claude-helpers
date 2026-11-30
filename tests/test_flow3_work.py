@@ -268,5 +268,39 @@ h.test_result("interfaces_text lists signatures",
               "f(x) -> int" in work.interfaces_text({"interfaces": [{"name": "f", "signature": "f(x) -> int", "file": "src/a.py"}]}))
 h.test_result("cap cuts and says so", "cut" in work.cap("x" * 50, 10) and work.cap("x", 10) == "x")
 
+# -- round 2 (spec-blind author): F14 run_spec_tests precondition, F20 one quoted argument per spec file --
+import dataclasses  # noqa: E402
+
+
+def _raises_value(fn: Callable[[], Any]) -> bool:
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
+ARGC_OUT = TMP / "argc.out"
+ARGC = TMP / "argc.py"
+ARGC.write_text("import sys\nopen(%r, 'w').write(str(len(sys.argv) - 1))\n" % str(ARGC_OUT))
+
+f14 = Box("w-f14-notests")
+h.test_result("F14: run_spec_tests with no check.tests raises ValueError",
+              _raises_value(lambda: work.run_spec_tests(f14.ctx, ["tests/a.py"])))
+
+f14b = Box("w-f14-nofiles")
+f14b.ctx.cfg = dataclasses.replace(f14b.ctx.cfg, check_tests="python3 %s {files}" % ARGC)
+h.test_result("F14: run_spec_tests with no files raises ValueError",
+              _raises_value(lambda: work.run_spec_tests(f14b.ctx, [])))
+
+(f14b.clone / "tests").mkdir(exist_ok=True)
+(f14b.clone / "tests" / "my test.py").write_text("x = 1\n")
+ARGC_OUT.unlink(missing_ok=True)
+run20 = work.run_spec_tests(f14b.ctx, ["tests/my test.py"])
+argc20 = ARGC_OUT.read_text() if ARGC_OUT.exists() else "missing"
+h.test_result("F20: a spec file path with a space is passed as one quoted argument",
+              argc20 == "1" and run20.ok, "argc=%r ok=%s" % (argc20, run20.ok))
+
+
 if __name__ == "__main__":
     h.summarize_and_exit()

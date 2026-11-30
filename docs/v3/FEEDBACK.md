@@ -254,3 +254,26 @@ answer") and #572 ("a fixer that says it cannot fix from here is not a shortfall
 
 Note for landing: sibling branches fix/flow3-spec-test-repair and fix/flow3-plan-asks-judgment-questions
 also touch docs/v3, so check for overlap and conflicts in these files before landing this one.
+
+## 15. Third trial: the same small ticket again, stopped at implement (2026-11-29)
+
+The same small ticket in a private project, run after the fixes for entry 14. The plan asked two
+cards and the human answered them. The flow then stopped at implement, not at ship, and no review ran
+on a red tree. The stop named the failing tests, which is what entry 14 asked for.
+
+Still wrong:
+
+- **The test author again built a payload with an id the project's schema rejects**, despite the new
+  prompt text. Prompt wording alone did not hold. Addressed by PROGRESS decision 47 (the judge reads
+  the red first and corrects the test) and decision 49 (a scenario for a wrong spec test).
+- **The first fixer round changed correct code to satisfy the wrong tests**, and that commit stayed on
+  the branch. Addressed by PROGRESS decision 47 (no fixer runs while spec tests are red and unjudged).
+- **The second fixer said, correctly, that the spec test file was wrong and named the fix, but the
+  judge was never called.** The route compared the spec file's repo-relative path with the runner's
+  output, which prints paths relative to a subfolder. Addressed by PROGRESS decision 46 (spec tests
+  are measured alone by exit code and nothing routes on output text).
+- **A scope question was settled by a principle (smallest change)** and listed under "Settled without
+  you" instead of being shown as a card. Addressed by PROGRESS decision 48 (`questions.trust: low`).
+
+These are the same two families as before, a check that is red with no owner and a question that went
+to the wrong place. See HARDENING.md.

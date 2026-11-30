@@ -453,6 +453,7 @@ h.test_result("environment: a spec test importing a library that is not installe
 
 e8 = Box("env8", files={"src/__init__.py": ""})
 e8.flow.set("protected", ["tests/test_new.py"])
+e8.flow.set_data("plan", {"plan": {"units": [{"id": "u1", "files": ["src/newmod.py"]}]}})
 e8.results("speclocal", "speclocal")
 run = heal.check(e8.ctx, "fast", fixer=None, raise_on_fail=False)
 h.test_result("check-work: a spec test that cannot import the project's own unwritten module is work",
@@ -1000,6 +1001,29 @@ h.test_result("every heal stop carries a stop class from the table",
 h.test_result("every heal event is a heal with a cls and an action",
               all("cls" in e and "action" in e for b in (box, e1, w3, s2, u1, p1)
                   for e in b.flow.events() if e["kind"] == "heal"))
+
+# -- round 2 (spec-blind author): F3 an unplanned missing module is a dependency and reaches the install heal
+f3 = Box("f3-dep-install", install=True, files={"src/__init__.py": ""})
+f3.flow.set("protected", ["tests/test_new.py"])
+f3.results("specdep", "pass")
+run_f3 = heal.check(f3.ctx, "fast")
+h.test_result("F3: a missing dependency that no unit plans runs the install heal once and re-checks green",
+              run_f3.ok and f3.installs() == 1 and f3.runs() == 2,
+              "ok=%s installs=%d runs=%d" % (run_f3.ok, f3.installs(), f3.runs()))
+
+
+# -- round 3: run_once honours check.confirm_red
+ro1 = Box("runonce-confirm-off")
+ro1.results("fail", "pass")
+ro_run = heal.run_once(without_confirm(ro1), "fast", ro1.ctx.cfg.check_fast)
+h.test_result("round 3: run_once with confirm_red off runs the command once and returns the red",
+              not ro_run.ok and ro1.runs() == 1, "runs=%d" % ro1.runs())
+ro2 = Box("runonce-confirm-on")
+ro2.results("fail", "pass")
+ro_run2 = heal.run_once(ro2.ctx, "fast", ro2.ctx.cfg.check_fast)
+h.test_result("round 3: run_once with confirm_red on re-runs a red once", ro_run2.ok and ro2.runs() == 2,
+              "runs=%d" % ro2.runs())
+
 
 if __name__ == "__main__":
     h.summarize_and_exit()

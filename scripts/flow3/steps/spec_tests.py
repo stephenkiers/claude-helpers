@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from scripts.flow3 import gitops, heal, prompts, questions, record, voice
 from scripts.flow3.context import Ctx
-from scripts.flow3.steps import work
+from scripts.flow3.steps import implement, work
 from scripts.flow3.types import FlowStop, StageResult
 
 STAGE = "spec_tests"
@@ -117,7 +117,10 @@ def run(ctx: Ctx) -> StageResult:
             raise FlowStop("implement", "the test author kept asking questions instead of writing tests",
                            tried=["answered %d rounds of questions" % (rounds - 1)])
         qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
-        auto, cards = questions.resolve(ctx, STAGE, qs)
+        auto, cards = questions.resolve(
+            ctx, STAGE, qs,
+            repair=implement.worker_repair(ctx, "test_author", result.session_id, prompt, files, message,
+                                           "spec-tests-repair"))
         if cards:
             ctx.flow.set_data(STAGE, {"phase": "waiting", "session": result.session_id,
                                       "start_head": start, "rounds": rounds})

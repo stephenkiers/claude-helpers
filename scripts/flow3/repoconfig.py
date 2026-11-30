@@ -10,12 +10,13 @@ whole: the two are never merged. So a repo needs nothing checked in or ignored t
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import yaml  # type: ignore[import-untyped]
 
@@ -27,8 +28,40 @@ CONFIG_RELPATH = ".claude/flow.yaml"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
-             "budget", "models")
-_CHECK_KEYS = ("fast", "full", "timeout_secs", "base", "per_unit", "confirm_red")
+             "budget", "models", "questions")
+_CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red")
+_QUESTION_KEYS = ("trust",)
+_TRUST = ("low", "normal")
+Trust = Literal["low", "normal"]
+TESTS_PLACEHOLDER = "{files}"
+# The driver quotes the substituted paths itself, so a template that quotes the placeholder breaks them.
+_QUOTED_PLACEHOLDER = re.compile(r"""['"]\{files\}['"]""")
+
+
+def _placeholder_in_quotes(template: str) -> bool:
+    """True when {files} sits inside a single- or double-quoted span of the shell template."""
+    quote = ""
+    i = 0
+    while i < len(template):
+        ch = template[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            elif template.startswith(TESTS_PLACEHOLDER, i):
+                return True
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch in "'\"":
+            quote = ch
+        i += 1
+    return False
+
+
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _MERGE_KEYS = ("method", "command", "pre_merge", "post_merge")
 _BUDGET_KEYS = ("soft_usd", "hard_usd")
 DEFAULT_PRINCIPLES = "docs/principles.md"
@@ -64,6 +97,12 @@ class RepoConfig:
     check_per_unit: bool = False
     # Re-run a failing check once to rule out a flaky test before a fixer is called.
     check_confirm_red: bool = True
+    # The command that runs named test files, with {files} where the paths go (absolute, shell-quoted,
+    # space-separated). With it the driver measures this flow's spec tests on their own, by exit code.
+    check_tests: Optional[str] = None
+    # low (default): a principle or a step's recommendation never answers a judgment question; it is
+    # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
+    questions_trust: Trust = "low"
 
 
 @dataclass(frozen=True)
@@ -157,6 +196,19 @@ def parse(text: str) -> RepoConfig:
     if not isinstance(confirm_red, bool):
         raise ConfigError("check.confirm_red: expected true or false")
 
+    tests = _string(chk, "tests", "check.tests", None)
+    if tests is not None and TESTS_PLACEHOLDER not in tests:
+        raise ConfigError("check.tests: must contain %s where the test file paths go" % TESTS_PLACEHOLDER)
+    if tests is not None and (_QUOTED_PLACEHOLDER.search(tests) or _placeholder_in_quotes(tests)):
+        raise ConfigError("check.tests: remove the quotes around %s; the driver quotes the paths itself"
+                          % TESTS_PLACEHOLDER)
+
+    qst = _mapping(raw.get("questions"), "questions")
+    _no_unknown(qst, _QUESTION_KEYS, "questions.")
+    trust = qst.get("trust", "low")
+    if trust not in _TRUST:
+        raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
+
     mrg = _mapping(raw.get("merge"), "merge")
     _no_unknown(mrg, _MERGE_KEYS, "merge.")
     method = _string(mrg, "method", "merge.method", "squash") or "squash"
@@ -192,7 +244,8 @@ def parse(text: str) -> RepoConfig:
                       pre_merge=pre, post_merge=post, protected_paths=protected,
                       principles=principles, soft_usd=soft, hard_usd=hard, models=models,
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
-                      check_per_unit=per_unit, check_confirm_red=confirm_red)
+                      check_per_unit=per_unit, check_confirm_red=confirm_red,
+                      check_tests=tests, questions_trust="normal" if trust == "normal" else "low")
 
 
 def external_config_file(repo_root: Path) -> Path:
@@ -344,6 +397,9 @@ def render(values: Dict[str, Any]) -> str:
     chk = values.get("check") or {}
     mrg = values.get("merge") or {}
     bud = values.get("budget") or {}
+    trust_value = str((values.get("questions") or {}).get("trust") or "low")
+    if trust_value not in _TRUST:
+        raise ConfigError("questions.trust: must be low or normal, got %r" % trust_value)
     full = chk.get("full")
     fast = chk.get("fast") or full
     lines = [
@@ -382,6 +438,13 @@ def render(values: Dict[str, Any]) -> str:
                 lines += ["  %s: true" % key]
         if chk.get("confirm_red") is False:
             lines += ["  confirm_red: false"]
+        if chk.get("tests"):
+            lines += ["  # The command that runs named test files; {files} is replaced by their paths. Lets the",
+                      "  # driver measure a flow's own spec tests by exit code.",
+                      "  tests: %s" % _q(str(chk["tests"]))]
+        else:
+            lines += ["  # tests: <the command that runs named test files; {files} is replaced by their paths;",
+                      "  #         lets the driver measure a flow's own spec tests by exit code>"]
     else:
         lines += ["  # full: <command that exits 0 only when the repo is green>   (required)"]
     lines += ["  timeout_secs: %d" % int(chk.get("timeout_secs") or DEFAULT_TIMEOUT_SECS), "", "merge:",
@@ -398,6 +461,10 @@ def render(values: Dict[str, Any]) -> str:
               "budget:",
               "  soft_usd: %s" % (bud.get("soft_usd") or config.SOFT_BUDGET_USD),
               "  hard_usd: %s" % (bud.get("hard_usd") or config.HARD_BUDGET_USD),
+              "# trust: low shows every judgment question as a card, with any principle or recommendation",
+              "# as advice only; normal lets a principle settle a question it directly decides.",
+              "questions:",
+              "  trust: %s" % _q(trust_value),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
               ]
     models = values.get("models") or {}
@@ -417,6 +484,17 @@ def _last_line(text: str) -> str:
     return rows[-1][:200] if rows else ""
 
 
+def _command_program(command: str) -> str:
+    """
+    The executable a shell command starts with: the first word that is not a leading NAME=value
+    assignment, or "" when there is none. Raises ValueError when shlex cannot split the command.
+    """
+    for word in shlex.split(command):
+        if not _ASSIGNMENT.match(word):
+            return word
+    return ""
+
+
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     """
     Prove the repo's flow.yaml works: load it, find the base, make a throwaway worktree of the base,
@@ -431,6 +509,9 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     except ConfigError as exc:
         return DoctorReport(False, ("FAIL config: %s" % exc,))
     lines.append("ok   config: %s parsed" % config_file(repo_root))
+    if cfg.check_tests and any(op in cfg.check_tests for op in ("|", ";", "&&")):
+        lines.append("WARN tests: check.tests `%s` has a pipe, `;` or `&&`; a pipe or chain can hide the test "
+                     "command's exit code, so a failure may read as a pass" % cfg.check_tests)
 
     ref = ""
     for candidate in ("origin/" + cfg.base, cfg.base):
@@ -456,6 +537,10 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         steps: List[Tuple[str, str, str]] = []
         if cfg.install:
             steps.append(("install", cfg.install, "install"))
+        if cfg.check_tests:
+            # Run once with no files named, so a broken spec command is found before a ticket runs. A
+            # non-zero exit is reported like any other command check: a FAIL.
+            steps.append(("tests", cfg.check_tests.replace(TESTS_PLACEHOLDER, ""), "tests"))
         if run_checks:
             if cfg.check_fast != cfg.check_full:
                 steps.append(("fast", cfg.check_fast, "fast check"))
@@ -479,6 +564,9 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         shutil.rmtree(str(tmp), ignore_errors=True)
     if ok and not run_checks:
         lines.append("skip checks: the base is assumed green (run `doctor --checks` to prove it)")
+    if ok:
+        lines.append("note questions.trust is %s" % ("normal" if cfg.questions_trust == "normal"
+                                                       else "low (default)"))
     if ok and cfg.check_fast == cfg.check_full:
         lines.append("note check.fast is the same command as check.full, so every mid-flow check costs a "
                      "full one. Set a cheaper check.fast if the full check is slow.")
@@ -488,10 +576,19 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         if cfg.check_confirm_red:
             lines.append("note a failing mid-flow check is re-run once before a fixer is called. Set "
                          "check.confirm_red: false to skip that re-run if the check is slow.")
+    if ok and cfg.check_tests is None:
+        lines.append("note check.tests is not set, so the driver cannot measure a flow's spec tests on their "
+                     "own. It falls back to the fast check plus a judge call.")
     if ok and cfg.merge_method == "command":
         # Dry run of the merge procedure as far as is safe: the command's program must exist.
-        program = (cfg.merge_command or "").split()[0] if (cfg.merge_command or "").split() else ""
-        if program and (shutil.which(program) or (repo_root / program).exists()):
+        try:
+            program: Optional[str] = _command_program(cfg.merge_command or "")
+        except ValueError:
+            program = None
+        if program is None:
+            lines.append("WARN merge: could not read merge.command `%s` (shell quoting); its program was not checked"
+                         % cfg.merge_command)
+        elif program and (shutil.which(program) or (repo_root / program).exists()):
             lines.append("ok   merge: command `%s` found (not run)" % cfg.merge_command)
         else:
             lines.append("FAIL merge: the program for merge.command `%s` was not found" % cfg.merge_command)

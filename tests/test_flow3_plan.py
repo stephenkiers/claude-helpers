@@ -40,7 +40,7 @@ def sh(args, cwd):
 _COUNTER = [200]
 
 
-def make_ctx():
+def make_ctx(trust="normal"):
     """A sandbox repo with principles, a local-provider issue, a flow, and a ready worktree."""
     _COUNTER[0] += 1
     issue = _COUNTER[0]
@@ -51,7 +51,7 @@ def make_ctx():
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\n")
+    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
@@ -265,6 +265,13 @@ h.test_result("an auto-answered fact does not park and resumes the synthesis ses
 h.test_result("the resume prompt carries the answer", "Option B" in syn[1]["prompt"] or "README.md" in syn[1]["prompt"])
 h.test_result("the record lists the question and who decided it",
               "f1" in next((ctx.flow.path / "steps").glob("*-plan.md")).read_text())
+
+ctx = make_ctx(trust="low")
+script([router()] + experts() + [synth_asks(q("d2", "detail")), verdict("d2")])
+res = plan.run(ctx)
+batch = questions.open_batch(ctx.flow)
+h.test_result("at low trust a detail with no principle parks as a card instead of being assumed",
+              res.kind == "needs_human" and batch is not None and [c["id"] for c in batch["cards"]] == ["d2"])
 
 ctx = make_ctx()
 script([router()] + experts() + [

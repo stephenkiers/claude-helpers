@@ -55,7 +55,7 @@ runner._sleep = lambda s: None  # type: ignore[assignment]
 NICK = "North Star Nick"
 CHECK_PY = '''import glob, subprocess, sys
 bad = 0
-for f in sorted(glob.glob("tests/test_*.py")):
+for f in sys.argv[1:] or sorted(glob.glob("tests/test_*.py")):
     r = subprocess.run([sys.executable, f], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        universal_newlines=True)
     if r.returncode:
@@ -93,7 +93,8 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
     (clone / ".claude" / "flow.yaml").write_text(
-        "provider: local\ncheck:\n  full: 'python3 check.py'\n  timeout_secs: 60\n" + yaml_extra)
+        "provider: local\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
+        "  timeout_secs: 60\n" + yaml_extra)
     (clone / "check.py").write_text(CHECK_PY)
     (clone / "README.md").write_text("calculator\n")
     (clone / ".gitignore").write_text("__pycache__/\n")
@@ -249,7 +250,8 @@ t0 = time.time()
 # ---- Scenario A: the happy path -------------------------------------------------------------------
 proj, origin, REPO = make_sandbox("proj", issues=range(1, 6))
 rc, out, err = call(["init", "--repo-root", str(proj), "--force", "--set", "provider=local",
-                     "--set", "check.full=python3 check.py"])
+                     "--set", "check.full=python3 check.py", "--set", "check.tests=python3 check.py {files}",
+                     "--set", "questions.trust=normal"])
 h.test_result("A: init through the CLI", rc == 0, out + err)
 rc, out, err = call(["doctor", "--repo-root", str(proj)])
 h.test_result("A: doctor passes", rc == 0 and "passed" in out, out + err)
@@ -335,14 +337,17 @@ calls[-2 - 0:] = calls[-2:]  # keep the plan calls as they are
 for c in calls:
     if c.get("label") == "unit-u2":
         c["write_files"] = {"src/cli.py": BAD_CLI + "# ticket 3\n"}
-calls.append({"role": "fixer", "label": "fix-r1", "write_files": {"src/cli.py": CLI + "# ticket 3\n"}, "output": DONE})
+calls.append({"role": "judge", "output": {"verdict": "code_wrong", "reason": "run adds one too many",
+                                          "edit_weakens": False, "test_edit": ""}})
+calls.append({"role": "fixer", "label": "fix-judged-u2-r1", "write_files": {"src/cli.py": CLI + "# ticket 3\n"},
+              "output": DONE})
 script(calls + review_finding_calls("3")[1:])
 rc, out, err = call(["run", "3", "--repo-root", str(proj)])
 fl = flow_of(REPO, 3)
 ev = [e for e in fl.events() if e.get("kind") == "heal"]
-h.test_result("C: a red fast check after the last unit is healed by the fixer and the flow reaches the gate",
+h.test_result("C: red spec tests after the last unit go to the judge, the judged fix lands and the flow reaches the gate",
               rc == 0 and status_of(REPO, 3) == "merge_gate"
-              and any(r["label"] == "fix-r1" for r in invocations("fixer")) and any("fixer round 1" in str(e) for e in ev),
+              and any(r["label"] == "fix-judged-u2-r1" for r in invocations("fixer")) and len(invocations("judge")) == 1,
               out[-600:] + err[-600:] + str(ev)[:600])
 rc, out, err = call(["merge", "3", "--repo", REPO, "--stop", "done with this one", "--wait"])
 h.test_result("C: a human stop at the gate exits 2", rc == 2 and status_of(REPO, 3) == "stopped", out + err)

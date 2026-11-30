@@ -3,6 +3,7 @@
 Tests for scripts/flow3/steps/implement.py: units in order, the judge on a red spec test, and the
 existing-test edit rule (PLAN.md sections 7.4 and 12). Fake claude binary only.
 """
+import dataclasses
 import json
 import os
 import subprocess
@@ -24,6 +25,7 @@ os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import context, gitops, heal, questions, runner  # noqa: E402
+from scripts.flow3.types import CheckRun  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
@@ -37,21 +39,31 @@ def sh(args: List[str], cwd: Path) -> str:
                           stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
 
-CHECK_PY = '''
-import sys
+RUNNER_PY = '''
+import os, sys
 d = sys.argv[1]
-with open(d + "/runs", "a") as fh:
-    fh.write("x\\n")
+which = sys.argv[2]
+extra = sys.argv[3:]
+with open(d + "/" + which + "runs", "a") as fh:
+    fh.write(" ".join(extra) + "\\n")
 lines = []
 try:
-    lines = [x for x in open(d + "/results").read().split("\\n") if x]
+    lines = [x for x in open(d + "/" + which + "results").read().split("\\n") if x]
 except OSError:
     pass
 cur = lines.pop(0) if lines else "pass"
-open(d + "/results", "w").write("\\n".join(lines) + "\\n")
+open(d + "/" + which + "results", "w").write("\\n".join(lines) + "\\n")
 if cur == "pass":
     sys.exit(0)
-print("FAILED tests/test_a.py::test_one - assert 1 == 2")
+style = open(d + "/style").read().strip() if os.path.exists(d + "/style") else "pytest"
+if cur == "lint":
+    print("src/a.py:1:1: error E999 lint complaint")
+elif style == "bun":
+    print("\\x1b[0mpkg/tests/test_a.py:\\x1b[0m")
+    print("\\x1b[31m(fail) test_one\\x1b[0m [0.40ms]")
+    print("\\x1b[31merror\\x1b[0m: expect(received).toBe(expected)")
+else:
+    print("FAILED tests/test_a.py::test_one - assert 1 == 2")
 sys.exit(1)
 '''
 
@@ -61,13 +73,16 @@ class Box:
 
     def __init__(self, name: str, files: Optional[Dict[str, str]] = None,
                  protected: Optional[List[str]] = None, plan: Optional[Dict[str, Any]] = None,
-                 per_unit: bool = False) -> None:
+                 per_unit: bool = False, spec_cmd: bool = True) -> None:
         self.ctl = TMP / (name + "-ctl")
         self.ctl.mkdir()
-        (self.ctl / "check.py").write_text(CHECK_PY)
-        check = "python3 %s/check.py %s" % (self.ctl, self.ctl)
-        yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check,
+        (self.ctl / "check.py").write_text(RUNNER_PY)
+        check = "python3 %s/check.py %s " % (self.ctl, self.ctl)
+        # `check.py <ctl> <which>`: `which` names the result queue ("" for the fast check, "spec" for spec tests).
+        fast = check + "''"
+        yml = ["provider: local", "check:", "  fast: \"%s\"" % fast, "  full: \"%s\"" % fast,
                "  timeout_secs: 60"] + (["  per_unit: true"] if per_unit else []) + [
+               "  tests: \"%sspec {files}\"" % check] * spec_cmd + [
                "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
         if protected:
             yml.append("protected_paths: [%s]" % ", ".join(protected))
@@ -99,9 +114,19 @@ class Box:
     def results(self, *lines: str) -> None:
         (self.ctl / "results").write_text("\n".join(lines) + "\n")
 
+    def spec_results(self, *lines: str) -> None:
+        (self.ctl / "specresults").write_text("\n".join(lines) + "\n")
+
+    def style(self, name: str) -> None:
+        (self.ctl / "style").write_text(name)
+
     def runs(self) -> int:
         p = self.ctl / "runs"
-        return len(p.read_text().split()) if p.exists() else 0
+        return len(p.read_text().splitlines()) if p.exists() else 0
+
+    def spec_runs(self) -> List[str]:
+        p = self.ctl / "specruns"
+        return p.read_text().splitlines() if p.exists() else []
 
     def script(self, calls: List[Dict[str, Any]], default: Optional[Dict[str, Any]] = None) -> None:
         _counter["n"] += 1
@@ -164,10 +189,11 @@ def mkplan(two: bool = True, edits: Optional[List[Dict[str, str]]] = None) -> Di
             "untestable_reason": "", "existing_test_edits": edits or []}
 
 
-def mkbox(name: str, plan: Dict[str, Any], files: Optional[Dict[str, str]] = None, per_unit: bool = False) -> Box:
+def mkbox(name: str, plan: Dict[str, Any], files: Optional[Dict[str, str]] = None, per_unit: bool = False,
+          spec_cmd: bool = True) -> Box:
     base = {"tests/test_a.py": "def test_one():\n    assert True\n"}
     base.update(files or {})
-    b = Box(name, files=base, protected=["docs/"], plan=plan, per_unit=per_unit)
+    b = Box(name, files=base, protected=["docs/"], plan=plan, per_unit=per_unit, spec_cmd=spec_cmd)
     b.flow.set("protected", list(SPEC))
     b.flow.set_data("spec_tests", {"files": list(SPEC), "commit": None, "skipped": ""})
     return b
@@ -234,94 +260,201 @@ h.test_result("a partial unit is retried once on the stronger model",
               res.kind == "done" and len(models) == 2 and models[0] != models[1]
               and any("(partial)" in s for s in b.subjects()), str(models))
 
-# -- red check, fixers, judge, stronger fixer --------------------------------------------------
-b = mkbox("i-codewrong", mkplan(two=False))
-b.results("fail", "fail", "fail", "fail", "pass")
-b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 3\n", role="fixer"),
-          w("fix-r2", "src/a.py", "x = 4\n", role="fixer"),
-          {"role": "judge", "output": {"verdict": "code_wrong", "reason": "f returns the wrong value"}},
-          w("fix-judged-u1", "src/a.py", "x = 5\n", role="fixer")])
-res = implement.run(b.ctx)
-ls = b.launches()
-h.test_result("red check goes through two fixer rounds, the judge, and a stronger fixer to green",
-              res.kind == "done" and labels(b) == ["unit-u1", "fix-r1", "fix-r2", "judge-u1", "fix-judged-u1"],
-              str(labels(b)))
-fm = [x["model"] for x in ls if x["role"] == "fixer"]
-h.test_result("fixer round 1 is the fixer model, round 2 and the judged fix get stronger",
-              len(set(fm)) == 3 and fm[0] != fm[1] != fm[2], str(fm))
-h.test_result("the judge's verdict is recorded",
-              b.flow.data("implement")["judgements"][0]["verdict"] == "code_wrong")
-h.test_result("the judge prompt carries the spec behaviour and the failing test file",
-              "f works" in ls[3]["prompt"] and "tests/test_a.py" in ls[3]["prompt"])
+# -- the scenarios: who is wrong when the spec tests are red ------------------------------------
+# The promises, whatever the runner prints: the stage ends green, at a card with options, or at a stop
+# with a class and a reason; no fixer runs while the spec tests are red and unjudged; and nothing is
+# routed on the text of check output, so the same scenario behaves the same for two runner formats.
+FIXED_TEST = "def test_one():\n    assert 1 + 1 == 2\n"
+WEAK_TEST = "def test_one():\n    pass\n"
 
-# -- test_wrong, tightening: applied without a question ---------------------------------------
-b = mkbox("i-testwrong", mkplan(two=False))
-b.results("fail", "fail", "fail", "fail", "pass")
-TIGHT = "def test_one():\n    assert 1 + 1 == 2\n    assert True\n"
-b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 3\n", role="fixer"), w("fix-r2", "src/a.py", "x = 4\n", role="fixer"),
-          {"role": "judge", "output": {"verdict": "test_wrong", "reason": "typo in expectation",
-                                       "edit_weakens": False, "test_edit": "fix the expectation"}},
-          w("fix-test-u1", "tests/test_a.py", TIGHT, role="fixer")])
-res = implement.run(b.ctx)
-h.test_result("test_wrong that does not weaken is applied with no question",
-              res.kind == "done" and questions.open_batch(b.flow) is None and b.read("tests/test_a.py") == TIGHT,
-              str(res))
+
+def judge(verdict: str, reason: str = "because", weakens: bool = False, edit: str = "") -> Dict[str, Any]:
+    return {"role": "judge", "output": {"verdict": verdict, "reason": reason, "edit_weakens": weakens,
+                                         "test_edit": edit}}
+
+
+def fix_before_judge(ls: List[str]) -> bool:
+    """True when a check fixer (fix-r1/fix-r2) ran before the first judge call."""
+    for lab in ls:
+        if lab.startswith("judge"):
+            return False
+        if lab.startswith("fix-r"):
+            return True
+    return False
+
+
+def outcome(b: Box) -> str:
+    """How the stage ended: done, needs_human, or stop:<class>, which must carry a reason."""
+    try:
+        return implement.run(b.ctx).kind
+    except FlowStop as stop:
+        return "stop:%s" % stop.cls if stop.reason.strip() and stop.cls else "stop:EMPTY"
+
+
+def scenario(name: str, style: str, spec: List[str], fast: List[str], calls: List[Dict[str, Any]]) -> Any:
+    b = mkbox(name + "-" + style, mkplan(two=False))
+    b.style(style)
+    # a red spec measurement is confirmed by one immediate re-run (F4), so each scripted red is served twice
+    b.spec_results(*[x for r in spec for x in ([r, r] if r == "fail" else [r])])
+    b.results(*fast)
+    b.script([w("unit-u1", "src/a.py")] + calls)
+    return b, outcome(b)
+
+
+SCENARIOS = {
+    "spec test wrong, code right": (
+        ["fail", "pass"], [], [judge("test_wrong", edit="use a valid id"),
+                               w("fix-test-u1", "tests/test_a.py", FIXED_TEST, role="fixer")],
+        "done", ["unit-u1", "judge-u1", "fix-test-u1"]),
+    "code wrong, spec test right": (
+        ["fail", "pass"], [], [judge("code_wrong", "f returns 1"),
+                               w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")],
+        "done", ["unit-u1", "judge-u1", "fix-judged-u1-r1"]),
+    "both wrong": (
+        ["fail", "fail", "pass"], [], [judge("code_wrong", "f returns 1"),
+                                       w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer"),
+                                       judge("test_wrong", "the id is invalid", edit="use a valid id"),
+                                       w("fix-test-u1", "tests/test_a.py", FIXED_TEST, role="fixer")],
+        "done", ["unit-u1", "judge-u1", "fix-judged-u1-r1", "judge-u1", "fix-test-u1"]),
+    "still red after two judge rounds": (
+        ["fail", "fail", "fail"], [], [judge("code_wrong", "f returns 1"),
+                                       w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer"),
+                                       judge("code_wrong", "f still returns 1"),
+                                       w("fix-judged-u1-r2", "src/a.py", "x = 3\n", role="fixer")],
+        "stop:check", ["unit-u1", "judge-u1", "fix-judged-u1-r1", "judge-u1", "fix-judged-u1-r2"]),
+    "spec tests pass, an existing test is broken": (
+        [], ["fail", "fail", "pass"], [w("fix-r1", "src/a.py", "x = 2\n", role="fixer")],
+        "done", ["unit-u1", "fix-r1"]),
+    "spec tests pass, lint is red": (
+        [], ["lint", "lint", "pass"], [w("fix-r1", "src/a.py", "x = 2\n", role="fixer")],
+        "done", ["unit-u1", "fix-r1"]),
+    "weakening edit: a card": (
+        ["fail"], [], [judge("test_wrong", "too strict", weakens=True, edit="drop it")],
+        "needs_human", ["unit-u1", "judge-u1"]),
+    "spec wrong: a card": (
+        ["fail"], [], [judge("spec_wrong", "contradicts the ticket")],
+        "needs_human", ["unit-u1", "judge-u1"]),
+}
+results: Dict[str, Dict[str, Any]] = {}
+for style in ("pytest", "bun"):
+    for sname, (spec_r, fast_r, calls, want_kind, want_labels) in SCENARIOS.items():
+        b, kind = scenario("s-" + sname.replace(" ", "-").replace(",", "").replace(":", ""), style, spec_r, fast_r, calls)
+        ls = labels(b)
+        results.setdefault(sname, {})[style] = (kind, ls)
+        h.test_result("[%s] %s: ends %s with the expected calls" % (style, sname, want_kind),
+                      kind == want_kind and ls == want_labels, "%s %s" % (kind, ls))
+        h.test_result("[%s] %s: no fixer ran while the spec tests were red and unjudged" % (style, sname),
+                      not (spec_r and fix_before_judge(ls)), str(ls))
+        if want_kind == "needs_human":
+            card = card_of(b)
+            h.test_result("[%s] %s: the card is a risk with apply or keep options" % (style, sname),
+                          card.get("kind") == "risk" and [o["id"] for o in card.get("options", [])] == ["apply", "keep"],
+                          str(card)[:200])
+for sname, per_style in results.items():
+    h.test_result("%s: the same behaviour for both runner formats" % sname,
+                  per_style["pytest"] == per_style["bun"], str(per_style))
+
+b, kind = scenario("s-reason", "bun", ["fail", "fail", "fail"], [],
+                   SCENARIOS["still red after two judge rounds"][2])
+try:
+    implement.run(b.ctx)
+except FlowStop as stop:
+    h.test_result("the exhausted-rounds stop names the judge's last verdict and reason and what failed",
+                  "code_wrong" in stop.reason and "f still returns 1" in stop.reason and "test_one" in stop.reason
+                  and stop.cls == "check", stop.reason)
+
+b, kind = scenario("s-paths", "pytest", ["fail", "pass"], [], SCENARIOS["code wrong, spec test right"][2])
+runs = b.spec_runs()
+h.test_result("the spec tests run once per measurement (a red is confirmed by one re-run) with the absolute path of each spec file",
+              len(runs) == 3 and all(r.strip() == str(b.clone / "tests/test_a.py") for r in runs), str(runs))
+h.test_result("the judge prompt names the spec test files and the failure",
+              "tests/test_a.py" in b.launches()[1]["prompt"] and "test_one" in b.launches()[1]["prompt"])
+h.test_result("the judgement is recorded", b.flow.data("implement")["judgements"][0]["verdict"] == "code_wrong"
+              and b.flow.data("implement")["rounds"] == 1)
+
+# the judge's fix runs on a stronger model than a first-round check fixer
+b, _ = scenario("s-models", "pytest", ["fail", "pass"], [], SCENARIOS["code wrong, spec test right"][2])
+b2, _ = scenario("s-models2", "pytest", [], ["fail", "fail", "pass"], SCENARIOS["spec tests pass, lint is red"][2])
+m1 = [x["model"] for x in b.launches() if x["role"] == "fixer"]
+m2 = [x["model"] for x in b2.launches() if x["role"] == "fixer"]
+h.test_result("a judged code fix runs on a stronger model than fixer round 1", m1 and m2 and m1[0] != m2[0], "%s %s" % (m1, m2))
+
+# test_wrong that does not weaken is applied with no question and recorded
+b, _ = scenario("s-recorded", "pytest", ["fail", "pass"], [], SCENARIOS["spec test wrong, code right"][2])
 te = b.flow.data("implement")["test_edits"]
-h.test_result("the test edit is recorded as keeps_or_tightens and applied",
-              te and te[0]["verdict"] == "keeps_or_tightens" and te[0]["applied"], str(te))
+h.test_result("a non-weakening test edit is applied, with no question, and recorded as keeps_or_tightens",
+              questions.open_batch(b.flow) is None and b.read("tests/test_a.py") == FIXED_TEST
+              and te and te[0]["verdict"] == "keeps_or_tightens" and te[0]["applied"], str(te))
 
-# -- test_wrong, weakening: parks with a risk card, then apply / keep -----------------------
+# -- resume after a judge card ------------------------------------------------------------------
 def weak_box(name: str) -> Box:
     bx = mkbox(name, mkplan(two=False))
-    bx.results("fail", "fail", "fail", "fail", "pass", "pass")
-    bx.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 3\n", role="fixer"),
-               w("fix-r2", "src/a.py", "x = 4\n", role="fixer"),
-               {"role": "judge", "output": {"verdict": "test_wrong", "reason": "the assertion is too strict",
-                                            "edit_weakens": True, "test_edit": "drop the assertion"}},
-               w("fix-test-u1", "tests/test_a.py", "def test_one():\n    pass\n", role="fixer")])
+    bx.spec_results("fail", "fail")
+    bx.script([w("unit-u1", "src/a.py"), judge("test_wrong", "the assertion is too strict", weakens=True, edit="drop it"),
+               w("fix-test-u1", "tests/test_a.py", WEAK_TEST, role="fixer")])
     return bx
 
 
 b = weak_box("i-weak")
 res = implement.run(b.ctx)
 card = card_of(b) if res.kind == "needs_human" else {}
-h.test_result("a weakening test_wrong edit parks with a risk card",
-              res.kind == "needs_human" and card.get("kind") == "risk" and card.get("id") == "judge-u1", str(card)[:300])
-h.test_result("the card leads with the risk and offers apply or keep, recommending keep",
-              str(card.get("decision", "")).startswith("The edit to tests/test_a.py would weaken the test")
-              and [o["id"] for o in card.get("options", [])] == ["apply", "keep"]
-              and card.get("recommended") == "keep", str(card)[:300])
+h.test_result("a weakening test_wrong edit parks with a risk card that leads with the risk",
+              res.kind == "needs_human" and card.get("id") == "judge-u1" and card.get("recommended") == "keep"
+              and str(card.get("decision", "")).startswith("The edit to the spec tests would weaken them"), str(card)[:300])
 h.test_result("the test file is untouched while parked", b.read("tests/test_a.py") == "def test_one():\n    assert True\n")
+b.spec_results("pass")
 questions.apply_reply(b.ctx, "judge-u1: apply")
 res = implement.run(b.ctx)
-h.test_result("answering apply and re-entering applies the edit",
-              res.kind == "done" and b.read("tests/test_a.py") == "def test_one():\n    pass\n"
-              and b.flow.data("implement")["test_edits"][-1]["applied"] is True, str(res))
+h.test_result("answering apply and re-entering applies the edit and the stage goes on to green",
+              res.kind == "done" and b.read("tests/test_a.py") == WEAK_TEST
+              and b.flow.data("implement")["test_edits"][-1]["applied"] is True and labels(b) == ["unit-u1", "judge-u1", "fix-test-u1"],
+              "%s %s" % (res, labels(b)))
 
 b = weak_box("i-weak-keep")
 implement.run(b.ctx)
-b.results("fail", "fail", "fail")
+b.script([w("fix-judged-u1-r1", "src/a.py", "x = 7\n", role="fixer")])
+b.spec_results("pass")
 questions.apply_reply(b.ctx, "judge-u1: keep")
-try:
-    implement.run(b.ctx)
-    stop = None
-except FlowStop as exc:
-    stop = exc
-h.test_result("answering keep leaves the test alone and the still-red check stops",
-              b.read("tests/test_a.py") == "def test_one():\n    assert True\n"
-              and b.flow.data("implement")["test_edits"][-1]["applied"] is False and stop is not None and stop.cls == "check",
-              "%s %s" % (stop and stop.cls, stop and stop.reason))
-
-# -- spec_wrong parks -------------------------------------------------------------------------
-b = mkbox("i-specwrong", mkplan(two=False))
-b.results("fail", "fail", "fail", "fail", "pass")
-b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 3\n", role="fixer"), w("fix-r2", "src/a.py", "x = 4\n", role="fixer"),
-          {"role": "judge", "output": {"verdict": "spec_wrong", "reason": "the spec contradicts the ticket"}}])
 res = implement.run(b.ctx)
-card = card_of(b) if res.kind == "needs_human" else {}
-h.test_result("spec_wrong parks with a risk card that leads with the spec problem",
-              res.kind == "needs_human" and card.get("kind") == "risk"
-              and str(card.get("decision", "")).startswith("The spec itself looks wrong"), str(card)[:300])
+h.test_result("answering keep leaves the test alone and goes straight to a code fixer, with no second judge call",
+              res.kind == "done" and b.read("tests/test_a.py") == "def test_one():\n    assert True\n"
+              and b.flow.data("implement")["test_edits"][-1]["applied"] is False
+              and labels(b) == ["fix-judged-u1-r1"],
+              "%s %s" % (res, labels(b)))
+
+# -- no check.tests: the fast check is the measurement, still without a fixer first ----------------
+b = mkbox("i-fallback", mkplan(two=False), spec_cmd=False)
+b.results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py"), judge("code_wrong", "f returns 1"),
+          w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+res = implement.run(b.ctx)
+h.test_result("without check.tests the judge goes first on a red fast check, then the code is fixed",
+              res.kind == "done" and labels(b) == ["unit-u1", "judge-u1", "fix-judged-u1-r1"] and b.spec_runs() == [],
+              "%s %s" % (res.kind, labels(b)))
+b = mkbox("i-fallback-green", mkplan(two=False), spec_cmd=False)
+b.script([w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+h.test_result("without check.tests a green fast check needs no judge and runs once", res.kind == "done"
+              and labels(b) == ["unit-u1"] and b.runs() == 1, "%s %d" % (labels(b), b.runs()))
+
+# -- no spec tests at all: the fast check with fixers, as before ---------------------------------
+b = mkbox("i-nospec", mkplan(two=False))
+b.flow.set_data("spec_tests", {"files": [], "commit": None, "skipped": "none"})
+b.results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n", role="fixer")])
+res = implement.run(b.ctx)
+h.test_result("with no spec tests a red fast check goes straight to the fixers", res.kind == "done"
+              and labels(b) == ["unit-u1", "fix-r1"] and b.spec_runs() == [], str(labels(b)))
+
+# -- the spec run itself failing for a missing tool is an environment stop, not a judge call -------
+b = mkbox("i-spec-127", mkplan(two=False))
+(b.ctl / "specnotes").write_text("")
+b.script([w("unit-u1", "src/a.py")])
+b.flow.path  # noqa: B018 - the config below swaps the tests command for a missing binary
+b.ctx.cfg = b.ctx.cfg.__class__(**{**b.ctx.cfg.__dict__, "check_tests": "flow3-no-such-tool {files}"})
+stop = expect_stop(lambda: implement.run(b.ctx), "environment")
+h.test_result("a spec run that cannot start its tool is an environment stop with no judge",
+              stop is not None and labels(b) == ["unit-u1"], "%s %s" % (labels(b), stop))
 
 # -- the existing-test edit rule --------------------------------------------------------------
 OLD = "def test_old():\n    assert 1 == 1\n    assert 2 == 2\n"
@@ -433,10 +566,17 @@ h.test_result("checking the finished tree again runs nothing and journals the re
               and "not re-run: tree %s already passed" % tree(b)[:12] in journal(b), journal(b)[-400:])
 
 b = mkbox("i-perunit", plan3(), per_unit=True)
+b.flow.set_data("spec_tests", {"files": [], "commit": None, "skipped": "none"})
 b.script(list(THREE))
 res = implement.run(b.ctx)
-h.test_result("check.per_unit: every unit is checked as it lands, once per tree",
+h.test_result("check.per_unit without spec tests: every unit is checked as it lands, once per tree",
               res.kind == "done" and b.runs() == 3, "runs=%d" % b.runs())
+
+b = mkbox("i-perunit-spec", plan3(), per_unit=True)
+b.script(list(THREE))
+res = implement.run(b.ctx)
+h.test_result("check.per_unit with spec tests: no check mid-stage, since a red there has no owner yet",
+              res.kind == "done" and b.runs() == 1, "runs=%d" % b.runs())
 
 b = mkbox("i-onecheck-red", plan3())
 b.results("fail", "fail", "pass")
@@ -450,9 +590,7 @@ h.test_result("the one check's fixer may edit any unit's files, since any unit m
 b = mkbox("i-red-idle", mkplan(two=False))
 b.results("fail", "fail", "fail", "fail", "fail", "fail")
 b.script([w("unit-u1", "src/a.py"), {"role": "fixer", "label": "fix-r1", "output": DONE},
-          {"role": "fixer", "label": "fix-r2", "output": DONE},
-          {"role": "judge", "output": {"verdict": "code_wrong", "reason": "still wrong"}},
-          {"role": "fixer", "label": "fix-judged-u1", "output": DONE}])
+          {"role": "fixer", "label": "fix-r2", "output": DONE}])
 try:
     implement.run(b.ctx)
 except FlowStop:
@@ -506,40 +644,15 @@ h.test_result("a check fixer that needs a command run stops the stage: no round 
 h.test_result("the stage is not recorded done on a red check, so no later stage runs on it",
               b.flow.data("implement").get("phase") != "done", str(b.flow.data("implement").get("phase")))
 
-SPEC_BLOCKED = blocked("other_file", "tests/test_a.py", "The test sends an id the schema rejects.")
-b = mkbox("i-blocked-spec", mkplan(two=False))
-b.results("fail", "fail", "pass")
-FIXED = "def test_one():\n    assert 1 + 1 == 2\n"
-b.script([w("unit-u1", "src/a.py"), {"role": "fixer", "label": "fix-r1", "output": SPEC_BLOCKED},
-          {"role": "judge", "output": {"verdict": "test_wrong", "reason": "the fixture is not a valid id",
-                                       "edit_weakens": False, "test_edit": "use a real id"}},
-          w("fix-test-u1", "tests/test_a.py", FIXED, role="fixer")])
-res = implement.run(b.ctx)
-h.test_result("a fixer blocked on a red spec test sends it to the judge, and the test is corrected",
-              res.kind == "done" and labels(b) == ["unit-u1", "fix-r1", "judge-u1", "fix-test-u1"]
-              and b.read("tests/test_a.py") == FIXED and questions.open_batch(b.flow) is None,
-              "%s %s" % (labels(b), res))
-h.test_result("the journal says why a judge was called", "a judge reads them next" in journal(b), journal(b)[-300:])
-
-b = mkbox("i-blocked-spec-weak", mkplan(two=False))
-b.results("fail", "fail")
-b.script([w("unit-u1", "src/a.py"), {"role": "fixer", "label": "fix-r1", "output": SPEC_BLOCKED},
-          {"role": "judge", "output": {"verdict": "test_wrong", "reason": "too strict",
-                                       "edit_weakens": True, "test_edit": "drop the assertion"}}])
-res = implement.run(b.ctx)
-h.test_result("a weakening verdict after a blocked fixer still goes to the human as a risk card",
-              res.kind == "needs_human" and card_of(b).get("kind") == "risk", str(res))
-
-b = mkbox("i-blocked-notspec", mkplan(two=False))
-b.flow.set("protected", ["tests/test_other.py"])
-b.flow.set_data("spec_tests", {"files": ["tests/test_other.py"], "commit": None, "skipped": ""})
-b.results("fail", "fail")
-b.script([w("unit-u1", "src/a.py"),
-          {"role": "fixer", "label": "fix-r1", "output": blocked("other_file", "src/zzz.py", "The bug is elsewhere.")}])
-stop = expect_stop(lambda: implement.run(b.ctx), "implement")
-h.test_result("a blocked fixer on a red that is not this flow's spec tests stops the stage with no judge",
-              stop is not None and "src/zzz.py" in stop.reason and labels(b) == ["unit-u1", "fix-r1"],
-              "%s %s" % (labels(b), stop))
+# a blocked fixer is a plain stop whatever it names: the spec tests are green, so the red is the code's
+for tag, need, what in (("spec-file", "other_file", "tests/test_a.py"), ("source-file", "other_file", "src/zzz.py"),
+                        ("human", "human", "tests/test_a.py")):
+    b = mkbox("i-blocked-" + tag, mkplan(two=False))
+    b.results("fail", "fail", "pass")
+    b.script([w("unit-u1", "src/a.py"), {"role": "fixer", "label": "fix-r1", "output": blocked(need, what, "Cannot.")}])
+    stop = expect_stop(lambda: implement.run(b.ctx), "human" if need == "human" else "implement")
+    h.test_result("a blocked fixer naming %s is a plain stop, with no judge and no retry" % what,
+                  stop is not None and what in stop.reason and labels(b) == ["unit-u1", "fix-r1"], "%s %s" % (labels(b), stop))
 
 # -- a unit's bookkeeping question never becomes a card (#570) -----------------------------------
 OWN_Q = {"id": "own1", "question": "Which unit should own the edit to src/b.py?",
@@ -580,130 +693,106 @@ h.test_result("F4: handoff path comparison uses normalised equality",
               handoffs[0]["text"] == "src/b.py: pass the new argument to f()",
               f"done={res.kind=='done'}, handoffs={handoffs}")
 
-# -- blocked check fixer: recheck, what it names, human needs, noise, and the judged flag --------
-def run_capture(ctx: Any) -> Any:
-    """implement.run, returning (result, exception) so a stop or a card can both be asserted on."""
-    try:
-        return implement.run(ctx), None
-    except Exception as exc:
-        return None, exc
+# -- round 2 (spec-blind author): F1 blocked or empty test edit, F6 judge round, F8 fast-fixer re-measure,
+#    F19 lint-only red without check.tests
+b = mkbox("f1-empty", mkplan(two=False))
+b.spec_results("fail", "fail")
+b.script([w("unit-u1", "src/a.py"), judge("test_wrong", "the assertion is too strict", weakens=False, edit="loosen it"),
+          {"role": "fixer", "label": "fix-test-u1", "output": DONE}])
+res_out = outcome(b)
+h.test_result("F1: a judge-directed test edit that changes nothing stops the stage and records no edit",
+              res_out == "stop:check" and "fix-test-u1" in labels(b) and b.flow.data("implement")["test_edits"] == [],
+              "%s %s" % (res_out, labels(b)))
+
+b = mkbox("f1-blocked", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits",
+           "output": blocked("human", "tests/test_old.py", "I cannot tell which assertions to keep.")},
+          w("unit-u1", "src/a.py")])
+res_out = outcome(b)
+h.test_result("F1: a blocked test-edit worker stops the stage, the test file is untouched, and no unit runs",
+              res_out != "done" and "unit-u1" not in labels(b) and b.read("tests/test_old.py") == OLD,
+              "%s %s" % (res_out, labels(b)))
+
+b = weak_box("f6-parked")
+res_park = implement.run(b.ctx)
+h.test_result("F6: a judge round is not spent while its edit waits for an answer",
+              res_park.kind == "needs_human" and b.flow.data("implement").get("rounds", 0) == 0,
+              "%s %s" % (res_park.kind, str(b.flow.data("implement").get("rounds"))))
+b.spec_results("pass")
+questions.apply_reply(b.ctx, "judge-u1: apply")
+res = implement.run(b.ctx)
+h.test_result("F6: on resume the judge's verdict is kept and the judge is not called again",
+              res.kind == "done" and len(b.flow.data("implement")["judgements"]) == 1 and labels(b).count("judge-u1") == 1,
+              "%s %s" % (res.kind, labels(b)))
+
+b = mkbox("f8-remeasure", mkplan(two=False))
+b.spec_results("pass", "fail", "fail")
+b.results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n", role="fixer"),
+          judge("code_wrong", "f returns 1"), w("fix-judged-u1-r1", "src/a.py", "x = 3\n", role="fixer")])
+kind8 = outcome(b)
+ls8 = labels(b)
+h.test_result("F8: a fast-check fixer edit is re-measured against the spec tests, so a spec test it broke reaches the judge",
+              "judge-u1" in ls8 and "fix-r1" in ls8 and ls8.index("fix-r1") < ls8.index("judge-u1")
+              and len(b.spec_runs()) >= 3, "%s %s spec_runs=%d" % (kind8, ls8, len(b.spec_runs())))
+
+b = mkbox("f19-lint-only", mkplan(two=False), spec_cmd=False)
+b.results("lint", "lint", "pass")
+b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n", role="fixer")])
+kind19 = outcome(b)
+ls19 = labels(b)
+h.test_result("F19: without check.tests a lint-only red takes the fallback, never a spec run, and ends with a result",
+              b.spec_runs() == [] and kind19 != "stop:EMPTY" and len(ls19) >= 2 and ls19[1] in ("fix-r1", "judge-u1"),
+              "%s %s" % (kind19, ls19))
 
 
-def judge_calls(box: Box) -> List[str]:
-    return [x["label"] for x in box.launches() if x.get("role") == "judge"]
+# -- round 3: spec-file scope, judge-row resume, local cards, repair label
+b = mkbox("r3-scope", mkplan(two=False), files={"tests/test_b.py": "def test_two():\n    assert True\n"})
+b.flow.set_data("spec_tests", {"files": ["tests/test_a.py", "tests/test_b.py"], "commit": None, "skipped": ""})
+st3 = implement._Stage(b.ctx)
+stem_run = CheckRun(ok=False, command="x", mode="tests", exit_code=1, timed_out=False, duration_secs=0.0,
+                    tree="t", output_path="", trimmed="FAILED test_a::test_one - assert 1 == 2", reused=False)
+h.test_result("round 3: output naming only a module stem keeps every spec file in scope",
+              st3._failing_specs(stem_run) == ["tests/test_a.py", "tests/test_b.py"], str(st3._failing_specs(stem_run)))
+dotted_run = dataclasses.replace(stem_run, trimmed="FAIL tests.test_b.TestX.test_two")
+h.test_result("round 3: output naming only a dotted module keeps every spec file in scope",
+              st3._failing_specs(dotted_run) == ["tests/test_a.py", "tests/test_b.py"])
 
+b = mkbox("r3-resume-row", mkplan(two=False))
+b.flow.set_data("implement", {"phase": "units", "start_head": gitops.head_sha(b.clone), "rounds": 0,
+                              "judgements": [{"unit": "u1", "verdict": "code_wrong", "reason": "first", "files": SPEC,
+                                              "edit_weakens": False, "test_edit": "", "round": 0}]})
+b.spec_results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py"), judge("code_wrong", "second"),
+          w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+kind_r = outcome(b)
+rows_r = b.flow.data("implement")["judgements"]
+h.test_result("round 3: re-judging a round whose action never committed replaces the last row, not appends",
+              kind_r == "done" and len(rows_r) == 1 and rows_r[0]["reason"] == "second" and rows_r[0]["round"] == 0,
+              "%s %s" % (kind_r, rows_r))
 
-# a blocked fixer that changed the tree: the recheck now passes, so the stage is green, no stop
-rc_green = mkbox("i-blocked-recheck-green", mkplan(two=False))
-rc_green.results("fail", "fail", "pass")
-rc_green.script([w("unit-u1", "src/a.py"),
-                 w("fix-r1", "src/a.py", "x = 9\n",
-                   output=blocked("shell", "npm run gen", "The types are generated by a command."), role="fixer")])
-res_green, exc_green = run_capture(rc_green.ctx)
-h.test_result("a blocked check fixer whose recheck now passes proceeds as green, with no stop",
-              exc_green is None and res_green is not None and res_green.kind == "done"
-              and labels(rc_green) == ["unit-u1", "fix-r1"], "%s %s" % (labels(rc_green), exc_green))
+b = mkbox("r3-local-card", mkplan(two=False))
+lq = implement._question("lc1", "Should the test change?", "Unit u1 is finished but the spec tests are red.",
+                         "The test would be weakened.",
+                         [("apply", "Change the test", "It is edited."), ("keep", "Keep the test", "Code is fixed.")], "keep")
+lauto, lcards = questions.resolve(b.ctx, "implement", [lq], repair=implement._local_repair([lq]))
+h.test_result("round 3: a local card with only the _question fields can be shown (ticket, decision and why are filled)",
+              len(lcards) == 1 and questions.card_missing(lcards[0]) == [] and lcards[0]["decision"]
+              and lcards[0]["why"] and lcards[0]["ticket"]["title"], str(lcards))
 
-# a blocked fixer naming a source file, while a spec test is red: not sent to the judge, raises
-rc_src = mkbox("i-blocked-src-spec", mkplan(two=False))
-rc_src.results("fail", "fail")
-rc_src.script([w("unit-u1", "src/a.py"),
-               {"role": "fixer", "label": "fix-r1",
-                "output": blocked("other_file", "src/a.py", "The bug is in the source, not the test.")}])
-res_src, exc_src = run_capture(rc_src.ctx)
-h.test_result("a blocked fixer naming a source file is not sent to the judge even when a spec test is red, and raises",
-              exc_src is not None and judge_calls(rc_src) == [] and labels(rc_src) == ["unit-u1", "fix-r1"],
-              "%s %s" % (labels(rc_src), exc_src))
+b = mkbox("r3-label", mkplan(two=False))
+bad_q = question("wq1", "risk")
+bad_q["recommended"] = "zzz"
+b.script([w("unit-u1", "src/a.py", output={"status": "needs_answers", "summary": "ok", "questions": [bad_q]}),
+          {"role": "implementer", "label": "implement-unit-u1-repair", "output": {"status": "needs_answers", "summary": "restated",
+           "questions": [question("wq1", "risk")]}}], default={"output": DONE})
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+h.test_result("round 3: the implement repair resume is labelled with the stage name",
+              "implement-unit-u1-repair" in labels(b) and "unit-u1-repair" not in labels(b), str(labels(b)))
 
-# a human need is always a card, even when a spec test is the red one
-rc_human = mkbox("i-blocked-human-spec", mkplan(two=False))
-rc_human.results("fail", "fail")
-rc_human.script([w("unit-u1", "src/a.py"),
-                 {"role": "fixer", "label": "fix-r1",
-                  "output": blocked("human", "tests/test_a.py", "Which id format does the spec want?")}])
-res_human, exc_human = run_capture(rc_human.ctx)
-h.test_result("a human need from a blocked fixer is a card even when a spec test is red, and never goes to the judge",
-              judge_calls(rc_human) == [] and res_human is None and exc_human is not None
-              and getattr(exc_human, "cls", None) == "human", "%s %s %s" % (labels(rc_human), res_human, exc_human))
-
-# a spec file name in noisy output that is not a failed-test line does not count as a failing spec test
-NOISY_CHECK = '''
-import sys
-print("lint note: see tests/test_a.py for the old fixture")
-print("FAILED tests/test_b.py::test_other - assert 1 == 2")
-sys.exit(1)
-'''
-rc_noise = mkbox("i-blocked-noise", mkplan(two=False))
-(rc_noise.ctl / "check.py").write_text(NOISY_CHECK)
-rc_noise.script([w("unit-u1", "src/a.py"),
-                 {"role": "fixer", "label": "fix-r1",
-                  "output": blocked("other_file", "tests/test_a.py", "The fixture is wrong.")}])
-res_noise, exc_noise = run_capture(rc_noise.ctx)
-h.test_result("a spec file named only in noisy output, not on a failed-test line, is not judged",
-              judge_calls(rc_noise) == [] and exc_noise is not None, "%s %s" % (labels(rc_noise), exc_noise))
-
-# a unit already judged is not judged again; the same setup without the flag is judged (control)
-JUDGE_SPEC_RED = [w("unit-u1", "src/a.py"), {"role": "fixer", "label": "fix-r1", "output": SPEC_BLOCKED},
-                  {"role": "judge", "output": {"verdict": "test_wrong", "reason": "the fixture is not a valid id",
-                                               "edit_weakens": False, "test_edit": "use a real id"}}]
-rc_judged = mkbox("i-judged-already", mkplan(two=False))
-rc_judged.results("fail", "fail")
-rc_judged.flow.set_data("implement", {"phase": "units", "done_units": [], "start_head": gitops.head_sha(rc_judged.clone),
-                                      "units": {}, "judged": ["u1"]})
-rc_judged.script(list(JUDGE_SPEC_RED))
-run_capture(rc_judged.ctx)
-rc_control = mkbox("i-judged-control", mkplan(two=False))
-rc_control.results("fail", "fail")
-rc_control.script(list(JUDGE_SPEC_RED))
-run_capture(rc_control.ctx)
-h.test_result("a unit already judged is not judged again, while an unjudged unit with the same red is judged",
-              judge_calls(rc_judged) == [] and judge_calls(rc_control) == ["judge-u1"],
-              "judged=%s control=%s" % (judge_calls(rc_judged), judge_calls(rc_control)))
-
-# a human need from a blocked fixer is always a card, even when the recheck passes (green tree)
-rc_human_green = mkbox("i-blocked-human-green", mkplan(two=False))
-rc_human_green.results("fail", "fail", "pass")
-rc_human_green.script([w("unit-u1", "src/a.py"),
-                       {"role": "fixer", "label": "fix-r1",
-                        "output": blocked("human", "tests/test_a.py", "Which id format does the spec want?")}])
-res_hg, exc_hg = run_capture(rc_human_green.ctx)
-h.test_result("a human need from a blocked fixer is a card even when the recheck is green, and never goes to the judge",
-              judge_calls(rc_human_green) == [] and res_hg is None and exc_hg is not None
-              and getattr(exc_hg, "cls", None) == "human" and labels(rc_human_green) == ["unit-u1", "fix-r1"],
-              "%s %s %s" % (labels(rc_human_green), res_hg, exc_hg))
-
-# an absolute blocked.what path to a failing spec file routes to the judge
-rc_abs = mkbox("i-blocked-abs-spec", mkplan(two=False))
-rc_abs.results("fail", "fail", "pass")
-abs_spec_path = os.path.abspath(str(rc_abs.clone / "tests/test_a.py"))
-FIXED_ABS = "def test_one():\n    assert 1 + 1 == 2\n"
-rc_abs.script([w("unit-u1", "src/a.py"),
-               {"role": "fixer", "label": "fix-r1",
-                "output": blocked("other_file", abs_spec_path, "The fixture schema is wrong.")},
-               {"role": "judge", "output": {"verdict": "test_wrong", "reason": "fixture issue",
-                                            "edit_weakens": False, "test_edit": "use a real id"}},
-               w("fix-test-u1", "tests/test_a.py", FIXED_ABS, role="fixer")])
-res_abs, exc_abs = run_capture(rc_abs.ctx)
-h.test_result("a fixer blocked on a spec file with an absolute path routes to the judge and judge runs",
-              res_abs is not None and res_abs.kind == "done" and "judge-u1" in judge_calls(rc_abs)
-              and labels(rc_abs) == ["unit-u1", "fix-r1", "judge-u1", "fix-test-u1"]
-              and rc_abs.read("tests/test_a.py") == FIXED_ABS, "%s %s" % (labels(rc_abs), judge_calls(rc_abs)))
-
-# a failing test name that is not an exact match (e.g. old/tests/a.py.bak::t) does not make tests/a.py a failing spec
-MIXED_CHECK = '''
-import sys
-print("FAILED old/tests/a.py.bak::test_renamed - assert 1 == 2")
-sys.exit(1)
-'''
-rc_nomatch = mkbox("i-blocked-nomatch", mkplan(two=False))
-(rc_nomatch.ctl / "check.py").write_text(MIXED_CHECK)
-rc_nomatch.script([w("unit-u1", "src/a.py"),
-                   {"role": "fixer", "label": "fix-r1",
-                    "output": blocked("other_file", "tests/test_a.py", "The spec test file is wrong.")}])
-res_nomatch, exc_nomatch = run_capture(rc_nomatch.ctx)
-h.test_result("a failing test name that is not an exact match does not route to the judge",
-              judge_calls(rc_nomatch) == [] and res_nomatch is None and exc_nomatch is not None
-              and labels(rc_nomatch) == ["unit-u1", "fix-r1"], "%s %s" % (labels(rc_nomatch), exc_nomatch))
 
 if __name__ == "__main__":
     h.summarize_and_exit()

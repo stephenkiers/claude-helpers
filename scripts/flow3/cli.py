@@ -232,7 +232,7 @@ _LIST_KEYS = ("protected_paths", "merge.pre_merge", "merge.post_merge")
 _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
-             "merge.command")
+             "merge.command", "check.tests", "questions.trust")
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:

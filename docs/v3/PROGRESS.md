@@ -71,7 +71,7 @@ If this session restarts: read this file first, then continue from the first uni
     stops; review measurements run only commands on a read-only allowlist.
 17. **Spec tests that are red before the last unit** are expected (later units make them pass): the red
     result is recorded as deferred and only the final unit runs the fixers and the judge.
-18. **The judge gets one call per unit.** `code_wrong` gets one extra fixer a tier up; `test_wrong`
+18. **The judge gets one call per unit.** Superseded by 46/47 (2026-11-29). `code_wrong` gets one extra fixer a tier up; `test_wrong`
     that does not weaken is applied by a fixer limited to the failing test files; anything that weakens
     a test goes to the human as a risk question.
 19. **A file the edit judge does not rule on counts as weakening** (fail closed).
@@ -79,7 +79,7 @@ If this session restarts: read this file first, then continue from the first uni
     file beside it naming the holder.
 21. **The prompt is passed after `--`.** The real binary read a prompt that followed `--tools` as a
     value of that option (found by the first real sandbox run; the fake binary did not care).
-22. **A red spec test is work, not environment.** A failing check whose output names a protected spec
+22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29). A failing check whose output names a protected spec
     file is classified `check-work` even when it looks like a missing import (the module the test
     imports is the thing the units are about to write).
 23. **Spec tests go in new files only.** When the plan names a test file the base already has, the
@@ -91,7 +91,7 @@ If this session restarts: read this file first, then continue from the first uni
     paths from each finding's files; a finding with nothing left is recorded as blocked and shown open
     at the merge gate. Found by a real fleet run: the fix unit listed a spec test as both allowed and
     protected and the ticket parked on a risk card nobody could act on.
-25. **A spec test that imports a library that is not installed is a missing dependency.** Decision 22
+25. **A spec test that imports a library that is not installed is a missing dependency.** Superseded by 46/47 (2026-11-29). Decision 22
     now applies only when the missing module is the project's own (a file in the worktree or a planned
     file). The test author prompt tells the author to follow the existing tests and add no dependency.
     Found by a real run: the author wrote a `pytest` test in a sandbox without pytest, and two fixer
@@ -205,7 +205,7 @@ If this session restarts: read this file first, then continue from the first uni
     other failure detail, and keeps a shorter tail. The budget is 12,000 characters, up from 6,000.
     Before this, lines that merely contained the word "error" won, and on a noisy suite every one of
     them came from a passing test. A stop for a red check now names the failing tests.
-44. **A blocked check fixer in implement no longer lets the stage finish (amends decision 40).**
+44. **A blocked check fixer in implement no longer lets the stage finish (amends decision 40).** Superseded by 46/47 (2026-11-29) for the routing; the stage-finish rule is kept as amended there.
     Decision 40 left the red "for the merge gate", and the second trial paid for a full review of
     work whose tests did not pass. Now: when the fixer needs a file it may not edit, or a person, and
     the red names this flow's own spec tests, the judge is called at once, with no second fixer
@@ -222,6 +222,50 @@ If this session restarts: read this file first, then continue from the first uni
     assertions run is not a weakening. A `fact` question the scout cannot answer falls back to a card
     (see prompts/flow3/test_author.md). This is prompt text, so it is not enforced; decision 44 is the
     net under it.
+46. **Spec tests are measured on their own, by exit code, and nothing routes on check-output text
+    (2026-11-29).** A repo's `flow.yaml` may set `check.tests`, the command that runs named test
+    files, with `{files}` replaced by absolute, shell-quoted paths. The driver runs the flow's spec
+    tests alone and knows by exit code whether they are red. Trimmed output is shown to workers and
+    the human and never decides a route. This retires the text matching of decision 22 (a red naming a
+    spec file is work), decision 25 (the missing-library test) and the routing half of decision 44
+    (comparing a fixer's `what` with failed-test lines). That comparison failed on a third trial
+    because the runner printed paths relative to a subfolder. `doctor` checks that the command's
+    program exists and notes when the key is missing.
+47. **The judge goes before any fixer when spec tests are red (2026-11-29; amends decisions 18, 40
+    and 44).** After the last unit the spec tests run alone. If red, the judge decides first.
+    `code_wrong` gets one fixer call with the judge's reason; `test_wrong` with a non-weakening
+    correction is applied; a weakening edit or `spec_wrong` is a risk card. At most two judge rounds,
+    then a `check` stop that says what the judge found. Only when the spec tests are green does the
+    fast check run, and a blocked fixer there is a plain stop with no route to the judge. Without
+    `check.tests`, the fast check runs first with no fixer, and a red with spec tests present goes to
+    the judge first. Decision 18's rule that the judge sits after the fixers is replaced, and decision
+    40's handling of a blocked fixer no longer reaches the judge. As built: the `code_wrong` fixer runs
+    one model tier up, as in decision 18. Answering a risk card with "keep the test" leads to a second
+    judge round, and then the round cap. The spec-test run is not cached, since it costs seconds. With
+    `check.per_unit` and spec tests in the flow, no check runs before the last unit (amends decision
+    39): a red there would have no owner yet. A red caused by a missing module that is the project's
+    own file is check work for the judge or fixer, not an environment heal.
+    *Note (2026-11-29): the judge's non-weakening `test_wrong` edit is not governed by `questions.trust`
+    (decision 48). At `low` it is still applied unattended when the judge self-reports `edit_weakens: false`;
+    a weakening edit, or a spec that looks wrong, goes to a risk card. Reason: a non-weakening edit is a
+    correction toward the ticket and is recorded in `test_edits`. Caveat: this relies on the judge's own
+    `edit_weakens` self-report.*
+48. **`questions.trust: low | normal`, default `low` (2026-11-29, from the human; amends decisions
+    13, 41 and 42).** At `low`, a principle or a step's recommendation never answers a judgment
+    question: it is a card, with the principle named and shown as the recommendation. Facts are still
+    checked by a scout and driver bookkeeping (decision 41) is still never shown. Decision 13 is kept:
+    risk and purpose always go to the human. Decision 42's prompt-only rule becomes a driver rule.
+    `normal` is the resolver as PLAN.md section 6 first described it. Fewer cards is reached by
+    opting in to `normal`, not by default.
+    *Note (2026-11-29): `questions.trust` scopes only the question resolver. The judge's non-weakening
+    `test_wrong` edit is exempt (decision 47): it is applied at `low` too, when the judge self-reports
+    `edit_weakens: false`. Reason: it is a correction toward the ticket and is recorded in `test_edits`.
+    Caveat: it relies on that self-report.*
+49. **The implement stage is tested by scenarios and promises (2026-11-29).** Five fixed scenarios
+    cover it: a spec test wrong; code wrong; both wrong; an existing test broken; lint red. Each
+    asserts three promises: the stage ends green, at a card, or at a stop that names its cause; no
+    fixer runs while spec tests are red and unjudged; no routing depends on the text of check output.
+    A new special case must be added as a scenario, not as another patch to the stop table.
 
 ## Spend (notional USD, real model calls)
 
