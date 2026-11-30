@@ -30,6 +30,11 @@ _cl_probe.unpushed_state = lambda tip, merged=None, repo=None: (_cl_probe.PUSHED
 
 git.pull_ff_only = lambda remote, branch, cwd=None: (True, None)
 
+# Not about liveness: pin the ps/lsof probe so heavy machine load (probe timeouts -> UNKNOWN) can't fail it.
+from workflow import procs as _procs_probe  # noqa: E402
+_procs_probe.caller_chain = lambda runner=None: []
+_procs_probe.live_in = lambda path, caller_pids, allowed_roots=None, runner=None: _procs_probe.NOT_LIVE
+
 
 @contextmanager
 def _no_lock(main_worktree: Path):
