@@ -566,18 +566,34 @@ def _external_missing(ctx: Ctx, run: CheckRun) -> List[str]:
     return out
 
 
+def _planned_files(ctx: Ctx) -> List[str]:
+    """Every file path named by the plan's units' file lists."""
+    out: List[str] = []
+    for unit in (ctx.flow.data("plan").get("plan") or {}).get("units") or []:
+        if isinstance(unit, dict):
+            out.extend(str(f) for f in unit.get("files") or [])
+    return out
+
+
 def _local_missing_only(ctx: Ctx, run: CheckRun) -> bool:
     """
     True when the check could not import at least one module and every module it could not import is
-    this project's own and not yet written: each is named by a planned unit's file list and is not on
-    disk in the worktree. Precondition: a module the plan does not name, or one already on disk, makes
-    this False, so a genuinely missing dependency still reaches the install heal.
+    this project's own and not yet written: its dotted path is named by a planned unit's file list (as
+    a file, or as a directory holding one) and is not on disk in the worktree. Precondition: a module
+    the plan does not name, or one already on disk, makes this False, so a genuinely missing dependency
+    still reaches the install heal.
     """
-    tops = [name.split(".")[0] for name in _NO_MODULE.findall(_read_tail(run))]
-    if not tops:
+    names = _NO_MODULE.findall(_read_tail(run))
+    if not names:
         return False
-    planned = _planned_modules(ctx)
-    return all(top in planned and not _on_disk(ctx, top) for top in tops)
+    planned = _planned_files(ctx)
+    for name in names:
+        rel = name.replace(".", "/")
+        if (ctx.worktree / rel).exists() or (ctx.worktree / (rel + ".py")).exists():
+            return False
+        if not any(f == rel + ".py" or f.startswith(rel + "/") for f in planned):
+            return False
+    return True
 
 
 def _run_check(ctx: Ctx, mode: str, command: str) -> CheckRun:
