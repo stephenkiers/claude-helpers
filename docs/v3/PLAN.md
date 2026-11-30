@@ -29,7 +29,8 @@ to old layouts.
    audited later.
 3. **Facts come from the driver, not from a model's say-so.** The driver runs the check command and
    reads the exit code. The driver reads `git` for what changed. A step saying "tests pass" counts
-   for nothing.
+   for nothing. A flow's own spec tests are measured on their own, by exit code, and the driver
+   never routes on the text of check output; that text is only shown to workers and the human.
 
 Verified on this machine (Claude Code 2.1.332, subscription login, no API key):
 
@@ -138,9 +139,9 @@ Every failure is classified by `heal.py` before anything else happens:
 | `base-stale` | branch behind base, conflicts | merge base into branch; on conflict one resolver call, then check | stop `conflict` |
 | `check-flaky` | a test fails then passes on immediate re-run | re-run once (skipped when `check.confirm_red: false`); record the flaky test name | continue |
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
-| `check-work` | lint, type, or test failure caused by the change | fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
+| `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
 | `unit-shortfall` | an implementer did not finish its unit | retry once on the stronger model with the partial work kept | stop `implement` |
-| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal. A check fixer in implement that is blocked on this flow's own red spec tests: the judge reads them | stop `environment`, `implement` or `human`, naming the need and quoting the worker |
+| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
@@ -174,12 +175,19 @@ The resolver handles each question in this order and records every outcome:
 1. **Fact:** a scout call checks it and answers. A fact is never asked.
 2. **Driver:** some questions are the driver's own bookkeeping (which unit owns a file, what runs first,
    a tool a worker lacks). The driver settles these by its rules and never shows them.
-3. **Principle:** one call reads the principles files and the question. If a principle clearly
-   decides it, the answer is that principle's, cited by id. The call must also be able to say
+3. **Principle (only at `questions.trust: normal`):** one call reads the principles files and the
+   question. If a principle clearly decides it, the answer is that principle's, cited by id. The call must also be able to say
    "no principle decides this" and "a principle applies but this case looks like its `revisitIf`".
-4. **Detail with no principle:** the step's recommended option is taken and recorded as `assumed`.
+4. **Detail with no principle (only at `normal`):** the step's recommended option is taken and
+   recorded as `assumed`.
 5. **Everything else (`purpose`, `architecture`, `behaviour`, `risk`, or a `revisitIf` hit):** goes
    to the human. `risk` questions lead with the risk.
+
+`questions.trust` in the repo config is `low` (the default) or `normal`. At `low`, steps 3 and 4 do
+not answer a judgment question: it becomes a card, with the principle named and shown as the
+recommendation, or the step's own recommendation when no principle applies. Facts are still checked
+by a scout, driver bookkeeping is still never shown, and risk and purpose always go to the human.
+`normal` is the resolver exactly as written above.
 
 A principle may answer an `architecture` or `behaviour` question only when it decides it directly.
 A principle never answers a `risk` or `purpose` question. Nothing in the resolver hides a review
@@ -305,7 +313,8 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
 
 Before any implementation exists, a test author gets the test spec and interface signatures only and
 writes the tests. Blindness is structural: the code is not there to read. The driver commits the
-tests and records their paths as protected.
+tests and records their paths as protected. The tests are first run after the last unit, alone
+(section 7.4), so the driver knows by exit code whether they are red.
 
 ### 7.4 Implement
 
@@ -315,14 +324,21 @@ After each unit the driver inspects `git`: files outside the unit or inside prot
 `protected` failure; otherwise the driver commits. Then the driver runs the check (section 5 handles
 failure).
 
-A spec test still red goes to a judge call in two cases: after the heal budget is spent, and
-immediately when a check fixer returns blocked with need `other_file` whose `what` names a failing
-spec test file (parsed from the failed-test lines of the check output). A `human` need is always a
-card and is never routed to the judge. The judge's verdict is *code wrong*, *test wrong*, or
-*spec wrong*. Code wrong: one more fixer round on the stronger model. Test wrong, and the edit
-tightens or corrects without weakening: the judge's edit is applied and recorded. Test wrong and the
-edit weakens or removes an assertion, or spec wrong: a `risk` question to the human, leading with
-the risk.
+After the last unit the stage runs in this order:
+
+1. **Run the spec tests alone**, with `check.tests` (section 9). The exit code says whether they are red.
+2. **If red, the judge goes first, before any fixer.** The verdict is *code wrong*, *test wrong*, or
+   *spec wrong*. Code wrong: one fixer call with the judge's reason, then the spec tests run again.
+   Test wrong, and the edit tightens or corrects without weakening: the judge's edit is applied and
+   recorded, then the spec tests run again. Test wrong and the edit weakens or removes an assertion,
+   or spec wrong: a `risk` question to the human, leading with the risk. There are at most two judge
+   rounds, then a `check` stop that says what the judge found.
+3. **Only when the spec tests are green does the fast check run.** A red there goes to the fixer as
+   before. A blocked fixer there is a plain stop, with no route to the judge.
+
+When `check.tests` is not set, the fast check runs first without a fixer; if it is red and the flow
+has spec tests, the judge goes first in the same way. The driver never decides the route from the
+text of check output.
 
 The flow3 judge may apply a non-weakening `test_wrong` edit to a spec test unattended. This diverges
 from ADR-0019, where "spec was wrong" is reserved for a human. Weakening edits and spec-wrong verdicts
@@ -424,6 +440,7 @@ provider: github            # or: local
 install: pnpm install --frozen-lockfile
 check:
   fast: just check-minimum   # mid-flow
+  tests: pytest {files}      # runs named test files; {files} becomes absolute, shell-quoted paths
   full: just check           # at merge; the authority
   timeout_secs: 900
 merge:
@@ -433,6 +450,7 @@ merge:
   post_merge: []             # e.g. a deploy trigger; failure is a warning on a merged flow
 protected_paths: []          # never edited without a risk question (migrations, lockfiles, ...)
 principles: docs/principles.md
+questions: {trust: low}      # low (default) | normal; see section 6
 budget: {soft_usd: 15, hard_usd: 40}
 models: {}                   # overrides for the table in section 7
 ```
@@ -440,6 +458,9 @@ models: {}                   # overrides for the table in section 7
 - `flow3 init` writes this file for a repo by detecting what it can (justfile targets, package
   scripts, lockfile type, an existing `.claude/project.yaml` or `repo-cache.json`, an existing
   merge script) and asking about the rest once.
+- `check.tests` lets the driver run a flow's own spec tests alone and know by exit code whether they
+  are red. `doctor` checks that the command's program exists and notes when the key is missing.
+- `questions.trust` is `low` or `normal` (default `low`); section 6 says what it changes.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
   untouched base, and dry-runs the merge procedure as far as it safely can. A repo that fails doctor
   cannot start a flow.

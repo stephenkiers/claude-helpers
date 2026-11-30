@@ -1,8 +1,9 @@
-# Why is this test still red
+# Which side is wrong
 
-A test that was written before the code exists is still failing after the code was written and fixed
-several times. Decide which of three things is wrong, by reading the test, the behaviour spec and the
-code:
+The tests below were written from the ticket before the code existed. The code has now been written,
+and the driver ran {{measured}}: it is red. Nobody has tried to fix anything yet; you are the first to
+look. Read the tests, the behaviour spec, the code and the failure, and decide which of three things
+is wrong:
 
 - `code_wrong`: the test states the behaviour correctly and the code does not do it.
 - `test_wrong`: the code does what the spec says, and the test asserts something the spec does not
@@ -14,6 +15,8 @@ code:
   `edit_weakens` to true if that change removes or loosens an assertion, so the test would prove less
   than it did; false if it only corrects or tightens.
 - `spec_wrong`: the spec itself contradicts the ticket or cannot be satisfied as written.
+
+The failure output is only a hint to where to look. Open the test files and the code yourself.
 
 If you are unsure whether an edit weakens the test, say it does.
 

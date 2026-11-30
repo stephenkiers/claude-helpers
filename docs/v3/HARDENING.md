@@ -1,6 +1,6 @@
 # Flow v3: why it keeps breaking, and the plan to harden it
 
-Status: a plan waiting for the human's approval. No driver code has changed.
+Status: adopted 2026-11-29; decisions 46 to 49 in PROGRESS.md.
 
 ## 1. What v3 is supposed to be
 

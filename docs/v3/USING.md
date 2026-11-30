@@ -27,9 +27,30 @@ and `check.base: true` in `flow.yaml` runs the fast check on the base at the sta
 check runs at the merge gate. `principles init` asks for a goal and themes and writes
 the starter principles the experts read.
 
+Two keys shape how the implement stage and the cards behave:
+
+```yaml
+check:
+  fast: just check-minimum
+  tests: pytest {files}     # runs named test files; {files} becomes absolute, shell-quoted paths
+questions:
+  trust: low                # low (default) | normal
+```
+
+`check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
+red; `doctor` checks the command's program exists and notes when the key is missing. Without it the driver
+falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
+principle or a step's recommendation never answers a judgment question: you get a card, with the principle
+named and shown as the recommendation. Expect more cards than before. Facts are still checked for you and
+the driver's own bookkeeping is still never shown. Set `normal` once you trust the answers it would have
+taken. When a spec test turned out to be wrong and the judge corrected it, the journal carries a judge note
+with the verdict and the edit; a correction that would weaken the test is a card instead.
+
 The fast check runs once after the last unit of implement and once after the fixes, not after every unit;
 `check.per_unit: true` in `flow.yaml` brings the per-unit run back, which is only worth it when the fast check
-is cheap. A check is never run twice on the same tree: a result, green or red, is reused, and the journal says
+is cheap. When the flow has spec tests, `check.per_unit` does nothing before the last unit, because a red there
+could be a spec test waiting for a later unit. A check is never run twice on the same tree: a result, green
+or red, is reused, and the journal says
 which tree it was keyed on. The one exception is a fresh red, which is run once more before a fixer is paid
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.

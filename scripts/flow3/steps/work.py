@@ -10,10 +10,11 @@ a card is open, and resume the worker with `resume_worker`. After the answers ar
 `check_unit` to run the check for the finished unit.
 """
 
+import shlex
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import config, heal, prompts, schemas, voice
+from scripts.flow3 import config, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.types import CallResult, CallSpec, CheckRun
 
@@ -101,14 +102,24 @@ def check_unit_or_blocked(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail:
     """
     check_unit with a blocked check fixer handled in one place. A fixer that reports it cannot finish
     from here is not retried: the red check is returned as it stands (never raised), together with the
-    Blocked that ended the fixing. The caller decides what the red means: implement sends a red spec
-    test to the judge and otherwise raises the Blocked; fix leaves the finding open.
+    Blocked that ended the fixing. The caller decides what the red means: implement raises the Blocked
+    as a plain stop; fix leaves the finding open.
     """
     run, blocked = guard_blocked(check_unit, ctx, fixer_allowed, raise_on_fail=raise_on_fail,
                                  use_fixer=use_fixer)
     if blocked is not None:
         run = heal.check(ctx, "fast", fixer=None, raise_on_fail=False)
     return cast(CheckRun, run), blocked
+
+
+def run_spec_tests(ctx: Ctx, files: Sequence[str]) -> CheckRun:
+    """
+    Run `check.tests` on the flow's spec test files alone: the placeholder becomes their absolute,
+    quoted paths, and the exit code is the answer. The caller must know `check.tests` is set.
+    """
+    template = ctx.cfg.check_tests or ""
+    paths = " ".join(shlex.quote(str(ctx.worktree / f)) for f in files)
+    return heal.run_once(ctx, "tests", template.replace(repoconfig.TESTS_PLACEHOLDER, paths))
 
 
 def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, message: str,

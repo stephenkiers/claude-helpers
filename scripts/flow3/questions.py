@@ -12,6 +12,10 @@ Steps do not ask the human. They return questions, and `resolve` decides who ans
 5. everything else goes to the human on a self-contained card, and only if every option on it is
    one the driver can carry out.
 
+At `questions.trust: low` (the default) steps 3 and 4 never answer a judgment question: a principle
+that decides it, and a detail's recommendation, are shown on the card instead, and the human
+approves or overrules. Facts, the driver's own bookkeeping, risk and purpose are unchanged.
+
 Every outcome is recorded: a decision file, a row in the repo's decision log, and a journal line.
 """
 
@@ -126,7 +130,8 @@ def _principle_view(p: Principle) -> Dict[str, str]:
 def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
                bearing: Optional[List[Dict[str, str]]] = None,
                revisit: Optional[Dict[str, str]] = None,
-               purpose: Optional[str] = None) -> Dict[str, Any]:
+               purpose: Optional[str] = None,
+               principle_pick: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """A question card that stands on its own for someone who has forgotten the ticket."""
     recommended = str(question.get("recommended") or "")
     context = str(question.get("context") or "")
@@ -161,6 +166,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "while_waiting": "This ticket is parked at %s; other tickets continue." % stage,
         "risk": str(question.get("risk") or ""),
         "revisit": dict(revisit) if revisit else None,
+        "principle_pick": dict(principle_pick) if principle_pick else None,
         "themes": themes,
         "status": "open",
         "answer": None,
@@ -247,6 +253,8 @@ class _Outcome:
     answer: Optional[Answer] = None
     bearing: List[Dict[str, str]] = dataclasses.field(default_factory=list)
     revisit: Optional[Dict[str, str]] = None
+    # At low trust: the option a deciding principle points to, shown on the card and never applied.
+    principle_pick: Optional[Dict[str, str]] = None
 
 
 def _assume(q: Dict[str, Any], reason: str) -> Optional[Answer]:
@@ -376,12 +384,17 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
         opt = _option(q, str(verdict.get("option_id") or ""))
         if principle is not None and outcome == "decides" and opt is not None:
             out.bearing = [_principle_view(principle)]
+            if ctx.cfg.questions_trust == "low":
+                # Trust has not been earned yet: the principle is advice on the card, not an answer.
+                out.principle_pick = {"principle_id": pid, "option_id": str(opt["id"]),
+                                      "reason": str(verdict.get("reason") or principle.statement)}
+                return out
             out.answer = Answer(str(q["id"]), str(opt["id"]), str(opt.get("label") or ""), "principle",
                                 principle_id=pid,
                                 reason="; ".join(p for p in (principle.statement, str(verdict.get("reason") or "")) if p))
             assert kind not in NEVER_BY_PRINCIPLE, "a principle answered a %s question" % kind
             return out
-    if kind == "detail":
+    if kind == "detail" and ctx.cfg.questions_trust != "low":
         out.answer = _assume(q, "a detail no principle decides; the step's recommended option was taken")
     return out
 
@@ -456,7 +469,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     purpose = _purpose(ctx)
 
     def card_of(o: _Outcome) -> Dict[str, Any]:
-        card = build_card(ctx, stage, o.question, o.bearing, o.revisit, purpose)
+        card = build_card(ctx, stage, o.question, o.bearing, o.revisit, purpose, o.principle_pick)
         card["glossary"] = _glossary(card, owner)
         return card
 
@@ -543,7 +556,13 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
     if revisit:
         lines += ["", "**A principle applies but this may be the exception:** %s. %s"
                   % (revisit.get("principle_id"), revisit.get("why"))]
-    lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), card.get("while_waiting", "")), ""]
+    lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), card.get("while_waiting", ""))]
+    pick = card.get("principle_pick")
+    if pick:
+        lines.append("Principle %s points to option `%s`: %s. Nothing is applied until you answer."
+                     % (pick.get("principle_id"), pick.get("option_id"),
+                        str(pick.get("reason") or "").strip().rstrip(".")))
+    lines.append("")
     return lines
 
 

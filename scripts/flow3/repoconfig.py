@@ -402,6 +402,13 @@ def render(values: Dict[str, Any]) -> str:
                 lines += ["  %s: true" % key]
         if chk.get("confirm_red") is False:
             lines += ["  confirm_red: false"]
+        if chk.get("tests"):
+            lines += ["  # The command that runs named test files; {files} is replaced by their paths. Lets the",
+                      "  # driver measure a flow's own spec tests by exit code.",
+                      "  tests: %s" % _q(str(chk["tests"]))]
+        else:
+            lines += ["  # tests: <the command that runs named test files; {files} is replaced by their paths;",
+                      "  #         lets the driver measure a flow's own spec tests by exit code>"]
     else:
         lines += ["  # full: <command that exits 0 only when the repo is green>   (required)"]
     lines += ["  timeout_secs: %d" % int(chk.get("timeout_secs") or DEFAULT_TIMEOUT_SECS), "", "merge:",
@@ -418,6 +425,10 @@ def render(values: Dict[str, Any]) -> str:
               "budget:",
               "  soft_usd: %s" % (bud.get("soft_usd") or config.SOFT_BUDGET_USD),
               "  hard_usd: %s" % (bud.get("hard_usd") or config.HARD_BUDGET_USD),
+              "# trust: low shows every judgment question as a card, with any principle or recommendation",
+              "# as advice only; normal lets a principle settle a question it directly decides.",
+              "questions:",
+              "  trust: %s" % _q(str((values.get("questions") or {}).get("trust") or "low")),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
               ]
     models = values.get("models") or {}
@@ -508,6 +519,18 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         if cfg.check_confirm_red:
             lines.append("note a failing mid-flow check is re-run once before a fixer is called. Set "
                          "check.confirm_red: false to skip that re-run if the check is slow.")
+    if ok and cfg.check_tests is None:
+        lines.append("note check.tests is not set, so the driver cannot measure a flow's spec tests on their "
+                     "own. It falls back to the fast check plus a judge call.")
+    elif ok and cfg.check_tests is not None:
+        # Dry run, as for merge.command: the program must resolve. The tests are not run here.
+        words = cfg.check_tests.split()
+        program = words[0] if words else ""
+        if program and (shutil.which(program) or (repo_root / program).exists()):
+            lines.append("ok   tests: command `%s` found (not run)" % cfg.check_tests)
+        else:
+            lines.append("FAIL tests: the program for check.tests `%s` was not found" % cfg.check_tests)
+            ok = False
     if ok and cfg.merge_method == "command":
         # Dry run of the merge procedure as far as is safe: the command's program must exist.
         program = (cfg.merge_command or "").split()[0] if (cfg.merge_command or "").split() else ""

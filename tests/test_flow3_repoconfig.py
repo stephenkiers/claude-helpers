@@ -187,6 +187,26 @@ sh(["git", "remote", "add", "origin", "https://x.example/a/..git"], plain)
 h.test_result("repo_name is always one safe component", "/" not in repoconfig.repo_name(plain)
               and repoconfig.repo_name(plain) not in ("", ".", ".."))
 
+# check.tests and questions.trust
+BASE_YAML = 'provider: local\ncheck:\n  full: "true"\n'
+t = repoconfig.parse(BASE_YAML)
+h.test_result("check.tests defaults to None and questions.trust to low", t.check_tests is None and t.questions_trust == "low")
+t = repoconfig.parse('provider: local\ncheck:\n  full: "true"\n  tests: "pytest {files}"\nquestions:\n  trust: normal\n')
+h.test_result("check.tests and questions.trust parse", t.check_tests == "pytest {files}" and t.questions_trust == "normal")
+h.test_result("check.tests without {files} is rejected",
+              raises('provider: local\ncheck:\n  full: "true"\n  tests: "pytest"\n', "check.tests"))
+h.test_result("questions.trust must be low or normal", raises(BASE_YAML + "questions:\n  trust: high\n", "questions.trust"))
+h.test_result("an unknown questions key is rejected", raises(BASE_YAML + "questions:\n  mode: x\n", "questions"))
+text = repoconfig.render({"check": {"full": "just check", "tests": "pytest -q {files}"}, "questions": {"trust": "normal"}})
+rt = repoconfig.parse(text)
+h.test_result("template round trip keeps check.tests and questions.trust",
+              rt.check_tests == "pytest -q {files}" and rt.questions_trust == "normal", text)
+text = repoconfig.render({"check": {"full": "just check"}})
+rt = repoconfig.parse(text)
+h.test_result("template without tests: commented example, trust low",
+              rt.check_tests is None and rt.questions_trust == "low" and "# tests:" in text and "trust: \"low\"" in text
+              and "lets the driver measure" in text, text)
+
 # doctor
 def write_cfg(repo, check, extra=""):
     p = repo / ".claude" / "flow.yaml"
@@ -292,5 +312,29 @@ sh(["git", "commit", "-q", "-m", "t"], slow)
 sh(["git", "push", "-q", "origin", "main"], slow)
 rep = repoconfig.doctor(slow, run_checks=True)
 h.test_result("doctor --checks fails on a timed-out check", not rep.ok and any("timed out" in x for x in rep.lines), "\n".join(rep.lines))
+
+# doctor and check.tests
+nt, _ = make_repo("notests", {"ok.txt": "yes\n"})
+write_cfg(nt, "true")
+rep = repoconfig.doctor(nt)
+h.test_result("doctor notes that check.tests is missing", rep.ok and any(x.startswith("note check.tests is not set") for x in rep.lines),
+              "\n".join(rep.lines))
+
+
+def write_tests_cfg(repo, tests):
+    (repo / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: "%s"\n' % tests)
+    sh(["git", "add", "-A"], repo)
+    sh(["git", "commit", "-q", "-m", "cfg2"], repo)
+    sh(["git", "push", "-q", "origin", "main"], repo)
+
+
+write_tests_cfg(nt, "sh -c {files}")
+rep = repoconfig.doctor(nt)
+h.test_result("doctor ok when the check.tests program resolves", rep.ok and any(x.startswith("ok   tests:") for x in rep.lines)
+              and not any("check.tests is not set" in x for x in rep.lines), "\n".join(rep.lines))
+write_tests_cfg(nt, "no-such-test-runner-xyz {files}")
+rep = repoconfig.doctor(nt)
+h.test_result("doctor FAILS when the check.tests program is missing", not rep.ok and any(x.startswith("FAIL tests:") for x in rep.lines),
+              "\n".join(rep.lines))
 
 h.summarize_and_exit()

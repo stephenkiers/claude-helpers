@@ -36,7 +36,7 @@ def sh(args, cwd):
 _COUNTER = [0]
 
 
-def make_ctx(with_principles=True, title="Questions ticket"):
+def make_ctx(with_principles=True, title="Questions ticket", trust="normal"):
     """A sandbox repo (bare origin + clone), a local-provider issue, a flow, and its Ctx."""
     _COUNTER[0] += 1
     issue = _COUNTER[0]
@@ -47,7 +47,7 @@ def make_ctx(with_principles=True, title="Questions ticket"):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\n")
+    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
     (clone / "README.md").write_text("hi\n")
     if with_principles:
         (clone / "docs").mkdir()
@@ -626,5 +626,64 @@ settled = auto.get("own_vocab") is not None and auto["own_vocab"].source == "dri
 h.test_result("F3: ownership questions settled by driver are not marked for human review",
               settled and human == [],
               f"settled={settled}, human={human}")
+
+# ---- low trust (the default): judgment questions always reach the human as cards ---------------
+
+ctx_low = make_ctx(trust="low")
+script([{"role": "resolver", "label": "l1", "output": verdict("l1", "decides", "P-x", "b", "reuse fits")}])
+auto, human = questions.resolve(ctx_low, "plan", [q("l1", "architecture")])
+card = human[0] if human else {}
+md = (ctx_low.flow.path / "questions.md").read_text()
+h.test_result("low trust: a deciding principle becomes a card, not an answer, and is shown",
+              auto == {} and [c["id"] for c in human] == ["l1"]
+              and [p["id"] for p in card["before"]["principles"]] == ["P-x"]
+              and card["principle_pick"]["option_id"] == "b" and decision_rows(ctx_low) == []
+              and "Principle P-x points to option `b`: reuse fits" in md and "What we decided before" in md,
+              repr((auto, md)))
+
+ctx_low = make_ctx(trust="low")
+script([{"role": "resolver", "label": "l2", "output": verdict("l2", "none")}])
+auto, human = questions.resolve(ctx_low, "plan", [q("l2", "detail", rec="b")])
+h.test_result("low trust: a detail with no principle is a card with the step's recommendation",
+              auto == {} and [c["id"] for c in human] == ["l2"] and human[0]["recommended"] == "b"
+              and "**Recommendation:** `b`" in (ctx_low.flow.path / "questions.md").read_text(), repr((auto, human)))
+
+ctx_low = make_ctx(with_principles=False, trust="low")
+script([])
+auto, human = questions.resolve(ctx_low, "plan", [q("l2b", "detail")])
+h.test_result("low trust: a detail with no principles at all is a card too",
+              auto == {} and [c["id"] for c in human] == ["l2b"], repr((auto, human)))
+
+ctx_low = make_ctx(trust="low")
+script([{"role": "fact_scout", "label": "l3", "output": {"answers": [
+    {"question_id": "l3", "found": True, "option_id": "a", "answer": "A", "evidence": "README.md"}]}}])
+auto, human = questions.resolve(ctx_low, "plan", [q("l3", "fact")])
+h.test_result("low trust: a fact is checked by a scout and never asked",
+              auto["l3"].source == "fact" and human == [] and invocations("resolver") == [], repr((auto, human)))
+
+ctx_low = make_ctx(trust="low")
+script([{"role": "resolver", "label": "l4", "output": driver_verdict("l4", "ownership")}])
+auto, human = questions.resolve(ctx_low, "implement", [q("l4", "architecture")], owner=OWNER)
+h.test_result("low trust: the driver's own bookkeeping is still settled without a card",
+              auto["l4"].source == "driver" and human == [], repr((auto, human)))
+
+ctx_low = make_ctx(trust="low")
+script([])
+auto, human = questions.resolve(ctx_low, "plan", [q("l5", "risk", risk="Data could be lost."),
+                                                  q("l6", "purpose")])
+h.test_result("low trust: risk and purpose go to the human",
+              auto == {} and sorted(c["id"] for c in human) == ["l5", "l6"] and invocations("resolver") == [],
+              repr((auto, human)))
+
+ctx_norm = make_ctx(trust="normal")
+script([{"role": "resolver", "label": "n1", "output": verdict("n1", "decides", "P-x", "b", "reuse fits")}])
+auto, human = questions.resolve(ctx_norm, "plan", [q("n1", "architecture")])
+h.test_result("normal trust: a deciding principle still answers", auto["n1"].source == "principle" and human == [],
+              repr((auto, human)))
+ctx_norm = make_ctx(trust="normal")
+script([{"role": "resolver", "label": "n2", "output": verdict("n2", "none")}])
+auto, human = questions.resolve(ctx_norm, "plan", [q("n2", "detail")])
+h.test_result("normal trust: a detail with no principle takes the recommendation",
+              auto["n2"].source == "assumed" and human == [], repr((auto, human)))
 
 h.summarize_and_exit()

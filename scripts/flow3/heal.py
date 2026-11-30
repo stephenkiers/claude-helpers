@@ -227,11 +227,6 @@ assert set(BLOCKED_NEEDS.keys()) == set(schemas.BLOCKED_NEEDS), (
     % (sorted(BLOCKED_NEEDS.keys()), sorted(schemas.BLOCKED_NEEDS))
 )
 
-# A blocked fixer's need may go to the judge only when it is a file it may not edit; `human` always becomes a card.
-JUDGE_ROUTABLE_NEEDS = frozenset({"other_file"})
-assert JUDGE_ROUTABLE_NEEDS <= set(BLOCKED_NEEDS.keys()), "JUDGE_ROUTABLE_NEEDS must be a subset of BLOCKED_NEEDS"
-
-
 class Blocked(FlowStop):
     """
     A worker reported that it cannot finish from where it is. This is not a shortfall: the same call
@@ -536,15 +531,6 @@ def _is_clean(wt: Path) -> bool:
     return not gitops.changed_files(wt)
 
 
-def _names_spec_test(ctx: Ctx, run: CheckRun) -> bool:
-    """True when the check output names one of the flow's protected spec test files."""
-    spec_files = [str(p) for p in ctx.flow.get("protected") or []]
-    if not spec_files:
-        return False
-    output = _read_output(run)
-    return any(f in output for f in spec_files)
-
-
 _NO_MODULE = re.compile(r"No module named ['\"]?([A-Za-z_][\w.]*)")
 
 
@@ -569,6 +555,11 @@ def _external_missing(ctx: Ctx, run: CheckRun) -> List[str]:
     return out
 
 
+def _local_missing_only(ctx: Ctx, run: CheckRun) -> bool:
+    """True when the check could not import a module and every such module is this project's own."""
+    return bool(_NO_MODULE.findall(_read_tail(run))) and not _external_missing(ctx, run)
+
+
 def _run_check(ctx: Ctx, mode: str, command: str) -> CheckRun:
     wt = ctx.worktree
     out = record.check_output_path(ctx.flow, mode, _tree(wt))
@@ -576,6 +567,17 @@ def _run_check(ctx: Ctx, mode: str, command: str) -> CheckRun:
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                    tree=run.tree, output=run.output_path)
     return run
+
+
+def run_once(ctx: Ctx, mode: str, command: str) -> CheckRun:
+    """
+    Run `command` once on the current tree, with no cache and no fixer. A red that is an environment
+    failure (a timeout, a missing tool) gets its bounded heal; any other red is returned as it is.
+    """
+    run = _run_check(ctx, mode, command)
+    if run.ok:
+        return run
+    return _heal_environment(ctx, run, mode, command, [])[0]
 
 
 def _passed(ctx: Ctx, run: CheckRun) -> CheckRun:
@@ -629,9 +631,9 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     """
     failure = classify_check(run, None)
     if failure.cls == "environment" and failure.detail.get("kind") == "missing-dependency" \
-            and _names_spec_test(ctx, run) and not _external_missing(ctx, run):
-        # A spec test that cannot import code a later unit has yet to write is red work, not a missing tool.
-        failure = Failure("check-work", "a spec test fails", evidence=run.output_path,
+            and _local_missing_only(ctx, run):
+        # Code that cannot import this project's own module is red work (a unit has yet to write it), not a missing tool.
+        failure = Failure("check-work", "the check fails", evidence=run.output_path,
                           detail={"tests": _failing_tests(_read_output(run))})
     if failure.cls != "environment":
         return run, False

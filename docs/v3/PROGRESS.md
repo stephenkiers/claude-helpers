@@ -222,6 +222,41 @@ If this session restarts: read this file first, then continue from the first uni
     assertions run is not a weakening. A `fact` question the scout cannot answer falls back to a card
     (see prompts/flow3/test_author.md). This is prompt text, so it is not enforced; decision 44 is the
     net under it.
+46. **Spec tests are measured on their own, by exit code, and nothing routes on check-output text
+    (2026-11-29).** A repo's `flow.yaml` may set `check.tests`, the command that runs named test
+    files, with `{files}` replaced by absolute, shell-quoted paths. The driver runs the flow's spec
+    tests alone and knows by exit code whether they are red. Trimmed output is shown to workers and
+    the human and never decides a route. This retires the text matching of decision 22 (a red naming a
+    spec file is work), decision 25 (the missing-library test) and the routing half of decision 44
+    (comparing a fixer's `what` with failed-test lines). That comparison failed on a third trial
+    because the runner printed paths relative to a subfolder. `doctor` checks that the command's
+    program exists and notes when the key is missing.
+47. **The judge goes before any fixer when spec tests are red (2026-11-29; amends decisions 18, 40
+    and 44).** After the last unit the spec tests run alone. If red, the judge decides first.
+    `code_wrong` gets one fixer call with the judge's reason; `test_wrong` with a non-weakening
+    correction is applied; a weakening edit or `spec_wrong` is a risk card. At most two judge rounds,
+    then a `check` stop that says what the judge found. Only when the spec tests are green does the
+    fast check run, and a blocked fixer there is a plain stop with no route to the judge. Without
+    `check.tests`, the fast check runs first with no fixer, and a red with spec tests present goes to
+    the judge first. Decision 18's rule that the judge sits after the fixers is replaced, and decision
+    40's handling of a blocked fixer no longer reaches the judge. As built: the `code_wrong` fixer runs
+    one model tier up, as in decision 18. Answering a risk card with "keep the test" leads to a second
+    judge round, and then the round cap. The spec-test run is not cached, since it costs seconds. With
+    `check.per_unit` and spec tests in the flow, no check runs before the last unit (amends decision
+    39): a red there would have no owner yet. A red caused by a missing module that is the project's
+    own file is check work for the judge or fixer, not an environment heal.
+48. **`questions.trust: low | normal`, default `low` (2026-11-29, from the human; amends decisions
+    13, 41 and 42).** At `low`, a principle or a step's recommendation never answers a judgment
+    question: it is a card, with the principle named and shown as the recommendation. Facts are still
+    checked by a scout and driver bookkeeping (decision 41) is still never shown. Decision 13 is kept:
+    risk and purpose always go to the human. Decision 42's prompt-only rule becomes a driver rule.
+    `normal` is the resolver as PLAN.md section 6 first described it. Fewer cards is reached by
+    opting in to `normal`, not by default.
+49. **The implement stage is tested by scenarios and promises (2026-11-29).** Five fixed scenarios
+    cover it: a spec test wrong; code wrong; both wrong; an existing test broken; lint red. Each
+    asserts three promises: the stage ends green, at a card, or at a stop that names its cause; no
+    fixer runs while spec tests are red and unjudged; no routing depends on the text of check output.
+    A new special case must be added as a scenario, not as another patch to the stop table.
 
 ## Spend (notional USD, real model calls)
 
