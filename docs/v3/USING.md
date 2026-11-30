@@ -38,13 +38,21 @@ questions:
 ```
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` checks the command's program exists and notes when the key is missing. Without it the driver
+red; `doctor` checks the command's program exists and notes when the key is missing. The `{files}`
+placeholder is already substituted shell-quoted, so do not put quotes around it. A pipe, `;` or `&&` in the
+template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
 falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle
 named and shown as the recommendation. Expect more cards than before. Facts are still checked for you and
 the driver's own bookkeeping is still never shown. Set `normal` once you trust the answers it would have
 taken. When a spec test turned out to be wrong and the judge corrected it, the journal carries a judge note
-with the verdict and the edit; a correction that would weaken the test is a card instead.
+with the verdict and the edit; a correction that would weaken the test is a card instead. That judge edit is
+exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
+self-report `edit_weakens: false`.
+
+`questions.trust` takes `low` (the default) or `normal`. `doctor` prints `note questions.trust is low (default)`
+when the key is unset, or `note questions.trust is normal` when it is set to `normal`. At `normal` a principle or
+the step's recommendation answers a judgment question, as PLAN.md section 6 describes.
 
 The fast check runs once after the last unit of implement and once after the fixes, not after every unit;
 `check.per_unit: true` in `flow.yaml` brings the per-unit run back, which is only worth it when the fast check

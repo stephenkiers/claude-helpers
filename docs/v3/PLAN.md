@@ -344,6 +344,12 @@ The flow3 judge may apply a non-weakening `test_wrong` edit to a spec test unatt
 from ADR-0019, where "spec was wrong" is reserved for a human. Weakening edits and spec-wrong verdicts
 still go to a human card. The judge's rules are in `prompts/flow3/judge.md`.
 
+The judge's non-weakening `test_wrong` edit is exempt from `questions.trust` (PROGRESS decisions 47 and
+48, 2026-11-29). At `questions.trust: low` the judge still applies it unattended when it self-reports
+`edit_weakens: false`. Trust scopes only the question resolver in section 6. The reason: a non-weakening
+edit is a correction toward the ticket, and it is recorded in `test_edits`. The caveat: the exemption
+relies on the judge's own `edit_weakens` self-report.
+
 ### 7.5 Review
 
 1. **Sweep.** Every reviewer with a `review` context (all of them, including the ones v1 only ran
