@@ -145,4 +145,39 @@ h.test_result("records accumulate", checks.passed_before("r", "tree1", "just che
 checks.record_pass("r", "", "x")
 h.test_result("an empty tree is never recorded", not checks.passed_before("r", "", "x"))
 
+# check queue (check.max_concurrent): the turn is taken before the clock starts, the held env reaches the
+# child, and install and format are never queued
+from contextlib import contextmanager  # noqa: E402
+
+from scripts.workflow import check_queue  # noqa: E402
+
+calls = []
+
+
+@contextmanager
+def fake_slot(cwd, label="", limit=None, on_wait=None):
+    calls.append(label)
+    time.sleep(1.5)  # a wait longer than the timeout below
+    yield {check_queue.HELD_ENV: "k1"}
+
+
+real_slot = check_queue.slot
+check_queue.slot = fake_slot
+try:
+    qres = checks.run('echo "held=$%s"' % check_queue.HELD_ENV, clone, "fast", 1, TMP / "logs" / "q.log")
+    h.test_result("queue wait counts toward neither the timeout nor the duration",
+                  qres.ok and not qres.timed_out and qres.duration_secs < 1.0, str(qres.duration_secs))
+    h.test_result("the held environment reaches the child", "held=k1" in qres.trimmed, qres.trimmed)
+    calls.clear()
+    checks.run("true", clone, "install", 30, TMP / "logs" / "qi.log")
+    checks.run("true", clone, "format", 30, TMP / "logs" / "qf.log")
+    h.test_result("install and format are not queued", calls == [], str(calls))
+    for m in ("fast", "full", "tests"):
+        checks.run("true", clone, m, 30, TMP / "logs" / ("q%s.log" % m))
+    h.test_result("fast, full and tests are queued", calls == ["fast", "full", "tests"], str(calls))
+finally:
+    check_queue.slot = real_slot
+nres = checks.run('echo "held=${%s:-none}"' % check_queue.HELD_ENV, clone, "fast", 30, TMP / "logs" / "n.log")
+h.test_result("with no limit the environment is unchanged", "held=none" in nres.trimmed, nres.trimmed)
+
 h.summarize_and_exit()

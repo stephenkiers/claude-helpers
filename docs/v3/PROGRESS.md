@@ -270,6 +270,20 @@ If this session restarts: read this file first, then continue from the first uni
     asserts three promises: the stage ends green, at a card, or at a stop that names its cause; no
     fixer runs while spec tests are red and unjudged; no routing depends on the text of check output.
     A new special case must be added as a scenario, not as another patch to the stop table.
+50. **A per-repo check queue, one setting for both layers (2026-11-30).** Many sessions run a repo's
+    check at once in different worktrees, and the checks thrash the machine. `check.max_concurrent` in
+    `flow.yaml` limits concurrent checks per repo; both flow3 (`checks.run`) and the workflow layer
+    (`execute_check`) read that one setting through `scripts/workflow/check_queue.py`, so there is no
+    second place to configure. The queue fails open: a fault in it runs the check without a turn, because
+    a broken queue must never block a merge. The only staleness rule is pid liveness: a ticket whose
+    process is gone is dropped, with no timeouts or heartbeats to tune. Reentrancy is by environment
+    variable: a check that starts another check inherits `CLAUDE_CHECK_QUEUE_HELD` and does not queue
+    again, so a recipe that calls the queue cannot deadlock on itself. `install` and `format` are not
+    queued: they do not run the repo's check or tests. The wait is taken before the clock starts, so it
+    never counts toward `check.timeout_secs`.
+    The local merge queue's gate steps take a turn too (`run_gate_step`), before the step's own timeout
+    starts; its setup steps do not. A scratch checkout made by clone, not by worktree, has its own git
+    directory and so its own queue.
 
 ## Spend (notional USD, real model calls)
 

@@ -3,6 +3,7 @@ Run a repo's commands (install, check, hooks) and keep what is worth knowing abo
 is the fact; no model is asked whether a check passed.
 """
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -12,11 +13,12 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from scripts.flow3 import gitops
 from scripts.flow3.paths import repo_dir
 from scripts.flow3.types import CheckRun
+from scripts.workflow import check_queue
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 _INTERESTING = re.compile(r"FAIL|Error|error:|Traceback")
@@ -39,36 +41,47 @@ def strip_ansi(text: str) -> str:
     return _ANSI.sub("", text)
 
 
+# Modes that set up or tidy the tree and do not run the repo's check or tests. They are never queued.
+UNQUEUED_MODES = ("install", "format")
+
+
 def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
-        env: Optional[Mapping[str, str]] = None) -> CheckRun:
+        env: Optional[Mapping[str, str]] = None,
+        on_wait: Optional[Callable[[int, int], None]] = None) -> CheckRun:
     """
     Run `command` through the shell in cwd, streaming stdout and stderr to out_path. The process runs
-    in its own session; on timeout the whole group is killed. The tree id is read before the run.
+    in its own session; on timeout the whole group is killed. When the repo limits concurrent checks
+    (check.max_concurrent) this waits for a turn first, and that wait counts toward neither the timeout
+    nor the duration. install and format are not queued. The tree id is read once the turn is taken.
     """
-    try:
-        tree = gitops.tree_id(cwd)
-    except (gitops.GitError, OSError):
-        tree = ""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    child_env = dict(os.environ)
-    if env:
-        child_env.update(env)
-    timed_out = False
-    start = time.monotonic()
-    with open(str(out_path), "wb") as sink:
-        proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL,
-                                stdout=sink, stderr=subprocess.STDOUT, env=child_env,
-                                start_new_session=True)
+    queued = mode not in UNQUEUED_MODES
+    turn = check_queue.slot(cwd, label=mode, on_wait=on_wait) if queued else contextlib.nullcontext({})
+    with turn as held:
         try:
-            proc.wait(timeout=timeout_secs)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+            tree = gitops.tree_id(cwd)
+        except (gitops.GitError, OSError):
+            tree = ""
+        child_env = dict(os.environ)
+        if env:
+            child_env.update(env)
+        child_env.update(held)
+        timed_out = False
+        start = time.monotonic()
+        with open(str(out_path), "wb") as sink:
+            proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                                    stdout=sink, stderr=subprocess.STDOUT, env=child_env,
+                                    start_new_session=True)
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            proc.wait()
-    duration = time.monotonic() - start
+                proc.wait(timeout=timeout_secs)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                proc.wait()
+        duration = time.monotonic() - start
     code = proc.returncode if proc.returncode is not None else -1
     output = out_path.read_text(encoding="utf-8", errors="replace")
     return CheckRun(ok=(code == 0 and not timed_out), command=command, mode=mode, exit_code=code,

@@ -31,7 +31,7 @@ from enum import Enum
 from pathlib import Path
 from typing import List, Optional, Dict, Any, Tuple, Sequence, get_args
 
-from . import git
+from . import check_queue, git
 from .checks import full_record_seen_for_tree
 from .gate_reuse import GateReuse, Miss, MissReason, Reuse, decide_gate_reuse, effective_gate_timeout
 from .git import abs_git_common_dir
@@ -858,6 +858,27 @@ def run_step(
         error=error,
         timed_out=timed_out,
     )
+
+
+def run_gate_step(
+    cmd: str,
+    cwd: Path,
+    log_path: Path,
+    timeout_secs: Optional[int] = None,
+    lock_fd_to_inherit: Optional[int] = None,
+    env: Optional[Dict[str, str]] = None,
+) -> StepOutcome:
+    """
+    Run one gate step through run_step after taking a turn in the repo's check queue.
+
+    A gate step is the repo's check, so it counts against check.max_concurrent like any other check.
+    The wait happens before run_step starts its timeout. With no limit set this is run_step unchanged.
+    """
+    with check_queue.slot(cwd, label="merge-gate") as held:
+        if held:
+            env = {**(os.environ if env is None else env), **held}
+        return run_step(cmd, cwd, log_path, timeout_secs=timeout_secs,
+                        lock_fd_to_inherit=lock_fd_to_inherit, env=env)
 
 
 # ============================================================================
@@ -2133,7 +2154,7 @@ def _phase_run_gate_and_assertions(
         step_name = f"step-{i}"
         log_path = state_dir / "logs" / f"{pr}-{step_name}.log"
 
-        step_outcome = run_step(
+        step_outcome = run_gate_step(
             step.cmd,
             cwd,
             log_path,
@@ -2621,7 +2642,7 @@ def _verify_base_in_scratch(base_sha: str, config: MergeQueueConfig, lock_fd_to_
             log_path = state_dir / "logs" / f"base-verify-step-{i}.log"
             timeout_secs = step.timeout_secs if step.timeout_secs is not None else config.mutation_timeout_secs
             # M9: Thread lock_fd_to_inherit through to run_step
-            outcome = run_step(step.cmd, scratch_dir, log_path, timeout_secs=timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=step_env)
+            outcome = run_gate_step(step.cmd, scratch_dir, log_path, timeout_secs=timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=step_env)
             if not outcome.success:
                 # Gate step failed; this is a gate failure, not infra error
                 return VerifyBaseOutcome.GATE_FAILED

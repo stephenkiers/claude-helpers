@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import List, Dict, Iterator, Optional, Set, TextIO, Tuple, Any, Mapping, Final, Literal, Union
 
+from . import check_queue
 from .safety import Unknown, fail_closed
 from .cache import read_repo_cache
 from .deps import atomic_write_text, find_lockfile, installed_state, manifest_sha, read_json_object
@@ -237,30 +238,40 @@ def execute_check(
              the caller env exactly as today.
     """
     try:
-        proc = subprocess.Popen(
-            cmd, shell=True, cwd=cwd, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True,
-            env=env,
-        )
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
-            return CheckResult(
-                success=False,
-                error=(
-                    f"{TIMEOUT_ERROR_PREFIX} {timeout}s "
-                    "(checkTimeoutSecs or SHIPIT_CHECK_TIMEOUT_SECS sets the limit)"
-                ),
-            )
-        return CheckResult(success=proc.returncode == 0, returncode=proc.returncode, stdout=stdout, stderr=stderr)
+        with check_queue.slot(cwd, label="check") as held:
+            if held:
+                env = {**(os.environ if env is None else env), **held}
+            return _run_check_process(cmd, cwd, timeout, env)
     except Exception as e:
         return CheckResult(success=False, error=str(e))
+
+
+def _run_check_process(
+    cmd: str, cwd: Optional[Path], timeout: int, env: Optional[Mapping[str, str]]
+) -> CheckResult:
+    """The process half of execute_check: start the command and wait up to `timeout` for it."""
+    proc = subprocess.Popen(
+        cmd, shell=True, cwd=cwd, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True,
+        env=env,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        return CheckResult(
+            success=False,
+            error=(
+                f"{TIMEOUT_ERROR_PREFIX} {timeout}s "
+                "(checkTimeoutSecs or SHIPIT_CHECK_TIMEOUT_SECS sets the limit)"
+            ),
+        )
+    return CheckResult(success=proc.returncode == 0, returncode=proc.returncode, stdout=stdout, stderr=stderr)
 
 
 @fail_closed

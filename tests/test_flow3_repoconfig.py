@@ -123,6 +123,19 @@ h.test_result("the template explains both keys and sets neither by default",
 set_ = repoconfig.parse(repoconfig.render({"check": {"full": "just check", "per_unit": True, "confirm_red": False}}))
 h.test_result("render keeps per_unit and confirm_red when they are set",
               set_.check_per_unit is True and set_.check_confirm_red is False)
+# check.max_concurrent
+h.test_result("check.max_concurrent defaults to no limit",
+              repoconfig.parse("check: {full: x}\n").check_max_concurrent is None)
+h.test_result("check.max_concurrent parses", repoconfig.parse("check: {full: x, max_concurrent: 2}\n")
+              .check_max_concurrent == 2)
+for bad in ("0", "-1", "true", "two", "1.5"):
+    h.test_result("bad check.max_concurrent: %s" % bad,
+                  raises("check: {full: x, max_concurrent: %s}\n" % bad, "check.max_concurrent"))
+h.test_result("the template explains max_concurrent and keeps it unset",
+              "# max_concurrent:" in plain and repoconfig.parse(plain).check_max_concurrent is None)
+h.test_result("render keeps max_concurrent when it is set",
+              repoconfig.parse(repoconfig.render({"check": {"full": "just check", "max_concurrent": 1}}))
+              .check_max_concurrent == 1)
 h.test_result("wrong type: protected_paths", raises("check: {full: x}\nprotected_paths: a\n", "protected_paths"))
 h.test_result("wrong type: check not a mapping", raises("check: just check\n", "check"))
 h.test_result("wrong type: budget", raises("check: {full: x}\nbudget: {soft_usd: lots}\n", "budget.soft_usd"))
@@ -230,6 +243,16 @@ h.test_result("doctor says a red mid-flow check is re-run once when the one comm
               and not any("check.per_unit is on" in x for x in rep.lines), str(rep.lines))
 h.test_result("check.base defaults to false and parses true",
               repoconfig.load(green).check_base is False)
+h.test_result("doctor is silent about max_concurrent when it is unset",
+              not any("check.max_concurrent" in x for x in rep.lines), str(rep.lines))
+cap = green / ".claude" / "flow.yaml"
+cap.write_text(cap.read_text().replace("  full:", "  max_concurrent: 1\n  full:"))
+sh(["git", "add", "-A"], green)
+sh(["git", "commit", "-q", "-m", "cap"], green)
+sh(["git", "push", "-q", "origin", "main"], green)
+rep_cap = repoconfig.doctor(green)
+h.test_result("doctor notes check.max_concurrent when it is set",
+              rep_cap.ok and any("check.max_concurrent is 1" in x for x in rep_cap.lines), str(rep_cap.lines))
 name = repoconfig.repo_name(green)
 doc_json = Path(os.environ["FLOW3_HOME"]) / name / "doctor.json"
 h.test_result("doctor writes doctor.json", doc_json.exists()
