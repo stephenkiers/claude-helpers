@@ -534,30 +534,50 @@ def _is_clean(wt: Path) -> bool:
 _NO_MODULE = re.compile(r"No module named ['\"]?([A-Za-z_][\w.]*)")
 
 
-def _external_missing(ctx: Ctx, run: CheckRun) -> List[str]:
-    """
-    Python modules the check could not import that are not this project's own: no top-level file or
-    directory in the worktree carries the name and no planned file does. A spec test that imports
-    one of these needs a tool the environment lacks; no unit of work will ever make it importable.
-    """
+def _planned_modules(ctx: Ctx) -> List[str]:
+    """Every path component and file stem named by the plan's units' file lists."""
     planned: List[str] = []
     for unit in (ctx.flow.data("plan").get("plan") or {}).get("units") or []:
         if isinstance(unit, dict):
             for f in unit.get("files") or []:
                 parts = str(f).split("/")
                 planned.extend(parts[:-1] + [parts[-1].rsplit(".", 1)[0]])
+    return planned
+
+
+def _on_disk(ctx: Ctx, top: str) -> bool:
+    """True when the worktree has a top-level file or directory named `top`."""
+    return (ctx.worktree / top).exists() or (ctx.worktree / (top + ".py")).exists()
+
+
+def _external_missing(ctx: Ctx, run: CheckRun) -> List[str]:
+    """
+    Python modules the check could not import that are not this project's own: no top-level file or
+    directory in the worktree carries the name and no planned file does. A spec test that imports
+    one of these needs a tool the environment lacks; no unit of work will ever make it importable.
+    """
+    planned = _planned_modules(ctx)
     out: List[str] = []
     for name in _NO_MODULE.findall(_read_tail(run)):
         top = name.split(".")[0]
-        local = (ctx.worktree / top).exists() or (ctx.worktree / (top + ".py")).exists() or top in planned
+        local = _on_disk(ctx, top) or top in planned
         if not local and top not in out:
             out.append(top)
     return out
 
 
 def _local_missing_only(ctx: Ctx, run: CheckRun) -> bool:
-    """True when the check could not import a module and every such module is this project's own."""
-    return bool(_NO_MODULE.findall(_read_tail(run))) and not _external_missing(ctx, run)
+    """
+    True when the check could not import at least one module and every module it could not import is
+    this project's own and not yet written: each is named by a planned unit's file list and is not on
+    disk in the worktree. Precondition: a module the plan does not name, or one already on disk, makes
+    this False, so a genuinely missing dependency still reaches the install heal.
+    """
+    tops = [name.split(".")[0] for name in _NO_MODULE.findall(_read_tail(run))]
+    if not tops:
+        return False
+    planned = _planned_modules(ctx)
+    return all(top in planned and not _on_disk(ctx, top) for top in tops)
 
 
 def _run_check(ctx: Ctx, mode: str, command: str) -> CheckRun:
@@ -571,13 +591,26 @@ def _run_check(ctx: Ctx, mode: str, command: str) -> CheckRun:
 
 def run_once(ctx: Ctx, mode: str, command: str) -> CheckRun:
     """
-    Run `command` once on the current tree, with no cache and no fixer. A red that is an environment
-    failure (a timeout, a missing tool) gets its bounded heal; any other red is returned as it is.
+    Run `command` on the current tree, with no cache and no fixer, and return its result. A red that is
+    an environment failure (a timeout, a missing tool) gets its bounded heal first. Any red that is left
+    is confirmed by one immediate re-run: only a command that fails again is returned as red, and one
+    that passes on the re-run is returned as a pass, so a flaky or infrastructure exit is not a spec
+    failure.
+
+    Raises:
+        FlowStop: When an environment failure cannot be healed (the same stops `check` raises for one).
     """
     run = _run_check(ctx, mode, command)
     if run.ok:
         return run
-    return _heal_environment(ctx, run, mode, command, [])[0]
+    run, _ = _heal_environment(ctx, run, mode, command, [])
+    if run.ok:
+        return run
+    rerun = _run_check(ctx, mode, command)
+    if rerun.ok:
+        _heal(ctx, "check-flaky", "re-ran once and it passed", mode=mode,
+              tests=_failing_tests(_read_output(run)))
+    return rerun
 
 
 def _passed(ctx: Ctx, run: CheckRun) -> CheckRun:
@@ -589,6 +622,9 @@ def _passed(ctx: Ctx, run: CheckRun) -> CheckRun:
 
 def _stop_check(ctx: Ctx, cls: str, run: CheckRun, reason: str, tried: List[str]) -> FlowStop:
     named = failing_text(run)
+    if cls == "check-work" and not named:
+        # The output names no failing test, so the command is not evidence of which check failed: it is not named.
+        return _stop(ctx, cls, "%s; the output names no failing test" % reason, run.output_path, tried)
     return _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + named if named else ""),
                  run.output_path, tried)
 

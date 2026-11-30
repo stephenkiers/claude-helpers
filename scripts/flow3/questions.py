@@ -384,7 +384,7 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
         opt = _option(q, str(verdict.get("option_id") or ""))
         if principle is not None and outcome == "decides" and opt is not None:
             out.bearing = [_principle_view(principle)]
-            if ctx.cfg.questions_trust == "low":
+            if ctx.cfg.questions_trust != "normal":
                 # Trust has not been earned yet: the principle is advice on the card, not an answer.
                 out.principle_pick = {"principle_id": pid, "option_id": str(opt["id"]),
                                       "reason": str(verdict.get("reason") or principle.statement)}
@@ -394,7 +394,7 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
                                 reason="; ".join(p for p in (principle.statement, str(verdict.get("reason") or "")) if p))
             assert kind not in NEVER_BY_PRINCIPLE, "a principle answered a %s question" % kind
             return out
-    if kind == "detail" and ctx.cfg.questions_trust != "low":
+    if kind == "detail" and ctx.cfg.questions_trust == "normal":
         out.answer = _assume(q, "a detail no principle decides; the step's recommended option was taken")
     return out
 

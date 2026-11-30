@@ -115,9 +115,17 @@ def check_unit_or_blocked(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail:
 def run_spec_tests(ctx: Ctx, files: Sequence[str]) -> CheckRun:
     """
     Run `check.tests` on the flow's spec test files alone: the placeholder becomes their absolute,
-    quoted paths, and the exit code is the answer. The caller must know `check.tests` is set.
+    quoted paths, and the exit code is the answer.
+
+    Precondition: `check.tests` is set and not blank, and `files` is not empty. Either one missing is a
+    caller bug, so this raises ValueError rather than running the whole suite or nothing.
+    Callers: implement.py `_measure_specs` checks both before calling.
     """
-    template = ctx.cfg.check_tests or ""
+    template = ctx.cfg.check_tests
+    if not template or not template.strip():
+        raise ValueError("run_spec_tests needs check.tests set in flow.yaml")
+    if not files:
+        raise ValueError("run_spec_tests needs at least one spec test file")
     paths = " ".join(shlex.quote(str(ctx.worktree / f)) for f in files)
     return heal.run_once(ctx, "tests", template.replace(repoconfig.TESTS_PLACEHOLDER, paths))
 
