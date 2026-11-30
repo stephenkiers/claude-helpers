@@ -44,6 +44,10 @@ if __name__ == "__main__":
     # apply_cleanup's dirty/unpushed probes run real git; these suites use non-git fake worktrees.
     mock.patch.object(_cleanup, "worktree_dirty_state", lambda wt: (_cleanup.CLEAN, "")).start()
     mock.patch.object(_cleanup, "unpushed_state", lambda tip, merged=None, repo=None: (_cleanup.PUSHED, "")).start()
+    # Not about liveness: pin the ps/lsof probe so heavy load (probe timeouts -> UNKNOWN) can't fail it.
+    from workflow import procs as _procs
+    mock.patch.object(_procs, "caller_chain", lambda runner=None: []).start()
+    mock.patch.object(_procs, "live_in", lambda path, caller_pids, allowed_roots=None, runner=None: _procs.NOT_LIVE).start()
     # apply_cleanup takes a non-blocking flock on the real repo's git-common-dir; a concurrent
     # cleanup or test run in any worktree would make it fail. Locking has its own suites.
     @contextlib.contextmanager

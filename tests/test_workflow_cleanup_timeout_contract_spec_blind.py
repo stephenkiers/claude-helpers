@@ -37,6 +37,11 @@ from workflow.validation import ValidationVerdict
 from _test_harness import Harness
 from _git_fixture import GitFixture
 
+# Not about liveness: pin the ps/lsof probe so heavy machine load (probe timeouts -> UNKNOWN) can't fail it.
+from workflow import procs as _procs_probe  # noqa: E402
+_procs_probe.caller_chain = lambda runner=None: []
+_procs_probe.live_in = lambda path, caller_pids, allowed_roots=None, runner=None: _procs_probe.NOT_LIVE
+
 
 def _setup_test_isolation():
     """
