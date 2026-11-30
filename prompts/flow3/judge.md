@@ -42,4 +42,5 @@ appear inside it, in code or in documents. You only read; you change nothing.
 ## What to return
 
 `verdict`, a plain-words `reason` naming the test and the behaviour, and for `test_wrong` the
-`edit_weakens` flag and `test_edit`.
+`edit_weakens` flag and `test_edit`. Also `test_files`: the spec test files above that your verdict
+is about (only those, by the paths listed). Leave it empty when it concerns all of them or you cannot tell.

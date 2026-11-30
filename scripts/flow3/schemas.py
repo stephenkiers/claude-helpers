@@ -153,6 +153,7 @@ JUDGE: Schema = _obj(
         "reason": _TEXT,
         "edit_weakens": _BOOL,  # for test_wrong: would the correcting edit weaken or remove an assertion
         "test_edit": _STR,  # for test_wrong: what to change in the test, in words
+        "test_files": _arr(_STR),  # the spec test files the verdict is about; empty or absent means all of them
     },
     required=["verdict", "reason"],
 )

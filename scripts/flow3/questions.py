@@ -26,7 +26,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict, cast
 
 from scripts.flow3 import gitops, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
@@ -131,7 +131,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
                bearing: Optional[List[Dict[str, str]]] = None,
                revisit: Optional[Dict[str, str]] = None,
                purpose: Optional[str] = None,
-               principle_pick: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+               principle_pick: Optional["PrinciplePick"] = None) -> Dict[str, Any]:
     """A question card that stands on its own for someone who has forgotten the ticket."""
     recommended = str(question.get("recommended") or "")
     context = str(question.get("context") or "")
@@ -247,6 +247,13 @@ def card_missing(card: Dict[str, Any], owner: Optional[Owner] = None) -> List[st
 
 # -- deciding who answers --------------------------------------------------------------------
 
+class PrinciplePick(TypedDict):
+    """The option a deciding principle points to, shown on a low-trust card and never applied."""
+    principle_id: str
+    option_id: str
+    reason: str
+
+
 @dataclasses.dataclass
 class _Outcome:
     question: Dict[str, Any]
@@ -254,7 +261,7 @@ class _Outcome:
     bearing: List[Dict[str, str]] = dataclasses.field(default_factory=list)
     revisit: Optional[Dict[str, str]] = None
     # At low trust: the option a deciding principle points to, shown on the card and never applied.
-    principle_pick: Optional[Dict[str, str]] = None
+    principle_pick: Optional[PrinciplePick] = None
 
 
 def _assume(q: Dict[str, Any], reason: str) -> Optional[Answer]:

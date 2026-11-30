@@ -71,7 +71,7 @@ If this session restarts: read this file first, then continue from the first uni
     stops; review measurements run only commands on a read-only allowlist.
 17. **Spec tests that are red before the last unit** are expected (later units make them pass): the red
     result is recorded as deferred and only the final unit runs the fixers and the judge.
-18. **The judge gets one call per unit.** Superseded by 46/47 (2026-11-29). `code_wrong` gets one extra fixer a tier up; `test_wrong`
+18. **The judge gets one call per unit.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. `code_wrong` gets one extra fixer a tier up; `test_wrong`
     that does not weaken is applied by a fixer limited to the failing test files; anything that weakens
     a test goes to the human as a risk question.
 19. **A file the edit judge does not rule on counts as weakening** (fail closed).
@@ -79,7 +79,7 @@ If this session restarts: read this file first, then continue from the first uni
     file beside it naming the holder.
 21. **The prompt is passed after `--`.** The real binary read a prompt that followed `--tools` as a
     value of that option (found by the first real sandbox run; the fake binary did not care).
-22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29). A failing check whose output names a protected spec
+22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. A failing check whose output names a protected spec
     file is classified `check-work` even when it looks like a missing import (the module the test
     imports is the thing the units are about to write).
 23. **Spec tests go in new files only.** When the plan names a test file the base already has, the
@@ -91,7 +91,7 @@ If this session restarts: read this file first, then continue from the first uni
     paths from each finding's files; a finding with nothing left is recorded as blocked and shown open
     at the merge gate. Found by a real fleet run: the fix unit listed a spec test as both allowed and
     protected and the ticket parked on a risk card nobody could act on.
-25. **A spec test that imports a library that is not installed is a missing dependency.** Superseded by 46/47 (2026-11-29). Decision 22
+25. **A spec test that imports a library that is not installed is a missing dependency.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. Decision 22
     now applies only when the missing module is the project's own (a file in the worktree or a planned
     file). The test author prompt tells the author to follow the existing tests and add no dependency.
     Found by a real run: the author wrote a `pytest` test in a sandbox without pytest, and two fixer
@@ -161,11 +161,11 @@ If this session restarts: read this file first, then continue from the first uni
     a fresh red is run once more before a fixer is paid for, to catch a flaky test. That is the only
     repeat, and `check.confirm_red: false` removes it. `doctor` says so when `check.fast` and
     `check.full` are the same command.
-39. **The check runs once per stage, not once per unit (#571).** Implement runs the fast check after
+39. **The check runs once per stage, not once per unit (#571).** *Amended by 47.* Implement runs the fast check after
     its last unit and fix runs it after its last fix. `check.per_unit: true` restores the old
     behaviour. The cost: with one check at the end, a red cannot be pinned on one unit, so the fixer
     may edit the files of every unit in the stage. Protected paths are still off limits.
-40. **"I cannot do this from here" is an outcome, not a shortfall (#572).** A worker returns
+40. **"I cannot do this from here" is an outcome, not a shortfall (#572).** *Amended by 47.* A worker returns
     `blocked` with what it needs (`shell`, `other_file`, `environment`, `human`), the thing itself and
     its reason. The driver commits any partial work, never retries on a stronger model, and routes on
     the need: `other_file` becomes a handoff to the unit that owns the file (a stop when no later unit
@@ -228,9 +228,11 @@ If this session restarts: read this file first, then continue from the first uni
     tests alone and knows by exit code whether they are red. Trimmed output is shown to workers and
     the human and never decides a route. This retires the text matching of decision 22 (a red naming a
     spec file is work), decision 25 (the missing-library test) and the routing half of decision 44
-    (comparing a fixer's `what` with failed-test lines). That comparison failed on a third trial
-    because the runner printed paths relative to a subfolder. `doctor` checks that the command's
-    program exists and notes when the key is missing.
+    (comparing a fixer's `what` with failed-test lines) for the spec-test route. Some output-text
+    matching remains: `heal.py` `_local_missing_only` still reads output text to tell a missing project
+    file from a missing dependency, so the supersession is of the routing, not of every match. That comparison failed on a third trial
+    because the runner printed paths relative to a subfolder. `doctor` notes when the key is missing and, under `doctor --checks`, runs
+    the command once with `{files}` blank (a missing program shows as exit 127).
 47. **The judge goes before any fixer when spec tests are red (2026-11-29; amends decisions 18, 40
     and 44).** After the last unit the spec tests run alone. If red, the judge decides first.
     `code_wrong` gets one fixer call with the judge's reason; `test_wrong` with a non-weakening
@@ -240,8 +242,10 @@ If this session restarts: read this file first, then continue from the first uni
     `check.tests`, the fast check runs first with no fixer, and a red with spec tests present goes to
     the judge first. Decision 18's rule that the judge sits after the fixers is replaced, and decision
     40's handling of a blocked fixer no longer reaches the judge. As built: the `code_wrong` fixer runs
-    one model tier up, as in decision 18. Answering a risk card with "keep the test" leads to a second
-    judge round, and then the round cap. The spec-test run is not cached, since it costs seconds. With
+    one model tier up, as in decision 18. Answering a risk card with "keep the test" goes straight to
+    one code-fixer round, then measures again. A resume after a stop at the round cap clears the counter.
+    The judge may name the spec files its verdict concerns (`test_files`); only spec files count. With
+    no `check.tests`, a fast-check red naming no spec file goes to the fixer without a judge call. The spec-test run is not cached, since it costs seconds. With
     `check.per_unit` and spec tests in the flow, no check runs before the last unit (amends decision
     39): a red there would have no owner yet. A red caused by a missing module that is the project's
     own file is check work for the judge or fixer, not an environment heal.

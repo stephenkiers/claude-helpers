@@ -742,7 +742,7 @@ b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n", role="fix
 kind19 = outcome(b)
 ls19 = labels(b)
 h.test_result("F19: without check.tests a lint-only red takes the fallback, never a spec run, and ends with a result",
-              b.spec_runs() == [] and kind19 != "stop:EMPTY" and len(ls19) >= 2 and ls19[1] in ("fix-r1", "judge-u1"),
+              b.spec_runs() == [] and kind19 != "stop:EMPTY" and len(ls19) >= 2 and ls19[1] in ("fix-r1", "judge-u1", "fix-judged-u1-r1"),
               "%s %s" % (kind19, ls19))
 
 
@@ -792,6 +792,88 @@ except FlowStop:
     pass
 h.test_result("round 3: the implement repair resume is labelled with the stage name",
               "implement-unit-u1-repair" in labels(b) and "unit-u1-repair" not in labels(b), str(labels(b)))
+
+
+# -- hardening follow-ups -----------------------------------------------------------------------
+def judge_files(verdict: str, files: List[str], reason: str = "because") -> Dict[str, Any]:
+    return {"role": "judge", "output": {"verdict": verdict, "reason": reason, "edit_weakens": False,
+                                         "test_edit": "", "test_files": files}}
+
+
+TWO_SPECS = {"tests/test_b.py": "def test_two():\n    assert True\n"}
+
+
+def two_spec_box(name: str) -> Box:
+    bx = mkbox(name, mkplan(two=False), files=TWO_SPECS)
+    bx.flow.set_data("spec_tests", {"files": ["tests/test_a.py", "tests/test_b.py"], "commit": None, "skipped": ""})
+    bx.spec_results("fail", "fail", "pass")
+    return bx
+
+
+b = two_spec_box("fu-narrow")
+b.script([w("unit-u1", "src/a.py"), judge_files("code_wrong", ["tests/test_b.py", "tests/elsewhere.py"]),
+          w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+outcome(b)
+h.test_result("F13: the judge's named spec files narrow the row, and a file outside the spec files is ignored",
+              b.flow.data("implement")["judgements"][0]["files"] == ["tests/test_b.py"],
+              str(b.flow.data("implement")["judgements"]))
+b = two_spec_box("fu-narrow-none")
+b.script([w("unit-u1", "src/a.py"), judge_files("code_wrong", []),
+          w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+outcome(b)
+h.test_result("F13: a judge that names no files keeps every spec file",
+              b.flow.data("implement")["judgements"][0]["files"] == ["tests/test_a.py", "tests/test_b.py"])
+b = two_spec_box("fu-narrow-outside")
+b.script([w("unit-u1", "src/a.py"), judge_files("code_wrong", ["tests/elsewhere.py"]),
+          w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+outcome(b)
+h.test_result("F13: a judge that names only files outside the spec files keeps every spec file",
+              b.flow.data("implement")["judgements"][0]["files"] == ["tests/test_a.py", "tests/test_b.py"])
+
+# the MAX-judge-rounds stop, resumed, starts a fresh budget instead of re-raising at once
+b = mkbox("fu-cap-resume", mkplan(two=False))
+b.spec_results("fail", "fail", "fail", "fail", "fail", "fail", "fail")
+b.script([w("unit-u1", "src/a.py"), judge("code_wrong", "f returns 1"), w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer"),
+          judge("code_wrong", "f returns 1"), w("fix-judged-u1-r2", "src/a.py", "x = 3\n", role="fixer")])
+k1 = outcome(b)
+st1 = b.flow.data("implement")
+b.spec_results("pass")
+b.script([])
+k2 = outcome(b)
+h.test_result("a stop at the judge-round cap is marked, and a resume clears the counter and gets past it",
+              k1 == "stop:check" and st1.get("cap_reached") is True and k2 == "done"
+              and not b.flow.data("implement").get("cap_reached") and b.flow.data("implement")["rounds"] == 0,
+              "%s %s %s" % (k1, k2, b.flow.data("implement")))
+
+# an apply answer whose edit lands nothing: the stop clears pending and records the unapplied outcome
+b = mkbox("fu-apply-stop", mkplan(two=False))
+b.spec_results("fail", "fail")
+b.script([w("unit-u1", "src/a.py"), judge("test_wrong", "too strict", weakens=True, edit="drop it"),
+          {"role": "fixer", "label": "fix-test-u1", "output": DONE}])
+r0 = implement.run(b.ctx)
+questions.apply_reply(b.ctx, "judge-u1: apply")
+try:
+    implement.run(b.ctx)
+    stopped = False
+except FlowStop:
+    stopped = True
+st4 = b.flow.data("implement")
+h.test_result("an apply answer whose edit changes nothing stops, clears pending and records the unapplied edit",
+              r0.kind == "needs_human" and stopped and st4["pending"] == {}
+              and [e["applied"] for e in st4["test_edits"]] == [False] and st4["rounds"] == 1, str(st4))
+b.spec_results("pass")
+b.script([w("fix-judged-u1-r2", "src/a.py", "x = 9\n", role="fixer")])
+h.test_result("and a resume after that stop does not replay the answered card", outcome(b) in ("done", "stop:check")
+              and "judge-u1" not in labels(b), str(labels(b)))
+
+# F19: with no check.tests, a red that names no spec test file goes to the code fixer, not the judge
+b = mkbox("fu-lint-route", mkplan(two=False), spec_cmd=False)
+b.results("lint", "lint", "pass", "pass", "pass")
+b.script([w("unit-u1", "src/a.py"), w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+kl = outcome(b)
+h.test_result("F19: a lint-only red without check.tests routes to the code fixer with no judge call",
+              kl == "done" and labels(b) == ["unit-u1", "fix-judged-u1-r1"] and b.flow.data("implement")["judgements"] == [],
+              "%s %s" % (kl, labels(b)))
 
 
 if __name__ == "__main__":

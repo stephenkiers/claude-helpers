@@ -150,6 +150,11 @@ class _Stage:
             d.setdefault(key, default)
         d.setdefault("phase", "start")
         d.setdefault("start_head", gitops.head_sha(self.wt))
+        if d.pop("cap_reached", False):
+            # The last run stopped at the judge-round cap. Resuming is the human's go-ahead for a fresh
+            # budget; without this the first red would hit the cap again and re-raise the same stop at once.
+            d["rounds"] = 0
+            ctx.flow.set_data(STAGE, d)
         self.d = d
         self.spec_files: List[str] = [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
         # A protected path is never a unit's to change, and never an "existing test edit": the spec
@@ -388,6 +393,16 @@ class _Stage:
         """
         return list(self.spec_files)
 
+    def _names_spec(self, run: CheckRun) -> bool:
+        """True when the run's output mentions a spec test file by path, basename or stem."""
+        text = "%s\n%s" % (run.trimmed or "", work.read_text(run.output_path) if run.output_path else "")
+        for f in self.spec_files:
+            base = f.rsplit("/", 1)[-1]
+            stem = base.rsplit(".", 1)[0]
+            if f in text or base in text or stem in text:
+                return True
+        return False
+
     def _fast(self, unit: Dict[str, Any], final: bool) -> bool:
         """
         The fast check with fixer rounds. A red here is the code's, and a blocked fixer is a plain stop.
@@ -469,17 +484,27 @@ class _Stage:
         if d["rounds"] >= MAX_JUDGE_ROUNDS:
             last = d["judgements"][-1] if d["judgements"] else {"verdict": "none", "reason": ""}
             named = heal.failing_text(run)
+            d["cap_reached"] = True
+            self.save()
             raise FlowStop("check", "after %d judge rounds, each fix the judge called for was applied and re-measured, "
                            "and the checks (%s) are still red: the spec tests still fail. The judge's last verdict: "
                            "%s, because %s%s" % (d["rounds"], run.command, last["verdict"], last["reason"],
                                                  ". " + named if named else ""),
                            evidence=run.output_path or None,
                            tried=["%d judge rounds" % d["rounds"], "the fixes the judge called for"])
+        failure = work.cap(run.trimmed or work.read_text(run.output_path), 8000)
+        if not ctx.cfg.check_tests and not self._names_spec(run):
+            # The fast check stands in for the spec run and its red names no spec test file: it is a lint or
+            # type problem in the code, so a fixer takes it directly and no judge call is spent on it.
+            record.journal(ctx.flow, "Unit %s: the fast check is red and names no spec test file; "
+                                     "the code fixer takes it without a judge" % uid)
+            self._fix_code(unit, failure, "The fast check is red and its output names no spec test file, so the "
+                                          "code is what to fix.")
+            return self._diagnose(unit)
         diff = work.cap(gitops.git(["diff", d["start_head"], "HEAD"], wt))
         spec_rows = [str(t.get("behaviour")) for t in self.plan.get("test_spec") or [] if isinstance(t, dict)]
         measured = ("the spec tests on their own" if ctx.cfg.check_tests else "the fast check, which runs them")
         files = self._failing_specs(run)
-        failure = work.cap(run.trimmed or work.read_text(run.output_path), 8000)
         prompt = prompts.render("judge", spec=work.list_text(spec_rows), test_files=work.list_text(files),
                                 measured=measured, failure=failure, diff=diff)
         spec = CallSpec(role="judge", prompt=prompt, schema=schemas.JUDGE, cwd=wt, tools=work.READ_TOOLS,
@@ -491,7 +516,10 @@ class _Stage:
         out = result.output
         verdict = str(out["verdict"])
         weakens = bool(out.get("edit_weakens"))
-        row = {"unit": uid, "verdict": verdict, "reason": str(out.get("reason") or ""), "files": list(files),
+        # The judge may name which spec test files its verdict is about. Only files in `files` count, and a
+        # verdict that names none of them (or none at all) is about all of them.
+        named_files = [str(f) for f in out.get("test_files") or [] if str(f) in files]
+        row = {"unit": uid, "verdict": verdict, "reason": str(out.get("reason") or ""), "files": named_files or list(files),
                "edit_weakens": weakens, "test_edit": str(out.get("test_edit") or ""), "round": d["rounds"]}
         last_row = d["judgements"][-1] if d["judgements"] else None
         if (last_row and last_row.get("unit") == uid and last_row.get("round") == d["rounds"]
@@ -548,7 +576,17 @@ class _Stage:
         row = pend["row"]
         ans = answers.get(str(pend["qid"]))
         if ans is not None and ans.option_id == "apply":
-            self._edit_tests(row)
+            try:
+                self._edit_tests(row)
+            except FlowStop:
+                # The answer is consumed. Record that the edit did not land and spend the round, so a
+                # resume does not replay the same apply and stop the same way.
+                for f in row["files"]:
+                    d["test_edits"].append({"file": f, "verdict": "weakens", "reason": row["reason"],
+                                            "applied": False})
+                d["pending"] = {}
+                self._spend_round()
+                raise
             self._spend_round()
         else:
             for f in row["files"]:

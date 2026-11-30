@@ -537,11 +537,13 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         steps: List[Tuple[str, str, str]] = []
         if cfg.install:
             steps.append(("install", cfg.install, "install"))
-        if cfg.check_tests:
-            # Run once with no files named, so a broken spec command is found before a ticket runs. A
-            # non-zero exit is reported like any other command check: a FAIL.
-            steps.append(("tests", cfg.check_tests.replace(TESTS_PLACEHOLDER, ""), "tests"))
         if run_checks:
+            if cfg.check_tests:
+                # Run once with no files named, so a broken spec command is found before a ticket runs. It is
+                # gated with the other check runs: a runner that fails when it is given nothing to run would
+                # otherwise FAIL a healthy repo. A non-zero exit is a FAIL like any other command check, and
+                # a program that does not exist surfaces as exit 127.
+                steps.append(("tests", cfg.check_tests.replace(TESTS_PLACEHOLDER, ""), "tests"))
             if cfg.check_fast != cfg.check_full:
                 steps.append(("fast", cfg.check_fast, "fast check"))
             steps.append(("full", cfg.check_full, "full check"))
@@ -563,7 +565,8 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
             pass
         shutil.rmtree(str(tmp), ignore_errors=True)
     if ok and not run_checks:
-        lines.append("skip checks: the base is assumed green (run `doctor --checks` to prove it)")
+        lines.append("skip checks: the base is assumed green%s (run `doctor --checks` to prove it)"
+                     % (", and check.tests is not run" if cfg.check_tests else ""))
     if ok:
         lines.append("note questions.trust is %s" % ("normal" if cfg.questions_trust == "normal"
                                                        else "low (default)"))

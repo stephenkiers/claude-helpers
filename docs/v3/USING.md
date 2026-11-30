@@ -38,11 +38,13 @@ questions:
 ```
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing, and otherwise runs the whole `check.tests` command once in its
-`tests` step with `{files}` blank, so it runs the full suite and a red suite is a doctor failure. Doctor no longer
-resolves the program separately, so a `check.tests` program that does not exist shows up there as exit 127. The
-`{files}` placeholder is already substituted shell-quoted, so do not put quotes around it, and do not place it
-inside any quoted span (`sh -c "pytest {files}"` is rejected). A pipe, `;` or `&&` in the
+red; `doctor` notes when the key is missing. The `tests` step runs the whole `check.tests` command once with
+`{files}` blank, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
+a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
+that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
+put quotes around it, and do not place it inside any quoted span or next to a quote. Quotes around or inside the
+placeholder (`pytest "{files}"`, `sh -c "pytest {files}"`) are a config error: the file fails to parse and doctor
+reports it. A pipe, `;` or `&&` in the
 template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
 falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle
@@ -53,8 +55,15 @@ with the verdict and the edit; a correction that would weaken the test is a card
 exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
 self-report `edit_weakens: false`.
 
+The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
+verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
+most two are spent between human answers. A human answer resets the count. If the stage stops at that cap, resuming
+the flow also starts a fresh budget instead of re-raising the same stop. Without `check.tests`, a red fast check that
+names no spec test file (lint or types) goes straight to the code fixer rather than to the judge. If an answered
+"apply" card cannot land its edit, the stage stops, the edit is recorded as not applied and the card is not asked again.
+
 `questions.trust` takes `low` (the default) or `normal`. `doctor` prints `note questions.trust is low (default)`
-when the key is unset, or `note questions.trust is normal` when it is set to `normal`. At `normal` a principle or
+when the key is unset or set to `low`, or `note questions.trust is normal` when it is set to `normal`. At `normal` a principle or
 the step's recommendation answers a judgment question, as PLAN.md section 6 describes.
 
 The fast check runs once after the last unit of implement and once after the fixes, not after every unit;
