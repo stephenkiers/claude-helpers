@@ -453,6 +453,7 @@ h.test_result("environment: a spec test importing a library that is not installe
 
 e8 = Box("env8", files={"src/__init__.py": ""})
 e8.flow.set("protected", ["tests/test_new.py"])
+e8.flow.set_data("plan", {"plan": {"units": [{"id": "u1", "files": ["src/newmod.py"]}]}})
 e8.results("speclocal", "speclocal")
 run = heal.check(e8.ctx, "fast", fixer=None, raise_on_fail=False)
 h.test_result("check-work: a spec test that cannot import the project's own unwritten module is work",

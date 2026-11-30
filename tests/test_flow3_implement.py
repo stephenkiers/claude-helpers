@@ -292,7 +292,8 @@ def outcome(b: Box) -> str:
 def scenario(name: str, style: str, spec: List[str], fast: List[str], calls: List[Dict[str, Any]]) -> Any:
     b = mkbox(name + "-" + style, mkplan(two=False))
     b.style(style)
-    b.spec_results(*spec)
+    # a red spec measurement is confirmed by one immediate re-run (F4), so each scripted red is served twice
+    b.spec_results(*[x for r in spec for x in ([r, r] if r == "fail" else [r])])
     b.results(*fast)
     b.script([w("unit-u1", "src/a.py")] + calls)
     return b, outcome(b)
@@ -362,8 +363,8 @@ except FlowStop as stop:
 
 b, kind = scenario("s-paths", "pytest", ["fail", "pass"], [], SCENARIOS["code wrong, spec test right"][2])
 runs = b.spec_runs()
-h.test_result("the spec tests run once per measurement with the absolute path of each spec file",
-              len(runs) == 2 and all(r.strip() == str(b.clone / "tests/test_a.py") for r in runs), str(runs))
+h.test_result("the spec tests run once per measurement (a red is confirmed by one re-run) with the absolute path of each spec file",
+              len(runs) == 3 and all(r.strip() == str(b.clone / "tests/test_a.py") for r in runs), str(runs))
 h.test_result("the judge prompt names the spec test files and the failure",
               "tests/test_a.py" in b.launches()[1]["prompt"] and "test_one" in b.launches()[1]["prompt"])
 h.test_result("the judgement is recorded", b.flow.data("implement")["judgements"][0]["verdict"] == "code_wrong"
@@ -409,14 +410,14 @@ h.test_result("answering apply and re-entering applies the edit and the stage go
 
 b = weak_box("i-weak-keep")
 implement.run(b.ctx)
-b.script([judge("code_wrong", "the test is right after all"), w("fix-judged-u1-r2", "src/a.py", "x = 7\n", role="fixer")])
-b.spec_results("fail", "pass")
+b.script([w("fix-judged-u1-r1", "src/a.py", "x = 7\n", role="fixer")])
+b.spec_results("pass")
 questions.apply_reply(b.ctx, "judge-u1: keep")
 res = implement.run(b.ctx)
-h.test_result("answering keep leaves the test alone, and the stage judges again (round 2) and can finish",
+h.test_result("answering keep leaves the test alone and goes straight to a code fixer, with no second judge call",
               res.kind == "done" and b.read("tests/test_a.py") == "def test_one():\n    assert True\n"
               and b.flow.data("implement")["test_edits"][-1]["applied"] is False
-              and b.flow.data("implement")["rounds"] == 2 and labels(b) == ["judge-u1", "fix-judged-u1-r2"],
+              and labels(b) == ["fix-judged-u1-r1"],
               "%s %s" % (res, labels(b)))
 
 # -- no check.tests: the fast check is the measurement, still without a fixer first ----------------

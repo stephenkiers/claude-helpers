@@ -328,7 +328,7 @@ def write_tests_cfg(repo, tests):
     sh(["git", "push", "-q", "origin", "main"], repo)
 
 
-write_tests_cfg(nt, "sh -c {files}")
+write_tests_cfg(nt, "true {files}")
 rep = repoconfig.doctor(nt)
 h.test_result("doctor ok when the check.tests program resolves", rep.ok and any(x.startswith("ok   tests:") for x in rep.lines)
               and not any("check.tests is not set" in x for x in rep.lines), "\n".join(rep.lines))
