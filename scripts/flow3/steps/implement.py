@@ -13,7 +13,8 @@ card is open and picks up from the saved phase when the answers arrive.
 """
 
 import json
-from typing import Any, Dict, List, Optional, Tuple, cast
+import os
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
@@ -94,6 +95,47 @@ def _question(qid: str, text: str, context: str, risk: str, options: List[Tuple[
             "risk": risk, "recommended": recommended,
             "options": [{"id": i, "label": label, "consequence": cons} for i, label, cons in options],
             "themes": ["tests"]}
+
+
+def worker_repair(ctx: Ctx, role: str, session: Optional[str], prompt: str, allowed: List[str], message: str,
+                  label: str) -> Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """
+    A `repair` for questions.resolve when a worker's questions came back without the parts a card needs.
+    The same worker is resumed (or the original prompt restated) and asked to restate just those questions
+    in full. Used by the implement, spec tests and fix stages, which all ask workers.
+    """
+    def repair(incomplete: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        notes = "\n".join("- %s lacks: %s" % (i["id"], ", ".join(i["missing"])) for i in incomplete)
+        text = ("Some of your questions came back incomplete, so no card can be shown for them:\n%s\n"
+                "Restate each of those questions in full: a ticket title and purpose, the decision, why it "
+                "matters, a risk if it matters, and at least two options, each with an id, a label and a "
+                "consequence. Put them in the questions field and do not edit any file." % notes)
+        result, blocked = work.guard_blocked(work.resume_worker, ctx, role, session, prompt, text, allowed,
+                                             message, label)
+        if blocked is not None:
+            raise blocked
+        return [q for q in (cast(Any, result).output or {}).get("questions") or [] if isinstance(q, dict)]
+    return repair
+
+
+def _local_repair(qs: List[Dict[str, Any]]) -> Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """
+    A `repair` for the questions this stage builds itself, where no worker session is open to restate them.
+    The missing parts are defaulted from the question's own text, so the card can still be shown.
+    """
+    by_id = {str(q.get("id")): q for q in qs}
+
+    def repair(incomplete: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for i in incomplete:
+            q = dict(by_id.get(str(i["id"]), {}))
+            if not q:
+                continue
+            q["context"] = str(q.get("context") or q.get("question") or "(none given)")
+            q["risk"] = str(q.get("risk") or "The step that asked did not say what would no longer be protected.")
+            out.append(q)
+        return out
+    return repair
 
 
 # -- the stage --------------------------------------------------------------------------------
@@ -190,7 +232,7 @@ class _Stage:
             [("apply", "Apply the edit", "The test changes as the implementer wrote it; what it proved before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code must satisfy it as written.")],
             "keep") for p in pending]
-        auto, cards = questions.resolve(ctx, STAGE, qs)
+        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs))
         if cards:
             self.park("waiting_edits")
             return True
@@ -285,7 +327,10 @@ class _Stage:
                 raise FlowStop("implement", "unit %s kept asking questions instead of finishing" % uid,
                                tried=["answered %d rounds of questions" % (u["asked"] - 1)])
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
-            auto, cards = questions.resolve(ctx, STAGE, qs, owner=self._owner(unit))
+            auto, cards = questions.resolve(
+                ctx, STAGE, qs, owner=self._owner(unit),
+                repair=worker_repair(ctx, "implementer", result.session_id, prompt, [str(f) for f in unit["files"]],
+                                     message, "unit-%s-repair" % uid))
             if cards:
                 d["pending"] = {"kind": "worker", "unit": uid, "session": result.session_id}
                 self.park("waiting_unit")
@@ -331,13 +376,32 @@ class _Stage:
             return None
         if self.ctx.cfg.check_tests:
             return work.run_spec_tests(self.ctx, self.spec_files)
+        # Without `check.tests` the fast check stands in, and it runs the spec tests too. Its red goes to the
+        # judge as a spec-test red, lint included: a lint-only red is a code problem, which the judge sends
+        # to a fixer (code_wrong), so no lint-specific route is needed and no config key is added.
         return heal.check(self.ctx, "fast", fixer=None, raise_on_fail=False)
 
+    def _failing_specs(self, run: CheckRun) -> List[str]:
+        """The spec test files the red run's output names, or every spec file when the output names none."""
+        text = run.trimmed or work.read_text(run.output_path)
+        named = [f for f in self.spec_files if f in text or os.path.basename(f) in text]
+        return named or list(self.spec_files)
+
     def _fast(self, unit: Dict[str, Any], final: bool) -> bool:
-        """The fast check with fixer rounds. A red here is the code's, and a blocked fixer is a plain stop."""
+        """
+        The fast check with fixer rounds. A red here is the code's, and a blocked fixer is a plain stop.
+        `check.tests` is its own command, not part of the fast check, so when the fixers committed, the spec
+        tests are measured again before the unit is green. A red there goes to the judge, which spends a round
+        (bounded by MAX_JUDGE_ROUNDS).
+        """
+        before = gitops.head_sha(self.wt)
         _, blocked = work.check_unit_or_blocked(self.ctx, self._fix_files(unit, final))
         if blocked is not None:
             raise blocked
+        if self.spec_files and gitops.head_sha(self.wt) != before:
+            run = self._measure_specs()
+            if run is not None and not run.ok:
+                return self._judge(unit, run)
         return self._green(unit)
 
     def _fix_files(self, unit: Dict[str, Any], final: bool) -> List[str]:
@@ -404,7 +468,8 @@ class _Stage:
         if d["rounds"] >= MAX_JUDGE_ROUNDS:
             last = d["judgements"][-1] if d["judgements"] else {"verdict": "none", "reason": ""}
             named = heal.failing_text(run)
-            raise FlowStop("check", "the spec tests are still red after %d judge rounds (%s). The judge's last verdict: "
+            raise FlowStop("check", "after %d judge rounds, each fix the judge called for was applied and re-measured, "
+                           "and the checks (%s) are still red: the spec tests still fail. The judge's last verdict: "
                            "%s, because %s%s" % (d["rounds"], run.command, last["verdict"], last["reason"],
                                                  ". " + named if named else ""),
                            evidence=run.output_path or None,
@@ -412,9 +477,10 @@ class _Stage:
         diff = work.cap(gitops.git(["diff", d["start_head"], "HEAD"], wt))
         spec_rows = [str(t.get("behaviour")) for t in self.plan.get("test_spec") or [] if isinstance(t, dict)]
         measured = ("the spec tests on their own" if ctx.cfg.check_tests else "the fast check, which runs them")
-        prompt = prompts.render("judge", spec=work.list_text(spec_rows), test_files=work.list_text(self.spec_files),
-                                measured=measured,
-                                failure=work.cap(run.trimmed or work.read_text(run.output_path), 8000), diff=diff)
+        files = self._failing_specs(run)
+        failure = work.cap(run.trimmed or work.read_text(run.output_path), 8000)
+        prompt = prompts.render("judge", spec=work.list_text(spec_rows), test_files=work.list_text(files),
+                                measured=measured, failure=failure, diff=diff)
         spec = CallSpec(role="judge", prompt=prompt, schema=schemas.JUDGE, cwd=wt, tools=work.READ_TOOLS,
                         allowed_tools=work.READ_TOOLS, label="judge-%s" % uid)
         result = heal.call(ctx, spec)
@@ -424,63 +490,92 @@ class _Stage:
         out = result.output
         verdict = str(out["verdict"])
         weakens = bool(out.get("edit_weakens"))
-        row = {"unit": uid, "verdict": verdict, "reason": str(out.get("reason") or ""), "files": list(self.spec_files),
+        row = {"unit": uid, "verdict": verdict, "reason": str(out.get("reason") or ""), "files": list(files),
                "edit_weakens": weakens, "test_edit": str(out.get("test_edit") or "")}
         d["judgements"].append(row)
-        d["rounds"] += 1
+        # The round is spent only after the action this verdict leads to has committed (see _spend_round).
+        # A crash between the verdict and that action re-judges on resume instead of losing the verdict.
         self.save()
-        record.journal(ctx.flow, "Judge on unit %s (round %d): %s. %s" % (uid, d["rounds"], verdict, row["reason"]))
+        record.journal(ctx.flow, "Judge on unit %s (round %d): %s. %s" % (uid, d["rounds"] + 1, verdict, row["reason"]))
         if verdict == "code_wrong":
-            base = config.model_for("fixer", ctx.cfg.models)
-            task = ("The spec tests are red. A judge found the tests are right and the code is wrong: %s\n\n"
-                    "Check output (trimmed):\n%s" % (row["reason"], run.trimmed or "(none)"))
-            allowed = self._fix_files(unit, final=True)
-            protected = work.protected_paths(ctx)
-            fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
-                                     "fix-judged-%s-r%d" % (uid, d["rounds"]), model=config.stronger(base))
-            _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
-                                            "flow3 #%d: fix code the judge found wrong" % ctx.issue)
-            if blocked is not None:
-                raise blocked
+            self._fix_code(unit, failure, "The spec tests are red. A judge found the tests are right and the code is "
+                                          "wrong: %s" % row["reason"])
             return self._diagnose(unit)
         if verdict == "test_wrong" and not weakens:
             self._edit_tests(row)
+            self._spend_round()
             return self._diagnose(unit)
-        files = ", ".join(self.spec_files)
-        risk = ("The edit to the spec tests would weaken them: %s" % row["reason"] if verdict == "test_wrong" else
+        risk =("The edit to the spec tests would weaken them: %s" % row["reason"] if verdict == "test_wrong" else
                 "The spec itself looks wrong, so the spec tests cannot pass as written: %s" % row["reason"])
-        qid = "judge-%s" % _slug(uid) + ("" if d["rounds"] == 1 else "-%d" % d["rounds"])
+        qid = "judge-%s" % _slug(uid) + ("" if d["rounds"] == 0 else "-%d" % (d["rounds"] + 1))
         q = _question(
             qid, risk + " Should the test be changed?",
-            "Unit %s is finished but the spec tests (%s) are red. The judge said: %s" % (uid, files, row["reason"]),
+            "Unit %s is finished but the spec tests (%s) are red. The judge said: %s" % (uid, ", ".join(files), row["reason"]),
             risk,
             [("apply", "Change the test", "The test is edited as the judge describes; what it checked before is no longer checked."),
-             ("keep", "Keep the test as it is", "The test is untouched; the code must satisfy it as written, or the flow stops.")],
+             ("keep", "Keep the test as it is", "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again.")],
             "keep")
-        auto, cards = questions.resolve(ctx, STAGE, [q])
-        d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"]}
+        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]))
+        d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure}
         if cards:
             self.park("waiting_judge")
             return True
         return self._apply_judge_answers(unit, auto)
 
     def _after_judge_answers(self, unit: Dict[str, Any]) -> bool:
+        # A human answered the judge's card, so this resume begins a fresh attempt. The budget counts the
+        # automatic rounds since the last human ruling; a stop at the cap is not a dead end for a human
+        # who resumes the flow after it. (Nothing is parked at a cap stop, so that resume goes through run().)
+        self.d["rounds"] = 0
         return self._apply_judge_answers(unit, questions.take_answers(self.ctx, STAGE))
 
     def _apply_judge_answers(self, unit: Dict[str, Any], answers: Dict[str, Answer]) -> bool:
+        """
+        Act on the judge's verdict once the card is answered. "apply" makes the judge's test edit; anything
+        else keeps the test and the code is fixed to satisfy it as written. The pending marker stays until the
+        action has committed, so a resume redoes the action rather than losing it.
+        """
         d = self.d
         pend = d["pending"]
+        row = pend["row"]
         ans = answers.get(str(pend["qid"]))
         if ans is not None and ans.option_id == "apply":
-            self._edit_tests(pend["row"])
+            self._edit_tests(row)
+            self._spend_round()
         else:
-            for f in pend["row"]["files"]:
-                d["test_edits"].append({"file": f, "verdict": "weakens", "reason": pend["row"]["reason"],
-                                        "applied": False})
+            for f in row["files"]:
+                d["test_edits"].append({"file": f, "verdict": "weakens", "reason": row["reason"], "applied": False})
+            self._fix_code(unit, str(pend.get("failure") or "(none)"),
+                           "The spec tests are red. The human ruled the test right, so the code must satisfy it as "
+                           "written: %s" % row["reason"])
         d["pending"] = {}
         d["phase"] = "units"
         self.save()
         return self._diagnose(unit)
+
+    def _fix_code(self, unit: Dict[str, Any], failure: str, lead: str) -> None:
+        """
+        One fixer call on the code, scoped to the stage's fix files and run on the stronger model. The round is
+        spent once the fixer has committed. Shared by the judge's code_wrong verdict and a human's "keep the test".
+        """
+        ctx = self.ctx
+        uid = str(unit["id"])
+        base = config.model_for("fixer", ctx.cfg.models)
+        task = "%s\n\nCheck output (trimmed):\n%s" % (lead, failure or "(none)")
+        allowed = self._fix_files(unit, final=True)
+        protected = work.protected_paths(ctx)
+        fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
+                                 "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
+        _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
+                                        "flow3 #%d: fix code the judge found wrong" % ctx.issue)
+        if blocked is not None:
+            raise blocked
+        self._spend_round()
+
+    def _spend_round(self) -> None:
+        """Count one judge round, after its action has committed."""
+        self.d["rounds"] += 1
+        self.save()
 
     def _edit_tests(self, row: Dict[str, Any]) -> None:
         """Make the judge's test edit with a fixer allowed only in the spec test files, and record what changed."""
@@ -493,13 +588,17 @@ class _Stage:
         spec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, files, protected),
                                 "fix-test-%s" % row["unit"])
         before = gitops.head_sha(self.wt)
-        work.guard_blocked(heal.write_call, ctx, spec, files, protected,
-                           "flow3 #%d: correct the spec test the judge found wrong" % ctx.issue)
+        _, blocked = work.guard_blocked(heal.write_call, ctx, spec, files, protected,
+                                        "flow3 #%d: correct the spec test the judge found wrong" % ctx.issue)
+        if blocked is not None:
+            raise blocked
         changed = [f for f in gitops.git(["diff", "--name-only", before, "HEAD"], self.wt).splitlines() if f]
+        if not changed:
+            raise FlowStop("check", "the judge directed an edit to %s, but the fixer made no change to it. The "
+                           "judge said: %s" % (", ".join(files), row["reason"]), tried=["the judge's test edit"])
         verdict = "keeps_or_tightens" if (not row["edit_weakens"] and row["verdict"] == "test_wrong") else "weakens"
-        for f in changed or files:
-            self.d["test_edits"].append({"file": f, "verdict": verdict, "reason": row["reason"],
-                                        "applied": bool(changed)})
+        for f in changed:
+            self.d["test_edits"].append({"file": f, "verdict": verdict, "reason": row["reason"], "applied": True})
 
     def _green(self, unit: Dict[str, Any]) -> bool:
         ctx, d, wt = self.ctx, self.d, self.wt

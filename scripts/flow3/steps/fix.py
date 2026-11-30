@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import gitops, heal, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
+from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
 from scripts.flow3.steps import work
 from scripts.flow3.types import CallResult, CallSpec, FlowStop, StageResult
@@ -238,7 +239,9 @@ class _Stage:
                                tried=["answered %d rounds of questions" % (u["asked"] - 1)])
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
-                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]})
+                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]},
+                repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
+                                                     [str(f) for f in unit["files"]], message, "unit-%s-repair" % uid))
             if cards:
                 p["pending"] = {"unit": uid, "session": result.session_id}
                 p["phase"] = "waiting_unit"
