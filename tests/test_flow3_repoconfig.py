@@ -329,11 +329,11 @@ def write_tests_cfg(repo, tests):
 
 
 write_tests_cfg(nt, "true {files}")
-rep = repoconfig.doctor(nt)
+rep = repoconfig.doctor(nt, run_checks=True)
 h.test_result("doctor ok when the check.tests program resolves", rep.ok and any(x.startswith("ok   tests:") for x in rep.lines)
               and not any("check.tests is not set" in x for x in rep.lines), "\n".join(rep.lines))
 write_tests_cfg(nt, "no-such-test-runner-xyz {files}")
-rep = repoconfig.doctor(nt)
+rep = repoconfig.doctor(nt, run_checks=True)
 h.test_result("doctor FAILS when the check.tests program is missing", not rep.ok and any(x.startswith("FAIL tests:") for x in rep.lines),
               "\n".join(rep.lines))
 # -- round 2 (spec-blind author): F4 doctor runs check.tests once; F17 trust value is case-sensitive
@@ -341,7 +341,7 @@ import tempfile as _tempfile  # noqa: E402
 cnt_dir = Path(_tempfile.mkdtemp(prefix="f4-count-")).resolve()
 (cnt_dir / "count.py").write_text("open(%r, 'a').write('x')\n" % str(cnt_dir / "runs.txt"))
 write_tests_cfg(nt, "python3 %s {files}" % (cnt_dir / "count.py"))
-repoconfig.doctor(nt)
+repoconfig.doctor(nt, run_checks=True)
 runs_txt = cnt_dir / "runs.txt"
 n_tests_runs = len(runs_txt.read_text()) if runs_txt.exists() else 0
 h.test_result("F4: doctor runs check.tests exactly once", n_tests_runs == 1, "runs=%d" % n_tests_runs)
@@ -356,6 +356,17 @@ for tmpl in ('sh -c "pytest {files}"', 'pytest "--junitxml=x {files}"', "sh -c '
 for tmpl in ("pytest -q {files}", 'pytest -k "a b" {files}', "FOO='x y' pytest {files}"):
     tt = repoconfig.parse('provider: local\ncheck:\n  full: "true"\n  tests: %s\n' % json.dumps(tmpl))
     h.test_result("round 3: check.tests %s still parses" % tmpl, tt.check_tests == tmpl)
+
+
+# doctor gates check.tests behind run_checks, like the other check runs
+write_tests_cfg(nt, "no-such-test-runner-xyz {files}")
+rep = repoconfig.doctor(nt)
+h.test_result("doctor without --checks does not run check.tests: a missing runner does not FAIL, and the skip is noted",
+              rep.ok and not any("tests:" in x and x.startswith(("ok", "FAIL", "WARN")) for x in rep.lines)
+              and any(x.startswith("skip checks") and "check.tests" in x for x in rep.lines), "\n".join(rep.lines))
+rep = repoconfig.doctor(nt, run_checks=True)
+h.test_result("doctor --checks FAILS on a missing check.tests program, exit 127",
+              not rep.ok and any(x.startswith("FAIL tests:") and "127" in x for x in rep.lines), "\n".join(rep.lines))
 
 
 h.summarize_and_exit()
