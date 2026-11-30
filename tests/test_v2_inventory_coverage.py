@@ -17,6 +17,7 @@ Covered here:
 Run with: python3 tests/test_v2_inventory_coverage.py
 """
 
+import hashlib
 import re
 import sys
 import tempfile
@@ -300,6 +301,377 @@ def test_fixture_missing_inventory_dir_fails():
     return True, ""
 
 
+# ── Section 4: parity catch-up (#538) content checks on the inventory ───────
+
+def _inventory_text(name):
+    path = INVENTORY_DIR / name
+    if not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _inventory_lines(name):
+    text = _inventory_text(name)
+    return [] if text is None else text.splitlines()
+
+
+def test_parity_row_387_records_verify_receipt_as_not_ported():
+    """The rules inventory marks #387 as not ported for the verify receipt."""
+    rows = [line for line in _inventory_lines("rules.md") if "#387" in line]
+    if not rows:
+        return False, "no rules.md row mentions #387"
+    if not any("not ported: verify receipt" in line.lower() for line in rows):
+        return False, "the #387 row does not say 'not ported: verify receipt'"
+    return True, ""
+
+
+def test_parity_rows_42_and_2026_11_20_point_at_tests_and_headless():
+    """The 2026-11-20 amendment and row 42 reference tests/ and headless behaviour."""
+    lines = _inventory_lines("rules.md")
+    dated = [line for line in lines if "2026-11-20" in line]
+    if not dated:
+        return False, "no rules.md line carries 2026-11-20"
+    if not any("tests/" in line and "headless" in line.lower() for line in dated):
+        return False, "the 2026-11-20 entry does not name tests/ and headless"
+    row42 = [line for line in lines if re.match(r"^\W*42\b", line.strip().lstrip("|").strip() or "x")]
+    if not row42:
+        return False, "no rules.md row 42 was found (an empty match would pass vacuously)"
+    if not any("superseded" in line.lower() for line in row42):
+        return False, "row 42 is not marked superseded"
+    return True, ""
+
+
+def test_parity_no_resume_reasks_citations():
+    """No inventory file cites the removed test_resume_reasks_* tests."""
+    corpus = read_inventory(INVENTORY_DIR)
+    if "test_resume_reasks_" in corpus:
+        return False, "an inventory file still cites test_resume_reasks_*"
+    return True, ""
+
+
+def test_parity_table_rows_carry_issue_refs():
+    """#490, #529 and #488 each appear on a table row of the rules inventory."""
+    lines = _inventory_lines("rules.md")
+    for issue in ("#490", "#529", "#488"):
+        rows = [line for line in lines if issue in line and line.lstrip().startswith("|")]
+        if not rows:
+            return False, f"{issue} is not on any table row in rules.md"
+    return True, ""
+
+
+def test_parity_readme_drops_two_values_only_and_names_closed_sets():
+    """README no longer says 'There are two values only' and gives closed-set examples."""
+    text = _inventory_text("README.md")
+    if text is None:
+        return False, "README.md missing"
+    if "There are two values only" in text:
+        return False, "README still says 'There are two values only'"
+    if "closed set" not in text.lower() and "closed-set" not in text.lower():
+        return False, "README gives no closed-set examples"
+    return True, ""
+
+
+def test_parity_readme_cites_adr_0026_amendment_and_terms():
+    """README cites ADR-0026 2026-11-23 and uses the feature parity and pre-parity terms."""
+    text = _inventory_text("README.md")
+    if text is None:
+        return False, "README.md missing"
+    if "ADR-0026 2026-11-23" not in text:
+        return False, "README does not cite 'ADR-0026 2026-11-23'"
+    for term in ("feature parity", "pre-parity"):
+        if term not in text:
+            return False, f"README does not use the term {term!r}"
+    return True, ""
+
+
+
+# ---------------------------------------------------------------------------
+# ADR-0026 2026-11-23 drift checks (#538): row truth, closed disposition set, v1 content pin.
+# Pure functions over text and a directory; no git command is run.
+# ---------------------------------------------------------------------------
+
+PIN_FILE = INVENTORY_DIR / "v1-content-pins.md"
+WATCHED_V1_FILES = ("commands/expert-flow.md", "prompts/flow-step-contract.md", "prompts/flow-reference.md")
+DISPOSITION_PREFIXES = (
+    "port, pinned by test",
+    "port, test not named (backfill #",
+    "landed in #",
+    "landed as:",
+    "re-pointed to ",
+    "deferred to ",
+    "not ported:",
+    "dropped:",
+    "refused by design (",
+)
+CHECKED_SECTIONS = ("1", "4")
+PIN_TRIGGERS = ("pinned by test", "pinned by tests/", "pinned by `tests/")
+SECTION_RE = re.compile(r"^##\s+(\d+)\.")
+TEST_GROUP_RE = re.compile(r"`?(tests/[\w./-]+\.py)`?(?:::(\w+)|\s*\(([^)]*)\))?")
+IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+REF_RE = re.compile(r"^#\d+$")
+PIN_FAILURE_HELP = (
+    "A watched v1 file changed without inventory review. Re-read it, add or update the docs/v2-inventory/rules.md "
+    "rows it affects, then bump the pin in the same PR (ADR-0026 2026-11-23 amendment). A pin bump is a human-only "
+    "edit: an automated worker must stop with NEEDS_HUMAN or Decision: FAILED and never re-hash the file."
+)
+
+
+def _table_rows(rules_text, sections=CHECKED_SECTIONS):
+    """Yield (line_no, row_key, disposition) for each data row of a table under the given top-level sections."""
+    section = None
+    for line_no, line in enumerate(rules_text.splitlines(), 1):
+        match = SECTION_RE.match(line)
+        if match:
+            section = match.group(1)
+            continue
+        if section not in sections or not line.lstrip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) < 2 or set(cells[-1]) <= set("-: ") or cells[-1] == "Disposition":
+            continue
+        yield line_no, cells[0], cells[-1]
+
+
+def check_row_truth(rules_text, repo_root):
+    """Errors for table rows whose 'pinned by' citations name no tests/ path, a missing file, or an undefined test.
+
+    Each `tests/<file>.py (<names>)` group is resolved against its own file. "Named" means defined: `def <name>` at a
+    word boundary. Registration in the run list is not checked (Q2 = A).
+    """
+    errors = []
+    sources = {}
+    for line_no, key, disposition in _table_rows(rules_text, sections=("1", "2", "3", "4")):
+        if not any(trigger in disposition for trigger in PIN_TRIGGERS):
+            continue
+        groups = TEST_GROUP_RE.findall(disposition)
+        if not groups:
+            errors.append(f"rules.md:{line_no} row {key}: says 'pinned by' but names no tests/ path")
+            continue
+        for rel, colon_name, paren_names in groups:
+            path = Path(repo_root) / rel
+            if not path.is_file():
+                errors.append(f"rules.md:{line_no} row {key}: cited file {rel} does not exist")
+                continue
+            names = [colon_name] if colon_name else [n.strip() for n in paren_names.split(",")]
+            raw_names = [n for n in names if n]
+            names = [n for n in names if IDENT_RE.match(n)]
+            if raw_names and not names:
+                errors.append(f"rules.md:{line_no} row {key}: {rel} group has no test names (none of {raw_names} is an identifier)")
+                continue
+            if rel not in sources:
+                sources[rel] = path.read_text(encoding="utf-8")
+            for name in names:
+                if not re.search(r"^\s*def " + re.escape(name) + r"\b", sources[rel], re.MULTILINE):
+                    errors.append(f"rules.md:{line_no} row {key}: {name} is not defined in {rel}")
+    return errors
+
+
+def check_closed_set(rules_text):
+    """Errors for §1 and §4 table rows whose disposition does not begin with a closed-set prefix (§2 and §3 excluded)."""
+    return [
+        f"rules.md:{line_no} row {key}: disposition {disposition[:60]!r} does not begin with a closed-set value"
+        for line_no, key, disposition in _table_rows(rules_text)
+        if not disposition.startswith(DISPOSITION_PREFIXES)
+    ]
+
+
+def parse_pins(pin_text):
+    """The watched-files table of v1-content-pins.md as a list of (path, sha256, reviewed, ref)."""
+    rows = []
+    in_table = False
+    for line in pin_text.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")] if line.lstrip().startswith("|") else []
+        if cells[:4] == ["path", "sha256", "reviewed", "ref"]:
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not cells:
+            if rows:
+                break
+            continue
+        if set("".join(cells)) <= set("-: "):
+            continue
+        if len(cells) == 4:
+            rows.append(tuple(cells))
+    return rows
+
+
+def check_content_pins(pin_text, repo_root, watched=WATCHED_V1_FILES):
+    """Errors when the pin table's paths differ from `watched`, an entry is malformed, or a raw-byte sha256 differs."""
+    rows = parse_pins(pin_text)
+    errors = []
+    paths = [row[0] for row in rows]
+    if sorted(paths) != sorted(watched):
+        errors.append(f"pin table lists {paths}, expected exactly {list(watched)}. {PIN_FAILURE_HELP}")
+    for rel, digest, reviewed, ref in rows:
+        if not ISO_DATE_RE.match(reviewed) or not REF_RE.match(ref):
+            errors.append(f"pin for {rel} needs an ISO reviewed date and a #N ref (got {reviewed!r}, {ref!r})")
+        path = Path(repo_root) / rel
+        if not path.is_file():
+            errors.append(f"pinned file {rel} does not exist. {PIN_FAILURE_HELP}")
+            continue
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != digest:
+            errors.append(f"pin mismatch for {rel}: recorded {digest}, actual {actual}. {PIN_FAILURE_HELP}")
+    return errors
+
+
+def _rules_text():
+    return (INVENTORY_DIR / "rules.md").read_text(encoding="utf-8")
+
+
+def test_drift_real_rules_pass_row_truth():
+    """Every 'pinned by' citation in the real rules.md resolves to a defined test in an existing file."""
+    errors = check_row_truth(_rules_text(), REPO_ROOT)
+    return (not errors), "; ".join(errors[:5])
+
+
+def test_drift_real_rules_pass_closed_set():
+    """Every §1/§4 disposition in the real rules.md begins with a closed-set value."""
+    errors = check_closed_set(_rules_text())
+    return (not errors), "; ".join(errors[:5])
+
+
+def test_drift_row_truth_skips_prose_line():
+    """rules.md line 7's prose 'pinned by test' wording is not a table row and produces no error."""
+    text = "# v1 rules inventory\n\nA row says port, pinned by test when it is pinned.\n\n## 1. Rule table\n"
+    errors = check_row_truth(text, REPO_ROOT)
+    return (not errors), f"prose produced errors: {errors}"
+
+
+def _synthetic_rules(disposition):
+    return f"## 1. Rule table\n\n| a | b | Disposition |\n|---|---|---|\n| 1 | x | {disposition} |\n"
+
+
+def test_drift_row_truth_synthetic_rows():
+    """Synthetic rows: missing file, undefined function, no path, wrong-group function fail; valid forms pass."""
+    real = "tests/test_flow_driver_gates.py"
+    other = "tests/test_flow_driver_preflight.py"
+    real_fn = "test_merge_gate_stops"
+    other_fn = "test_resolve_main_worktree_parent_mismatch_is_a_stop"
+    cases = [
+        ("port, pinned by test (tests/test_nope.py::test_missing)", "tests/test_nope.py"),
+        (f"port, pinned by test ({real}::test_no_such_function_here)", "test_no_such_function_here"),
+        ("port, pinned by test", "no tests/ path"),
+        (f"port, pinned by test {real} ({other_fn}) and {other} ({real_fn})", other_fn),
+    ]
+    for disposition, needle in cases:
+        errors = check_row_truth(_synthetic_rules(disposition), REPO_ROOT)
+        if not any(needle in err for err in errors):
+            return False, f"{disposition!r} did not fail naming {needle!r}: {errors}"
+    passing = [
+        f"port, pinned by test {real} ({real_fn}) and {other} ({other_fn})",
+        f"landed in #538 (code); pinned by `{real}` ({real_fn})",
+    ]
+    for disposition in passing:
+        errors = check_row_truth(_synthetic_rules(disposition), REPO_ROOT)
+        if errors:
+            return False, f"{disposition!r} should pass: {errors}"
+    return True, ""
+
+
+def test_drift_row_truth_group_with_no_identifier_names_is_an_error():
+    """A parenthesised group whose names are all non-identifiers is reported, not silently dropped."""
+    real = "tests/test_flow_driver_gates.py"
+    for names in ("see section 3", "not a name!, also bad"):
+        errors = check_row_truth(_synthetic_rules(f"port, pinned by test {real} ({names})"), REPO_ROOT)
+        if not any("no test names" in err for err in errors):
+            return False, f"({names}) did not fail with 'no test names': {errors}"
+    return True, ""
+
+
+def test_drift_closed_set_synthetic_rows():
+    """Existing prefix forms pass; 'maybe later' fails; a §3 row is not checked."""
+    for ok in ("dropped: no longer needed", "landed in #1 (x); no test yet", "landed as: a flag",
+               "re-pointed to Layer 3 (moved)", "refused by design (unsafe)", "deferred to Layer 4 (#488)"):
+        if check_closed_set(_synthetic_rules(ok)):
+            return False, f"{ok!r} should pass the closed set"
+    if not check_closed_set(_synthetic_rules("maybe later")):
+        return False, "'maybe later' passed the closed set"
+    section3 = "## 3. Overlapping-issue dispositions\n\n| a | Disposition |\n|---|---|\n| x | maybe later |\n"
+    if check_closed_set(section3):
+        return False, "§3 free text was checked"
+    return True, ""
+
+
+def test_drift_real_content_pins_match():
+    """The real pin file lists exactly the three watched v1 files, each with a matching raw-byte sha256."""
+    errors = check_content_pins(PIN_FILE.read_text(encoding="utf-8"), REPO_ROOT)
+    return (not errors), "; ".join(errors)
+
+
+def test_drift_wrong_pin_fails_with_human_only_message():
+    """A synthetic wrong hash fails, and the message names the path, rules.md, the ADR, human-only and the stops."""
+    text = PIN_FILE.read_text(encoding="utf-8")
+    rows = parse_pins(text)
+    if not rows:
+        return False, "no pin rows parsed"
+    target = rows[0]
+    bad = text.replace(target[1], "0" * 64, 1)
+    errors = check_content_pins(bad, REPO_ROOT)
+    if not errors:
+        return False, "a wrong hash passed"
+    message = " ".join(errors)
+    for needle in (target[0], "rules.md", "ADR-0026 2026-11-23", "human-only", "NEEDS_HUMAN", "Decision: FAILED"):
+        if needle not in message:
+            return False, f"failure message lacks {needle!r}"
+    return True, ""
+
+
+def test_drift_check_runs_no_git():
+    """The drift check functions run no git command: an AST scan for subprocess use and git-leading string literals."""
+    import ast
+    import inspect
+    import textwrap
+    banned_names = {"subprocess", "Popen", "check_output", "check_call", "run_command", "system"}
+    for fn in (check_row_truth, check_closed_set, parse_pins, check_content_pins, _table_rows):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id in banned_names:
+                return False, f"{fn.__name__} uses {node.id}"
+            if isinstance(node, ast.Attribute) and node.attr in banned_names:
+                return False, f"{fn.__name__} uses .{node.attr}"
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.split(" ")[0] == "git":
+                return False, f"{fn.__name__} has a git command literal {node.value!r}"
+    return True, ""
+
+
+# The closed sets the README documents, pinned by value. A change to either set fails this check until a human updates
+# the snapshot below, the README's "Closed sets" section and the rules.md row that records the new behaviour (D30).
+PINNED_STOP_CODES = frozenset({
+    "assess-error", "audit-error", "audit-rejected", "auto-merge-refused", "existing-test-edit", "expected-head-mismatch",
+    "gate-aborted", "gate-paused", "gh-error", "heal-cap", "hook-preflight", "ledger-error", "malformed-cap",
+    "merge-head-mismatch", "merge-held", "merge-not-built", "merge-not-merged", "north-star-preflight", "plan-test-paths",
+    "planned-change-breaks-test", "rebase-cap", "redo-cap", "resume-failed", "retry-cap", "run-dir-unresolved",
+    "ship-head-differs", "ship-pr-closed", "spawn-failed", "step-failed", "take-over", "test-only-plan",
+    "test-path-in-units", "uncarried-direction", "unknown-event", "wait-timeout", "zero-unit-plan-incomplete",
+})
+PINNED_DECISION_VALUES = frozenset({"OK", "FAILED"})
+
+
+def test_drift_closed_sets_match_the_pinned_snapshot():
+    """D30: the StopCode and Decision sets in the driver equal the snapshot, and the README names both sources."""
+    sys.path.insert(0, str(REPO_ROOT))
+    from scripts.flow_driver.receipts import DECISION_VALUES
+    from scripts.flow_driver.steps import STOP_CODES
+
+    errors = []
+    for label, actual, pinned in (
+        ("StopCode", set(STOP_CODES), PINNED_STOP_CODES),
+        ("Decision", set(DECISION_VALUES), PINNED_DECISION_VALUES),
+    ):
+        if actual != pinned:
+            errors.append(f"{label} set drifted: added {sorted(actual - pinned)}, removed {sorted(pinned - actual)}; "
+                          "update the snapshot, the README Closed sets section and the rules.md row")
+    readme = (INVENTORY_DIR / "README.md").read_text(encoding="utf-8")
+    for needle in ("scripts/flow_driver/steps.py", "scripts/flow_driver/receipts.py"):
+        if needle not in readme:
+            errors.append(f"README Closed sets section does not name {needle}")
+    return (not errors), "; ".join(errors)
+
+
 def _check(h, label, fn):
     """Run one test function, recording a crash as a failure instead of aborting the suite."""
     try:
@@ -338,6 +710,31 @@ if __name__ == "__main__":
            test_fixture_non_amendment_and_fenced_headings_ignored)
     _check(h, "unclosed fence raises ValueError", test_fixture_unclosed_fence_raises_error)
     _check(h, "missing inventory dir leaves the heading uncovered", test_fixture_missing_inventory_dir_fails)
+    print()
+
+    print("[Section 4] parity catch-up (#538) inventory content")
+    _check(h, "row for #387 says not ported: verify receipt", test_parity_row_387_records_verify_receipt_as_not_ported)
+    _check(h, "2026-11-20 entry names tests/ and headless; row 42 superseded",
+           test_parity_rows_42_and_2026_11_20_point_at_tests_and_headless)
+    _check(h, "no test_resume_reasks_* citations remain", test_parity_no_resume_reasks_citations)
+    _check(h, "#490, #529 and #488 are on table rows", test_parity_table_rows_carry_issue_refs)
+    _check(h, "README drops 'There are two values only' and names closed sets",
+           test_parity_readme_drops_two_values_only_and_names_closed_sets)
+    _check(h, "README cites ADR-0026 2026-11-23 with parity terms",
+           test_parity_readme_cites_adr_0026_amendment_and_terms)
+    print()
+
+    print("[Section 5] ADR-0026 2026-11-23 drift checks (#538)")
+    _check(h, "real rules.md passes row truth", test_drift_real_rules_pass_row_truth)
+    _check(h, "real rules.md passes the closed set", test_drift_real_rules_pass_closed_set)
+    _check(h, "prose 'pinned by test' line is not a row", test_drift_row_truth_skips_prose_line)
+    _check(h, "row truth: synthetic failing and passing rows", test_drift_row_truth_synthetic_rows)
+    _check(h, "row truth: a group with no identifier names is an error", test_drift_row_truth_group_with_no_identifier_names_is_an_error)
+    _check(h, "closed set: synthetic rows and §3 exclusion", test_drift_closed_set_synthetic_rows)
+    _check(h, "real content pins match the watched v1 files", test_drift_real_content_pins_match)
+    _check(h, "closed sets match the pinned snapshot", test_drift_closed_sets_match_the_pinned_snapshot)
+    _check(h, "wrong pin fails with the human-only message", test_drift_wrong_pin_fails_with_human_only_message)
+    _check(h, "drift check runs no git", test_drift_check_runs_no_git)
     print()
 
     h.summarize_and_exit()
