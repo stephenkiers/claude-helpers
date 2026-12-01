@@ -83,6 +83,23 @@ def _held_keys(env: Mapping[str, str]) -> List[str]:
     return [k for k in held_str.split(",") if k]
 
 
+def holds(cwd: Optional[Path], env: Mapping[str, str]) -> bool:
+    """
+    True when `env` already holds the turn for the repo at `cwd` (its key is in HELD_ENV).
+
+    A caller that runs a check with an explicit env uses this to skip a second slot for a turn it
+    already holds, since slot() reads HELD_ENV from os.environ. Never raises; False on any fault.
+    """
+    try:
+        held_keys = _held_keys(env)
+        if not held_keys:
+            return False
+        key = queue_key(Path(cwd) if cwd is not None else Path.cwd())
+        return key is not None and key in held_keys
+    except Exception:
+        return False
+
+
 def _log_event(state_dir: Path, event: Dict[str, Any]) -> None:
     """Append an event to events.jsonl, rotating if too large."""
     try:
@@ -437,6 +454,7 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
     returns False. Otherwise returns True when the turn arrives.
     """
     last_position = 0
+    started = time.monotonic()
     while True:
         # Check deadline
         if deadline is not None and time.monotonic() >= deadline:
@@ -445,7 +463,7 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
                 _remove(state_dir, name)
 
             # Calculate elapsed time and warn
-            elapsed = int(time.monotonic() - (deadline - (os.environ.get(MAX_WAIT_ENV) and float(os.environ[MAX_WAIT_ENV]) or 3600.0)))
+            elapsed = int(time.monotonic() - started)
             _warn("waited %ds for a turn (limit %d); running unqueued" % (elapsed, limit))
             _log_event(state_dir, {
                 "event": "max-wait",
@@ -508,9 +526,9 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
     state_dir: Optional[Path] = None
     name = ""
     result: Held = Held({}, None, None)
+    holder: List[str] = []
 
     try:
-        holder: List[str] = []
         where = Path(cwd) if cwd is not None else Path.cwd()
         resolved = limit if limit is not None else limit_for(where)
 
@@ -560,12 +578,19 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
                         name = ""
                         result = Held({}, None, None)
                 except Exception:
-                    # Queue operation failed (but not system interruptions); fail open
+                    # Queue operation failed (but not system interruptions); drop our ticket, fail open
+                    if state_dir is not None and (name or holder):
+                        _remove(state_dir, name or holder[0])
                     state_dir = None
                     name = ""
                     result = Held({}, None, None)
-    except BaseException:
-        # Setup failed; fail open and continue
+    except BaseException as exc:
+        # Setup failed or was interrupted: drop our ticket. Ctrl-C and exit requests still stop the
+        # caller; any other fault fails open and the body runs unqueued.
+        if state_dir is not None and (name or holder):
+            _remove(state_dir, name or holder[0])
+        if not isinstance(exc, Exception):
+            raise
         state_dir = None
         name = ""
         result = Held({}, None, None)

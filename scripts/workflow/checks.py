@@ -238,7 +238,10 @@ def execute_check(
              the caller env exactly as today.
     """
     try:
-        with check_queue.slot(cwd, label="check", env=env) as held:
+        if env is not None and check_queue.holds(cwd, env):
+            # The caller (run_checks) already holds this repo's turn and passed it down in env.
+            return _run_check_process(cmd, cwd, timeout, env)
+        with check_queue.slot(cwd, label="check") as held:
             if held:
                 env = {**(os.environ if env is None else env), **held}
             return _run_check_process(cmd, cwd, timeout, env, held=held)
