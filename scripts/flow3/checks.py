@@ -72,6 +72,8 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
             proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL,
                                     stdout=sink, stderr=subprocess.STDOUT, env=child_env,
                                     start_new_session=True)
+            if held:
+                check_queue.attach_child(held, proc.pid)
             try:
                 proc.wait(timeout=timeout_secs)
             except subprocess.TimeoutExpired:

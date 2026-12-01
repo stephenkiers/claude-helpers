@@ -64,6 +64,7 @@ POLL_SLEEP_INTERVAL = 1.0  # Poll for lower tickets and PR convergence once per 
 GRACE_PERIOD_BEFORE_KILL = 5.0  # Grace period (seconds) before SIGKILL after SIGTERM
 SCAN_BASE_MAX_DEPTH = 100  # Maximum depth to scan in base commit history for poison checks
 PRUNE_OLD_RESULTS_LIMIT = 100  # Keep the most recent N result files to prevent unbounded growth
+GATE_QUEUE_MAX_WAIT_SECS = 1800  # Maximum seconds to wait for a check-queue turn (30 minutes)
 
 # Per-worktree direnv variables removed — not replaced — from the env of steps run in the
 # scratch checkout. The default for merge-queue.json's `scratch_env_strip`. A step that needs
@@ -872,9 +873,29 @@ def run_gate_step(
     Run one gate step through run_step after taking a turn in the repo's check queue.
 
     A gate step is the repo's check, so it counts against check.max_concurrent like any other check.
-    The wait happens before run_step starts its timeout. With no limit set this is run_step unchanged.
+    The wait happens before run_step starts its timeout and is bounded: after GATE_QUEUE_MAX_WAIT_SECS,
+    the step runs unqueued if a turn has not arrived. The wait happens while the caller holds merge.lock.
+    With no limit set this is run_step unchanged.
     """
-    with check_queue.slot(cwd, label="merge-gate") as held:
+    def on_wait_callback(position: int, limit: int) -> None:
+        try:
+            append_queue_log({
+                "event": "check-queue-wait",
+                "position": position,
+                "limit": limit,
+                "cwd": str(cwd),
+                "at": time.time(),
+            })
+        except Exception:
+            pass
+        try:
+            print(f"merge gate: waiting for a check-queue turn, position {position} (limit {limit})",
+                  file=sys.stderr, flush=True)
+        except Exception:
+            pass
+
+    with check_queue.slot(cwd, label="merge-gate", max_wait=GATE_QUEUE_MAX_WAIT_SECS,
+                          on_wait=on_wait_callback) as held:
         if held:
             env = {**(os.environ if env is None else env), **held}
         return run_step(cmd, cwd, log_path, timeout_secs=timeout_secs,

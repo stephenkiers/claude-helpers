@@ -238,16 +238,17 @@ def execute_check(
              the caller env exactly as today.
     """
     try:
-        with check_queue.slot(cwd, label="check") as held:
+        with check_queue.slot(cwd, label="check", env=env) as held:
             if held:
                 env = {**(os.environ if env is None else env), **held}
-            return _run_check_process(cmd, cwd, timeout, env)
+            return _run_check_process(cmd, cwd, timeout, env, held=held)
     except Exception as e:
         return CheckResult(success=False, error=str(e))
 
 
 def _run_check_process(
-    cmd: str, cwd: Optional[Path], timeout: int, env: Optional[Mapping[str, str]]
+    cmd: str, cwd: Optional[Path], timeout: int, env: Optional[Mapping[str, str]],
+    held: Optional[Mapping[str, str]] = None
 ) -> CheckResult:
     """The process half of execute_check: start the command and wait up to `timeout` for it."""
     proc = subprocess.Popen(
@@ -256,6 +257,8 @@ def _run_check_process(
         start_new_session=True,
         env=env,
     )
+    if held is not None:
+        check_queue.attach_child(held, proc.pid)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -307,32 +310,37 @@ def run_checks(
 
     non_null_keys = {k for k, v in commands.items() if v is not None}
 
-    for cmd_type in planned_order:
-        cmd = commands[cmd_type]
-        assert cmd is not None  # planned_order only includes non-null commands
-        check_result = execute_check(cmd, cwd=repo_root, timeout=timeout, env=env)
+    with check_queue.slot(repo_root, label="check") as held:
+        check_env = env
+        if held:
+            check_env = {**(os.environ if env is None else env), **held}
 
-        results.executed.append(cmd_type)
-        step_result = CheckStepResult(
-            command_type=cmd_type,
-            command=cmd,
-            success=check_result.success,
-            returncode=check_result.returncode,
-            stdout=check_result.stdout,
-            stderr=check_result.stderr,
-            error=check_result.error
-        )
-        results.results.append(step_result)
+        for cmd_type in planned_order:
+            cmd = commands[cmd_type]
+            assert cmd is not None  # planned_order only includes non-null commands
+            check_result = execute_check(cmd, cwd=repo_root, timeout=timeout, env=check_env)
 
-        if not check_result.success:
-            results.all_passed = False
-            results.failed_at = cmd_type
-            results.status = "failed"
-            not_reached = planned_order[planned_order.index(cmd_type) + 1:]
-            results.skipped.extend(
-                SkippedCheckReason(remaining, "not_reached") for remaining in not_reached
+            results.executed.append(cmd_type)
+            step_result = CheckStepResult(
+                command_type=cmd_type,
+                command=cmd,
+                success=check_result.success,
+                returncode=check_result.returncode,
+                stdout=check_result.stdout,
+                stderr=check_result.stderr,
+                error=check_result.error
             )
-            break
+            results.results.append(step_result)
+
+            if not check_result.success:
+                results.all_passed = False
+                results.failed_at = cmd_type
+                results.status = "failed"
+                not_reached = planned_order[planned_order.index(cmd_type) + 1:]
+                results.skipped.extend(
+                    SkippedCheckReason(remaining, "not_reached") for remaining in not_reached
+                )
+                break
 
     if not results.executed:
         results.all_passed = False
