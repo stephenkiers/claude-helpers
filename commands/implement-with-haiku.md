@@ -779,6 +779,12 @@ git worktree prune
 
 **Unit sizing and ceiling overview.** `MIN_UNITS` is a lower bound only. Per-unit ceilings (8 steps / 12 files / 16 findings per unit) are provisional and enforcement is deferred — do not overclaim "capacity-aware" splitting in this file. The final receipt includes `UNIT_CEILINGS: steps=8 files=12 findings=16 (provisional; MIN_UNITS is a lower bound only)` to document the current constraint state.
 
+**Mark the start of the plan-sizing stage** before running unit-sizing:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage plan-sizing > "<SCRATCH_PATH>/stage-plan-sizing.id" 2>&1 || true
+```
+
 **0. Run unit-sizing.** First, invoke unit-sizing.py to analyze the plan (or action plan) and determine the minimum viable unit count. Derive `--kind` from `PLAN_SOURCE`: if `PLAN_SOURCE=claude-action-plan`, use `--kind action-plan`; otherwise use `--kind plan`:
 
 ```bash
@@ -1003,10 +1009,13 @@ INIT_REASON=$(python3 "$HOME/.claude/scripts/unit-progress.py" --step implement 
 INIT_EXIT=$?
 if [[ $INIT_EXIT -ne 0 ]]; then
   printf '%s\n' "unit-split-refused: $INIT_REASON" >&2
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class other 2>/dev/null || true
   ${FLOW_DIR:+Write the FAILED receipt with Reason "unit-split-refused: $INIT_REASON" FAILURE_CLASS: other SPLIT_BASIS: none MIN_UNITS: "$MIN_UNITS" PRIOR_SPLIT_BASIS: none}
   exit 1
 fi
+
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
 ```
 
 On init failure, write the FAILED receipt (when `FLOW_DIR` is set) with
@@ -1997,6 +2006,12 @@ The gate and anti-tamper scan are never skippable — they already ran — and n
 
 ## Post-gate fan-out: Round 2, Round 3 (pass 1), and sweeps — concurrent
 
+**Mark the start of the fanout stage** before launching the concurrent fan-out:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage fanout > "<SCRATCH_PATH>/stage-fanout.id" 2>&1 || true
+```
+
 Launch all of the following **in a single message** (background, parallel) once round sizing says
 to proceed.
 
@@ -2215,8 +2230,9 @@ reporting findings into the final summary only:
 
 ## After the fan-out: apply Round 2, machine-check, Round 3 follow-up
 
-Once every agent launched in the post-gate fan-out has joined, record the fan-out in the ledger:
+Once every agent launched in the post-gate fan-out has joined, close the fanout stage and record the fan-out in the ledger:
 ```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage fanout --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-fanout.id' 2>/dev/null)" 2>/dev/null || true
 printf '%s\n' "fanout: round2, round3-pass1, duplication-sweep, doc-drift-sweep joined" > "<SCRATCH_PATH>/fanout.txt"
 ```
 
@@ -2228,6 +2244,12 @@ python3 "$HOME/.claude/scripts/implement-ledger.py" append --run-key "<RUN_KEY>"
 ```
 
 ### Apply Round 2's diff
+
+**Mark the start of the round2-apply stage** before applying Round 2 and running the hygiene scan:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round2-apply > "<SCRATCH_PATH>/stage-round2-apply.id" 2>&1 || true
+```
 
 Same protocol as Step 4c — never trust the trailer:
 ```bash
@@ -2531,11 +2553,23 @@ These flags don't block. They're handed to the Round 3 follow-up pass below and 
 final summary.
 
 Post-fanout: Round 2's tests are committed; Round 3 pass 1's findings and the sweep findings are
-UNAPPLIED until the next step. No usage-check seam or stop here — dropped per
+UNAPPLIED until the next step. Close the round2-apply stage:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round2-apply --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-round2-apply.id' 2>/dev/null)" 2>/dev/null || true
+```
+
+No usage-check seam or stop here — dropped per
 [issue #174](https://github.com/stephenkiers/claude-helpers/issues/174). Proceed straight to applying
 round 3's fixes.
 
 ### Round 3 follow-up (short)
+
+**Mark the start of the round3-followup stage** before launching the Round 3 follow-up agent:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round3-followup > "<SCRATCH_PATH>/stage-round3-followup.id" 2>&1 || true
+```
 
 Collect: `TEST_FILES` (above), the Part C flags (`dedup` / `vacuous` / `weak-assertion`), and Round 3 pass 1's proposed fixes.
 Also record the pre-Round-3 SHA for the fence, before the agent launches:
@@ -2693,6 +2727,8 @@ if [[ $COMPARE_EXIT -ne 0 ]]; then
     ${REASON_ARGS[@]+"${REASON_ARGS[@]}"}
   exit $?
 fi
+
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round3-followup --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-round3-followup.id' 2>/dev/null)" 2>/dev/null || true
 ```
 
 Tell the user: "Round 2 complete — [N tests added, M failing]. Round 3 complete — [K issues,
@@ -2741,6 +2777,12 @@ cleanup.
 
 ### 4.0a Disagreement closure (before any cleanup)
 
+**Mark the start of the round4-closure stage** before beginning disagreement closure:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round4-closure > "<SCRATCH_PATH>/stage-round4-closure.id" 2>&1 || true
+```
+
 Runs when the register has a non-terminal entry (`open`, `awaiting-human`, `human-takeover`, or
 `human-impl-wrong`), or a red test in the working set. Record the fence base before each entry's judges run, for
 their fence checks. It is re-recorded after every green fix-loop commit (step 3), so a later entry's fence does not
@@ -2752,7 +2794,13 @@ Then, for each such entry, in order:
 
 Each judge is launched with `run_in_background: true` and collected per `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier: phase `judge-<entry id>`, id `sonnet` or `opus`, receipt `<SCRATCH_PATH>/receipts/judge-<entry id>-<sonnet|opus>.md`, deadline 1800 s; run `mark` again before the Opus launch. It is an inline-return role: its prompt carries a `Receipt file:` line, and it writes its whole verdict (and any binding-only patch) there, ending with `<!-- report-end -->`. Read the verdict from that file. No stand-in: a `bad` judge counts as `escalate` for Sonnet and sends the entry to step 4 for Opus.
 
-1. **Sonnet judge** (fresh subagent, read-only). Inputs: the original plan, the test, its failure, and the
+1. **Sonnet judge** (fresh subagent, read-only). **Mark the start of the judge-sonnet stage** before launching:
+
+   ```bash
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage judge-sonnet > "<SCRATCH_PATH>/stage-judge-sonnet-<entry-id>.id" 2>&1 || true
+   ```
+
+   Inputs: the original plan, the test, its failure, and the
    implementation. Verdict: `test-correct` or `escalate`. `test-correct` must cite the plan line the expected
    value follows from. **A verdict without a citation counts as `escalate`.** The judge may also return a
    **binding-only patch** (import lines, callee names or argument counts). The orchestrator applies that
@@ -2761,12 +2809,27 @@ Each judge is launched with `run_in_background: true` and collected per `~/.clau
    reports no violation for that id. Then the entry is `binding-fixed` (ruler `sonnet-judge`, reason its
    citation). A patch with a violation is discarded, and the entry goes to step 4. A `support-edit <path>`
    line for the patch is handled as Round 3 handles one: the patch is not applied, the path is recorded in
-   the entry's reason, and the entry goes to step 4 (`awaiting-human`).
-2. **Opus judge**, only on `escalate`. Same packet, plus the Sonnet reasoning, and the same verdict set and
+   the entry's reason, and the entry goes to step 4 (`awaiting-human`). Close the judge-sonnet stage after the verdict is read:
+
+   ```bash
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage judge-sonnet --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-judge-sonnet-<entry-id>.id' 2>/dev/null)" 2>/dev/null || true
+   ```
+
+2. **Opus judge**, only on `escalate`. **Mark the start of the judge-opus stage** before launching:
+
+   ```bash
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage judge-opus > "<SCRATCH_PATH>/stage-judge-opus-<entry-id>.id" 2>&1 || true
+   ```
+
+   Same packet, plus the Sonnet reasoning, and the same verdict set and
    binding-patch rule, including the `support-edit` rule (with the `<PRE_4A_SHA>` in force for this entry). There is no
    further cap: the ladder is at most two judge calls per disagreement (Sonnet, then at most one Opus), and the
    fix loop after a `test-correct` verdict is already bounded at K=3 (ADR-0019 2026-11-04 amendment; model
-   routing per ADR-0004, flow call handling per ADR-0023).
+   routing per ADR-0004, flow call handling per ADR-0023). Close the judge-opus stage after the verdict is read:
+
+   ```bash
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage judge-opus --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-judge-opus-<entry-id>.id' 2>/dev/null)" 2>/dev/null || true
+   ```
 3. **On `test-correct`** (from either judge): send the test to the existing Haiku fix-loop machinery (the
    Integration Gate step 4 shape: K=3, "Do not touch test files", the anti-tamper scan) with the judge's
    diagnosis.
@@ -2816,6 +2879,18 @@ Each judge is launched with `run_in_background: true` and collected per `~/.clau
 5. **Exit condition.** Every register entry is terminal. Every red test in the working set is either
    `test-correct-blocking`, `test-correct-zero-unit` (zero-unit run only), or absent. Any other red test goes back to step 3. The orchestrator checks this with
    its own run of the working set, not with `CHECK_EXIT`.
+
+Close the round4-closure stage:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round4-closure --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-round4-closure.id' 2>/dev/null)" 2>/dev/null || true
+```
+
+**Mark the start of the round4-cleanup stage** before beginning test cleanup (4.1–4.7):
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round4-cleanup > "<SCRATCH_PATH>/stage-round4-cleanup.id" 2>&1 || true
+```
 
 ### 4.1 Enumerate the new tests (the working set)
 
@@ -2943,7 +3018,19 @@ Repeat `--allow-test-edit <path>` for each applied path, using the exact repo-re
 
 The receipt cites each applied edit's answers file on its `TEST_EDIT:` line (see the flow receipt in the Final summary).
 
+Close the round4-cleanup stage:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round4-cleanup --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-round4-cleanup.id' 2>/dev/null)" 2>/dev/null || true
+```
+
 ---
+
+**Mark the start of the final-check stage** before running the final check:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage final-check > "<SCRATCH_PATH>/stage-final-check.id" 2>&1 || true
+```
 
 ## Final check (orchestrator-run, once per step, after the last commit)
 
@@ -3136,6 +3223,12 @@ A failing check whose only red tests are `test-correct-blocking` entries (or, in
 Final check fix loop for that case, and go straight to the gate above. In a zero-unit run a failing check whose only red tests are `test-correct-zero-unit` entries ends in a FAILED receipt with Reason `spec-blind-disagreement-open: <n> test(s)` listing them (the human decides: Retry, Take over or Abort). Honest limit: an OK receipt requires `CHECK_EXIT: 0`, and a committed red test fails the check, so `OUTSTANDING: ... (test-correct-zero-unit: ...)` on an OK receipt is reachable only when the resolved check does not collect that test (for example a check opt-out); otherwise the run stops with the FAILED receipt above and the human rules. The Haiku fix loop may never touch
 a blocking test.
 
+Close the final-check stage:
+
+```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage final-check --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-final-check.id' 2>/dev/null)" 2>/dev/null || true
+```
+
 ---
 
 ## Report-file handoff check (applies wherever a prompt names a `Report file:`)
@@ -3283,10 +3376,10 @@ other four seams were removed outright — not just skipped — because they nev
 and time for a `DECISION:` field that's unreliable anyway (most subagent transcripts in this pipeline
 never get counted, so it degrades to a floor guess rather than a real count). This `usage-check`
 mechanism is unrelated to real telemetry: this command now is instrumented with real ADR-0016
-`command-begin`/`command-end` around the whole run and `stage-begin`/`stage-end` around the
-`round1-join` and `integration-gate` stages (see [#160](https://github.com/stephenkiers/claude-helpers/issues/160);
-the fanout and round4 phases were deliberately left uninstrumented), and subagent
-`agent.begin`/`agent.end` events are captured by hooks regardless of anything in this doc. Render
+`command-begin`/`command-end` around the whole run and `stage-begin`/`stage-end` around all major phases:
+`plan-sizing`, `round1-join`, `integration-gate`, `fanout`, `round2-apply`, `round3-followup`,
+`round4-closure`, `judge-sonnet`, `judge-opus`, `round4-cleanup`, and `final-check` (see [#160](https://github.com/stephenkiers/claude-helpers/issues/160)),
+and subagent `agent.begin`/`agent.end` events are captured by hooks regardless of anything in this doc. Render
 `round1-join`'s line verbatim in the final summary. At the end, run the final seam one more time
 (`usage-check` is a subcommand of `run-metrics.py`, not a standalone script — there is no
 `~/.claude/scripts/usage-check`):
