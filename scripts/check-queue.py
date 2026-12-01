@@ -59,13 +59,24 @@ def _run(args: argparse.Namespace) -> int:
     def on_wait(position: int, limit: int) -> None:
         print("check queue: waiting, position %d (limit %d)" % (position, limit), file=sys.stderr, flush=True)
 
+    # Parse max_wait if provided
+    max_wait: Optional[float] = None
+    if args.max_wait is not None:
+        try:
+            max_wait = float(args.max_wait)
+        except ValueError:
+            print("check-queue.py run: --max-wait must be a number", file=sys.stderr)
+            return 2
+
     try:
-        with check_queue.slot(Path.cwd(), label=args.label or "", limit=args.max, on_wait=on_wait) as extra:
+        with check_queue.slot(Path.cwd(), label=args.label or "", limit=args.max,
+                             on_wait=on_wait, max_wait=max_wait) as extra:
             env = dict(os.environ)
             env.update(extra)
             proc = subprocess.Popen(command[0] if len(command) == 1 else command,
                                     shell=len(command) == 1, env=env)
             child[0] = proc
+            check_queue.attach_child(extra, proc.pid)
             if stopped:  # a signal landed between the wait and the launch
                 proc.send_signal(stopped[0])
             return proc.wait()
@@ -107,6 +118,7 @@ def main(argv: List[str]) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run")
     run.add_argument("--max", type=int, default=None)
+    run.add_argument("--max-wait", type=str, default=None)
     run.add_argument("--label", default="")
     run.add_argument("command", nargs=argparse.REMAINDER)
     st = sub.add_parser("status")
