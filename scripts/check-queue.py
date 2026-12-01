@@ -41,6 +41,10 @@ def _run(args: argparse.Namespace) -> int:
         return 2
     child: List[Optional["subprocess.Popen[bytes]"]] = [None]
     stopped: List[int] = []
+    # Set while the child is being launched: a signal then is only recorded, never raised, so it
+    # cannot land between Popen returning and child[0] being set and orphan the child. It is
+    # forwarded once the child is known.
+    launching: List[bool] = [False]
 
     def on_signal(signum: int, _frame: Any) -> None:
         stopped.append(signum)
@@ -50,6 +54,8 @@ def _run(args: argparse.Namespace) -> int:
                 proc.send_signal(signum)
             except OSError:
                 pass
+            return
+        if launching[0]:
             return
         raise KeyboardInterrupt
 
@@ -73,9 +79,13 @@ def _run(args: argparse.Namespace) -> int:
                              on_wait=on_wait, max_wait=max_wait) as extra:
             env = dict(os.environ)
             env.update(extra)
-            proc = subprocess.Popen(command[0] if len(command) == 1 else command,
-                                    shell=len(command) == 1, env=env)
-            child[0] = proc
+            launching[0] = True
+            try:
+                proc = subprocess.Popen(command[0] if len(command) == 1 else command,
+                                        shell=len(command) == 1, env=env)
+                child[0] = proc
+            finally:
+                launching[0] = False
             check_queue.attach_child(extra, proc.pid)
             if stopped:  # a signal landed between the wait and the launch
                 proc.send_signal(stopped[0])

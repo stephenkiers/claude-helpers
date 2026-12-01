@@ -328,52 +328,41 @@ def _prune(state_dir: Path) -> List[Dict[str, object]]:
     """
     Delete tickets whose owner is gone and return the live ones in order.
 
-    Two-phase: (1) under the lock, read tickets and unlink any .tmp files; (2) release the
-    lock and probe liveness outside it; (3) re-take the lock, re-read to detect changes,
-    and unlink dead tickets that still have the same content.
+    Takes the lock itself, in two short sections, so the `ps` liveness probes run with the lock
+    released (callers must not hold it): (1) under the lock, read tickets and sweep stray
+    `.json.tmp` files; (2) without the lock, probe each ticket's owner and child; (3) under the
+    lock again, unlink each dead ticket only if its file still holds the same pid and enqueue time.
     """
-    # Phase 1: under the lock, read tickets and clean up stray .tmp files
-    live_first_read: List[Dict[str, object]] = []
-    for data in _read_tickets(state_dir):
-        live_first_read.append(data)
-
-    # Clean up stray .tmp files under the lock
-    try:
-        for path in state_dir.glob("*.json.tmp"):
-            try:
-                path.unlink()
-            except OSError:
-                pass
-    except OSError:
-        pass
-
-    # Phase 2: release the lock and probe liveness outside it
-    # We'll check after re-acquiring the lock
-
-    # Phase 3: re-read and check for changes before unlinking
-    live: List[Dict[str, object]] = []
-    for data in live_first_read:
-        is_alive = _ticket_alive(data)
-        if is_alive:
-            live.append(data)
-        else:
-            # Only unlink if the content still matches (guard against name reuse)
-            current_content = None
-            try:
-                current_path = state_dir / str(data["_file"])
-                if current_path.exists():
-                    current_content = json.loads(current_path.read_text())
-            except (OSError, ValueError):
-                pass
-
-            # Check if pid and enqueued still match (guards against reuse)
-            if current_content and current_content.get("pid") == data.get("pid") and \
-               current_content.get("enqueued") == data.get("enqueued"):
+    with _locked(state_dir):
+        first_read = _read_tickets(state_dir)
+        try:
+            for path in state_dir.glob("*.json.tmp"):
                 try:
-                    (state_dir / str(data["_file"])).unlink()
+                    path.unlink()
                 except OSError:
                     pass
+        except OSError:
+            pass
 
+    live: List[Dict[str, object]] = []
+    dead: List[Dict[str, object]] = []
+    for data in first_read:
+        (live if _ticket_alive(data) else dead).append(data)
+
+    if dead:
+        with _locked(state_dir):
+            for data in dead:
+                current_path = state_dir / str(data["_file"])
+                try:
+                    current = json.loads(current_path.read_text())
+                except (OSError, ValueError):
+                    continue
+                if isinstance(current, dict) and current.get("pid") == data.get("pid") and \
+                   current.get("enqueued") == data.get("enqueued"):
+                    try:
+                        current_path.unlink()
+                    except OSError:
+                        pass
     return live
 
 
@@ -474,8 +463,7 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
             })
             return False
 
-        with _locked(state_dir):
-            live = _prune(state_dir)
+        live = _prune(state_dir)
         files = [str(t["_file"]) for t in live]
         if name not in files:
             return True  # our ticket vanished (cleaned by hand); do not block on it
@@ -625,8 +613,7 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
             state_dir = root / key
             if not state_dir.is_dir():
                 continue
-            with _locked(state_dir):
-                live = _prune(state_dir)
+            live = _prune(state_dir)
             if not live:
                 continue
             for t in live:
