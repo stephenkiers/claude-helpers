@@ -86,6 +86,10 @@ queue's gate steps wait for a turn too. A check typed
 directly into a shell is not queued, unless the repo's own recipe calls
 `python3 ~/.claude/scripts/check-queue.py run -- <command>`. `python3 ~/.claude/scripts/check-queue.py status`
 shows what is running and waiting (`--all` for every repo).
+Environment overrides: `CLAUDE_CHECK_MAX_CONCURRENT` sets the limit, `CLAUDE_CHECK_QUEUE_MAX_WAIT` sets the ceiling
+(default 3600s; the merge gate uses its own 1800s), `CLAUDE_CHECK_QUEUE_DIR` sets the state directory. Waits print to
+stderr (`check queue: waiting, position N (limit M)`); an unreadable limit prints to stderr and runs unqueued. Waits fail
+open after the ceiling. The queue logs `wait` and `max-wait` events to `events.jsonl` in its state directory.
 
 If the repo has a commit hook that checks formatting, set `format: <command>` in `flow.yaml`: the driver
 runs it before each commit it makes. If the hook also validates code (typecheck, tests), set `commit_hooks: false`: spec

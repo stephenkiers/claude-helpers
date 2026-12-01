@@ -552,3 +552,25 @@ Passing `--main-worktree` from shipit and the stacked-child validates is a separ
 the ADR-0012 and ADR-0023 2026-11-05 amendments. The merge gate, on the queue and off-queue routes, runs the
 full check and is the authoritative gate; a minimum pass never satisfies it. The four-command list above is
 unchanged, and so is the queue's own pinned push, which still runs only after the full gate passes.
+
+## Amendment: Per-repo check queue gates merge-queue steps (#448 2026-11-30)
+
+**Status:** Accepted (2026-11-30). Gate steps take turns in the per-repo check queue.
+
+Each `run_gate_step` call acquires a turn in the per-repo check queue before running the merge-gate step command,
+when the repo sets `check.max_concurrent` in its flow3 `flow.yaml` (or `CLAUDE_CHECK_MAX_CONCURRENT` is set). The queue
+is shared: flow3's driver, the workflow-layer
+check runners (`checks validate`, `/shipit`'s check), and the merge queue's gate all serialize checks of the same repo
+through the same FIFO queue (`scripts/workflow/check_queue.py`).
+
+The wait happens while the queue holds `merge.lock`, so a long check-queue wait stalls the merge queue until the check
+gets its turn. The wait is bounded by `GATE_QUEUE_MAX_WAIT_SECS` (1800 seconds); if a turn does not arrive within that
+window, the gate step runs unqueued with a fail-open (the queue is never a blocker for a merge). This explicit ceiling
+takes the place of `CLAUDE_CHECK_QUEUE_MAX_WAIT` for gate steps.
+
+A gate-step wait is recorded as a `check-queue-wait` event (position and limit) in the merge-queue log and printed to
+stderr (`merge gate: waiting for a check-queue turn, position N (limit M)`). The check queue also records its own `wait`
+and `max-wait` events in `events.jsonl` under its state directory. An unreadable limit prints to stderr
+(`check queue: could not read check.max_concurrent (...); running unqueued`) and runs unqueued. The wait time does not
+count against the step's `timeout_secs`. Decision 50 in `docs/v3/PROGRESS.md` records the shared setting and its coupling
+between flow3 and the workflow layer.

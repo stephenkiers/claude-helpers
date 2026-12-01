@@ -80,6 +80,10 @@ merge queue's gate steps (`run_gate_step`), wait
 in a per-repo first-in-first-out queue (`scripts/workflow/check_queue.py`) before running a check, when the repo sets
 `check.max_concurrent` in its `flow.yaml`; the wait does not count against the check timeout, and a repo with no
 setting runs checks immediately. `python3 scripts/check-queue.py status` shows the queue. See `docs/v3/USING.md`.
+Environment overrides are `CLAUDE_CHECK_MAX_CONCURRENT` (the limit), `CLAUDE_CHECK_QUEUE_MAX_WAIT` (the ceiling, default
+3600s), and `CLAUDE_CHECK_QUEUE_DIR` (the state directory). A wait prints one stderr line (`check queue: waiting, position N
+(limit M)`); an unreadable limit prints to stderr and runs unqueued. Waits fail open after the ceiling with a log event
+and no retry.
 
 ## How the review system works
 

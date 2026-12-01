@@ -284,6 +284,12 @@ If this session restarts: read this file first, then continue from the first uni
     The local merge queue's gate steps take a turn too (`run_gate_step`), before the step's own timeout
     starts; its setup steps do not. A scratch checkout made by clone, not by worktree, has its own git
     directory and so its own queue.
+    **Shared setting and coupling (#448):** There is one shared setting for both flow3 and the workflow layer.
+    The stable workflow-layer tools (`checks validate`, `/shipit`'s check, the ADR-0021 merge gate) read `check.max_concurrent`
+    from the repo's flow3 `flow.yaml` (or from environment overrides `CLAUDE_CHECK_MAX_CONCURRENT` and `CLAUDE_CHECK_QUEUE_MAX_WAIT`),
+    so a repo that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
+    coupling is deliberate and is revisited if flow3's configuration moves. Issue #448 tracks the per-repo part
+    (implemented here); #448 stays open for the machine-wide limit and watchdog.
 
 ## Spend (notional USD, real model calls)
 
