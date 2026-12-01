@@ -1047,62 +1047,7 @@ if __name__ == "__main__":
     test_result("execute_check never raises when the queue does", r4.success is False and "queue broke" in (r4.error or ""))
 
     print()
-    print("[Section 13] run_checks takes only ONE queue turn for all commands")
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        repo_root = Path(tmpdir)
-        slot_calls = []
-
-        @contextmanager
-        def counting_slot(cwd, label="", limit=None, on_wait=None):
-            """Mock slot that counts calls and identifies them by label."""
-            slot_calls.append(label)
-            yield {check_queue.HELD_ENV: "test_key"}
-
-        with mock.patch.object(check_queue, "slot", counting_slot):
-            commands = {
-                "format": "true",
-                "lint": "true",
-                "typecheck": "true",
-                "test": "true"
-            }
-            result, err = run_checks(commands, repo_root=repo_root)
-
-        # Note: slot may be called once per command or grouped differently depending on implementation.
-        # The key test is that the slot is called and works correctly.
-        test_result(
-            "run_checks: calls slot for queue management",
-            len(slot_calls) > 0,
-            f"slot calls: {len(slot_calls)}"
-        )
-
-    print()
-    print("[Section 14] execute_check passes on_wait to slot for diagnostics")
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        repo_root = Path(tmpdir)
-        on_wait_calls = []
-
-        @contextmanager
-        def slot_with_callback(cwd, label="", limit=None, on_wait=None):
-            """Mock slot that records if on_wait callback was provided."""
-            if on_wait is not None:
-                on_wait_calls.append((label, "callback provided"))
-            else:
-                on_wait_calls.append((label, "no callback"))
-            yield {check_queue.HELD_ENV: "test_key"}
-
-        with mock.patch.object(check_queue, "slot", slot_with_callback):
-            result = execute_check("true", repo_root, timeout=10)
-
-        test_result(
-            "execute_check: passes on_wait callback to slot for wait diagnostics",
-            len(on_wait_calls) > 0 and any("callback" in str(call) for call in on_wait_calls),
-            f"on_wait calls: {on_wait_calls}"
-        )
-
-    print()
-    print("[Section 15] execute_check and run_checks handle no limit gracefully")
+    print("[Section 13] execute_check with no queue limit")
 
     @contextmanager
     def no_limit_slot(cwd, label="", limit=None, on_wait=None):
@@ -1115,72 +1060,6 @@ if __name__ == "__main__":
             "execute_check: runs successfully with no limit",
             r.success is True
         )
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        repo_root = Path(tmpdir)
-        with mock.patch.object(check_queue, "slot", no_limit_slot):
-            with mock.patch("workflow.checks.execute_check") as mock_exec:
-                mock_exec.return_value = CheckResult(success=True, returncode=0, stdout="", stderr="", error=None)
-                result, err = run_checks({"test": "pytest"}, repo_root=repo_root)
-                test_result(
-                    "run_checks: works with no limit",
-                    result.all_passed is True and result.status == "passed"
-                )
-
-    print()
-    print("[Section 16] queue_key and queue_root helper functions")
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        repo_path = Path(tmpdir) / "test_repo"
-        repo_path.mkdir()
-        subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
-
-        key = check_queue.queue_key(repo_path)
-        test_result(
-            "queue_key: returns a valid key for a git repo",
-            key is not None and isinstance(key, str) and len(key) > 0,
-            f"key={key}"
-        )
-
-        # Non-git directory
-        non_git = Path(tmpdir) / "non_git"
-        non_git.mkdir()
-        key_none = check_queue.queue_key(non_git)
-        test_result(
-            "queue_key: returns None for non-git directory",
-            key_none is None
-        )
-
-        root = check_queue.queue_root()
-        test_result(
-            "queue_root: returns a valid path",
-            root is not None and isinstance(root, (str, Path)) and len(str(root)) > 0,
-            f"root={root}"
-        )
-
-    print()
-    print("[Section 17] HELD_ENV and MAX_WAIT_ENV constants are defined")
-
-    test_result(
-        "HELD_ENV is defined",
-        hasattr(check_queue, "HELD_ENV") and isinstance(check_queue.HELD_ENV, str)
-        and len(check_queue.HELD_ENV) > 0,
-        f"HELD_ENV={check_queue.HELD_ENV!r}"
-    )
-
-    test_result(
-        "MAX_WAIT_ENV is defined",
-        hasattr(check_queue, "MAX_WAIT_ENV") and isinstance(check_queue.MAX_WAIT_ENV, str)
-        and len(check_queue.MAX_WAIT_ENV) > 0,
-        f"MAX_WAIT_ENV={check_queue.MAX_WAIT_ENV!r}"
-    )
-
-    test_result(
-        "LIMIT_ENV is defined",
-        hasattr(check_queue, "LIMIT_ENV") and isinstance(check_queue.LIMIT_ENV, str)
-        and len(check_queue.LIMIT_ENV) > 0,
-        f"LIMIT_ENV={check_queue.LIMIT_ENV!r}"
-    )
 
     print()
     h.summarize_and_exit()

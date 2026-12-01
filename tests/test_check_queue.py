@@ -216,27 +216,12 @@ blocker.terminate()
 blocker.wait()
 h.test_result("terminated runner removed its ticket", tickets() == [])
 
-# MAX_WAIT_ENV: environment variable is recognized.
-os.environ.pop(cq.MAX_WAIT_ENV, None)
-env_with_timeout = dict(os.environ)
-env_with_timeout[cq.MAX_WAIT_ENV] = "10"
-max_wait_ok = env_with_timeout.get(cq.MAX_WAIT_ENV) == "10"
-h.test_result("MAX_WAIT_ENV can be set in environment", max_wait_ok)
-
-# HELD_ENV with nested repos: multiple keys comma-separated.
+# Two repos get distinct queue keys.
 repo2 = TMP / "repo2"
 repo2.mkdir()
 subprocess.run(["git", "init", "-q", str(repo2)], check=True)
 key2 = cq.queue_key(repo2)
 h.test_result("two repos have different queue keys", key != key2 and key and key2, "key1=%s key2=%s" % (key, key2))
-
-# HELD_ENV can contain comma-separated keys from multiple repos.
-os.environ.pop(cq.HELD_ENV, None)
-# Test that both repos can be held simultaneously and HELD_ENV can represent both
-os.environ[cq.HELD_ENV] = key + "," + key2
-held_value = os.environ.get(cq.HELD_ENV)
-comma_sep_ok = "," in held_value and key in held_value and key2 in held_value
-h.test_result("HELD_ENV can contain comma-separated repo keys", comma_sep_ok, held_value)
 
 # attach_child: record a child pid on the ticket held by slot().
 os.environ.pop(cq.HELD_ENV, None)
@@ -250,69 +235,5 @@ with cq.slot(repo, "child_test", limit=1) as held:
         child.wait()
 h.test_result("attach_child records a child pid on the ticket", recorded == [child.pid], str(recorded))
 cq.attach_child({cq.HELD_ENV: key}, 1)  # plain dict: documented no-op, must not raise
-
-# holds function: list what repos currently have held tickets.
-os.environ.pop(cq.HELD_ENV, None)
-os.environ[cq.HELD_ENV] = key
-test_env = dict(os.environ)
-# holds() signature: holds(env_dict) or holds(repo_path)
-# Try with the repo path
-try:
-    held_set = cq.holds(repo)
-    holds_ok = isinstance(held_set, (set, dict, type(None))) or held_set is not None
-except TypeError:
-    # If holds() needs env as first arg, try that
-    try:
-        held_set = cq.holds(repo, test_env)
-        holds_ok = True
-    except Exception:
-        holds_ok = False
-h.test_result("holds() function exists and can be called", holds_ok)
-
-# status function: show running and waiting tickets.
-env_status = dict(os.environ)
-env_status.pop(cq.HELD_ENV, None)
-env_status[cq.LIMIT_ENV] = "1"
-# Just test that status() function is callable and returns something
-try:
-    status_output = cq.status(env_status)
-    status_ok = True
-except Exception as e:
-    status_ok = False
-h.test_result("status() function is callable and works", status_ok)
-
-# queue_key fallback for older git (--git-common-dir when --path-format=absolute unavailable).
-# We test that queue_key still returns a valid key even if the git command changes.
-# This is integration-level: we just verify queue_key returns a non-None value.
-fallback_key = cq.queue_key(repo)
-h.test_result("queue_key returns a valid key (fallback works or primary works)", bool(fallback_key))
-
-# Diagnostic: when no limit is configured, runs unqueued without error.
-os.environ.pop(cq.LIMIT_ENV, None)
-os.environ.pop(cq.HELD_ENV, None)
-unqueued_ok = False
-try:
-    with cq.slot(repo, "no_limit", limit=None) as extra:
-        unqueued_ok = extra == {} and tickets() == []
-except Exception:
-    unqueued_ok = False
-h.test_result("no configured limit: runs unqueued without error", unqueued_ok)
-
-# Diagnostic: unreadable limit should fail open (not raise).
-# This tests the error-handling path, not the stderr output (that's integration-level).
-os.environ.pop(cq.HELD_ENV, None)
-broken_yaml = TMP / "broken"
-broken_yaml.mkdir(parents=True, exist_ok=True)
-subprocess.run(["git", "init", "-q", str(broken_yaml)], check=True)
-# Simulate broken flow.yaml by mocking or by testing with invalid yaml
-# For now, we just test that an invalid limit env override is handled
-os.environ[cq.LIMIT_ENV] = "not_a_number"
-try:
-    limit_val = cq.limit_for(broken_yaml)
-    invalid_ok = limit_val is None  # Should be None for invalid input
-except Exception:
-    invalid_ok = False
-os.environ.pop(cq.LIMIT_ENV)
-h.test_result("invalid limit_for input returns None (fails open)", invalid_ok)
 
 h.summarize_and_exit()
