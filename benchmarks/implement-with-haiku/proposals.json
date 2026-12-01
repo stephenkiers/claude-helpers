@@ -1,0 +1,91 @@
+{
+  "fixture_version": 1,
+  "win_rule": "A candidate qualifies if its recoverable time (the targeted stage time, capped as defined in each proposal), averaged over the valid before-runs, is at least min_share_pct of mean total wall time or at least min_seconds.",
+  "defaults": {
+    "min_share_pct": 5,
+    "min_seconds": 180
+  },
+  "proposals": [
+    {
+      "id": "P1",
+      "title": "ledger evidence-in-append/--batch",
+      "status": "candidate",
+      "stages": [
+        "ledger_calls_seconds"
+      ],
+      "min_share_pct": 5,
+      "min_seconds": 180,
+      "model_driven": false
+    },
+    {
+      "id": "P2",
+      "title": "parallel test runs",
+      "status": "candidate",
+      "stages": [
+        "serial_test_loop_seconds"
+      ],
+      "min_share_pct": 5,
+      "min_seconds": 180,
+      "model_driven": true
+    },
+    {
+      "id": "P3",
+      "title": "optimistic final check",
+      "status": "candidate",
+      "stages": [
+        "final-check"
+      ],
+      "min_share_pct": 5,
+      "min_seconds": 180,
+      "model_driven": false
+    },
+    {
+      "id": "P4",
+      "title": "judge/edit overlap",
+      "status": "candidate",
+      "stages": [
+        "round3-followup",
+        "round4-closure"
+      ],
+      "min_share_pct": 5,
+      "min_seconds": 180,
+      "model_driven": true,
+      "requires_adr_amendment": true
+    },
+    {
+      "id": "P5",
+      "title": "conditional Opus rung",
+      "status": "already-done",
+      "already_done_ref": "ADR-0019 line 231",
+      "stages": [
+        "judge_opus_count"
+      ],
+      "min_share_pct": 5,
+      "min_seconds": 180,
+      "model_driven": false
+    },
+    {
+      "id": "P6",
+      "title": "pre-warm during Round 1",
+      "status": "candidate",
+      "stages": [
+        "plan-sizing",
+        "round1-join"
+      ],
+      "min_share_pct": 5,
+      "min_seconds": 180,
+      "model_driven": false
+    },
+    {
+      "id": "P7",
+      "title": "earlier sweeps",
+      "status": "candidate",
+      "stages": [
+        "fanout"
+      ],
+      "min_share_pct": 5,
+      "min_seconds": 180,
+      "model_driven": true
+    }
+  ]
+}
