@@ -284,11 +284,16 @@ entry belongs to the current session before it's read, cleared, or resolved.
   `--command-id`, else falling back to the reserved `"unknown"` entry) and updates that entry's
   `stage_id`, `stage`, and `stage_began_at`, leaving its `command_id`/`command`/`command_began_at`
   intact.
-- **`stage-end`:** Clears the resolved entry's `stage_id`/`stage`/`stage_began_at` fields back to
-  null (its command may still be in flight; sibling entries are never touched). Reads `stage_id` and
-  `command_id` via the resolution rule below if not explicitly provided, and — only when the
-  resolution is a genuine name match (not a mismatch) — uses `stage_began_at` to compute
-  `elapsed_seconds`.
+- **`stage-end`:** Removes the stage from the entry's `open_stages` map (by stage_id key), or clears
+  legacy single-field format if present (its command may still be in flight; sibling entries are never
+  touched). Open stages are stored in a uuid4-keyed map to support overlapping stages on the same
+  entry without collision; `stage-id` given in `--stage-id` closes that exact stage, while `--stage`
+  without `--stage-id` matches by name and closes the most-recently-begun (LIFO) among name matches,
+  leaving other open stages intact. Reads stage_id/command_id via the resolution rule below if not
+  explicitly provided, and — only when the resolution is a genuine name match (not a mismatch) —
+  uses `stage_began_at` to compute `elapsed_seconds`. Stage names in `/implement-with-haiku`:
+  plan-sizing, round1-join, integration-gate, fanout, round2-apply, round3-followup, round4-closure,
+  judge-sonnet, judge-opus, round4-cleanup, final-check.
 - **`command-end`:** Pops only the resolved entry from the dict (the state file itself survives with
   any sibling entries intact — command lifecycle is complete only for that one entry). Reads
   `command_id` via the resolution rule below if not explicitly provided, and — only on a genuine
