@@ -75,6 +75,22 @@ which tree it was keyed on. The one exception is a fresh red, which is run once 
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
 
+`check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
+Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
+timing tests fail. With the key set, a check waits for a turn: the queue is per repo, shared by all of its
+worktrees, and first in first out. Time spent waiting does not count against `check.timeout_secs` or the
+reported duration. Installs and format runs are not queued. Leave the key out for no limit, which is the
+default. `doctor` prints a note when it is set. The same key limits the checks that `/shipit`, `checks
+validate` and the other `/expert-flow` tools run, because both layers read it from `flow.yaml`. The local merge
+queue's gate steps wait for a turn too. A check typed
+directly into a shell is not queued, unless the repo's own recipe calls
+`python3 ~/.claude/scripts/check-queue.py run -- <command>`. `python3 ~/.claude/scripts/check-queue.py status`
+shows what is running and waiting (`--all` for every repo).
+Environment overrides: `CLAUDE_CHECK_MAX_CONCURRENT` sets the limit, `CLAUDE_CHECK_QUEUE_MAX_WAIT` sets the ceiling
+(default 3600s; the merge gate uses its own 1800s), `CLAUDE_CHECK_QUEUE_DIR` sets the state directory. Waits print to
+stderr (`check queue: waiting, position N (limit M)`); an unreadable limit prints to stderr and runs unqueued. Waits fail
+open after the ceiling. The queue logs `wait` and `max-wait` events to `events.jsonl` in its state directory.
+
 If the repo has a commit hook that checks formatting, set `format: <command>` in `flow.yaml`: the driver
 runs it before each commit it makes. If the hook also validates code (typecheck, tests), set `commit_hooks: false`: spec
 tests are written before the implementation and cannot pass such a hook. Only the driver's commits skip it.

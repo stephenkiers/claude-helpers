@@ -1007,5 +1007,59 @@ if __name__ == "__main__":
         f"keys={sorted(err)}",
     )
 
+    # check queue: held env reaches the child; no limit leaves env alone; a queue fault does not escape
+    from contextlib import contextmanager
+    from workflow import check_queue
+
+    @contextmanager
+    def held_slot(cwd, label="", limit=None, on_wait=None):
+        yield {check_queue.HELD_ENV: "k1"}
+
+    @contextmanager
+    def free_slot(cwd, label="", limit=None, on_wait=None):
+        yield {}
+
+    probe = 'printf "%%s" "${%s:-none}"' % check_queue.HELD_ENV
+    with mock.patch.object(check_queue, "slot", held_slot):
+        r = execute_check(probe, Path(tempfile.gettempdir()), timeout=10)
+        r2 = execute_check(probe, Path(tempfile.gettempdir()), timeout=10, env={"PATH": os.environ["PATH"]})
+    test_result("execute_check: a held slot puts the held variable in the child env (inherited and given env)",
+                r.stdout == "k1" and r2.stdout == "k1", f"{r.stdout!r} {r2.stdout!r}")
+    seen = {}
+    real_popen = subprocess.Popen
+
+    def spy(*a, **kw):
+        seen["env"] = kw.get("env", "missing")
+        return real_popen(*a, **kw)
+
+    with mock.patch.object(check_queue, "slot", free_slot), mock.patch.object(subprocess, "Popen", spy):
+        r3 = execute_check(probe, Path(tempfile.gettempdir()), timeout=10)
+    test_result("execute_check: with no limit env=None is passed through unchanged",
+                r3.stdout == "none" and seen["env"] is None, f"{r3.stdout!r} {seen['env']!r}")
+
+    @contextmanager
+    def broken_slot(cwd, label="", limit=None, on_wait=None):
+        raise RuntimeError("queue broke")
+        yield {}
+
+    with mock.patch.object(check_queue, "slot", broken_slot):
+        r4 = execute_check("true", Path(tempfile.gettempdir()), timeout=10)
+    test_result("execute_check never raises when the queue does", r4.success is False and "queue broke" in (r4.error or ""))
+
+    print()
+    print("[Section 13] execute_check with no queue limit")
+
+    @contextmanager
+    def no_limit_slot(cwd, label="", limit=None, on_wait=None):
+        """Simulate no limit configured."""
+        yield {}
+
+    with mock.patch.object(check_queue, "slot", no_limit_slot):
+        r = execute_check("echo test", Path(tempfile.gettempdir()), timeout=10)
+        test_result(
+            "execute_check: runs successfully with no limit",
+            r.success is True
+        )
+
     print()
     h.summarize_and_exit()

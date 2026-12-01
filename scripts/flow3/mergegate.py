@@ -253,7 +253,11 @@ def _merge_lock(ctx: Ctx) -> Iterator[None]:
 
 def _run_command(ctx: Ctx, command: str, cwd: Path, mode: str, env: Optional[Dict[str, str]] = None) -> Any:
     out = record.check_output_path(ctx.flow, mode, "")
-    run = checks.run(command, cwd, mode, ctx.cfg.check_timeout_secs, out, env=env)
+
+    def on_wait_callback(position: int, limit: int) -> None:
+        ctx.flow.event("check-wait", mode=mode, position=position, limit=limit)
+
+    run = checks.run(command, cwd, mode, ctx.cfg.check_timeout_secs, out, env=env, on_wait=on_wait_callback)
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                    tree=run.tree, output=run.output_path, command=command)
     return run

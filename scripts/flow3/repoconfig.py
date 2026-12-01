@@ -29,7 +29,7 @@ _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions")
-_CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red")
+_CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
 _QUESTION_KEYS = ("trust",)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
@@ -97,6 +97,8 @@ class RepoConfig:
     check_per_unit: bool = False
     # Re-run a failing check once to rule out a flaky test before a fixer is called.
     check_confirm_red: bool = True
+    # At most this many checks of this repo run at once on this machine; the rest wait in order. None: no limit.
+    check_max_concurrent: Optional[int] = None
     # The command that runs named test files, with {files} where the paths go (absolute, shell-quoted,
     # space-separated). With it the driver measures this flow's spec tests on their own, by exit code.
     check_tests: Optional[str] = None
@@ -196,6 +198,11 @@ def parse(text: str) -> RepoConfig:
     if not isinstance(confirm_red, bool):
         raise ConfigError("check.confirm_red: expected true or false")
 
+    max_concurrent: Any = chk.get("max_concurrent")
+    if max_concurrent is not None and (isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int)
+                                       or max_concurrent < 1):
+        raise ConfigError("check.max_concurrent: expected a positive integer")
+
     tests = _string(chk, "tests", "check.tests", None)
     if tests is not None and TESTS_PLACEHOLDER not in tests:
         raise ConfigError("check.tests: must contain %s where the test file paths go" % TESTS_PLACEHOLDER)
@@ -244,7 +251,7 @@ def parse(text: str) -> RepoConfig:
                       pre_merge=pre, post_merge=post, protected_paths=protected,
                       principles=principles, soft_usd=soft, hard_usd=hard, models=models,
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
-                      check_per_unit=per_unit, check_confirm_red=confirm_red,
+                      check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
                       check_tests=tests, questions_trust="normal" if trust == "normal" else "low")
 
 
@@ -438,6 +445,10 @@ def render(values: Dict[str, Any]) -> str:
                 lines += ["  %s: true" % key]
         if chk.get("confirm_red") is False:
             lines += ["  confirm_red: false"]
+        lines += ["  # max_concurrent: at most this many checks of this repo run at once on this machine; the",
+                  "  # rest wait in order, and the wait does not count toward timeout_secs. Unset: no limit."]
+        if chk.get("max_concurrent"):
+            lines += ["  max_concurrent: %d" % int(chk["max_concurrent"])]
         if chk.get("tests"):
             lines += ["  # The command that runs named test files; {files} is replaced by their paths. Lets the",
                       "  # driver measure a flow's own spec tests by exit code.",
@@ -579,6 +590,10 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         if cfg.check_confirm_red:
             lines.append("note a failing mid-flow check is re-run once before a fixer is called. Set "
                          "check.confirm_red: false to skip that re-run if the check is slow.")
+    if ok and cfg.check_max_concurrent is not None:
+        lines.append("note check.max_concurrent is %d: at most %s of this repo runs at a time on this "
+                     "machine; others wait in order" % (cfg.check_max_concurrent,
+                     "one check" if cfg.check_max_concurrent == 1 else "%d checks" % cfg.check_max_concurrent))
     if ok and cfg.check_tests is None:
         lines.append("note check.tests is not set, so the driver cannot measure a flow's spec tests on their "
                      "own. It falls back to the fast check plus a judge call.")

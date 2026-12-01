@@ -599,7 +599,11 @@ def _local_missing_only(ctx: Ctx, run: CheckRun) -> bool:
 def _run_check(ctx: Ctx, mode: str, command: str) -> CheckRun:
     wt = ctx.worktree
     out = record.check_output_path(ctx.flow, mode, _tree(wt))
-    run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out)
+
+    def waiting(position: int, limit: int) -> None:
+        ctx.flow.event("check-wait", mode=mode, position=position, limit=limit)
+
+    run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting)
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                    tree=run.tree, output=run.output_path)
     return run
