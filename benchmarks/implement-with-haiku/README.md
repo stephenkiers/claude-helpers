@@ -51,7 +51,7 @@ python3 scripts/bench-implement.py run \
 python3 scripts/bench-implement.py select --before <dir>
 ```
 
-Displays the best run from the before-batch, used as a baseline for comparison.
+Reads `proposals.json` and the valid before-runs and writes `selection.json`. Each candidate is listed as `qualifies` or `does-not-qualify`, with the numbers and the rule applied (recoverable time, averaged over the valid before-runs, is at least `min_share_pct` of mean total wall time or at least `min_seconds`).
 
 ### Generate a report
 
@@ -61,7 +61,7 @@ python3 scripts/bench-implement.py report \
   --after <dir>
 ```
 
-Compares the best before-batch run with the best after-batch run and generates a summary report.
+Writes, per stage and metric, the before mean and range, the after mean and range, the delta and a verdict (`real` or `within-noise`), computed across all valid runs in each batch.
 
 ## Runner Permission Flags
 

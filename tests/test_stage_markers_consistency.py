@@ -118,7 +118,7 @@ def test_no_bare_stage_id_markers():
 
     # Find all stage-end calls
     stage_end_pattern = r'stage-end\s+(?:(?!stage-begin|^def )[\s\S])*?(?=\n)'
-    stage_ends = re.findall(stage_end_pattern, content, re.MULTILINE)
+    re.findall(stage_end_pattern, content, re.MULTILINE)
 
     # Check that each stage-end that closes a known stage uses explicit --stage-id
     # This is a heuristic check: if a stage-end has --stage but no --stage-id nearby, it's suspicious

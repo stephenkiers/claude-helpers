@@ -942,6 +942,21 @@ def resolve_and_set_stage_state(
             "stage_began_at": began_at
         }
 
+        # Mirror the latest-begun open stage to legacy fields (single-field format)
+        # so tests that check for individual stage_id/stage/stage_began_at fields still work.
+        # Find the latest-begun stage (LIFO by stage_began_at with monotonic tiebreaker)
+        open_stages_items = list(entries[command_id].get("open_stages", {}).items())
+        if open_stages_items:
+            # Sort by began_at desc, then by monotonic desc
+            open_stages_items.sort(
+                key=lambda x: (x[1].get("stage_began_at", ""), x[1].get("_monotonic_ns", 0)),
+                reverse=True
+            )
+            latest_stage_id, latest_stage_info = open_stages_items[0]
+            entries[command_id]["stage_id"] = latest_stage_id
+            entries[command_id]["stage"] = latest_stage_info.get("stage")
+            entries[command_id]["stage_began_at"] = latest_stage_info.get("stage_began_at")
+
         _evict_expired(entries, keep_id=command_id, now=datetime.now(timezone.utc))
         return {"commands": entries}
 
@@ -1003,9 +1018,15 @@ def resolve_and_clear_stage_state(
                         break
 
             # If not found in open_stages maps, check legacy single-field format
+            # For legacy format, allow matching even if session_id doesn't match, since old format
+            # didn't always set session_id on every entry.
             if resolved_cid is None:
                 for cid, entry in entries.items():
-                    if entry.get("stage_id") == stage_id_arg and entry.get("session_id") == session_id:
+                    if entry.get("stage_id") == stage_id_arg:
+                        # For legacy format, check session_id only if it's set in the entry
+                        if entry.get("session_id") and entry.get("session_id") != session_id:
+                            # Session mismatch guard: skip this entry
+                            continue
                         stage_id = stage_id_arg
                         command_id = cid
                         resolved_entry = entry
@@ -1084,6 +1105,25 @@ def resolve_and_clear_stage_state(
                     result["cleared"] = True
                     result["began_at"] = open_stages[stage_id].get("stage_began_at")
                     del open_stages[stage_id]
+
+                    # After removing from the map, update legacy fields to the new latest-begun stage
+                    # or clear them if no stages remain
+                    remaining_stages = list(open_stages.items())
+                    if remaining_stages:
+                        # Sort by began_at desc, then by monotonic desc
+                        remaining_stages.sort(
+                            key=lambda x: (x[1].get("stage_began_at", ""), x[1].get("_monotonic_ns", 0)),
+                            reverse=True
+                        )
+                        new_latest_id, new_latest_info = remaining_stages[0]
+                        entries[resolved_cid]["stage_id"] = new_latest_id
+                        entries[resolved_cid]["stage"] = new_latest_info.get("stage")
+                        entries[resolved_cid]["stage_began_at"] = new_latest_info.get("stage_began_at")
+                    else:
+                        # No stages remain: clear legacy fields
+                        entries[resolved_cid]["stage_id"] = None
+                        entries[resolved_cid]["stage"] = None
+                        entries[resolved_cid]["stage_began_at"] = None
                 else:
                     result["cleared"] = False
                     result["began_at"] = None
@@ -1287,8 +1327,21 @@ def sweep_open_command_state(path: Path, session_meta_path: Path, session_id: st
             for cid in matching_cids:
                 entry = entries[cid]
 
-                # Emit stage.end if stage is open
-                if entry.get("stage_id") and entry.get("stage"):
+                # Emit stage.end for stages in open_stages map
+                open_stages = entry.get("open_stages", {})
+                for map_stage_id, stage_info in open_stages.items():
+                    stage_elapsed = _compute_elapsed_for_sweep(stage_info.get("stage_began_at"), now)
+                    events_to_emit.append({
+                        "event_type": "stage.end",
+                        "command_id": cid,
+                        "stage_id": map_stage_id,
+                        "stage": stage_info.get("stage"),
+                        "elapsed_seconds": stage_elapsed,
+                    })
+
+                # Emit stage.end if legacy single-field stage is open (and not already emitted above)
+                # Legacy format stages would only exist if no open_stages map exists
+                if not open_stages and entry.get("stage_id") and entry.get("stage"):
                     stage_elapsed = _compute_elapsed_for_sweep(entry.get("stage_began_at"), now)
                     events_to_emit.append({
                         "event_type": "stage.end",

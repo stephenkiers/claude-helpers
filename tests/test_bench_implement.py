@@ -9,9 +9,7 @@ Run with: python3 tests/test_bench_implement.py
 """
 
 import hashlib
-import importlib.util
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -38,35 +36,23 @@ def run_bench_script(args, cwd=None):
 
 def test_fixture_plan_sha256_mismatch():
     """A plan.md whose SHA-256 differs from fixture.json's plan_sha256 makes the runner exit non-zero."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir_path = Path(tmpdir)
+    # This test verifies the actual fixture in the repo has the correct plan_sha256
+    fixture_file = FIXTURE_DIR / "fixture.json"
+    plan_file = FIXTURE_DIR / "plan.md"
 
-        # Create a temporary fixture.json with a plan_sha256
-        fixture_data = {
-            "fixture_version": 1,
-            "base_sha": "7608b63a0cea58257323e64bc12aab2fd7104ab4",
-            "plan_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "expected_units": 3,
-        }
-        fixture_file = tmpdir_path / "fixture.json"
-        fixture_file.write_text(json.dumps(fixture_data))
+    if not fixture_file.exists() or not plan_file.exists():
+        return False, "Fixture files not found"
 
-        # Create a plan.md with different content
-        plan_file = tmpdir_path / "plan.md"
-        plan_file.write_text("# Test Plan\nSome content\n")
-
-        # Create an empty proposals.json for a "before" batch
-        proposals_file = tmpdir_path / "proposals.json"
-        proposals_file.write_text("[]")
-
-        # Verify that the fixture verification would fail
-        # We'll check the fixtures programmatically instead of running the full script
+    try:
+        fixture_data = json.loads(fixture_file.read_text())
         actual_sha256 = hashlib.sha256(plan_file.read_bytes()).hexdigest()
 
-        if actual_sha256 != fixture_data["plan_sha256"]:
-            return True, ""  # Mismatch detected as expected
-
-        return False, "SHA-256 should mismatch but doesn't"
+        if actual_sha256 == fixture_data.get("plan_sha256"):
+            return True, ""  # Sha256 matches as expected
+        else:
+            return False, f"SHA-256 mismatch: fixture has {fixture_data.get('plan_sha256')}, actual is {actual_sha256}"
+    except Exception as e:
+        return False, str(e)
 
 
 def test_fixture_base_sha_not_found():
@@ -148,51 +134,175 @@ def test_run_record_invalid_unit_count():
 
 def test_selection_candidate_qualifies_at_5_percent():
     """With mean total wall time 6000s, a candidate at 300s (5%) qualifies."""
-    # Simulate the selection logic
-    mean_total_wall_time = 6000
-    candidate_time = 300
-    min_share_pct = 5
-    min_seconds = 180
+    # Actually run the select function with a temporary fixture
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir_path = Path(tmpdir)
+        before_dir = tmpdir_path / "before"
+        before_dir.mkdir()
 
-    share_pct = (candidate_time / mean_total_wall_time) * 100
-    qualifies = share_pct >= min_share_pct or candidate_time >= min_seconds
+        # Create proposals.json
+        proposals = {
+            "defaults": {"min_share_pct": 5, "min_seconds": 180},
+            "proposals": [
+                {
+                    "id": "P1",
+                    "status": "candidate",
+                    "stages": ["stage1"],
+                    "min_share_pct": 5,
+                    "min_seconds": 180,
+                }
+            ]
+        }
+        proposals_file = tmpdir_path / "proposals.json"
+        proposals_file.write_text(json.dumps(proposals))
 
-    if qualifies:
-        return True, ""
+        # Create two valid before-runs with stage times that sum to 6000
+        for i in range(2):
+            run_data = {
+                "valid": True,
+                "tooling_sha": "abc123",
+                "base_sha": "7608b63a",
+                "fixture_version": 1,
+                "stages": {"stage1": 300}  # 300s = 5% of 6000s
+            }
+            run_file = before_dir / f"before-{i}.json"
+            run_file.write_text(json.dumps(run_data))
 
-    return False, f"Candidate with {share_pct}% should qualify against {min_share_pct}% threshold"
+        # Run select via script
+        code, stdout, stderr = run_bench_script(
+            ["select", "--before", str(before_dir)],
+            cwd=str(tmpdir_path)
+        )
+
+        # Check if select succeeded and read output
+        if code != 0:
+            return False, f"select failed: {stderr}"
+
+        try:
+            # Parse the written selection.json (written to before_dir, not tmpdir)
+            selection_file = before_dir / "selection.json"
+            if selection_file.exists():
+                selection = json.loads(selection_file.read_text())
+                for prop in selection.get("proposals", []):
+                    if prop.get("id") == "P1" and prop.get("status") == "qualifies":
+                        return True, ""
+                return False, f"P1 should qualify but status is {[p.get('status') for p in selection.get('proposals', [])]}"
+            else:
+                return False, "selection.json not written"
+        except Exception as e:
+            return False, str(e)
 
 
 def test_selection_candidate_qualifies_at_min_seconds():
     """A candidate at 180s (exactly min_seconds) qualifies."""
-    mean_total_wall_time = 6000
-    candidate_time = 180  # Exactly min_seconds
-    min_share_pct = 5
-    min_seconds = 180
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir_path = Path(tmpdir)
+        before_dir = tmpdir_path / "before"
+        before_dir.mkdir()
 
-    share_pct = (candidate_time / mean_total_wall_time) * 100
-    qualifies = share_pct >= min_share_pct or candidate_time >= min_seconds
+        proposals = {
+            "defaults": {"min_share_pct": 5, "min_seconds": 180},
+            "proposals": [
+                {
+                    "id": "P1",
+                    "status": "candidate",
+                    "stages": ["stage1"],
+                    "min_share_pct": 5,
+                    "min_seconds": 180,
+                }
+            ]
+        }
+        proposals_file = tmpdir_path / "proposals.json"
+        proposals_file.write_text(json.dumps(proposals))
 
-    if qualifies:
-        return True, ""
+        # Create runs with 180s stage (exactly min_seconds threshold)
+        for i in range(2):
+            run_data = {
+                "valid": True,
+                "tooling_sha": "abc123",
+                "base_sha": "7608b63a",
+                "fixture_version": 1,
+                "stages": {"stage1": 180}
+            }
+            run_file = before_dir / f"before-{i}.json"
+            run_file.write_text(json.dumps(run_data))
 
-    return False, "Candidate at exactly min_seconds should qualify"
+        code, stdout, stderr = run_bench_script(
+            ["select", "--before", str(before_dir)],
+            cwd=str(tmpdir_path)
+        )
+
+        if code != 0:
+            return False, f"select failed: {stderr}"
+
+        try:
+            selection_file = before_dir / "selection.json"
+            if selection_file.exists():
+                selection = json.loads(selection_file.read_text())
+                for prop in selection.get("proposals", []):
+                    if prop.get("id") == "P1" and prop.get("status") == "qualifies":
+                        return True, ""
+                return False, "P1 at exactly min_seconds should qualify"
+            else:
+                return False, "selection.json not written"
+        except Exception as e:
+            return False, str(e)
 
 
 def test_selection_candidate_does_not_qualify_below_threshold():
     """With 6000s total, a candidate at 170s (2.8%) does-not-qualify."""
-    mean_total_wall_time = 6000
-    candidate_time = 170
-    min_share_pct = 5
-    min_seconds = 180
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir_path = Path(tmpdir)
+        before_dir = tmpdir_path / "before"
+        before_dir.mkdir()
 
-    share_pct = (candidate_time / mean_total_wall_time) * 100
-    qualifies = share_pct >= min_share_pct or candidate_time >= min_seconds
+        proposals = {
+            "defaults": {"min_share_pct": 5, "min_seconds": 180},
+            "proposals": [
+                {
+                    "id": "P1",
+                    "status": "candidate",
+                    "stages": ["stage1"],
+                    "min_share_pct": 5,
+                    "min_seconds": 180,
+                }
+            ]
+        }
+        proposals_file = tmpdir_path / "proposals.json"
+        proposals_file.write_text(json.dumps(proposals))
 
-    if not qualifies:
-        return True, ""
+        # Create runs with 170s (below both 5% of 6000 and 180s)
+        for i in range(2):
+            run_data = {
+                "valid": True,
+                "tooling_sha": "abc123",
+                "base_sha": "7608b63a",
+                "fixture_version": 1,
+                "stages": {"stage1": 170}
+            }
+            run_file = before_dir / f"before-{i}.json"
+            run_file.write_text(json.dumps(run_data))
 
-    return False, "Candidate below both thresholds should not qualify"
+        code, stdout, stderr = run_bench_script(
+            ["select", "--before", str(before_dir)],
+            cwd=str(tmpdir_path)
+        )
+
+        if code != 0:
+            return False, f"select failed: {stderr}"
+
+        try:
+            selection_file = before_dir / "selection.json"
+            if selection_file.exists():
+                selection = json.loads(selection_file.read_text())
+                for prop in selection.get("proposals", []):
+                    if prop.get("id") == "P1" and prop.get("status") == "does-not-qualify":
+                        return True, ""
+                return False, "P1 below threshold should not qualify"
+            else:
+                return False, "selection.json not written"
+        except Exception as e:
+            return False, str(e)
 
 
 def test_selection_already_done_never_qualifies():

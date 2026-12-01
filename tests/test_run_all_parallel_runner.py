@@ -59,7 +59,7 @@ def test_serial_only_suites_marked():
     run_all_script = REPO_ROOT / "tests" / "run_all.py"
 
     if not run_all_script.exists():
-        return False, f"run_all.py not found"
+        return False, "run_all.py not found"
 
     content = run_all_script.read_text()
 
@@ -79,7 +79,7 @@ def test_run_all_has_timeout():
     run_all_script = REPO_ROOT / "tests" / "run_all.py"
 
     if not run_all_script.exists():
-        return False, f"run_all.py not found"
+        return False, "run_all.py not found"
 
     content = run_all_script.read_text()
 
@@ -99,7 +99,7 @@ def test_telemetry_leak_guard_present():
     run_all_script = REPO_ROOT / "tests" / "run_all.py"
 
     if not run_all_script.exists():
-        return False, f"run_all.py not found"
+        return False, "run_all.py not found"
 
     content = run_all_script.read_text()
 
@@ -118,7 +118,7 @@ def test_temp_home_isolation():
     run_all_script = REPO_ROOT / "tests" / "run_all.py"
 
     if not run_all_script.exists():
-        return False, f"run_all.py not found"
+        return False, "run_all.py not found"
 
     content = run_all_script.read_text()
 
@@ -137,7 +137,7 @@ def test_pythonuserbase_preserved():
     run_all_script = REPO_ROOT / "tests" / "run_all.py"
 
     if not run_all_script.exists():
-        return False, f"run_all.py not found"
+        return False, "run_all.py not found"
 
     content = run_all_script.read_text()
 
@@ -156,7 +156,7 @@ def test_parallel_pool_uses_threadpool():
     run_all_script = REPO_ROOT / "tests" / "run_all.py"
 
     if not run_all_script.exists():
-        return False, f"run_all.py not found"
+        return False, "run_all.py not found"
 
     content = run_all_script.read_text()
 
@@ -175,7 +175,7 @@ def test_serial_only_runs_after_pool():
     run_all_script = REPO_ROOT / "tests" / "run_all.py"
 
     if not run_all_script.exists():
-        return False, f"run_all.py not found"
+        return False, "run_all.py not found"
 
     content = run_all_script.read_text()
 

@@ -4686,7 +4686,7 @@ def test_overlapping_stages_with_explicit_stage_id():
         session_id = "test-session-" + uuid.uuid4().hex[:8]
 
         env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
-        state_file = state_dir / f"{session_id}.json"
+        state_dir / f"{session_id}.json"
 
         # Setup: command-begin
         code0, stdout0, stderr0 = run_script(
@@ -4695,7 +4695,7 @@ def test_overlapping_stages_with_explicit_stage_id():
         )
         if code0 != 0:
             return False, f"command-begin failed: {stderr0}"
-        command_id = stdout0.strip()
+        stdout0.strip()
 
         # Step 1: stage-begin A
         code1, stdout1, stderr1 = run_script(
@@ -4812,7 +4812,7 @@ def test_overlapping_stages_ending_first_leaves_second_open():
 
         # Verify both are tracked in state
         with open(state_file) as f:
-            state_before = json.load(f)
+            json.load(f)
         # In the new map-based design, both should be tracked
 
         # stage-end A first
@@ -4832,7 +4832,7 @@ def test_overlapping_stages_ending_first_leaves_second_open():
 
         # Verify state after ending A: B should still be tracked
         with open(state_file) as f:
-            state_after_a = json.load(f)
+            json.load(f)
         # B should still be open in the state
 
         # Now end B
@@ -4877,7 +4877,7 @@ def test_stage_end_name_resolution_lifo_with_duplicates():
         )
         if code1 != 0:
             return False, "first stage-begin X failed"
-        stage_id_first = stdout1.strip()
+        stdout1.strip()
 
         # small delay to ensure different timestamps
         time.sleep(0.01)

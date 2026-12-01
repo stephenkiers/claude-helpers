@@ -266,32 +266,44 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
                 "reason": "already-done entries never qualify",
             })
         else:
-            # Check if qualifies based on thresholds
-            min_share_seconds = mean_total * (min_share / 100)
-            target_seconds = proposal.get("min_share_pct", min_share) if "min_share_pct" in proposal else None
+            # Compute recoverable time: sum of targeted stages, averaged over before-runs
+            targeted_stages = proposal.get("stages", [])
+            proposal_min_share_pct = proposal.get("min_share_pct", min_share)
+            proposal_min_seconds = proposal.get("min_seconds", min_seconds)
 
-            if target_seconds is None:
-                target_seconds = min_share_seconds
+            # For each before-run, sum the targeted stage times
+            recoverable_times = []
+            for run in before_runs:
+                stages = run.get("stages", {})
+                if isinstance(stages, dict):
+                    recoverable_time = sum(stages.get(stage_name, 0) for stage_name in targeted_stages)
+                    recoverable_times.append(recoverable_time)
 
-            proposed_min = max(target_seconds, min_seconds)
+            # Average recoverable time across before-runs
+            mean_recoverable = sum(recoverable_times) / len(recoverable_times) if recoverable_times else 0
 
-            # A proposal qualifies if it's between min_seconds and mean_total
-            if proposed_min >= min_seconds and proposed_min <= mean_total:
+            # Compute thresholds
+            min_share_seconds = mean_total * (proposal_min_share_pct / 100)
+            threshold = max(min_share_seconds, proposal_min_seconds)
+
+            # Qualifies if mean_recoverable >= threshold
+            if mean_recoverable >= threshold:
                 selection["proposals"].append({
                     "id": prop_id,
                     "status": "qualifies",
                     "numbers": {
                         "mean_total_wall": mean_total,
-                        "proposal_target": proposed_min,
-                        "min_share_pct": min_share,
-                        "min_seconds": min_seconds,
+                        "mean_recoverable": mean_recoverable,
+                        "threshold": threshold,
+                        "min_share_pct": proposal_min_share_pct,
+                        "min_seconds": proposal_min_seconds,
                     },
                 })
             else:
                 selection["proposals"].append({
                     "id": prop_id,
                     "status": "does-not-qualify",
-                    "reason": f"target {proposed_min}s outside range",
+                    "reason": f"recoverable {mean_recoverable:.1f}s < threshold {threshold:.1f}s",
                 })
 
     return selection
