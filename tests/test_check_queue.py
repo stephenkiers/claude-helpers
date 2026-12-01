@@ -39,8 +39,31 @@ def tickets():
     return sorted(d.glob("*.json")) if d.is_dir() else []
 
 
-def run_workers(count, limit, hold=0.3, stagger=0.15):
-    """Start `count` threads that each take a slot; return (max_inside, entry_order)."""
+def wait_until(predicate, timeout=10.0):
+    """Poll until predicate() is true or the timeout passes; return the last value."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = predicate()
+        if value or time.monotonic() >= deadline:
+            return value
+        time.sleep(0.01)
+
+
+def ticket_labels():
+    labels = []
+    for path in tickets():
+        try:
+            labels.append(json.loads(path.read_text()).get("label"))
+        except (OSError, ValueError):
+            pass
+    return labels
+
+
+def run_workers(count, limit, hold=0.3):
+    """Start `count` threads that each take a slot; return (max_inside, entry_order).
+
+    Each thread is started only once the previous one holds a ticket or is inside, so the
+    arrival order is fixed by an observable condition rather than by a sleep."""
     state = {"inside": 0, "max": 0, "order": []}
     guard = threading.Lock()
 
@@ -59,7 +82,7 @@ def run_workers(count, limit, hold=0.3, stagger=0.15):
         t = threading.Thread(target=work, args=(i,))
         threads.append(t)
         t.start()
-        time.sleep(stagger)
+        wait_until(lambda: i in state["order"] or ("w%d" % i) in ticket_labels())
     for t in threads:
         t.join()
     return state["max"], state["order"]
@@ -91,9 +114,9 @@ d.mkdir(parents=True, exist_ok=True)
 dead = subprocess.Popen([sys.executable, "-c", "pass"])
 dead.wait()
 (d / "0000000001.json").write_text(json.dumps({"pid": dead.pid, "cwd": "x", "label": "dead", "enqueued": 0}))
-t0 = time.time()
+t0 = time.monotonic()
 with cq.slot(repo, "live", limit=1) as extra:
-    pruned_ok = bool(extra) and time.time() - t0 < 0.8
+    pruned_ok = bool(extra) and time.monotonic() - t0 < 0.8
 h.test_result("dead-pid ticket is pruned and does not block", pruned_ok and tickets() == [])
 
 # on_wait reports positions.
@@ -108,8 +131,15 @@ def holder():
 
 ht = threading.Thread(target=holder)
 ht.start()
-time.sleep(0.3)
-threading.Timer(1.5, release.set).start()
+wait_until(lambda: ticket_labels() == ["holder"])
+
+
+def release_once_seen():
+    wait_until(lambda: seen)
+    release.set()
+
+
+threading.Thread(target=release_once_seen).start()
 with cq.slot(repo, "waiter", limit=1, on_wait=lambda p, lim: seen.append((p, lim))):
     pass
 ht.join()
@@ -166,17 +196,20 @@ h.test_result("CLI run sets HELD env for the child (single arg goes through the 
 
 blocker = subprocess.Popen([sys.executable, str(CLI), "run", "--max", "1", "--label", "first", "--", "sleep", "4"],
                            cwd=str(repo), env=env)
-time.sleep(0.8)
-waiter = subprocess.Popen([sys.executable, str(CLI), "run", "--max", "1", "--label", "second", "--", "true"],
-                          cwd=str(repo), env=env, stderr=subprocess.PIPE, universal_newlines=True)
-time.sleep(0.8)
+wait_until(lambda: ticket_labels() == ["first"])
+waiter_err = TMP / "waiter.err"
+with open(str(waiter_err), "w") as err_sink:
+    waiter = subprocess.Popen([sys.executable, str(CLI), "run", "--max", "1", "--label", "second", "--", "true"],
+                              cwd=str(repo), env=env, stderr=err_sink)
+wait_until(lambda: "position 1" in waiter_err.read_text())
 env_status = dict(env)
 env_status[cq.LIMIT_ENV] = "1"
 st = subprocess.run([sys.executable, str(CLI), "status"], cwd=str(repo), env=env_status, stdout=subprocess.PIPE,
                     universal_newlines=True).stdout
 h.test_result("CLI status lists the runner and the waiter", "first" in st and "second" in st and "waiting #1" in st, st)
 waiter.terminate()
-err = waiter.communicate()[1] or ""
+waiter.wait()
+err = waiter_err.read_text()
 h.test_result("CLI waiter prints its position", "check queue: waiting, position 1 (limit 1)" in err, err)
 h.test_result("terminated waiter removed its ticket", len(tickets()) == 1)
 blocker.terminate()

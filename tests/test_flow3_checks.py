@@ -152,12 +152,14 @@ from contextlib import contextmanager  # noqa: E402
 from scripts.workflow import check_queue  # noqa: E402
 
 calls = []
+yielded_at = []
 
 
 @contextmanager
 def fake_slot(cwd, label="", limit=None, on_wait=None):
     calls.append(label)
     time.sleep(1.5)  # a wait longer than the timeout below
+    yielded_at.append(time.monotonic())
     yield {check_queue.HELD_ENV: "k1"}
 
 
@@ -165,8 +167,10 @@ real_slot = check_queue.slot
 check_queue.slot = fake_slot
 try:
     qres = checks.run('echo "held=$%s"' % check_queue.HELD_ENV, clone, "fast", 1, TMP / "logs" / "q.log")
+    since_turn = time.monotonic() - yielded_at[-1]
     h.test_result("queue wait counts toward neither the timeout nor the duration",
-                  qres.ok and not qres.timed_out and qres.duration_secs < 1.0, str(qres.duration_secs))
+                  qres.ok and not qres.timed_out and qres.duration_secs <= since_turn,
+                  "duration %s, since the turn %s" % (qres.duration_secs, since_turn))
     h.test_result("the held environment reaches the child", "held=k1" in qres.trimmed, qres.trimmed)
     calls.clear()
     checks.run("true", clone, "install", 30, TMP / "logs" / "qi.log")
