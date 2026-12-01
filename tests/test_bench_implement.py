@@ -3,7 +3,6 @@
 Test suite for the benchmark runner (scripts/bench-implement.py).
 
 Covers: fixture verification, runner preconditions, run record shape, selection logic, and report verdicts.
-Tests are written spec-blind from the plan requirements.
 
 Run with: python3 tests/test_bench_implement.py
 """
