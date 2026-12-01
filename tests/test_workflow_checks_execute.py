@@ -1110,7 +1110,7 @@ if __name__ == "__main__":
         yield {}
 
     with mock.patch.object(check_queue, "slot", no_limit_slot):
-        r = execute_check("echo test", repo_root, timeout=10)
+        r = execute_check("echo test", Path(tempfile.gettempdir()), timeout=10)
         test_result(
             "execute_check: runs successfully with no limit",
             r.success is True

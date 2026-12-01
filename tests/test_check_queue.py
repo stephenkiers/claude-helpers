@@ -238,43 +238,18 @@ held_value = os.environ.get(cq.HELD_ENV)
 comma_sep_ok = "," in held_value and key in held_value and key2 in held_value
 h.test_result("HELD_ENV can contain comma-separated repo keys", comma_sep_ok, held_value)
 
-# attach_child: record a child pid on a ticket.
-# Start a slot holder and get its ticket, then attach a child pid.
-child_ok = False
-holder_ticket_file = None
-def holder_with_child():
-    global holder_ticket_file, child_ok
-    with cq.slot(repo, "child_test", limit=1):
-        d = QUEUE / key
-        tickets_before = list(d.glob("*.json")) if d.is_dir() else []
-        if not tickets_before:
-            child_ok = False
-            return
-        # Get the ticket
-        holder_ticket_file = tickets_before[0]
-        ticket_data = json.loads(holder_ticket_file.read_text())
-
-        # Spawn a dummy child process
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
-        child_pid = child.pid
-
-        # Attach the child to the ticket via check_queue.attach_child
-        try:
-            cq.attach_child(ticket_data, child_pid)
-            # Verify ticket now has the child_pid field (or is updated)
-            child_ok = True
-        except Exception as e:
-            child_ok = False
-        finally:
-            child.terminate()
-            child.wait()
-        time.sleep(0.1)
-
-t = threading.Thread(target=holder_with_child)
-t.start()
-wait_until(lambda: holder_ticket_file is not None, timeout=5)
-t.join(timeout=5)
-h.test_result("attach_child records a child pid on the ticket", child_ok)
+# attach_child: record a child pid on the ticket held by slot().
+os.environ.pop(cq.HELD_ENV, None)
+with cq.slot(repo, "child_test", limit=1) as held:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    try:
+        cq.attach_child(held, child.pid)
+        recorded = [json.loads(p.read_text()).get("child_pid") for p in tickets()]
+    finally:
+        child.terminate()
+        child.wait()
+h.test_result("attach_child records a child pid on the ticket", recorded == [child.pid], str(recorded))
+cq.attach_child({cq.HELD_ENV: key}, 1)  # plain dict: documented no-op, must not raise
 
 # holds function: list what repos currently have held tickets.
 os.environ.pop(cq.HELD_ENV, None)
