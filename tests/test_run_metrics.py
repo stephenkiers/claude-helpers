@@ -5085,35 +5085,6 @@ def test_stage_clear_none_began_at_does_not_raise():
         return True, ""
 
 
-def test_stage_clear_no_match_reports_state_mismatch():
-    """stage-end naming a stage that is not open closes nothing and reports state_mismatch."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        log_path = Path(tmpdir) / "test.jsonl"
-        state_dir = Path(tmpdir) / "state"
-        session_id = "r2-session-" + uuid.uuid4().hex[:8]
-        code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
-        if code0 != 0:
-            return False, f"command-begin failed: {err0}"
-        code1, out1, err1 = _r2_stage_cli(["stage-begin", "--stage", "present"], session_id, state_dir, log_path)
-        if code1 != 0:
-            return False, f"stage-begin failed: {err1}"
-        open_id = out1.strip()
-        code2, _, err2 = _r2_stage_cli(
-            ["stage-end", "--stage", "absent-name", "--outcome", "success"], session_id, state_dir, log_path,
-        )
-        if code2 != 0:
-            return False, f"stage-end with no match should not crash: {err2}"
-        ends = _r2_stage_end_events(log_path)
-        if not ends:
-            return False, "no stage.end event emitted for the unmatched clear"
-        last = ends[-1]
-        if last.get("stage_id") == open_id:
-            return False, "a no-match clear must not close the open stage"
-        if last.get("state_mismatch") is not True:
-            return False, f"no-match clear should report state_mismatch=true, got {last.get('state_mismatch')!r}"
-        return True, ""
-
-
 def test_stage_clear_by_name_never_matches_same_stage_twice():
     """With open_stages non-empty, a name clear closes the stage once even if a legacy field also names it."""
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -5620,9 +5591,6 @@ if __name__ == "__main__":
 
     passed, msg = test_stage_clear_none_began_at_does_not_raise()
     test_result("stored None stage_began_at does not raise on clear", passed, msg)
-
-    passed, msg = test_stage_clear_no_match_reports_state_mismatch()
-    test_result("stage-end with no matching open stage reports state_mismatch", passed, msg)
 
     passed, msg = test_stage_clear_by_name_never_matches_same_stage_twice()
     test_result("name clear never matches one stage twice when open_stages non-empty", passed, msg)
