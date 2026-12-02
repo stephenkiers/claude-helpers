@@ -16,7 +16,10 @@ TMP = Path(tempfile.mkdtemp(prefix="check-queue-test-")).resolve()
 QUEUE = TMP / "queue"
 os.environ["CLAUDE_CHECK_QUEUE_DIR"] = str(QUEUE)
 os.environ.pop("CLAUDE_CHECK_QUEUE_HELD", None)
+# run_all pins CLAUDE_CHECK_MAX_CONCURRENT to 0 for the suite; this file sets or deletes it itself.
 os.environ.pop("CLAUDE_CHECK_MAX_CONCURRENT", None)
+# Keep the per-repo limit files out of the developer's real config home.
+os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "config")
 
 from _test_harness import Harness  # noqa: E402
 
@@ -90,8 +93,10 @@ def run_workers(count, limit, hold=0.3):
 
 h.test_result("queue key found for a git repo, none outside", bool(key) and cq.queue_key(nogit) is None)
 
+os.environ[cq.LIMIT_ENV] = "0"
 with cq.slot(repo, "x", limit=None) as extra:
     none_ok = extra == {} and tickets() == []
+os.environ.pop(cq.LIMIT_ENV)
 h.test_result("no limit: yields {} and writes no ticket", none_ok)
 
 with cq.slot(repo, "x", limit=1) as extra:
@@ -148,9 +153,9 @@ h.test_result("on_wait called with position 1 and the limit", seen[:1] == [(1, 1
 # Reentrancy.
 os.environ[cq.HELD_ENV] = key
 with cq.slot(repo, "inner", limit=1) as extra:
-    re_ok = extra == {} and tickets() == []
+    re_ok = extra == {cq.HELD_ENV: key} and tickets() == []
 os.environ.pop(cq.HELD_ENV)
-h.test_result("reentrancy via HELD_ENV yields {} without queueing", re_ok)
+h.test_result("reentrancy via HELD_ENV yields HELD env without queueing", re_ok)
 
 # Body exception: ticket removed, exception propagates.
 raised = False
@@ -177,14 +182,14 @@ os.environ["CLAUDE_CHECK_QUEUE_DIR"] = good_root
 h.test_result("broken state dir fails open", ran)
 
 # limit_for env override.
-cases = [("3", 3), ("0", None), ("", None), ("abc", None), ("-2", None)]
+cases = [("3", 3), ("0", None), ("", 1), ("abc", 1), ("-2", 1)]  # unparseable env falls back to the default 1
 results = []
 for raw, want in cases:
     os.environ[cq.LIMIT_ENV] = raw
     results.append(cq.limit_for(repo) == want)
 os.environ.pop(cq.LIMIT_ENV)
 h.test_result("limit_for parses the env override", all(results), str(results))
-h.test_result("limit_for without env or config is None and never raises", cq.limit_for(nogit) is None)
+h.test_result("limit_for without env or config is the default 1 and never raises", cq.limit_for(nogit) == 1)
 
 # CLI.
 env = dict(os.environ)
