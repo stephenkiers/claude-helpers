@@ -77,6 +77,26 @@ python3 scripts/bench-implement.py report \
 
 Prints the valid and invalid run counts per batch, then, for the total (`wall_seconds`) and per stage, the before mean and range, the after mean and range, the delta and a verdict (`real` or `within-noise`), computed across the valid runs in each batch. Every record is re-validated; invalid ones are skipped.
 
+## Running unattended on a dedicated machine
+
+`scripts/bench-supervise.py` runs a batch one run at a time until it has `--runs` valid records, and is meant to be left running over SSH.
+
+```bash
+tmux new -s bench
+caffeinate -i python3 scripts/bench-supervise.py --batch before --runs 2 --out ~/bench/before
+```
+
+- `--out` must be outside the repository. Each attempt runs `bench-implement.py run --runs 1` into `<out>/attempts/<batch>-<slot>-a<n>/` (with its `bench.log`), and a valid record is copied to `<out>/<batch>-<slot>.json` with a `supervisor` field (slot, attempt, attempt directory, count of other `claude` processes seen). `select` and `report` read those top-level records only.
+- Progress: `<out>/supervisor-status.json` (state `running`, `healing`, `done` or `stopped`, the last message, the attempt history) and `<out>/supervisor.log`.
+- Exit codes: 0 when every slot has a valid record, 1 when the batch stopped, 2 when it refused to start.
+- Re-running the same command resumes: slots that already have a valid record are skipped.
+
+**Frozen code.** The supervisor records the code under test (`--tooling-sha`, default the repo's `HEAD`) and refuses to start unless `HEAD` matches it and the working tree is clean. It checks again before every attempt and stops the batch if anything changed, so nothing can alter the code between runs without the batch noticing.
+
+**Healing, between runs only.** When a run is invalid and attempts remain (`--max-attempts`, default 3 per slot, so at most 2 reruns), the supervisor calls `claude -p` (`--heal-model`, default `opus`) with the failure reasons and log paths. The heal agent may only repair the environment: re-run `./install.sh`, remove leftover benchmark worktrees, temporary directories and stale locks, kill a hung `claude`, check `claude auth status`. It must not edit, commit, check out or reset anything in the repository (`git worktree prune` is allowed). It ends its reply with `HEAL: retry <what it did>` or `HEAL: stop <why>`; a missing verdict is a stop. The reply is saved as `heal.json` in the failed attempt's directory. Healing never runs during a measured run. `--no-heal` retries without it.
+
+**SSH notes (macOS).** The login keychain is usually locked in an SSH session, so `claude` can fail to authenticate. Create a long-lived token on the machine with `claude setup-token` and export it as `CLAUDE_CODE_OAUTH_TOKEN` in the shell that runs the supervisor. Run inside `tmux` so the batch survives a disconnect (detach with `Ctrl-b d`, reattach with `tmux attach -t bench`), and under `caffeinate -i` so the machine does not sleep.
+
 ## Runner Permission Flags
 
 The runner uses these Claude CLI flags for all calls:
