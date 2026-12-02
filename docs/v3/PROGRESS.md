@@ -326,6 +326,31 @@ If this session restarts: read this file first, then continue from the first uni
 
     - #576 (the side-by-side v1/v3 run) should compare comment handling too.
     - #580 (the rename) should carry comment handling across with the rest.
+52. **Every repo queues its checks at limit 1 by default; a per-repo file holds the limit (2026-12-02, amends
+    decision 50).** This amends decision 50 in two places. Decision 50 says "so there is no second place to
+    configure", and that sentence is overridden: there is a second place, a per-repo file. It also says "a repo
+    that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
+    coupling is deliberate and is revisited if flow3's configuration moves", and that sentence is overridden too:
+    a repo that uses neither now queues at 1 with no setup. The file is `<config home>/<owner>.<name>.repo.json`,
+    holding `{"check": {"max_concurrent": N}}`, where the config home is `$FLOW3_CONFIG_HOME`, else
+    `~/.claude/claude-helpers`. `check-queue.py limit [N]` reads and writes it.
+    Why the file exists: `flow.yaml` is only read when the repo has one, and a valid `flow.yaml` must carry
+    `check.full` (`scripts/flow3/repoconfig.py` l187), so a repo that wants a limit and no flow3 config could not
+    have one. The file needs no `check.full`.
+    Precedence: `CLAUDE_CHECK_MAX_CONCURRENT` > `flow.yaml` `check.max_concurrent` > the per-repo file > 1.
+    `flow.yaml` wins over the file when both are set and disagree; `doctor` prints the effective limit, its source,
+    and a note of the disagreement.
+    Snapshot rule: a check reads the limit once, when it joins the queue, and its ticket records the limit and its
+    source. A change to a setting applies to later arrivals only; a waiter keeps the limit it enqueued with.
+    Fall-through rule: a source that cannot be used (a bad environment value, an unparseable `flow.yaml` or file, a
+    bad value) prints one stderr line and the next source applies. A bad source never blocks a check. A repo with no
+    `origin` remote has no file: `limit N` exits 2 there, and the limit is 1.
+    Opt-out: `CLAUDE_CHECK_MAX_CONCURRENT=0`, or 0 in the file, runs checks without a turn.
+    Shared repo identity: `scripts/workflow/repo_identity.py` holds `config_home()` and `repo_key()`, the one place
+    that derives `<owner>.<name>` from `origin`. flow3 delegates to it, so flow3 and the workflow layer agree on the
+    file's name. The module is stdlib only and never creates directories.
+    Scope: this per-repo default does not deliver #448's machine-wide limit or its watchdog. Those stay open under
+    #448. The per-repo part of #448 is what this decision makes the default.
 
 ## Spend (notional USD, real model calls)
 
