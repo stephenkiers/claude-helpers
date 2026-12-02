@@ -23,7 +23,9 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
 
+from scripts.flow3 import comments as issue_comments  # noqa: E402
 from scripts.flow3 import context, heal, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3.provider import IssueComment  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import plan, worktree  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
@@ -261,24 +263,18 @@ h.test_result("comments come after the ticket body, under their own heading",
 h.test_result("the router does not get the comments", "COMMENT-ONE" not in invocations("plan_router")[0]["prompt"])
 
 
-class _C:
-    def __init__(self, n, body="b"):
-        self.author, self.from_member, self.created, self.body = "a%d" % n, True, "", body
+def _cm(n, body="b"):
+    return IssueComment(author="a%d" % n, association="owner", created="", body=body)
 
 
-class _I:
-    comments = tuple(_C(n) for n in range(1, plan.MAX_COMMENTS + 4))
-
-
-text = plan.comments_text(_I())
+text = issue_comments.comments_text([_cm(n) for n in range(1, issue_comments.MAX_COMMENTS + 4)])
 h.test_result("past the cap only the newest comments are shown, and the cut is stated",
-              "(3 older comments are not shown)" in text and "by a3 " not in text
-              and "### Comment 4 of %d, by a4 (project member), date unknown" % (plan.MAX_COMMENTS + 3) in text,
+              "(3 older comments from project members are not shown)" in text and "by a3 " not in text
+              and "### Comment 1 of %d, by a4 (project member), date unknown" % issue_comments.MAX_COMMENTS in text,
               text[:300])
-_I.comments = (_C(1, "x" * (plan.MAX_COMMENT_CHARS + 50)),)
-text = plan.comments_text(_I())
+text = issue_comments.comments_text([_cm(1, "x" * (issue_comments.MAX_COMMENT_CHARS + 50))])
 h.test_result("a long comment is cut and says so",
-              "(comment cut here; it is longer)" in text and "x" * (plan.MAX_COMMENT_CHARS + 1) not in text)
+              "(comment cut here; it is longer)" in text and "x" * (issue_comments.MAX_COMMENT_CHARS + 1) not in text)
 
 # Re-entry after the experts finished but the synthesis crashed does not repeat the experts.
 ctx = make_ctx()
