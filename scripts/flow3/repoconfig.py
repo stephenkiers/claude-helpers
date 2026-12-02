@@ -15,7 +15,6 @@ import shlex
 import shutil
 import tempfile
 import time
-from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -45,10 +44,7 @@ _QUOTED_PLACEHOLDER = re.compile(r"""['"]\{(?:files|names)\}['"]""")
 
 
 def _placeholder_in_quotes(template: str) -> str:
-    """The matched quoted placeholder ({files} or {names}), or "" when none is quoted.
-
-    Returns the matched placeholder (e.g. "{files}" or "{names}") with surrounding quotes stripped.
-    """
+    """The placeholder ({files} or {names}) that sits inside a quoted span of the shell template, or ""."""
     quote = ""
     i = 0
     while i < len(template):
@@ -60,7 +56,6 @@ def _placeholder_in_quotes(template: str) -> str:
             if ch == quote:
                 quote = ""
             elif template.startswith(_TESTS_PLACEHOLDERS, i):
-                # Found a placeholder inside quotes; extract and return it
                 for ph in _TESTS_PLACEHOLDERS:
                     if template.startswith(ph, i):
                         return ph
@@ -157,12 +152,11 @@ def tests_command_for(cfg: RepoConfig, path: str) -> Optional[str]:
 
 def fill_tests_command(template: str, worktree: Path, files: List[str]) -> str:
     """Put the files into a `check.tests` command: {files} as absolute quoted paths, {names} as quoted stems."""
-    # Check if any stem starts with "-", which would be read as an option
-    for f in files:
-        stem = Path(f).stem
-        if stem.startswith("-"):
-            raise ConfigError("a file %r has a name starting with \"-\", which would be read as an option in the "
-                            "check.tests command" % f)
+    if NAMES_PLACEHOLDER in template:
+        for f in files:
+            if Path(f).stem.startswith("-"):
+                raise ConfigError("the spec test file %s has a name starting with \"-\", which the test runner would "
+                                  "read as an option in place of {names}; rename the file" % f)
     paths = " ".join(shlex.quote(str(worktree / f)) for f in files)
     names = " ".join(shlex.quote(Path(f).stem) for f in files)
     return template.replace(TESTS_PLACEHOLDER, paths).replace(NAMES_PLACEHOLDER, names)
@@ -175,11 +169,10 @@ def _tests_template(value: Any, where: str) -> str:
     if not any(ph in command for ph in _TESTS_PLACEHOLDERS):
         raise ConfigError("%s: must contain %s where the test file paths go (or %s for their names without "
                           "the extension)" % (where, TESTS_PLACEHOLDER, NAMES_PLACEHOLDER))
-    quoted_placeholder = _placeholder_in_quotes(command)
-    if _QUOTED_PLACEHOLDER.search(command) or quoted_placeholder:
-        # Name the specific placeholder that matched
-        raise ConfigError("%s: remove the quotes around %s; the driver quotes the paths itself"
-                          % (where, quoted_placeholder or TESTS_PLACEHOLDER))
+    m = _QUOTED_PLACEHOLDER.search(command)
+    quoted = m.group(0).strip("'\"") if m else _placeholder_in_quotes(command)
+    if quoted:
+        raise ConfigError("%s: remove the quotes around %s; the driver quotes the paths itself" % (where, quoted))
     return command
 
 
@@ -764,31 +757,32 @@ def _doctor_file(repo_root: Path) -> Path:
     return repo_dir(repo_name(repo_root)) / "doctor.json"
 
 
-def _by_hand(why: str) -> ConfigError:
-    """Factory for a by-hand error: the file must be edited by hand and why."""
-    return ConfigError("could not auto-edit the flow.yaml: %s. Please edit it by hand." % why)
+def _by_hand(path: Path, rules: Dict[str, str], why: str) -> ConfigError:
+    """The error for a flow.yaml this cannot edit safely: says why, and gives the lines to add by hand."""
+    return ConfigError("could not write check.tests in %s: %s. Add it by hand under `check:` as\n%s"
+                       % (path, why, "\n".join(_tests_lines(rules, "  "))))
 
 
 def _tests_step_name(index: int) -> str:
-    """Step name for the nth test command: 'tests' for the first (index 0) for compatibility."""
+    """Doctor's step name for the nth `check.tests` command. The first stays "tests" so a doctor.json
+    written before the mapping existed still names the same step."""
     return "tests" if not index else "tests-%d" % (index + 1)
 
 
 def _merged_tests_rules(cfg: RepoConfig, pattern: str, command: str) -> Dict[str, str]:
     """
-    Build the merged rules dict: the pattern being saved always goes first (highest priority),
-    existing patterns follow, plus the old one-command form under '*' if any.
+    The `check.tests` mapping after saving `command` for `pattern`. The existing entries keep their order,
+    with a one-command `check.tests` as the last entry under `*`. A pattern already there gets the new
+    command in place; a new pattern goes first, so it wins over a broader one already there.
     """
-    # Pattern being saved always goes first (whether new or updating)
-    rules_ordered: Dict[str, str] = {pattern: command}
-    # Add all existing patterns except the one being updated/added
-    for p, cmd in cfg.check_tests_by_pattern:
-        if p != pattern:
-            rules_ordered[p] = cmd
-    # Add '*' at the end if there's an old one-command form
+    existing: List[Tuple[str, str]] = list(cfg.check_tests_by_pattern)
     if cfg.check_tests:
-        rules_ordered["*"] = cfg.check_tests
-    return rules_ordered
+        existing.append(("*", cfg.check_tests))
+    if any(p == pattern for p, _ in existing):
+        return {p: (command if p == pattern else c) for p, c in existing}
+    rules: Dict[str, str] = {pattern: command}
+    rules.update(existing)
+    return rules
 
 
 def _tests_span(lines: List[str], start: int, end: int, indent: str) -> Tuple[Optional[int], Optional[int]]:
@@ -851,8 +845,8 @@ def _splice_tests(text: str, rules: Dict[str, str], old_at: int, old_stop: int,
     m = _KEY_LINE.match(old_line)
     if m:
         rest = m.group(3)  # What's after the colon
-        if "#" in rest:
-            old_comment = " #" + rest.split("#", 1)[1]
+        if " #" in rest:
+            old_comment = " #" + rest.split(" #", 1)[1]
 
     # Build new block lines
     new_block = _tests_lines(rules, indent)
@@ -888,9 +882,9 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
 
     The new pattern goes first, so it wins over a broader one already there. A one-command
     `check.tests` is kept as the last entry under the pattern `*`, so every other file runs as before.
-    A doctor pass that matched the file before the edit is kept: the pass recorded the old check.tests
-    and is carried over to the new hash. The new command has not been run yet; re-run `flow3 doctor --checks`
-    to prove it.
+    A doctor pass that matched the file before the edit is kept and moved to the new file's hash. A pass
+    recorded without `--checks` never ran check.tests; one recorded with `--checks` ran the old command.
+    Either way the new command has not been run: `flow3 doctor --checks` runs it.
 
     Raises ConfigError when the pattern or command is not usable, or when the file's `check:` block is
     not written in a shape this can edit (the message says to edit it by hand).
@@ -912,8 +906,7 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
     lines = text.splitlines()
     start = next((i for i, line in enumerate(lines) if re.match(r"^check\s*:\s*(#.*)?$", line)), None)
     if start is None:
-        raise _by_hand("the file's `check:` block is not in a format I can edit (it may be inline). Add it under `check:` as:\n%s"
-                       % "\n".join(_tests_lines(rules, "  ")))
+        raise _by_hand(path, rules, "there is no `check:` block written as a key on its own line")
     end = start + 1
     while end < len(lines) and (not lines[end].strip() or lines[end][:1] in (" ", "\t", "#")):
         end += 1
@@ -926,8 +919,7 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
             indent = m.group(1)
         break
     if not indent:
-        raise _by_hand("the file's `check:` block has no indented children. Add it as:\n%s"
-                       % "\n".join(_tests_lines(rules, "  ")))
+        raise _by_hand(path, rules, "the `check:` block has no indented keys")
 
     at, stop = _tests_span(lines, start, end, indent)
     if at is None:
@@ -944,27 +936,33 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
     try:
         after = parse(new_text)
     except ConfigError as exc:
-        raise _by_hand("parsing failed after edit: %s" % exc) from exc
+        raise _by_hand(path, rules, "the edited file did not parse (%s)" % exc) from exc
 
     # Verify the edit worked correctly
     # Check that every other field is unchanged
     cfg_stripped = dataclasses.replace(cfg, check_tests=None, check_tests_by_pattern=())
     after_stripped = dataclasses.replace(after, check_tests=None, check_tests_by_pattern=())
     if cfg_stripped != after_stripped:
-        raise _by_hand("edit modified other fields besides check.tests")
+        raise _by_hand(path, rules, "the edit would change keys other than check.tests")
 
     # Check that the new tests rules match what we intended
     if after.check_tests_by_pattern != tuple(rules.items()):
-        raise _by_hand("the written check.tests_by_pattern does not match the intended rules")
+        raise _by_hand(path, rules, "the edited file does not read back as the intended mapping")
     if after.check_tests is not None:
-        raise _by_hand("check.tests should be None after the edit (it should only use the pattern mapping)")
+        raise _by_hand(path, rules, "the edited file still reads as one command")
 
-    # Verify no duplicate tests: keys at check indent after splicing
+    # Two `tests:` keys under `check:` would parse as the last one only, so the read-back above cannot see it.
     after_lines = new_text.splitlines()
-    check_lines = [i for i, line in enumerate(after_lines)
-                   if re.match(r"^check\s*:\s*(#.*)?$", line)]
-    if len(check_lines) > 1:
-        raise _by_hand("more than one `check:` key found after edit")
+    tests_keys = 0
+    for line in after_lines[start + 1:]:
+        if line.strip() and not line.startswith((" ", "\t", "#")):
+            break
+        m = _KEY_LINE.match(line)
+        if m and m.group(1) == indent and m.group(2) == "tests":
+            tests_keys += 1
+    if tests_keys != 1:
+        raise _by_hand(path, rules, "the `check:` block would hold %d `tests:` keys" % tests_keys)
+
 
     new_hash = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
     atomic_write_text(path, new_text)
