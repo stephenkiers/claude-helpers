@@ -4,6 +4,7 @@ Tests for scripts/flow3/steps/spec_tests.py: the spec-blind test author (PLAN.md
 No real model is called: FLOW3_CLAUDE_BIN is tests/flow3_fake_claude.py, scripted per scenario.
 """
 import copy
+import dataclasses
 import json
 import os
 import subprocess
@@ -269,8 +270,7 @@ h.test_result("an author who edits the existing test file instead is reverted an
 
 # -- the fit check: every spec test file must have a check.tests command -------------------------
 def with_tests(bx: Box, pairs: Any, one: Optional[str] = None) -> None:
-    bx.ctx.cfg = bx.ctx.cfg.__class__(**{**bx.ctx.cfg.__dict__, "check_tests": one,
-                                         "check_tests_by_pattern": tuple(pairs)})
+    bx.ctx.cfg = dataclasses.replace(bx.ctx.cfg, check_tests=one, check_tests_by_pattern=tuple(pairs))
 
 
 rust = copy.deepcopy(PLAN)

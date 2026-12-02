@@ -898,17 +898,20 @@ h.test_result("after the command is fixed a resume re-enters the last unit, meas
 # -- a per-pattern check.tests: files are grouped by command, each command runs once ---------------
 b = mkbox("i-grouped", mkplan(two=False))
 spec_cmd = str(b.ctx.cfg.check_tests)
-b.ctx.cfg = b.ctx.cfg.__class__(**{**b.ctx.cfg.__dict__, "check_tests": None, "check_tests_by_pattern": (
-    ("*.rs", spec_cmd.replace("{files}", "{names}")), ("*", spec_cmd))})
+b.ctx.cfg = dataclasses.replace(b.ctx.cfg, check_tests=None, check_tests_by_pattern=(
+    ("*.rs", spec_cmd.replace("{files}", "{names}")), ("*", spec_cmd)))
 run = work.run_spec_tests(b.ctx, ["tests/test_a.py", "crate/a_test.rs", "tests/test_b.py"])
+grouped = b.spec_runs()
+py_runs = [r for r in grouped if r != "a_test"]
 h.test_result("a mapping runs one command per group of files and is green when every group is",
-              run.ok and len(b.spec_runs()) == 2, "%s %s" % (run.ok, b.spec_runs()))
+              run.ok and len(grouped) == 2 and "a_test" in grouped and len(py_runs) == 1
+              and "test_a.py" in py_runs[0] and "test_b.py" in py_runs[0] and "a_test" not in py_runs[0],
+              "%s %s" % (run.ok, grouped))
 # a red is confirmed by one immediate re-run, so it is scripted twice
 b.spec_results("pass", "fail", "fail")
-# other files than above, so the commands differ and no result recorded for this tree is reused
 run = work.run_spec_tests(b.ctx, ["tests/test_c.py", "crate/b_test.rs"])
 h.test_result("a red group makes the result red", not run.ok and len(b.spec_runs()) == 5, "%s %s" % (run.ok, b.spec_runs()))
-b.ctx.cfg = b.ctx.cfg.__class__(**{**b.ctx.cfg.__dict__, "check_tests_by_pattern": (("*.py", spec_cmd),)})
+b.ctx.cfg = dataclasses.replace(b.ctx.cfg, check_tests_by_pattern=(("*.py", spec_cmd),))
 stop = expect_stop(lambda: work.run_spec_tests(b.ctx, ["tests/test_a.py", "crate/a_test.rs"]), "config")
 h.test_result("measuring a file with no command is a config stop, never a silent skip",
               stop is not None and "crate/a_test.rs" in stop.reason, str(stop))
