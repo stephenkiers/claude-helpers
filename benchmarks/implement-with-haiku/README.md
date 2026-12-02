@@ -37,17 +37,27 @@ python3 scripts/bench-implement.py run \
   --tooling-sha <sha> \
   --batch before|after \
   --runs 2 \
-  --out <dir>
+  --out <dir> \
+  [--telemetry-log <path>]
 ```
 
 - `--tooling-sha`: The full 40-character SHA of the code being tested (e.g., from your branch HEAD)
 - `--batch`: Either `before` (baseline) or `after` (candidate implementation)
 - `--runs`: Number of runs to perform (suggested 2 for initial testing)
-- `--out`: Output directory for run records (created if missing)
+- `--out`: Output directory for run records (created if missing). Records are written as `<batch>-<n>.json`; the runner refuses to overwrite an existing record.
+- `--telemetry-log`: The telemetry event log to read stage timings from (default `~/.claude/telemetry/events.jsonl`)
 
 The `before` batch uses a SHA that contains this PR's stage markers, so "before" means "before the optimizations", not "before the PR". Run records missing any stage targeted by `proposals.json` are invalid. Metric keys such as `ledger_calls_seconds` are not stages and are not required.
 
-The `run` subcommand is not implemented yet: it validates the fixture and arguments, then exits non-zero without executing any runs.
+What `run` does, under the benchmark lock (`~/.claude/bench/bench.lock`), once per run and sequentially:
+
+1. Verifies the fixture (plan SHA-256, base SHA) and that `proposals.json` is committed.
+2. Creates a fresh detached worktree of this repository at `base_sha` in a temporary directory, writes `.claude/repo-cache.json` and `.claude/project.yaml` from `target_config`, and copies `plan.md` next to the worktree.
+3. Records the byte size of the telemetry log, then runs `claude -p "/implement-with-haiku <plan>"` with the flags below, with the worktree as its working directory, and times it with a monotonic clock. That elapsed time is the record's `wall_seconds`, the run's total.
+4. Reads only the telemetry lines appended during the run, finds the `implement-with-haiku` `command.begin` whose `cwd` is the worktree, and sums the `elapsed_seconds` of its `stage.end` events per stage into `stages`. Stages can overlap, so their sum is not a total.
+5. Writes the record, then removes the worktree, even if the run failed.
+
+A run is invalid (written with `valid: false` and its `invalid_reasons`) if any of its stages ended swept or interrupted, if it has no `command.begin` in the worktree, if `claude` exited non-zero or reported an error, if the command did not end with `success`, if a targeted stage is missing, or if the unit count is unknown or differs from `expected_units`. The unit count is the last `UNITS: <n>` line in the command's final message, or else the `[<n> units ...]` count on the summary's `Round 1 (implement):` timing line; when neither is present, `units` is `null` and the run is invalid. `run` exits non-zero if any run was invalid. Metrics nothing measures yet (`tool_calls`, `ledger_calls`, `serial_test_loop_seconds`, `judge_opus_count`) are recorded as `null`.
 
 ### Select runs for reporting
 
@@ -55,7 +65,7 @@ The `run` subcommand is not implemented yet: it validates the fixture and argume
 python3 scripts/bench-implement.py select --before <dir> [--proposals <path>]
 ```
 
-`--proposals` defaults to `proposals.json` in this fixture directory (`benchmarks/implement-with-haiku/`), not the current directory. Reads `proposals.json` and the valid before-runs and writes `selection.json`. Each candidate is listed as `qualifies` or `does-not-qualify`, with the numbers and the rule applied (recoverable time, averaged over the valid before-runs, is at least `min_share_pct` of mean total wall time or at least `min_seconds`).
+`--proposals` defaults to `proposals.json` in this fixture directory (`benchmarks/implement-with-haiku/`), not the current directory. Reads `proposals.json` and the before-runs, re-validates every record (invalid and malformed records are skipped and counted), and writes `selection.json`. Each candidate is listed as `qualifies` or `does-not-qualify`, with the numbers and the rule applied (recoverable time, averaged over the valid before-runs, is at least `min_share_pct` of the mean `wall_seconds` or at least `min_seconds`).
 
 ### Generate a report
 
@@ -65,7 +75,7 @@ python3 scripts/bench-implement.py report \
   --after <dir>
 ```
 
-Writes, per stage and metric, the before mean and range, the after mean and range, the delta and a verdict (`real` or `within-noise`), computed across all valid runs in each batch.
+Prints the valid and invalid run counts per batch, then, for the total (`wall_seconds`) and per stage, the before mean and range, the after mean and range, the delta and a verdict (`real` or `within-noise`), computed across the valid runs in each batch. Every record is re-validated; invalid ones are skipped.
 
 ## Runner Permission Flags
 
@@ -81,7 +91,7 @@ The runner records these exact flags in each run record for auditing.
 
 ## Win Rule
 
-A proposal qualifies as a win if its **recoverable time** (the targeted stage time, capped as defined in `proposals.json` for each proposal), **averaged over the valid before-runs**, is at least **`min_share_pct`** of the mean total wall time **or** at least **`min_seconds`** (default 5% or 180 seconds).
+A proposal qualifies as a win if its **recoverable time** (the targeted stage time, capped as defined in `proposals.json` for each proposal), **averaged over the valid before-runs**, is at least **`min_share_pct`** of the mean total wall time (`wall_seconds`) **or** at least **`min_seconds`** (default 5% or 180 seconds).
 
 See `proposals.json` for per-proposal thresholds and the targeted stages for each proposal.
 

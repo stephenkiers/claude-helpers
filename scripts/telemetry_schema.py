@@ -441,6 +441,7 @@ def build_event(
     effort=None,
     mode=None,
     reviewer_count=None,
+    swept=None,
 ) -> dict:
     """Build a well-formed telemetry event.
 
@@ -463,6 +464,11 @@ def build_event(
     mode, if provided, must be a string in RUN_MODES ({"local", "pr", "coworker"}).
 
     reviewer_count, if provided, must be a non-negative integer.
+
+    swept is Optional[Literal[True]] — either True or None, never False. It marks a
+    stage.end/command.end synthesized by the session-end sweep for an abandoned
+    (never explicitly ended) stage or command, so consumers can exclude it. It is
+    included in the output only if not None.
 
     resumed_from, if provided, must be a non-empty string (a command_id from a prior
     /implement-with-haiku run that was interrupted and is being resumed after /clear).
@@ -543,6 +549,10 @@ def build_event(
         event["mode"] = mode
     if reviewer_count is not None:
         event["reviewer_count"] = reviewer_count
+    if swept is not None:
+        if swept is not True:
+            raise ValueError("swept must be True or None, never False")
+        event["swept"] = swept
 
     return event
 
@@ -663,6 +673,13 @@ def validate_event(event: dict) -> list:
         reviewer_count = event.get("reviewer_count")
         if not isinstance(reviewer_count, int) or isinstance(reviewer_count, bool) or reviewer_count < 0:
             errors.append(f"reviewer_count must be a non-negative int, got {reviewer_count!r}")
+
+    # Check swept if present: only the literal True is allowed (absent means not swept)
+    if "swept" in event:
+        if event.get("swept") is not True:
+            errors.append(f"swept must be true when present, got {event.get('swept')!r}")
+        elif event.get("event_type") not in ("stage.end", "command.end"):
+            errors.append(f"swept is only valid on stage.end or command.end, got {event.get('event_type')}")
 
     return errors
 

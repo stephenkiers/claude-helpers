@@ -105,6 +105,11 @@ Every event emitted by `run-metrics.py` carries these fields:
   a subset of `executed`, `passed`, each a non-negative integer. Set via `--checks-executed`/
   `--checks-passed` on `command-end`/`stage-end`.
 - `token_confidence` (string) — confidence level of token counts (e.g., `"low"`, `"high"`)
+- `swept` (boolean, only ever `true`) — present only on a `stage.end`/`command.end` that `session-end`
+  synthesized for a stage or command that was still open when the session ended (always with
+  `outcome.status = "interrupted"`). Its `elapsed_seconds` runs from the begin to the session end, not
+  to a real end of work, so timing consumers (e.g. the implement benchmark) should exclude events
+  with `swept: true`. Absent on every explicitly ended event; never written as `false`.
 
 ## Hook Wiring
 

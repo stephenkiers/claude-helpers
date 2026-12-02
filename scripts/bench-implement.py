@@ -2,8 +2,10 @@
 """
 Unattended sequential benchmark runner for /implement-with-haiku.
 
-Records job count, load, machine spec, and per-stage/per-agent timing
-from telemetry. Two runs per side (before/after) on fresh worktrees.
+Each run executes `claude -p "/implement-with-haiku <plan>"` in a fresh
+detached worktree at the fixture's base SHA, times it with a monotonic clock
+(wall_seconds, the total), and reads per-stage timing from the telemetry
+events appended during the run. Two runs per side (before/after).
 
 The "before" batch must run at a SHA that contains this PR's stage markers,
 so "before" means "before the optimizations", not "before the PR".
@@ -14,11 +16,15 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 try:
     import fcntl
@@ -30,9 +36,16 @@ SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 # Metric keys named in proposals.json 'stages' that are not stage names.
 METRIC_NAMES = frozenset({"ledger_calls_seconds", "serial_test_loop_seconds", "judge_opus_count"})
 
+COMMAND_NAME = "implement-with-haiku"
 
-class RunNotBuiltError(Exception):
-    """Raised when the `run` subcommand is invoked before it has been built."""
+# Flags passed to every `claude -p` call; recorded verbatim in each run record.
+CLAUDE_FLAGS = ("--output-format", "json", "--permission-mode", "bypassPermissions")
+
+SWEPT_REASON = "swept/interrupted stage"
+
+# The command's final message may carry a receipt-style `UNITS: <n>` line.
+UNITS_LINE = re.compile(r"^UNITS:\s*(\d+)\s*$", re.MULTILINE)
+ROUND1_UNITS_LINE = re.compile(r"Round 1 \(implement\):[^\n\[]*\[(\d+) units?\b")
 
 
 def default_fixture_dir() -> Path:
@@ -91,6 +104,14 @@ def verify_fixture(fixture_dir: Path, repo: Path) -> Dict[str, Any]:
         if key not in fixture:
             raise ValueError(f"fixture.json missing required key: {key}")
 
+    target_config = fixture["target_config"]
+    if not (
+        isinstance(target_config, dict)
+        and isinstance(target_config.get("repo_cache"), dict)
+        and isinstance(target_config.get("project_yaml"), str)
+    ):
+        raise ValueError("fixture.json target_config needs a repo_cache object and a project_yaml string")
+
     # Verify plan.md exists and matches SHA256
     if not plan_path.exists():
         raise ValueError(f"plan.md not found at {plan_path}")
@@ -137,17 +158,14 @@ def check_preconditions(
         raise ValueError(f"tooling_sha is not a 40-character SHA: {tooling_sha!r}")
 
     proposals_path = fixture_dir / "proposals.json"
+    suffix = " for 'before' batch" if batch == "before" else ""
 
     if not proposals_path.exists():
-        if batch == "before":
-            raise ValueError("proposals.json not found for 'before' batch")
-        raise ValueError("proposals.json not found")
+        raise ValueError(f"proposals.json not found{suffix}")
 
     # Committed-ness is checked against the git repo that holds the fixture
     if not _git_ok(fixture_dir, ["ls-files", "--error-unmatch", "--", proposals_path.name]):
-        if batch == "before":
-            raise ValueError("proposals.json not committed for 'before' batch")
-        raise ValueError("proposals.json must be committed")
+        raise ValueError(f"proposals.json not committed{suffix}")
 
 
 def _open_flocked(lock_path: Path) -> int:
@@ -236,71 +254,411 @@ def stage_names_from_proposals(proposals: Dict[str, Any]) -> List[str]:
     return sorted(names)
 
 
+def default_telemetry_log() -> Path:
+    """Return the default telemetry log path (the append-only events.jsonl)."""
+    return Path.home() / ".claude" / "telemetry" / "events.jsonl"
+
+
+def build_claude_command(plan_path: Path) -> List[str]:
+    """Return the argument list that runs /implement-with-haiku on plan_path headlessly."""
+    return ["claude", "-p", f"/implement-with-haiku {plan_path}"] + list(CLAUDE_FLAGS)
+
+
+def telemetry_offset(log_path: Path) -> int:
+    """Return the current byte size of the telemetry log, or 0 if it does not exist yet."""
+    try:
+        return log_path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def read_new_events(log_path: Path, offset: int) -> List[Dict[str, Any]]:
+    """Return the JSON-object events appended to log_path after byte offset.
+
+    If the log is now shorter than offset (it was rotated or truncated), the
+    whole file is read. Lines that are not JSON objects are skipped.
+    """
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell() < offset:
+                offset = 0
+            f.seek(offset)
+            data = f.read()
+    except FileNotFoundError:
+        return []
+    events: List[Dict[str, Any]] = []
+    for raw in data.splitlines():
+        try:
+            event = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+def _cwd_in(cwd: Any, worktree: Path) -> bool:
+    """True if the event cwd is worktree or a directory inside it (symlinks resolved)."""
+    if not isinstance(cwd, str) or not cwd:
+        return False
+    try:
+        resolved = Path(cwd).resolve()
+        root = worktree.resolve()
+    except OSError:
+        return False
+    return resolved == root or root in resolved.parents
+
+
+def summarize_run_telemetry(events: List[Dict[str, Any]], worktree: Path) -> Dict[str, Any]:
+    """Reduce one run's newly appended telemetry events to stage timings.
+
+    The run's command is the first command.begin for "implement-with-haiku"
+    whose cwd is worktree (or inside it). Its stage.end events (matched by
+    command_id) give stages[name] = sum of numeric elapsed_seconds. A stage.end
+    with outcome.status "interrupted" or a truthy "swept" field makes the run
+    invalid. Returns command_id, session_id, stages, command_status (the
+    command.end outcome status, or None if there was no command.end) and
+    invalid_reasons.
+    """
+    summary: Dict[str, Any] = {
+        "command_id": None,
+        "session_id": None,
+        "stages": {},
+        "command_status": None,
+        "invalid_reasons": [],
+    }
+    begin = next(
+        (
+            e for e in events
+            if e.get("event_type") == "command.begin"
+            and e.get("command") == COMMAND_NAME
+            and _cwd_in(e.get("cwd"), worktree)
+        ),
+        None,
+    )
+    if begin is None or not isinstance(begin.get("command_id"), str):
+        summary["invalid_reasons"].append("no command.begin for implement-with-haiku in the run worktree")
+        return summary
+
+    command_id = begin["command_id"]
+    summary["command_id"] = command_id
+    summary["session_id"] = begin.get("session_id")
+    stages: Dict[str, float] = {}
+    swept = False
+    for event in events:
+        if event.get("command_id") != command_id:
+            continue
+        event_type = event.get("event_type")
+        outcome = event.get("outcome")
+        status = outcome.get("status") if isinstance(outcome, dict) else None
+        if event_type == "command.end":
+            summary["command_status"] = status
+            continue
+        if event_type != "stage.end":
+            continue
+        if status == "interrupted" or event.get("swept"):
+            swept = True
+        name = event.get("stage")
+        elapsed = event.get("elapsed_seconds")
+        if isinstance(name, str) and isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool):
+            stages[name] = stages.get(name, 0.0) + float(elapsed)
+    summary["stages"] = stages
+    if swept:
+        summary["invalid_reasons"].append(SWEPT_REASON)
+    return summary
+
+
+def parse_claude_output(stdout: str) -> Dict[str, Any]:
+    """Best-effort parse of `claude -p --output-format json` stdout.
+
+    Returns is_error (bool or None), result (str or None) and session_id
+    (str or None); unparseable output yields all None.
+    """
+    info: Dict[str, Any] = {"is_error": None, "result": None, "session_id": None}
+    try:
+        data = json.loads(stdout)
+    except (TypeError, ValueError):
+        return info
+    if not isinstance(data, dict):
+        return info
+    if isinstance(data.get("is_error"), bool):
+        info["is_error"] = data["is_error"]
+    if isinstance(data.get("result"), str):
+        info["result"] = data["result"]
+    if isinstance(data.get("session_id"), str):
+        info["session_id"] = data["session_id"]
+    return info
+
+
+def units_from_result(text: Optional[str]) -> Optional[int]:
+    """Return the unit count from the command's final message, or None.
+
+    Prefers the last `UNITS: <n>` line (flow receipt shape). Outside a flow the
+    final summary carries no receipt, so fall back to the TIMING block's
+    `Round 1 (implement): <mm:ss>  [<n> units ...]` line.
+    """
+    if not text:
+        return None
+    matches = UNITS_LINE.findall(text)
+    if matches:
+        return int(matches[-1])
+    timing = ROUND1_UNITS_LINE.findall(text)
+    return int(timing[-1]) if timing else None
+
+
+def determine_outcome(returncode: int, is_error: Optional[bool], command_status: Optional[str]) -> str:
+    """Combine the claude exit code, its is_error flag and the command.end status into one outcome.
+
+    "success" needs exit 0, is_error not true, and a command.end with status
+    success; otherwise a short reason naming what failed.
+    """
+    if returncode != 0:
+        return f"claude exit {returncode}"
+    if is_error:
+        return "claude reported is_error"
+    if command_status is None:
+        return "no command.end"
+    if command_status != "success":
+        return f"command.end {command_status}"
+    return "success"
+
+
 def build_run_record(
-    session_id: str,
+    *,
+    batch: str,
+    run_index: int,
     base_sha: str,
     fixture_version: int,
     expected_units: int,
     tooling_sha: str,
     started_at: str,
     ended_at: str,
+    wall_seconds: float,
     outcome: str,
-    actual_units: int,
+    units: Optional[int],
+    stages: Dict[str, float],
+    claude_command: List[str],
+    claude_exit_code: int,
     telemetry_path: Path,
+    command_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    telemetry_reasons: Optional[List[str]] = None,
+    load: Optional[Dict[str, Optional[float]]] = None,
+    required_stages: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Build a run record from telemetry events and session data.
+    """Build a run record and set valid/invalid_reasons from validate_record.
 
-    Stage and agent timings are read from telemetry (stage.begin/stage.end and
-    agent.begin/agent.end events). Telemetry parsing is not implemented yet, so
-    stages stay empty and the record is marked invalid rather than reporting
-    missing stages as zero seconds.
+    wall_seconds is the real elapsed time of the claude process (the total that
+    select and report use); stages are per-stage sums from telemetry and may
+    overlap. units is None when the run did not report a unit count, which
+    validate_record flags. Metrics nothing measures yet (tool calls, ledger
+    calls, the serial test loop, Opus judge count) are null, not zero.
     """
     record: Dict[str, Any] = {
+        "batch": batch,
+        "run_index": run_index,
         "tooling_sha": tooling_sha,
         "base_sha": base_sha,
         "fixture_version": fixture_version,
         "expected_units": expected_units,
         "started_at": started_at,
         "ended_at": ended_at,
+        "wall_seconds": wall_seconds,
         "job_count": os.cpu_count() or 1,
+        "load": load if load is not None else {},
+        "machine": {"cpu_count": os.cpu_count(), "platform": sys.platform},
         "outcome": outcome,
-        "units": actual_units,
-        "stages": {},
-        "agents": {},
-        "tool_calls": 0,
-        "ledger_calls": {"count": 0, "seconds": 0},
-        "serial_test_loop_seconds": 0,
-        "judge_opus_count": 0,
+        "units": units,
+        "stages": dict(stages),
+        "claude_command": list(claude_command),
+        "claude_flags": list(CLAUDE_FLAGS),
+        "claude_exit_code": claude_exit_code,
+        "command_id": command_id,
+        "session_id": session_id,
+        "tool_calls": None,
+        "ledger_calls": None,
+        "serial_test_loop_seconds": None,
+        "judge_opus_count": None,
         "telemetry_path": str(telemetry_path),
-        "valid": actual_units == expected_units and outcome == "success",
+        "valid": True,
         "invalid_reasons": [],
     }
-
-    # Mark invalid if unit count doesn't match
-    if actual_units != expected_units:
-        record["valid"] = False
-        record["invalid_reasons"].append(f"unit count: expected {expected_units}, got {actual_units}")
-
-    if outcome != "success":
-        record["valid"] = False
-        record["invalid_reasons"].append(f"outcome: {outcome}")
-
-    # No stage telemetry was parsed, so the record cannot support timing comparisons
-    if not record["stages"]:
-        record["valid"] = False
-        record["invalid_reasons"].append("no stage telemetry recorded")
-
+    _, reasons = validate_record(record, required_stages)
+    reasons = list(telemetry_reasons or []) + reasons
+    record["valid"] = not reasons
+    record["invalid_reasons"] = reasons
     return record
+
+
+def _git(repo: Path, args: List[str]) -> None:
+    """Run a git command in repo with an argument list; raise ValueError on failure."""
+    result = subprocess.run(
+        ["git", "-C", str(repo)] + args,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+
+
+def _loadavg() -> Optional[float]:
+    """Return the 1-minute load average, or None where it is unavailable."""
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return None
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+Runner = Callable[..., "subprocess.CompletedProcess[str]"]
+
+
+def run_once(
+    *,
+    repo: Path,
+    fixture: Dict[str, Any],
+    plan_text: str,
+    batch: str,
+    run_index: int,
+    tooling_sha: str,
+    telemetry_log: Path,
+    runner: Runner = subprocess.run,
+    required_stages: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Run /implement-with-haiku once in a fresh detached worktree at base_sha; return its record.
+
+    The worktree and the copied plan live in a new temp directory that is
+    removed afterwards, even on failure. runner is called once, for claude,
+    with an argument list, cwd=<worktree>, capture_output and text.
+    """
+    base_sha = fixture["base_sha"]
+    target_config = fixture["target_config"]
+    root = Path(tempfile.mkdtemp(prefix="bench-implement-")).resolve()
+    worktree = root / "worktree"
+    plan_path = root / "plan.md"
+    added = False
+    try:
+        _git(repo, ["worktree", "add", "--detach", str(worktree), base_sha])
+        added = True
+        claude_dir = worktree / ".claude"
+        claude_dir.mkdir(exist_ok=True)
+        (claude_dir / "repo-cache.json").write_text(json.dumps(target_config["repo_cache"], indent=2) + "\n")
+        (claude_dir / "project.yaml").write_text(target_config["project_yaml"])
+        plan_path.write_text(plan_text)
+
+        command = build_claude_command(plan_path)
+        offset = telemetry_offset(telemetry_log)
+        load_before = _loadavg()
+        started_at = _utc_now()
+        t0 = time.monotonic()
+        result = runner(command, cwd=str(worktree), capture_output=True, text=True, check=False)
+        wall_seconds = time.monotonic() - t0
+        ended_at = _utc_now()
+        load_after = _loadavg()
+
+        summary = summarize_run_telemetry(read_new_events(telemetry_log, offset), worktree)
+        claude_info = parse_claude_output(result.stdout)
+        outcome = determine_outcome(result.returncode, claude_info["is_error"], summary["command_status"])
+        return build_run_record(
+            batch=batch,
+            run_index=run_index,
+            base_sha=base_sha,
+            fixture_version=fixture["fixture_version"],
+            expected_units=fixture["expected_units"],
+            tooling_sha=tooling_sha,
+            started_at=started_at,
+            ended_at=ended_at,
+            wall_seconds=wall_seconds,
+            outcome=outcome,
+            units=units_from_result(claude_info["result"]),
+            stages=summary["stages"],
+            claude_command=command,
+            claude_exit_code=result.returncode,
+            telemetry_path=telemetry_log,
+            command_id=summary["command_id"],
+            session_id=claude_info["session_id"] or summary["session_id"],
+            telemetry_reasons=summary["invalid_reasons"],
+            load={"before": load_before, "after": load_after},
+            required_stages=required_stages,
+        )
+    finally:
+        if added:
+            subprocess.run(
+                ["git", "-C", str(repo), "worktree", "remove", "--force", str(worktree)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        shutil.rmtree(str(root), ignore_errors=True)
+
+
+def run_batch(
+    *,
+    repo: Path,
+    fixture_dir: Path,
+    batch: str,
+    runs: int,
+    out_dir: Path,
+    tooling_sha: str,
+    telemetry_log: Path,
+    runner: Runner = subprocess.run,
+    bench_dir: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Run the batch sequentially under the benchmark lock; write <out>/<batch>-<n>.json per run.
+
+    Refuses to start if any output file already exists. Returns the records.
+    """
+    if runs < 1:
+        raise ValueError(f"--runs must be at least 1, got {runs}")
+    if not is_sha(tooling_sha):
+        raise ValueError(f"--tooling-sha is not a 40-character SHA: {tooling_sha!r}")
+    fixture = verify_fixture(fixture_dir, repo)
+    plan_text = (fixture_dir / "plan.md").read_text()
+    targets = [out_dir / f"{batch}-{n}.json" for n in range(1, runs + 1)]
+    existing = [str(t) for t in targets if t.exists()]
+    if existing:
+        raise ValueError(f"refusing to overwrite existing run records: {', '.join(existing)}")
+
+    records: List[Dict[str, Any]] = []
+    with bench_lock(bench_dir):
+        check_preconditions(fixture_dir, repo, batch, tooling_sha)
+        required_stages = stage_names_from_proposals(load_proposals(fixture_dir / "proposals.json"))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for n, target in enumerate(targets, start=1):
+            record = run_once(
+                repo=repo,
+                fixture=fixture,
+                plan_text=plan_text,
+                batch=batch,
+                run_index=n,
+                tooling_sha=tooling_sha,
+                telemetry_log=telemetry_log,
+                runner=runner,
+                required_stages=required_stages,
+            )
+            target.write_text(json.dumps(record, indent=2) + "\n")
+            records.append(record)
+    return records
 
 
 def validate_record(
     record: Dict[str, Any],
     required_stages: Optional[List[str]] = None,
 ) -> Tuple[bool, List[str]]:
-    """Validate a run record for required keys and required proposal stages.
+    """Validate a run record for comparison use.
+
+    A record is valid only if it has the required keys with the right types,
+    a positive numeric wall_seconds, numeric stages including every stage in
+    required_stages, units equal to expected_units, outcome "success", and,
+    when it carries them, valid true and no invalid_reasons.
 
     required_stages defaults to the stage names targeted by the default
-    proposals.json. A record missing any of them is invalid.
+    proposals.json.
 
     Returns (is_valid, reasons) where reasons is a list of validation errors.
     """
@@ -313,15 +671,12 @@ def validate_record(
         "outcome": str,
         "units": int,
         "stages": dict,
-        "tool_calls": int,
-        "ledger_calls": dict,
-        "valid": bool,
     }
 
     if required_stages is None:
         required_stages = stage_names_from_proposals(load_proposals(default_proposals_path()))
 
-    reasons = []
+    reasons: List[str] = []
 
     for key, key_type in required_keys.items():
         if key not in record:
@@ -332,16 +687,39 @@ def validate_record(
         elif not isinstance(record[key], key_type):
             reasons.append(f"{key} has wrong type: {type(record[key]).__name__}, expected {key_type.__name__}")
 
+    wall = record.get("wall_seconds")
+    if "wall_seconds" not in record:
+        reasons.append("missing key: wall_seconds")
+    elif not (isinstance(wall, (int, float)) and not isinstance(wall, bool) and wall > 0):
+        reasons.append(f"wall_seconds must be a positive number, got {wall!r}")
+
     stages = record.get("stages")
     if isinstance(stages, dict):
+        if not stages:
+            reasons.append("no stage telemetry recorded")
+        for name, value in stages.items():
+            if not _is_number(value):
+                reasons.append(f"stage {name} is not a number: {value!r}")
         for stage_name in required_stages:
             if stage_name not in stages:
                 reasons.append(f"missing stage: {stage_name}")
 
-    # Check unit count validity
-    if record.get("units") != record.get("expected_units"):
-        if "unit count" not in str(record.get("invalid_reasons", [])):
-            reasons.append("unit count mismatch")
+    units = record.get("units")
+    expected = record.get("expected_units")
+    if units is None:
+        reasons.append("unit count unknown")
+    elif units != expected:
+        reasons.append(f"unit count: expected {expected}, got {units}")
+
+    outcome = record.get("outcome")
+    if isinstance(outcome, str) and outcome != "success":
+        reasons.append(f"outcome: {outcome}")
+
+    if "valid" in record and record["valid"] is not True:
+        reasons.append("record marked invalid")
+    prior = record.get("invalid_reasons")
+    if prior:
+        reasons.append(f"record has invalid_reasons: {prior}")
 
     return len(reasons) == 0, reasons
 
@@ -385,13 +763,6 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _check_run_shape(path: str, run: Dict[str, Any]) -> None:
-    """Raise ValueError naming path if a run's stages are not an object of numbers."""
-    stages = run.get("stages", {})
-    if not isinstance(stages, dict) or not all(_is_number(v) for v in stages.values()):
-        raise ValueError(f"run record has a 'stages' that is not an object of numbers: {path}")
-
-
 def load_run_files(run_dir: Path, pattern: str) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
     """Read run records matching pattern in run_dir, sorted by file name.
 
@@ -413,32 +784,44 @@ def load_run_files(run_dir: Path, pattern: str) -> List[Tuple[str, Optional[Dict
     return entries
 
 
-def _valid_runs(run_dir: Path, pattern: str) -> List[Dict[str, Any]]:
-    """Return the records in run_dir whose own 'valid' field is true.
+def partition_runs(
+    run_dir: Path,
+    pattern: str,
+    required_stages: Optional[List[str]] = None,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Split the run records in run_dir into (valid records, invalid file paths).
 
-    A record marked valid whose stages are malformed raises ValueError naming its file.
+    Every record is checked with validate_record; malformed files are invalid.
     """
-    runs: List[Dict[str, Any]] = []
+    valid: List[Dict[str, Any]] = []
+    invalid: List[str] = []
     for path, run in load_run_files(run_dir, pattern):
-        if run is None or run.get("valid") is not True:
-            continue
-        _check_run_shape(path, run)
-        runs.append(run)
-    return runs
+        if run is None or not validate_record(run, required_stages)[0]:
+            invalid.append(path)
+        else:
+            valid.append(run)
+    return valid, invalid
+
+
+def mean_wall_seconds(runs: List[Dict[str, Any]]) -> float:
+    """Mean of the runs' wall_seconds (the real total; stage sums overlap and are not a total)."""
+    if not runs:
+        return 0.0
+    return sum(run["wall_seconds"] for run in runs) / len(runs)
 
 
 def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
     """Qualify proposals against the valid before-runs.
 
     Reads proposals.json and the before-*.json run records in before_dir.
-    Only runs whose own "valid" field is true are used; this function does not
-    re-validate records. Malformed run files count as invalid. Stage names in
-    records are not required to match proposal names; a targeted stage missing
-    from a run contributes 0 seconds to that run's recoverable time.
+    Every record is checked with validate_record against the stages that
+    proposals.json targets; invalid and malformed files are skipped and named.
+    A targeted metric key missing from a run contributes 0 seconds to that
+    run's recoverable time.
 
     Each proposal is qualified when its recoverable time (the sum of its
     targeted stages, averaged over the valid runs) is at least min_share_pct of
-    the mean total wall time or at least min_seconds (either bar suffices; the
+    the mean wall_seconds or at least min_seconds (either bar suffices; the
     effective threshold is the lower of the two). Already-done proposals
     never qualify.
 
@@ -447,12 +830,9 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
     """
     proposals = load_proposals(proposals_path)
 
-    entries = load_run_files(before_dir, "before-*.json")
-    before_runs = _valid_runs(before_dir, "before-*.json")
-    invalid_paths = [
-        path for path, run in entries
-        if run is None or run.get("valid") is not True
-    ]
+    before_runs, invalid_paths = partition_runs(
+        before_dir, "before-*.json", stage_names_from_proposals(proposals)
+    )
 
     if len(before_runs) < 2:
         raise ValueError(
@@ -465,17 +845,11 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
     min_share = defaults.get("min_share_pct", 5)
     min_seconds = defaults.get("min_seconds", 180)
 
-    # Compute mean total wall time from before runs
-    total_times = []
-    for run in before_runs:
-        stages = run.get("stages", {})
-        total_time = sum(stages.values()) if isinstance(stages, dict) else 0
-        total_times.append(total_time)
-
-    mean_total = sum(total_times) / len(total_times) if total_times else 0
+    mean_total = mean_wall_seconds(before_runs)
 
     selection: Dict[str, Any] = {
         "fixture_version": proposals.get("fixture_version", 1),
+        "runs": {"valid": len(before_runs), "invalid": len(invalid_paths), "invalid_files": invalid_paths},
         "proposals": [],
     }
 
@@ -534,17 +908,50 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
     return selection
 
 
-def report(before_dir: Path, after_dir: Path) -> Dict[str, Any]:
+def compare_values(before_values: List[float], after_values: List[float]) -> Dict[str, Any]:
+    """Mean, range, delta and verdict for one measure across two non-empty batches.
+
+    The verdict is "real" if |delta| exceeds the larger of the two ranges,
+    else "within-noise".
+    """
+    before_mean = sum(before_values) / len(before_values)
+    after_mean = sum(after_values) / len(after_values)
+    before_range = max(before_values) - min(before_values)
+    after_range = max(after_values) - min(after_values)
+    delta = after_mean - before_mean
+    verdict = "real" if abs(delta) > max(before_range, after_range) else "within-noise"
+    return {
+        "before_mean": before_mean,
+        "before_range": before_range,
+        "after_mean": after_mean,
+        "after_range": after_range,
+        "delta": delta,
+        "verdict": verdict,
+    }
+
+
+def report(
+    before_dir: Path,
+    after_dir: Path,
+    required_stages: Optional[List[str]] = None,
+) -> Dict[str, Any]:
     """Compare valid before and after run records, compute deltas and verdicts.
 
-    Only runs whose "valid" field is true are included. A stage missing from a
-    run is absent for that run (it is not counted as 0 seconds).
+    Every record is checked with validate_record (against the stages the
+    default proposals.json targets); invalid and malformed files are skipped
+    and counted. A stage missing from a run is absent for that run (it is not
+    counted as 0 seconds). The total is the mean wall_seconds, not a sum of
+    stages, which overlap.
     """
-    before_runs = _valid_runs(before_dir, "before-*.json")
-    after_runs = _valid_runs(after_dir, "after-*.json")
+    before_runs, before_invalid = partition_runs(before_dir, "before-*.json", required_stages)
+    after_runs, after_invalid = partition_runs(after_dir, "after-*.json", required_stages)
 
-    # Compute statistics per stage
     report_data: Dict[str, Any] = {
+        "runs": {
+            "before": {"valid": len(before_runs), "invalid": len(before_invalid)},
+            "after": {"valid": len(after_runs), "invalid": len(after_invalid)},
+        },
+        "total": None,
         "stages": {},
         "limitations": [
             "time-of-day/API speed drift between batches can affect results",
@@ -570,35 +977,14 @@ def report(before_dir: Path, after_dir: Path) -> Dict[str, Any]:
     for stage_name in sorted(all_stages):
         before_values = stage_values(before_runs, stage_name)
         after_values = stage_values(after_runs, stage_name)
+        if before_values and after_values:
+            report_data["stages"][stage_name] = compare_values(before_values, after_values)
 
-        if not before_values or not after_values:
-            continue
-
-        before_mean = sum(before_values) / len(before_values)
-        after_mean = sum(after_values) / len(after_values)
-
-        before_min = min(before_values)
-        before_max = max(before_values)
-        before_range = before_max - before_min
-
-        after_min = min(after_values)
-        after_max = max(after_values)
-        after_range = after_max - after_min
-
-        delta = after_mean - before_mean
-
-        # Verdict: real if |delta| > max(before_range, after_range)
-        max_range = max(before_range, after_range)
-        verdict = "real" if abs(delta) > max_range else "within-noise"
-
-        report_data["stages"][stage_name] = {
-            "before_mean": before_mean,
-            "before_range": before_range,
-            "after_mean": after_mean,
-            "after_range": after_range,
-            "delta": delta,
-            "verdict": verdict,
-        }
+    if before_runs and after_runs:
+        report_data["total"] = compare_values(
+            [run["wall_seconds"] for run in before_runs],
+            [run["wall_seconds"] for run in after_runs],
+        )
 
     return report_data
 
@@ -611,11 +997,17 @@ def main() -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # run command
-    run_parser = subparsers.add_parser("run", help="Run benchmark (not implemented yet; exits non-zero)")
+    run_parser = subparsers.add_parser("run", help="Run the benchmark batch (calls the claude CLI)")
     run_parser.add_argument("--tooling-sha", required=True, help="Full 40-character git SHA of tooling to test")
     run_parser.add_argument("--batch", required=True, choices=["before", "after"], help="Batch type")
     run_parser.add_argument("--runs", type=int, default=2, help="Number of runs")
     run_parser.add_argument("--out", type=Path, required=True, help="Output directory")
+    run_parser.add_argument(
+        "--telemetry-log",
+        type=Path,
+        default=None,
+        help="Telemetry event log to read stage timings from (default: ~/.claude/telemetry/events.jsonl)",
+    )
 
     # select command
     select_parser = subparsers.add_parser("select", help="Select candidates from proposals")
@@ -636,28 +1028,26 @@ def main() -> int:
 
     try:
         if args.command == "run":
-            repo_root = Path(__file__).resolve().parent.parent
-            fixture_dir = default_fixture_dir()
-
-            # Cheap checks first: fixture, tooling SHA, proposals.json
-            verify_fixture(fixture_dir, repo_root)
-            if not is_sha(args.tooling_sha):
-                raise ValueError(f"--tooling-sha is not a 40-character SHA: {args.tooling_sha!r}")
-
-            # Only now take the lock; it is released when the block exits
-            with bench_lock():
-                check_preconditions(fixture_dir, repo_root, args.batch, args.tooling_sha)
-
-                # Not built yet. The planned steps are:
-                # 1. Create fresh worktree at base_sha
-                # 2. Run /implement-with-haiku with claude CLI
-                # 3. Wait for process
-                # 4. Read telemetry events
-                # 5. Build and validate record
-                # 6. Write to output file
-                raise RunNotBuiltError(
-                    "run is not implemented yet; no benchmark runs were executed"
-                )
+            records = run_batch(
+                repo=Path(__file__).resolve().parent.parent,
+                fixture_dir=default_fixture_dir(),
+                batch=args.batch,
+                runs=args.runs,
+                out_dir=args.out,
+                tooling_sha=args.tooling_sha,
+                telemetry_log=args.telemetry_log if args.telemetry_log is not None else default_telemetry_log(),
+            )
+            invalid = 0
+            for record in records:
+                name = f"{record['batch']}-{record['run_index']}.json"
+                if record["valid"]:
+                    print(f"{name}: valid, wall {record['wall_seconds']:.1f}s")
+                else:
+                    invalid += 1
+                    print(f"{name}: INVALID ({'; '.join(record['invalid_reasons'])})")
+            if invalid:
+                print(f"Error: {invalid} of {len(records)} runs invalid", file=sys.stderr)
+                return 1
 
         elif args.command == "select":
             proposals_path = args.proposals if args.proposals is not None else default_proposals_path()
@@ -679,6 +1069,18 @@ def main() -> int:
             for limitation in report_data.get("limitations", []):
                 print(f"  - {limitation}")
 
+            runs = report_data["runs"]
+            print(
+                f"\nRuns: before {runs['before']['valid']} valid / {runs['before']['invalid']} invalid, "
+                f"after {runs['after']['valid']} valid / {runs['after']['invalid']} invalid"
+            )
+            total = report_data.get("total")
+            if total is not None:
+                print("\nTotal (wall_seconds):")
+                print(f"  Before: mean={total['before_mean']:.1f}s, range={total['before_range']:.1f}s")
+                print(f"  After:  mean={total['after_mean']:.1f}s, range={total['after_range']:.1f}s")
+                print(f"  Delta: {total['delta']:.1f}s, Verdict: {total['verdict']}")
+
             print("\nStage Results:")
             for stage_name, stats in report_data.get("stages", {}).items():
                 print(f"\n{stage_name}:")
@@ -688,9 +1090,6 @@ def main() -> int:
 
         return 0
 
-    except RunNotBuiltError as e:
-        print(f"Error: {str(e)}", file=sys.stderr)
-        return 2
     except (ValueError, OSError, subprocess.SubprocessError) as e:
         print(f"Error: {str(e)}", file=sys.stderr)
         return 1

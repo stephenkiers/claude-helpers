@@ -2,7 +2,7 @@
 """
 Test suite for the parallel runner in tests/run_all.py.
 
-Covers: the run_all.py command line (--jobs validation) and test discovery.
+Covers: the run_all.py command line (--jobs validation).
 
 Run with: python3 tests/test_run_all_parallel_runner.py
 """
@@ -37,31 +37,12 @@ def test_parallel_runner_with_jobs_parameter():
     return True, ""
 
 
-def test_run_all_script_discovers_all_tests():
-    """run_all.py discovers all test_*.py files in tests/ directory."""
-    run_all_script = REPO_ROOT / "tests" / "run_all.py"
-    tests_dir = REPO_ROOT / "tests"
-
-    if not run_all_script.exists() or not tests_dir.exists():
-        return False, "run_all.py or tests dir not found"
-
-    # Count test_*.py files
-    test_files = list(tests_dir.glob("test_*.py"))
-    if not test_files:
-        return False, "No test_*.py files found"
-
-    return True, ""
-
-
 if __name__ == "__main__":
     h = Harness("PARALLEL RUNNER TEST SUITE")
 
     test_result = h.test_result
 
-    print("[Section 1] run_all.py structure and functionality")
-
-    passed, msg = test_run_all_script_discovers_all_tests()
-    test_result("run_all.py discovers all test_*.py files", passed, msg)
+    print("[Section 1] run_all.py command line")
 
     passed, msg = test_parallel_runner_with_jobs_parameter()
     test_result("run_all.py validates --jobs parameter", passed, msg)

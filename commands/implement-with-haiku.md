@@ -796,7 +796,7 @@ python3 "$HOME/.claude/scripts/unit-sizing.py" <PLAN_PATH> --kind "$PLAN_KIND" $
 SIZING_EXIT=$?
 if [[ $SIZING_EXIT -ne 0 ]]; then
   printf '%s\n' "Error: unit-sizing.py failed (exit $SIZING_EXIT)" >&2
-  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --failure-class other --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class other 2>/dev/null || true
   ${FLOW_DIR:+Write the FAILED receipt with Reason "unit-sizing-failed" FAILURE_CLASS: other SPLIT_BASIS: none}
   exit 1
@@ -836,14 +836,14 @@ elif [[ $CHECK_EXIT -eq 3 ]]; then
   printf '%s\n' "No prior unit record found; proceeding to fresh split." >&2
 elif [[ $CHECK_EXIT -eq 1 ]]; then
   # Mismatch: write FAILED receipt and stop
-  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --failure-class other --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class other 2>/dev/null || true
   ${FLOW_DIR:+Write the FAILED receipt with Reason "unit-record-mismatch: <reason from check>" FAILURE_CLASS: other SPLIT_BASIS: none}
   exit 1
 else
   # Unexpected exit code: treat as mismatch
   printf '%s\n' "unit-progress.py check exited with unexpected code $CHECK_EXIT" >&2
-  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --failure-class other --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class other 2>/dev/null || true
   ${FLOW_DIR:+Write the FAILED receipt with Reason "unit-record-mismatch: unexpected exit code $CHECK_EXIT" FAILURE_CLASS: other SPLIT_BASIS: none}
   exit 1
@@ -1012,7 +1012,7 @@ INIT_REASON=$(python3 "$HOME/.claude/scripts/unit-progress.py" --step implement 
 INIT_EXIT=$?
 if [[ $INIT_EXIT -ne 0 ]]; then
   printf '%s\n' "unit-split-refused: $INIT_REASON" >&2
-  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --failure-class other --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class other 2>/dev/null || true
   ${FLOW_DIR:+Write the FAILED receipt with Reason "unit-split-refused: $INIT_REASON" FAILURE_CLASS: other SPLIT_BASIS: none MIN_UNITS: "$MIN_UNITS" PRIOR_SPLIT_BASIS: none}
   exit 1
@@ -1327,6 +1327,7 @@ if [[ -z "$RECHECK_FAIL" && -r "<SCRATCH_PATH>/primary-baseline.json" ]]; then
   python3 -c 'import json, os, sys; sys.exit(0 if os.path.realpath(sys.argv[1]) in json.load(open(sys.argv[2])).get("checkouts", {}) else 1)' "$LIT_REAL" "<SCRATCH_PATH>/primary-baseline.json" 2>/dev/null || RECHECK_FAIL="literal not in baseline"
 fi
 if [[ -n "$RECHECK_FAIL" ]]; then
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round1-join --outcome failure --failure-class cwd_drift --stage-id "$(cat '<SCRATCH_PATH>/stage-round1-join.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/primary-checkout-drift.py" fail --compare-exit 2 --cause no-usable-primary \
     --label "(primary re-check, unit drift check: ${RECHECK_FAIL})" \
     ${FLOW_DIR:+--receipt "<RECEIPT_PATH>"} --attempt "<k>" --implementer-model "<haiku|sonnet>" \
@@ -1382,6 +1383,7 @@ if [[ -z "$RECHECK_FAIL" && -r "<SCRATCH_PATH>/primary-baseline.json" ]]; then
   python3 -c 'import json, os, sys; sys.exit(0 if os.path.realpath(sys.argv[1]) in json.load(open(sys.argv[2])).get("checkouts", {}) else 1)' "$LIT_REAL" "<SCRATCH_PATH>/primary-baseline.json" 2>/dev/null || RECHECK_FAIL="literal not in baseline"
 fi
 if [[ -n "$RECHECK_FAIL" ]]; then
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round1-join --outcome failure --failure-class cwd_drift --stage-id "$(cat '<SCRATCH_PATH>/stage-round1-join.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/primary-checkout-drift.py" fail --compare-exit 2 --cause no-usable-primary \
     --label "(primary re-check, lost-work check: ${RECHECK_FAIL})" \
     ${FLOW_DIR:+--receipt "<RECEIPT_PATH>"} --attempt "<k>" --implementer-model "<haiku|sonnet>" \
@@ -1455,6 +1457,7 @@ fi
    `(overlap, unit <unit-id>)` when the re-check passed, or `(overlap, unit <unit-id>; primary re-check failed: <RECHECK_FAIL>)`
    when it failed. Pass no `--cause`:
    ```bash
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round1-join --outcome failure --failure-class cwd_drift --stage-id "$(cat '<SCRATCH_PATH>/stage-round1-join.id' 2>/dev/null)" 2>/dev/null || true
    python3 "$HOME/.claude/scripts/primary-checkout-drift.py" fail --compare-exit 1 \
      --label "(overlap, unit <unit-id>)" --reason "primary-checkout-drift: overlap <unit-id>" \
      --overlap-files "<comma-separated overlapping files>" \
@@ -1481,6 +1484,7 @@ it emits the `cwd_drift` telemetry and writes `FAILURE_CLASS: cwd-drift`, the pa
 Use the label `(unit <unit-id>)` when the re-check passed, or `(unit <unit-id>; primary re-check failed: <RECHECK_FAIL>)`
 when it failed. Pass no `--cause`.
 ```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round1-join --outcome failure --failure-class cwd_drift --stage-id "$(cat '<SCRATCH_PATH>/stage-round1-join.id' 2>/dev/null)" 2>/dev/null || true
 python3 "$HOME/.claude/scripts/primary-checkout-drift.py" fail --compare-exit 1 \
   --label "(unit <unit-id>)" --reason "primary-checkout-drift: unit <unit-id>" \
   --patch-path "<SCRATCH_PATH>/unit-${UNIT_ID}-drifted.patch" \
@@ -1611,7 +1615,7 @@ The `--cause` values, with the producer of each:
 
 Retry does not help with `no-usable-primary` or `resolver-failed`: the repo layout or the resolver's inputs must be fixed first, and no flag overrides the check. Take over (fix the layout by hand, then re-run) or Abort are the real options.
 
-Pass `--cause` only on the exit-2 paths listed above; the barrier passes no `--cause` on drift (exit 1) paths. Receipt shape: `ATTEMPT`, `Decision: FAILED`, `Reason`, `FAILURE_CLASS`, (with `--detail`: `FAIL_PATHS`, `WARN_PATHS`, `TICKET_MATCH_STATUS`, `OWNED_FILE_OVERLAP`, `NOTE`), `IMPLEMENTER_MODEL`, `UNITS`, `TURNS_USED: unknown`, `MAX_TURNS`, `TURNS_EXHAUSTED: unknown`, `<!-- step-end -->`. Do not inline the telemetry call or a receipt heredoc at a barrier; call `fail`.
+Pass `--cause` only on the exit-2 paths listed above; the barrier passes no `--cause` on drift (exit 1) paths. Receipt shape: `ATTEMPT`, `Decision: FAILED`, `Reason`, `FAILURE_CLASS`, (with `--detail`: `FAIL_PATHS`, `WARN_PATHS`, `TICKET_MATCH_STATUS`, `OWNED_FILE_OVERLAP`, `NOTE`), `IMPLEMENTER_MODEL`, `UNITS`, `TURNS_USED: unknown`, `MAX_TURNS`, `TURNS_EXHAUSTED: unknown`, `<!-- step-end -->`. Do not inline the `command-end` telemetry call or a receipt heredoc at a barrier; call `fail`. `fail` does not know which stage is open, so a barrier that runs inside an open stage (`round1-join`, `round2-apply`, `round3-followup`) first closes that stage with one `stage-end --stage <name> --outcome failure --failure-class cwd_drift --stage-id ...` line, so the stage gets a real end event instead of being swept as interrupted at session end.
 
 ## Step 4d: Join barrier
 
@@ -2284,6 +2288,7 @@ if [[ $COMPARE_EXIT -ne 0 ]]; then
   if [[ $COMPARE_EXIT -eq 2 ]] && printf '%s' "$COMPARE_OUT" | grep -q '^ERROR probe-failed head-probe'; then
     REASON_ARGS=("--reason" "primary-checkout-drift: head-probe-failed")
   fi
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round2-apply --outcome failure --failure-class cwd_drift --stage-id "$(cat '<SCRATCH_PATH>/stage-round2-apply.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/primary-checkout-drift.py" fail --compare-exit "$COMPARE_EXIT" \
     --split-basis "$SPLIT_BASIS" --min-units "$MIN_UNITS" --prior-split-basis "${PRIOR_SPLIT_BASIS:-none}" \
     --label "in Round 2" \
@@ -2324,6 +2329,7 @@ if [[ -z "$RECHECK_FAIL" && -r "<SCRATCH_PATH>/primary-baseline.json" ]]; then
   python3 -c 'import json, os, sys; sys.exit(0 if os.path.realpath(sys.argv[1]) in json.load(open(sys.argv[2])).get("checkouts", {}) else 1)' "$LIT_REAL" "<SCRATCH_PATH>/primary-baseline.json" 2>/dev/null || RECHECK_FAIL="literal not in baseline"
 fi
 if [[ -n "$RECHECK_FAIL" ]]; then
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round2-apply --outcome failure --failure-class cwd_drift --stage-id "$(cat '<SCRATCH_PATH>/stage-round2-apply.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/primary-checkout-drift.py" fail --compare-exit 2 --cause no-usable-primary \
     --label "(primary re-check, round 2 drift check: ${RECHECK_FAIL})" \
     ${FLOW_DIR:+--receipt "<RECEIPT_PATH>"} --attempt "<k>" --implementer-model "<haiku|sonnet>" \
@@ -2719,6 +2725,7 @@ if [[ $COMPARE_EXIT -ne 0 ]]; then
   if [[ $COMPARE_EXIT -eq 2 ]] && printf '%s' "$COMPARE_OUT" | grep -q '^ERROR probe-failed head-probe'; then
     REASON_ARGS=("--reason" "primary-checkout-drift: head-probe-failed")
   fi
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round3-followup --outcome failure --failure-class cwd_drift --stage-id "$(cat '<SCRATCH_PATH>/stage-round3-followup.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/primary-checkout-drift.py" fail --compare-exit "$COMPARE_EXIT" \
     --split-basis "$SPLIT_BASIS" --min-units "$MIN_UNITS" --prior-split-basis "${PRIOR_SPLIT_BASIS:-none}" \
     --label "in Round 3 follow-up" \
