@@ -270,7 +270,7 @@ If this session restarts: read this file first, then continue from the first uni
     asserts three promises: the stage ends green, at a card, or at a stop that names its cause; no
     fixer runs while spec tests are red and unjudged; no routing depends on the text of check output.
     A new special case must be added as a scenario, not as another patch to the stop table.
-50. **A per-repo check queue, one setting for both layers (2026-11-30).** Many sessions run a repo's
+50. **A per-repo check queue, one setting for both layers (2026-11-30).** *Amended by 52: there is now a per-repo file, and a repo with no setting queues at 1.* Many sessions run a repo's
     check at once in different worktrees, and the checks thrash the machine. `check.max_concurrent` in
     `flow.yaml` limits concurrent checks per repo; both flow3 (`checks.run`) and the workflow layer
     (`execute_check`) read that one setting through `scripts/workflow/check_queue.py`, so there is no
