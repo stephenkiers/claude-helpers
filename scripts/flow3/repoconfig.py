@@ -443,7 +443,9 @@ def render(values: Dict[str, Any]) -> str:
         if chk.get("confirm_red") is False:
             lines += ["  confirm_red: false"]
         lines += ["  # max_concurrent: at most this many checks of this repo run at once on this machine; the",
-                  "  # rest wait in order, and the wait does not count toward timeout_secs. Unset: no limit."]
+                  "  # rest wait in order, and the wait does not count toward timeout_secs. Unset means the per-repo",
+                  "  # `<owner>.<name>.repo.json` (set via `check-queue.py limit N`), else 1; CLAUDE_CHECK_MAX_CONCURRENT=0",
+                  "  # opts out."]
         if chk.get("max_concurrent"):
             lines += ["  max_concurrent: %d" % int(chk["max_concurrent"])]
         if chk.get("tests"):
@@ -596,6 +598,23 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         lines.append("note check.max_concurrent is %d: at most %s of this repo runs at a time on this "
                      "machine; others wait in order" % (cfg.check_max_concurrent,
                      "one check" if cfg.check_max_concurrent == 1 else "%d checks" % cfg.check_max_concurrent))
+    if ok:
+        # The limit in force and where it came from; the note never fails the doctor.
+        try:
+            from scripts.workflow import check_queue
+            limit = check_queue.resolve_limit(repo_root)
+            lines.append("note check limit is %d (from %s)" % (limit.value, limit.source))
+            repo_limit = check_queue.read_repo_limit(repo_root)
+            repo_path = check_queue.repo_limit_file(repo_root)
+            if cfg.check_max_concurrent is not None and repo_limit is not None and repo_path is not None:
+                if repo_limit == 0:
+                    lines.append("note %s opts out (0) but flow.yaml sets check.max_concurrent %d, which wins: "
+                                 "checks still queue" % (repo_path, cfg.check_max_concurrent))
+                elif repo_limit != cfg.check_max_concurrent:
+                    lines.append("note check.max_concurrent is %d in flow.yaml but %d in %s; flow.yaml wins"
+                                 % (cfg.check_max_concurrent, repo_limit, repo_path))
+        except Exception:  # noqa: BLE001 - a broken limit lookup must not fail the doctor
+            pass
     if ok and cfg.check_tests is None:
         lines.append("note check.tests is not set, so the driver cannot measure a flow's spec tests on their "
                      "own. It falls back to the fast check plus a judge call.")
