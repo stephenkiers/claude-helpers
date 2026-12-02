@@ -1343,7 +1343,7 @@ def sweep_open_command_state(path: Path, session_meta_path: Path, session_id: st
                 if entries[cid].get("session_id") == session_id
             ]
             # Sort by command_began_at, reverse (innermost = latest = last in iteration)
-            matching_cids.sort(key=lambda cid: entries[cid].get("command_began_at", ""), reverse=True)
+            matching_cids.sort(key=lambda cid: entries[cid].get("command_began_at") or "", reverse=True)
 
             now = datetime.now(timezone.utc).isoformat()
 

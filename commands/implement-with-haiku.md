@@ -3136,14 +3136,20 @@ A fix-Haiku cannot fix the environment, so the not-run rows never enter the fix 
 
 **Recording a hard stop.** For a not-run or not-configured hard stop, emit the matching telemetry, and
 when `FLOW_DIR` is set write the FAILED receipt (its `Reason` and `FAILURE_CLASS` as in the table above,
-with the CHECK key lines described below). Then stop:
+with the CHECK key lines described below). Then stop.
+
+For a `check_not_run` hard stop, run these two lines in order:
 ```bash
 python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage final-check --outcome failure --failure-class check_not_run --stage-id "$(cat '<SCRATCH_PATH>/stage-final-check.id' 2>/dev/null)" 2>/dev/null || true
 python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class check_not_run 2>/dev/null || true
+```
+
+For a `check_not_configured` hard stop, run these two lines in order:
+```bash
 python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage final-check --outcome failure --failure-class check_not_configured --stage-id "$(cat '<SCRATCH_PATH>/stage-final-check.id' 2>/dev/null)" 2>/dev/null || true
 python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class check_not_configured 2>/dev/null || true
 ```
-Use only the line that matches the outcome. A not-run hard stop appends no `full-check` ledger row, so the
+Use only the pair that matches the outcome. A not-run hard stop appends no `full-check` ledger row, so the
 render shows the step as `NOT RUN`.
 
 **Final check fix loop (real failure only).** The `exit 1 otherwise` row. This loop has its own bound of
@@ -3281,7 +3287,7 @@ it comes back as the answer, write the FAILED receipt with Reason
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome interrupted 2>/dev/null || true
   ```
   When `FLOW_DIR` is set, write the FAILED receipt with Reason `aborted: incomplete report
-  (<unit or round>)`. Then stop. (Individual abort paths with specific open stages handle their own `stage-end` calls; see Step 4d's user-decline path for reference.)
+  (<unit or round>)`. Then stop. If a stage is open when you abort, close it first with its guarded `stage-end` (the **Stage closure** rule in the telemetry section) before the `command-end` above.
 
 ---
 

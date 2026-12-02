@@ -400,8 +400,8 @@ command entry, stages are tracked in an `open_stages` map keyed by `stage_id` (e
 concurrent Round 2 and Round 3 stages or fanout. The map is read and written under the existing
 session-state flock. The legacy single fields `stage_id`, `stage` and `stage_began_at` are kept as a
 mirror of the latest-begun open stage, for compatibility. Clearing by `--stage-id` is exact; clearing
-by stage name picks the latest-begun match (LIFO) and reports `state_mismatch` only when no open stage
-matches. Compare-and-swap (CAS) guards still back this: a `*-end` call whose resolved id no longer matches the target entry's
+by stage name picks the latest-begun match (LIFO). A name that matches no open stage closes nothing, resolves
+to `unknown`, and leaves `state_mismatch` null. Compare-and-swap (CAS) guards still back this: a `*-end` call whose resolved id no longer matches the target entry's
 recorded id (a concurrent write already changed it) will silently skip its destructive clear/pop
 operation and log a stderr warning. This ensures that a genuinely concurrent write's state survives
 untouched, though the skipped `*-end` call will have emitted an event with resolved (often

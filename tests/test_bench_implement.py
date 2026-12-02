@@ -580,12 +580,12 @@ def test_share_rule_at_exactly_five_percent_qualifies():
 
 
 def test_share_rule_just_below_five_percent_does_not_qualify():
-    """fanout = 4 of a total of 100 (4%), under min_seconds 180: P7 must not qualify."""
-    status, msg = _share_rule_status(fanout_seconds=4.0, ledger_seconds=96.0)
+    """fanout = 299 of a total of 6000 (just under the 300s share threshold): P7 must not qualify."""
+    status, msg = _share_rule_status(fanout_seconds=299.0, ledger_seconds=5701.0)
     if status is None:
         return False, msg
     if status != "does-not-qualify":
-        return False, f"P7 at 4% share should not qualify, got status {status!r}"
+        return False, f"P7 just under 5% share should not qualify, got status {status!r}"
     return True, ""
 
 
@@ -605,6 +605,8 @@ def test_validate_record_rejects_bool_where_int_required():
     """A bool in an int field (units) is rejected even though bool is an int subclass."""
     mod = _load_bench_module()
     rec = _bench_record(_all_stages())
+    rec["expected_units"] = 1  # True == 1, so only the type check can reject units=True
+    rec["outcome"] = "success"
     rec["units"] = True
     if _verdict_is_valid(mod.validate_record(rec)):
         return False, "units=True (a bool) must be rejected where an int is required"

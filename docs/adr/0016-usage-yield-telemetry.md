@@ -139,11 +139,11 @@ not an optimizer input.
 
 The concurrent-correlation caveat in the Context and Decision sections (concurrent subagent correlation must be verified before instrumenting `/implement-with-haiku` or `/expert-review`) is **resolved for stage state**. Stage state is now a per-command `open_stages` map, keyed by `stage_id` and held under the existing session-state `fcntl.flock`, so several stages can be open at once within one command entry (concurrent Round 2 and Round 3 stages, and fanout). The legacy `stage_id`/`stage`/`stage_began_at` fields are kept as a mirror of the latest-begun open stage. `stage-end --stage-id` closes exactly that stage; `stage-end --stage` without an id picks the latest-begun name match (LIFO). Details are in `docs/metrics.md`, "Graceful Degradation on Concurrent Lifecycles".
 
-**Evidence basis.** This resolution rests on the automated test suite exercising concurrent stage writes and the LIFO and exact-id clearing rules. It is not based on a real concurrent production run.
+**Evidence basis.** The tests exercise the `open_stages` code paths: overlapping stage state, and the LIFO and exact-id clearing rules. The concurrent-writer evidence is by test of overlapping stage state only; it is not a real concurrent run, and it is not based on a real concurrent production run.
 
-**Remaining gap.** Agent re-fire is still unverified. A re-fired agent that begins a stage with the same name while an earlier stage of that name is still open has not been checked against a real concurrent run. Until that run exists, the re-fire hazard class recorded in the amendment above stays open for stage state.
+**Remaining gap.** Agent re-fire is still unverified. A re-fired agent that begins a stage with the same name while an earlier stage of that name is still open has not been checked against a real concurrent run. Until that run exists, the re-fire hazard class recorded in the "Per-subagent token accounting" amendment above (its re-fire paragraph) stays open for stage state.
 
-This amendment and the 2026-12 amendment to [ADR-0019](0019-content-driven-pause-checkpoints.md) agree: both treat stage-state correlation as resolved by the `open_stages` map on test evidence, with agent re-fire as the open item.
+The 2026-12 amendment to [ADR-0019](0019-content-driven-pause-checkpoints.md) describes the `open_stages` map as overlap-safe stage state. It does not restate this amendment's evidence basis or the agent re-fire gap, which are recorded here only.
 
 ## Amendment — expert-review command/stage shape fields (effort, model, mode, reviewer_count)
 

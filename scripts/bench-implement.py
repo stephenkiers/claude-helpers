@@ -20,6 +20,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
+try:
+    import fcntl
+except ImportError:  # non-POSIX: fall back to O_EXCL in bench_lock
+    fcntl = None  # type: ignore[assignment]
+
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 
 # Metric keys named in proposals.json 'stages' that are not stage names.
@@ -145,12 +150,40 @@ def check_preconditions(
         raise ValueError("proposals.json must be committed")
 
 
+def _open_flocked(lock_path: Path) -> int:
+    """Open lock_path and take LOCK_EX|LOCK_NB on it; return the locked fd.
+
+    The kernel drops the lock when the owning process dies, so a SIGKILL or
+    power loss cannot leave a stale lock. If the lock file was unlinked by its
+    previous holder between our open and our flock, the fd is for a dead inode;
+    that case is detected by comparing inodes and retried on the new file.
+    Raises ValueError if another run holds the lock.
+    """
+    assert fcntl is not None
+    while True:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_WRONLY, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise ValueError(f"Another bench run is in progress (lock held: {lock_path})")
+        try:
+            same_file = os.fstat(fd).st_ino == os.stat(str(lock_path)).st_ino
+        except FileNotFoundError:
+            same_file = False
+        if same_file:
+            return fd
+        os.close(fd)
+
+
 @contextmanager
 def bench_lock(bench_dir: Optional[Path] = None) -> Iterator[Path]:
     """Hold the exclusive benchmark lock for the duration of the block.
 
-    The lock file records the owning PID and is removed on exit, even when
-    the block raises. Raises ValueError if another run holds the lock.
+    On POSIX the lock is an flock held for the process lifetime; the lock file
+    records the owning PID and is unlinked on a clean exit, even when the block
+    raises. Without fcntl the lock falls back to O_CREAT|O_EXCL. Raises
+    ValueError if another run holds the lock.
     """
     if bench_dir is None:
         bench_dir = Path.home() / ".claude" / "bench"
@@ -158,20 +191,34 @@ def bench_lock(bench_dir: Optional[Path] = None) -> Iterator[Path]:
 
     lock_path = bench_dir / "bench.lock"
 
-    try:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        raise ValueError(f"Another bench run is in progress (lock held: {lock_path})")
+    if fcntl is None:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            raise ValueError(f"Another bench run is in progress (lock held: {lock_path})")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(f"{os.getpid()}\n")
+            yield lock_path
+        finally:
+            try:
+                os.unlink(str(lock_path))
+            except FileNotFoundError:
+                pass
+        return
 
+    fd = _open_flocked(lock_path)
     try:
-        with os.fdopen(fd, "w") as f:
-            f.write(f"{os.getpid()}\n")
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
         yield lock_path
     finally:
+        # Unlink while still holding the lock, then release it.
         try:
             os.unlink(str(lock_path))
         except FileNotFoundError:
             pass
+        os.close(fd)
 
 
 def stage_names_from_proposals(proposals: Dict[str, Any]) -> List[str]:
@@ -312,7 +359,37 @@ def load_proposals(proposals_path: Path) -> Dict[str, Any]:
 
     if not isinstance(proposals, dict):
         raise ValueError(f"proposals.json must contain a JSON object: {proposals_path}")
+
+    defaults = proposals.get("defaults", {})
+    entries = proposals.get("proposals", [])
+    if not isinstance(defaults, dict):
+        raise ValueError(f"proposals.json 'defaults' must be an object: {proposals_path}")
+    if not isinstance(entries, list) or not all(isinstance(p, dict) for p in entries):
+        raise ValueError(f"proposals.json 'proposals' must be a list of objects: {proposals_path}")
+    for p in entries:
+        stages = p.get("stages", [])
+        if not isinstance(stages, list) or not all(isinstance(s, str) for s in stages):
+            raise ValueError(
+                f"proposals.json proposal {p.get('id', '?')!r} has a 'stages' that is not a list of strings: {proposals_path}"
+            )
+        for key in ("min_share_pct", "min_seconds"):
+            if key in p and not _is_number(p[key]):
+                raise ValueError(
+                    f"proposals.json proposal {p.get('id', '?')!r} has a non-numeric {key}: {proposals_path}"
+                )
     return proposals
+
+
+def _is_number(value: Any) -> bool:
+    """Return True for ints and floats, rejecting bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _check_run_shape(path: str, run: Dict[str, Any]) -> None:
+    """Raise ValueError naming path if a run's stages are not an object of numbers."""
+    stages = run.get("stages", {})
+    if not isinstance(stages, dict) or not all(_is_number(v) for v in stages.values()):
+        raise ValueError(f"run record has a 'stages' that is not an object of numbers: {path}")
 
 
 def load_run_files(run_dir: Path, pattern: str) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
@@ -337,11 +414,17 @@ def load_run_files(run_dir: Path, pattern: str) -> List[Tuple[str, Optional[Dict
 
 
 def _valid_runs(run_dir: Path, pattern: str) -> List[Dict[str, Any]]:
-    """Return the records in run_dir whose own 'valid' field is true."""
-    return [
-        run for _, run in load_run_files(run_dir, pattern)
-        if run is not None and run.get("valid") is True
-    ]
+    """Return the records in run_dir whose own 'valid' field is true.
+
+    A record marked valid whose stages are malformed raises ValueError naming its file.
+    """
+    runs: List[Dict[str, Any]] = []
+    for path, run in load_run_files(run_dir, pattern):
+        if run is None or run.get("valid") is not True:
+            continue
+        _check_run_shape(path, run)
+        runs.append(run)
+    return runs
 
 
 def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
@@ -551,20 +634,17 @@ def main() -> int:
 
     try:
         if args.command == "run":
-            repo_root = Path.cwd()
+            repo_root = Path(__file__).resolve().parent.parent
             fixture_dir = default_fixture_dir()
 
             # Cheap checks first: fixture, tooling SHA, proposals.json
-            fixture = verify_fixture(fixture_dir, repo_root)
+            verify_fixture(fixture_dir, repo_root)
             if not is_sha(args.tooling_sha):
                 raise ValueError(f"--tooling-sha is not a 40-character SHA: {args.tooling_sha!r}")
 
             # Only now take the lock; it is released when the block exits
             with bench_lock():
                 check_preconditions(fixture_dir, repo_root, args.batch, args.tooling_sha)
-
-                fixture_version = fixture.get("fixture_version", 1)
-                print(f"Preparing {args.runs} benchmark runs for {args.batch} batch (fixture v{fixture_version})")
 
                 # Not built yet. The planned steps are:
                 # 1. Create fresh worktree at base_sha
