@@ -58,7 +58,11 @@ When the plan follows a comment, or sets one aside, say so in the plan and name 
 Return `status` and either `questions` or `plan`.
 
 1. If a decision a human must make blocks the plan, return `status: "needs_answers"` and the
-   questions, and no plan. Ask only what a human must decide: purpose, architecture, behaviour, or a
+   questions. Return a draft `plan` with them, written as if every question were answered with its
+   `recommended` option. If the human picks exactly those options the draft is used as it stands
+   and you are not called again, so write it in full, to the same standard as a final plan. If
+   any answer differs you are called again with the answers and write the plan then. Leave the
+   draft out only when the plan depends on the answers so much that a draft would be a guess. Ask only what a human must decide: purpose, architecture, behaviour, or a
    risk. Do not ask what you can find by reading the code, the principles or the issue; if a fact
    matters and you cannot find it, ask it with `kind: "fact"` (a scout will check it). Use
    `kind: "detail"` for naming, placement and similar, with your best option as `recommended`.

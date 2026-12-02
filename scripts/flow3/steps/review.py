@@ -31,6 +31,10 @@ MAX_PARALLEL = 6
 SWEEP_GROUPS = 6
 VERIFY_BATCH_LIMIT = 12
 ALWAYS_PROMOTED = ("Security Sage", "North Star Nick")
+# A diff of at most this many changed lines is small: its panel is capped (see `panel`).
+SMALL_DIFF_LINES = 60
+# Full reviewers a small first-round diff gets beyond the always-on ones.
+SMALL_PANEL = 3
 BUCKETS = ("needs_you", "doing_it", "needs_measurement", "deferred")
 MEASURE_TIMEOUT_SECS = 120
 MEASURE_OUTPUT_CHARS = 4000
@@ -58,6 +62,27 @@ def lens_groups(entries: List[Doc], groups: int = SWEEP_GROUPS) -> List[List[Doc
         out.append(list(entries[start:start + size]))
         start += size
     return out
+
+
+def changed_lines(diff: str) -> int:
+    """Added plus removed lines in a unified diff (file headers are not counted)."""
+    return len([ln for ln in diff.splitlines()
+                if (ln.startswith("+") and not ln.startswith("+++")) or (ln.startswith("-") and not ln.startswith("---"))])
+
+
+def panel(lenses: List[Doc], sweep: Dict[str, List[Doc]], small: bool) -> List[str]:
+    """
+    The lenses that get a full reviewer, in lens order. The always-on lenses are always in. A diff that
+    is not small adds every lens whose scout found a candidate. A small diff adds only the SMALL_PANEL
+    lenses with the most candidates (ties keep lens order); `_direct` turns the other lenses' candidates
+    into findings, so nothing a scout raised is dropped.
+    """
+    names = [str(e["name"]) for e in lenses]
+    with_cands = [n for n in names if sweep.get(n) and n not in ALWAYS_PROMOTED]
+    if small:
+        ranked = sorted(with_cands, key=lambda n: -len(sweep[n]))  # stable: ties keep lens order
+        with_cands = ranked[:SMALL_PANEL]
+    return [n for n in names if n in ALWAYS_PROMOTED or n in with_cands]
 
 
 def _lens_text(entry: Doc) -> str:
@@ -221,13 +246,15 @@ def _sweep(ctx: Ctx, lenses: List[Doc], diff: str, files: List[str]) -> Dict[str
 
 
 def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], diff: str,
-             files: List[str]) -> Tuple[List[Doc], List[str]]:
+             files: List[str], small: bool = False) -> Tuple[List[Doc], List[str]]:
     """
-    Full blind reviewers for lenses with candidates, plus the always-on ones. Returns the driver-numbered
-    findings and the names of the reviewers that ran.
+    Full blind reviewers for the lenses `panel` picks. Returns the driver-numbered findings and the names
+    of the reviewers that ran. On a small diff, the candidates of a lens that got no reviewer become
+    findings as they stand, for the verifier to rule on.
     """
     text, note = _cap_diff(diff)
-    chosen = [e for e in lenses if sweep.get(str(e["name"])) or str(e["name"]) in ALWAYS_PROMOTED]
+    names = panel(lenses, sweep, small)
+    chosen = [e for e in lenses if str(e["name"]) in names]
     directions = voice.directions_text(ctx.flow)
     specs = []
     for e in chosen:
@@ -251,7 +278,21 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
             if f.get("severity") not in ("critical", "high", "medium", "low"):
                 f["severity"] = "medium"
             findings.append(f)
-    return findings, [str(e["name"]) for e in chosen]
+    for e in lenses:
+        name = str(e["name"])
+        if name in names:
+            continue
+        for c in sweep.get(name) or []:
+            note_text = str(c.get("note") or "").strip()
+            if not note_text:
+                continue
+            f = {"id": "r%d-%d" % (n, len(findings) + 1), "lens": name, "file": str(c.get("file") or ""),
+                 "severity": "medium", "title": note_text[:120], "source": "scout",
+                 "detail": "%s (A scout's note; the diff was small, so this lens got no full reviewer.)" % note_text}
+            if c.get("line"):
+                f["line"] = c["line"]
+            findings.append(f)
+    return findings, names
 
 
 def _finding_view(f: Doc) -> Doc:
@@ -347,6 +388,48 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc]) -> Doc:
     return _normalize(out, findings)
 
 
+def _named_files(item: Doc, f: Doc) -> List[str]:
+    out = [str(x).strip() for x in item.get("files") or [] if str(x).strip()]
+    return out or [x for x in [str(f.get("file") or "").strip()] if x]
+
+
+def _spec_test_items(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> None:
+    """
+    Give a finding against the flow's own spec tests an owner. A fixer may not edit a spec test, so a
+    `doing_it` item that names only spec test files would be left open with nobody deciding. It moves
+    to `needs_you` as a risk question: the human either lets one fixer edit those test files for this
+    finding, or leaves it as it is.
+    """
+    spec = {str(x) for x in ctx.flow.get("protected") or []}
+    if not spec:
+        return
+    for item in list(triage["doing_it"]):
+        f = by_id.get(str(item.get("finding_id")))
+        if f is None:
+            continue
+        named = _named_files(item, f)
+        if not named or any(x not in spec for x in named):
+            continue
+        triage["doing_it"].remove(item)
+        where = ", ".join(named)
+        triage["needs_you"].append({"finding_id": str(f["id"]), "files": named, "question": {
+            "question": "Let a fixer edit the spec test to fix this review finding: %s?" % f.get("title"),
+            "context": ("A reviewer (%s) reported a problem in %s, a test written for this ticket before the "
+                        "code. Fixers may not edit those tests, so this needs your say. The finding: %s"
+                        % (f.get("lens"), where, f.get("detail"))),
+            "options": [
+                {"id": "fix", "label": "Let a fixer edit the test",
+                 "consequence": "One fixer may edit %s for this finding only: %s A checker then reads the "
+                                "change. It can be undone by reverting the commit." % (where, _fix_text(f))},
+                {"id": "leave", "label": "Leave as-is",
+                 "consequence": "The test stays as written; the finding is deferred and listed at the merge gate."},
+            ],
+            "recommended": "fix", "kind": "risk", "reversible": True,
+            "risk": ("The test was written before the code so that it proves the code independently. A fixer "
+                     "that edits it could also make it prove less."),
+            "themes": ["review", "spec-tests"]}})
+
+
 # -- needs_you -------------------------------------------------------------------------------
 
 def _build_question(item: Doc, f: Doc) -> Doc:
@@ -412,7 +495,8 @@ def _apply_answers(triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc
             note = _fix_text(f)
             if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
                 note += " Human note: %s" % a.text.strip()
-            triage["doing_it"].append({"finding_id": fid, "fix": note, "files": [str(f.get("file") or "")]})
+            triage["doing_it"].append({"finding_id": fid, "fix": note,
+                                       "files": _named_files(item, f) or [str(f.get("file") or "")]})
         else:
             triage["deferred"].append({"finding_id": fid, "reason": "you answered: %s" % (a.text or a.option_id)})
     return stored
@@ -434,9 +518,18 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
     triage = rnd["triage"]
     sweep = rnd.get("sweep") or {}
     with_cands = sorted(k for k, v in sweep.items() if v)
+    size = rnd.get("size") or {}
+    if not size.get("small"):
+        how = "%d lenses swept by scouts." % lens_count
+    elif rnd["round"] == 0:
+        how = ("%d lenses swept by scouts. The diff is small (%d changed lines), so beyond the always-on "
+               "reviewers only the %d lenses with the most candidates got a full reviewer; the other lenses' "
+               "scout notes went to the verifier as findings." % (lens_count, size.get("lines", 0), SMALL_PANEL))
+    else:
+        how = ("no scout sweep. This follow-up diff is small (%d changed lines), so only the always-on "
+               "reviewers read it." % size.get("lines", 0))
     out: List[Tuple[str, str]] = [
-        ("Round %d: what was reviewed" % rnd["round"],
-         "Diff %s..%s; %d lenses swept by scouts." % (rnd["from"][:10], rnd["to"][:10], lens_count)),
+        ("Round %d: what was reviewed" % rnd["round"], "Diff %s..%s; %s" % (rnd["from"][:10], rnd["to"][:10], how)),
         ("Round %d: lenses with candidates" % rnd["round"], ", ".join(with_cands) or "none"),
         ("Round %d: promoted to a full reviewer" % rnd["round"], ", ".join(promoted) or "none"),
     ]
@@ -477,7 +570,8 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
     rnd: Doc = {"round": cur["round"], "from": cur["from"], "to": cur["to"], "findings": findings,
                 "triage": triage, "measurements": cur.get("measurements", []),
                 "gut_check": triage.get("gut_check", ""), "answers": cur.get("answers", {}),
-                "sweep": cur.get("sweep", {}), "promoted": list(cur.get("promoted") or []), "last_round": last}
+                "sweep": cur.get("sweep", {}), "promoted": list(cur.get("promoted") or []), "last_round": last,
+                "size": dict(cur.get("size") or {})}
     data = dict(flow.data(STAGE))
     data["rounds"] = list(data.get("rounds") or []) + [rnd]
     data.pop("current", None)
@@ -540,11 +634,17 @@ def run(ctx: Ctx) -> StageResult:
     files = gitops.diff_names(wt, str(cur["from"]), str(cur["to"]))
     lenses = common.reviewers("review")
 
+    # A small diff gets a smaller panel. A small follow-up diff (a fix round) skips the scouts too:
+    # the fix verifier has already ruled on each finding, so only the always-on reviewers read it.
+    if "size" not in cur:
+        lines = changed_lines(diff)
+        cur["size"] = {"lines": lines, "small": lines <= SMALL_DIFF_LINES}
+    small = bool(cur["size"].get("small"))
     if "sweep" not in cur:
-        cur["sweep"] = _sweep(ctx, lenses, diff, files)
+        cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)
         _save(flow, cur, "swept")
     if "findings" not in cur:
-        cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files)
+        cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small)
         _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
     if "verified" not in cur:
@@ -556,6 +656,7 @@ def run(ctx: Ctx) -> StageResult:
         cur["triage"] = _triage(ctx, n, findings) if [f for f in findings if f.get("status") != "refuted"] else {
             "doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""}
         cur["answers"] = {}
+        _spec_test_items(ctx, cur["triage"], {str(f["id"]): f for f in findings})
         _save(flow, cur, "triaged")
     triage: Doc = cur["triage"]
     by_id = {str(f["id"]): f for f in findings}

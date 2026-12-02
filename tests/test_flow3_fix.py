@@ -25,7 +25,7 @@ from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import context, gitops, heal, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.steps import fix, review  # noqa: E402
+from scripts.flow3.steps import fix, review, work  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
 heal._sleep = lambda s: None  # type: ignore[assignment]
@@ -62,13 +62,17 @@ def finding(fid: str, file: str, bucket: str = "doing_it", rnd: int = 0) -> Dict
 
 
 class Box:
-    def __init__(self, name: str, findings: Optional[List[Dict[str, Any]]] = None, notes: str = "") -> None:
+    def __init__(self, name: str, findings: Optional[List[Dict[str, Any]]] = None, notes: str = "",
+                 spec: bool = False) -> None:
         self.ctl = TMP / (name + "-ctl")
         self.ctl.mkdir()
+        (self.ctl / "spec").mkdir()
         (self.ctl / "check.py").write_text(CHECK_PY)
         check = "python3 %s/check.py %s" % (self.ctl, self.ctl)
         yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check, "  timeout_secs: 60",
                "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0", "protected_paths: [docs/]"]
+        if spec:  # check.tests runs the same script against its own results file, ctl/spec/results
+            yml.insert(4, "  tests: 'python3 %s/check.py %s/spec {files}'" % (self.ctl, self.ctl))
         origin = TMP / (name + "-origin.git")
         self.clone = TMP / name
         sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
@@ -105,6 +109,13 @@ class Box:
 
     def runs(self) -> int:
         p = self.ctl / "runs"
+        return len(p.read_text().split()) if p.exists() else 0
+
+    def spec_results(self, *lines: str) -> None:
+        (self.ctl / "spec" / "results").write_text("\n".join(lines) + "\n")
+
+    def spec_runs(self) -> int:
+        p = self.ctl / "spec" / "runs"
         return len(p.read_text().split()) if p.exists() else 0
 
     def script(self, calls: List[Dict[str, Any]]) -> None:
@@ -430,6 +441,81 @@ res2 = fix.run(b2.ctx)
 h.test_result("F9: check_attempt branch 2 - fixer blocked, check still attempted",
               res2.kind == "done" and "r0-1" in b2.rounds()[-1]["open"] and b2.runs() == 2,
               "runs=%d, open=%s" % (b2.runs(), b2.rounds()[-1].get("open", [])))
+
+# -- a spec test the human released: one fixer may edit it, for that unit only --------------------
+def human_fix(box: Box, fid: str, source: str = "human") -> None:
+    d = box.flow.data("review")
+    d["rounds"][0]["answers"] = {fid: {"option_id": "fix", "source": source, "text": "Let a fixer edit the test"}}
+    box.flow.set_data("review", d)
+
+
+b = Box("spec-released", [finding("r0-1", "tests/spec_test.py"), finding("r0-2", "src/b.py")])
+b.flow.set("protected", ["tests/spec_test.py"])
+human_fix(b, "r0-1")
+b.script([w("unit-a1-1", "tests/spec_test.py", "def test_a():\n    assert 1 == 1\n"), w("unit-a1-2", "src/b.py"),
+          verdicts(("r0-1", True), ("r0-2", True))])
+res = fix.run(b.ctx)
+prompts_by = {x["label"]: x["prompt"] for x in b.launches()}
+h.test_result("a human `fix` on a spec-test finding lets that unit's fixer edit the spec test",
+              res.kind == "done" and b.rounds()[0]["fixed"] == ["r0-1", "r0-2"] and b.rounds()[0]["open"] == []
+              and "tests/spec_test.py" in allowed_of(prompts_by["unit-a1-1"])
+              and "tests/spec_test.py" not in prompts_by["unit-a1-1"].split("## Protected paths")[1].split("##")[0]
+              and "assert 1 == 1" in (b.clone / "tests" / "spec_test.py").read_text(),
+              str((b.labels(), b.rounds())))
+h.test_result("the release ends with the unit: the next unit sees the spec test protected again",
+              "tests/spec_test.py" in prompts_by["unit-a1-2"].split("## Protected paths")[1]
+              and "tests/spec_test.py" not in allowed_of(prompts_by["unit-a1-2"])
+              and "tests/spec_test.py" in work.protected_paths(b.ctx), "")
+
+b = Box("spec-not-human", [finding("r0-1", "tests/spec_test.py")])
+b.flow.set("protected", ["tests/spec_test.py"])
+human_fix(b, "r0-1", source="principle")
+b.script([])
+fix.run(b.ctx)
+h.test_result("an answer that is not the human's own releases nothing",
+              b.launches() == [] and b.rounds()[0]["open"] == ["r0-1"], str(b.rounds()))
+
+b = Box("config-never-released", [finding("r0-1", "docs/spec.md")])
+b.flow.set("protected", ["docs/spec.md"])
+human_fix(b, "r0-1")
+b.script([])
+fix.run(b.ctx)
+h.test_result("a path the repo's flow.yaml protects is never released, even with a human `fix`",
+              b.launches() == [] and b.rounds()[0]["open"] == ["r0-1"], str(b.rounds()))
+
+# -- the flow's spec tests run alone after the fixes, beside the fast check -------------------------
+b = Box("spec-after-fix", [finding("r0-1", "src/a.py")], spec=True)
+b.flow.set_data("spec_tests", {"files": ["tests/spec_test.py"], "commit": "", "skipped": False})
+b.script([w("unit-a1-1", "src/a.py"), verdicts(("r0-1", True))])
+res = fix.run(b.ctx)
+h.test_result("after the fix attempt the spec tests run once, alone", res.kind == "done" and b.spec_runs() == 1
+              and b.runs() == 1, "spec=%d fast=%d" % (b.spec_runs(), b.runs()))
+
+b = Box("spec-after-fix-none", [finding("r0-1", "src/a.py")], spec=True)
+b.script([w("unit-a1-1", "src/a.py"), verdicts(("r0-1", True))])
+fix.run(b.ctx)
+h.test_result("a flow with no spec tests runs none", b.spec_runs() == 0)
+
+b = Box("spec-red-healed", [finding("r0-1", "src/a.py")], spec=True)
+b.flow.set_data("spec_tests", {"files": ["tests/spec_test.py"], "commit": "", "skipped": False})
+b.spec_results("fail", "fail", "pass")  # a red is confirmed by one re-run before it counts
+b.script([w("unit-a1-1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n"), verdicts(("r0-1", True))])
+res = fix.run(b.ctx)
+h.test_result("red spec tests after a fix get one fixer round and a second run",
+              res.kind == "done" and b.spec_runs() == 3 and "fix-r1" in b.labels(), str(b.labels()))
+
+b = Box("spec-red-stays", [finding("r0-1", "src/a.py")], spec=True)
+b.flow.set_data("spec_tests", {"files": ["tests/spec_test.py"], "commit": "", "skipped": False})
+b.spec_results("fail", "fail", "fail", "fail")
+b.script([w("unit-a1-1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n")])
+stop = None
+try:
+    fix.run(b.ctx)
+except FlowStop as exc:
+    stop = exc
+h.test_result("spec tests still red after the fixer round stop the flow as a check stop",
+              stop is not None and stop.cls == "check" and "spec tests" in stop.reason and b.spec_runs() == 4,
+              str(stop))
 
 if __name__ == "__main__":
     h.summarize_and_exit()

@@ -277,3 +277,22 @@ Still wrong:
 
 These are the same two families as before, a check that is red with no owner and a question that went
 to the wrong place. See HARDENING.md.
+
+
+## 16. Fourth trial: the small ticket merged, slowly (written 2026-12-02)
+
+The same small ticket went from issue to merge with every question answered by the human. It took 152
+minutes and about 3.60 USD for a 38-line change, and the human said it felt like a long time for a small
+ticket. Where the time and money went:
+
+- **91 of 152 minutes were waiting for the human.** Not addressed; a park notification would help.
+- **A flaky red under machine load doubled both checks (about 25 minutes).** Addressed by configuration:
+  `check.max_concurrent: 1` (PROGRESS decision 50).
+- **The fast check ran the tests before review and again after a comment-only fix (about 22 minutes).**
+  Addressed by PROGRESS decision 53: spec tests alone after fixes, so the fast check can drop its tests.
+- **Thirteen reviewers ran twice on 38 lines (1.09 USD).** Addressed by decision 53 (review sized to the
+  diff; no sweep on a small follow-up round).
+- **The plan synthesis ran twice because the flow parked for answers (1.36 USD).** Addressed by decision 53
+  (the draft plan is kept when every answer is the recommended one).
+- **A review finding against a spec test had no owner and was merged open.** Addressed by decision 53 (a
+  risk card, and a release of the file for one fix unit).

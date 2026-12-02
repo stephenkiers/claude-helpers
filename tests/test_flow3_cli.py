@@ -324,5 +324,25 @@ h.test_result("tests-command on a pattern already there says Replaced and has no
               rc == 0 and "Replaced the command for *.rs.\n" in out and "NOTE:" not in out
               and "  *.rs  ->  cargo nextest run {names}\n  *  ->  bun test {files}\n" in out, out)
 
+# ---- abandon ------------------------------------------------------------------------------------------
+rc, out, err = call(["abandon", "6", "--repo", REPO])
+h.test_result("abandon refuses a flow that is not stopped", rc == 1 and "only a stopped flow" in err
+              and flow_of(REPO, 6) is not None, out + err)
+call(["merge", "6", "--repo", REPO, "--stop", "wrong ticket", "--wait"])
+old_path = flow_of(REPO, 6).path
+rc, out, err = call(["abandon", "6", "--repo", REPO])
+moved = list((old_path.parent.parent / cli.ABANDONED_DIR / old_path.parent.name).glob(old_path.name + "-*"))
+h.test_result("abandon moves a stopped flow's record away, whole",
+              rc == 0 and flow_of(REPO, 6) is None and not old_path.exists() and len(moved) == 1
+              and (moved[0] / "state.json").exists() and str(moved[0]) in out, out + err)
+rc, out, err = call(["status", "--repo", REPO])
+h.test_result("an abandoned flow leaves status, and the other flows still list",
+              rc == 0 and old_path.name not in out and flow_of(REPO, 5).name in out, out + err)
+rc, out, err = call(["inbox", "--repo", REPO])
+h.test_result("the inbox still works with an abandoned record on disk", rc == 0, out + err)
+plan({})
+rc, out, err = call(["run", "6", "--repo-root", str(proj)])
+h.test_result("the issue can be run again from the start after an abandon",
+              rc == 0 and status_of(REPO, 6) == "merge_gate", out + err)
 
 h.summarize_and_exit()
