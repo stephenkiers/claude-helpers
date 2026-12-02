@@ -312,12 +312,22 @@ def cmd_doctor(args: Any) -> int:
 
 def cmd_tests_command(args: Any) -> int:
     root = _root(args)
+    old_cfg = repoconfig.load(root)
     path = repoconfig.set_tests_command(root, args.pattern, args.test_command)
     cfg = repoconfig.load(root)
     print("Saved in %s. check.tests now runs:" % path)
     for pattern, command in cfg.check_tests_by_pattern:
         print("  %s  ->  %s" % (pattern, command))
-    print("The first pattern that matches a test file is used. A flow stopped for this can be resumed now.")
+    print("The first pattern that matches a test file is used.")
+    # Check if this was a replacement or a new entry
+    old_had_pattern = any(p == args.pattern for p, _ in old_cfg.check_tests_by_pattern)
+    if old_had_pattern:
+        print("Replaced the command for %s." % args.pattern)
+    # Check for migration case: old one-command check.tests
+    if old_cfg.check_tests and not old_cfg.check_tests_by_pattern:
+        print("NOTE: the one command was kept under `*` (catch-all). It matches every file, so the fit check "
+              "never stops a spec test of another kind. Replace it with real patterns, e.g. `flow3 tests-command '*.ts' ...`.")
+    print("The command has not been run yet. Try `flow3 doctor --checks` to validate it, then resume the flow.")
     return 0
 
 

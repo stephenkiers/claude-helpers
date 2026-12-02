@@ -42,20 +42,12 @@ questions:
 ```yaml
 check:
   tests:
+    "*.ts": "npm test -- {files}"
+    "*.tsx": "npm test -- {files}"
     "*.rs": "cd crate && cargo test -- {names}"
-    "*": "bun test {files}"
 ```
 
-The first pattern that matches a spec test file gives the command that runs it. `{files}` becomes the file paths
-and `{names}` the files' names without the extension, for a runner such as cargo that selects tests by name. You
-do not have to edit the file by hand: `python3 -m scripts.flow3 tests-command '*.rs' 'cd crate && cargo test -- {names}'
---repo-root <project>` adds the entry first, keeps a one-command `check.tests` as the `*` entry, leaves the rest of
-the file alone and keeps an existing doctor pass. When a ticket plans a spec test file that no pattern matches, the
-flow stops before any test is written and prints that command with the pattern filled in; save the command and
-resume. With the one-command form the driver cannot make that comparison, so a ticket in a second language is only
-caught later, when the judge reports that the tests could not be run. Two limits: a name filter that matches no
-test still exits green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads
-as passing; and the saved command is not run by `doctor` until you run `doctor --checks`.
+The first pattern that matches a spec test file gives the command that runs it. The `{files}` placeholder becomes the file paths (absolute, shell-quoted), and `{names}` becomes the files' names without the extension (for a runner such as cargo that selects tests by name). For Rust unit tests inside `src`, a name filter selects tests: `cargo test -- {names}` runs only tests matching those names. For integration tests in `tests/*.rs`, use `--test {names}` to select the test binary. A filter that matches nothing exits green (so a spec test the filter misses looks like it passed). **Important: a catch-all pattern (`*`) matches every file, so the fit check never stops a spec test of another kind; use specific patterns like `*.ts` / `*.tsx` instead.** You do not have to edit the file by hand: `python3 -m scripts.flow3 tests-command '*.rs' 'cd crate && cargo test -- {names}' --repo-root <project>` adds the entry first, keeps a one-command `check.tests` as the `*` entry, leaves the rest of the file alone and keeps an existing doctor pass. When the flow.yaml is a committed `.claude/flow.yaml` in the repo, `tests-command` edits it in place and leaves the working tree dirty; commit the change. When a ticket plans a spec test file that no pattern matches, the flow stops before any test is written and prints that command with the pattern filled in; save the command and resume. With the one-command form the driver cannot make that comparison, so a ticket in a second language is only caught later, when the judge reports that the tests could not be run. Known limits: a name filter that matches no test still exits green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the saved command is not run by `doctor` until you run `doctor --checks`.
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
 red; `doctor` notes when the key is missing. The `tests` step runs the whole `check.tests` command once with

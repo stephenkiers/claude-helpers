@@ -323,7 +323,7 @@ tests and records their paths as protected. The tests are first run after the la
 Before the test author is called, the driver matches every planned spec test file against
 `check.tests` (section 9). When `check.tests` is a mapping and a file matches no pattern, the flow
 stops as `config` with nothing spent, and the stop gives the one command that saves the missing
-entry. This is a comparison of file names, with no model call.
+entry. This is a comparison of file names, with no model call. **A catch-all pattern (`*`) matches every file and disables the fit check:** use specific patterns (e.g. `*.ts` / `*.tsx`) to let the fit check stop a spec test of an unmapped kind before any test is written.
 
 ### 7.4 Implement
 
@@ -486,6 +486,7 @@ models: {}                   # overrides for the table in section 7
   `{files}` becomes the file paths and `{names}` the files' names without the extension, for a
   runner that selects tests by name. With one command the driver cannot tell that a file is in a
   language the command does not run, so `doctor` prints a note recommending the mapping.
+  **A catch-all pattern (`*`) matches every file and disables the fit check:** section 7.3 details the effect and recommends specific patterns.
   `flow3 tests-command PATTERN COMMAND` adds or replaces one entry, keeps the rest of the file, and
   keeps an existing doctor pass.
 - `questions.trust` is `low` or `normal` (default `low`); section 6 says what it changes.
