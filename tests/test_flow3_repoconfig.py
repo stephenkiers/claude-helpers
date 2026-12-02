@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
+os.environ.pop("FLOW3_CONFIG_HOME", None)  # this suite checks the default location; run_all pins it
 
 from _test_harness import Harness  # noqa: E402
 
