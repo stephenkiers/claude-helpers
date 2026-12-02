@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import subprocess
 import sys
@@ -93,6 +94,22 @@ h.test_result("issue parsed: title, deps, state", i2.title == "Second thing" and
 (origin / "flow3" / "issues" / "9.md").write_text("# Hand written\n\nSome text\nDepends on: #4, #5\n")
 i9 = prov.get_issue(9)
 h.test_result("hand-written issue with Depends on", i9.title == "Hand written" and i9.depends_on == (4, 5), str(i9))
+h.test_result("an issue with no comments file has no comments", i9.comments == ())
+(origin / "flow3" / "issues" / "9.comments.json").write_text(
+    '[{"author": "ann", "created": "2026-03-01", "body": "Use the short form."},'
+    ' {"author": "bob", "association": "none", "body": "Drive-by."}, {"author": "cy", "body": ""}]')
+c9 = prov.get_issue(9).comments
+h.test_result("local comments file: read in order, empty dropped, member unless it says otherwise",
+              [(c.author, c.from_member, c.body) for c in c9]
+              == [("ann", True, "Use the short form."), ("bob", False, "Drive-by.")], str(c9))
+(origin / "flow3" / "issues" / "9.comments.json").write_text("{not json")
+try:
+    prov.get_issue(9)
+    ok = False
+except ProviderError:
+    ok = True
+h.test_result("a broken comments file raises ProviderError", ok)
+(origin / "flow3" / "issues" / "9.comments.json").unlink()
 (origin / "flow3" / "issues" / "9.closed").write_text("")
 h.test_result("closed marker gives state closed", prov.get_issue(9).state == "closed")
 try:
@@ -202,5 +219,101 @@ h.test_result("a PR whose commits are not on base stays open", prov.pr_state(pr9
 sh(["git", "push", "--quiet", "origin", "%s:refs/heads/main" % h9], clone)
 h.test_result("a PR whose head landed on base reads as merged", prov.pr_state(pr9.number) == "merged"
               and prov.get_issue(2).state == "closed")
+
+# ---- Provider tests for comments handling (D7, D8, D9, D10, D11, D12, D14, D16, D19, D20)
+
+# D8: Local provider handles association default and explicit empty string (D8)
+(origin / "flow3" / "issues" / "15.md").write_text("# Issue 15\n\nTest issue")
+(origin / "flow3" / "issues" / "15.comments.json").write_text(json.dumps([
+    {"author": "owner-default", "created": "2026-03-01", "body": "No association key"},
+    {"author": "explicit-empty", "association": "", "created": "2026-03-02", "body": "Explicit empty"},
+    {"author": "owner-explicit", "association": "owner", "created": "2026-03-03", "body": "Explicit owner"},
+]))
+c15 = prov.get_issue(15).comments
+assocs = [(c.author, c.from_member) for c in c15]
+h.test_result("missing association key defaults to owner (D8)",
+              assocs[0] == ("owner-default", True), f"got {assocs[0]}")
+h.test_result("explicit empty association is not a member (D8)",
+              assocs[1] == ("explicit-empty", False), f"got {assocs[1]}")
+
+# D10: Local provider sorts comments by created date, oldest first (D10)
+(origin / "flow3" / "issues" / "16.md").write_text("# Issue 16\n\nTest issue")
+(origin / "flow3" / "issues" / "16.comments.json").write_text(json.dumps([
+    {"author": "u3", "created": "2026-03-03", "body": "Third"},
+    {"author": "u1", "created": "2026-03-01", "body": "First"},
+    {"author": "u2", "created": "2026-03-02", "body": "Second"},
+]))
+c16 = prov.get_issue(16).comments
+bodies = [c.body for c in c16]
+h.test_result("local provider sorts comments by created oldest-first (D10)",
+              bodies == ["First", "Second", "Third"], f"got {bodies}")
+
+# D10: Undated rows keep file order (D10 stable sort)
+(origin / "flow3" / "issues" / "17.md").write_text("# Issue 17\n\nTest issue")
+(origin / "flow3" / "issues" / "17.comments.json").write_text(json.dumps([
+    {"author": "u1", "body": "No date 1"},
+    {"author": "u2", "created": "2026-03-02", "body": "Dated"},
+    {"author": "u3", "body": "No date 2"},
+]))
+c17 = prov.get_issue(17).comments
+bodies17 = [c.body for c in c17]
+h.test_result("undated rows keep file order in stable sort (D10)",
+              bodies17[0] == "No date 1" and bodies17[-1] == "No date 2",
+              f"got {bodies17}")
+
+# D12: GitHub provider raises ProviderError when comments is not a list (D12)
+(origin / "flow3" / "issues" / "18.md").write_text("# Issue 18\n\nTest issue")
+try:
+    # This test cannot run against LocalProvider; it's for GithubProvider
+    # We'll test the error handling when a malformed comments.json is read
+    (origin / "flow3" / "issues" / "18.comments.json").write_text('{"not": "a list"}')
+    prov.get_issue(18)
+    ok = False
+except ProviderError as e:
+    ok = "not a list" in str(e) or "must be" in str(e)
+h.test_result("malformed comments field (non-list dict) raises ProviderError (D12)",
+              ok, "error message should mention list")
+
+# D12: Empty or null comments key is treated as no comments (D12)
+(origin / "flow3" / "issues" / "19.md").write_text("# Issue 19\n\nTest issue")
+(origin / "flow3" / "issues" / "19.comments.json").write_text('null')
+try:
+    c19 = prov.get_issue(19).comments
+    ok = c19 == ()
+except ProviderError:
+    ok = False
+h.test_result("null comments in JSON is treated as no comments (D12)",
+              ok, f"got {c19 if ok else 'error'}")
+
+# D20: Exception chaining - ProviderError includes the underlying error (D20)
+(origin / "flow3" / "issues" / "20.md").write_text("# Issue 20\n\nTest issue")
+(origin / "flow3" / "issues" / "20.comments.json").write_text("{corrupted json")
+err_msg = ""
+try:
+    prov.get_issue(20)
+    ok = False
+except ProviderError as e:
+    # Check that the exception message includes useful context
+    err_msg = str(e)
+    ok = "issue" in err_msg.lower() or "comments" in err_msg.lower()
+h.test_result("ProviderError for corrupted JSON includes context (D20)",
+              ok, ("error: " + err_msg) if err_msg else "ok")
+
+# D7, D8: Type field handling - [1, {"body": "ok"}] should yield valid comments only (D17)
+(origin / "flow3" / "issues" / "21.md").write_text("# Issue 21\n\nTest issue")
+(origin / "flow3" / "issues" / "21.comments.json").write_text(json.dumps([
+    1,  # Non-dict, should be dropped
+    {"author": "valid", "body": "This is valid"}
+]))
+c21 = prov.get_issue(21).comments
+h.test_result("non-dict items in comments array are skipped (D17)",
+              len(c21) == 1 and c21[0].body == "This is valid",
+              f"got {len(c21)} comments")
+
+# D16: Optional comments file format - no comments returns empty tuple (D16)
+(origin / "flow3" / "issues" / "22.md").write_text("# Issue 22\n\nNo comments file")
+c22 = prov.get_issue(22).comments
+h.test_result("missing comments.json file returns empty tuple (D16)",
+              c22 == (), f"got {c22}")
 
 h.summarize_and_exit()

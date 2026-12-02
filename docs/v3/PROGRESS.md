@@ -290,6 +290,42 @@ If this session restarts: read this file first, then continue from the first uni
     so a repo that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
     coupling is deliberate and is revisited if flow3's configuration moves. Issue #448 tracks the per-repo part
     (implemented here); #448 stays open for the machine-wide limit and watchdog.
+51. **The planners read the issue's comments, as comments (2026-11-30, from the human).** The provider
+    returns comments beside the body, oldest first, hidden and empty ones dropped. The driver decides
+    which comments the planners see and how they are framed, in `scripts/flow3/comments.py`; the planners still
+    decide what each shown comment means for the work.
+
+    Trust: a project member is GitHub's owner or collaborator. An organisation member counts only when the repo's
+    flow.yaml sets `comments.trust_org_members: true` (off by default). This follows ADR-0008's 2026-10-30 trust tier.
+
+    Kept from v1 (`scripts/workflow/issue_comments.py`): the `## Superseded Plan` and `## Implementation Plan`
+    markers, copied rather than imported and pinned equal by a test until #579 removes v1. A member's superseded-plan
+    comment hides itself and every older comment; only the newest member implementation plan is shown, labelled
+    "earlier plan", as background.
+
+    Changed on purpose: every comment body is quoted line by line, and each driver header ends in a tag drawn fresh
+    for each read, so a comment cannot forge a header; an earlier plan is background, not the plan; member weight is
+    bounded: a member's comment that narrows scope is still asked as a behaviour question, with the comment quoted as
+    the recommended option, and the auditor checks the same rule.
+
+    Dropped on purpose: v1's scouts; re-reading comments at implement, fix and ship (`say <issue> TEXT` is the
+    channel once the plan is made); acknowledgement tracking.
+
+    Caps: 30 comments per group (members, others) and 6000 characters per comment, with a 30000-character total
+    filled newest-first, members first; each count of hidden comments is shown to the planners. These keep the block
+    well inside a planning prompt.
+
+    The block is read once per flow, saved, and reused on re-entry, so the synthesis and the auditor see the same
+    comments numbered the same. The plan record lists how many were shown and hidden and when they were read.
+
+    Open: "a non-member comment is information only" is still a prompt rule; a driver check that the plan did not
+    follow a non-member comment is a follow-up.
+
+    The router does not get comments, and `Depends on` lines are still read from the body only. Implementers and
+    reviewers work from the plan, so a comment reaches them only through it.
+
+    - #576 (the side-by-side v1/v3 run) should compare comment handling too.
+    - #580 (the rename) should carry comment handling across with the rest.
 
 ## Spend (notional USD, real model calls)
 

@@ -107,6 +107,13 @@ interrupted. A flow holds a lock, so two drivers never run the same flow.
 
 When more than one repo has the same issue number, add `--repo <name>`.
 
+The plan is made from the issue's body and its comments. The body is the ticket. Comments are shown to the
+planners as comments, each with its author and date, and the planners decide which ones change the work. A
+project member is the repo's owner or a collaborator (organisation members too only when flow.yaml sets
+`comments.trust_org_members: true`); a comment from anyone else is treated as information only, which is an
+instruction to the planners, not a technical boundary, so review the plan's comment citations on public repos.
+Comments are read when the plan is made, so a later comment does not reach a running flow: use `say <issue> TEXT`.
+
 ## Seeing what is going on
 
 - `status [--repo R] [--json]`: every flow, its stage, running or not, and today's cost.

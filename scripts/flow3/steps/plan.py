@@ -10,9 +10,10 @@ does not redo it.
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from scripts.flow3 import heal, principles, prompts, questions, record, schemas, voice
+from scripts.flow3 import comments as issue_comments, heal, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
 from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop, StageResult
@@ -137,15 +138,35 @@ def _spec(ctx: Ctx, role: str, prompt: str, label: str, resume: Optional[str] = 
 
 
 # -- inputs and experts -----------------------------------------------------------------------
+# the caps live in scripts/flow3/comments.py (decision 51)
 
-def _inputs(ctx: Ctx) -> Dict[str, str]:
+
+def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
     issue = ctx.provider.get_issue(ctx.issue)
     goal, plist = principles.load_for(ctx)
     text = principles.as_text(goal, plist)
     directions = voice.directions_text(ctx.flow)
+
+    if "comments_block" not in d:
+        trust_members = ctx.cfg.comments_trust_org_members
+        sel = issue_comments.select(issue.comments, trust_org_members=trust_members)
+        tag = issue_comments.new_tag(issue.comments)
+        d["comments_block"] = {
+            "text": issue_comments.render(sel, tag),
+            "tag": tag,
+            "shown": len(sel.shown),
+            "trusted": sum(1 for s in sel.shown if s.trusted),
+            "hidden": {"superseded": sel.superseded, "older_plans": sel.older_plans,
+                       "capped_members": sel.capped_trusted, "capped_others": sel.capped_other},
+            "read_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+
+    block = d["comments_block"]
     return {
         "title": issue.title,
         "body": issue.body,
+        "comments": block["text"],
+        "comments_tag": block["tag"],
         "principles": text or "(no principles recorded)",
         "file_map": common.file_map(ctx.worktree),
         "directions": directions,
@@ -196,8 +217,8 @@ def _run_experts(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     def one(name: str) -> Dict[str, Any]:
         prompt = prompts.render(
             "plan_expert", expert=name, persona=common.persona_text(entries[name]), title=inp["title"],
-            body=inp["body"], principles=inp["principles"], directions=inp["directions"],
-            file_map=inp["file_map"])
+            body=inp["body"], comments=inp["comments"], comments_tag=inp["comments_tag"],
+            principles=inp["principles"], directions=inp["directions"], file_map=inp["file_map"])
         return _output(_call(ctx, _spec(ctx, "plan_expert", prompt, name)), "%s expert" % name)
 
     failure: Optional[BaseException] = None
@@ -253,7 +274,8 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
 
 def _first_synthesis(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     prompt = prompts.render(
-        "plan_synthesis", title=inp["title"], body=inp["body"], principles=inp["principles"],
+        "plan_synthesis", title=inp["title"], body=inp["body"], comments=inp["comments"],
+        comments_tag=inp["comments_tag"], principles=inp["principles"],
         directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d))
     _take(ctx, d, _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis")), "plan synthesis")
 
@@ -330,7 +352,8 @@ def _repair_prompt(notes: str, wanted: List[Dict[str, Any]]) -> str:
 
 def _run_audit(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     prompt = prompts.render(
-        "plan_auditor", title=inp["title"], body=inp["body"], plan=_dumps(d["syn"]["plan"]),
+        "plan_auditor", title=inp["title"], body=inp["body"], comments=inp["comments"],
+        comments_tag=inp["comments_tag"], plan=_dumps(d["syn"]["plan"]),
         answers=_qa_text(d), raised=_raised_text(d), directions=inp["directions"], principles=inp["principles"])
     result = _call(ctx, _spec(ctx, "plan_auditor", prompt, "audit"))
     d["audit"] = _output(result, "plan audit")
@@ -412,6 +435,23 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     sections = _render_plan(plan)
     sections.append(("Advised by", "\n".join(
         "- %s: %s" % (n, "; ".join(d["advice"][n].get("advice") or [])) for n in d["chosen"])))
+
+    comments_block = d.get("comments_block")
+    if comments_block:
+        shown_count = comments_block.get("shown", 0)
+        trusted_count = comments_block.get("trusted", 0)
+        hidden = comments_block.get("hidden") or {}
+        comments_lines = ["Shown to the planners: %d (%d from project members)." % (shown_count, trusted_count)]
+        if any(hidden.get(k, 0) for k in ["superseded", "older_plans", "capped_members", "capped_others"]):
+            comments_lines.append("Not shown: %d before a superseded plan, %d older plans, %d older member comments, %d older other comments."
+                                  % (hidden.get("superseded", 0), hidden.get("older_plans", 0),
+                                     hidden.get("capped_members", 0), hidden.get("capped_others", 0)))
+        comments_lines.append("Read at: %s." % comments_block.get("read_at", "unknown"))
+        comments_lines.append("Comments added after that time do not reach this flow; to tell the flow something, use `say <issue> TEXT`.")
+        sections.append(("Comments", "\n".join(comments_lines)))
+    else:
+        sections.append(("Comments", "Comments were not read."))
+
     gaps = [g for g in audit.get("gaps") or [] if isinstance(g, dict)]
     audit_text = "Verdict: %s\n%s" % (
         audit.get("verdict", "not run"),
@@ -421,8 +461,9 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     sections.append(("Audit", audit_text.rstrip()))
     sections.append(("Questions and how each was answered", _qa_text(d)))
     record.write_step_record(ctx.flow, "plan", sections)
-    record.journal(ctx.flow, "Plan written: %d unit(s), advised by %s; audit %s."
-                   % (len(plan.get("units") or []), ", ".join(d["chosen"]), audit.get("verdict", "not run")))
+    comment_count = comments_block.get("shown", 0) if comments_block else 0
+    record.journal(ctx.flow, "Plan written: %d unit(s), advised by %s; %d comment(s) read; audit %s."
+                   % (len(plan.get("units") or []), ", ".join(d["chosen"]), comment_count, audit.get("verdict", "not run")))
     return StageResult("done", {})
 
 
@@ -433,7 +474,10 @@ def run(ctx: Ctx) -> StageResult:
     d = dict(ctx.flow.data("plan"))
     if d.get("phase") == "done":
         return StageResult("done", {})
-    inp = _inputs(ctx)
+    block_is_new = "comments_block" not in d
+    inp = _inputs(ctx, d)
+    if block_is_new:
+        _save(ctx, d)
 
     if "chosen" not in d:
         d["chosen"] = _choose(ctx, inp)

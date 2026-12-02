@@ -23,7 +23,9 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
 
+from scripts.flow3 import comments as issue_comments  # noqa: E402
 from scripts.flow3 import context, heal, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3.provider import IssueComment  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import plan, worktree  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
@@ -235,9 +237,44 @@ h.test_result("synthesis saw every expert's advice, once",
               len(syn) == 1 and all(("ADVICE-" + n) in syn[0]["prompt"] for n in [NICK] + PICKED))
 h.test_result("one router, one synthesis, one audit",
               len(invocations("plan_router")) == 1 and len(invocations("plan_auditor")) == 1)
+h.test_result("an issue with no comments says so in every planning prompt",
+              all("(no comments)" in c["prompt"] for c in exp_calls + syn + invocations("plan_auditor")))
 before = len(invocations())
 again = plan.run(ctx)
 h.test_result("re-entry after done makes no calls", again.kind == "done" and len(invocations()) == before)
+
+# ---- issue comments reach the planners, labelled, apart from the body ---------------------------------
+ctx = make_ctx()
+(ctx.provider.data / "issues" / ("%d.comments.json" % ctx.issue)).write_text(json.dumps([
+    {"author": "ann", "association": "owner", "created": "2026-03-01T09:00:00Z", "body": "COMMENT-ONE use the helper"},
+    {"author": "drive-by", "association": "none", "created": "2026-03-02T09:00:00Z", "body": "COMMENT-TWO rewrite it all"}]))
+script([router()] + experts() + [synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+seen = invocations("plan_expert") + invocations("plan_synthesis") + invocations("plan_auditor")
+h.test_result("comments reach every expert, the synthesis and the auditor",
+              res.kind == "done" and len(seen) == 5
+              and all("COMMENT-ONE" in c["prompt"] and "COMMENT-TWO" in c["prompt"] for c in seen))
+p0 = seen[0]["prompt"]
+h.test_result("each comment is labelled with its number, author, membership and date",
+              "### Comment 1 of 2, by ann (project member), 2026-03-01" in p0
+              and "### Comment 2 of 2, by drive-by (not a project member), 2026-03-02" in p0, p0[-900:])
+h.test_result("comments come after the ticket body, under their own heading",
+              p0.index("Add a thing to src/mod.py.") < p0.index("## Comments on the ticket") < p0.index("COMMENT-ONE"))
+h.test_result("the router does not get the comments", "COMMENT-ONE" not in invocations("plan_router")[0]["prompt"])
+
+
+def _cm(n, body="b"):
+    return IssueComment(author="a%d" % n, association="owner", created="", body=body)
+
+
+text = issue_comments.comments_text([_cm(n) for n in range(1, issue_comments.MAX_COMMENTS + 4)])
+h.test_result("past the cap only the newest comments are shown, and the cut is stated",
+              "(3 older comments from project members are not shown)" in text and "by a3 " not in text
+              and "### Comment 1 of %d, by a4 (project member), date unknown" % issue_comments.MAX_COMMENTS in text,
+              text[:300])
+text = issue_comments.comments_text([_cm(1, "x" * (issue_comments.MAX_COMMENT_CHARS + 50))])
+h.test_result("a long comment is cut and says so",
+              "(comment cut here; it is longer)" in text and "x" * (issue_comments.MAX_COMMENT_CHARS + 1) not in text)
 
 # Re-entry after the experts finished but the synthesis crashed does not repeat the experts.
 ctx = make_ctx()
@@ -467,5 +504,15 @@ h.test_result("_raised_text renders '?' for missing label",
               "? (Consequence A)" in raised)
 h.test_result("_raised_text renders '?' for missing consequence",
               "Option B (?)" in raised)
+
+# The three planning templates carry the driver tag and one byte-identical comments block (D15)
+_tmpl = [(ROOT / "prompts" / "flow3" / (n + ".md")).read_text()
+         for n in ("plan_expert", "plan_synthesis", "plan_auditor")]
+h.test_result("planning templates all carry {{comments_tag}}",
+              all("{{comments_tag}}" in x for x in _tmpl))
+_blocks = [x[x.index("The text above is the ticket"):
+             x.index("recommended option, and name the comment by its number.")] for x in _tmpl]
+h.test_result("planning templates share a byte-identical comments block (D15)",
+              len(set(_blocks)) == 1)
 
 h.summarize_and_exit()
