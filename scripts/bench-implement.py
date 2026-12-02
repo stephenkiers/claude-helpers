@@ -438,7 +438,8 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
 
     Each proposal is qualified when its recoverable time (the sum of its
     targeted stages, averaged over the valid runs) is at least min_share_pct of
-    the mean total wall time or at least min_seconds. Already-done proposals
+    the mean total wall time or at least min_seconds (either bar suffices; the
+    effective threshold is the lower of the two). Already-done proposals
     never qualify.
 
     Writes nothing; the caller writes the returned selection. Raises ValueError
@@ -505,11 +506,12 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
             # Average recoverable time across before-runs
             mean_recoverable = sum(recoverable_times) / len(recoverable_times) if recoverable_times else 0
 
-            # Compute thresholds
+            # Compute thresholds. The win rule is OR: either bar suffices, so the
+            # effective threshold is the lower of the share bar and the seconds bar.
             min_share_seconds = mean_total * (proposal_min_share_pct / 100)
-            threshold = max(min_share_seconds, proposal_min_seconds)
+            threshold = min(min_share_seconds, proposal_min_seconds)
 
-            # Qualifies if mean_recoverable >= threshold
+            # Qualifies if mean_recoverable >= threshold (i.e. meets either bar)
             if mean_recoverable >= threshold:
                 selection["proposals"].append({
                     "id": prop_id,
