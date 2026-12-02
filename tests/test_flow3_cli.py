@@ -290,4 +290,39 @@ h.test_result("fleet needs a subcommand", call(["fleet"])[0] == 1)
 rc, out, err = call(["fleet", "start", "1>x", "--repo-root", str(proj)])
 h.test_result("fleet start with a bad spec is one error line", rc == 1 and err.count("\n") == 1, err)
 
+# ---- tests-command ----------------------------------------------------------------------------
+tc = make_repo("testscmd")
+rc, out, err = call(["doctor", "--repo-root", str(tc)])
+rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc)])
+h.test_result("tests-command saves the entry, prints the list and keeps the doctor pass",
+              rc == 0 and "*.rs  ->  cargo test -- {names}" in out
+              and repoconfig.load(tc).check_tests_by_pattern == (("*.rs", "cargo test -- {names}"),)
+              and repoconfig.doctor_passed(tc), out + err)
+rc, out, err = call(["tests-command", "*.rs", "cargo test", "--repo-root", str(tc)])
+h.test_result("tests-command with no placeholder is one error line and exit 1",
+              rc == 1 and "{files}" in err and err.count("\n") == 1, err)
+
+# -- tests-command output: migration note, Replaced, the doctor --checks hint -----------
+tc2 = make_repo("testscmd2")
+rc, out, err = call(["doctor", "--repo-root", str(tc2)])
+# First save with one-command migration
+(tc2 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: "bun test {files}"\n')
+subprocess.run(["git", "add", "-A"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+subprocess.run(["git", "commit", "-q", "-m", "one-cmd"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+rc, out, err = call(["doctor", "--repo-root", str(tc2)])
+rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc2)])
+h.test_result("tests-command over a one-command check.tests notes that the old command was kept under *",
+              rc == 0 and "  *.rs  ->  cargo test -- {names}\n  *  ->  bun test {files}\n" in out
+              and "NOTE: the one command was kept under `*` (catch-all)." in out, out)
+h.test_result("tests-command ends by suggesting flow3 doctor --checks",
+              out.rstrip("\n").splitlines()[-1] == "The command has not been run yet. Try `flow3 doctor --checks` "
+              "to validate it, then resume the flow.", out)
+
+rc, out, err = call(["tests-command", "*.rs", "cargo nextest run {names}", "--repo-root", str(tc2)])
+h.test_result("tests-command on a pattern already there says Replaced and has no NOTE",
+              rc == 0 and "Replaced the command for *.rs.\n" in out and "NOTE:" not in out
+              and "  *.rs  ->  cargo nextest run {names}\n  *  ->  bun test {files}\n" in out, out)
+
+
 h.summarize_and_exit()

@@ -142,6 +142,7 @@ Every failure is classified by `heal.py` before anything else happens:
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
 | `unit-shortfall` | an implementer did not finish its unit | retry once on the stronger model with the partial work kept | stop `implement` |
 | `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker |
+| `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
@@ -319,6 +320,11 @@ writes the tests. Blindness is structural: the code is not there to read. The dr
 tests and records their paths as protected. The tests are first run after the last unit, alone
 (section 7.4), so the driver knows by exit code whether they are red.
 
+Before the test author is called, the driver matches every planned spec test file against
+`check.tests` (section 9). When `check.tests` is a mapping and a file matches no pattern, the flow
+stops as `config` with nothing spent, and the stop gives one command per uncovered file kind that
+saves the missing entry. This is a comparison of file names, with no model call. **A catch-all pattern (`*`) matches every file and disables the fit check:** use specific patterns (e.g. `*.ts` / `*.tsx`) to let the fit check stop a spec test of an unmapped kind before any test is written.
+
 ### 7.4 Implement
 
 Units run in order (file-disjoint units may run in parallel in a later version; not now). Each unit
@@ -330,8 +336,10 @@ failure).
 After the last unit the stage runs in this order:
 
 1. **Run the spec tests alone**, with `check.tests` (section 9). The exit code says whether they are red.
-2. **If red, the judge goes first, before any fixer.** The verdict is *code wrong*, *test wrong*, or
-   *spec wrong*. Code wrong: one fixer call with the judge's reason, then the spec tests run again.
+2. **If red, the judge goes first, before any fixer.** The verdict is *code wrong*, *test wrong*,
+   *spec wrong*, or *tests cannot run*. Tests cannot run (no test in the files started: the runner
+   does not handle this kind of file, or the command is wrong): a `config` stop at once, with no
+   fixer and no round spent, because a red that came from the command says nothing about the code. Code wrong: one fixer call with the judge's reason, then the spec tests run again.
    Test wrong, and the edit tightens or corrects without weakening: the judge's edit is applied and
    recorded, then the spec tests run again. Test wrong and the edit weakens or removes an assertion,
    or spec wrong: a `risk` question to the human, leading with the risk. There are at most two judge
@@ -473,6 +481,14 @@ models: {}                   # overrides for the table in section 7
 - `check.tests` lets the driver run a flow's own spec tests alone and know by exit code whether they
   are red. `doctor` notes when the key is missing and, under `doctor --checks`, runs the command once with `{files}`
   blank (a missing program shows as exit 127); without `--checks` it prints a skip note, not a warning.
+- `check.tests` is one command, or a mapping from a file pattern to a command for a repo with tests
+  in more than one language. The first pattern that matches a spec test file gives its command.
+  `{files}` becomes the file paths and `{names}` the files' names without the extension, for a
+  runner that selects tests by name. With one command the driver cannot tell that a file is in a
+  language the command does not run, so `doctor` prints a note recommending the mapping.
+  **A catch-all pattern (`*`) matches every file and disables the fit check:** section 7.3 details the effect and recommends specific patterns.
+  `flow3 tests-command PATTERN COMMAND` adds or replaces one entry, keeps the rest of the file, and
+  keeps an existing doctor pass.
 - `questions.trust` is `low` or `normal` (default `low`); section 6 says what it changes.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
   untouched base, and dry-runs the merge procedure as far as it safely can. A repo that fails doctor
