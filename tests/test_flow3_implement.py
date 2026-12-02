@@ -895,14 +895,14 @@ h.test_result("after the command is fixed a resume re-enters the last unit, meas
               res.kind == "done" and labels(b) == ["unit-u1"] and b.flow.data("implement")["rounds"] == 0,
               "%s %s" % (res.kind, labels(b)))
 
-# -- D3: human directions reach the judge prompt --------------------------------------------------
+# -- human directions reach the judge prompt -----------------------------------------------------
 b = mkbox("i-directions", mkplan(two=False))
 b.flow.set("directions", [{"text": "Keep the fix minimal"}, {"text": "Prefer the simpler implementation"}])
 b.spec_results("fail", "fail", "pass")
 b.script([w("unit-u1", "src/a.py"), judge("code_wrong", "f returns 1"), w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
 res = implement.run(b.ctx)
 judge_launch = next((x for x in b.launches() if x["role"] == "judge"), None)
-h.test_result("D3: human directions appear in the judge prompt",
+h.test_result("human directions appear in the judge prompt",
               judge_launch is not None and "Keep the fix minimal" in judge_launch["prompt"]
               and "Prefer the simpler implementation" in judge_launch["prompt"],
               str(judge_launch["prompt"] if judge_launch else "no judge launch"))
@@ -928,7 +928,7 @@ stop = expect_stop(lambda: work.run_spec_tests(b.ctx, ["tests/test_a.py", "crate
 h.test_result("measuring a file with no command is a config stop, never a silent skip",
               stop is not None and "crate/a_test.rs" in stop.reason, str(stop))
 
-# -- D6: red group first, verify files and command -----------
+# -- a red group measured first is not masked by a later green group -----------
 b6 = mkbox("i-grouped-red-first", mkplan(two=False))
 spec_cmd6 = str(b6.ctx.cfg.check_tests)
 b6.ctx.cfg = dataclasses.replace(b6.ctx.cfg, check_tests=None, check_tests_by_pattern=(
@@ -936,9 +936,9 @@ b6.ctx.cfg = dataclasses.replace(b6.ctx.cfg, check_tests=None, check_tests_by_pa
 # Red Rust group first, then green Python group
 b6.spec_results("fail", "fail", "pass")
 run6 = work.run_spec_tests(b6.ctx, ["crate/a_test.rs", "tests/test_a.py"])
-h.test_result("D6: red group first returns that group's result, not green masking it",
+h.test_result("a red group run first makes the result red even when a later group is green",
               not run6.ok and len(b6.spec_runs()) == 2, "%s %s" % (run6.ok, b6.spec_runs()))
-h.test_result("D6: the returned command is from the red group",
+h.test_result("the result carries the red group's command",
               "a_test" in run6.command, run6.command)
 
 if __name__ == "__main__":

@@ -302,7 +302,7 @@ rc, out, err = call(["tests-command", "*.rs", "cargo test", "--repo-root", str(t
 h.test_result("tests-command with no placeholder is one error line and exit 1",
               rc == 1 and "{files}" in err and err.count("\n") == 1, err)
 
-# -- D12: tests-command output messages -----------
+# -- tests-command output: migration note, Replaced, the doctor --checks hint -----------
 tc2 = make_repo("testscmd2")
 rc, out, err = call(["doctor", "--repo-root", str(tc2)])
 # First save with one-command migration
@@ -312,16 +312,15 @@ subprocess.run(["git", "commit", "-q", "-m", "one-cmd"], cwd=str(tc2), check=Tru
 subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 rc, out, err = call(["doctor", "--repo-root", str(tc2)])
 rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc2)])
-h.test_result("D12: tests-command on migration prints NOTE that old command kept under *",
+h.test_result("tests-command over a one-command check.tests notes that the old command was kept under *",
               rc == 0 and "  *.rs  ->  cargo test -- {names}\n  *  ->  bun test {files}\n" in out
               and "NOTE: the one command was kept under `*` (catch-all)." in out, out)
-h.test_result("D12: tests-command ends by suggesting flow3 doctor --checks",
+h.test_result("tests-command ends by suggesting flow3 doctor --checks",
               out.rstrip("\n").splitlines()[-1] == "The command has not been run yet. Try `flow3 doctor --checks` "
               "to validate it, then resume the flow.", out)
 
-# -- D12: tests-command on existing pattern says Replaced -----------
 rc, out, err = call(["tests-command", "*.rs", "cargo nextest run {names}", "--repo-root", str(tc2)])
-h.test_result("D12: tests-command says Replaced when pattern exists",
+h.test_result("tests-command on a pattern already there says Replaced and has no NOTE",
               rc == 0 and "Replaced the command for *.rs.\n" in out and "NOTE:" not in out
               and "  *.rs  ->  cargo nextest run {names}\n  *  ->  bun test {files}\n" in out, out)
 
