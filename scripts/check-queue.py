@@ -4,16 +4,24 @@
 Usage:
   check-queue.py run [--max N] [--label TEXT] -- <command...>
   check-queue.py status [--all]
+  check-queue.py limit [N]
 
 run     waits for a turn in the queue of the repo containing the current directory, then runs the
         command with CLAUDE_CHECK_QUEUE_HELD set and exits with the command's exit code. One command
         argument is run through the shell; several are executed directly. --max overrides the
-        repo's limit. Without a limit (none configured) the command simply runs. Ctrl-C and SIGTERM
-        remove the ticket and are passed on to the child.
+        repo's limit. Ctrl-C and SIGTERM remove the ticket and are passed on to the child.
 status  lists what is running and waiting for this repo, or for every repo with --all.
+limit   with no N, prints the effective concurrency limit for this repo and where it comes from.
+        With N (an integer >= 0), writes check.max_concurrent=N into the repo's .repo.json and then
+        prints the effective limit, so a value shadowed by env or flow.yaml is visible.
+
+The limit defaults to 1 when nothing is configured. Precedence, highest first: the CLAUDE_CHECK_MAX_CONCURRENT
+environment variable, then check.max_concurrent in flow.yaml, then the repo's .repo.json, then the default of 1.
+A limit of 0 is the opt-out: the queue is bypassed and the command runs at once.
 
 Exit codes: the command's own for run (130 or 143 when stopped by a signal while waiting); 0 for
-status; 2 for a usage error.
+status and limit; 2 for a usage error, or for limit when N is invalid, the repo has no origin remote,
+or the existing .repo.json does not parse.
 """
 
 import argparse
@@ -104,6 +112,31 @@ def _age(seconds: float) -> str:
     return "%ds" % seconds
 
 
+def _limit(args: argparse.Namespace) -> int:
+    """Show the effective limit, or write the per-repo limit when a value is given."""
+    cwd = Path.cwd()
+    if args.value is None:
+        resolved = check_queue.resolve_limit(cwd)
+        print("limit %d (from %s)" % (resolved.value, resolved.source))
+        return 0
+    try:
+        n = int(args.value)
+    except ValueError:
+        n = -1
+    if n < 0:
+        print("check-queue.py limit: N must be an integer >= 0", file=sys.stderr)
+        return 2
+    try:
+        path = check_queue.write_repo_limit(cwd, n)
+    except ValueError as exc:
+        print("check-queue.py limit: %s" % exc, file=sys.stderr)
+        return 2
+    print("wrote %s" % path)
+    resolved = check_queue.resolve_limit(cwd)
+    print("limit %d (from %s)" % (resolved.value, resolved.source))
+    return 0
+
+
 def _status(args: argparse.Namespace) -> int:
     """Print the running and waiting tickets."""
     data = check_queue.status(None if args.all else Path.cwd())
@@ -112,7 +145,9 @@ def _status(args: argparse.Namespace) -> int:
         return 0
     now = time.time()
     for key, groups in sorted(data.items()):
-        print(key)
+        first = (groups["running"] or groups["waiting"] or [{}])[0]
+        repo = first.get("repo") or "-"
+        print("%s  (%s)" % (key, repo))
         for kind in ("running", "waiting"):
             for i, t in enumerate(groups[kind], 1):
                 enq = t.get("enqueued")
@@ -133,8 +168,14 @@ def main(argv: List[str]) -> int:
     run.add_argument("command", nargs=argparse.REMAINDER)
     st = sub.add_parser("status")
     st.add_argument("--all", action="store_true")
+    lim = sub.add_parser("limit")
+    lim.add_argument("value", nargs="?", default=None)
     args = parser.parse_args(argv)
-    return _run(args) if args.cmd == "run" else _status(args)
+    if args.cmd == "run":
+        return _run(args)
+    if args.cmd == "limit":
+        return _limit(args)
+    return _status(args)
 
 
 if __name__ == "__main__":
