@@ -40,18 +40,22 @@ python3 scripts/bench-implement.py run \
   --out <dir>
 ```
 
-- `--tooling-sha`: The SHA of the code being tested (e.g., from your branch HEAD)
+- `--tooling-sha`: The full 40-character SHA of the code being tested (e.g., from your branch HEAD)
 - `--batch`: Either `before` (baseline) or `after` (candidate implementation)
 - `--runs`: Number of runs to perform (suggested 2 for initial testing)
 - `--out`: Output directory for run records (created if missing)
 
+The `before` batch uses a SHA that contains this PR's stage markers, so "before" means "before the optimizations", not "before the PR". Run records missing any stage targeted by `proposals.json` are invalid. Metric keys such as `ledger_calls_seconds` are not stages and are not required.
+
+The `run` subcommand is not implemented yet: it validates the fixture and arguments, then exits non-zero without executing any runs.
+
 ### Select runs for reporting
 
 ```bash
-python3 scripts/bench-implement.py select --before <dir>
+python3 scripts/bench-implement.py select --before <dir> [--proposals <path>]
 ```
 
-Reads `proposals.json` and the valid before-runs and writes `selection.json`. Each candidate is listed as `qualifies` or `does-not-qualify`, with the numbers and the rule applied (recoverable time, averaged over the valid before-runs, is at least `min_share_pct` of mean total wall time or at least `min_seconds`).
+`--proposals` defaults to `proposals.json` in this fixture directory (`benchmarks/implement-with-haiku/`), not the current directory. Reads `proposals.json` and the valid before-runs and writes `selection.json`. Each candidate is listed as `qualifies` or `does-not-qualify`, with the numbers and the rule applied (recoverable time, averaged over the valid before-runs, is at least `min_share_pct` of mean total wall time or at least `min_seconds`).
 
 ### Generate a report
 

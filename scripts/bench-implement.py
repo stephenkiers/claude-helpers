@@ -4,15 +4,57 @@ Unattended sequential benchmark runner for /implement-with-haiku.
 
 Records job count, load, machine spec, and per-stage/per-agent timing
 from telemetry. Two runs per side (before/after) on fresh worktrees.
+
+The "before" batch must run at a SHA that contains this PR's stage markers,
+so "before" means "before the optimizations", not "before the PR".
 """
 
 import argparse
 import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+
+SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+
+# Metric keys named in proposals.json 'stages' that are not stage names.
+METRIC_NAMES = frozenset({"ledger_calls_seconds", "serial_test_loop_seconds", "judge_opus_count"})
+
+
+def default_fixture_dir() -> Path:
+    """Return the benchmark fixture directory, resolved relative to this script."""
+    return Path(__file__).resolve().parent.parent / "benchmarks" / "implement-with-haiku"
+
+
+def default_proposals_path() -> Path:
+    """Return the default proposals.json location (inside the fixture directory)."""
+    return default_fixture_dir() / "proposals.json"
+
+
+def is_sha(value: Any) -> bool:
+    """Return True if value is exactly 40 lowercase hex characters."""
+    return isinstance(value, str) and SHA_PATTERN.match(value) is not None
+
+
+def is_int(value: Any) -> bool:
+    """Return True for ints, rejecting bool (a subclass of int)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _git_ok(repo: Path, args: List[str]) -> bool:
+    """Run a git command in repo with an argument list; True if it exits 0."""
+    result = subprocess.run(
+        ["git", "-C", str(repo)] + args,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return result.returncode == 0
 
 
 def verify_fixture(fixture_dir: Path, repo: Path) -> Dict[str, Any]:
@@ -21,6 +63,7 @@ def verify_fixture(fixture_dir: Path, repo: Path) -> Dict[str, Any]:
     Raises ValueError with substrings:
     - "plan_sha256 mismatch" if plan.md SHA256 doesn't match
     - "base_sha not found" if base_sha cannot be resolved in git
+    - "base_sha is not a 40-character SHA" if base_sha is malformed
     """
     fixture_path = fixture_dir / "fixture.json"
     plan_path = fixture_dir / "plan.md"
@@ -30,6 +73,9 @@ def verify_fixture(fixture_dir: Path, repo: Path) -> Dict[str, Any]:
 
     with open(fixture_path) as f:
         fixture = json.load(f)
+
+    if not isinstance(fixture, dict):
+        raise ValueError("fixture.json must contain a JSON object")
 
     # Verify required keys
     for key in ("fixture_version", "base_sha", "plan_sha256", "expected_units", "target_config"):
@@ -51,13 +97,14 @@ def verify_fixture(fixture_dir: Path, repo: Path) -> Dict[str, Any]:
             f"plan_sha256 mismatch: expected {expected_sha}, got {actual_sha}"
         )
 
-    # Verify base_sha resolves in git
-    result = os.system(
-        f"cd {repo} && git rev-parse {fixture['base_sha']} > /dev/null 2>&1"
-    )
-    if result != 0:
+    # Verify base_sha is a full SHA and resolves in git
+    base_sha = fixture["base_sha"]
+    if not is_sha(base_sha):
+        raise ValueError(f"base_sha is not a 40-character SHA: {base_sha!r}")
+
+    if not _git_ok(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{base_sha}^{{commit}}"]):
         raise ValueError(
-            f"base_sha not found: {fixture['base_sha']} does not resolve in git"
+            f"base_sha not found: {base_sha} does not resolve in git"
         )
 
     return fixture
@@ -69,54 +116,73 @@ def check_preconditions(
     batch: str,
     tooling_sha: str,
 ) -> None:
-    """Check preconditions: lock, processes, install, proposals.json.
+    """Check preconditions that do not need the benchmark lock: proposals.json.
+
+    The caller holds the benchmark lock (see bench_lock) around this check.
 
     Raises ValueError with substrings:
-    - "proposals.json" if batch is "before" and proposals.json is not committed
-    - "proposals.json" if batch is not "before" and proposals.json is missing/uncommitted
+    - "proposals.json" if proposals.json is missing or not committed
+    - "tooling_sha" if tooling_sha is not a 40-character SHA
     """
-    bench_dir = Path.home() / ".claude" / "bench"
+    if not is_sha(tooling_sha):
+        raise ValueError(f"tooling_sha is not a 40-character SHA: {tooling_sha!r}")
+
+    proposals_path = fixture_dir / "proposals.json"
+
+    if not proposals_path.exists():
+        if batch == "before":
+            raise ValueError("proposals.json not found for 'before' batch")
+        raise ValueError("proposals.json not found")
+
+    # Committed-ness is checked against the git repo that holds the fixture
+    if not _git_ok(fixture_dir, ["ls-files", "--error-unmatch", "--", proposals_path.name]):
+        if batch == "before":
+            raise ValueError("proposals.json not committed for 'before' batch")
+        raise ValueError("proposals.json must be committed")
+
+
+@contextmanager
+def bench_lock(bench_dir: Optional[Path] = None) -> Iterator[Path]:
+    """Hold the exclusive benchmark lock for the duration of the block.
+
+    The lock file records the owning PID and is removed on exit, even when
+    the block raises. Raises ValueError if another run holds the lock.
+    """
+    if bench_dir is None:
+        bench_dir = Path.home() / ".claude" / "bench"
     bench_dir.mkdir(parents=True, exist_ok=True)
 
     lock_path = bench_dir / "bench.lock"
 
-    # Try to acquire exclusive lock
     try:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-        os.close(fd)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
-        raise ValueError("Another bench run is in progress (lock held)")
+        raise ValueError(f"Another bench run is in progress (lock held: {lock_path})")
 
-    # Check if any other claude processes are running
-    # (This is a simplified check; in production use scripts/workflow/procs.py)
-    ps_result = os.system("pgrep -f 'claude' > /dev/null 2>&1")
-    if ps_result == 0:
-        # Claude processes may be running - in production check more carefully
-        pass
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(f"{os.getpid()}\n")
+        yield lock_path
+    finally:
+        try:
+            os.unlink(str(lock_path))
+        except FileNotFoundError:
+            pass
 
-    # Verify proposals.json exists and is committed for "before" batches
-    proposals_path = repo / "proposals.json"
 
-    if batch == "before":
-        if not proposals_path.exists():
-            raise ValueError("proposals.json not found for 'before' batch")
+def stage_names_from_proposals(proposals: Dict[str, Any]) -> List[str]:
+    """Return the sorted real stage names targeted by non-already-done proposals.
 
-        # Check if committed (simplified - git ls-files would verify)
-        git_result = os.system(
-            f"cd {repo} && git ls-files --error-unmatch proposals.json > /dev/null 2>&1"
-        )
-        if git_result != 0:
-            raise ValueError("proposals.json not committed for 'before' batch")
-    else:
-        # For "after" batch, proposals.json must also be present and committed
-        if not proposals_path.exists():
-            raise ValueError("proposals.json not found")
-
-        git_result = os.system(
-            f"cd {repo} && git ls-files --error-unmatch proposals.json > /dev/null 2>&1"
-        )
-        if git_result != 0:
-            raise ValueError("proposals.json must be committed")
+    Metric names (see METRIC_NAMES) are excluded: they are not stages.
+    """
+    names: Set[str] = set()
+    for proposal in proposals.get("proposals", []):
+        if proposal.get("status") == "already-done":
+            continue
+        for name in proposal.get("stages", []):
+            if name not in METRIC_NAMES:
+                names.add(name)
+    return sorted(names)
 
 
 def build_run_record(
@@ -133,8 +199,10 @@ def build_run_record(
 ) -> Dict[str, Any]:
     """Build a run record from telemetry events and session data.
 
-    Reads stage.begin/stage.end and agent.begin/agent.end events from telemetry.
-    Computes per-stage and per-agent elapsed times.
+    Stage and agent timings are read from telemetry (stage.begin/stage.end and
+    agent.begin/agent.end events). Telemetry parsing is not implemented yet, so
+    stages stay empty and the record is marked invalid rather than reporting
+    missing stages as zero seconds.
     """
     record: Dict[str, Any] = {
         "tooling_sha": tooling_sha,
@@ -152,6 +220,7 @@ def build_run_record(
         "ledger_calls": {"count": 0, "seconds": 0},
         "serial_test_loop_seconds": 0,
         "judge_opus_count": 0,
+        "telemetry_path": str(telemetry_path),
         "valid": actual_units == expected_units and outcome == "success",
         "invalid_reasons": [],
     }
@@ -165,14 +234,22 @@ def build_run_record(
         record["valid"] = False
         record["invalid_reasons"].append(f"outcome: {outcome}")
 
-    # Parse telemetry events (simplified - in production would read events.jsonl)
-    # For now, record would be populated by reading actual telemetry
+    # No stage telemetry was parsed, so the record cannot support timing comparisons
+    if not record["stages"]:
+        record["valid"] = False
+        record["invalid_reasons"].append("no stage telemetry recorded")
 
     return record
 
 
-def validate_record(record: Dict[str, Any]) -> Tuple[bool, List[str]]:
-    """Validate a run record for required keys.
+def validate_record(
+    record: Dict[str, Any],
+    required_stages: Optional[List[str]] = None,
+) -> Tuple[bool, List[str]]:
+    """Validate a run record for required keys and required proposal stages.
+
+    required_stages defaults to the stage names targeted by the default
+    proposals.json. A record missing any of them is invalid.
 
     Returns (is_valid, reasons) where reasons is a list of validation errors.
     """
@@ -190,13 +267,25 @@ def validate_record(record: Dict[str, Any]) -> Tuple[bool, List[str]]:
         "valid": bool,
     }
 
+    if required_stages is None:
+        required_stages = stage_names_from_proposals(load_proposals(default_proposals_path()))
+
     reasons = []
 
     for key, key_type in required_keys.items():
         if key not in record:
             reasons.append(f"missing key: {key}")
+        elif key_type is int:
+            if not is_int(record[key]):
+                reasons.append(f"{key} has wrong type: {type(record[key]).__name__}, expected int")
         elif not isinstance(record[key], key_type):
             reasons.append(f"{key} has wrong type: {type(record[key]).__name__}, expected {key_type.__name__}")
+
+    stages = record.get("stages")
+    if isinstance(stages, dict):
+        for stage_name in required_stages:
+            if stage_name not in stages:
+                reasons.append(f"missing stage: {stage_name}")
 
     # Check unit count validity
     if record.get("units") != record.get("expected_units"):
@@ -206,35 +295,82 @@ def validate_record(record: Dict[str, Any]) -> Tuple[bool, List[str]]:
     return len(reasons) == 0, reasons
 
 
-def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
-    """Read proposals.json and before runs, write selection.json.
-
-    Qualifies candidates based on min_share_pct and min_seconds.
-    Exits non-zero if fewer than 2 valid before-runs.
-    """
+def load_proposals(proposals_path: Path) -> Dict[str, Any]:
+    """Load proposals.json, raising ValueError on a missing file or bad content."""
     if not proposals_path.exists():
-        raise ValueError("proposals.json not found")
+        raise ValueError(f"proposals.json not found at {proposals_path}")
 
-    with open(proposals_path) as f:
-        proposals = json.load(f)
+    try:
+        with open(proposals_path) as f:
+            proposals = json.load(f)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"proposals.json is not valid JSON ({proposals_path}): {e}")
 
-    # Read before-run records
-    before_runs: List[Dict[str, Any]] = []
-    if before_dir.exists():
-        for file_path in sorted(before_dir.glob("before-*.json")):
+    if not isinstance(proposals, dict):
+        raise ValueError(f"proposals.json must contain a JSON object: {proposals_path}")
+    return proposals
+
+
+def load_run_files(run_dir: Path, pattern: str) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
+    """Read run records matching pattern in run_dir, sorted by file name.
+
+    Returns (path, record) pairs. A file that is unreadable, malformed JSON, or
+    not a JSON object yields (path, None) instead of raising.
+    """
+    entries: List[Tuple[str, Optional[Dict[str, Any]]]] = []
+    if not run_dir.exists():
+        return entries
+
+    for file_path in sorted(run_dir.glob(pattern)):
+        try:
             with open(file_path) as f:
                 run = json.load(f)
-                if run.get("valid"):
-                    before_runs.append(run)
+        except (OSError, ValueError):
+            entries.append((str(file_path), None))
+            continue
+        entries.append((str(file_path), run if isinstance(run, dict) else None))
+    return entries
+
+
+def _valid_runs(run_dir: Path, pattern: str) -> List[Dict[str, Any]]:
+    """Return the records in run_dir whose own 'valid' field is true."""
+    return [
+        run for _, run in load_run_files(run_dir, pattern)
+        if run is not None and run.get("valid") is True
+    ]
+
+
+def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
+    """Qualify proposals against the valid before-runs.
+
+    Reads proposals.json and the before-*.json run records in before_dir.
+    Only runs whose own "valid" field is true are used; this function does not
+    re-validate records. Malformed run files count as invalid. Stage names in
+    records are not required to match proposal names; a targeted stage missing
+    from a run contributes 0 seconds to that run's recoverable time.
+
+    Each proposal is qualified when its recoverable time (the sum of its
+    targeted stages, averaged over the valid runs) is at least min_share_pct of
+    the mean total wall time or at least min_seconds. Already-done proposals
+    never qualify.
+
+    Writes nothing; the caller writes the returned selection. Raises ValueError
+    if fewer than two valid before-runs exist, naming the invalid files.
+    """
+    proposals = load_proposals(proposals_path)
+
+    entries = load_run_files(before_dir, "before-*.json")
+    before_runs = _valid_runs(before_dir, "before-*.json")
+    invalid_paths = [
+        path for path, run in entries
+        if run is None or run.get("valid") is not True
+    ]
 
     if len(before_runs) < 2:
-        invalid_runs = []
-        for file_path in sorted(before_dir.glob("before-*.json")):
-            with open(file_path) as f:
-                run = json.load(f)
-                if not run.get("valid"):
-                    invalid_runs.append(str(file_path))
-        raise ValueError(f"fewer than 2 valid before-runs: {', '.join(invalid_runs)}")
+        raise ValueError(
+            f"fewer than 2 valid before-runs (found {len(before_runs)} valid): "
+            f"{', '.join(invalid_paths)}"
+        )
 
     # Build selection based on proposals
     defaults = proposals.get("defaults", {"min_share_pct": 5, "min_seconds": 180})
@@ -310,20 +446,13 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
 
 
 def report(before_dir: Path, after_dir: Path) -> Dict[str, Any]:
-    """Compare before and after run records, compute deltas and verdicts."""
-    # Read before runs
-    before_runs: List[Dict[str, Any]] = []
-    if before_dir.exists():
-        for file_path in sorted(before_dir.glob("before-*.json")):
-            with open(file_path) as f:
-                before_runs.append(json.load(f))
+    """Compare valid before and after run records, compute deltas and verdicts.
 
-    # Read after runs
-    after_runs: List[Dict[str, Any]] = []
-    if after_dir.exists():
-        for file_path in sorted(after_dir.glob("after-*.json")):
-            with open(file_path) as f:
-                after_runs.append(json.load(f))
+    Only runs whose "valid" field is true are included. A stage missing from a
+    run is absent for that run (it is not counted as 0 seconds).
+    """
+    before_runs = _valid_runs(before_dir, "before-*.json")
+    after_runs = _valid_runs(after_dir, "after-*.json")
 
     # Compute statistics per stage
     report_data: Dict[str, Any] = {
@@ -334,22 +463,24 @@ def report(before_dir: Path, after_dir: Path) -> Dict[str, Any]:
         ],
     }
 
+    def stage_values(runs: List[Dict[str, Any]], name: str) -> List[float]:
+        values = []
+        for run in runs:
+            stages = run.get("stages", {})
+            if isinstance(stages, dict) and name in stages:
+                values.append(stages[name])
+        return values
+
     # Collect all stage names
-    all_stages = set()
+    all_stages: Set[str] = set()
     for run in before_runs + after_runs:
-        all_stages.update(run.get("stages", {}).keys())
+        stages = run.get("stages", {})
+        if isinstance(stages, dict):
+            all_stages.update(stages.keys())
 
     for stage_name in sorted(all_stages):
-        before_values = [
-            run.get("stages", {}).get(stage_name, 0)
-            for run in before_runs
-            if isinstance(run.get("stages", {}), dict)
-        ]
-        after_values = [
-            run.get("stages", {}).get(stage_name, 0)
-            for run in after_runs
-            if isinstance(run.get("stages", {}), dict)
-        ]
+        before_values = stage_values(before_runs, stage_name)
+        after_values = stage_values(after_runs, stage_name)
 
         if not before_values or not after_values:
             continue
@@ -391,8 +522,8 @@ def main() -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # run command
-    run_parser = subparsers.add_parser("run", help="Run benchmark")
-    run_parser.add_argument("--tooling-sha", required=True, help="Git SHA of tooling to test")
+    run_parser = subparsers.add_parser("run", help="Run benchmark (not implemented yet; exits non-zero)")
+    run_parser.add_argument("--tooling-sha", required=True, help="Full 40-character git SHA of tooling to test")
     run_parser.add_argument("--batch", required=True, choices=["before", "after"], help="Batch type")
     run_parser.add_argument("--runs", type=int, default=2, help="Number of runs")
     run_parser.add_argument("--out", type=Path, required=True, help="Output directory")
@@ -400,6 +531,12 @@ def main() -> int:
     # select command
     select_parser = subparsers.add_parser("select", help="Select candidates from proposals")
     select_parser.add_argument("--before", type=Path, required=True, help="Before runs directory")
+    select_parser.add_argument(
+        "--proposals",
+        type=Path,
+        default=None,
+        help="Path to proposals.json (default: benchmarks/implement-with-haiku/proposals.json in this checkout)",
+    )
 
     # report command
     report_parser = subparsers.add_parser("report", help="Report on before/after results")
@@ -410,33 +547,34 @@ def main() -> int:
 
     try:
         if args.command == "run":
-            # Create output directory
-            args.out.mkdir(parents=True, exist_ok=True)
-
-            # Determine repo root (fixture should be relative to repo)
             repo_root = Path.cwd()
-            fixture_dir = repo_root / "benchmarks" / "implement-with-haiku"
+            fixture_dir = default_fixture_dir()
 
-            # Verify fixture
+            # Cheap checks first: fixture, tooling SHA, proposals.json
             fixture = verify_fixture(fixture_dir, repo_root)
+            if not is_sha(args.tooling_sha):
+                raise ValueError(f"--tooling-sha is not a 40-character SHA: {args.tooling_sha!r}")
 
-            # Check preconditions
-            check_preconditions(fixture_dir, repo_root, args.batch, args.tooling_sha)
+            # Only now take the lock; it is released when the block exits
+            with bench_lock():
+                check_preconditions(fixture_dir, repo_root, args.batch, args.tooling_sha)
 
-            # Verify fixture version consistency with output directory
-            fixture_version = fixture.get("fixture_version", 1)
-            print(f"Running {args.runs} benchmark runs for {args.batch} batch (fixture v{fixture_version})")
+                fixture_version = fixture.get("fixture_version", 1)
+                print(f"Preparing {args.runs} benchmark runs for {args.batch} batch (fixture v{fixture_version})")
 
-            # In a real implementation, would:
-            # 1. Create fresh worktree at base_sha
-            # 2. Run /implement-with-haiku with claude CLI
-            # 3. Wait for process
-            # 4. Read telemetry events
-            # 5. Build and validate record
-            # 6. Write to output file
+                # Not built yet. The planned steps are:
+                # 1. Create fresh worktree at base_sha
+                # 2. Run /implement-with-haiku with claude CLI
+                # 3. Wait for process
+                # 4. Read telemetry events
+                # 5. Build and validate record
+                # 6. Write to output file
+                raise NotImplementedError(
+                    "run is not implemented yet; no benchmark runs were executed"
+                )
 
         elif args.command == "select":
-            proposals_path = Path.cwd() / "proposals.json"
+            proposals_path = args.proposals if args.proposals is not None else default_proposals_path()
             selection = select(args.before, proposals_path)
 
             selection_path = args.before / "selection.json"
@@ -464,11 +602,11 @@ def main() -> int:
 
         return 0
 
-    except ValueError as e:
+    except NotImplementedError as e:
         print(f"Error: {str(e)}", file=sys.stderr)
-        return 1
-    except Exception as e:
-        print(f"Unexpected error: {str(e)}", file=sys.stderr)
+        return 2
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        print(f"Error: {str(e)}", file=sys.stderr)
         return 1
 
 
