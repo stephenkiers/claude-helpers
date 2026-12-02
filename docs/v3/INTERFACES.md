@@ -258,7 +258,9 @@ def for_repo(repo_root: Path, cfg: RepoConfig) -> Provider
 
 The `local` provider keeps its data inside the bare remote that `origin` points at:
 `<origin>/flow3/issues/<n>.md` (first line `# <title>`, then the body; a line `Depends on: #4, #5`
-names dependencies; a file `<n>.closed` marks it closed) and `<origin>/flow3/prs/<n>.json`.
+names dependencies; a file `<n>.closed` marks it closed), optionally `<origin>/flow3/issues/<n>.comments.json`
+(a JSON list of objects with `author`, `association`, `created` and `body`; a missing `association` means `owner`;
+comments are read oldest first by `created`), and `<origin>/flow3/prs/<n>.json`.
 
 ## principles.py
 

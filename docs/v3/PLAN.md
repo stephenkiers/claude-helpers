@@ -295,7 +295,8 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
 ### 7.2 Plan
 
 1. The driver reads the issue, the principles, and a file map. The issue's comments are read too and handed
-   to the experts, the synthesis and the auditor as comments, apart from the body (decision 51).
+   to the experts, the synthesis and the auditor as comments, apart from the body (decision 51); the driver picks and
+   quotes them (scripts/flow3/comments.py).
 2. Three to five experts are chosen from reviewers whose `contexts.plan` is set in
    `reviewers/index.yaml`: North Star Nick always, the rest by one routing call. Each runs isolated,
    in parallel, read-only, and returns structured advice, risks, and questions.
