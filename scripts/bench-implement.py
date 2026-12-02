@@ -26,6 +26,10 @@ SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 METRIC_NAMES = frozenset({"ledger_calls_seconds", "serial_test_loop_seconds", "judge_opus_count"})
 
 
+class RunNotBuiltError(Exception):
+    """Raised when the `run` subcommand is invoked before it has been built."""
+
+
 def default_fixture_dir() -> Path:
     """Return the benchmark fixture directory, resolved relative to this script."""
     return Path(__file__).resolve().parent.parent / "benchmarks" / "implement-with-haiku"
@@ -569,7 +573,7 @@ def main() -> int:
                 # 4. Read telemetry events
                 # 5. Build and validate record
                 # 6. Write to output file
-                raise NotImplementedError(
+                raise RunNotBuiltError(
                     "run is not implemented yet; no benchmark runs were executed"
                 )
 
@@ -602,7 +606,7 @@ def main() -> int:
 
         return 0
 
-    except NotImplementedError as e:
+    except RunNotBuiltError as e:
         print(f"Error: {str(e)}", file=sys.stderr)
         return 2
     except (ValueError, OSError, subprocess.SubprocessError) as e:
