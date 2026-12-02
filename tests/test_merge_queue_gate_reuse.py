@@ -74,6 +74,11 @@ from workflow.merge_queue import (
 )
 from workflow.models import CHECK_RECORD_SCHEMA_VERSION, CheckRecord, FullKey, MinimumKey
 
+# Drop any ambient check-queue setting (a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn a
+# merge gate holds): these tests assume no limit unless they set one themselves.
+for _key in [k for k in os.environ if k.startswith("CLAUDE_CHECK_")]:
+    del os.environ[_key]
+
 h = Harness("MERGE QUEUE GATE REUSE TEST SUITE")
 test_result = h.test_result
 
@@ -1161,3 +1166,4 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print()
 h.summarize_and_exit()
+

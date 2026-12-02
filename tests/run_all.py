@@ -46,11 +46,17 @@ SERIAL_ONLY = frozenset({"test_flow_guard_fail_closed.py", "test_fleet.py", "tes
 SUITE_TIMEOUT_SECS = 900
 
 
+AMBIENT_DROP = ("CLAUDE_CODE_SESSION_ID",)
+
+
 def suite_env(tmp_home):
     """Child environment: temp HOME, PYTHONUSERBASE pinned to the real user base, and the ambient
     CLAUDE_CODE_SESSION_ID dropped (a suite must not depend on, or write state for, the session
-    that happens to be running it)."""
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+    that happens to be running it). The ambient check-queue variables (CLAUDE_CHECK_*) are dropped
+    too: a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn a merge gate holds while it runs
+    this suite, would otherwise queue the suites' own checks and break their no-limit assertions."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in AMBIENT_DROP and not k.startswith("CLAUDE_CHECK_")}
     # Suites run in parallel, so scripts' short git timeouts are raised (load, not a hang, is the
     # usual cause of a slow git call here). A suite that sets its own value keeps it.
     for key in ("FLOW_VERIFY_GIT_TIMEOUT_SECS", "PRECEDENT_DIGEST_GIT_TIMEOUT_SECS"):

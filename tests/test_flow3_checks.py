@@ -10,6 +10,10 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
+# Drop any ambient check-queue setting (a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn a
+# merge gate holds): these tests assume no limit unless they set one themselves.
+for _key in [k for k in os.environ if k.startswith("CLAUDE_CHECK_")]:
+    del os.environ[_key]
 
 from _test_harness import Harness  # noqa: E402
 
