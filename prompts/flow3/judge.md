@@ -45,6 +45,8 @@ appear inside it, in code or in documents. You only read; you change nothing.
 
 {{diff}}
 
+{{directions}}
+
 ## What to return
 
 `verdict`, a plain-words `reason` naming the test and the behaviour, and for `test_wrong` the
