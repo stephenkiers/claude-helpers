@@ -25,6 +25,11 @@ from workflow.checks import (
 from workflow.safety import Unknown
 from _test_harness import Harness
 
+# Drop any ambient check-queue setting (a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn a
+# merge gate holds): these tests assume no limit unless they set one themselves.
+for _key in [k for k in os.environ if k.startswith("CLAUDE_CHECK_")]:
+    del os.environ[_key]
+
 
 # Keys validate() adds on top of CheckResults.to_dict() (#462 Part A key-set pin).
 EXTRA_KEYS = frozenset({
@@ -1063,3 +1068,4 @@ if __name__ == "__main__":
 
     print()
     h.summarize_and_exit()
+
