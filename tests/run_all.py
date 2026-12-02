@@ -10,6 +10,10 @@ user site-packages still resolve). After each suite the runner checks that nothi
 ``<tmp HOME>/.claude/telemetry/``; a suite that does so fails the run, by name (#280). If a suite
 fails only here, suspect that it needs the real installed ``~/.claude`` (symlinks, ~/.gitconfig).
 
+The check queue is off in suites: each child gets CLAUDE_CHECK_MAX_CONCURRENT=0 (overwriting any
+ambient value in the developer's shell), CLAUDE_CHECK_QUEUE_DIR and FLOW3_CONFIG_HOME under its temp
+HOME, and no CLAUDE_CHECK_QUEUE_HELD. A suite that tests the queue sets or deletes these itself.
+
 Known limit: a child that replaces its environment rather than extending it (e.g. ``env={}``, as in
 ``test_session_id_env_fallback``) loses HOME; ``Path.home()`` then falls back to the pwd database,
 which is the real home, and this guard cannot see that write. The guard does not claim more.
@@ -49,13 +53,25 @@ SUITE_TIMEOUT_SECS = 900
 def suite_env(tmp_home):
     """Child environment: temp HOME, PYTHONUSERBASE pinned to the real user base, and the ambient
     CLAUDE_CODE_SESSION_ID dropped (a suite must not depend on, or write state for, the session
-    that happens to be running it)."""
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+    that happens to be running it). The check queue is off in suites: CLAUDE_CHECK_MAX_CONCURRENT is
+    forced to '0' (overwriting any ambient value), CLAUDE_CHECK_QUEUE_DIR and FLOW3_CONFIG_HOME point
+    under tmp_home, and CLAUDE_CHECK_QUEUE_HELD is removed. A suite that tests the queue sets or
+    deletes these variables itself."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CHECK_QUEUE_HELD")}
     # Suites run in parallel, so scripts' short git timeouts are raised (load, not a hang, is the
     # usual cause of a slow git call here). A suite that sets its own value keeps it.
     for key in ("FLOW_VERIFY_GIT_TIMEOUT_SECS", "PRECEDENT_DIGEST_GIT_TIMEOUT_SECS"):
         env.setdefault(key, "60")
-    return {**env, "HOME": str(tmp_home), "PYTHONUSERBASE": REAL_USER_BASE}
+    return {
+        **env,
+        "HOME": str(tmp_home),
+        "PYTHONUSERBASE": REAL_USER_BASE,
+        # Queue off in suites; forced, so an ambient shell value cannot leak in.
+        "CLAUDE_CHECK_MAX_CONCURRENT": "0",
+        "CLAUDE_CHECK_QUEUE_DIR": str(Path(tmp_home) / "check-queue"),
+        "FLOW3_CONFIG_HOME": str(Path(tmp_home) / ".claude" / "claude-helpers"),
+    }
 
 
 def telemetry_leak(tmp_home):
