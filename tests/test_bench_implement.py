@@ -200,7 +200,7 @@ def test_selection_candidate_does_not_qualify_below_threshold():
                 "tooling_sha": "abc123",
                 "base_sha": "7608b63a",
                 "fixture_version": 1,
-                "stages": {"stage1": 170}
+                "stages": {"stage1": 170, "other": 5830}
             }
             run_file = before_dir / f"before-{i}.json"
             run_file.write_text(json.dumps(run_data))
