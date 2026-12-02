@@ -782,7 +782,7 @@ git worktree prune
 **Mark the start of the plan-sizing stage** before running unit-sizing:
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage plan-sizing > "<SCRATCH_PATH>/stage-plan-sizing.id" 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage plan-sizing > "<SCRATCH_PATH>/stage-plan-sizing.id" 2>/dev/null || true
 ```
 
 **0. Run unit-sizing.** First, invoke unit-sizing.py to analyze the plan (or action plan) and determine the minimum viable unit count. Derive `--kind` from `PLAN_SOURCE`: if `PLAN_SOURCE=claude-action-plan`, use `--kind action-plan`; otherwise use `--kind plan`:
@@ -796,6 +796,7 @@ python3 "$HOME/.claude/scripts/unit-sizing.py" <PLAN_PATH> --kind "$PLAN_KIND" $
 SIZING_EXIT=$?
 if [[ $SIZING_EXIT -ne 0 ]]; then
   printf '%s\n' "Error: unit-sizing.py failed (exit $SIZING_EXIT)" >&2
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class other 2>/dev/null || true
   ${FLOW_DIR:+Write the FAILED receipt with Reason "unit-sizing-failed" FAILURE_CLASS: other SPLIT_BASIS: none}
   exit 1
@@ -835,12 +836,14 @@ elif [[ $CHECK_EXIT -eq 3 ]]; then
   printf '%s\n' "No prior unit record found; proceeding to fresh split." >&2
 elif [[ $CHECK_EXIT -eq 1 ]]; then
   # Mismatch: write FAILED receipt and stop
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class other 2>/dev/null || true
   ${FLOW_DIR:+Write the FAILED receipt with Reason "unit-record-mismatch: <reason from check>" FAILURE_CLASS: other SPLIT_BASIS: none}
   exit 1
 else
   # Unexpected exit code: treat as mismatch
   printf '%s\n' "unit-progress.py check exited with unexpected code $CHECK_EXIT" >&2
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome failure --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class other 2>/dev/null || true
   ${FLOW_DIR:+Write the FAILED receipt with Reason "unit-record-mismatch: unexpected exit code $CHECK_EXIT" FAILURE_CLASS: other SPLIT_BASIS: none}
   exit 1
@@ -1135,7 +1138,7 @@ fi
 **Mark the start of the round1-join stage** right before beginning the fanout dispatch:
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round1-join >/dev/null 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round1-join > "<SCRATCH_PATH>/stage-round1-join.id" 2>/dev/null || true
 ```
 
 **Compose SPLIT_BASIS once (if not already loaded from resume detection).** Load it from the persisted record and reuse it in every receipt and comparison below:
@@ -1630,7 +1633,7 @@ never once needed a break).
 
 Close the round1-join stage before the human pause (the pause is wall-clock, not join time):
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round1-join --outcome success 2>/dev/null || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round1-join --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-round1-join.id' 2>/dev/null)" 2>/dev/null || true
 python3 "$HOME/.claude/scripts/run-metrics.py" usage-check --seam round1-join
 ```
 
@@ -1803,7 +1806,7 @@ ids. Then stop. Otherwise, proceed to the gate.
 ## Integration Gate (Part B — runs after all units merge, before round 2)
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage integration-gate >/dev/null 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage integration-gate > "<SCRATCH_PATH>/stage-integration-gate.id" 2>/dev/null || true
 ```
 
 The orchestrator (you, Sonnet) now runs the checks — not a Haiku. The implementer's self-reported
@@ -1888,7 +1891,7 @@ that were built but never connected to anything).
 
 - **No build errors AND no tamper flags** → Gate **passes**. Close the integration-gate stage and proceed to Round 2:
   ```bash
-  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage integration-gate --outcome success 2>/dev/null || true
+  python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage integration-gate --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-integration-gate.id' 2>/dev/null)" 2>/dev/null || true
   printf '%s\n' "GATE: pass — build clean, no tamper flags" > "<SCRATCH_PATH>/integration-gate.txt"
   ```
 
@@ -1922,7 +1925,7 @@ Max **K = 3** iterations. On each iteration:
    - "Write your full report, trailer included, to `<SCRATCH_PATH>/gate-fix-<i>-report.md` as your last action, whether you succeeded or not, ending with `<!-- report-end -->` on its own line. Set `REPORT_FILE:` in your trailer to that path."
 2. When the wait closes, validate the trailer in its report file (same incomplete-report check as Step 4c, `STAGED:` not
    `COMMITTED:`).
-3. **Check for planned-change-breaks-test.** After trailer validation passes, read the agent's report for the `STAGED:` line. If it begins `STAGED: no NEEDS_TEST_UPDATE: `, stop the loop at once with no further iteration. Do not apply the diff. Write the FAILED receipt with Reason `planned-change-breaks-test: <path>` (extracted from the line), `FAILURE_CLASS: gate_not_converged`, and the CHECK key lines from the last gate run. Telemetry: the existing `command-end … --failure-class gate_not_converged` line. This early exit runs before item 4's diff application, so it costs nothing to detect and no retry is offered for this class.
+3. **Check for planned-change-breaks-test.** After trailer validation passes, read the agent's report for the `STAGED:` line. If it begins `STAGED: no NEEDS_TEST_UPDATE: `, stop the loop at once with no further iteration. Do not apply the diff. Write the FAILED receipt with Reason `planned-change-breaks-test: <path>` (extracted from the line), `FAILURE_CLASS: gate_not_converged`, and the CHECK key lines from the last gate run. Telemetry: close the open gate stage with `stage-end --stage integration-gate --outcome failure --failure-class gate_not_converged --stage-id "$(cat '<SCRATCH_PATH>/stage-integration-gate.id' 2>/dev/null)" 2>/dev/null || true`, then the existing `command-end … --failure-class gate_not_converged` line. This early exit runs before item 4's diff application, so it costs nothing to detect and no retry is offered for this class.
 4. Apply its diff back (same apply-and-commit pattern as Step 4c — `git diff --staged` from the
    fix worktree, `git apply --index` + commit in the ticket worktree, tear down worktree after).
 5. Re-run Gate steps 1–3 on the updated tree. No usage-check seam here — dropped per
@@ -1951,13 +1954,13 @@ Max **K = 3** iterations. On each iteration:
    ```
    The writer's `echo` line is the only evidence the four files exist; if it prints the "not written" line, or any `&&` step fails, do not stop with `approved-test-still-red` — take the `gate_not_converged` branch below. Only when it printed `still-red files written`, close the integration-gate stage with the distinct failure class `approved_test_still_red` (a documented class: the gate failed only on paths the human approved, so it is not `gate_not_converged`), then **stop and surface to the human** with Reason `approved-test-still-red: <path>[, <path>…]` and `FAILURE_CLASS: other`. Write the FAILED receipt with the outstanding failures as its body. Do not proceed to Round 2.
    ```bash
-   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage integration-gate --outcome failure --failure-class approved_test_still_red 2>/dev/null || true
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage integration-gate --outcome failure --failure-class approved_test_still_red --stage-id "$(cat '<SCRATCH_PATH>/stage-integration-gate.id' 2>/dev/null)" 2>/dev/null || true
    python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class approved_test_still_red 2>/dev/null || true
    ```
    
    If the approval commit does not exist, or if failures exist outside the approved paths, **stop and surface to the human** with all outstanding failures. Do not proceed to Round 2. Let the human decide. Close the integration-gate stage with gate_not_converged:
    ```bash
-   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage integration-gate --outcome failure --failure-class gate_not_converged 2>/dev/null || true
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage integration-gate --outcome failure --failure-class gate_not_converged --stage-id "$(cat '<SCRATCH_PATH>/stage-integration-gate.id' 2>/dev/null)" 2>/dev/null || true
    python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class gate_not_converged 2>/dev/null || true
    ```
    When `FLOW_DIR` is set, this is a hard stop, not a question: write the FAILED receipt with the
@@ -2009,7 +2012,7 @@ The gate and anti-tamper scan are never skippable — they already ran — and n
 **Mark the start of the fanout stage** before launching the concurrent fan-out:
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage fanout > "<SCRATCH_PATH>/stage-fanout.id" 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage fanout > "<SCRATCH_PATH>/stage-fanout.id" 2>/dev/null || true
 ```
 
 Launch all of the following **in a single message** (background, parallel) once round sizing says
@@ -2248,7 +2251,7 @@ python3 "$HOME/.claude/scripts/implement-ledger.py" append --run-key "<RUN_KEY>"
 **Mark the start of the round2-apply stage** before applying Round 2 and running the hygiene scan:
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round2-apply > "<SCRATCH_PATH>/stage-round2-apply.id" 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round2-apply > "<SCRATCH_PATH>/stage-round2-apply.id" 2>/dev/null || true
 ```
 
 Same protocol as Step 4c — never trust the trailer:
@@ -2568,7 +2571,7 @@ round 3's fixes.
 **Mark the start of the round3-followup stage** before launching the Round 3 follow-up agent:
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round3-followup > "<SCRATCH_PATH>/stage-round3-followup.id" 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round3-followup > "<SCRATCH_PATH>/stage-round3-followup.id" 2>/dev/null || true
 ```
 
 Collect: `TEST_FILES` (above), the Part C flags (`dedup` / `vacuous` / `weak-assertion`), and Round 3 pass 1's proposed fixes.
@@ -2780,7 +2783,7 @@ cleanup.
 **Mark the start of the round4-closure stage** before beginning disagreement closure:
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round4-closure > "<SCRATCH_PATH>/stage-round4-closure.id" 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round4-closure > "<SCRATCH_PATH>/stage-round4-closure.id" 2>/dev/null || true
 ```
 
 Runs when the register has a non-terminal entry (`open`, `awaiting-human`, `human-takeover`, or
@@ -2797,7 +2800,7 @@ Each judge is launched with `run_in_background: true` and collected per `~/.clau
 1. **Sonnet judge** (fresh subagent, read-only). **Mark the start of the judge-sonnet stage** before launching:
 
    ```bash
-   python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage judge-sonnet > "<SCRATCH_PATH>/stage-judge-sonnet-<entry-id>.id" 2>&1 || true
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage judge-sonnet > "<SCRATCH_PATH>/stage-judge-sonnet-<entry-id>.id" 2>/dev/null || true
    ```
 
    Inputs: the original plan, the test, its failure, and the
@@ -2818,7 +2821,7 @@ Each judge is launched with `run_in_background: true` and collected per `~/.clau
 2. **Opus judge**, only on `escalate`. **Mark the start of the judge-opus stage** before launching:
 
    ```bash
-   python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage judge-opus > "<SCRATCH_PATH>/stage-judge-opus-<entry-id>.id" 2>&1 || true
+   python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage judge-opus > "<SCRATCH_PATH>/stage-judge-opus-<entry-id>.id" 2>/dev/null || true
    ```
 
    Same packet, plus the Sonnet reasoning, and the same verdict set and
@@ -2889,7 +2892,7 @@ python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round4-closure 
 **Mark the start of the round4-cleanup stage** before beginning test cleanup (4.1–4.7):
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round4-cleanup > "<SCRATCH_PATH>/stage-round4-cleanup.id" 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage round4-cleanup > "<SCRATCH_PATH>/stage-round4-cleanup.id" 2>/dev/null || true
 ```
 
 ### 4.1 Enumerate the new tests (the working set)
@@ -3029,7 +3032,7 @@ python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round4-cleanup 
 **Mark the start of the final-check stage** before running the final check:
 
 ```bash
-python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage final-check > "<SCRATCH_PATH>/stage-final-check.id" 2>&1 || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage final-check > "<SCRATCH_PATH>/stage-final-check.id" 2>/dev/null || true
 ```
 
 ## Final check (orchestrator-run, once per step, after the last commit)
@@ -3135,7 +3138,9 @@ A fix-Haiku cannot fix the environment, so the not-run rows never enter the fix 
 when `FLOW_DIR` is set write the FAILED receipt (its `Reason` and `FAILURE_CLASS` as in the table above,
 with the CHECK key lines described below). Then stop:
 ```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage final-check --outcome failure --failure-class check_not_run --stage-id "$(cat '<SCRATCH_PATH>/stage-final-check.id' 2>/dev/null)" 2>/dev/null || true
 python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class check_not_run 2>/dev/null || true
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage final-check --outcome failure --failure-class check_not_configured --stage-id "$(cat '<SCRATCH_PATH>/stage-final-check.id' 2>/dev/null)" 2>/dev/null || true
 python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class check_not_configured 2>/dev/null || true
 ```
 Use only the line that matches the outcome. A not-run hard stop appends no `full-check` ledger row, so the
@@ -3153,6 +3158,7 @@ K=3 iterations, because the integration gate's budget closed before the fan-out.
 
 If the check still fails after K iterations, stop with `gate-not-converged`:
 ```bash
+python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage final-check --outcome failure --failure-class gate_not_converged --stage-id "$(cat '<SCRATCH_PATH>/stage-final-check.id' 2>/dev/null)" 2>/dev/null || true
 python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class gate_not_converged 2>/dev/null || true
 ```
 When `FLOW_DIR` is set, write the FAILED receipt with Reason `gate-not-converged` (K iterations exhausted),
@@ -3368,6 +3374,8 @@ Include the result in the final summary as `PRIMARY_CHECKOUT_DRIFT: clean` (if e
 
 Collect each round's `ELAPSED_SECONDS` (self-measured) plus your own orchestrator-measured
 wall-clock per phase. Format all as `mm:ss`. Sum of `ELAPSED_SECONDS` = total agent compute.
+
+**Stage closure.** Every terminal path closes its open stage before `command-end`. Each failure exit, and each pause or interrupted exit, that happens while a stage is open runs `stage-end` for that stage first, using its `stage-<name>.id` file exactly as the normal end does, and guards it with `|| true` so a failed `stage-end` never blocks the stop. A stop written as prose without a `command-end` call follows the same rule.
 
 **Usage gate log.** Only two seams run `usage-check` now: `round1-join` (the opt-in `--pause` checkpoint,
 below) and `final`. Per [issue #174](https://github.com/stephenkiers/claude-helpers/issues/174), the
