@@ -47,6 +47,10 @@ ALLOWED = [
     "git push --force-with-lease --force-if-includes origin HEAD",
     "git -C /tmp/wt push --force-with-lease",
     "git push -u origin feature/x",
+    "git push -u origin feature/x 2>&1",  # #602: output-only redirect
+    "git push -u origin feature/x 2>&1 | tail -5",
+    "git push origin feature/x >/dev/null 2>&1",
+    "git push --force-with-lease --force-if-includes origin HEAD 2>&1",
     f"git push --force-with-lease=feature/x:{SHA_A} origin {SHA_A}:refs/heads/feature/x",
     "gh stack sync",
     "gh pr create --title t --body b",
@@ -57,6 +61,10 @@ DENIED_BOTH = [
     "git push --forc origin main", "git push origin +main", "git push origin :main",
     "git push --mirror", "git push --delete origin x", "git push",
     "git push --force-with-lease --force origin HEAD",
+    "git push --force origin main 2>&1", "git push origin x y 2>&1",  # #602: redirect does not widen
+    "git push origin x > out.txt", "git push origin x >out.txt", "git push origin x 2> err.txt",
+    "x 2>&1& git push -f origin main",  # #602: a real background & after a redirect still splits
+    "echo \\>& git push --force origin main",  # #602: an escaped > does not make & a redirect
     "gh pr merge 1 --admin", "gh api -X POST repos/o/r/issues",
     'eval "$OTHER"',
     "git -C /tmp/wt push origin main --force",  # Extra flag
