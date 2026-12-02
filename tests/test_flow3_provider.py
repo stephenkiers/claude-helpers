@@ -272,7 +272,7 @@ try:
 except ProviderError as e:
     ok = "not a list" in str(e) or "must be" in str(e)
 h.test_result("malformed comments field (non-list dict) raises ProviderError (D12)",
-              ok, f"error message should mention list")
+              ok, "error message should mention list")
 
 # D12: Empty or null comments key is treated as no comments (D12)
 (origin / "flow3" / "issues" / "19.md").write_text("# Issue 19\n\nTest issue")
