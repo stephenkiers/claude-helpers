@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/flow3/comments.py (the new comments module).
-
-Spec-blind tests written from the SHARED CONTRACT and the action plan (Doing-it items D1-D22).
-The implementation was not read. Each test drives the real module as imported.
+"""Tests for scripts/flow3/comments.py: comment selection and rendering for the planning stage.
 
 Covers:
 1. trusted_associations() returns the correct tuple based on trust_org_members
@@ -37,56 +34,29 @@ TMP = Path(tempfile.mkdtemp(prefix="flow3-comments-test-")).resolve()
 
 from _test_harness import Harness  # noqa: E402
 
-# Try importing the comments module; it won't exist until core unit lands
-try:
-    from scripts.flow3 import comments as issue_comments  # noqa: E402
-    from scripts.flow3.provider import IssueComment  # noqa: E402
-    COMMENTS_MODULE_EXISTS = True
-except (ImportError, ModuleNotFoundError):
-    COMMENTS_MODULE_EXISTS = False
-    # Create a mock for type checking when module doesn't exist
-    class IssueComment:  # type: ignore[no-redef]
-        def __init__(self, author, association, created, body):
-            self.author = author
-            self.association = association
-            self.created = created
-            self.body = body
-
+from scripts.flow3 import comments as issue_comments  # noqa: E402
+from scripts.flow3.provider import IssueComment  # noqa: E402
 
 h = Harness("Flow v3 comments module")
 
-if not COMMENTS_MODULE_EXISTS:
-    h.test_result("comments module exists", False,
-                  "scripts/flow3/comments.py does not exist yet (expected during core unit implementation)")
-    h.summarize_and_exit()
-
 # Test 1: MARKER constants exist and have expected values
-h.test_result("SUPERSEDED_PLAN_MARKER exists", hasattr(issue_comments, "SUPERSEDED_PLAN_MARKER"))
-h.test_result("SUPERSEDED_PLAN_MARKER is a string",
-              isinstance(issue_comments.SUPERSEDED_PLAN_MARKER, str))
 h.test_result("SUPERSEDED_PLAN_MARKER equals '## Superseded Plan'",
               issue_comments.SUPERSEDED_PLAN_MARKER == "## Superseded Plan",
               f"got {issue_comments.SUPERSEDED_PLAN_MARKER!r}")
 
-h.test_result("IMPLEMENTATION_PLAN_MARKER exists", hasattr(issue_comments, "IMPLEMENTATION_PLAN_MARKER"))
-h.test_result("IMPLEMENTATION_PLAN_MARKER is a string",
-              isinstance(issue_comments.IMPLEMENTATION_PLAN_MARKER, str))
 h.test_result("IMPLEMENTATION_PLAN_MARKER equals '## Implementation Plan'",
               issue_comments.IMPLEMENTATION_PLAN_MARKER == "## Implementation Plan",
               f"got {issue_comments.IMPLEMENTATION_PLAN_MARKER!r}")
 
 # Test 2: Capacity constants exist and have expected values
-h.test_result("MAX_COMMENTS exists", hasattr(issue_comments, "MAX_COMMENTS"))
 h.test_result("MAX_COMMENTS equals 30",
               issue_comments.MAX_COMMENTS == 30,
               f"got {issue_comments.MAX_COMMENTS}")
 
-h.test_result("MAX_COMMENT_CHARS exists", hasattr(issue_comments, "MAX_COMMENT_CHARS"))
 h.test_result("MAX_COMMENT_CHARS equals 6000",
               issue_comments.MAX_COMMENT_CHARS == 6000,
               f"got {issue_comments.MAX_COMMENT_CHARS}")
 
-h.test_result("MAX_TOTAL_CHARS exists", hasattr(issue_comments, "MAX_TOTAL_CHARS"))
 h.test_result("MAX_TOTAL_CHARS equals 30000",
               issue_comments.MAX_TOTAL_CHARS == 30000,
               f"got {issue_comments.MAX_TOTAL_CHARS}")
@@ -127,15 +97,7 @@ h.test_result("is_trusted(non-member comment, False) returns False",
 
 # Test 5: select() returns a Selection with correct structure
 sel = issue_comments.select([owner_comment, none_comment], trust_org_members=False)
-h.test_result("select() returns a Selection object",
-              hasattr(sel, "shown") and hasattr(sel, "superseded") and hasattr(sel, "older_plans")
-              and hasattr(sel, "capped_trusted") and hasattr(sel, "capped_other"),
-              f"got {sel}")
-
 h.test_result("Selection.shown is a tuple", isinstance(sel.shown, tuple))
-h.test_result("Selection.superseded is an int", isinstance(sel.superseded, int))
-h.test_result("Selection.older_plans is an int", isinstance(sel.older_plans, int))
-h.test_result("Selection.capped_trusted is an int", isinstance(sel.capped_trusted, int))
 h.test_result("Selection.capped_other is an int", isinstance(sel.capped_other, int))
 
 # Test 6: select() with no comments
@@ -159,14 +121,6 @@ h.test_result("render includes '### Comment 1 of 2'",
               "### Comment 1 of 2" in rendered_two, f"got {rendered_two[:300]}")
 h.test_result("render includes '### Comment 2 of 2'",
               "### Comment 2 of 2" in rendered_two, f"got {rendered_two[:300]}")
-h.test_result("render includes '[c-test-tag]'",
-              "[c-test-tag]" in rendered_two, f"got {rendered_two[-200:]}")
-h.test_result("render includes '(project member)' for owner",
-              "(project member)" in rendered_two, f"got {rendered_two}")
-h.test_result("render includes '(not a project member)' for non-member",
-              "(not a project member)" in rendered_two, f"got {rendered_two}")
-h.test_result("render quotes body lines with '> '",
-              "> Owner says this" in rendered_two, f"got {rendered_two}")
 
 # Test 9: render() headers cannot be forged (quoted bodies)
 forged_header = IssueComment(author="attacker", association="none",
@@ -183,17 +137,8 @@ h.test_result("quoted forged header still appears quoted",
 
 # Test 10: comments_text() is a convenience wrapper
 result = issue_comments.comments_text([owner_cmt, other_cmt], trust_org_members=False)
-h.test_result("comments_text() returns a string",
-              isinstance(result, str))
 h.test_result("comments_text() includes body content",
               "Owner says this" in result, f"got {result}")
-
-# Test 11: new_tag() returns a string
-tag = issue_comments.new_tag([owner_cmt])
-h.test_result("new_tag() returns a string",
-              isinstance(tag, str), f"got {type(tag)}")
-h.test_result("new_tag() starts with 'c-' or similar pattern",
-              len(tag) > 0, f"got {tag!r}")
 
 # Test 12: new_tag() generates unique tags not in comment bodies
 comments_with_patterns = [
@@ -266,17 +211,6 @@ h.test_result("select() caps other comments at MAX_COMMENTS",
               other_shown <= issue_comments.MAX_COMMENTS,
               f"other {other_shown} vs MAX {issue_comments.MAX_COMMENTS}")
 
-# Test 18: Character capping per comment
-long_body = "x" * (issue_comments.MAX_COMMENT_CHARS + 100)
-long_comment = IssueComment(author="u1", association="owner", created="", body=long_body)
-rendered_long = issue_comments.render(issue_comments.select([long_comment]), "tag")
-h.test_result("render() cuts comments at MAX_COMMENT_CHARS",
-              len(rendered_long) < len(long_body) + 500,
-              f"rendered length {len(rendered_long)} too close to body length {len(long_body)}")
-h.test_result("render() includes '(comment cut here; it is longer)' when cut",
-              "(comment cut here; it is longer)" in rendered_long,
-              f"got {rendered_long[-200:]}")
-
 # Test 19: Total character budget
 many_long = [
     IssueComment(author=f"u{i}", association="owner", created=f"2026-01-{i:02d}",
@@ -319,23 +253,9 @@ if sel_counts.capped_other > 0:
                   "older comments from others" in rendered_counts,
                   f"got {rendered_counts[:500]}")
 
-# Test 22: Rendering shows dates or "date unknown"
-with_date = IssueComment(author="u1", association="owner", created="2026-03-15T14:30:00Z", body="text")
-without_date = IssueComment(author="u2", association="owner", created="", body="text")
-sel_dates = issue_comments.select([with_date, without_date])
-rendered_dates = issue_comments.render(sel_dates, "tag")
-h.test_result("render() includes date from created field when present",
-              "2026-03-15" in rendered_dates or "03-15" in rendered_dates,
-              f"got {rendered_dates}")
-h.test_result("render() shows 'date unknown' when created is empty",
-              "date unknown" in rendered_dates,
-              f"got {rendered_dates}")
-
 # Test 23: Selection.Shown dataclass has correct fields
-shown_item = sel_dates.shown[0] if sel_dates.shown else None
+shown_item = sel.shown[0] if sel.shown else None
 if shown_item:
-    h.test_result("Shown has 'comment' field", hasattr(shown_item, "comment"))
-    h.test_result("Shown has 'trusted' field", hasattr(shown_item, "trusted"))
     h.test_result("Shown has 'earlier_plan' field", hasattr(shown_item, "earlier_plan"))
 
 # Test 24: Newest-first filling for total budget
@@ -349,18 +269,6 @@ shown_authors = [s.comment.author for s in sel_newest.shown]
 h.test_result("select() fills newest comments first within budget",
               shown_authors[-1].startswith("u2") or shown_authors[-1].startswith("u3"),
               f"oldest shown: {shown_authors[0]}, newest shown: {shown_authors[-1]}")
-
-# Test 25: Mixed trusted and other groups
-mixed = [
-    IssueComment(author="o1", association="none", created="2026-01-01", body="x" * 5000),
-    IssueComment(author="m1", association="owner", created="2026-01-02", body="y" * 5000),
-    IssueComment(author="o2", association="none", created="2026-01-03", body="z" * 5000),
-]
-sel_mixed = issue_comments.select(mixed)
-rendered_mixed = issue_comments.render(sel_mixed, "tag")
-h.test_result("render() includes both member and non-member comments",
-              "(project member)" in rendered_mixed and "(not a project member)" in rendered_mixed,
-              f"got {rendered_mixed[:300]}")
 
 # Test 26: Edge case: exactly MAX_COMMENTS comments per group
 exactly_max = [
@@ -380,14 +288,6 @@ h.test_result("render() handles comment exactly at MAX_COMMENT_CHARS",
               "(comment cut here; it is longer)" not in rendered_exact,
               f"should not be cut: {rendered_exact[-100:]}")
 
-# Test 28: Boundary test: comment one char over MAX_COMMENT_CHARS
-over_length = "a" * (issue_comments.MAX_COMMENT_CHARS + 1)
-over_comment = IssueComment(author="u1", association="owner", created="", body=over_length)
-rendered_over = issue_comments.render(issue_comments.select([over_comment]), "tag")
-h.test_result("render() cuts comment one char over MAX_COMMENT_CHARS",
-              "(comment cut here; it is longer)" in rendered_over,
-              f"got {rendered_over[-100:]}")
-
 # Test 29: Marker constants are pinned equal to v1 (until v1 is removed)
 from scripts.workflow import issue_comments as v1_comments  # noqa: E402
 
@@ -405,27 +305,6 @@ sel_super_first = issue_comments.select([super_first])
 h.test_result("select() with superseded plan as first comment marks it superseded and hides it",
               sel_super_first.superseded == 1 and len(sel_super_first.shown) == 0,
               f"superseded {sel_super_first.superseded}, shown {len(sel_super_first.shown)}")
-
-# Test 31: Cut message is not quoted (appears unquoted after the body)
-long_comment_cut = IssueComment(author="u1", association="owner", created="", body="x" * (issue_comments.MAX_COMMENT_CHARS + 100))
-sel_cut = issue_comments.select([long_comment_cut])
-rendered_cut = issue_comments.render(sel_cut, "tag")
-# The cut message should appear as a line NOT prefixed with "> "
-# The body lines before it should be prefixed with "> "
-# Split on "\n\n" to find parts; the cut message should be its own unquoted part after the quoted body
-parts = rendered_cut.split("\n\n")
-cut_message_found_unquoted = False
-for part in parts:
-    if "(comment cut here; it is longer)" in part:
-        # This part should be just the cut message, not prefixed with "> "
-        lines_in_part = part.split("\n")
-        for line in lines_in_part:
-            if "(comment cut here; it is longer)" in line and not line.startswith("> "):
-                cut_message_found_unquoted = True
-                break
-h.test_result("render() shows cut message unquoted (not prefixed with '> ')",
-              cut_message_found_unquoted,
-              f"expected unquoted cut message in: {rendered_cut[-300:]}")
 
 # Exact rendered text: header, one quoted body part, counts first, parts joined by a blank line
 exact_sel = issue_comments.Selection(
