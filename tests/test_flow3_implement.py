@@ -895,6 +895,18 @@ h.test_result("after the command is fixed a resume re-enters the last unit, meas
               res.kind == "done" and labels(b) == ["unit-u1"] and b.flow.data("implement")["rounds"] == 0,
               "%s %s" % (res.kind, labels(b)))
 
+# -- D3: human directions reach the judge prompt --------------------------------------------------
+b = mkbox("i-directions", mkplan(two=False))
+b.flow.set("directions", [{"text": "Keep the fix minimal"}, {"text": "Prefer the simpler implementation"}])
+b.spec_results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py"), judge("code_wrong", "f returns 1"), w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+res = implement.run(b.ctx)
+judge_launch = next((x for x in b.launches() if x["role"] == "judge"), None)
+h.test_result("D3: human directions appear in the judge prompt",
+              judge_launch is not None and "Keep the fix minimal" in judge_launch["prompt"]
+              and "Prefer the simpler implementation" in judge_launch["prompt"],
+              str(judge_launch["prompt"] if judge_launch else "no judge launch"))
+
 # -- a per-pattern check.tests: files are grouped by command, each command runs once ---------------
 b = mkbox("i-grouped", mkplan(two=False))
 spec_cmd = str(b.ctx.cfg.check_tests)

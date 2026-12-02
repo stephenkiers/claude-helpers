@@ -322,8 +322,8 @@ tests and records their paths as protected. The tests are first run after the la
 
 Before the test author is called, the driver matches every planned spec test file against
 `check.tests` (section 9). When `check.tests` is a mapping and a file matches no pattern, the flow
-stops as `config` with nothing spent, and the stop gives the one command that saves the missing
-entry. This is a comparison of file names, with no model call. **A catch-all pattern (`*`) matches every file and disables the fit check:** use specific patterns (e.g. `*.ts` / `*.tsx`) to let the fit check stop a spec test of an unmapped kind before any test is written.
+stops as `config` with nothing spent, and the stop gives one command per uncovered file kind that
+saves the missing entry. This is a comparison of file names, with no model call. **A catch-all pattern (`*`) matches every file and disables the fit check:** use specific patterns (e.g. `*.ts` / `*.tsx`) to let the fit check stop a spec test of an unmapped kind before any test is written.
 
 ### 7.4 Implement
 

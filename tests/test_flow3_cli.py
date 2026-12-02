@@ -307,21 +307,23 @@ tc2 = make_repo("testscmd2")
 rc, out, err = call(["doctor", "--repo-root", str(tc2)])
 # First save with one-command migration
 (tc2 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: "bun test {files}"\n')
-import subprocess
 subprocess.run(["git", "add", "-A"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 subprocess.run(["git", "commit", "-q", "-m", "one-cmd"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 rc, out, err = call(["doctor", "--repo-root", str(tc2)])
 rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc2)])
 h.test_result("D12: tests-command on migration prints NOTE that old command kept under *",
-              rc == 0 and "NOTE" in out and "*" in out, out)
+              rc == 0 and "  *.rs  ->  cargo test -- {names}\n  *  ->  bun test {files}\n" in out
+              and "NOTE: the one command was kept under `*` (catch-all)." in out, out)
 h.test_result("D12: tests-command ends by suggesting flow3 doctor --checks",
-              "doctor --checks" in out or "not run yet" in out, out)
+              out.rstrip("\n").splitlines()[-1] == "The command has not been run yet. Try `flow3 doctor --checks` "
+              "to validate it, then resume the flow.", out)
 
 # -- D12: tests-command on existing pattern says Replaced -----------
 rc, out, err = call(["tests-command", "*.rs", "cargo nextest run {names}", "--repo-root", str(tc2)])
 h.test_result("D12: tests-command says Replaced when pattern exists",
-              rc == 0 and ("Replaced" in out or "*.rs" in out), out)
+              rc == 0 and "Replaced the command for *.rs.\n" in out and "NOTE:" not in out
+              and "  *.rs  ->  cargo nextest run {names}\n  *  ->  bun test {files}\n" in out, out)
 
 
 h.summarize_and_exit()

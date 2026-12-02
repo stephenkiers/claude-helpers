@@ -512,10 +512,10 @@ st2, _ = make_repo("settests2", {"ok.txt": "yes\n"})
 sh(["git", "add", "-A"], st2)
 sh(["git", "commit", "-q", "-m", "cfg"], st2)
 sh(["git", "push", "-q", "origin", "main"], st2)
-repoconfig.set_tests_command(st2, "*.rs", "cargo nextest run {names}")
+repoconfig.set_tests_command(st2, "*.go", "go test -count=1 -run {names}")
 after = repoconfig.load(st2)
-h.test_result("D4: replacing *.rs keeps its position when *.go exists",
-              after.check_tests_by_pattern == (("*.rs", "cargo nextest run {names}"), ("*.go", "go test -run {names}")),
+h.test_result("D4: replacing the second pattern keeps it second, not moved to the front",
+              after.check_tests_by_pattern == (("*.rs", "cargo test -- {names}"), ("*.go", "go test -count=1 -run {names}")),
               str(after.check_tests_by_pattern))
 
 # -- D4: test one-command migration to * doesn't create duplicates -----------
