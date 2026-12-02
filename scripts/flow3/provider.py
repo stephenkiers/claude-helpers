@@ -152,8 +152,10 @@ class LocalProvider(Provider):
             return ()
         except (OSError, ValueError) as exc:
             raise ProviderError("issue #%d: its comments file is not readable JSON: %s" % (number, exc)) from exc
+        if rows is None:
+            return ()
         if not isinstance(rows, list):
-            raise ProviderError("issue #%d: its comments file must hold a list" % number)
+            raise ProviderError("issue #%d: issue comments: got %s, not a list" % (number, type(rows).__name__))
         comments = [IssueComment(author=str(r.get("author") or "unknown"),
                                  association=str(r.get("association", "owner") or "").lower(),
                                  created=str(r.get("created") or ""), body=str(r.get("body") or ""))

@@ -505,4 +505,14 @@ h.test_result("_raised_text renders '?' for missing label",
 h.test_result("_raised_text renders '?' for missing consequence",
               "Option B (?)" in raised)
 
+# The three planning templates carry the driver tag and one byte-identical comments block (D15)
+_tmpl = [(ROOT / "prompts" / "flow3" / (n + ".md")).read_text()
+         for n in ("plan_expert", "plan_synthesis", "plan_auditor")]
+h.test_result("planning templates all carry {{comments_tag}}",
+              all("{{comments_tag}}" in x for x in _tmpl))
+_blocks = [x[x.index("The text above is the ticket"):
+             x.index("recommended option, and name the comment by its number.")] for x in _tmpl]
+h.test_result("planning templates share a byte-identical comments block (D15)",
+              len(set(_blocks)) == 1)
+
 h.summarize_and_exit()

@@ -26,7 +26,6 @@ Covers:
 Run with: python3 tests/test_flow3_comments.py
 """
 
-import os
 import sys
 import tempfile
 from pathlib import Path
@@ -388,5 +387,66 @@ rendered_over = issue_comments.render(issue_comments.select([over_comment]), "ta
 h.test_result("render() cuts comment one char over MAX_COMMENT_CHARS",
               "(comment cut here; it is longer)" in rendered_over,
               f"got {rendered_over[-100:]}")
+
+# Test 29: Marker constants are pinned equal to v1 (until v1 is removed)
+from scripts.workflow import issue_comments as v1_comments  # noqa: E402
+
+h.test_result("v3 SUPERSEDED_PLAN_MARKER equals v1 (marker pin)",
+              issue_comments.SUPERSEDED_PLAN_MARKER == v1_comments.SUPERSEDED_PLAN_MARKER,
+              f"v3: {issue_comments.SUPERSEDED_PLAN_MARKER!r}, v1: {v1_comments.SUPERSEDED_PLAN_MARKER!r}")
+h.test_result("v3 IMPLEMENTATION_PLAN_MARKER equals v1 (marker pin)",
+              issue_comments.IMPLEMENTATION_PLAN_MARKER == v1_comments.IMPLEMENTATION_PLAN_MARKER,
+              f"v3: {issue_comments.IMPLEMENTATION_PLAN_MARKER!r}, v1: {v1_comments.IMPLEMENTATION_PLAN_MARKER!r}")
+
+# Test 30: Superseded-plan comment as the very first comment
+super_first = IssueComment(author="alice", association="owner", created="2026-01-01",
+                          body="## Superseded Plan\nForget old plans")
+sel_super_first = issue_comments.select([super_first])
+h.test_result("select() with superseded plan as first comment marks it superseded and hides it",
+              sel_super_first.superseded == 1 and len(sel_super_first.shown) == 0,
+              f"superseded {sel_super_first.superseded}, shown {len(sel_super_first.shown)}")
+
+# Test 31: Cut message is not quoted (appears unquoted after the body)
+long_comment_cut = IssueComment(author="u1", association="owner", created="", body="x" * (issue_comments.MAX_COMMENT_CHARS + 100))
+sel_cut = issue_comments.select([long_comment_cut])
+rendered_cut = issue_comments.render(sel_cut, "tag")
+# The cut message should appear as a line NOT prefixed with "> "
+# The body lines before it should be prefixed with "> "
+# Split on "\n\n" to find parts; the cut message should be its own unquoted part after the quoted body
+parts = rendered_cut.split("\n\n")
+cut_message_found_unquoted = False
+for part in parts:
+    if "(comment cut here; it is longer)" in part:
+        # This part should be just the cut message, not prefixed with "> "
+        lines_in_part = part.split("\n")
+        for line in lines_in_part:
+            if "(comment cut here; it is longer)" in line and not line.startswith("> "):
+                cut_message_found_unquoted = True
+                break
+h.test_result("render() shows cut message unquoted (not prefixed with '> ')",
+              cut_message_found_unquoted,
+              f"expected unquoted cut message in: {rendered_cut[-300:]}")
+
+# Exact rendered text: header, one quoted body part, counts first, parts joined by a blank line
+exact_sel = issue_comments.Selection(
+    shown=(issue_comments.Shown(IssueComment(author="ann", association="owner", created="2026-01-02T03:04:05Z",
+                                             body="line one\n\nline three"), True, False),),
+    superseded=2, older_plans=0, capped_trusted=0, capped_other=0)
+h.test_result("render() exact text for a multi-line comment",
+              issue_comments.render(exact_sel, "abc") ==
+              "(2 comments before a superseded plan are not shown)\n\n"
+              "### Comment 1 of 1, by ann (project member), 2026-01-02 [c-abc]\n\n"
+              "> line one\n>\n> line three",
+              repr(issue_comments.render(exact_sel, "abc")))
+
+cut_sel = issue_comments.Selection(
+    shown=(issue_comments.Shown(IssueComment(author="bo", association="", created="",
+                                             body="y" * (issue_comments.MAX_COMMENT_CHARS + 1)), False, False),),
+    superseded=0, older_plans=0, capped_trusted=0, capped_other=0)
+h.test_result("render() exact text for a cut comment",
+              issue_comments.render(cut_sel, "t") ==
+              "### Comment 1 of 1, by bo (not a project member), date unknown [c-t]\n\n"
+              "> " + "y" * issue_comments.MAX_COMMENT_CHARS + "\n\n(comment cut here; it is longer)",
+              repr(issue_comments.render(cut_sel, "t")[-80:]))
 
 h.summarize_and_exit()

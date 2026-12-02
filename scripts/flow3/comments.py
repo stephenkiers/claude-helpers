@@ -12,8 +12,8 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 from scripts.flow3.provider import IssueComment
 
-SUPERSEDED_PLAN_MARKER = "## Superseded Plan"        # size bound from decision 51: keeps the comments block well under a planning prompt's budget
-IMPLEMENTATION_PLAN_MARKER = "## Implementation Plan"  # size bound from decision 51: keeps the comments block well under a planning prompt's budget
+SUPERSEDED_PLAN_MARKER = "## Superseded Plan"        # copied from scripts/workflow/issue_comments.py, NOT imported
+IMPLEMENTATION_PLAN_MARKER = "## Implementation Plan"  # copied from scripts/workflow/issue_comments.py, NOT imported
 MAX_COMMENTS = 30         # per group (project members, others); size bound from decision 51
 MAX_COMMENT_CHARS = 6000  # one comment's body is cut here; size bound from decision 51
 MAX_TOTAL_CHARS = 30000   # all shown bodies together, filled newest-first, members first then others; size bound from decision 51
@@ -224,18 +224,18 @@ def render(selection: Selection, tag: str) -> str:
 
         header = f"### Comment {i} of {len(selection.shown)}, by {c.author} ({label}), {created} [c-{tag}]"
         lines.append(header)
-        lines.append("")
 
-        # Format body with every line prefixed with >
+        # The quoted body is one part: every line prefixed with "> " (an empty line becomes ">").
         body = c.body.strip()
+        body_cut = False
         if len(body) > MAX_COMMENT_CHARS:
             body = body[:MAX_COMMENT_CHARS]
-            body_lines = body.split("\n")
-            body_lines.append("(comment cut here; it is longer)")
-            body = "\n".join(body_lines)
+            body_cut = True
 
-        for line in body.split("\n"):
-            lines.append("> " + line if line else ">")
+        lines.append("\n".join("> " + line if line else ">" for line in body.split("\n")))
+
+        if body_cut:
+            lines.append("(comment cut here; it is longer)")
 
     return "\n\n".join(lines)
 

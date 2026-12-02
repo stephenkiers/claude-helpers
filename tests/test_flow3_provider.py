@@ -288,14 +288,16 @@ h.test_result("null comments in JSON is treated as no comments (D12)",
 # D20: Exception chaining - ProviderError includes the underlying error (D20)
 (origin / "flow3" / "issues" / "20.md").write_text("# Issue 20\n\nTest issue")
 (origin / "flow3" / "issues" / "20.comments.json").write_text("{corrupted json")
+err_msg = ""
 try:
     prov.get_issue(20)
     ok = False
 except ProviderError as e:
     # Check that the exception message includes useful context
-    ok = "issue" in str(e).lower() or "comments" in str(e).lower()
+    err_msg = str(e)
+    ok = "issue" in err_msg.lower() or "comments" in err_msg.lower()
 h.test_result("ProviderError for corrupted JSON includes context (D20)",
-              ok, f"error: {e if not ok else 'ok'}")
+              ok, ("error: " + err_msg) if err_msg else "ok")
 
 # D7, D8: Type field handling - [1, {"body": "ok"}] should yield valid comments only (D17)
 (origin / "flow3" / "issues" / "21.md").write_text("# Issue 21\n\nTest issue")

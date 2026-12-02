@@ -392,4 +392,16 @@ h.test_result("doctor --checks FAILS on a missing check.tests program, exit 127"
               not rep.ok and any(x.startswith("FAIL tests:") and "127" in x for x in rep.lines), "\n".join(rep.lines))
 
 
+# comments.trust_org_members
+h.test_result("comments.trust_org_members defaults to False",
+              repoconfig.parse("check: {full: x}\n").comments_trust_org_members is False)
+h.test_result("comments.trust_org_members parses as bool true",
+              repoconfig.parse("check: {full: x}\ncomments:\n  trust_org_members: true\n").comments_trust_org_members is True)
+h.test_result("comments.trust_org_members parses as bool false",
+              repoconfig.parse("check: {full: x}\ncomments:\n  trust_org_members: false\n").comments_trust_org_members is False)
+h.test_result("comments.trust_org_members rejects string value",
+              raises("check: {full: x}\ncomments:\n  trust_org_members: maybe\n", "comments.trust_org_members"))
+h.test_result("comments.trust_org_members rejects number",
+              raises("check: {full: x}\ncomments:\n  trust_org_members: 1\n", "comments.trust_org_members"))
+
 h.summarize_and_exit()
