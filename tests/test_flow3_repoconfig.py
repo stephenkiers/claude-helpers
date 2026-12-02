@@ -243,8 +243,8 @@ h.test_result("doctor says a red mid-flow check is re-run once when the one comm
               and not any("check.per_unit is on" in x for x in rep.lines), str(rep.lines))
 h.test_result("check.base defaults to false and parses true",
               repoconfig.load(green).check_base is False)
-h.test_result("doctor notes check.max_concurrent when it is unset (the default 1 applies)",
-              any(x.startswith("note check.max_concurrent") for x in rep.lines), str(rep.lines))
+h.test_result("doctor is silent about max_concurrent when it is unset",
+              not any("check.max_concurrent" in x for x in rep.lines), str(rep.lines))
 cap = green / ".claude" / "flow.yaml"
 cap.write_text(cap.read_text().replace("  full:", "  max_concurrent: 1\n  full:"))
 sh(["git", "add", "-A"], green)
@@ -252,8 +252,7 @@ sh(["git", "commit", "-q", "-m", "cap"], green)
 sh(["git", "push", "-q", "origin", "main"], green)
 rep_cap = repoconfig.doctor(green)
 h.test_result("doctor notes check.max_concurrent when it is set",
-              rep_cap.ok and any(x.startswith("note check.max_concurrent") and "1" in x for x in rep_cap.lines),
-              str(rep_cap.lines))
+              rep_cap.ok and any("check.max_concurrent is 1" in x for x in rep_cap.lines), str(rep_cap.lines))
 name = repoconfig.repo_name(green)
 doc_json = Path(os.environ["FLOW3_HOME"]) / name / "doctor.json"
 h.test_result("doctor writes doctor.json", doc_json.exists()
