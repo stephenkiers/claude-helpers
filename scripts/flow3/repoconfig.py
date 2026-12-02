@@ -28,9 +28,10 @@ CONFIG_RELPATH = ".claude/flow.yaml"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
-             "budget", "models", "questions")
+             "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
 _QUESTION_KEYS = ("trust",)
+_COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
 TESTS_PLACEHOLDER = "{files}"
@@ -105,6 +106,8 @@ class RepoConfig:
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
+    # Trust GitHub org members as project members when reading issue comments for planning.
+    comments_trust_org_members: bool = False
 
 
 @dataclass(frozen=True)
@@ -216,6 +219,12 @@ def parse(text: str) -> RepoConfig:
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
 
+    cmt = _mapping(raw.get("comments"), "comments")
+    _no_unknown(cmt, _COMMENT_KEYS, "comments.")
+    comments_trust: Any = cmt.get("trust_org_members", False)
+    if not isinstance(comments_trust, bool):
+        raise ConfigError("comments.trust_org_members: expected true or false")
+
     mrg = _mapping(raw.get("merge"), "merge")
     _no_unknown(mrg, _MERGE_KEYS, "merge.")
     method = _string(mrg, "method", "merge.method", "squash") or "squash"
@@ -252,7 +261,8 @@ def parse(text: str) -> RepoConfig:
                       principles=principles, soft_usd=soft, hard_usd=hard, models=models,
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
-                      check_tests=tests, questions_trust="normal" if trust == "normal" else "low")
+                      check_tests=tests, questions_trust="normal" if trust == "normal" else "low",
+                      comments_trust_org_members=comments_trust)
 
 
 def external_config_file(repo_root: Path) -> Path:
@@ -476,6 +486,8 @@ def render(values: Dict[str, Any]) -> str:
               "# as advice only; normal lets a principle settle a question it directly decides.",
               "questions:",
               "  trust: %s" % _q(trust_value),
+              "comments:",
+              "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
               ]
     models = values.get("models") or {}
@@ -581,6 +593,9 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     if ok:
         lines.append("note questions.trust is %s" % ("normal" if cfg.questions_trust == "normal"
                                                        else "low (default)"))
+    if ok and cfg.comments_trust_org_members:
+        lines.append("note comments.trust_org_members is on: comments by GitHub organisation members count as "
+                     "project members when planning")
     if ok and cfg.check_fast == cfg.check_full:
         lines.append("note check.fast is the same command as check.full, so every mid-flow check costs a "
                      "full one. Set a cheaper check.fast if the full check is slow.")

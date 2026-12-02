@@ -3,7 +3,9 @@ Issue, pull request, and merge operations behind one interface. `LocalProvider` 
 the bare remote that `origin` points at (for tests and sandbox runs); `GithubProvider` shells out to `gh`.
 
 Layout under the bare remote: flow3/issues/<n>.md (first line `# <title>`, then the body; a line
-`Depends on: #4, #5`), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json.
+`Depends on: #4, #5`), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and
+flow3/issues/<n>.comments.json (optional: a JSON list of objects with author, association, created, body;
+association defaults to owner; read oldest first by created).
 """
 
 import argparse
@@ -32,13 +34,16 @@ class BaseMoved(ProviderError):
     """The merge was refused because base moved (or the branch no longer applies to it)."""
 
 
-# GitHub author associations that mark a commenter as part of the project.
-MEMBER_ASSOCIATIONS = ("owner", "member", "collaborator")
+# GitHub author associations that mark a commenter as part of the project. "member" is included
+# only when the repo's flow.yaml sets comments.trust_org_members (see scripts/flow3/comments.py).
+TRUSTED_ASSOCIATIONS = ("owner", "collaborator")
 
 
 @dataclass(frozen=True)
 class IssueComment:
-    """One comment left on an issue. `association` is lower case, and empty when the provider has none."""
+    """One comment left on an issue. `association` is lower case; GitHub gives an empty string when it has
+    none; the local provider defaults a MISSING key to "owner" (its files are written by tests) and keeps
+    an explicit empty string as empty (not a member)."""
     author: str
     association: str
     created: str
@@ -46,7 +51,7 @@ class IssueComment:
 
     @property
     def from_member(self) -> bool:
-        return self.association in MEMBER_ASSOCIATIONS
+        return self.association in TRUSTED_ASSOCIATIONS
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,7 @@ class Provider:
     name = ""
 
     def get_issue(self, number: int) -> Issue:
+        """Get an issue by number. Returns the issue with its comments; only the plan stage reads them."""
         raise NotImplementedError
 
     def find_pr(self, branch: str) -> Optional[PullRequest]:
@@ -144,14 +150,31 @@ class LocalProvider(Provider):
             rows = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return ()
-        except (OSError, ValueError):
-            raise ProviderError("issue #%d: its comments file is not readable JSON" % number)
+        except (OSError, ValueError) as exc:
+            raise ProviderError("issue #%d: its comments file is not readable JSON: %s" % (number, exc)) from exc
         if not isinstance(rows, list):
             raise ProviderError("issue #%d: its comments file must hold a list" % number)
-        return tuple(IssueComment(author=str(r.get("author") or "unknown"),
-                                  association=str(r.get("association") or "owner").lower(),
-                                  created=str(r.get("created") or ""), body=str(r.get("body") or ""))
-                     for r in rows if isinstance(r, dict) and str(r.get("body") or "").strip())
+        comments = [IssueComment(author=str(r.get("author") or "unknown"),
+                                 association=str(r.get("association", "owner") or "").lower(),
+                                 created=str(r.get("created") or ""), body=str(r.get("body") or ""))
+                    for r in rows if isinstance(r, dict) and str(r.get("body") or "").strip()]
+        # Sort oldest first by created, with undated rows keeping their file position
+        # Sort key: (created or nearest-dated-row-before, index) where nearest-dated-row-before is "" at the start
+        indexed = list(enumerate(comments))
+        # First, build a map of nearest dated row before each row
+        nearest_dated: List[str] = []
+        last_created = ""
+        for idx, comment in indexed:
+            if comment.created:
+                last_created = comment.created
+            nearest_dated.append(last_created)
+
+        def sort_key(item: Tuple[int, IssueComment]) -> Tuple[str, int]:
+            idx = item[0]
+            return (nearest_dated[idx], idx)
+
+        sorted_indexed = sorted(indexed, key=sort_key)
+        return tuple(c for _, c in sorted_indexed)
 
     def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
         with self._lock("issues"):
@@ -328,9 +351,16 @@ class GithubProvider(Provider):
 
     @staticmethod
     def _as_comments(rows: Any) -> Tuple[IssueComment, ...]:
-        """gh's `comments` field, oldest first; hidden (minimized) and empty comments are left out."""
+        """
+        gh's `comments` field, oldest first; hidden (minimized) and empty comments are left out.
+        rows is None (key absent or null) means no comments; a present value that is not a list raises ProviderError.
+        """
+        if rows is None:
+            return ()
+        if not isinstance(rows, list):
+            raise ProviderError("issue comments: gh returned %s, not a list" % type(rows).__name__)
         out: List[IssueComment] = []
-        for row in rows if isinstance(rows, list) else []:
+        for row in rows:
             if not isinstance(row, dict) or row.get("isMinimized"):
                 continue
             text = str(row.get("body") or "")
