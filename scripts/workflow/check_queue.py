@@ -32,8 +32,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional
 
-from scripts.workflow import fsutil
-from scripts.workflow import repo_identity
+from . import fsutil
+from . import repo_identity
 
 HELD_ENV = "CLAUDE_CHECK_QUEUE_HELD"
 LIMIT_ENV = "CLAUDE_CHECK_MAX_CONCURRENT"
