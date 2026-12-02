@@ -16,13 +16,18 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Literal, NamedTuple, Optional, TypedDict, Union, get_args
+from typing import Dict, List, Literal, NamedTuple, Optional, TypedDict, Union, get_args
 
 
 class StageInfoEntry(TypedDict, total=False):
-    """One stage entry in the open_stages map: stage name and begin timestamp."""
+    """One stage entry in the open_stages map: stage name and begin timestamp.
+
+    _monotonic_ns is recorded when the stage begins and breaks LIFO ties between
+    stages of one command that share a stage_began_at timestamp.
+    """
     stage: Optional[str]
     stage_began_at: Optional[str]
+    _monotonic_ns: Optional[int]
 
 
 class CommandStateEntry(TypedDict, total=False):
@@ -53,6 +58,20 @@ class CommandStateEntry(TypedDict, total=False):
     stage_began_at: Optional[str]
     open_stages: Optional[Dict[str, "StageInfoEntry"]]
     _monotonic_ns: Optional[int]
+
+
+class StageMatch(NamedTuple):
+    """One open stage matched by name during stage-end resolution.
+
+    is_legacy is True when the match came from the legacy single-field format
+    (stage_id/stage/stage_began_at on the command entry) rather than open_stages.
+    """
+    command_id: str
+    entry: CommandStateEntry
+    stage_id: Optional[str]
+    began_at: Optional[str]
+    mono_ns: int
+    is_legacy: bool
 
 
 class SessionState(TypedDict, total=False):
@@ -303,7 +322,30 @@ def _sort_by_began_at_desc(entries: list, ts_key: str) -> list:
     Returns:
         A new sorted list, ordered descending by timestamp, with _monotonic_ns as tiebreaker.
     """
-    return sorted(entries, key=lambda x: (x[1].get(ts_key, ""), x[1].get("_monotonic_ns", 0)), reverse=True)
+    return sorted(entries, key=lambda x: (x[1].get(ts_key) or "", x[1].get("_monotonic_ns") or 0), reverse=True)
+
+
+def _mirror_latest_stage(entry: CommandStateEntry) -> None:
+    """Recompute the legacy single-field stage mirror from the entry's open_stages map.
+
+    The mirror (stage_id/stage/stage_began_at) tracks the latest-begun open stage
+    (LIFO by stage_began_at, then the stage's _monotonic_ns). When open_stages is
+    empty the mirror fields are set to None.
+    """
+    open_stages = entry.get("open_stages") or {}
+    if not open_stages:
+        entry["stage_id"] = None
+        entry["stage"] = None
+        entry["stage_began_at"] = None
+        return
+    latest_id, latest_info = sorted(
+        open_stages.items(),
+        key=lambda x: (x[1].get("stage_began_at") or "", x[1].get("_monotonic_ns") or 0),
+        reverse=True,
+    )[0]
+    entry["stage_id"] = latest_id
+    entry["stage"] = latest_info.get("stage")
+    entry["stage_began_at"] = latest_info.get("stage_began_at")
 
 
 def _evict_expired(entries: dict[str, CommandStateEntry], keep_id: Optional[str], now: datetime) -> None:
@@ -934,28 +976,18 @@ def resolve_and_set_stage_state(
         if command_id not in entries:
             entries[command_id] = {"session_id": session_id, "_monotonic_ns": time.monotonic_ns()}
 
-        if "open_stages" not in entries[command_id]:
+        if not entries[command_id].get("open_stages"):
             entries[command_id]["open_stages"] = {}
 
         entries[command_id]["open_stages"][stage_id] = {
             "stage": stage_name,
-            "stage_began_at": began_at
+            "stage_began_at": began_at,
+            "_monotonic_ns": time.monotonic_ns(),
         }
 
-        # Mirror the latest-begun open stage to legacy fields (single-field format)
-        # so tests that check for individual stage_id/stage/stage_began_at fields still work.
-        # Find the latest-begun stage (LIFO by stage_began_at with monotonic tiebreaker)
-        open_stages_items = list(entries[command_id].get("open_stages", {}).items())
-        if open_stages_items:
-            # Sort by began_at desc, then by monotonic desc
-            open_stages_items.sort(
-                key=lambda x: (x[1].get("stage_began_at", ""), x[1].get("_monotonic_ns", 0)),
-                reverse=True
-            )
-            latest_stage_id, latest_stage_info = open_stages_items[0]
-            entries[command_id]["stage_id"] = latest_stage_id
-            entries[command_id]["stage"] = latest_stage_info.get("stage")
-            entries[command_id]["stage_began_at"] = latest_stage_info.get("stage_began_at")
+        # Dual-write invariant: every open stage lives in open_stages; the legacy
+        # single-field mirror only tracks the latest-begun one.
+        _mirror_latest_stage(entries[command_id])
 
         _evict_expired(entries, keep_id=command_id, now=datetime.now(timezone.utc))
         return {"commands": entries}
@@ -1008,7 +1040,7 @@ def resolve_and_clear_stage_state(
             # First check open_stages maps
             for cid, entry in entries.items():
                 if entry.get("session_id") == session_id:
-                    open_stages = entry.get("open_stages", {})
+                    open_stages = entry.get("open_stages") or {}
                     if stage_id_arg in open_stages:
                         stage_id = stage_id_arg
                         command_id = cid
@@ -1041,44 +1073,52 @@ def resolve_and_clear_stage_state(
         else:
             # No --stage-id: search for name match from open_stages and legacy format
             # Collect all name matches with their info
-            name_matches = []
+            # Dual-write invariant: every open stage is in its entry's open_stages map;
+            # the legacy single fields only mirror the latest-begun one. A legacy-only
+            # entry (no open_stages) is still accepted as a match.
+            name_matches: List[StageMatch] = []
 
             # First collect from open_stages maps
             for cid, entry in entries.items():
                 if entry.get("session_id") == session_id:
-                    open_stages = entry.get("open_stages", {})
+                    open_stages = entry.get("open_stages") or {}
                     for map_stage_id, stage_info in open_stages.items():
                         if stage_info.get("stage") == stage_name:
-                            began_at_str = stage_info.get("stage_began_at")
-                            mono_ns = entry.get("_monotonic_ns", 0)
-                            name_matches.append((cid, entry, map_stage_id, began_at_str, mono_ns, False))
+                            name_matches.append(StageMatch(
+                                cid, entry, map_stage_id,
+                                stage_info.get("stage_began_at"),
+                                stage_info.get("_monotonic_ns") or 0,
+                                False,
+                            ))
 
-            # Then collect from legacy single-field format
+            # Then collect from legacy single-field format, skipping entries whose
+            # open_stages map is non-empty (their stage is already matched above)
             for cid, entry in entries.items():
+                if entry.get("open_stages"):
+                    continue
                 if entry.get("stage") == stage_name and entry.get("stage_id") and entry.get("session_id") == session_id:
-                    began_at_str = entry.get("stage_began_at")
-                    mono_ns = entry.get("_monotonic_ns", 0)
-                    name_matches.append((cid, entry, None, began_at_str, mono_ns, True))
+                    name_matches.append(StageMatch(
+                        cid, entry, None,
+                        entry.get("stage_began_at"),
+                        entry.get("_monotonic_ns") or 0,
+                        True,
+                    ))
 
             if not name_matches:
                 # No name match: resolve to UNKNOWN, leave entries untouched
                 stage_id = UNKNOWN
                 command_id = UNKNOWN
                 state_mismatch = None
-            elif len(name_matches) == 1:
-                command_id, resolved_entry, map_stage_id, began_at_str, mono_ns, is_legacy = name_matches[0]
-                resolved_cid = command_id
-                stage_id = map_stage_id if map_stage_id else resolved_entry.get("stage_id", UNKNOWN)
-                is_legacy_format = is_legacy
-                state_mismatch = None
             else:
-                # 2+ matches: LIFO by stage_began_at, with monotonic tiebreaker
-                # Sort by began_at desc, then by monotonic desc
-                name_matches.sort(key=lambda x: (x[3], x[4]), reverse=True)
-                command_id, resolved_entry, map_stage_id, began_at_str, mono_ns, is_legacy = name_matches[0]
+                # 1 match: use it. 2+ matches: LIFO by stage_began_at, with monotonic tiebreaker.
+                if len(name_matches) > 1:
+                    name_matches.sort(key=lambda x: (x.began_at or "", x.mono_ns), reverse=True)
+                match = name_matches[0]
+                command_id = match.command_id
+                resolved_entry = match.entry
                 resolved_cid = command_id
-                stage_id = map_stage_id if map_stage_id else resolved_entry.get("stage_id", UNKNOWN)
-                is_legacy_format = is_legacy
+                stage_id = match.stage_id if match.stage_id else resolved_entry.get("stage_id", UNKNOWN)
+                is_legacy_format = match.is_legacy
                 state_mismatch = None
 
         result["command_id"] = command_id
@@ -1100,30 +1140,13 @@ def resolve_and_clear_stage_state(
                     result["began_at"] = None
             else:
                 # Remove from open_stages map
-                open_stages = entries[resolved_cid].get("open_stages", {})
+                open_stages = entries[resolved_cid].get("open_stages") or {}
                 if stage_id in open_stages:
                     result["cleared"] = True
                     result["began_at"] = open_stages[stage_id].get("stage_began_at")
                     del open_stages[stage_id]
-
-                    # After removing from the map, update legacy fields to the new latest-begun stage
-                    # or clear them if no stages remain
-                    remaining_stages = list(open_stages.items())
-                    if remaining_stages:
-                        # Sort by began_at desc, then by monotonic desc
-                        remaining_stages.sort(
-                            key=lambda x: (x[1].get("stage_began_at", ""), x[1].get("_monotonic_ns", 0)),
-                            reverse=True
-                        )
-                        new_latest_id, new_latest_info = remaining_stages[0]
-                        entries[resolved_cid]["stage_id"] = new_latest_id
-                        entries[resolved_cid]["stage"] = new_latest_info.get("stage")
-                        entries[resolved_cid]["stage_began_at"] = new_latest_info.get("stage_began_at")
-                    else:
-                        # No stages remain: clear legacy fields
-                        entries[resolved_cid]["stage_id"] = None
-                        entries[resolved_cid]["stage"] = None
-                        entries[resolved_cid]["stage_began_at"] = None
+                    # Re-mirror the legacy fields to the new latest-begun stage (or clear them)
+                    _mirror_latest_stage(entries[resolved_cid])
                 else:
                     result["cleared"] = False
                     result["began_at"] = None
@@ -1328,7 +1351,7 @@ def sweep_open_command_state(path: Path, session_meta_path: Path, session_id: st
                 entry = entries[cid]
 
                 # Emit stage.end for stages in open_stages map
-                open_stages = entry.get("open_stages", {})
+                open_stages = entry.get("open_stages") or {}
                 for map_stage_id, stage_info in open_stages.items():
                     stage_elapsed = _compute_elapsed_for_sweep(stage_info.get("stage_began_at"), now)
                     events_to_emit.append({
