@@ -479,8 +479,8 @@ h.test_result("a doctor pass is kept across the save", repoconfig.doctor_passed(
 repoconfig.set_tests_command(st, "*.go", "go test -run {names}")
 repoconfig.set_tests_command(st, "*.rs", "cargo nextest run {names}")
 after = repoconfig.load(st)
-h.test_result("a second pattern goes first; saving an existing pattern replaces its command",
-              after.check_tests_by_pattern == (("*.rs", "cargo nextest run {names}"), ("*.go", "go test -run {names}"),
+h.test_result("a second pattern goes first; saving an existing pattern replaces its command in place",
+              after.check_tests_by_pattern == (("*.go", "go test -run {names}"), ("*.rs", "cargo nextest run {names}"),
                                                ("*", "bun test {files}")), str(after.check_tests_by_pattern))
 (st / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n')
 repoconfig.set_tests_command(st, "*.rs", "cargo test -- {names}")
