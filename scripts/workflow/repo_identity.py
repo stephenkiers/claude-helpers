@@ -1,0 +1,77 @@
+"""
+Stdlib-only identity of a repo and of the config home kept outside it. Shared by the workflow scripts and
+flow3, so both find the same per-repo files. Nothing here creates a directory.
+"""
+
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+
+def config_home() -> Path:
+    """
+    Where per-repo config kept outside the repo lives: $FLOW3_CONFIG_HOME, else `claude-helpers` beside
+    the flow3 state root (so ~/.claude/claude-helpers by default). Not created here: reading must not make it.
+    """
+    raw = os.environ.get("FLOW3_CONFIG_HOME")
+    if raw:
+        return Path(raw)
+    flow_raw = os.environ.get("FLOW3_HOME")
+    if flow_raw:
+        return Path(flow_raw).parent / "claude-helpers"
+    return Path.home() / ".claude" / "claude-helpers"
+
+
+def _origin_url(repo_root: Path) -> str:
+    """The origin remote's URL with any trailing '/' removed, or '' when there is none."""
+    try:
+        proc = subprocess.run(["git", "-C", str(repo_root), "remote", "get-url", "origin"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=30,
+                              check=False)
+    except Exception:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip().rstrip("/")
+
+
+def _safe_component(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "-", name).strip(".-")
+    return cleaned
+
+
+def repo_name(repo_root: Path, strict: bool = False) -> Optional[str]:
+    """
+    The repo's name for state directories: the last path component of the origin URL without `.git`,
+    else the directory name. Always a safe single path component. With strict, None when the origin URL
+    is missing or yields no safe name (no directory-name fallback).
+    """
+    url = _origin_url(repo_root)
+    if url:
+        last = re.split(r"[/:\\]", url)[-1]
+        if last.endswith(".git"):
+            last = last[:-4]
+        name = _safe_component(last)
+        if name:
+            return name
+    if strict:
+        return None
+    name = _safe_component(Path(repo_root).resolve().name)
+    return name or "repo"
+
+
+def repo_key(repo_root: Path, strict: bool = False) -> Optional[str]:
+    """
+    The repo's name for config kept outside the repo: `<owner>.<name>` from the origin URL, so two
+    repos with the same name under different owners do not share a file. Falls back to repo_name.
+    With strict, None when there is no origin URL or no safe name.
+    """
+    name = repo_name(repo_root, strict=strict)
+    if name is None:
+        return None
+    url = _origin_url(repo_root)
+    parts = [p for p in re.split(r"[/:\\]", url) if p]
+    owner = _safe_component(parts[-2]) if len(parts) >= 2 else ""
+    return "%s.%s" % (owner, name) if owner else name

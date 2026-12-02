@@ -22,6 +22,7 @@ import yaml  # type: ignore[import-untyped]
 
 from scripts.flow3 import checks, config, gitops
 from scripts.flow3.paths import config_home, repo_dir
+from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 CONFIG_RELPATH = ".claude/flow.yaml"
@@ -308,26 +309,14 @@ def _git_out(repo_root: Path, args: List[str]) -> str:
         return ""
 
 
-def _safe_component(name: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "-", name).strip(".-")
-    return cleaned
-
-
 def repo_name(repo_root: Path) -> str:
     """
     The repo's name for state directories: the last path component of the origin URL without `.git`,
     else the directory name. Always a safe single path component.
     """
-    url = _git_out(repo_root, ["remote", "get-url", "origin"]).strip().rstrip("/")
-    if url:
-        last = re.split(r"[/:\\]", url)[-1]
-        if last.endswith(".git"):
-            last = last[:-4]
-        name = _safe_component(last)
-        if name:
-            return name
-    name = _safe_component(repo_root.resolve().name)
-    return name or "repo"
+    name = repo_identity.repo_name(repo_root)
+    assert name is not None
+    return name
 
 
 def repo_key(repo_root: Path) -> str:
@@ -335,11 +324,9 @@ def repo_key(repo_root: Path) -> str:
     The repo's name for config kept outside the repo: `<owner>.<name>` from the origin URL, so two
     repos with the same name under different owners do not share a file. Falls back to repo_name.
     """
-    name = repo_name(repo_root)
-    url = _git_out(repo_root, ["remote", "get-url", "origin"]).strip().rstrip("/")
-    parts = [p for p in re.split(r"[/:\\]", url) if p]
-    owner = _safe_component(parts[-2]) if len(parts) >= 2 else ""
-    return "%s.%s" % (owner, name) if owner else name
+    key = repo_identity.repo_key(repo_root)
+    assert key is not None
+    return key
 
 
 def _recipes(text: str) -> List[str]:

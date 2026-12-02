@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from scripts.workflow import repo_identity
+
 
 def flow_home() -> Path:
     """The state root: $FLOW3_HOME, else ~/.claude/flow3. Created on demand."""
@@ -17,8 +19,7 @@ def config_home() -> Path:
     Where per-repo config kept outside the repo lives: $FLOW3_CONFIG_HOME, else `claude-helpers` beside
     the state root (so ~/.claude/claude-helpers by default). Not created here: reading must not make it.
     """
-    raw = os.environ.get("FLOW3_CONFIG_HOME")
-    return Path(raw) if raw else flow_home().parent / "claude-helpers"
+    return repo_identity.config_home()
 
 
 def repo_dir(repo: str) -> Path:
