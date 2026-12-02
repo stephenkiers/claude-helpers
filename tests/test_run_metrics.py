@@ -4812,8 +4812,12 @@ def test_overlapping_stages_ending_first_leaves_second_open():
 
         # Verify both are tracked in state
         with open(state_file) as f:
-            json.load(f)
-        # In the new map-based design, both should be tracked
+            state_both = json.load(f)
+        open_both = {}
+        for entry in state_both.get("commands", {}).values():
+            open_both.update(entry.get("open_stages") or {})
+        if set(open_both) != {stage_id_a, stage_id_b}:
+            return False, f"expected both stages open, got {sorted(open_both)}"
 
         # stage-end A first
         code3, _, stderr3 = run_script(
@@ -4832,8 +4836,14 @@ def test_overlapping_stages_ending_first_leaves_second_open():
 
         # Verify state after ending A: B should still be tracked
         with open(state_file) as f:
-            json.load(f)
-        # B should still be open in the state
+            state_after_a = json.load(f)
+        open_after_a = {}
+        for entry in state_after_a.get("commands", {}).values():
+            open_after_a.update(entry.get("open_stages") or {})
+        if set(open_after_a) != {stage_id_b}:
+            return False, f"expected only stage B open after ending A, got {sorted(open_after_a)}"
+        if open_after_a[stage_id_b].get("stage") != "stage-b":
+            return False, f"open stage should be stage-b, got {open_after_a[stage_id_b]}"
 
         # Now end B
         code4, _, stderr4 = run_script(
@@ -4849,6 +4859,15 @@ def test_overlapping_stages_ending_first_leaves_second_open():
         )
         if code4 != 0:
             return False, f"stage-end B failed: {stderr4}"
+
+        # After ending B, no stage may remain open
+        with open(state_file) as f:
+            state_end = json.load(f)
+        still_open = {}
+        for entry in state_end.get("commands", {}).values():
+            still_open.update(entry.get("open_stages") or {})
+        if still_open:
+            return False, f"expected no open stages after ending B, got {sorted(still_open)}"
 
         return True, ""
 
