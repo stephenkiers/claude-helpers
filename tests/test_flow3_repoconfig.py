@@ -505,5 +505,122 @@ for bad_pattern, bad_command, needle in (("", "cargo test {names}", "pattern"), 
         msg = str(e)
     h.test_result("set_tests_command rejects pattern %r with command %r" % (bad_pattern, bad_command), needle in msg, msg)
 
+# -- round 2 (spec-blind author): D4 replace existing pattern keeps order -----------
+st2, _ = make_repo("settests2", {"ok.txt": "yes\n"})
+(st2 / ".claude").mkdir(exist_ok=True)
+(st2 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests:\n    "*.rs": "cargo test -- {names}"\n    "*.go": "go test -run {names}"\n')
+sh(["git", "add", "-A"], st2)
+sh(["git", "commit", "-q", "-m", "cfg"], st2)
+sh(["git", "push", "-q", "origin", "main"], st2)
+repoconfig.set_tests_command(st2, "*.rs", "cargo nextest run {names}")
+after = repoconfig.load(st2)
+h.test_result("D4: replacing *.rs keeps its position when *.go exists",
+              after.check_tests_by_pattern == (("*.rs", "cargo nextest run {names}"), ("*.go", "go test -run {names}")),
+              str(after.check_tests_by_pattern))
+
+# -- D4: test one-command migration to * doesn't create duplicates -----------
+st3, _ = make_repo("settests3", {"ok.txt": "yes\n"})
+(st3 / ".claude").mkdir(exist_ok=True)
+(st3 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: "bun test {files}"\n')
+sh(["git", "add", "-A"], st3)
+sh(["git", "commit", "-q", "-m", "cfg"], st3)
+sh(["git", "push", "-q", "origin", "main"], st3)
+repoconfig.set_tests_command(st3, "*", "bun test {files}")
+after = repoconfig.load(st3)
+h.test_result("D4: re-saving * after migration doesn't create duplicate entries",
+              after.check_tests_by_pattern == (("*", "bun test {files}"),), str(after.check_tests_by_pattern))
+
+# -- D5: blank line inside tests mapping -----------
+st4, _ = make_repo("settests4", {"ok.txt": "yes\n"})
+(st4 / ".claude").mkdir(exist_ok=True)
+(st4 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests:\n    "*.rs": "cargo test -- {names}"\n\n    "*.py": "pytest {files}"\n')
+sh(["git", "add", "-A"], st4)
+sh(["git", "commit", "-q", "-m", "cfg"], st4)
+sh(["git", "push", "-q", "origin", "main"], st4)
+repoconfig.set_tests_command(st4, "*.go", "go test {files}")
+after = repoconfig.load(st4)
+h.test_result("D5: blank line inside tests mapping is preserved",
+              after.check_tests_by_pattern and len(after.check_tests_by_pattern) == 3, str(after.check_tests_by_pattern))
+
+# -- D5: trailing comment on tests: line -----------
+st5, _ = make_repo("settests5", {"ok.txt": "yes\n"})
+(st5 / ".claude").mkdir(exist_ok=True)
+(st5 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests:  # file matchers\n    "*.rs": "cargo test -- {names}"\n')
+sh(["git", "add", "-A"], st5)
+sh(["git", "commit", "-q", "-m", "cfg"], st5)
+sh(["git", "push", "-q", "origin", "main"], st5)
+repoconfig.set_tests_command(st5, "*.py", "pytest {files}")
+after = repoconfig.load(st5)
+text = (st5 / ".claude" / "flow.yaml").read_text()
+h.test_result("D5: trailing comment on tests: line is preserved",
+              "# file matchers" in text and after.check_tests_by_pattern,
+              text)
+
+# -- D5: duplicate tests: keys error -----------
+st6, _ = make_repo("settests6", {"ok.txt": "yes\n"})
+(st6 / ".claude").mkdir(exist_ok=True)
+(st6 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: "bun test {files}"\n')
+sh(["git", "add", "-A"], st6)
+sh(["git", "commit", "-q", "-m", "cfg"], st6)
+sh(["git", "push", "-q", "origin", "main"], st6)
+# Insert a check block with two tests: keys by hand
+bad_yaml = 'provider: local\ncheck:\n  full: "true"\n  tests: "bun test {files}"\n  tests: "echo dup"\n'
+(st6 / ".claude").mkdir(exist_ok=True)
+(st6 / ".claude" / "flow.yaml").write_text(bad_yaml)
+try:
+    after = repoconfig.load(st6)
+    err_msg = ""
+except ConfigError as e:
+    err_msg = str(e)
+h.test_result("D5: check block with duplicate tests: keys raises ConfigError",
+              "tests" in err_msg, err_msg)
+
+# -- D13: {names} with file stem starting with - -----------
+try:
+    filled = repoconfig.fill_tests_command("cargo test -- {names}", Path("/repo"), ["tests/-prefixed_test.rs"])
+    err_msg = ""
+except ConfigError as e:
+    err_msg = str(e)
+h.test_result("D13: {names} with file stem starting with - raises ConfigError",
+              "stem" in err_msg or "-" in err_msg, err_msg)
+
+# -- D13: {files}-only template does not raise for - prefix -----------
+try:
+    filled = repoconfig.fill_tests_command("pytest {files}", Path("/repo"), ["tests/-prefixed_test.py"])
+    h.test_result("D13: {files}-only template does not raise for file starting with -",
+                  "-prefixed_test.py" in filled)
+except ConfigError as e:
+    h.test_result("D13: {files}-only template should not raise", False, str(e))
+
+# -- Decided #1: doctor notes catch-all patterns -----------
+st7, _ = make_repo("catchall", {"ok.txt": "yes\n"})
+(st7 / ".claude").mkdir(exist_ok=True)
+(st7 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests:\n    "*": "pytest {files}"\n')
+sh(["git", "add", "-A"], st7)
+sh(["git", "commit", "-q", "-m", "cfg"], st7)
+sh(["git", "push", "-q", "origin", "main"], st7)
+rep = repoconfig.doctor(st7)
+h.test_result("Decided #1: doctor notes when check.tests pattern is a catch-all (*)",
+              rep.ok and any("catch-all" in x or "note" in x and "*" in x for x in rep.lines),
+              "\n".join(rep.lines))
+
+# -- D11: quoted {names} error names the placeholder -----------
+try:
+    repoconfig.parse('provider: local\ncheck:\n  full: "true"\n  tests:\n    "*.rs": "cargo test \'{names}\'"\n')
+    msg = ""
+except ConfigError as e:
+    msg = str(e)
+h.test_result("D11: quoted {names} error names the placeholder {names}",
+              "{names}" in msg and "quotes" in msg, msg)
+
+# -- D11: quoted {files} error names the placeholder -----------
+try:
+    repoconfig.parse('provider: local\ncheck:\n  full: "true"\n  tests: "pytest \\"{files}\\""\n')
+    msg = ""
+except ConfigError as e:
+    msg = str(e)
+h.test_result("D11: quoted {files} error names the placeholder {files}",
+              "{files}" in msg, msg)
+
 
 h.summarize_and_exit()

@@ -916,5 +916,18 @@ stop = expect_stop(lambda: work.run_spec_tests(b.ctx, ["tests/test_a.py", "crate
 h.test_result("measuring a file with no command is a config stop, never a silent skip",
               stop is not None and "crate/a_test.rs" in stop.reason, str(stop))
 
+# -- D6: red group first, verify files and command -----------
+b6 = mkbox("i-grouped-red-first", mkplan(two=False))
+spec_cmd6 = str(b6.ctx.cfg.check_tests)
+b6.ctx.cfg = dataclasses.replace(b6.ctx.cfg, check_tests=None, check_tests_by_pattern=(
+    ("*.rs", spec_cmd6.replace("{files}", "{names}")), ("*", spec_cmd6)))
+# Red Rust group first, then green Python group
+b6.spec_results("fail", "fail", "pass")
+run6 = work.run_spec_tests(b6.ctx, ["crate/a_test.rs", "tests/test_a.py"])
+h.test_result("D6: red group first returns that group's result, not green masking it",
+              not run6.ok and len(b6.spec_runs()) == 2, "%s %s" % (run6.ok, b6.spec_runs()))
+h.test_result("D6: the returned command is from the red group",
+              "a_test" in run6.command, run6.command)
+
 if __name__ == "__main__":
     h.summarize_and_exit()
