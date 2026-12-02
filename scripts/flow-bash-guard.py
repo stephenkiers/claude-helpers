@@ -223,6 +223,17 @@ def _scan_unquoted_backslash(command, i, current):
     return i + 1
 
 
+def _is_fd_dup_amp(current, nxt):
+    """True when an unquoted `&` is the middle of an fd duplication (`2>&1`, `<&0`, `>&-`), not a separator.
+
+    Requires an unescaped `>` or `<` just before and a digit or `-` just after (#602). Anything
+    else, including `>&file` and an escaped `\\>&`, still splits, which fails closed.
+    """
+    if not current or current[-1] not in "<>" or not nxt or nxt not in "0123456789-":
+        return False
+    return not (len(current) >= 2 and current[-2] == "\\")
+
+
 def _scan_unquoted(command, i, kind, depth, current, out):
     """Unquoted mode: one character outside any quotes.
 
@@ -255,6 +266,10 @@ def _scan_unquoted(command, i, kind, depth, current, out):
         child_kind = "paren" if ch == "(" else "brace"
         end, _closed = _scan(command, i + 1, depth + 1, child_kind, out)
         return end, None, False
+
+    if ch == "&" and _is_fd_dup_amp(current, nxt):
+        current.append(ch)
+        return i + 1, None, False
 
     if ch in (";", "&", "|", "\n"):
         _flush(current, out)
@@ -393,6 +408,10 @@ def _split_quote_blind(command):
         if ch == "}" and stack and stack[-1] == "brace":
             flush()
             stack.pop()
+            i += 1
+            continue
+        if ch == "&" and _is_fd_dup_amp(current, text[i + 1:i + 2]):
+            current.append(ch)
             i += 1
             continue
         if ch in (";", "&", "|", "\n"):
@@ -1003,6 +1022,12 @@ def is_interpreter_verb_pair(tokens):
     return False
 
 
+# Redirect tokens ignored by check_push_form. shlex keeps them as ordinary tokens.
+PUSH_OUTPUT_REDIRECTS = frozenset({
+    "2>&1", "1>&2", ">/dev/null", "1>/dev/null", "2>/dev/null",
+})
+
+
 def check_push_form(tokens: List[str]) -> Tuple[bool, str]:
     """Check if tokens match an allowed git push form.
 
@@ -1034,7 +1059,9 @@ def check_push_form(tokens: List[str]) -> Tuple[bool, str]:
         return False, ""
 
     i += 1  # Move past "push"
-    push_tokens = tokens[i:]
+    # Output-only redirects (#602) change where push output goes, never what is pushed, so they
+    # are dropped before matching. Any other redirect (e.g. to a file) stays a token and fails.
+    push_tokens = [t for t in tokens[i:] if t not in PUSH_OUTPUT_REDIRECTS]
 
     if not push_tokens:
         return False, "git push with no arguments"
@@ -1489,6 +1516,9 @@ def is_wrapper_form_restricted(tokens: List[str], agent: str) -> bool:
 # - git -C <wt> push --force-with-lease ...
 # - git push --force-with-lease=<branch>:<40-hex> origin <40-hex>:refs/heads/<branch>
 # - gh stack sync
+#
+# Any form may end with an output-only redirect (2>&1, 1>&2, >/dev/null,
+# 1>/dev/null, 2>/dev/null); a redirect to a file is denied.
 #
 # Denied forms include: bare --force, -f, combined short flags with f, abbreviated
 # long options (--forc), +refspec, :branch deletion, --mirror, --delete/-d, --prune.

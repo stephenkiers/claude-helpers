@@ -582,6 +582,9 @@ git push --force-with-lease --force-if-includes origin HEAD
 git -C <wt> push --force-with-lease ...
 git push --force-with-lease=<branch>:<40-hex> origin <40-hex>:refs/heads/<branch>
 gh stack sync
+
+Any form may end with an output-only redirect (`2>&1`, `1>&2`, `>/dev/null`, `1>/dev/null`,
+`2>/dev/null`); a redirect to a file is denied (#602).
 <!-- flow-bash-push-allowlist:end -->
 
 **Named blind spots and residuals:** The guard covers model-issued Bash only. It is blind to:
