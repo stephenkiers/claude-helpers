@@ -593,6 +593,8 @@ def test_validate_record_accepts_full_record_and_rejects_empty_stages():
     """A complete record is valid; the same record with empty stages is not."""
     mod = _load_bench_module()
     good = _bench_record(_all_stages())
+    good["expected_units"] = 3
+    good["outcome"] = "success"
     if not _verdict_is_valid(mod.validate_record(good)):
         return False, "a complete record with all proposal stages should be valid"
     empty = _bench_record({})
