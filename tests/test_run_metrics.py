@@ -4976,6 +4976,230 @@ def test_stage_end_legacy_state_single_field():
         return True, ""
 
 
+# ---------------------------------------------------------------------------
+# Round 2 coverage: stage clearing with identical or missing timestamps, no-match
+# clears, the never-matches-twice rule, and null/absent open_stages. These drive
+# run-metrics.py as a subprocess and mutate the on-disk session state the same way
+# the existing overlapping-stage tests do.
+# ---------------------------------------------------------------------------
+
+
+def _r2_stage_cli(args, session_id, state_dir, log_path):
+    env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
+    return run_script(
+        ["--log", str(log_path), "--state-dir", str(state_dir)] + list(args),
+        env=env,
+    )
+
+
+def _r2_rewrite_nested(obj, key, fn):
+    """Apply fn to every value stored under `key` at any depth of obj (dicts and lists)."""
+    if isinstance(obj, dict):
+        for k in list(obj.keys()):
+            if k == key:
+                obj[k] = fn(obj[k])
+            else:
+                _r2_rewrite_nested(obj[k], key, fn)
+    elif isinstance(obj, list):
+        for item in obj:
+            _r2_rewrite_nested(item, key, fn)
+
+
+def _r2_delete_nested(obj, key):
+    if isinstance(obj, dict):
+        obj.pop(key, None)
+        for v in obj.values():
+            _r2_delete_nested(v, key)
+    elif isinstance(obj, list):
+        for item in obj:
+            _r2_delete_nested(item, key)
+
+
+def _r2_edit_state(state_dir, session_id, mutate):
+    state_file = Path(state_dir) / f"{session_id}.json"
+    state = json.loads(state_file.read_text())
+    mutate(state)
+    state_file.write_text(json.dumps(state))
+
+
+def _r2_stage_end_events(log_path):
+    with open(log_path) as f:
+        events = [json.loads(line) for line in f if line.strip()]
+    return [e for e in events if e.get("event_type") == "stage.end"]
+
+
+def _r2_begin_command_and_two_same_name_stages(tmpdir):
+    """Set up a command with two open stages both named same-name. Returns ((session, state_dir, log, id1, id2), None) or (None, err)."""
+    log_path = Path(tmpdir) / "test.jsonl"
+    state_dir = Path(tmpdir) / "state"
+    session_id = "r2-session-" + uuid.uuid4().hex[:8]
+    code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+    if code0 != 0:
+        return None, f"command-begin failed: {err0}"
+    code1, out1, err1 = _r2_stage_cli(["stage-begin", "--stage", "same-name"], session_id, state_dir, log_path)
+    if code1 != 0:
+        return None, f"first stage-begin failed: {err1}"
+    code2, out2, err2 = _r2_stage_cli(["stage-begin", "--stage", "same-name"], session_id, state_dir, log_path)
+    if code2 != 0:
+        return None, f"second stage-begin failed: {err2}"
+    return (session_id, state_dir, log_path, out1.strip(), out2.strip()), None
+
+
+def test_stage_clear_identical_began_at_closes_later_begun_by_name():
+    """Two stages with identical stage_began_at clear in LIFO order by name: the later-begun one closes first."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ctx, err = _r2_begin_command_and_two_same_name_stages(tmpdir)
+        if ctx is None:
+            return False, err
+        session_id, state_dir, log_path, id1, id2 = ctx
+        fixed = "2026-01-01T00:00:00+00:00"
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_rewrite_nested(s, "stage_began_at", lambda _v: fixed))
+        code, _, stderr = _r2_stage_cli(
+            ["stage-end", "--stage", "same-name", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if code != 0:
+            return False, f"stage-end failed: {stderr}"
+        ends = _r2_stage_end_events(log_path)
+        if not ends:
+            return False, "no stage.end event emitted"
+        if ends[-1].get("stage_id") != id2:
+            return False, f"with identical timestamps the later-begun stage {id2} should clear first, got {ends[-1].get('stage_id')}"
+        return True, ""
+
+
+def test_stage_clear_none_began_at_does_not_raise():
+    """A stored None stage_began_at does not raise when a stage is cleared by name."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ctx, err = _r2_begin_command_and_two_same_name_stages(tmpdir)
+        if ctx is None:
+            return False, err
+        session_id, state_dir, log_path, id1, id2 = ctx
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_rewrite_nested(s, "stage_began_at", lambda _v: None))
+        code, _, stderr = _r2_stage_cli(
+            ["stage-end", "--stage", "same-name", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if "Traceback" in stderr:
+            return False, f"clearing a stage with stage_began_at=None raised: {stderr}"
+        if code != 0:
+            return False, f"stage-end with stored None stage_began_at should exit 0, got {code}: {stderr}"
+        return True, ""
+
+
+def test_stage_clear_no_match_reports_state_mismatch():
+    """stage-end naming a stage that is not open closes nothing and reports state_mismatch."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "r2-session-" + uuid.uuid4().hex[:8]
+        code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+        if code0 != 0:
+            return False, f"command-begin failed: {err0}"
+        code1, out1, err1 = _r2_stage_cli(["stage-begin", "--stage", "present"], session_id, state_dir, log_path)
+        if code1 != 0:
+            return False, f"stage-begin failed: {err1}"
+        open_id = out1.strip()
+        code2, _, err2 = _r2_stage_cli(
+            ["stage-end", "--stage", "absent-name", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if code2 != 0:
+            return False, f"stage-end with no match should not crash: {err2}"
+        ends = _r2_stage_end_events(log_path)
+        if not ends:
+            return False, "no stage.end event emitted for the unmatched clear"
+        last = ends[-1]
+        if last.get("stage_id") == open_id:
+            return False, "a no-match clear must not close the open stage"
+        if last.get("state_mismatch") is not True:
+            return False, f"no-match clear should report state_mismatch=true, got {last.get('state_mismatch')!r}"
+        return True, ""
+
+
+def test_stage_clear_by_name_never_matches_same_stage_twice():
+    """With open_stages non-empty, a name clear closes the stage once even if a legacy field also names it."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "r2-session-" + uuid.uuid4().hex[:8]
+        code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+        if code0 != 0:
+            return False, f"command-begin failed: {err0}"
+        code1, out1, err1 = _r2_stage_cli(["stage-begin", "--stage", "dup"], session_id, state_dir, log_path)
+        if code1 != 0:
+            return False, f"stage-begin failed: {err1}"
+        open_id = out1.strip()
+
+        def add_legacy_fields(obj):
+            # Mirror the open stage into the legacy single-slot fields of the same command entry.
+            if isinstance(obj, dict):
+                if isinstance(obj.get("open_stages"), dict):
+                    obj["stage_id"] = open_id
+                    obj["stage"] = "dup"
+                    return
+                for v in obj.values():
+                    add_legacy_fields(v)
+
+        _r2_edit_state(state_dir, session_id, add_legacy_fields)
+        code2, _, err2 = _r2_stage_cli(
+            ["stage-end", "--stage", "dup", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if code2 != 0:
+            return False, f"stage-end failed: {err2}"
+        ends = _r2_stage_end_events(log_path)
+        if len(ends) != 1:
+            return False, f"one stage should produce exactly one stage.end, got {len(ends)}"
+        return True, ""
+
+
+def test_stage_open_stages_null_does_not_raise_on_set_or_clear():
+    """open_stages stored as null does not raise on stage-begin or stage-end."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "r2-session-" + uuid.uuid4().hex[:8]
+        code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+        if code0 != 0:
+            return False, f"command-begin failed: {err0}"
+        code1, _, err1 = _r2_stage_cli(["stage-begin", "--stage", "s1"], session_id, state_dir, log_path)
+        if code1 != 0:
+            return False, f"stage-begin s1 failed: {err1}"
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_rewrite_nested(s, "open_stages", lambda _v: None))
+        code2, out2, err2 = _r2_stage_cli(["stage-begin", "--stage", "s2"], session_id, state_dir, log_path)
+        if "Traceback" in err2 or code2 != 0:
+            return False, f"stage-begin with open_stages=null should not raise (exit {code2}): {err2}"
+        if len(out2.strip()) != 32:
+            return False, f"stage-begin should print a 32-char id, got {out2!r}"
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_rewrite_nested(s, "open_stages", lambda _v: None))
+        code3, _, err3 = _r2_stage_cli(
+            ["stage-end", "--stage", "s2", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if "Traceback" in err3 or code3 != 0:
+            return False, f"stage-end with open_stages=null should not raise (exit {code3}): {err3}"
+        return True, ""
+
+
+def test_stage_clear_absent_open_stages_does_not_raise():
+    """With open_stages absent from the command entry, stage-end by name does not raise."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "r2-session-" + uuid.uuid4().hex[:8]
+        code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+        if code0 != 0:
+            return False, f"command-begin failed: {err0}"
+        code1, _, err1 = _r2_stage_cli(["stage-begin", "--stage", "s1"], session_id, state_dir, log_path)
+        if code1 != 0:
+            return False, f"stage-begin s1 failed: {err1}"
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_delete_nested(s, "open_stages"))
+        code2, _, err2 = _r2_stage_cli(
+            ["stage-end", "--stage", "s1", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if "Traceback" in err2:
+            return False, f"stage-end with open_stages absent raised: {err2}"
+        if code2 != 0:
+            return False, f"stage-end with open_stages absent should exit 0, got {code2}: {err2}"
+        return True, ""
+
+
 if __name__ == "__main__":
     h = Harness("RUN_METRICS TEST SUITE")
 
@@ -5387,6 +5611,27 @@ if __name__ == "__main__":
 
     passed, msg = test_t7_internal_firings_do_not_inflate_floor_count()
     test_result("T7: internal firings do not inflate floor_count/is_floor", passed, msg)
+
+    print()
+
+    print("[Section 17] Round 2: stage clear edge cases (identical/None timestamps, no match, null/absent open_stages)")
+    passed, msg = test_stage_clear_identical_began_at_closes_later_begun_by_name()
+    test_result("identical stage_began_at: same-name clear closes later-begun first (LIFO)", passed, msg)
+
+    passed, msg = test_stage_clear_none_began_at_does_not_raise()
+    test_result("stored None stage_began_at does not raise on clear", passed, msg)
+
+    passed, msg = test_stage_clear_no_match_reports_state_mismatch()
+    test_result("stage-end with no matching open stage reports state_mismatch", passed, msg)
+
+    passed, msg = test_stage_clear_by_name_never_matches_same_stage_twice()
+    test_result("name clear never matches one stage twice when open_stages non-empty", passed, msg)
+
+    passed, msg = test_stage_open_stages_null_does_not_raise_on_set_or_clear()
+    test_result("open_stages stored as null does not raise on set or clear", passed, msg)
+
+    passed, msg = test_stage_clear_absent_open_stages_does_not_raise()
+    test_result("open_stages absent does not raise on clear", passed, msg)
 
     print()
 
