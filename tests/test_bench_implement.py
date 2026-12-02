@@ -580,8 +580,8 @@ def test_share_rule_at_exactly_five_percent_qualifies():
 
 
 def test_share_rule_just_below_five_percent_does_not_qualify():
-    """fanout = 299 of a total of 6000 (just under the 300s share threshold): P7 must not qualify."""
-    status, msg = _share_rule_status(fanout_seconds=299.0, ledger_seconds=5701.0)
+    """fanout = 149 of a total of 3000 (just under the 150s share bar, itself below min_seconds 180): P7 must not qualify."""
+    status, msg = _share_rule_status(fanout_seconds=149.0, ledger_seconds=2851.0)
     if status is None:
         return False, msg
     if status != "does-not-qualify":
