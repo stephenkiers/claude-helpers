@@ -131,7 +131,7 @@ floor logic), not the append-only `events.jsonl` log. That gap was closed by
 [#160](https://github.com/stephenkiers/claude-helpers/issues/160), which added real `command-begin`/
 `command-end` around the whole command and `stage-begin`/`stage-end` around two named stages,
 `round1-join` and `integration-gate` (the fanout and round4 phases were deliberately left
-uninstrumented — see #160 for why). The `usage-check --seam` mechanism described above remains a
+uninstrumented — see #160 for why). *(Superseded by the 2026-12 amendment below, which instruments the fanout and round4 stages.)* The `usage-check --seam` mechanism described above remains a
 distinct, unaffected mechanism regardless: it was never reading from `events.jsonl` and still isn't.
 Subagent `agent.begin`/`agent.end` telemetry is captured by hooks independently of anything in this
 command doc and is unaffected by any of this.
