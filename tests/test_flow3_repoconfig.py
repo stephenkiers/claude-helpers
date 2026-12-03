@@ -726,5 +726,38 @@ sh(["git", "remote", "set-url", "origin", "/srv/a@host/repo"], cred)
 h.test_result("a local-path origin with an @ is kept as written",
               "/srv/a@host/repo" in repo_identity._origin_url(cred), repo_identity._origin_url(cred))
 
+# -- doctor's per-repo file wording: an invalid or broken file is present, never "not present"; the
+# disagreement note names each value in its own place, with flow.yaml winning ----------------------
+inv = limit_repo("invalidfile")
+inv_path = check_queue.repo_limit_file(inv)
+inv_path.parent.mkdir(parents=True, exist_ok=True)
+inv_path.write_text("{not json")
+rep = repoconfig.doctor(inv)
+h.test_result("an invalid per-repo file is reported as present but not used, never as not present",
+              rep.ok and any(x.startswith("note per-repo limit file: %s (present but not used" % inv_path)
+              for x in rep.lines) and not any("(not present)" in x for x in rep.lines), "\n".join(rep.lines))
+
+lnk = limit_repo("brokenlink")
+lnk_path = check_queue.repo_limit_file(lnk)
+lnk_path.parent.mkdir(parents=True, exist_ok=True)
+os.symlink(str(TMP / "no-such-target.json"), str(lnk_path))
+rep = repoconfig.doctor(lnk)
+h.test_result("a per-repo file that is a broken symlink is reported as present, not as not present",
+              rep.ok and not any("(not present)" in x for x in rep.lines)
+              and any("note per-repo limit file: %s (present but not used" % lnk_path in x for x in rep.lines),
+              "\n".join(rep.lines))
+
+dis = limit_repo("disagree")
+(dis / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "test -f ok.txt && echo green"\n'
+                                           '  max_concurrent: 2\n')
+sh(["git", "add", "-A"], dis)
+sh(["git", "commit", "-q", "-m", "cap2"], dis)
+dis_file = check_queue.write_repo_limit(dis, 3)
+rep = repoconfig.doctor(dis)
+want = "note check.max_concurrent is 2 in flow.yaml but 3 in %s; flow.yaml wins" % dis_file
+h.test_result("flow.yaml 2 against a repo file of 3: the note names 2 for flow.yaml and 3 for the file, and flow.yaml wins",
+              rep.ok and want in rep.lines and "note check limit is 2 (from flow.yaml)" in rep.lines,
+              "\n".join(rep.lines))
+
 
 h.summarize_and_exit()

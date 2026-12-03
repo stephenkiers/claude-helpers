@@ -595,10 +595,12 @@ def _command_program(command: str) -> str:
 
 
 def _file_exists(path: Path) -> bool:
-    """True when `path` exists. An OS error while checking counts as existing, so the doctor never claims
-    a file is absent when it could not look."""
+    """True when `path` exists, including a symlink whose target is gone (that is a present, unusable file).
+    An OS error while checking counts as existing, so the doctor never claims a file is absent when it
+    could not look."""
     try:
-        return Path(path).exists()
+        p = Path(path)
+        return p.is_symlink() or p.exists()
     except OSError:
         return True
 
