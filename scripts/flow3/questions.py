@@ -699,6 +699,21 @@ def _round_summary(experts: List[Dict[str, Any]]) -> str:
     return "After one rebuttal round: %s." % "; ".join(parts)
 
 
+def _absent_plain(reason: str) -> str:
+    """
+    A plain-words reason for an expert who did not answer the rebuttal round. The stored reason keeps the driver's
+    text; the card shows only this. Unknown text reads as "its reply could not be used".
+    """
+    text = reason.strip()
+    if not text:
+        return ""
+    if "rebuttal call cap reached" in text:
+        return "the call limit was reached"
+    if "not in the plan roster" in text:
+        return "it was not on this plan's panel"
+    return "its reply could not be used"
+
+
 def _render_card(card: Dict[str, Any]) -> List[str]:
     lines: List[str] = []
     ticket = card.get("ticket") or {}
@@ -733,7 +748,7 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         if _filled(e.get("reply")):
             lines.append("  - Reply to the strongest opposing point: %s" % e["reply"])
         if e.get("stance") == "absent":
-            reason = str(e.get("absent_reason") or "").strip()
+            reason = _absent_plain(str(e.get("absent_reason") or ""))
             if reason:
                 lines.append("  - Did not answer the rebuttal round (%s), so no criticisms are recorded; the earlier "
                              "view stands." % reason)
