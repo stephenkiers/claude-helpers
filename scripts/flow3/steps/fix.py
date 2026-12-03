@@ -168,6 +168,7 @@ class _Stage:
         allowed = work.list_text(unit["files"], "Any file except the protected paths below.")
         return prompts.render("fix_unit", items=body, allowed=allowed,
                               protected=work.list_text(work.protected_paths(self.ctx)),
+                              interfaces=work.interfaces_text(work.plan_of(self.ctx)),
                               directions=voice.directions_text(self.ctx.flow))
 
     def run_unit(self, unit: Doc) -> bool:
