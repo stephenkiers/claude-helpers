@@ -37,6 +37,9 @@ CASES = [
      "https://github.com/acme/widgets.git"),
     ("user:password is stripped", "https://user:pw@github.com/acme/widgets.git",
      "https://github.com/acme/widgets.git"),
+    ("scp-style user@ is stripped", "git@github.com:acme/widgets.git", "github.com:acme/widgets.git"),
+    ("local path containing '@' is unchanged", "/home/a@b/repo.git", "/home/a@b/repo.git"),
+    ("trailing slash is removed", "https://user:tok@github.com/acme/widgets/", "https://github.com/acme/widgets"),
 ]
 for name, url, want_url in CASES:
     sh(["git", "remote", "set-url", "origin", url], repo)
