@@ -464,6 +464,19 @@ h.test_result("doctor --checks runs every mapping command: the good one is ok, t
               and any(x.startswith("FAIL tests:") and "no-such-test-runner-xyz" in x and "127" in x for x in rep.lines)
               and not any("check.tests is one command" in x for x in rep.lines), "\n".join(rep.lines))
 
+
+def catch_all_notes(patterns: str) -> list:
+    body = "".join('    "%s": "true {files}"\n' % p for p in patterns.split())
+    (nt / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests:\n' + body)
+    sh(["git", "add", "-A"], nt)
+    sh(["git", "commit", "-q", "-m", "cfg-catch"], nt)
+    sh(["git", "push", "-q", "origin", "main"], nt)
+    return [x for x in repoconfig.doctor(nt).lines if "matches every file" in x]
+
+
+h.test_result("doctor flags '**/*' as a catch-all", len(catch_all_notes("**/*")) == 1)
+h.test_result("doctor does not flag 'x*' or '*.zzz' as a catch-all", catch_all_notes("x*") == [] and catch_all_notes("*.zzz") == [])
+
 # set_tests_command: the save behind `flow3 tests-command`
 st, _ = make_repo("settests", {"ok.txt": "yes\n"})
 COMMENTED = ('provider: local\n# how this repo is checked\ncheck:\n  # the whole thing\n  full: "true"\n'
@@ -512,6 +525,14 @@ for bad_pattern, bad_command, needle in (("", "cargo test {names}", "pattern"), 
     except ConfigError as e:
         msg = str(e)
     h.test_result("set_tests_command rejects pattern %r with command %r" % (bad_pattern, bad_command), needle in msg, msg)
+(st / ".claude" / "flow.yaml").write_text(
+    'provider: local\ncheck:\n  full: "true"\n  tests: "pytest {files} # slow"  # keep me\n')
+repoconfig.set_tests_command(st, "*.rs", "cargo test -- {names}")
+text = (st / ".claude" / "flow.yaml").read_text()
+h.test_result("a ' #' inside a quoted command is not taken for a comment; the real trailing comment is kept",
+              'slow"' not in text.replace('"pytest {files} # slow"', "") and "# keep me" in text
+              and repoconfig.load(st).check_tests_by_pattern == (("*.rs", "cargo test -- {names}"),
+                                                                 ("*", "pytest {files} # slow")), text)
 
 # -- set_tests_command: replace in place, migration, layout the splice has to survive -----------
 st2, _ = make_repo("settests2", {"ok.txt": "yes\n"})

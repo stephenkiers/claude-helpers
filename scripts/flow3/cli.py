@@ -586,7 +586,7 @@ def cmd_abandon(args: Any) -> int:
             dest_dir.mkdir(parents=True, exist_ok=True)
             flow.path.rename(dest)
     except LockHeld:
-        raise FlowBusy("another process is already running %s" % name) from None
+        raise FlowBusy("another process is already running %s" % flow.name) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
     if worktree_path or branch:
         print("Left in place: the worktree and branch. A new `run` for this issue reuses them and starts on the "
