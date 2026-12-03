@@ -223,7 +223,8 @@ class _Stage:
             answers = questions.take_answers(ctx, STAGE)
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", pend.get("session"), prompt,
-                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 raise blocked
             result = cast(CallResult, result)
@@ -249,7 +250,8 @@ class _Stage:
                 return None
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", result.session_id, prompt,
-                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 raise blocked
             result = cast(CallResult, result_new)
