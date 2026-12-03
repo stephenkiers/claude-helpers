@@ -65,8 +65,8 @@ green in cargo, so a Rust spec test file that is not wired into the crate with a
 saved command is not run by `doctor` until you run `doctor --checks`.
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing. The `tests` step runs the whole `check.tests` command once with
-`{files}` blank, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
+red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
+`{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
 put quotes around it, and do not place it inside any quoted span or next to a quote. Quotes around or inside the
@@ -239,9 +239,10 @@ Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the 
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
-`_abandoned/` under the flow home, so it leaves `status` and the inbox and the issue can be run again from the
-start. Nothing is deleted, and the ticket's worktree and branch are left for you to remove. Only a stopped
-flow can be abandoned.
+`_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
+and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
+For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
+(`abandon` prints both with the real paths). Only a stopped flow can be abandoned.
 
 ## Fleets
 

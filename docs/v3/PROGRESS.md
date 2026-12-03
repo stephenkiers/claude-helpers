@@ -233,6 +233,7 @@ If this session restarts: read this file first, then continue from the first uni
     file from a missing dependency, so the supersession is of the routing, not of every match. That comparison failed on a third trial
     because the runner printed paths relative to a subfolder. `doctor` notes when the key is missing and, under `doctor --checks`, runs
     the command once with `{files}` blank (a missing program shows as exit 127).
+    *Amended by 53 (small ticket): spec tests also run alone after each fix round, not only once at the check.*
 47. **The judge goes before any fixer when spec tests are red (2026-11-29; amends decisions 18, 40
     and 44).** After the last unit the spec tests run alone. If red, the judge decides first.
     `code_wrong` gets one fixer call with the judge's reason; `test_wrong` with a non-weakening
@@ -254,6 +255,8 @@ If this session restarts: read this file first, then continue from the first uni
     a weakening edit, or a spec that looks wrong, goes to a risk card. Reason: a non-weakening edit is a
     correction toward the ticket and is recorded in `test_edits`. Caveat: this relies on the judge's own
     `edit_weakens` self-report.*
+    *Amended by 52 (tests_cannot_run): a fourth verdict, `tests_cannot_run`, stops before any fixer and spends no round.
+    Amended by 53 (small ticket): spec tests also run alone after each fix round (`work.check_spec_tests`).*
 48. **`questions.trust: low | normal`, default `low` (2026-11-29, from the human; amends decisions
     13, 41 and 42).** At `low`, a principle or a step's recommendation never answers a judgment
     question: it is a card, with the principle named and shown as the recommendation. Facts are still
@@ -270,7 +273,7 @@ If this session restarts: read this file first, then continue from the first uni
     asserts three promises: the stage ends green, at a card, or at a stop that names its cause; no
     fixer runs while spec tests are red and unjudged; no routing depends on the text of check output.
     A new special case must be added as a scenario, not as another patch to the stop table.
-50. **A per-repo check queue, one setting for both layers (2026-11-30).** *Amended by 52: there is now a per-repo file, and a repo with no setting queues at 1.* Many sessions run a repo's
+50. **A per-repo check queue, one setting for both layers (2026-11-30).** *Amended by 55: there is now a per-repo file, and a repo with no setting queues at 1.* Many sessions run a repo's
     check at once in different worktrees, and the checks thrash the machine. `check.max_concurrent` in
     `flow.yaml` limits concurrent checks per repo; both flow3 (`checks.run`) and the workflow layer
     (`execute_check`) read that one setting through `scripts/workflow/check_queue.py`, so there is no
@@ -326,7 +329,7 @@ If this session restarts: read this file first, then continue from the first uni
 
     - #576 (the side-by-side v1/v3 run) should compare comment handling too.
     - #580 (the rename) should carry comment handling across with the rest.
-52. **Every repo queues its checks at limit 1 by default; a per-repo file holds the limit (2026-12-02, amends
+55. **Every repo queues its checks at limit 1 by default; a per-repo file holds the limit (2026-12-02, amends
     decision 50).** This amends decision 50 in two places. Decision 50 says "so there is no second place to
     configure", and that sentence is overridden: there is a second place, a per-repo file. It also says "a repo
     that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
@@ -355,8 +358,8 @@ If this session restarts: read this file first, then continue from the first uni
     file's name. The module is stdlib only and never creates directories.
     Scope: this per-repo default does not deliver #448's machine-wide limit or its watchdog. Those stay open under
     #448. The per-repo part of #448 is what this decision makes the default.
-53. **`check.tests` may be a mapping from file pattern to command, and a missing or unusable command is
-    a `config` stop with the fix in it (2026-11-30, from the human).** Four parts. (a) Before the test
+52. **`check.tests` may be a mapping from file pattern to command, and a missing or unusable command is
+    a `config` stop with the fix in it (2026-11-30, from the human; amends decision 47).** Four parts. (a) Before the test
     author is called, every planned spec test file is matched against the patterns; a file with no
     command stops the flow with nothing spent. (b) The mapping, with `{names}` for runners that select
     tests by name. (c) `flow3 tests-command PATTERN COMMAND` saves one entry, keeps comments and an
@@ -369,6 +372,7 @@ If this session restarts: read this file first, then continue from the first uni
     it. Known limits: the one-command form allows no fit check (doctor prints a note); a name filter
     that matches nothing exits green in cargo; a saved command is not run until `doctor --checks`.
 53. **Less waste on a small ticket (2026-12-02, from the fourth trial run; amends decisions 46 and 47).**
+    *Decisions 46 and 47 carry the matching "Amended by 53" notes.*
     The first run that went from issue to merge took 152 minutes for a 38-line change. Five changes, each
     sized to the diff or removing a repeat:
     - *Spec tests after fixes.* The fix stage runs the flow's spec tests alone beside its fast check
@@ -384,14 +388,16 @@ If this session restarts: read this file first, then continue from the first uni
       fix unit may edit those spec files, for that unit only; `protected_paths` from `flow.yaml` is never
       released.
     - Rejected: re-running only the failed tests of a red check. It needs the driver to read test names out
-      of check output, which decision 46 removed. Flaky reds under load are answered by decision 50's
+      of check output, which decision 46 removed. Flaky reds under load are answered by decision 55's
       `check.max_concurrent` instead.
     - Not done: a notification when a flow parks. Most of the run was waiting for the human, but that is a
       separate feature.
 54. **`abandon <issue>` (2026-12-02).** A stopped flow nobody will resume stayed in `status` and the inbox
     for good. `abandon` moves its directory to `<flow home>/_abandoned/<repo>/`, under the flow's run lock.
     It moves and never deletes, takes only a stopped flow, and leaves the worktree and branch alone, since
-    removing those is the human's call.
+    removing those is the human's call. A new `run` for the issue reuses that worktree and branch, so
+    the output gives the `git worktree remove` and `git branch -D` commands for a fresh start.
+    Abandon re-checks "stopped" under the run lock, so a resume cannot change the flow between the check and the move.
 
 ## Spend (notional USD, real model calls)
 
