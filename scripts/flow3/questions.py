@@ -276,8 +276,27 @@ def _panel_missing(card: Dict[str, Any]) -> List[str]:
     experts = _dicts(card.get("experts"))
     names = {normalise_name(str(e.get("who") or "")) for e in experts}
     relied = _dicts(reasoning.get("relied_on")) if reasoning is not None else []
-    if not relied or any(not normalise_name(str(r.get("expert") or "")) or
-                         normalise_name(str(r.get("expert") or "")) not in names for r in relied):
+    option_ids = {str(o.get("id") or "") for o in _dicts(card.get("options"))}
+    by_name = {normalise_name(str(e.get("who") or "")): e for e in experts}
+    cites_ok = bool(relied)
+    for r in relied:
+        who = normalise_name(str(r.get("expert") or ""))
+        if not who or who not in names:
+            cites_ok = False
+            continue
+        opt = str(r.get("option") or "").strip()
+        if opt and opt not in option_ids:
+            cites_ok = False
+        e = by_name[who]
+        part = str(r.get("part") or "")
+        if part == "argument" and not _filled(e.get("why")):
+            cites_ok = False
+        elif part == "criticism" and not any(_filled(c.get("option")) and _filled(c.get("problem"))
+                                             for c in _dicts(e.get("criticisms"))):
+            cites_ok = False
+        elif part == "reply" and not _filled(e.get("reply")):
+            cites_ok = False
+    if not cites_ok:
         missing.append("relied_on")
     moved_or_held = [e for e in experts if e.get("stance") in ("hold", "moved")]
     for e in moved_or_held:
@@ -674,7 +693,10 @@ def _round_summary(experts: List[Dict[str, Any]]) -> str:
     held = ["%s holds `%s`" % (e.get("who"), e.get("favours")) for e in experts if e.get("stance") == "hold"]
     absent = ["%s did not answer the round" % e.get("who") for e in experts if e.get("stance") == "absent"]
     parts = moved + held + absent
-    return "After one rebuttal round: %s." % "; ".join(parts) if parts else "After one rebuttal round: no expert changed or held a view."
+    if not (moved or held):
+        return ('No rebuttal answers were recorded for this question; see the plan report\'s "Rebuttal rounds" '
+                'section for why.')
+    return "After one rebuttal round: %s." % "; ".join(parts)
 
 
 def _render_card(card: Dict[str, Any]) -> List[str]:
@@ -710,6 +732,8 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
             lines.append("  - Against `%s`: %s" % (c.get("option"), c.get("problem")))
         if _filled(e.get("reply")):
             lines.append("  - Reply to the strongest opposing point: %s" % e["reply"])
+        if e.get("stance") == "absent":
+            lines.append("  - did not answer the rebuttal round; no criticisms recorded")
     before = card.get("before") or {}
     lines += ["", "**What we decided before** (context only, nothing is pre-selected):"]
     items = before.get("principles") or []

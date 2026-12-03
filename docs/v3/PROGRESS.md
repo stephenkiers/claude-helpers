@@ -440,7 +440,10 @@ If this session restarts: read this file first, then continue from the first uni
     moved), and each round writes a journal line. Reuse: results are saved by question id and reused on
     re-entry, so a resumed stage does not repeat paid calls. The human's direction, binding on the card:
     each expert's own argument and its criticisms of the options it rejected are shown on the card, and the
-    recommendation cites which of them it relied on. Pattern: blind-first, two-pass (ADR 0002).
+    recommendation cites which of them it relied on. The driver derives hold/moved from the expert's favoured
+    option before and after the round; the expert's own stance word is advisory. Auditor questions are
+    excluded because the round is called only from the synthesis path (`_deliberate`), never from the audit
+    path. Pattern: blind-first, two-pass (ADR 0002).
 
 ## Spend (notional USD, real model calls)
 

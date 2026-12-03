@@ -88,7 +88,7 @@ QUESTION: Schema = _obj(
             },
             required=["why_this", "relied_on", "would_change_if"],
         ),
-        "panel": _BOOL,  # set by the driver only
+        "panel": _BOOL,  # set by the driver; stripped from model output (plan._deliberate, plan._run_round)
     },
     required=["id", "question", "context", "options", "recommended", "kind", "reversible"],
 )
@@ -156,6 +156,8 @@ PLAN_SYNTHESIS: Schema = _obj(
 )
 
 # The rebuttal round: each expert's position after reading the others' views on one question.
+# The model's `stance` is advisory. The driver derives the stored hold/moved from the favoured option
+# (plan.panel_views), so the model's word is not read for the card.
 PLAN_REBUTTAL: Schema = _obj(
     {
         "positions": _arr(
@@ -170,9 +172,11 @@ PLAN_REBUTTAL: Schema = _obj(
                     "open_point": _STR,
                 },
                 required=["question_id", "stance", "favours", "argument", "criticisms", "reply_to_strongest"],
-            )
+            ),
+            1,
         )
-    }
+    },
+    required=["positions"],
 )
 
 PLAN_AUDIT: Schema = _obj(
