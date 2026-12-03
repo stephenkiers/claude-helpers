@@ -292,7 +292,7 @@ ctx = make_ctx()
 script([router()] + experts() + [
     synth_asks(q("f1", "fact")),
     {"role": "fact_scout", "label": "f1", "output": {"answers": [
-        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1"}]}},
+        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1", "source": "repo"}]}},
     synth_done(), AUDIT_PASS])
 res = plan.run(ctx)
 syn = invocations("plan_synthesis")

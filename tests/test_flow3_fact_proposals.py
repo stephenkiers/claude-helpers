@@ -137,7 +137,7 @@ def scout(qid="Q1", found=True, source="ticket_body", quote=QUOTE):
 
 PARTS = [
     {"name": "retry_limit", "value": "RETRY_LIMIT = 5", "source": "ticket", "where": "the ticket body",
-     "is_guess": False},
+     "is_guess": False, "quote": QUOTE},
     {"name": "backoff_seconds", "value": "BACKOFF_SECONDS = 0.25", "source": "invented", "where": "",
      "is_guess": True},
 ]
@@ -306,7 +306,7 @@ for label, entry in (("a failed call", FAIL), ("empty parts", proposer(parts=[],
     ctx, card, stop = degraded("spec_tests", entry)
     note = " ".join(str(card.get(k) or "") for k in ("no_proposal", "why")).lower()
     h.test_result("T6 (%s): no FlowStop; the card says no proposal could be drafted" % label,
-                  stop is None and "no proposal could be drafted" in note, repr((stop, card)))
+                  stop is None and "could not draft a suggestion" in note, repr((stop, card)))
     h.test_result("T6 (%s): spec_tests options are provide and leave_untested; a risk card with risk text" % label,
                   option_ids(card) == ["provide", "leave_untested"] and card.get("kind") == "risk"
                   and str(card.get("risk") or "").strip() != "", repr((option_ids(card), card.get("kind"))))
@@ -381,7 +381,7 @@ h.test_result("T9: the answer carries the proposal, 'Changes from you:' and the 
 card = next(c for c in raw_batch["cards"] if c["id"] == "Q1")
 again = Answer("Q1", "accept", "accepted on a second look", "human")
 questions.amend_plan_interfaces(ctx, "spec_tests", card, again)
-keyed = [i for i in interfaces(ctx) if isinstance(i, dict) and (i.get("addendum") or {}).get("key") == "spec_tests:Q1"]
+keyed = [i for i in interfaces(ctx) if isinstance(i, dict) and str((i.get("addendum") or {}).get("key") or "").startswith("spec_tests:Q1:")]
 h.test_result("T9: answering the same question again replaces the addendum instead of adding a second",
               len(keyed) == 1 and len(interfaces(ctx)) == before + 1, repr(interfaces(ctx)))
 

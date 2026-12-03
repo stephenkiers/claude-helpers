@@ -292,7 +292,7 @@ qs = [q("f1", "fact"), q("p1", "architecture"), q("d1", "detail"),
       q("r1", "risk", risk="b rewrites a shared module", rec="a")]
 extra = [
     {"role": "fact_scout", "label": "f1", "output": {"answers": [
-        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1"}]}},
+        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1", "source": "repo"}]}},
     {"role": "resolver", "label": "p1", "output": {"results": [
         {"question_id": "p1", "outcome": "decides", "principle_id": "P-x", "option_id": "a", "reason": "reuse the helper"}]}},
     {"role": "resolver", "label": "d1", "output": {"results": [
