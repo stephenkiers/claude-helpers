@@ -12,6 +12,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -21,8 +22,10 @@ from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
 from scripts.flow3.gitops import GitError
 from scripts.flow3.provider import ProviderError
+from scripts.flow3.paths import flow_home
 from scripts.flow3.repoconfig import ConfigError
 from scripts.flow3.state import FlowDir
+from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 from scripts.flow3.types import Event
 
 DRIVER = "python3 -m scripts.flow3"
@@ -132,6 +135,9 @@ def _parser() -> argparse.ArgumentParser:
     _common(p)
 
     p = sub.add_parser("stop-screen", help="show why a flow stopped")
+    p.add_argument("issue", type=int)
+    _common(p)
+    p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
     _common(p)
     p = sub.add_parser("why", help="explain a decision by id, or list what mentions a file")
@@ -552,6 +558,40 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     return _drive(flow, event, not args.wait, stages, build_ctx)
 
 
+ABANDONED_DIR = "_abandoned"
+
+
+def cmd_abandon(args: Any) -> int:
+    """
+    Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
+    leaves `status` and the inbox and the issue can be run again from the start. Nothing is deleted:
+    the record stays readable there, and the ticket's worktree and branch are left as they are.
+    Only a stopped flow can be abandoned; one that is waiting, running or at the merge gate still has a
+    decision open.
+    """
+    flow = _find(args, args.issue)
+    status = flow.flow_state().status
+    if status != "stopped":
+        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+    name = flow.name
+    worktree = flow.get("worktree")
+    left = [("worktree", worktree if worktree and Path(str(worktree)).exists() else None),
+            ("branch", flow.get("branch"))]
+    dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
+    dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            flow.path.rename(dest)
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % name)
+    print("Abandoned %s. Its record was moved to %s." % (name, dest))
+    kept = ["%s %s" % (k, v) for k, v in left if v]
+    if kept:
+        print("Left in place, for you to remove when you are sure: %s." % ", ".join(kept))
+    return 0
+
+
 def cmd_overrule(args: Any) -> int:
     flow = _find(args, args.issue)
     if not args.reason.strip():
@@ -640,6 +680,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_merge(args, stage_map, ctx_fn)
         if cmd == "overrule":
             return cmd_overrule(args)
+        if cmd == "abandon":
+            return cmd_abandon(args)
         if cmd == "stop-screen":
             print(record.stop_screen(_find(args, args.issue)))
             return 0

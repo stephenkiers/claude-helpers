@@ -339,6 +339,30 @@ If this session restarts: read this file first, then continue from the first uni
     exact line to run, and a human who knows the repo writes the command faster than a model guesses
     it. Known limits: the one-command form allows no fit check (doctor prints a note); a name filter
     that matches nothing exits green in cargo; a saved command is not run until `doctor --checks`.
+53. **Less waste on a small ticket (2026-12-02, from the fourth trial run; amends decisions 46 and 47).**
+    The first run that went from issue to merge took 152 minutes for a 38-line change. Five changes, each
+    sized to the diff or removing a repeat:
+    - *Spec tests after fixes.* The fix stage runs the flow's spec tests alone beside its fast check
+      (`work.check_spec_tests`): one fixer round on a red, then a `check` stop. This is what lets a repo make
+      `check.fast` a lint and type check with no tests, so the suite is paid for once, at the merge gate.
+    - *Review sized to the diff.* At 60 changed lines or fewer (`SMALL_DIFF_LINES`), the panel is the
+      always-on lenses plus the three with the most scout candidates. Notes for the unseated lenses become
+      findings, so the verifier still sees them. A follow-up round on a small diff has no scout sweep.
+    - *The draft plan is kept.* The synthesis returns a draft plan beside its questions. When every answer
+      is the recommended option, a human added no words, and no direction arrived since, the draft stands
+      and the second synthesis call (38% of that run's spend) is not made.
+    - *A finding against a spec test has an owner.* It becomes a risk card ("fix" or "leave"). On "fix" the
+      fix unit may edit those spec files, for that unit only; `protected_paths` from `flow.yaml` is never
+      released.
+    - Rejected: re-running only the failed tests of a red check. It needs the driver to read test names out
+      of check output, which decision 46 removed. Flaky reds under load are answered by decision 50's
+      `check.max_concurrent` instead.
+    - Not done: a notification when a flow parks. Most of the run was waiting for the human, but that is a
+      separate feature.
+54. **`abandon <issue>` (2026-12-02).** A stopped flow nobody will resume stayed in `status` and the inbox
+    for good. `abandon` moves its directory to `<flow home>/_abandoned/<repo>/`, under the flow's run lock.
+    It moves and never deletes, takes only a stopped flow, and leaves the worktree and branch alone, since
+    removing those is the human's call.
 
 ## Spend (notional USD, real model calls)
 
