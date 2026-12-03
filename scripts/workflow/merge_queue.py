@@ -880,7 +880,7 @@ def run_gate_step(
     With no limit set this is run_step unchanged.
     """
     def on_wait_callback(position: int, limit: int, ahead: Sequence[check_queue.Ahead] = ()) -> None:
-        first = ahead[0] if ahead else None
+        nearest = check_queue.nearest_ahead(ahead)
         try:
             event: Dict[str, Any] = {
                 "event": "check-queue-wait",
@@ -889,13 +889,13 @@ def run_gate_step(
                 "cwd": str(cwd),
                 "at": time.time(),
             }
-            if first is not None:
-                event["behind_label"] = first.label
-                event["behind_cwd"] = first.cwd
+            if nearest is not None:
+                event["behind_label"] = nearest.label
+                event["behind_cwd"] = nearest.cwd
             append_queue_log(event)
         except Exception:
             pass
-        behind = f", behind {first.label} in {Path(first.cwd).name}" if first is not None else ""
+        behind = check_queue.behind_text(ahead)
         try:
             print(f"merge gate: waiting for a check-queue turn, position {position} (limit {limit}){behind}",
                   file=sys.stderr, flush=True)

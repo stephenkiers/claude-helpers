@@ -571,7 +571,7 @@ gets its turn. The wait is bounded by `GATE_QUEUE_MAX_WAIT_SECS` (1800 seconds);
 window, the gate step runs unqueued with a fail-open (the queue is never a blocker for a merge). This explicit ceiling
 takes the place of `CLAUDE_CHECK_QUEUE_MAX_WAIT` for gate steps.
 
-**Amendment (#605 PR2, 2026-12): gate priority and stored grants.** Replaces the former "Interim risk" paragraph.
+**Amendment (#605 PR2, 2026-12-03): gate priority and stored grants.** Replaces the former "Interim risk" paragraph.
 Gate steps now take priority over ordinary checks, and the queue stores its grants.
 
 - **Stored grants, never revoked.** When a ticket can run, the queue records it as `granted` in its ticket file.
@@ -583,7 +583,8 @@ Gate steps now take priority over ordinary checks, and the queue stores its gran
   waiter never grants another ticket, so a change to a setting still applies to later arrivals only.
 - **Legacy tickets.** A ticket without `granted` counts as running if it is among the first N by file name. This
   first-N fallback is temporary, and its removal is tracked in https://github.com/stephenkiers/claude-helpers/issues/626.
-  Old-code processes may still over-start during the rollout, because they do not read grants.
+  The fallback is removed once no ticket without a `granted` or `priority` field can exist, because tickets written
+  before grants have drained. Old-code processes may still over-start during the rollout, because they do not read grants.
 - **Accepted starvation.** Gates can starve ordinary checks. This is accepted.
 - **Lock order.** The merge lock is taken before the check slot. Nothing takes the check slot first and then
   the merge lock.

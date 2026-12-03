@@ -70,13 +70,6 @@ def _run(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
-    def on_wait(position: int, limit: int, ahead: List[check_queue.Ahead]) -> None:
-        line = "check queue: waiting, position %d (limit %d)" % (position, limit)
-        if ahead:
-            nearest = ahead[-1]
-            line += ", behind %s in %s" % (nearest.label, Path(nearest.cwd).name)
-        print(line, file=sys.stderr, flush=True)
-
     # Parse max_wait if provided
     max_wait: Optional[float] = None
     if args.max_wait is not None:
@@ -94,7 +87,7 @@ def _run(args: argparse.Namespace) -> int:
 
     try:
         with check_queue.slot(Path.cwd(), label=args.label or "", limit=args.max,
-                             on_wait=on_wait, max_wait=max_wait, priority=priority) as extra:
+                             max_wait=max_wait, priority=priority) as extra:
             env = dict(os.environ)
             env.update(extra)
             launching[0] = True

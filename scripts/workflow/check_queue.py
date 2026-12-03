@@ -31,7 +31,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence
 
 from . import fsutil
 from . import repo_identity
@@ -506,10 +506,11 @@ def is_running(tickets: List[Dict[str, object]], index: int, fallback_limit: int
 
     A granted ticket ('granted' set) always runs. A ticket with no 'priority' is a legacy ticket
     written before grants: it runs when it is among the first N by file name, N being its recorded
-    limit (a missing or non-int limit means `fallback_limit`, which status() sets to the repo's resolved
-    limit as before grants, and which is DEFAULT_LIMIT otherwise; a limit <= 0 means unqueued, so it runs).
+    limit (a missing or non-int limit means `fallback_limit`, which status() and every waiter set to the
+    repo's resolved limit, and which is DEFAULT_LIMIT otherwise; a limit <= 0 means unqueued, so it runs).
     LEGACY FALLBACK, temporary: remove it once old tickets are gone. Removal is tracked in
-    https://github.com/stephenkiers/claude-helpers/issues/626
+    https://github.com/stephenkiers/claude-helpers/issues/626. It is removed once no ticket without a
+    'granted' or 'priority' field can exist, because tickets written before grants have drained.
     Any other ticket is waiting until it is granted.
     """
     t = tickets[index]
@@ -531,10 +532,13 @@ def grant_order(tickets: List[Dict[str, object]], fallback_limit: int = DEFAULT_
     return sorted(waiting, key=lambda t: (-_ticket_priority(t), str(t.get("_file", ""))))
 
 
-def next_to_grant(tickets: List[Dict[str, object]], limit: int) -> Optional[str]:
-    """The file name of the ticket to grant next, or None when the running count has reached `limit` or nobody waits."""
-    running = sum(1 for i in range(len(tickets)) if is_running(tickets, i))
-    order = grant_order(tickets)
+def next_to_grant(tickets: List[Dict[str, object]], limit: int,
+                  fallback_limit: int = DEFAULT_LIMIT) -> Optional[str]:
+    """The file name of the ticket to grant next, or None when the running count has reached `limit` or nobody waits.
+
+    `fallback_limit` sizes legacy tickets with no recorded limit, as in is_running and grant_order."""
+    running = sum(1 for i in range(len(tickets)) if is_running(tickets, i, fallback_limit))
+    order = grant_order(tickets, fallback_limit)
     if not order:
         return None
     head = order[0]
@@ -549,20 +553,38 @@ def _ahead_of(t: Dict[str, object]) -> Ahead:
     return Ahead(str(t.get("label") or ""), str(t.get("cwd") or ""))
 
 
-def tickets_ahead(tickets: List[Dict[str, object]], name: str) -> List[Ahead]:
+def tickets_ahead(tickets: List[Dict[str, object]], name: str,
+                  fallback_limit: int = DEFAULT_LIMIT) -> List[Ahead]:
     """
     The tickets queued ahead of `name`: every running ticket (file order), then the waiters that
     come before it in grant order. A name that is not waiting has no waiters ahead of it.
+
+    The order is running tickets first, then waiters, so the LAST element is the ticket directly
+    ahead of `name`; use nearest_ahead rather than indexing. `fallback_limit` sizes legacy tickets
+    with no recorded limit, as in is_running.
     """
     out: List[Ahead] = []
     for i, t in enumerate(tickets):
-        if str(t.get("_file")) != name and is_running(tickets, i):
+        if str(t.get("_file")) != name and is_running(tickets, i, fallback_limit):
             out.append(_ahead_of(t))
-    order = grant_order(tickets)
+    order = grant_order(tickets, fallback_limit)
     names = [str(t.get("_file")) for t in order]
     if name in names:
         out.extend(_ahead_of(t) for t in order[:names.index(name)])
     return out
+
+
+def nearest_ahead(ahead: Sequence[Ahead]) -> Optional[Ahead]:
+    """The ticket directly ahead of a waiter (the last element of tickets_ahead), or None when nothing is ahead."""
+    return ahead[-1] if ahead else None
+
+
+def behind_text(ahead: Sequence[Ahead]) -> str:
+    """', behind <label> in <worktree>' naming the ticket directly ahead, or '' when nothing is ahead."""
+    nearest = nearest_ahead(ahead)
+    if nearest is None:
+        return ""
+    return ", behind %s in %s" % (nearest.label, Path(nearest.cwd).name)
 
 
 def _prune(state_dir: Path) -> List[Dict[str, object]]:
@@ -713,9 +735,9 @@ def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool) -
         index = next((i for i, t in enumerate(tickets) if t["_file"] == name), None)
         if index is None:
             return "vanished"
-        if is_running(tickets, index):
+        if is_running(tickets, index, limit):
             return "granted"
-        if next_to_grant(tickets, limit) == name:
+        if next_to_grant(tickets, limit, fallback_limit=limit) == name:
             ticket_path = state_dir / name
             try:
                 data = json.loads(ticket_path.read_text())
@@ -732,6 +754,44 @@ def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool) -
             _remove(state_dir, name)
             return "timeout"
         return "wait"
+
+
+def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[Callable[..., None]],
+                 wants_ahead: bool, last_key: Any) -> Any:
+    """
+    Report this waiter's position and who is ahead, when either changed since `last_key`.
+
+    Reads the position under the lock, calls on_wait (with the Ahead list when wants_ahead) and logs
+    a 'wait' event whose 'ahead' is the ticket directly ahead. Returns the key reported now, to be
+    passed back as `last_key` on the next pass.
+    """
+    with _locked(state_dir):
+        tickets = _read_tickets(state_dir)
+        ahead = tickets_ahead(tickets, name, limit)
+        names = [str(t.get("_file")) for t in grant_order(tickets, limit)]
+        position = 1 + names.index(name) if name in names else 1
+    key = (position, tuple(ahead))
+    if key == last_key:
+        return key
+    if on_wait is not None:
+        try:
+            if wants_ahead:
+                on_wait(position, limit, ahead)
+            else:
+                on_wait(position, limit)
+        except Exception:
+            pass
+    nearest = nearest_ahead(ahead)
+    _log_event(state_dir, {
+        "event": "wait",
+        "ticket": name,
+        "position": position,
+        "limit": limit,
+        "ahead": {"label": nearest.label, "cwd": nearest.cwd} if nearest is not None else None,
+        "pid": os.getpid(),
+        "at": time.time(),
+    })
+    return key
 
 
 def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callable[..., None]],
@@ -779,33 +839,8 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
             })
             return False
 
-        # Still waiting: work out our position and who is ahead
-        with _locked(state_dir):
-            tickets = _read_tickets(state_dir)
-            ahead = tickets_ahead(tickets, name)
-            names = [str(t.get("_file")) for t in grant_order(tickets)]
-            position = 1 + names.index(name) if name in names else 1
-        key = (position, tuple(ahead))
-        if key != last_key:
-            last_key = key
-            if on_wait is not None:
-                try:
-                    if wants_ahead:
-                        on_wait(position, limit, ahead)
-                    else:
-                        on_wait(position, limit)
-                except Exception:
-                    pass
-            first = ahead[0] if ahead else None
-            _log_event(state_dir, {
-                "event": "wait",
-                "ticket": name,
-                "position": position,
-                "limit": limit,
-                "ahead": {"label": first.label, "cwd": first.cwd} if first is not None else None,
-                "pid": os.getpid(),
-                "at": time.time(),
-            })
+        # Still waiting: report position and who is ahead when either changed
+        last_key = _report_wait(state_dir, name, limit, on_wait, wants_ahead, last_key)
         time.sleep(POLL_SECONDS)
 
 
@@ -892,9 +927,7 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
                     if on_wait_fn is None:
                         def default_on_wait(position: int, lim: int, ahead: Any = None) -> None:
                             line = "check queue: waiting, position %d (limit %d)" % (position, lim)
-                            if ahead:
-                                nearest = ahead[-1]
-                                line += ", behind %s in %s" % (nearest.label, Path(nearest.cwd).name)
+                            line += behind_text(ahead or [])
                             print(line, file=sys.stderr, flush=True)
                         on_wait_fn = default_on_wait
                     # Arity is detected once, before waiting
