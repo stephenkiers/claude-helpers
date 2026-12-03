@@ -34,7 +34,7 @@ Create `scripts/bench_sample/version.py` with a `compare_versions(a, b)` functio
 **Implementation details:**
 - Accept two version strings in semver format: "major.minor.patch" (e.g., "1.2.3")
 - Parse each version into major, minor, and patch components
-- Compare versions lexicographically by component
+- Compare the components as integers, major first, then minor, then patch
 - Return -1 if a < b, 0 if a == b, and 1 if a > b
 
 ### Tests (written spec-blind in Round 2)
@@ -50,7 +50,7 @@ Create `scripts/bench_sample/version.py` with a `compare_versions(a, b)` functio
 - Input: `[(1, 3), (2, 6), (8, 10), (15, 18)]` → Output: `[(1, 6), (8, 10), (15, 18)]`
 - Input: `[(1, 4), (4, 5)]` → Output: `[(1, 5)]`
 - Input: `[(1, 2), (3, 4)]` → Output: `[(1, 2), (3, 4)]`
-- Input: `[(5, 1), (3, 2)]` → Output: `[(1, 2), (3, 5)]` (after sorting)
+- Input: `[(8, 10), (1, 3), (2, 6)]` → Output: `[(1, 6), (8, 10)]` (unsorted input)
 - Input: `[]` → Output: `[]`
 
 **Step 3 test cases (compare_versions):**

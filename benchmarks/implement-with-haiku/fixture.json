@@ -1,7 +1,7 @@
 {
-  "fixture_version": 1,
+  "fixture_version": 2,
   "base_sha": "7608b63a0cea58257323e64bc12aab2fd7104ab4",
-  "plan_sha256": "60ec3c00a46fc0692b4e13e088badcd469c4624013e826dfcaada2c976d3dfb2",
+  "plan_sha256": "fc55fdfe1cf726e4b2edd56baf8eb1b696f5e185d2e60d03bb2cadf03e585232",
   "expected_units": 3,
   "target_config": {
     "repo_cache": {
