@@ -25,7 +25,11 @@ def config_home() -> Path:
 
 
 def _origin_url(repo_root: Path) -> str:
-    """The origin remote's URL with any trailing '/' removed, or '' when there is none."""
+    """
+    The origin remote's URL with any trailing '/' removed, or '' when there is none. Userinfo is stripped
+    from `scheme://user[:pw]@host/...` and from scp-style `user@host:path`. Other URLs (local paths, paths
+    containing '@', etc.) are returned unchanged apart from removing a trailing '/'.
+    """
     try:
         proc = subprocess.run(["git", "-C", str(repo_root), "remote", "get-url", "origin"],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=30,
@@ -38,10 +42,9 @@ def _origin_url(repo_root: Path) -> str:
     # Strip userinfo (tokens, user:password) so a credential never reaches the key, the file name or output.
     if "://" in url:
         return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^@/]*@", r"\1", url)
-    at = url.find("@")
-    colon = url.find(":")
-    if at != -1 and (colon == -1 or at < colon):
-        return url[at + 1:]
+    m = re.match(r"^[^/@:]+@([^/:]+:.*)$", url)
+    if m:
+        url = m.group(1)
     return url
 
 
