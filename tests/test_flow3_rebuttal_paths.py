@@ -88,8 +88,11 @@ fp = plan._fingerprint(q)
 rb["final"] = {"q1": {"fp": fp, "q": {"id": "q1"}}}
 h.test_result("saved: a matching question reuses its post-round card", plan._saved_for(rb, q) == {"id": "q1"})
 changed = copy.deepcopy(q)
-changed["options"][1]["label"] = "KV store"
-h.test_result("saved: text or options changing means a new question", plan._saved_for(rb, changed) is None)
+changed["options"][1]["id"] = "kv-store"
+h.test_result("saved: an option id changing means a new question", plan._saved_for(rb, changed) is None)
+reworded = copy.deepcopy(q)
+reworded["question"] = str(q.get("question") or "") + " (reworded)"
+h.test_result("saved: the question text changing means a new question", plan._saved_for(rb, reworded) is None)
 h.test_result("skip: a skipped reason is recognised", plan._is_skip("skipped: rebuttal call cap reached"))
 h.test_result("skip: a failed call is not a skip", not plan._is_skip("not answered: no valid positions"))
 rnd_old = {"answers": {"Ann": {}}, "failed": {"Bob": "skipped: x", "Cy": "not answered: y"}}
