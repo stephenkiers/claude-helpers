@@ -318,8 +318,9 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    a model, from the `expert_views` `favours` values: a question is split when the seated experts favour
    different option ids, or when a `favours` value matches no option. Each seated expert with a view on a
    split question gets one `plan_rebuttal` call covering all its split questions, then one synthesis resume
-   (`synthesis-panel`) takes the replies and returns the updated views. The round runs once per question id
-   on every synthesis batch, never on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
+   (`synthesis-panel`) takes the replies and returns the updated views. The round runs at most once per
+   question id and content (text plus option ids) on every synthesis batch. A question whose text or options
+   change counts as a new question and may get one new round. It never runs on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
    (`MAX_EXPERTS * MAX_QUESTION_ROUNDS`). Results are saved by question id and reused on re-entry, so a
    resumed stage does not spend the calls again. Agreement never settles a question: a unanimous question
    goes to the resolver as before. The resolver order and decision 48 are unchanged. This follows the

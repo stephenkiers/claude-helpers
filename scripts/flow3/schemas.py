@@ -164,7 +164,7 @@ PLAN_REBUTTAL: Schema = _obj(
             _obj(
                 {
                     "question_id": _TEXT,
-                    "stance": {"type": "string", "enum": ["hold", "concede"]},
+                    "stance": {"type": "string", "enum": ["hold", "moved"]},
                     "favours": _TEXT,
                     "argument": _TEXT,
                     "criticisms": _arr(_CRITICISM, 1),

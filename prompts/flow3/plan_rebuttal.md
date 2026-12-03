@@ -37,8 +37,8 @@ positions and criticisms of the other experts.
 
 For each question id, do all of the following:
 
-1. Decide whether you hold your position or concede. Concede only if the strongest opposing point
-   actually changes your view. If you concede, name the option you now favour.
+1. Decide whether you hold your position or move. Move only if the strongest opposing point
+   actually changes your view. If you move, name the option you now favour.
 2. Give your argument for the option you favour (`favours`), in a few sentences.
 3. Give at least one criticism of each option you reject: what goes wrong under it. Use the
    `criticisms` list, one `{option, problem}` per rejected option.
@@ -59,7 +59,7 @@ turn limit is sized for a plain answer.
 Return `positions`: one entry per question id, each with:
 
 - `question_id`: the question's id.
-- `stance`: `hold` if you keep your position, or `concede` if the strongest opposing point changed it.
+- `stance`: `hold` if you keep your position, or `moved` if the strongest opposing point changed it.
 - `favours`: the option id you now favour.
 - `argument`: your argument for that option.
 - `criticisms`: a list of `{option, problem}`, one for each rejected option.
