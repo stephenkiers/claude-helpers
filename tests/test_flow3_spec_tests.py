@@ -179,7 +179,8 @@ sha = gitops.head_sha(b.clone)
 h.test_result("the tests are committed", sha != before and b.read("tests/test_a.py") == TEST_BODY
               and b.subjects()[0] == "flow3 #1: spec tests", str(b.subjects()))
 h.test_result("data.spec_tests records files, commit and no skip",
-              b.flow.data("spec_tests") == {"files": ["tests/test_a.py"], "commit": sha, "skipped": ""},
+              b.flow.data("spec_tests") == {"files": ["tests/test_a.py"], "commit": sha, "skipped": "",
+                                              "done": {"tests/test_a.py": {"confirmed": True}}},
               str(b.flow.data("spec_tests")))
 h.test_result("the spec tests are recorded as protected", b.flow.get("protected") == ["tests/test_a.py"])
 h.test_result("the check is not run", b.runs() == 0)
@@ -287,14 +288,15 @@ h.test_result("the stop names the file, its kind and the command that saves the 
               stop is not None and "crate/src/doubling_test.rs" in stop.reason and "web/a.test.ts" not in stop.reason
               and "flow3 tests-command '*.rs'" in stop.reason and "{names}" in stop.reason, str(stop and stop.reason))
 with_tests(b, [("*.rs", "cargo test -- {names}"), ("*.ts", "bun test {files}")])
-b.script([{"role": "test_author", "output": DONE, "write_files": RUST_FILES}])
+b.script([{"role": "test_author", "output": DONE, "write_files": {f: body}} for f, body in RUST_FILES.items()])
 res = spec_tests.run(b.ctx)
-prompt = b.launches()[0]["prompt"] if b.launches() else ""
-h.test_result("once the command is saved the same stage runs, and the author is shown the matching commands",
-              res.kind == "done" and "cargo test -- {names}" in prompt and "bun test {files}" in prompt, prompt[:400])
+prompts = [x["prompt"] for x in b.launches()]
+h.test_result("once the command is saved the same stage runs, and each file's author call is shown its matching command",
+              res.kind == "done" and len(prompts) == 2 and "cargo test -- {names}" in prompts[0]
+              and "bun test {files}" in prompts[1], str([x[:400] for x in prompts]))
 b = Box("s-fit-one", plan=rust)
 with_tests(b, [], one="bun test {files}")
-b.script([{"role": "test_author", "output": DONE, "write_files": RUST_FILES}])
+b.script([{"role": "test_author", "output": DONE, "write_files": {f: body}} for f, body in RUST_FILES.items()])
 res = spec_tests.run(b.ctx)
 h.test_result("the one-command form is taken to run every file, so nothing stops here", res.kind == "done", str(res))
 
