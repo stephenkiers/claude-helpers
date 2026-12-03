@@ -144,10 +144,11 @@ h.test_result("T3: once it is gone a waiter is granted", cq.next_to_grant(live()
 # -- T4: equal priority keeps FIFO, and the waiter's own recorded limit decides ----------------
 reset()
 first = write(1, "a", priority=cq.PRIORITY_NORMAL)
-second = write(2, "b", priority=cq.PRIORITY_NORMAL)
+second = write(2, "b", priority=cq.PRIORITY_NORMAL, limit=2)
 h.test_result("T4: of two normal waiters the first by file name is granted", cq.next_to_grant(live(), 1) == first)
 write(1, "a", priority=cq.PRIORITY_NORMAL, granted=True)
 h.test_result("T4: then the second, once there is room for it", cq.next_to_grant(live(), 2) == second)
+write(2, "b", priority=cq.PRIORITY_NORMAL, limit=1)
 h.test_result("T4: and not before", cq.next_to_grant(live(), 1) is None)
 
 reset()
