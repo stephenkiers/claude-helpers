@@ -326,6 +326,20 @@ spec_tests.run(b.ctx)
 h.test_result("a test spec row with no test file still reaches the author",
               "NOFILE-ROW behaves" in b.launches()[0]["prompt"])
 
+twofile = copy.deepcopy(PLAN)
+twofile["test_spec"].append({"id": "t2", "behaviour": "g halves its input", "test_file": "tests/test_b.py"})
+twofile["test_spec"].append({"id": "t3", "behaviour": "NOFILE-TWO row behaves", "test_file": ""})
+b = Box("s-twofile", plan=twofile)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE},
+          {"role": "test_author", "write_files": {"tests/test_b.py": TEST_BODY}, "output": DONE}])
+res = spec_tests.run(b.ctx)
+two_prompts = [x["prompt"] for x in b.launches()]
+h.test_result("a row with no test file reaches the first author only, so it is written once",
+              res.kind == "done" and len(two_prompts) == 2 and "NOFILE-TWO row behaves" in two_prompts[0]
+              and "NOFILE-TWO row behaves" not in two_prompts[1]
+              and "g halves its input" in two_prompts[1] and "g halves its input" not in two_prompts[0],
+              str([x[:300] for x in two_prompts]))
+
 # A flow parked under the old single-call layout (no `file` key) resumes its session with the answers.
 b = Box("s-legacy", plan=PLAN)
 ask = {"status": "needs_answers", "summary": "unclear", "questions": [question("t-q2", "risk")]}

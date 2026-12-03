@@ -66,13 +66,16 @@ def _test_files(ctx: Ctx, plan: Dict[str, Any]) -> List[str]:
 
 
 def _rows_for(ctx: Ctx, plan: Dict[str, Any], f: str) -> List[dict]:
-    """The test spec rows whose spec test goes in file `f`, plus rows with no test file (they reach every author)."""
+    """The test spec rows whose spec test goes in file `f`, plus rows with no test file. A row with no test
+    file goes only to the first file's author, so it is written once."""
+    files = _test_files(ctx, plan)
+    first_file = files[0] if files else ""
     out: List[dict] = []
     for item in plan.get("test_spec") or []:
         if not isinstance(item, dict):
             continue
         target = _target(ctx, str(item.get("test_file") or ""))
-        if target == f or not target:
+        if target == f or (not target and f == first_file):
             out.append(item)
     return out
 
@@ -80,8 +83,9 @@ def _rows_for(ctx: Ctx, plan: Dict[str, Any], f: str) -> List[dict]:
 def _spec_text(ctx: Ctx, rows: List[dict]) -> str:
     lines = []
     for item in rows:
-        lines.append("- %s: %s (write it in %s)" % (
-            item.get("id"), item.get("behaviour"), _target(ctx, str(item.get("test_file") or ""))))
+        path = _target(ctx, str(item.get("test_file") or ""))
+        suffix = " (write it in %s)" % path if path else ""
+        lines.append("- %s: %s%s" % (item.get("id"), item.get("behaviour"), suffix))
     return "\n".join(lines) or "(none)"
 
 
@@ -160,6 +164,8 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
 
     def written() -> bool:
         # Judged on committed HEAD: heal.write_call consults it only after the partial work is committed.
+        # Checks only that the file is in HEAD, not that it changed since start. That is safe because _target
+        # makes every spec test file a new file, so an existing test file never reaches this check.
         return heal.in_head(ctx.worktree, f)
 
     if state.get("phase") == "waiting" and state.get("file") == f:
@@ -171,7 +177,7 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
         state.pop("file", None)
         state.pop("session", None)
         _save(ctx, state)
-    elif _has(ctx, "HEAD", f) and not _has(ctx, str(state["start_head"]), f):
+    elif heal.in_head(ctx.worktree, f) and not _has(ctx, str(state["start_head"]), f):
         # Written by an earlier attempt that did not get recorded: go straight to the confirm step.
         result = None
     else:
@@ -244,7 +250,12 @@ def run(ctx: Ctx) -> StageResult:
         # Parked on a question round under the old single-call layout, which kept no `file`. The parked file is
         # the first one not yet done, so its session and answers resume instead of being dropped.
         pending = [f for f in files if f not in state["done"]]
-        state["file"] = pending[0] if pending else ""
+        if pending:
+            state["file"] = pending[0]
+        else:
+            # Nothing is left to resume: drop the parked state rather than park on no file.
+            state.pop("phase", None)
+            state.pop("session", None)
     _save(ctx, state)  # persisted before the first call, so a re-entry sees the same start
     start = str(state["start_head"])
     protected_base = list(ctx.cfg.protected_paths)
