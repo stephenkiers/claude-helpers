@@ -66,7 +66,7 @@ class Box:
         self.flow.set("worktree", str(self.clone))
         self.flow.set("base", "main")
         self.flow.set_data("worktree", {"base_sha": gitops.head_sha(self.clone)})
-        self.flow.set_data("plan", {"phase": "done", "plan": plan, "ticket_body": BODY})
+        self.flow.set_data("plan", {"phase": "done", "plan": plan, "ticket_body": {"text": BODY, "read_at": "2026-12-01T00:00:00Z"}})
         self.ctx = context.build(self.flow)
         self._log = self.ctl / "log-none.jsonl"
 
