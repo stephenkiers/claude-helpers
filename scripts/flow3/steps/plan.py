@@ -735,8 +735,7 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     sections = _render_plan(plan)
     sections.append(("Advised by", "\n".join(
         "- %s: %s" % (n, "; ".join(d["advice"][n].get("advice") or [])) for n in d["chosen"])))
-    if d.get("rebuttal") is not None:
-        sections.append(("Rebuttal rounds", _rebuttal_text(d["rebuttal"])))
+    sections.append(("Rebuttal rounds", _rebuttal_text(d.get("rebuttal") or {})))
 
     comments_block = d.get("comments_block")
     if comments_block:
