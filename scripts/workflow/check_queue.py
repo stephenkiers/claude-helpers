@@ -500,13 +500,14 @@ def _ticket_priority(t: Dict[str, object]) -> int:
     return PRIORITY_NORMAL
 
 
-def is_running(tickets: List[Dict[str, object]], index: int) -> bool:
+def is_running(tickets: List[Dict[str, object]], index: int, fallback_limit: int = DEFAULT_LIMIT) -> bool:
     """
     Whether the ticket at 0-based `index` in the file-ordered `tickets` holds a slot.
 
     A granted ticket ('granted' set) always runs. A ticket with no 'priority' is a legacy ticket
     written before grants: it runs when it is among the first N by file name, N being its recorded
-    limit (a non-int limit means DEFAULT_LIMIT; a limit <= 0 means unqueued, so it runs).
+    limit (a missing or non-int limit means `fallback_limit`, which status() sets to the repo's resolved
+    limit as before grants, and which is DEFAULT_LIMIT otherwise; a limit <= 0 means unqueued, so it runs).
     LEGACY FALLBACK, temporary: remove it once old tickets are gone. Removal is tracked in
     https://github.com/stephenkiers/claude-helpers/issues/626
     Any other ticket is waiting until it is granted.
@@ -517,13 +518,16 @@ def is_running(tickets: List[Dict[str, object]], index: int) -> bool:
     if "priority" in t:
         return False
     recorded = t.get("limit")
-    limit = recorded if isinstance(recorded, int) and not isinstance(recorded, bool) else DEFAULT_LIMIT
+    limit = recorded if isinstance(recorded, int) and not isinstance(recorded, bool) else fallback_limit
     return limit <= 0 or index < limit
 
 
-def grant_order(tickets: List[Dict[str, object]]) -> List[Dict[str, object]]:
-    """The ungranted, non-running tickets, in the order they will be granted: by priority (high first), then file name."""
-    waiting = [t for i, t in enumerate(tickets) if "granted" not in t and not is_running(tickets, i)]
+def grant_order(tickets: List[Dict[str, object]], fallback_limit: int = DEFAULT_LIMIT) -> List[Dict[str, object]]:
+    """The ungranted, non-running tickets, in the order they will be granted: by priority (high first), then file name.
+
+    `fallback_limit` is passed to is_running for legacy tickets with no recorded limit."""
+    waiting = [t for i, t in enumerate(tickets)
+               if "granted" not in t and not is_running(tickets, i, fallback_limit)]
     return sorted(waiting, key=lambda t: (-_ticket_priority(t), str(t.get("_file", ""))))
 
 
@@ -942,7 +946,7 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
     With a `cwd` only that repo's key is reported. With None (--all) every key is.
     Each ticket is classified with is_running, the same rule the waiter uses: a granted ticket runs,
     and a legacy ticket (no 'priority', no 'granted') runs when it is among the first N by file name
-    (its recorded limit). Waiting tickets are listed in grant order (grant_order). Each ticket carries
+    (its recorded limit, or the repo's resolved limit when it has none). Waiting tickets are listed in grant order (grant_order). Each ticket carries
     'key' and 'repo' (the strict repo_key of its recorded cwd, or '-'). Never raises.
     """
     result: Dict[str, Dict[str, List[Dict[str, object]]]] = {}
@@ -965,6 +969,17 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
                 first_cwd = live[0].get("cwd")
                 first_path = Path(first_cwd) if isinstance(first_cwd, str) and first_cwd else None
 
+                # A legacy ticket with no recorded limit is sized by the repo's resolved limit, as before
+                # grants (LEGACY FALLBACK, removed with the rest of it in #626).
+                fallback = DEFAULT_LIMIT
+                try:
+                    if cwd is not None:
+                        fallback = resolve_limit(Path(cwd)).value
+                    elif first_path is not None and first_path.is_dir():
+                        fallback = resolve_limit(first_path).value
+                except Exception:
+                    fallback = DEFAULT_LIMIT
+
                 repo = "-"
                 if first_path is not None and first_path.is_dir():
                     repo = repo_identity.repo_key(first_path, strict=True) or "-"
@@ -972,8 +987,8 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
                 for t in live:
                     t["key"] = key
                     t["repo"] = repo
-                running = [t for i, t in enumerate(live) if is_running(live, i)]
-                waiting = grant_order(live)
+                running = [t for i, t in enumerate(live) if is_running(live, i, fallback)]
+                waiting = grant_order(live, fallback)
                 result[key] = {"running": running, "waiting": waiting}
             except Exception:
                 continue
