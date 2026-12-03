@@ -45,6 +45,13 @@ AUTO_RESUME: Dict[str, float] = {"limit": 900.0, "merge-contended": 120.0}
 # batch. FLOW3_FLEET_GRACE overrides it (a test seam).
 ANSWERED_GRACE_SECS = 60.0
 MAX_ANSWERED_HEALS = 2
+# After a failed epic pass, the epic pass is skipped for this many supervisor passes. 6 passes of POLL_SECS
+# is about 30 seconds.
+EPIC_BACKOFF_PASSES = 6
+# Matcher model calls one supervisor pass may make in the fleet's epic sweep; the rest wait for the next pass.
+SWEEP_CALLS_PER_PASS = 8
+# Epic-pass passes still to skip, per fleet id (this process only).
+_EPIC_SKIP: Dict[str, int] = {}
 CHECKOUT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
@@ -150,6 +157,25 @@ def list_fleets(repo: Optional[str]) -> List[Dict[str, Any]]:
 
 def _save(doc: Dict[str, Any]) -> None:
     atomic_write_text(_fleet_path(str(doc["repo"]), str(doc["id"])), json.dumps(doc, indent=2, sort_keys=True) + "\n")
+
+
+def _save_merged(doc: Dict[str, Any], keys: List[str]) -> None:
+    """
+    Save only the named top-level keys: re-read the fleet file, copy those keys from the in-memory doc onto
+    the fresh copy (dict values merge key by key), and drop a key the in-memory doc does not have. The
+    in-memory doc is then updated from the result, so another writer's keys are not clobbered.
+    """
+    fresh = load_fleet(str(doc["id"]))
+    for key in keys:
+        if key not in doc:
+            fresh.pop(key, None)
+        elif isinstance(doc[key], dict) and isinstance(fresh.get(key), dict):
+            fresh[key].update(doc[key])
+        else:
+            fresh[key] = doc[key]
+    _save(fresh)
+    doc.clear()
+    doc.update(fresh)
 
 
 # -- launching -------------------------------------------------------------------------------
@@ -270,14 +296,34 @@ def _stop_cls(doc: Dict[str, Any], issue: int) -> str:
     return str(stop.get("cls") or "")
 
 
-def will_heal(doc: Dict[str, Any], issue: int, cls: str) -> bool:
-    """True when the supervisor will resume this stopped ticket by itself: once per class per ticket."""
-    return cls in AUTO_RESUME and ("%d:%s" % (issue, cls)) not in (doc.get("healed") or {})
+def _last_activity(doc: Dict[str, Any], issue: int) -> str:
+    """The ticket's last journal time: the stamp the board uses for its stop key."""
+    flow = _flow_for(doc, issue)
+    return str(inbox.flow_row(flow).get("last_activity") or "") if flow is not None else ""
+
+
+def _heal_key(issue: int, cls: str, stamp: str) -> str:
+    """The `healed` key for one stop: per class per ticket, and per stop when a stamp is given."""
+    if stamp:
+        return "%d:%s:%s" % (issue, cls, stamp)
+    return "%d:%s" % (issue, cls)
+
+
+def will_heal(doc: Dict[str, Any], issue: int, cls: str, stamp: str = "") -> bool:
+    """
+    True when the supervisor will resume this stopped ticket by itself: once per class per stop. With no
+    stamp, the ticket's current stop (its last_activity) is used.
+    """
+    if cls not in AUTO_RESUME:
+        return False
+    if not stamp:
+        stamp = _last_activity(doc, issue)
+    return _heal_key(issue, cls, stamp) not in (doc.get("healed") or {})
 
 
 def heal_pending(doc: Dict[str, Any]) -> bool:
     """True when some stopped ticket is one the supervisor will resume by itself."""
-    return any(st == "stopped" and will_heal(doc, issue, _stop_cls(doc, issue))
+    return any(st == "stopped" and will_heal(doc, issue, _stop_cls(doc, issue), _last_activity(doc, issue))
                for issue, st in classify(doc).items())
 
 
@@ -294,7 +340,8 @@ def _auto_resume(doc: Dict[str, Any], room: int, launched: Dict[str, int],
         if st != "stopped" or flow is None:
             continue
         cls = _stop_cls(doc, issue)
-        if not will_heal(doc, issue, cls):
+        stamp = _last_activity(doc, issue)
+        if not will_heal(doc, issue, cls, stamp):
             continue
         try:
             age = time.time() - (flow.path / "stop.json").stat().st_mtime
@@ -302,11 +349,17 @@ def _auto_resume(doc: Dict[str, Any], room: int, launched: Dict[str, int],
             continue
         if age < _secs("FLOW3_FLEET_COOLOFF", AUTO_RESUME[cls]):
             continue
-        doc.setdefault("healed", {})["%d:%s" % (issue, cls)] = datetime.now(timezone.utc).isoformat()
-        launched[str(issue)] = do_launch(["resume", repo, str(issue)],
-                                         fleets_dir(repo) / ("%s-%d.log" % (doc["id"], issue)))
+        try:
+            pid = do_launch(["resume", repo, str(issue)],
+                            fleets_dir(repo) / ("%s-%d.log" % (doc["id"], issue)))
+        except OSError as exc:
+            # The heal is not recorded, so the next pass may try this stop again.
+            print("#%d resume after a %s stop did not start: %s" % (issue, cls, exc), flush=True)
+            continue
+        launched[str(issue)] = pid
+        doc.setdefault("healed", {})[_heal_key(issue, cls, stamp)] = datetime.now(timezone.utc).isoformat()
         doc["launched"] = launched
-        _save(doc)
+        _save_merged(doc, ["healed", "launched"])
         print("#%d resumed once after a %s stop" % (issue, cls), flush=True)
         started += 1
     return started
@@ -317,28 +370,53 @@ def _send_on_answered(doc: Dict[str, Any], do_launch: Callable[[List[str], Path]
     repo = str(doc["repo"])
     for flow in epic.stalled_answered(doc, _secs("FLOW3_FLEET_GRACE", ANSWERED_GRACE_SECS)):
         issue = int(flow.get("issue") or 0)
-        batch = questions.open_batch(flow) or {}
-        key = "%d:answered:%s" % (issue, batch.get("created") or "")
-        healed = doc.setdefault("healed", {})
-        count = int(healed.get(key) or 0)
-        if count >= MAX_ANSWERED_HEALS:
-            continue
-        healed[key] = count + 1
-        _save(doc)
-        do_launch(["drive", repo, str(issue), "answered"], flow.path / "driver.log")
-        os.utime(str(flow.path / "questions.json"))  # the grace period starts again
-        print("#%d every question was answered and nothing picked it up; sent on" % issue, flush=True)
+        try:
+            batch = questions.open_batch(flow) or {}
+            key = "%d:answered:%s" % (issue, batch.get("created") or "")
+            healed = doc.setdefault("healed", {})
+            count = int(healed.get(key) or 0)
+            if count >= MAX_ANSWERED_HEALS:
+                continue
+            healed[key] = count + 1
+            _save_merged(doc, ["healed"])
+            do_launch(["drive", repo, str(issue), "answered"], flow.path / "driver.log")
+            os.utime(str(flow.path / "questions.json"))  # the grace period starts again
+            print("#%d every question was answered and nothing picked it up; sent on" % issue, flush=True)
+        except OSError as exc:
+            print("#%d answered-heal failed: %s" % (issue, exc), flush=True)
 
 
 def _epic_pass(doc: Dict[str, Any], build_ctx: Callable[[FlowDir], "Ctx"],
                do_launch: Callable[[List[str], Path], int]) -> None:
-    """The epic layer's work for one pass. A failure here is logged and never stops the supervisor."""
+    """
+    The epic layer's work for one pass. A failure here is logged and never stops the supervisor. A message is
+    printed only the first time it is seen in a row; after a failure the epic pass is skipped for
+    EPIC_BACKOFF_PASSES passes; the first clean pass clears the recorded failure.
+    """
+    fid = str(doc["id"])
+    if _EPIC_SKIP.get(fid, 0) > 0:
+        _EPIC_SKIP[fid] -= 1
+        return
     try:
-        for line in epic.sweep(doc, build_ctx, do_launch):
+        for line in epic.sweep(doc, build_ctx, do_launch, max_calls=SWEEP_CALLS_PER_PASS):
             print(line, flush=True)
         _send_on_answered(doc, do_launch)
     except Exception as exc:  # the launches below must still happen
-        print("epic pass failed: %s: %s" % (type(exc).__name__, exc), flush=True)
+        message = "epic pass failed: %s: %s" % (type(exc).__name__, exc)
+        _EPIC_SKIP[fid] = EPIC_BACKOFF_PASSES
+        previous = doc.get("epic_error") or {}
+        if previous.get("message") == message:
+            count = int(previous.get("count") or 0) + 1
+        else:
+            count = 1
+            print(message, flush=True)
+        doc["epic_error"] = {"message": message, "count": count,
+                             "ts": datetime.now(timezone.utc).isoformat()}
+        _save_merged(doc, ["healed", "epic_error"])
+        return
+    if "epic_error" in doc:
+        del doc["epic_error"]
+        _save_merged(doc, ["healed", "epic_error"])
 
 
 def supervise(fleet_id: str, launch: Optional[Callable[[List[str], Path], int]] = None,
@@ -371,7 +449,6 @@ def _supervise_locked(doc: Dict[str, Any], do_launch: Callable[[List[str], Path]
     launched: Dict[str, int] = {str(k): int(v) for k, v in (doc.get("launched") or {}).items()}
     while True:
         doc["launched"] = launched
-        _epic_pass(doc, build_ctx, do_launch)
         states = classify(doc)
         active = [i for i, s in states.items() if s == "active"]
         room = cap - len(active)
@@ -390,6 +467,8 @@ def _supervise_locked(doc: Dict[str, Any], do_launch: Callable[[List[str], Path]
             launched[str(issue)] = do_launch(args, fleets_dir(repo) / ("%s-%d.log" % (doc["id"], issue)))
             doc["launched"] = launched
             _save(doc)
+        # The epic pass runs every pass, after this pass's launches, and before the exit decision below.
+        _epic_pass(doc, build_ctx, do_launch)
         states = classify(doc)
         # Stay while anything can still move: a process is driving, a ticket can launch, a ticket waits for
         # the human (parked), or one waits on those. Stopped and blocked tickets need a human restart,

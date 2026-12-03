@@ -7,6 +7,7 @@ ruling. Cards are re-checked only against rulings they have not seen. The ledger
 import json
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
@@ -235,12 +236,14 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
     return out
 
 
-def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch) -> List[str]:
+def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
+          max_calls: Optional[int] = None) -> List[str]:
     """
     Re-check every parked ticket's open cards against the rulings they have not seen. A card that a
     ruling decides is answered; a ticket whose last card was answered this way is sent on. A card whose
-    matcher call failed is left unchecked, so a failed call is retried on a later pass. Returns one line
-    per thing done, for the fleet log. One ticket's failure never stops the others.
+    matcher call failed is left unchecked, so a failed call is retried on a later pass. When `max_calls`
+    is given, at most that many matcher calls are made; the cards beyond stay unchecked for the next pass.
+    Returns one line per thing done, for the fleet log. One ticket's failure never stops the others.
     """
     repo, fid = str(doc["repo"]), str(doc["id"])
     rows = read_rulings(repo, fid)
@@ -250,7 +253,10 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch) -> List[str]
         return lines
     active = active_rulings(rows)
     active_ids = [str(r.get("id")) for r in active]
+    calls = 0
     for issue in unchecked(doc):
+        if max_calls is not None and calls >= max_calls:
+            break
         flow = FlowDir.find(repo, issue)
         if flow is None:
             continue
@@ -276,6 +282,9 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch) -> List[str]
                     # Nothing new to check against: the card is checked at this version, and its note stays.
                     results[cid] = (None, kept)
                     continue
+                if max_calls is not None and calls >= max_calls:
+                    break  # left unchecked (not in results): the next pass checks it
+                calls += 1
                 answer, note, checked = judge_checked(ctx, others, _view_of_card(card), mode)
                 if checked:
                     results[cid] = (answer, kept if answer is None and note is None else note)
@@ -298,6 +307,17 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch) -> List[str]
     return lines
 
 
+def _answered_epoch(batch: Dict[str, Any]) -> float:
+    """When the batch's last open card was closed (its answered_at), as epoch seconds; 0 when it has none."""
+    raw = batch.get("answered_at")
+    if not raw:
+        return 0.0
+    try:
+        return datetime.fromisoformat(str(raw)).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def stalled_answered(doc: Dict[str, Any], grace_secs: float, now: Optional[float] = None) -> List[FlowDir]:
     """Parked tickets whose batch is fully answered but that no driver has picked up for `grace_secs`."""
     moment = time.time() if now is None else now
@@ -310,9 +330,12 @@ def stalled_answered(doc: Dict[str, Any], grace_secs: float, now: Optional[float
         if batch is None or not batch.get("cards") or _open_cards(flow):
             continue
         try:
-            age = moment - (flow.path / "questions.json").stat().st_mtime
+            since = (flow.path / "questions.json").stat().st_mtime
         except OSError:
             continue
-        if age >= grace_secs:
+        # The grace period runs from the later of the last card closing and the file's last change, so a
+        # resend (which touches the file) starts it again and an old answer does not block one.
+        since = max(since, _answered_epoch(batch))
+        if moment - since >= grace_secs:
             out.append(flow)
     return out

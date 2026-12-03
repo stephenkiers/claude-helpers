@@ -36,7 +36,7 @@ from scripts.flow3.context import Ctx
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop
-from scripts.workflow.fsutil import atomic_write_text, read_json_object
+from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
 MAX_PARALLEL = 4
 # A principle may never answer these (PLAN.md section 6).
@@ -762,6 +762,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for d in directions:
         voice.say(flow, d, source="reply")
         record.journal(flow, "Direction from you: %s" % d)
+    if placed and not any(c.get("status") == "open" for c in batch["cards"]):
+        batch["answered_at"] = _now()  # the batch's last open card was just closed
     _save_batch(flow, batch)
 
     still_open = [cid for cid, c in cards.items() if c.get("status") == "open"]
@@ -793,39 +795,51 @@ def apply_epic(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[
     against ledger `version`. Cards the human answered in the meantime are left alone. When `created` is
     given and the open batch has since changed, nothing is applied; when `texts` is given, a card whose
     text has changed since is skipped. When `active_ids` is given, an open card's earlier note whose ruling
-    is no longer in force is dropped.
+    is no longer in force is dropped. If the batch lock is held by another process, nothing is applied and the
+    empty result is returned: the sweep retries on a later pass (the cards keep their epic_checked).
     """
+    try:
+        with nonblocking_flock(ctx.flow.path / "questions.lock"):
+            return _apply_epic_locked(ctx, results, version, created, texts, active_ids)
+    except LockHeld:
+        return {"answered": [], "complete": False}
+
+
+def _apply_epic_locked(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
+                       version: int, created: str, texts: Optional[Mapping[str, str]],
+                       active_ids: Optional[List[str]]) -> Dict[str, Any]:
     flow = ctx.flow
-    with _batch_lock(flow):
-        batch = open_batch(flow)
-        if batch is None or (created and created != str(batch.get("created") or "")):
-            return {"answered": [], "complete": False}
-        stage = str(batch.get("stage") or "")
-        answered: List[str] = []
-        for card in batch["cards"]:
-            cid = str(card.get("id") or "")
-            if card.get("status") != "open":
+    batch = open_batch(flow)
+    if batch is None or (created and created != str(batch.get("created") or "")):
+        return {"answered": [], "complete": False}
+    stage = str(batch.get("stage") or "")
+    answered: List[str] = []
+    for card in batch["cards"]:
+        cid = str(card.get("id") or "")
+        if card.get("status") != "open":
+            continue
+        if texts is not None and cid in texts and str(card.get("decision") or "") != texts[cid]:
+            continue
+        if cid in results:
+            answer, note = results[cid]
+            card["epic_checked"] = version
+            if answer is not None:
+                card["status"] = "answered"
+                card["answer"] = dataclasses.asdict(answer)
+                _record(ctx, stage, card, answer)
+                _journal_auto(ctx, card, answer)
+                answered.append(cid)
                 continue
-            if texts is not None and cid in texts and str(card.get("decision") or "") != texts[cid]:
-                continue
-            if cid in results:
-                answer, note = results[cid]
-                card["epic_checked"] = version
-                if answer is not None:
-                    card["status"] = "answered"
-                    card["answer"] = dataclasses.asdict(answer)
-                    _record(ctx, stage, card, answer)
-                    _journal_auto(ctx, card, answer)
-                    answered.append(cid)
-                    continue
-                card["earlier"] = dict(note) if note is not None else None
-            earlier = card.get("earlier")
-            if active_ids is not None and isinstance(earlier, dict) \
-                    and str(earlier.get("ruling_id") or "") not in active_ids:
-                card["earlier"] = None
-        _save_batch(flow, batch)
-        return {"answered": answered,
-                "complete": not any(c.get("status") == "open" for c in batch["cards"])}
+            card["earlier"] = dict(note) if note is not None else None
+        earlier = card.get("earlier")
+        if active_ids is not None and isinstance(earlier, dict) \
+                and str(earlier.get("ruling_id") or "") not in active_ids:
+            card["earlier"] = None
+    if answered and not any(c.get("status") == "open" for c in batch["cards"]):
+        batch["answered_at"] = _now()  # the batch's last open card was just closed
+    _save_batch(flow, batch)
+    return {"answered": answered,
+            "complete": not any(c.get("status") == "open" for c in batch["cards"])}
 
 
 def mark_epic_checked(flow: FlowDir, version: int) -> None:
