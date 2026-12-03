@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ.pop("FLOW3_CONFIG_HOME", None)  # this suite checks the default location; run_all pins it
+os.environ.pop("CLAUDE_CHECK_MAX_CONCURRENT", None)  # run_all pins it to 0; this suite asserts doctor's default and flow.yaml limit notes
 
 from _test_harness import Harness  # noqa: E402
 
@@ -244,16 +245,19 @@ h.test_result("doctor says a red mid-flow check is re-run once when the one comm
               and not any("check.per_unit is on" in x for x in rep.lines), str(rep.lines))
 h.test_result("check.base defaults to false and parses true",
               repoconfig.load(green).check_base is False)
-h.test_result("doctor is silent about max_concurrent when it is unset",
-              not any("check.max_concurrent" in x for x in rep.lines), str(rep.lines))
+h.test_result("doctor notes the default limit 1 when check.max_concurrent is unset",
+              any(x == "note check limit is 1 (from default)" for x in rep.lines)
+              and not any("check.max_concurrent is" in x for x in rep.lines), str(rep.lines))
 cap = green / ".claude" / "flow.yaml"
-cap.write_text(cap.read_text().replace("  full:", "  max_concurrent: 1\n  full:"))
+cap.write_text(cap.read_text().replace("  full:", "  max_concurrent: 2\n  full:"))
 sh(["git", "add", "-A"], green)
 sh(["git", "commit", "-q", "-m", "cap"], green)
 sh(["git", "push", "-q", "origin", "main"], green)
 rep_cap = repoconfig.doctor(green)
-h.test_result("doctor notes check.max_concurrent when it is set",
-              rep_cap.ok and any("check.max_concurrent is 1" in x for x in rep_cap.lines), str(rep_cap.lines))
+h.test_result("doctor notes check.max_concurrent 2 from flow.yaml when it is set",
+              rep_cap.ok and any("check.max_concurrent is 2" in x for x in rep_cap.lines)
+              and any(x == "note check limit is 2 (from flow.yaml)" for x in rep_cap.lines)
+              and not any("(from default)" in x for x in rep_cap.lines), str(rep_cap.lines))
 name = repoconfig.repo_name(green)
 doc_json = Path(os.environ["FLOW3_HOME"]) / name / "doctor.json"
 h.test_result("doctor writes doctor.json", doc_json.exists()
