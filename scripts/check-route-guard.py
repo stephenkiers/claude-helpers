@@ -13,21 +13,28 @@ Classification only: this module decides whether a Bash command is a heavy check
 routed, and builds the deny message with the exact rerun command. It does not run anything.
 """
 
+import hashlib
+import json
 import os
 import re
 import shlex
+import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Callable, List, NamedTuple, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from shell_split import (  # noqa: E402
-    UnparseableCommand,
-    split_segments,
-    strip_command_prefix,
-    tokenize_segment,
-)
+try:
+    from shell_split import (  # noqa: E402
+        UnparseableCommand,
+        split_segments,
+        strip_command_prefix,
+        tokenize_segment,
+    )
+except ImportError:  # main() re-imports these and fails open
+    pass
 
 # Python interpreter names accepted as a prefix: python, python3, python3.N (matched on basename).
 PYTHON_RE = re.compile(r"^python(3(\.\d+)?)?$")
@@ -298,3 +305,183 @@ def deny_message(route: Route) -> str:
         "To turn this hook off, set CLAUDE_CHECK_ROUTE=0.",
     ]
     return "\n".join(lines) + "\n"
+
+
+CACHE_ENV = "CLAUDE_CHECK_ROUTE_CACHE_DIR"
+# Files whose change invalidates the cached repo commands, in the worktree and the main worktree.
+REPO_CACHE_FILES = (".claude/repo-cache.json", ".claude/project.yaml", "justfile")
+RESOLVE_KEYS = ("check", "test", "typecheck", "install")
+RESOLVE_DEADLINE_S = 3
+
+
+def _cache_dir() -> Path:
+    override = os.environ.get(CACHE_ENV)
+    if override:
+        return Path(override)
+    from scripts.workflow import check_queue
+
+    return check_queue.queue_root() / "route-cache"
+
+
+def _worktree_root(start: Path) -> Optional[Path]:
+    """Nearest ancestor (inclusive) holding a .git entry."""
+    for candidate in (start, *start.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def _main_worktree_root(worktree: Path) -> Optional[Path]:
+    """Root of the main worktree. Reads the .git file's gitdir and its commondir; git only as fallback."""
+    git_entry = worktree / ".git"
+    if git_entry.is_dir():
+        return worktree
+    try:
+        text = git_entry.read_text().strip()
+        if not text.startswith("gitdir:"):
+            raise ValueError("not a gitdir file")
+        gitdir = (worktree / text[len("gitdir:"):].strip()).resolve()
+        common = (gitdir / (gitdir / "commondir").read_text().strip()).resolve()
+        return common.parent
+    except (OSError, ValueError):
+        pass
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=str(worktree), capture_output=True, text=True, timeout=3, check=True,
+        ).stdout.strip()
+        return (worktree / out).resolve().parent
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _mtimes(worktree: Path, main: Optional[Path]) -> dict:
+    roots = [worktree]
+    if main is not None and main != worktree:
+        roots.append(main)
+    out = {}
+    for root in roots:
+        for rel in REPO_CACHE_FILES:
+            path = root / rel
+            try:
+                out[str(path)] = os.stat(path).st_mtime
+            except OSError:
+                out[str(path)] = None
+    return out
+
+
+def _read_cache(path: Path, worktree: str, mtimes: dict) -> Optional[List[str]]:
+    """Cached commands when the entry matches the worktree and mtimes. None on a miss or corrupt file."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("worktree") != worktree or data.get("mtimes") != mtimes:
+        return None
+    commands = data.get("commands")
+    if not isinstance(commands, list) or not all(isinstance(c, str) for c in commands):
+        return None
+    return commands
+
+
+def _resolve_commands(worktree: Path, main: Optional[Path]) -> Optional[List[str]]:
+    """Resolve the repo's check, test, typecheck and install commands within a deadline. None on timeout or error."""
+    from scripts.workflow import checks
+
+    result = {}
+
+    def run() -> None:
+        try:
+            found = []
+            for key in RESOLVE_KEYS:
+                value = checks.resolve_named_command(worktree, main, key)
+                if isinstance(value, str) and value.strip():
+                    found.append(value)
+            result["commands"] = found
+        except BaseException:  # noqa: BLE001 - fail open to the static list
+            pass
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(RESOLVE_DEADLINE_S)
+    if worker.is_alive():
+        return None
+    return result.get("commands")
+
+
+def _write_cache(path: Path, worktree: str, mtimes: dict, commands: List[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"worktree": worktree, "mtimes": mtimes, "commands": commands}))
+    os.replace(tmp, path)
+
+
+def repo_commands_for(dir: str) -> List[str]:
+    """The repo's resolved check commands, cached per worktree. [] on any failure (static list only)."""
+    try:
+        worktree = _worktree_root(Path(dir).resolve())
+        if worktree is None:
+            return []
+        main = _main_worktree_root(worktree)
+        mtimes = _mtimes(worktree, main)
+        cache_file = _cache_dir() / (hashlib.sha1(str(worktree).encode("utf-8")).hexdigest() + ".json")
+        cached = _read_cache(cache_file, str(worktree), mtimes)
+        if cached is not None:
+            return cached
+        commands = _resolve_commands(worktree, main)
+        if commands is None:
+            return []
+        _write_cache(cache_file, str(worktree), mtimes, commands)
+        return commands
+    except Exception:  # noqa: BLE001 - the hook must fail open
+        return []
+
+
+def main() -> None:
+    deny = False
+    try:
+        if os.environ.get("CLAUDE_CHECK_ROUTE") == "0":
+            return
+        if os.environ.get("CLAUDE_CHECK_QUEUE_HELD"):
+            return
+        payload = json.loads(sys.stdin.read())
+        if not isinstance(payload, dict) or payload.get("tool_name") != "Bash":
+            return
+        tool_input = payload.get("tool_input")
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if not isinstance(command, str) or not command:
+            return
+        cwd = payload.get("cwd")
+        if not isinstance(cwd, str):
+            cwd = os.getcwd()
+
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        repo_root = str(Path(__file__).resolve().parents[1])
+        for entry in (script_dir, repo_root):
+            if entry not in sys.path:
+                sys.path.insert(0, entry)
+        import shell_split  # noqa: F401
+        import scripts.workflow.checks  # noqa: F401
+        from scripts.workflow import check_queue
+
+        route = classify(command, cwd)
+        if route is None:
+            repo_commands = repo_commands_for(cwd)
+            if repo_commands:
+                route = classify(command, cwd, repo_commands)
+        if route is None:
+            return
+        if check_queue.limit_for(Path(route.dir)) is None:
+            return
+        message = deny_message(route)
+        deny = True
+        sys.stderr.write(message)
+    except BaseException:  # noqa: BLE001 - fail open on every other path
+        pass
+    if deny:
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
+    sys.exit(0)
