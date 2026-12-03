@@ -161,6 +161,12 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
             "read_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
+    if "ticket_body" not in d:
+        d["ticket_body"] = {
+            "text": issue.body or "",
+            "read_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+
     block = d["comments_block"]
     return {
         "title": issue.title,
