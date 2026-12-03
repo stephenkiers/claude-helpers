@@ -60,24 +60,7 @@ def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         with nonblocking_flock(flow.path / ".run.lock"):
             return _run_flow(flow, event, stages, build_ctx)
     except LockHeld:
-        raise FlowBusy("another process is already running %s" % flow.name) from None
-    except FileNotFoundError:
-        # The flow directory was moved away (abandon) after this process looked it up. Not a crash.
-        if flow.path.exists():
-            raise
-        raise FlowGone("no flow for issue %s" % _issue_label(flow)) from None
-
-
-def _issue_label(flow: FlowDir) -> str:
-    # The directory is gone, so its state.json cannot be read: fall back to the directory name.
-    try:
-        return str(flow.get("issue"))
-    except OSError:
-        return flow.name
-
-
-class FlowGone(LookupError):
-    """The flow's directory is no longer where it was: it was abandoned or moved after this process found it."""
+        raise FlowBusy("another process is already running %s" % flow.name)
 
 
 class FlowBusy(Exception):

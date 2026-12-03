@@ -27,8 +27,6 @@ from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 CONFIG_RELPATH = ".claude/flow.yaml"
-# How the user runs this driver; the name every next-step hint shows. Not `flow3`, which is not installed.
-DRIVER = "python3 -m scripts.flow3"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
@@ -756,11 +754,8 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                      "ticket in the other language is not measured with the wrong runner.")
     # Check for catch-all patterns in check.tests_by_pattern
     if ok and cfg.check_tests_by_pattern:
-        # Several probe paths, with and without directories: a catch-all such as `**/*` or `tests/*` must match
-        # every one, and a pattern that only fits one shape (`*.zzz`, `x*`) must not be flagged.
-        probes = ("a/b/x.zzz", "a/x.qqq")
         for pattern in [p for p, _ in cfg.check_tests_by_pattern]:
-            if all(gitops.match_any(probe, [pattern]) for probe in probes):
+            if gitops.match_any("x.zzz", [pattern]):
                 lines.append("note the pattern %r in check.tests matches every file, so the fit check never stops "
                              "a spec test of another kind. Replace it with real patterns such as `*.ts`." % pattern)
     if ok and not has_tests(cfg):
@@ -900,17 +895,8 @@ def _splice_tests(text: str, rules: Dict[str, str], old_at: int, old_stop: int,
     m = _KEY_LINE.match(old_line)
     if m:
         rest = m.group(3)  # What's after the colon
-        # A ' #' only starts a comment outside quotes: `"pytest {files} # slow"` is part of the command.
-        quote = ""
-        for i, ch in enumerate(rest):
-            if quote:
-                if ch == quote:
-                    quote = ""
-            elif ch in ("'", '"'):
-                quote = ch
-            elif ch == "#" and i > 0 and rest[i - 1] in (" ", "\t"):
-                old_comment = " " + rest[i:]
-                break
+        if " #" in rest:
+            old_comment = " #" + rest.split(" #", 1)[1]
 
     # Build new block lines
     new_block = _tests_lines(rules, indent)
@@ -940,17 +926,9 @@ def carry_doctor_pass(repo_root: Path, new_hash: str) -> None:
 
 
 def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
-    """Save the command as `save_tests_command` does, and return only the file's path."""
-    return save_tests_command(repo_root, pattern, command)[0]
-
-
-def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Path, str]:
     """
-    Save `command` as the `check.tests` command for files matching `pattern`, in the flow.yaml in force.
-    Returns (that file's path, outcome): "added" for a new pattern, "replaced" when the pattern was already
-    there (including saving `*` over a one-command check.tests), or "migrated" when a one-command
-    check.tests was kept under `*` to make room for a real pattern. The rest of the file, comments included,
-    is left as it is.
+    Save `command` as the `check.tests` command for files matching `pattern`, in the flow.yaml in force,
+    and return that file's path. The rest of the file, comments included, is left as it is.
 
     The new pattern goes first, so it wins over a broader one already there. A one-command
     `check.tests` is kept as the last entry under the pattern `*`, so every other file runs as before.
@@ -974,12 +952,6 @@ def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Pat
     passed_before = doctor_passed(repo_root)
 
     rules = _merged_tests_rules(cfg, pattern, command)
-    if any(p == pattern for p, _ in cfg.check_tests_by_pattern) or (pattern == "*" and cfg.check_tests):
-        outcome = "replaced"
-    elif cfg.check_tests and not cfg.check_tests_by_pattern:
-        outcome = "migrated"
-    else:
-        outcome = "added"
 
     lines = text.splitlines()
     start = next((i for i, line in enumerate(lines) if re.match(r"^check\s*:\s*(#.*)?$", line)), None)
@@ -1042,8 +1014,8 @@ def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Pat
         raise _by_hand(path, rules, "the `check:` block would hold %d `tests:` keys" % tests_keys)
 
 
+    new_hash = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
     atomic_write_text(path, new_text)
-    # Hash the bytes actually on disk, the same way config_hash() will later check them.
     if passed_before:
-        carry_doctor_pass(repo_root, config_hash(repo_root))
-    return path, outcome
+        carry_doctor_pass(repo_root, new_hash)
+    return path

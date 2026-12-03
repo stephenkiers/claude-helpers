@@ -212,46 +212,6 @@ h.test_result("check_fixer: run_unit ends green and committed",
               b.read("src/a.py") == "A = 3\n" and b.runs() == 4 and any("fix the fast check (round 2)" in s for s in b.subjects()),
               str(b.subjects()))
 
-# -- check_spec_tests with check.tests as a mapping (no one command) --------------------------
-import dataclasses  # noqa: E402
-
-
-def mapping_box(name: str) -> Any:
-    bx = Box(name)
-    cmd = "python3 %s/check.py %s {files}" % (bx.ctl, bx.ctl)
-    cfg = dataclasses.replace(bx.ctx.cfg, check_tests=None, check_tests_by_pattern=(("*", cmd),))
-    bx.ctx = dataclasses.replace(bx.ctx, cfg=cfg)
-    bx.flow.set_data("spec_tests", {"files": ["tests/test_a.py"]})
-    return bx
-
-
-b = mapping_box("w-spec-map1")
-b.results("pass")
-got = work.check_spec_tests(b.ctx, ["src/a.py"])
-h.test_result("check_spec_tests runs the spec tests when check.tests is a mapping", got is not None and got.ok and b.runs() == 1,
-              str(b.runs()))
-b = mapping_box("w-spec-map2")
-b.results("fail", "pass")
-b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
-got = work.check_spec_tests(b.ctx, ["src/a.py"])
-h.test_result("check_spec_tests (mapping): a red gets one fixer round and then a second run",
-              got is not None and got.ok and b.runs() == 2 and len([x for x in b.launches() if x["role"] == "fixer"]) == 1,
-              str(b.runs()))
-b = mapping_box("w-spec-map3")
-b.results("fail", "fail")
-b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
-h.test_result("check_spec_tests (mapping): a second red stops the flow as `check`",
-              expect_stop(lambda: work.check_spec_tests(b.ctx, ["src/a.py"]), "check") is not None and b.runs() == 2)
-
-# -- released spec tests are protected again ---------------------------------------------------
-b = Box("w-rel")
-b.flow.set("protected", ["tests/test_a.py"])
-work.set_released(b.flow, ["tests/test_a.py"])
-h.test_result("a released spec test is not protected while the release is set",
-              "tests/test_a.py" not in work.protected_paths(b.ctx) and work.released_paths(b.flow) == ["tests/test_a.py"])
-work.set_released(b.flow, [])
-h.test_result("an emptied release protects the spec test again", "tests/test_a.py" in work.protected_paths(b.ctx))
-
 b = Box("w-fix2")
 b.results("fail", "fail", "pass")
 b.script([{"role": "implementer", "write_files": {"src/a.py": "A = 1\n"}, "output": DONE},

@@ -55,7 +55,7 @@ When the plan follows a comment, or sets one aside, say so in the plan and name 
 
 ## What to return
 
-Return `status`. With `needs_answers`, return the `questions` and, usually, a draft `plan` (see item 1). Otherwise return the `plan`.
+Return `status` and either `questions` or `plan`.
 
 1. If a decision a human must make blocks the plan, return `status: "needs_answers"` and the
    questions. Return a draft `plan` with them, written as if every question were answered with its

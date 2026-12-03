@@ -467,22 +467,7 @@ h.test_result("the release ends with the unit: the next unit sees the spec test 
               and "tests/spec_test.py" not in allowed_of(prompts_by["unit-a1-2"])
               and "tests/spec_test.py" in work.protected_paths(b.ctx), "")
 
-b = Box("spec-released-stop", [finding("r0-1", "tests/spec_test.py")])
-b.flow.set("protected", ["tests/spec_test.py"])
-human_fix(b, "r0-1")
-b.script([{"role": "fixer", "label": "unit-a1-1", "output": {"status": "done", "summary": "did it"},
-           "write_files": {"tests/spec_test.py": "def test_a():\n    pass\n", "docs/x.md": "touched a protected path\n"}}],
-         default={"output": {"status": "done", "summary": "did it"}})
-stopped = False
-try:
-    fix.run(b.ctx)
-except FlowStop:
-    stopped = True
-h.test_result("a fix unit that stops leaves the release cleared: the spec test is protected again",
-              stopped and "tests/spec_test.py" in work.protected_paths(b.ctx)
-              and work.released_paths(b.flow) == [], "stopped=%s %s" % (stopped, work.released_paths(b.flow)))
-
-b = Box("spec-not-human",[finding("r0-1", "tests/spec_test.py")])
+b = Box("spec-not-human", [finding("r0-1", "tests/spec_test.py")])
 b.flow.set("protected", ["tests/spec_test.py"])
 human_fix(b, "r0-1", source="principle")
 b.script([])

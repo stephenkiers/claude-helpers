@@ -160,12 +160,7 @@ class _Stage:
         self.p = p
 
     def save(self) -> None:
-        # The release is written by work.set_released, not kept in self.p, so it is carried over here.
-        self.ctx.flow.set_data(PROGRESS, {**self.p, "released": work.released_paths(self.ctx.flow)})
-
-    def _release(self, paths: List[str]) -> None:
-        """Set (or, with []), end the spec-test release. Written at once so protected_paths sees it."""
-        work.set_released(self.ctx.flow, paths)
+        self.ctx.flow.set_data(PROGRESS, self.p)
 
     def log(self, text: str) -> None:
         self.p["log"].append(text)
@@ -194,26 +189,17 @@ class _Stage:
 
     def run_unit(self, unit: Doc) -> bool:
         """Run one unit. True when the stage parked for the human."""
-        ctx = self.ctx
-        uid = str(unit["id"])
-        # Spec test files the human released for this unit's findings stop being protected while the
-        # unit's fixer runs (work.protected_paths reads this). The release ends when the unit ends, on every
-        # exit except a park: the finally below clears it, so a stop or a crash cannot leave it set.
-        released = list(unit.get("release") or [])
-        if released:
-            self.log("Fix %s may edit spec test file(s) the human released: %s." % (uid, ", ".join(released)))
-        self._release(released)
-        parked = False
-        try:
-            parked = self._run_unit_body(unit, uid)
-        finally:
-            if not parked:
-                self._release([])
-        return parked
-
-    def _run_unit_body(self, unit: Doc, uid: str) -> bool:
         ctx, p = self.ctx, self.p
+        uid = str(unit["id"])
         u = p["units"].setdefault(uid, {"asked": 0})
+        # Spec test files the human released for this unit's findings stop being protected while the
+        # unit's fixer runs (work.protected_paths reads this), and are protected again once it ends.
+        released = list(unit.get("release") or [])
+        if released != (p.get("released") or []):
+            p["released"] = released
+            if released:
+                self.log("Fix %s may edit spec test file(s) the human released: %s." % (uid, ", ".join(released)))
+            self.save()  # saved before the fixer runs: protected_paths reads it from the flow
         try:
             result = self._work_unit(unit, u)
         except heal.UnitUnfinished as stop:
@@ -223,7 +209,6 @@ class _Stage:
             self.log("Fix %s was left unfinished after a retry on a stronger model. Left: %s" % (uid, left))
             ctx.flow.event("heal", cls="unit-shortfall", action="fix left open for the merge gate", unit=uid)
             p["pending"] = {}
-            self._release([])  # the unit's fixer is done: its check fixer must not edit released files
             if ctx.cfg.check_per_unit:
                 work.check_unit(ctx, unit["files"])
             u["unfinished"] = True
@@ -241,7 +226,7 @@ class _Stage:
             if result is None:
                 return True
             summary = str((result.output or {}).get("summary") or "")
-        self._release([])
+        p["released"] = []
         head = gitops.head_sha(self.wt)
         u["done"] = True
         u["commit"] = head if head != u.get("base") else None
@@ -294,7 +279,6 @@ class _Stage:
             if blocked:
                 raise blocked
             result = cast(CallResult, result_new)
-        self._release([])  # the unit's fixer is finished: the per-unit check fixer must not see the release
         if ctx.cfg.check_per_unit:
             work.check_unit_or_blocked(ctx, unit["files"])  # a blocked fixer leaves the red for the merge gate
         return result
