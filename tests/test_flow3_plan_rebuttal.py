@@ -296,7 +296,7 @@ h.test_result("T4: the card says it did not answer, and shows the others' rebutt
 # ---- T5: convergence never settles a question -----------------------------------------------------
 ctx = make_ctx(trust="low")
 script([router()] + experts() + [synth_asks(q("s5", rec="b", expert_views=views("a", "b", "b"))),
-                                 rebut(NICK, "s5", "b", stance="concede"), rebut(RACHEL, "s5", "b"), rebut(TARA, "s5", "b"),
+                                 rebut(NICK, "s5", "b", stance="moved"), rebut(RACHEL, "s5", "b"), rebut(TARA, "s5", "b"),
                                  panel(panel_q("s5", rec="b", split=False,
                                                relied=[{"expert": RACHEL, "part": "argument", "option": "b"}])),
                                  verdict("s5")])
@@ -313,7 +313,7 @@ h.test_result("T5: the mover is shown as moved from a",
 
 ctx = make_ctx(trust="normal")
 script([router()] + experts() + [synth_asks(q("r5", "risk", rec="b", expert_views=views("a", "b", "b"))),
-                                 rebut(NICK, "r5", "b", stance="concede"), rebut(RACHEL, "r5", "b"), rebut(TARA, "r5", "b"),
+                                 rebut(NICK, "r5", "b", stance="moved"), rebut(RACHEL, "r5", "b"), rebut(TARA, "r5", "b"),
                                  panel(panel_q("r5", "risk", rec="b", split=False,
                                                relied=[{"expert": RACHEL, "part": "argument", "option": "b"}]))])
 res, exc = run_catching(ctx)
@@ -397,7 +397,7 @@ def section(text, heading):
 
 ctx = make_ctx()
 script([router()] + experts() + [synth_asks(q("s8", expert_views=views("a", "a", "b")))]
-       + [rebut(NICK, "s8", "a"), rebut(RACHEL, "s8", "a"), rebut(TARA, "s8", "a", stance="concede")]
+       + [rebut(NICK, "s8", "a"), rebut(RACHEL, "s8", "a"), rebut(TARA, "s8", "a", stance="moved")]
        + [panel(panel_q("s8", split=False)), verdict("s8")])
 res, exc = run_catching(ctx)
 parked = exc is None and res is not None and res.kind == "needs_human"

@@ -59,7 +59,7 @@ h.test_result("split_question: the same option given as id and as label is not s
 crit_nick = [{"option": "a", "problem": "A breaks the old callers"}]
 crit_rachel = [{"option": "b", "problem": "B duplicates the helper"}]
 positions = {
-    questions.normalise_name(NICK): {"question_id": "p1", "stance": "concede", "favours": "b",
+    questions.normalise_name(NICK): {"question_id": "p1", "stance": "moved", "favours": "b",
                                      "argument": "ARG-NICK b keeps callers working", "criticisms": crit_nick,
                                      "reply_to_strongest": "REPLY-NICK the helper is not shared"},
     questions.normalise_name(RACHEL): {"question_id": "p1", "stance": "hold", "favours": "a",
@@ -76,6 +76,11 @@ h.test_result("panel_views: an expert now on another option has stance moved, wa
 h.test_result("panel_views: why is the argument, reply is reply_to_strongest, criticisms copied",
               n.get("why") == "ARG-NICK b keeps callers working"
               and n.get("reply") == "REPLY-NICK the helper is not shared" and n.get("criticisms") == crit_nick, repr(n))
+# The model's stance word is advisory: a mismatched word ("hold" while favouring another option) is overridden.
+mismatch = plan.panel_views(pq, {questions.normalise_name(NICK): dict(positions[questions.normalise_name(NICK)], stance="hold")})
+mm = {v.get("expert"): v for v in mismatch}.get(NICK) or {}
+h.test_result("panel_views: a model stance word that disagrees with the favoured option is overridden",
+              mm.get("stance") == "moved" and mm.get("was") == "a" and mm.get("favours") == "b", repr(mm))
 r = by.get(RACHEL) or {}
 h.test_result("panel_views: the same option gives stance hold",
               r.get("stance") == "hold" and r.get("favours") == "a" and r.get("why") == "ARG-RACHEL a reuses the helper"
