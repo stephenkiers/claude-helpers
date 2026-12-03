@@ -313,8 +313,10 @@ CACHE_ENV = "CLAUDE_CHECK_ROUTE_CACHE_DIR"
 # Files whose change invalidates the cached repo commands, in the worktree and the main worktree.
 REPO_CACHE_FILES = (".claude/repo-cache.json", ".claude/project.yaml", "justfile")
 RESOLVE_KEYS = ("check", "test", "typecheck", "install")
-# The hook's latency budget per Bash call. On a timeout only the static HEAVY table applies, and the
-# failure is cached as a negative entry for NEGATIVE_CACHE_TTL_S so later calls do not pay it again.
+# The hook's latency budget per Bash call, chosen as a bound on how long a cache miss may delay one call.
+# It is not measured from a benchmark. On a timeout only the static HEAVY table applies, and the
+# failure is cached as a negative entry for NEGATIVE_CACHE_TTL_S, so a slow resolver costs at most one
+# RESOLVE_DEADLINE_S wait per NEGATIVE_CACHE_TTL_S per repo, not one per Bash call.
 RESOLVE_DEADLINE_S = 3
 NEGATIVE_CACHE_TTL_S = 60
 
