@@ -564,19 +564,35 @@ setting is needed: with no source set, the limit is 1, so every repo's gate step
 (a bad environment value, an unparseable `flow.yaml` or file, a bad value) prints one stderr line and the next source
 applies; it never blocks a gate step. The queue is shared: flow3's driver, the workflow-layer
 check runners (`checks validate`, `/shipit`'s check), and the merge queue's gate all serialize checks of the same repo
-through the same FIFO queue (`scripts/workflow/check_queue.py`), and all read the limit through the same resolution.
+through the same queue in grant order (`scripts/workflow/check_queue.py`), and all read the limit through the same resolution.
 
 The wait happens while the queue holds `merge.lock`, so a long check-queue wait stalls the merge queue until the check
 gets its turn. The wait is bounded by `GATE_QUEUE_MAX_WAIT_SECS` (1800 seconds); if a turn does not arrive within that
 window, the gate step runs unqueued with a fail-open (the queue is never a blocker for a merge). This explicit ceiling
 takes the place of `CLAUDE_CHECK_QUEUE_MAX_WAIT` for gate steps.
 
-**Interim risk (until gate priority lands).** Gate steps and ordinary checks share one FIFO and no gate has priority.
-A gate step therefore waits behind any ordinary checks already queued for the repo, and it does so while holding
-`merge.lock`, so the merge queue is stalled for that whole wait. The stall is capped at the 1800 s fail-open, after
-which the gate step runs unqueued. Since every repo now queues at 1 by default, this stall applies to every repo, not
-only those that opted in. It stays until gate priority lands later in the #605 series; until then, a repo with
-frequent ordinary checks should raise its limit or expect the merge queue to wait behind them.
+**Amendment (#605 PR2, 2026-12): gate priority and stored grants.** Replaces the former "Interim risk" paragraph.
+Gate steps now take priority over ordinary checks, and the queue stores its grants.
+
+- **Stored grants, never revoked.** When a ticket can run, the queue records it as `granted` in its ticket file.
+  A grant is never taken back: a running check is never demoted, even when a gate arrives later.
+- **Grant order.** Waiters are granted in the order (priority desc, file name). Priority is `gate` (1) or `normal`
+  (0). FIFO is kept among equal priority, because file names sort by arrival. Grant order replaces the former
+  "same FIFO queue" wording.
+- **Own limit only.** A waiter grants only itself, and only against the limit it recorded when it joined. A
+  waiter never grants another ticket, so a change to a setting still applies to later arrivals only.
+- **Legacy tickets.** A ticket without `granted` counts as running if it is among the first N by file name. This
+  first-N fallback is temporary, and its removal is tracked in https://github.com/stephenkiers/claude-helpers/issues/626.
+  Old-code processes may still over-start during the rollout, because they do not read grants.
+- **Accepted starvation.** Gates can starve ordinary checks. This is accepted.
+- **Lock order.** The merge lock is taken before the check slot. Nothing takes the check slot first and then
+  the merge lock.
+- **Wait lines.** The check queue prints `check queue: waiting, position N (limit M)`. The merge gate prints
+  `merge gate: waiting for a check-queue turn, position N (limit M)`. When something is ahead, both lines end with
+  `, behind <label> in <worktree>`, naming the ticket directly ahead.
+
+A gate step still waits while holding `merge.lock`, so the merge queue stalls for that wait. The stall is capped at
+the 1800 s fail-open, after which the gate step runs unqueued. Decision 56 in `docs/v3/PROGRESS.md` records this amendment.
 
 A gate-step wait is recorded as a `check-queue-wait` event (position and limit) in the merge-queue log and printed to
 stderr (`merge gate: waiting for a check-queue turn, position N (limit M)`). The check queue also records its own `wait`
