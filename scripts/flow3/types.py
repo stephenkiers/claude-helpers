@@ -276,6 +276,12 @@ class Answer:
     principle_id: str = ""  # set when source == "principle"
     reason: str = ""  # why: the principle's statement, the fact found, the human's words (quoted)
     verbatim_path: str = ""  # human/<timestamp>.md when source == "human"
+    # For a fact settled by the scout: where it was found, one of "repo", "ticket_body", "comment", "plan".
+    # "" for every other answer (and for decision files written before this field existed).
+    settled_from: str = ""
+    # The verbatim shape to record in the plan's interfaces (a fact's scout value, or a proposal's
+    # name: value lines). "" means use `text`.
+    shape: str = ""
 
     def __post_init__(self) -> None:
         if self.source not in ANSWER_SOURCES:

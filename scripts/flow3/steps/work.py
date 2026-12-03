@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from scripts.flow3 import config, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
+from scripts.flow3.plan_interfaces import interfaces_text, plan_of  # re-exported for the steps
 from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
 # Tools a worker that edits files may use. Reads and edits only: the driver runs the check itself.
@@ -37,27 +38,6 @@ def list_text(items: Sequence[Any], empty: str = "(none)") -> str:
     """A dash list, or `empty` when there is nothing to list."""
     lines = ["- %s" % str(i) for i in items if str(i).strip()]
     return "\n".join(lines) if lines else empty
-
-
-def interfaces_text(plan: Dict[str, Any]) -> str:
-    """The plan's interface signatures, one per line."""
-    rows: List[str] = []
-    for item in plan.get("interfaces") or []:
-        if not isinstance(item, dict):
-            continue
-        where = " (in %s)" % item["file"] if item.get("file") else ""
-        addendum = item.get("addendum")
-        added = ""
-        if isinstance(addendum, dict):
-            added = " (added at %s, question %s)" % (addendum.get("stage"), addendum.get("question_id"))
-        rows.append("- %s: %s%s%s" % (item.get("name"), item.get("signature"), where, added))
-    return "\n".join(rows) if rows else "(none)"
-
-
-def plan_of(ctx: Ctx) -> Dict[str, Any]:
-    """The flow's stored plan dict, or {} when there is none."""
-    plan = ctx.flow.data("plan").get("plan")
-    return plan if isinstance(plan, dict) else {}
 
 
 def worker_spec(ctx: Ctx, role: str, prompt: str, label: str, model: Optional[str] = None,

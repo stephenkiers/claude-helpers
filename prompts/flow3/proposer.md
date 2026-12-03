@@ -38,8 +38,10 @@ source for anything, and you must not draft a value from it.
    - `repo_convention`: the value follows a convention you found in the repo. Put the file and line
      in `where`, as `path:line`.
    - `invented`: none of the above. Set `is_guess` to true.
-5. Set `is_guess` to true for any part you are not sure of, whatever its source.
-6. List anything still a guess in `guesses`, in plain words.
+5. For a `ticket` or `plan` part, copy the exact words from that source into `quote`. The driver checks
+   the quote against the text; a part whose quote is missing or not found is treated as a guess.
+6. Set `is_guess` to true for any part you are not sure of, whatever its source.
+7. List anything still a guess in `guesses`, in plain words.
 
 ## What a value holds
 

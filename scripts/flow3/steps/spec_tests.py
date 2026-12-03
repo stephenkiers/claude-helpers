@@ -7,7 +7,7 @@ their paths as protected. The check is not run here: the tests are meant to be r
 from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import gitops, heal, prompts, questions, record, repoconfig, voice
+from scripts.flow3 import gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement, work
 from scripts.flow3.types import FlowStop, StageResult
@@ -74,7 +74,7 @@ def _prompt(ctx: Ctx, plan: Dict[str, Any], files: List[str]) -> str:
     # Spec-blind by construction: only the test spec, interfaces, how tests run, and the human's
     # directions. Never units, steps, the goal, or expert advice.
     return prompts.render(
-        "test_author", test_spec=_spec_text(ctx, plan), interfaces=work.interfaces_text(work.plan_of(ctx)),
+        "test_author", test_spec=_spec_text(ctx, plan), interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
         test_command=_how_run(ctx, files), files=work.list_text(files),
         directions=voice.directions_text(ctx.flow))
 
