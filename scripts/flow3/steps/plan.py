@@ -679,12 +679,13 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                     result = future.result()
                 except FlowStop as exc:
                     with lock:
-                        if exc.cls in ("limit", "runner"):  # this expert's output was bad; the round goes on
+                        if exc.cls == "limit":  # this expert ran out of its turn allowance; the round goes on
                             rnd["failed"][name] = _short("not answered: %s" % exc)
                         else:
-                            # Any other stop ends the stage: keep the first, let the rest finish. This expert is
-                            # not recorded as failed, so a resume calls it again. Its name stays in `sent`, so the
-                            # cap is not charged twice.
+                            # Any other stop (a runner failure, a budget or environment stop) ends the stage: keep
+                            # the first, let the rest finish. This expert is not recorded as failed, so a resume
+                            # calls it again and its side of the argument can still reach the card. Its name stays
+                            # in `sent`, so the cap is not charged twice.
                             if stop is None:
                                 stop = exc
                         _save(ctx, d)
