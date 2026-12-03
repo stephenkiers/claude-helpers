@@ -53,13 +53,15 @@ adopt a position because the others hold it; move only for a reason you can name
 
 ## What to return
 
+Answer from the material above. Do not use any tools: everything you need is in this prompt, and the
+turn limit is sized for a plain answer.
+
 Return `positions`: one entry per question id, each with:
 
 - `question_id`: the question's id.
-- `stance`: `held` or `moved`.
-- `was`: when `stance` is `moved`, the option id you held before; otherwise omitted.
+- `stance`: `hold` if you keep your position, or `concede` if the strongest opposing point changed it.
 - `favours`: the option id you now favour.
 - `argument`: your argument for that option.
 - `criticisms`: a list of `{option, problem}`, one for each rejected option.
-- `reply`: your reply to the strongest opposing point.
+- `reply_to_strongest`: your reply to the strongest opposing point.
 - `open_point`: the one unsettled point, or an empty string.

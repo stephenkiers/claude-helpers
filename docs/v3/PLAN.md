@@ -324,13 +324,15 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    resumed stage does not spend the calls again. Agreement never settles a question: a unanimous question
    goes to the resolver as before. The resolver order and decision 48 are unchanged. This follows the
    blind-first, two-pass pattern of `docs/adr/0002-blind-first-two-pass-review.md`: independent views first,
-   then a second pass that sees the disagreement.
+   then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
+   option before and after the round; the expert's own stance word is advisory. Auditor questions are
+   excluded because the round is called only from the synthesis path, never from the audit path.
 5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
-5. **Verification.** One independent auditor call, which did not take part in planning, checks the
+6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
    was asked, does it honour every answer, is anything in it a decision nobody made. Gaps go back to
    synthesis once; a gap that is really an unasked question goes through the resolver.
-6. The driver validates the plan mechanically: every unit names files, units' files do not overlap
+7. The driver validates the plan mechanically: every unit names files, units' files do not overlap
    unless ordered, every acceptance criterion maps to a unit, the test spec is not empty unless the
    plan declares the change untestable and says why.
 
