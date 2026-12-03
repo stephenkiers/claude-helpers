@@ -34,7 +34,15 @@ def _origin_url(repo_root: Path) -> str:
         return ""
     if proc.returncode != 0:
         return ""
-    return proc.stdout.strip().rstrip("/")
+    url = proc.stdout.strip().rstrip("/")
+    # Strip userinfo (tokens, user:password) so a credential never reaches the key, the file name or output.
+    if "://" in url:
+        return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^@/]*@", r"\1", url)
+    at = url.find("@")
+    colon = url.find(":")
+    if at != -1 and (colon == -1 or at < colon):
+        return url[at + 1:]
+    return url
 
 
 def _safe_component(name: str) -> str:
