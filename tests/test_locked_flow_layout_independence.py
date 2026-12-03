@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
         result = run_spec_blind(tmp_real, h, "T1 flat layout")
         if result is not None:
             lines = result.stdout.splitlines()
-            bad = [l for l in lines if l.startswith(FAIL_PREFIX)]
+            bad = [line for line in lines if line.startswith(FAIL_PREFIX)]
             h.test_result(
                 "T1 flat layout: happy path returns MERGED",
                 PASS_LINE in lines,
