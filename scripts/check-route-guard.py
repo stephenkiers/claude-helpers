@@ -21,6 +21,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -33,7 +34,7 @@ try:
         strip_command_prefix,
         tokenize_segment,
     )
-except ImportError:  # main() re-imports these and fails open
+except Exception:  # if this import failed, classify() raises NameError inside main()'s handler, so the hook fails open
     pass
 
 # Python interpreter names accepted as a prefix: python, python3, python3.N (matched on basename).
@@ -109,7 +110,11 @@ HEAVY: Tuple[Tuple[str, Callable[[List[str]], Optional[int]]], ...] = (
 
 
 def _looks_like_test_target(token: str) -> bool:
-    """True for a token that names a test file or test id. A directory (trailing slash) never does."""
+    """True for a token that names a test file or test id. A directory (trailing slash) never does.
+
+    Any source-file token counts as a targeted run, on purpose: a named-file run is usually fast.
+    This is an accepted bypass; it also lets multi-file runs and non-test files through.
+    """
     if token.endswith("/"):
         return False
     return (
@@ -286,29 +291,19 @@ def rerun_command(route: Route) -> str:
     )
 
 
-def _repo_limit(directory: str) -> int:
-    """The repo's effective concurrency limit, for the message. Falls back to 1 on any error."""
-    try:
-        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
-        from scripts.workflow import check_queue
+def deny_message(route: Route, limit: int) -> str:
+    """Plain-text deny message, prefixed `check-route:` so it is told apart from flow-bash-guard denies.
 
-        limit = check_queue.limit_for(Path(directory))
-    except Exception:  # noqa: BLE001 - the message must never fail
-        return 1
-    return limit if isinstance(limit, int) and limit > 0 else 1
-
-
-def deny_message(route: Route) -> str:
-    """Plain-text deny message, prefixed `check-route:` so it is told apart from flow-bash-guard denies."""
-    limit = _repo_limit(route.dir)
+    `limit` is the value main() already got from check_queue.limit_for(), the same one the decision used.
+    """
     lines = [
         "check-route: this command is a heavy check, and this repo runs at most "
         f"{limit} at once, so it must go through the check queue.",
         "Rerun exactly this command, in the background (run_in_background), and wait for it to finish. "
         "The queue wait can outlast the Bash tool timeout, so do not run it in the foreground:",
         "  " + rerun_command(route),
+        "To change this repo's limit, set CLAUDE_CHECK_MAX_CONCURRENT (0 disables queuing) "
+        "or check.max_concurrent in .claude/flow.yaml.",
         "To turn this hook off, set CLAUDE_CHECK_ROUTE=0.",
     ]
     return "\n".join(lines) + "\n"
@@ -318,7 +313,10 @@ CACHE_ENV = "CLAUDE_CHECK_ROUTE_CACHE_DIR"
 # Files whose change invalidates the cached repo commands, in the worktree and the main worktree.
 REPO_CACHE_FILES = (".claude/repo-cache.json", ".claude/project.yaml", "justfile")
 RESOLVE_KEYS = ("check", "test", "typecheck", "install")
+# The hook's latency budget per Bash call. On a timeout only the static HEAVY table applies, and the
+# failure is cached as a negative entry for NEGATIVE_CACHE_TTL_S so later calls do not pay it again.
 RESOLVE_DEADLINE_S = 3
+NEGATIVE_CACHE_TTL_S = 60
 
 
 def _cache_dir() -> Path:
@@ -385,6 +383,12 @@ def _read_cache(path: Path, worktree: str, mtimes: dict) -> Optional[List[str]]:
         return None
     if not isinstance(data, dict) or data.get("worktree") != worktree or data.get("mtimes") != mtimes:
         return None
+    if "failed_at" in data:
+        # Negative entry: the resolve timed out or failed. Honoured for NEGATIVE_CACHE_TTL_S, then a miss.
+        failed_at = data["failed_at"]
+        if not isinstance(failed_at, (int, float)) or time.time() - failed_at >= NEGATIVE_CACHE_TTL_S:
+            return None
+        return []
     commands = data.get("commands")
     if not isinstance(commands, list) or not all(isinstance(c, str) for c in commands):
         return None
@@ -392,7 +396,11 @@ def _read_cache(path: Path, worktree: str, mtimes: dict) -> Optional[List[str]]:
 
 
 def _resolve_commands(worktree: Path, main: Optional[Path]) -> Optional[List[str]]:
-    """Resolve the repo's check, test, typecheck and install commands within a deadline. None on timeout or error."""
+    """Resolve the repo's check, test, typecheck and install commands within a deadline. None on timeout or error.
+
+    The worker thread is deliberately abandoned on timeout. It is a daemon thread and dies when the
+    hook process exits, which happens right after the hook answers.
+    """
     from scripts.workflow import checks
 
     result = {}
@@ -416,17 +424,22 @@ def _resolve_commands(worktree: Path, main: Optional[Path]) -> Optional[List[str
     return result.get("commands")
 
 
-def _write_cache(path: Path, worktree: str, mtimes: dict, commands: List[str]) -> None:
+def _write_cache(
+    path: Path, worktree: str, mtimes: dict, commands: List[str], failed_at: Optional[float] = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"worktree": worktree, "mtimes": mtimes, "commands": commands}))
+    entry = {"worktree": worktree, "mtimes": mtimes, "commands": commands}
+    if failed_at is not None:
+        entry["failed_at"] = failed_at
+    tmp.write_text(json.dumps(entry))
     os.replace(tmp, path)
 
 
-def repo_commands_for(dir: str) -> List[str]:
+def repo_commands_for(directory: str) -> List[str]:
     """The repo's resolved check commands, cached per worktree. [] on any failure (static list only)."""
     try:
-        worktree = _worktree_root(Path(dir).resolve())
+        worktree = _worktree_root(Path(directory).resolve())
         if worktree is None:
             return []
         main = _main_worktree_root(worktree)
@@ -437,6 +450,8 @@ def repo_commands_for(dir: str) -> List[str]:
             return cached
         commands = _resolve_commands(worktree, main)
         if commands is None:
+            # Timeout or worker error: negative-cache it so later calls do not re-pay the deadline.
+            _write_cache(cache_file, str(worktree), mtimes, [], failed_at=time.time())
             return []
         _write_cache(cache_file, str(worktree), mtimes, commands)
         return commands
@@ -468,16 +483,22 @@ def main() -> None:
             if entry not in sys.path:
                 sys.path.insert(0, entry)
         import shell_split  # noqa: F401
-        import scripts.workflow.checks  # noqa: F401
+
+        # Static pass first: the common path does no repo resolution and imports no queue code.
+        route = classify(command, cwd)
+        if route is None:
+            repo_commands = repo_commands_for(cwd)
+            if not repo_commands:
+                return
+            route = classify(command, cwd, repo_commands)
+            if route is None:
+                return
         from scripts.workflow import check_queue
 
-        repo_commands = repo_commands_for(cwd)
-        route = classify(command, cwd, repo_commands)
-        if route is None:
+        limit = check_queue.limit_for(Path(route.dir))
+        if limit is None:
             return
-        if check_queue.limit_for(Path(route.dir)) is None:
-            return
-        message = deny_message(route)
+        message = deny_message(route, limit)
         deny = True
         sys.stderr.write(message)
     except BaseException:  # noqa: BLE001 - fail open on every other path
