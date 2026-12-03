@@ -730,9 +730,11 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         text = " ".join(p for p in [str(reasoning.get("why_this") or "").strip(),
                                     str(card.get("while_waiting") or "").strip()] if p)
         lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), text)]
-        for r in _dicts(reasoning.get("relied_on")):
-            lines.append("- Relied on: %s's %s%s" % (r.get("expert"), r.get("part"),
-                                                   " of `%s`" % r["option"] if r.get("option") else ""))
+        relied = ["%s's %s%s" % (r.get("expert"), r.get("part"),
+                                 " of `%s`" % r["option"] if r.get("option") else "")
+                  for r in _dicts(reasoning.get("relied_on"))]
+        if relied:
+            lines.append("- Relied on: %s" % "; ".join(relied))
         for cost in reasoning.get("accepted_costs") or []:
             lines.append("- Accepted cost: %s" % cost)
         if _filled(reasoning.get("dissent")):
