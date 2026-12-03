@@ -267,9 +267,9 @@ h.test_result("the open card shows the earlier answer", "You answered something 
 rc, out, err = call(["drive", REPO, "2", "answered"])
 h.test_result("the swept ticket continues past its question", status(REPO, 2) not in ("waiting_human", "stopped"),
               "%s %s" % (status(REPO, 2), out + err))
-if status(REPO, 2) == "merge_gate":
-    rc, out, err = call(["gate", "2", "--repo", REPO])
-    h.test_result("the merge gate lists the answer taken from the earlier one", "ruling R1" in out, out + err)
+h.test_result("the swept ticket reaches the merge gate", status(REPO, 2) == "merge_gate", status(REPO, 2))
+rc, out, err = call(["gate", "2", "--repo", REPO])
+h.test_result("the merge gate lists the answer taken from the earlier one", "ruling R1" in out, out + err)
 
 # ---- the resolver hook: a later ticket never shows the card ----------------------------------------------
 script([match("q4", "high"), match("q5", "high")])
@@ -277,6 +277,10 @@ rc, out, err = call(["run", "4", "--repo-root", str(proj), "--title", "Wall 4"])
 h.test_result("a ticket that plans after the ruling is not parked for it",
               status(REPO, 4) not in ("waiting_human", "stopped") and len(matcher_calls()) == 1,
               "%s %s" % (status(REPO, 4), out + err))
+dec4 = [d for d in record.read_decisions(FlowDir.find(REPO, 4)) if d.get("question_id") == "q4"]
+h.test_result("the later ticket's question was answered from the ruling",
+              len(dec4) == 1 and dec4[0]["answer"]["source"] == "epic" and dec4[0]["answer"]["ruling_id"] == "R1",
+              str(dec4))
 rc, out, err = call(["run", "5", "--repo-root", str(proj), "--title", "Wall 5"])
 c5 = open_cards(REPO, 5)
 h.test_result("a risk question is never answered from a ruling, only annotated",
