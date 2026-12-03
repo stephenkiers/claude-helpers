@@ -874,28 +874,37 @@ def run_gate_step(
 
     A gate step is the repo's check, so it counts against check.max_concurrent like any other check.
     The wait happens before run_step starts its timeout and is bounded: after GATE_QUEUE_MAX_WAIT_SECS,
-    the step runs unqueued if a turn has not arrived. The wait happens while the caller holds merge.lock.
+    the step runs unqueued if a turn has not arrived. The wait happens while the caller holds merge.lock,
+    so lock order is merge.lock first, then the check slot. The gate goes ahead of ordinary check-queue
+    waiters (PRIORITY_GATE) but never preempts a check that is already running.
     With no limit set this is run_step unchanged.
     """
-    def on_wait_callback(position: int, limit: int) -> None:
+    def on_wait_callback(position: int, limit: int, ahead: Sequence[check_queue.Ahead] = ()) -> None:
+        first = ahead[0] if ahead else None
         try:
-            append_queue_log({
+            event: Dict[str, Any] = {
                 "event": "check-queue-wait",
                 "position": position,
                 "limit": limit,
                 "cwd": str(cwd),
                 "at": time.time(),
-            })
+            }
+            if first is not None:
+                event["behind_label"] = first.label
+                event["behind_cwd"] = first.cwd
+            append_queue_log(event)
         except Exception:
             pass
+        behind = f", behind {first.label} in {first.cwd}" if first is not None else ""
         try:
-            print(f"merge gate: waiting for a check-queue turn, position {position} (limit {limit})",
+            print(f"merge gate: waiting for a check-queue turn, position {position} (limit {limit}){behind}",
                   file=sys.stderr, flush=True)
         except Exception:
             pass
 
     with check_queue.slot(cwd, label="merge-gate", max_wait=GATE_QUEUE_MAX_WAIT_SECS,
-                          on_wait=on_wait_callback) as held:
+                          on_wait=on_wait_callback,
+                          priority=check_queue.PRIORITY_GATE) as held:
         if held:
             env = {**(os.environ if env is None else env), **held}
         return run_step(cmd, cwd, log_path, timeout_secs=timeout_secs,
