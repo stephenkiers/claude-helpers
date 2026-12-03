@@ -210,8 +210,8 @@ def write_repo_limit(cwd: Path, value: int) -> Path:
     if path.exists():
         try:
             text = path.read_text()
-        except OSError as e:
-            raise ValueError("cannot read %s (%s)" % (path, e))
+        except (OSError, UnicodeDecodeError) as e:
+            raise ValueError("cannot read %s (%s); left untouched" % (path, e))
         try:
             loaded = json.loads(text)
         except ValueError as e:
