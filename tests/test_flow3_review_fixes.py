@@ -30,8 +30,7 @@ import subprocess  # noqa: E402
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import comments, context, heal, questions, repoconfig, runner  # noqa: E402
-from scripts.flow3.provider import IssueComment  # noqa: E402
+from scripts.flow3 import context, heal, questions, repoconfig, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import implement as implement_stage  # noqa: E402
 from scripts.flow3.types import Answer, FlowStop  # noqa: E402

@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from scripts.flow3 import config, gitops, heal, plan_interfaces, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
-from scripts.flow3.steps import common, work
+from scripts.flow3.steps import common
 from scripts.flow3.types import Answer, CallSpec, StageResult
 
 STAGE = "review"
