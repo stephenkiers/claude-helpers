@@ -7,6 +7,8 @@ epic directory. Nothing here calls a model.
 import fcntl
 import json
 import os
+import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, cast
@@ -34,6 +36,7 @@ class StatedRule(TypedDict, total=False):
     answer_text: str
     reason: str
     supersedes: str
+    batch: str
 
 
 class AnsweredRuling(TypedDict, total=False):
@@ -51,6 +54,7 @@ class AnsweredRuling(TypedDict, total=False):
     answer_text: str
     reason: str
     supersedes: str
+    batch: str
 
 
 Ruling = Union[StatedRule, AnsweredRuling]
@@ -74,12 +78,17 @@ def _now() -> str:
 # -- which fleet -----------------------------------------------------------------------------
 
 def fleet_of(repo: str, issue: int) -> Optional[Dict[str, Any]]:
-    """The newest fleet in this repo that lists the issue, or None."""
+    """
+    The newest fleet in this repo that lists the issue, if that fleet is unfinished (any ticket not
+    `done`, by the same test default_fleet uses). A finished fleet is not returned: None.
+    """
     found: Optional[Dict[str, Any]] = None
     for doc in fleet.list_fleets(repo):
         if any(int(t.get("issue") or 0) == issue for t in doc.get("tickets") or [] if isinstance(t, dict)):
             if found is None or str(doc.get("created") or "") >= str(found.get("created") or ""):
                 found = doc
+    if found is None or all(s == "done" for s in fleet.classify(found).values()):
+        return None
     return found
 
 
@@ -105,20 +114,39 @@ def _rulings_path(repo: str, fleet_id: str) -> Path:
 
 
 def read_rulings(repo: str, fleet_id: str) -> List[Ruling]:
-    """Every ruling row, oldest first. A line that is not a JSON object is skipped."""
+    """
+    Every ruling row, oldest first. A line that is not a JSON object is skipped, and each skipped
+    line is reported once per call on stderr (line number 1-based, file name only).
+    """
+    path = _rulings_path(repo, fleet_id)
     try:
-        text = _rulings_path(repo, fleet_id).read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
     except OSError:
         return []
     rows: List[Ruling] = []
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines(), 1):
         try:
             row = json.loads(line)
         except ValueError:
-            continue
+            row = None
         if isinstance(row, dict):
             rows.append(cast(Ruling, row))
+        else:
+            sys.stderr.write("rulings: skipped unreadable line %d in %s\n" % (number, path.name))
     return rows
+
+
+_RULING_ID = re.compile(r"^R(\d+)$")
+
+
+def ledger_version(rows: List[Ruling]) -> int:
+    """The largest numeric id suffix among all rows (0 for none). On a clean ledger it equals len(rows)."""
+    best = 0
+    for row in rows:
+        match = _RULING_ID.match(str(row.get("id") or ""))
+        if match:
+            best = max(best, int(match.group(1)))
+    return best
 
 
 def active_rulings(rows: List[Ruling]) -> List[Ruling]:
@@ -133,8 +161,7 @@ def add_ruling(repo: str, fleet_id: str, row: Ruling) -> str:
     fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        count = len(read_rulings(repo, fleet_id))
-        rid = "R%d" % (count + 1)
+        rid = "R%d" % (ledger_version(read_rulings(repo, fleet_id)) + 1)
         full = dict(row)
         full.update(id=rid, ts=_now())
         os.write(fd, (json.dumps(full, sort_keys=True) + "\n").encode("utf-8"))
@@ -154,20 +181,29 @@ def state_rule(doc: Dict[str, Any], text: str) -> str:
     }))
 
 
-def _own_ruling(rows: List[Ruling], flow_name: str, question_id: str) -> Optional[Ruling]:
+def _own_ruling(rows: List[Ruling], flow_name: str, question_id: str,
+                batch: Optional[str] = None) -> Optional[Ruling]:
+    """The newest active row for this flow and question. With a batch given, the row must carry that batch too."""
     for row in reversed(active_rulings(rows)):
-        if row.get("flow") == flow_name and row.get("question_id") == question_id:
-            return row
+        if row.get("flow") != flow_name or row.get("question_id") != question_id:
+            continue
+        if batch is not None and str(row.get("batch") or "") != batch:
+            continue
+        return row
     return None
 
 
-def note_answer(ctx: Ctx, card: Dict[str, Any], answer: Answer) -> Optional[str]:
-    """Record a human answer as a ruling when the ticket is in a fleet. Returns the ruling id."""
+def note_answer(ctx: Ctx, card: Dict[str, Any], answer: Answer, batch_id: str = "") -> Optional[str]:
+    """
+    Record a human answer as a ruling when the ticket is in a fleet. Returns the ruling id. It supersedes
+    an earlier row only for the same flow, question and batch (`batch_id`, the question batch's
+    `stage:created` identity; '' when unknown).
+    """
     doc = fleet_of(ctx.repo, ctx.issue)
     if doc is None or answer.source != "human":
         return None
     repo, fid = str(doc["repo"]), str(doc["id"])
-    old = _own_ruling(read_rulings(repo, fid), ctx.flow.name, answer.question_id)
+    old = _own_ruling(read_rulings(repo, fid), ctx.flow.name, answer.question_id, batch_id)
     return add_ruling(repo, fid, cast(AnsweredRuling, {
         "source": "answer", "flow": ctx.flow.name, "issue": ctx.issue, "question_id": answer.question_id,
         "kind": str(card.get("kind") or ""), "themes": list(card.get("themes") or []),
@@ -175,15 +211,17 @@ def note_answer(ctx: Ctx, card: Dict[str, Any], answer: Answer) -> Optional[str]
         "options": [{"id": o.get("id"), "label": o.get("label")} for o in card.get("options") or []
                     if isinstance(o, dict)],
         "answer": answer.option_id, "answer_text": answer.text, "reason": answer.reason,
-        "supersedes": str(old.get("id")) if old else "",
+        "supersedes": str(old.get("id")) if old else "", "batch": batch_id,
     }))
 
 
 def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str) -> Optional[str]:
     """
-    An overrule of an answer the human gave replaces that answer's ruling. An overrule of an answer
-    the matcher applied changes that ticket only: the ruling it used was right for the ticket it
-    came from, so it stays.
+    An overrule of an answer the human gave replaces that answer's ruling: the newest still-active row
+    for this flow and question is superseded, and the new row copies its batch. It returns None when the
+    ticket is not in an unfinished fleet, and also when the answer was one the matcher applied (there is
+    no ruling of the ticket's own to replace). An overrule of a matcher-applied answer changes that
+    ticket only: the ruling it used was right for the ticket it came from, so it stays.
     """
     repo, issue = str(flow.get("repo") or ""), int(flow.get("issue") or 0)
     doc = fleet_of(repo, issue)
@@ -196,7 +234,8 @@ def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str) 
     label = next((str(o.get("label") or "") for o in old.get("options") or []
                   if isinstance(o, dict) and o.get("id") == option_id), "")
     row: Dict[str, Any] = dict(old)
-    row.update(answer=option_id, answer_text=label or option_id, reason=reason, supersedes=str(old.get("id")))
+    row.update(answer=option_id, answer_text=label or option_id, reason=reason, supersedes=str(old.get("id")),
+               batch=str(old.get("batch") or ""))
     return add_ruling(repo, fid, cast(Ruling, row))
 
 

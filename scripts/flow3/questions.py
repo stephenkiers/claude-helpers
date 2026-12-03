@@ -754,7 +754,7 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
         answered.append(cid)
         try:
-            _epic().note_answer(ctx, card, answer)
+            _epic().note_answer(ctx, card, answer, "%s:%s" % (stage, batch.get("created") or ""))
         except OSError as exc:  # the answer itself is recorded; only its reuse by other tickets is lost
             record.journal(flow, "Could not add the answer to %s to the fleet's rulings: %s" % (cid, exc))
     for d in directions:
