@@ -127,8 +127,8 @@ edit the named spec test files, and they are protected again as soon as it ends.
 
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
-timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and first
-in first out. Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
+timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and waiters are
+granted in grant order (priority, then first in first out). Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
 format runs are not queued. A repo that sets no limit anywhere runs one check at a time (limit 1). The same limit
 applies to the checks that `/shipit`, `checks validate` and the other `/expert-flow` tools run, and to the local
 merge queue's gate steps. A check typed directly into a shell is not queued, unless the repo's own recipe calls
