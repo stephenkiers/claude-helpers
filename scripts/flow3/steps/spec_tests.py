@@ -2,18 +2,25 @@
 The spec_tests stage (PLAN.md section 7.3): before any implementation exists, a test author gets the
 test spec and the interface signatures only, and writes the tests. The driver commits them and records
 their paths as protected. The check is not run here: the tests are meant to be red until the units land.
+
+The author works one spec test file per call. A file whose call runs out of turns gets one short confirm
+call. Progress is persisted after every change, so a re-entry skips the files already recorded as done.
 """
 
+import dataclasses
 from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import gitops, heal, prompts, questions, record, repoconfig, voice
+from scripts.flow3 import config, gitops, heal, prompts, questions, record, repoconfig, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement, work
-from scripts.flow3.types import FlowStop, StageResult
+from scripts.flow3.types import CallResult, FlowStop, StageResult
 
 STAGE = "spec_tests"
 MAX_QUESTION_ROUNDS = 3
+CONFIRM_NOTE = (
+    "The file %s was written by an attempt that ran out of turns. Check that every behaviour listed above "
+    "has a test in it, add only what is missing, and do not rewrite tests that are already there.")
 
 
 def _plan(ctx: Ctx) -> Dict[str, Any]:
@@ -21,13 +28,18 @@ def _plan(ctx: Ctx) -> Dict[str, Any]:
     return plan if isinstance(plan, dict) else {}
 
 
-def _in_base(ctx: Ctx, path: str) -> bool:
-    base = str(ctx.flow.data("worktree").get("base_sha") or "HEAD")
+def _has(ctx: Ctx, rev: str, path: str) -> bool:
+    """True when `path` exists in the tree of commit `rev`."""
     try:
-        gitops.git(["cat-file", "-e", "%s:%s" % (base, path)], ctx.worktree)
+        gitops.git(["cat-file", "-e", "%s:%s" % (rev, path)], ctx.worktree)
         return True
     except gitops.GitError:
         return False
+
+
+def _in_base(ctx: Ctx, path: str) -> bool:
+    base = str(ctx.flow.data("worktree").get("base_sha") or "HEAD")
+    return _has(ctx, base, path)
 
 
 def _target(ctx: Ctx, path: str) -> str:
@@ -53,21 +65,26 @@ def _test_files(ctx: Ctx, plan: Dict[str, Any]) -> List[str]:
     return files
 
 
-def _spec_text(ctx: Ctx, plan: Dict[str, Any]) -> str:
-    rows = []
-    for item in plan.get("test_spec") or []:
-        if isinstance(item, dict):
-            rows.append("- %s: %s (write it in %s)" % (
-                item.get("id"), item.get("behaviour"), _target(ctx, str(item.get("test_file") or ""))))
-    return "\n".join(rows) or "(none)"
+def _rows_for(ctx: Ctx, plan: Dict[str, Any], f: str) -> List[dict]:
+    """The test spec rows whose spec test goes in file `f`."""
+    return [item for item in plan.get("test_spec") or []
+            if isinstance(item, dict) and _target(ctx, str(item.get("test_file") or "")) == f]
 
 
-def _prompt(ctx: Ctx, plan: Dict[str, Any], files: List[str]) -> str:
-    # Spec-blind by construction: only the test spec, interfaces, how tests run, and the human's
-    # directions. Never units, steps, the goal, or expert advice.
+def _spec_text(ctx: Ctx, rows: List[dict]) -> str:
+    lines = []
+    for item in rows:
+        lines.append("- %s: %s (write it in %s)" % (
+            item.get("id"), item.get("behaviour"), _target(ctx, str(item.get("test_file") or ""))))
+    return "\n".join(lines) or "(none)"
+
+
+def _prompt(ctx: Ctx, plan: Dict[str, Any], f: str) -> str:
+    # Spec-blind by construction: only this file's test spec rows, interfaces, how tests run, and the
+    # human's directions. Never units, steps, the goal, or expert advice.
     return prompts.render(
-        "test_author", test_spec=_spec_text(ctx, plan), interfaces=work.interfaces_text(plan),
-        test_command=_how_run(ctx, files), files=work.list_text(files),
+        "test_author", test_spec=_spec_text(ctx, _rows_for(ctx, plan, f)), interfaces=work.interfaces_text(plan),
+        test_command=_how_run(ctx, [f]), files=work.list_text([f]),
         directions=voice.directions_text(ctx.flow))
 
 
@@ -77,22 +94,95 @@ def _how_run(ctx: Ctx, files: List[str]) -> str:
     return "\n".join(commands) or ctx.cfg.check_fast
 
 
-def _finish(ctx: Ctx, files: List[str], commit: Optional[str], skipped: str, summary: str) -> StageResult:
+def _save(ctx: Ctx, state: Dict[str, Any]) -> None:
+    ctx.flow.set_data(STAGE, state)
+
+
+def _finish(ctx: Ctx, files: List[str], commit: Optional[str], skipped: str, summary: str,
+            done: Optional[Dict[str, Any]] = None, unconfirmed: Optional[List[str]] = None) -> StageResult:
     existing = [str(p) for p in ctx.flow.get("protected") or []]
     if files:
         ctx.flow.set("protected", sorted(set(existing + files)))
-    ctx.flow.set_data(STAGE, {"files": files, "commit": commit, "skipped": skipped})
-    record.write_step_record(ctx.flow, STAGE, [
+    data: Dict[str, Any] = {"files": files, "commit": commit, "skipped": skipped}
+    if done is not None:
+        data["done"] = done
+    ctx.flow.set_data(STAGE, data)
+    rows = [
         ("Spec tests", summary),
         ("Files", work.list_text(files)),
         ("Commit", commit or "(none)"),
-    ])
+    ]
+    if unconfirmed is not None:
+        rows.append(("Unconfirmed", work.list_text(unconfirmed)))
+    record.write_step_record(ctx.flow, STAGE, rows)
     record.journal(ctx.flow, "Spec tests: %s" % summary)
     return StageResult("done", {})
 
 
+def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str, Any],
+                 protected_base: List[str], message: str) -> Optional[StageResult]:
+    """
+    Write one spec test file: its author call (or the answers to its parked question round), the question
+    rounds, and the confirm call when the author ran out of turns. Records it done. Returns a needs_human
+    result when it parks on a question round, else None.
+    """
+    prompt = _prompt(ctx, plan, f)
+    protected = protected_base + list(state["done"])
+    tried = ["one test author call"]
+    result: Optional[CallResult]
+
+    if state.get("phase") == "waiting" and state.get("file") == f:
+        answers = questions.take_answers(ctx, STAGE)
+        result = work.resume_worker(ctx, "test_author", state.get("session"), prompt,
+                                    questions.answers_for_prompt(answers), [f], message, "spec-tests-answers")
+        state.pop("phase", None)
+        state.pop("file", None)
+        state.pop("session", None)
+        _save(ctx, state)
+    elif _has(ctx, "HEAD", f) and not _has(ctx, str(state["start_head"]), f):
+        # Written by an earlier attempt that did not get recorded: go straight to the confirm step.
+        result = None
+    else:
+        result = heal.write_call(ctx, work.worker_spec(ctx, "test_author", prompt, "spec-tests-%d" % i), [f],
+                                 protected, message, done_when=lambda: _has(ctx, "HEAD", f))
+
+    while result is not None and work.needs_answers(result):
+        state["rounds"] = int(state.get("rounds") or 0) + 1
+        _save(ctx, state)
+        if state["rounds"] > MAX_QUESTION_ROUNDS:
+            raise FlowStop("implement", "the test author kept asking questions instead of writing tests",
+                           tried=["answered %d rounds of questions" % (state["rounds"] - 1)])
+        qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
+        auto, cards = questions.resolve(
+            ctx, STAGE, qs,
+            repair=implement.worker_repair(ctx, "test_author", result.session_id, prompt, [f], message,
+                                           "spec-tests-repair"))
+        if cards:
+            state.update(phase="waiting", file=f, session=result.session_id)
+            _save(ctx, state)
+            return StageResult("needs_human", {})
+        result = work.resume_worker(ctx, "test_author", result.session_id, prompt,
+                                    questions.answers_for_prompt(auto), [f], message, "spec-tests-answers")
+
+    confirmed = True
+    if result is None or heal.ran_out_of_turns(result):
+        base = work.worker_spec(ctx, "test_author", prompt + "\n\n" + CONFIRM_NOTE % f, "spec-tests-confirm-%d" % i)
+        confirm_spec = dataclasses.replace(base, max_turns=config.CONFIRM_TURNS)
+        confirm = heal.write_call(ctx, confirm_spec, [f], protected, message,
+                                  done_when=lambda: _has(ctx, "HEAD", f))
+        confirmed = not heal.ran_out_of_turns(confirm)
+        tried.append("one confirm call")
+
+    if not _has(ctx, "HEAD", f):
+        raise FlowStop("implement", "the test author did not write the spec test file %s" % f, tried=tried)
+    state["done"][f] = {"confirmed": confirmed}
+    state["rounds"] = 0
+    _save(ctx, state)
+    return None
+
+
 def run(ctx: Ctx) -> StageResult:
-    """Write and commit the spec tests, or record why there are none. Safe to re-enter."""
+    """Write and commit the spec tests one file at a time, or record why there are none. Safe to re-enter."""
     data = ctx.flow.data(STAGE)
     if "skipped" in data:
         return StageResult("done", {})
@@ -101,48 +191,32 @@ def run(ctx: Ctx) -> StageResult:
     if not plan.get("test_spec"):
         reason = str(plan.get("untestable_reason") or "").strip() or "the plan has no test spec"
         return _finish(ctx, [], None, reason, "skipped, the plan says it cannot be tested: %s" % reason)
+    if not files:
+        raise FlowStop("implement", "the plan names no spec test file", tried=["no test author call"])
 
     # Before a test is written: every spec test file must have a command that can run it. No model call.
     work.require_spec_commands(ctx, files)
 
     wt = ctx.worktree
-    prompt = _prompt(ctx, plan, files)
     message = "flow3 #%d: spec tests" % ctx.issue
-    start = str(data.get("start_head") or gitops.head_sha(wt))
-    protected = list(ctx.cfg.protected_paths)
-    rounds = int(data.get("rounds") or 0)
+    state: Dict[str, Any] = dict(data)
+    state["start_head"] = str(data.get("start_head") or gitops.head_sha(wt))
+    state["done"] = dict(data.get("done") or {})
+    state["rounds"] = int(data.get("rounds") or 0)
+    _save(ctx, state)  # persisted before the first call, so a re-entry sees the same start
+    start = str(state["start_head"])
+    protected_base = list(ctx.cfg.protected_paths)
 
-    if data.get("phase") == "waiting":
-        answers = questions.take_answers(ctx, STAGE)
-        result = work.resume_worker(ctx, "test_author", data.get("session"), prompt,
-                                    questions.answers_for_prompt(answers), files, message, "spec-tests-answers")
-    else:
-        spec = work.worker_spec(ctx, "test_author", prompt, "spec-tests")
-        result = heal.write_call(ctx, spec, files, protected, message)
-
-    while work.needs_answers(result):
-        rounds += 1
-        if rounds > MAX_QUESTION_ROUNDS:
-            raise FlowStop("implement", "the test author kept asking questions instead of writing tests",
-                           tried=["answered %d rounds of questions" % (rounds - 1)])
-        qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
-        auto, cards = questions.resolve(
-            ctx, STAGE, qs,
-            repair=implement.worker_repair(ctx, "test_author", result.session_id, prompt, files, message,
-                                           "spec-tests-repair"))
-        if cards:
-            ctx.flow.set_data(STAGE, {"phase": "waiting", "session": result.session_id,
-                                      "start_head": start, "rounds": rounds})
-            return StageResult("needs_human", {})
-        result = work.resume_worker(ctx, "test_author", result.session_id, prompt,
-                                    questions.answers_for_prompt(auto), files, message, "spec-tests-answers")
+    for i, f in enumerate(files, 1):
+        if f in state["done"]:
+            continue
+        parked = _author_file(ctx, plan, i, f, state, protected_base, message)
+        if parked is not None:
+            return parked
 
     head = gitops.head_sha(wt)
     commit = head if head != start else None
-    written = [f for f in files if (wt / f).is_file()]
-    if not written:
-        raise FlowStop("implement", "the test author wrote none of the spec test files: %s" % ", ".join(files),
-                       tried=["one test author call"])
-    summary = str((result.output or {}).get("summary") or "tests written")
-    return _finish(ctx, written, commit, "", summary)
-
+    written = [f for f in files if f in state["done"]]
+    unconfirmed = [f for f in written if not state["done"][f].get("confirmed")]
+    summary = "%d spec test files written, %d left unconfirmed" % (len(written), len(unconfirmed))
+    return _finish(ctx, written, commit, "", summary, done=state["done"], unconfirmed=unconfirmed)
