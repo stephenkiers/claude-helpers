@@ -269,6 +269,7 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
     """Keep a synthesis output and its session."""
     d["syn"] = _output(result, what)
     d["session"] = result.session_id or d.get("session")
+    d["directions_seen"] = len(ctx.flow.get("directions") or [])
     _save(ctx, d)
 
 
@@ -284,6 +285,41 @@ def _resume(ctx: Ctx, d: Dict[str, Any], template: str, **values: str) -> None:
     prompt = prompts.render(template, directions=voice.directions_text(ctx.flow), **values)
     _take(ctx, d, _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis", resume=d.get("session"))),
           "plan synthesis")
+
+
+def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool:
+    """
+    Keep the draft plan the synthesis returned beside its questions, when the answers change nothing in
+    it. The draft is written on the recommended option of every question, so it stands only if every
+    question was answered with exactly that option, no human added words of their own, and no direction
+    arrived since the draft was written. Then the
+    second synthesis call (the most expensive call of a small ticket) is not made. Anything else returns
+    False and the caller resumes the synthesis with the answers, as before.
+    """
+    syn = d.get("syn") or {}
+    qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
+    if not isinstance(syn.get("plan"), dict) or not qs:
+        return False
+    if len(ctx.flow.get("directions") or []) != d.get("directions_seen"):
+        return False  # the human said something since the draft was written; the synthesis must hear it
+    for q in qs:
+        a = answers.get(str(q.get("id")))
+        rec = str(q.get("recommended") or "")
+        if a is None or not rec or a.option_id != rec:
+            return False
+        if a.source == "human":
+            if a.reason.strip():
+                return False
+            labels = [str(o.get("label") or "") for o in q.get("options") or []
+                      if isinstance(o, dict) and str(o.get("id")) == rec]
+            if a.text.strip() not in [rec] + [x.strip() for x in labels]:
+                return False
+    d["syn"] = {"status": "done", "plan": syn["plan"], "questions": []}
+    d["draft_kept"] = True
+    _save(ctx, d)
+    record.journal(ctx.flow, "Plan: every question was answered with its recommended option, so the draft plan "
+                             "written with the questions was kept and the synthesis was not called again.")
+    return True
 
 
 def _note_answers(d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
@@ -501,7 +537,8 @@ def run(ctx: Ctx) -> StageResult:
                 _revise(ctx, d, _audit_items(d["audit"])[0], answers)
             else:
                 _note_answers(d, answers)
-                _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers))
+                if not _keep_draft(ctx, d, answers):
+                    _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers))
             continue
 
         syn = d["syn"]
@@ -519,7 +556,8 @@ def run(ctx: Ctx) -> StageResult:
             if answers_now is None:
                 return StageResult("needs_human")
             _note_answers(d, answers_now)
-            _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers_now))
+            if not _keep_draft(ctx, d, answers_now):
+                _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers_now))
             continue
         if not isinstance(syn.get("plan"), dict):
             raise FlowStop("runner", "the plan synthesis said it was done but returned no plan",

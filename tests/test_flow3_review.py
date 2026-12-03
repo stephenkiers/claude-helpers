@@ -150,6 +150,9 @@ def result_info(res: StageResult) -> Dict[str, Any]:
     return res.info
 
 
+# More changed lines than review.SMALL_DIFF_LINES, for the tests about a diff that is not small.
+BIG = "".join("filler_%d = %d\n" % (i, i) for i in range(review.SMALL_DIFF_LINES + 5))
+
 # ---- lens_groups ------------------------------------------------------------------------------
 
 lenses = common.reviewers("review")
@@ -299,7 +302,7 @@ box = Box()
 c0 = box.commit("src/a.py", "ROUND0_CONTENT = 1\n")
 box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [], "triage": {},
                                          "measurements": [], "gut_check": "", "answers": {}}]})
-box.commit("src/b.py", "ROUND1_CONTENT = 2\n")
+box.commit("src/b.py", "ROUND1_CONTENT = 2\n" + BIG)
 script([])
 res = review.run(box.ctx)
 sweeps = invocations("review_scout")
@@ -316,7 +319,7 @@ c1 = box.commit("src/a.py", "a = 2\n")
 stub = {"findings": [], "triage": {}, "measurements": [], "gut_check": "", "answers": {}}
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
                                         dict(stub, round=1, **{"from": c0, "to": c1})]})
-box.commit("src/a.py", "a = 3\n")
+box.commit("src/a.py", "a = 3\n" + BIG)
 assert config.MAX_REVIEW_ROUNDS - 1 == 2
 script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding("late high", "high")]),
         verdicts({"r2-1": "confirmed"}), triage(doing=["r2-1"])])
@@ -332,7 +335,7 @@ c0 = box.commit("src/a.py", "a = 1\n")
 c1 = box.commit("src/a.py", "a = 2\n")
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
                                         dict(stub, round=1, **{"from": c0, "to": c1})]})
-box.commit("src/a.py", "a = 3\n")
+box.commit("src/a.py", "a = 3\n" + BIG)
 script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding("late ask", "medium")]),
         verdicts({"r2-1": "confirmed"}), triage(needs_you=[question("r2-1")])])
 res = review.run(box.ctx)
@@ -436,5 +439,86 @@ h.test_result("summary: counts across rounds using fix rounds",
                      "needs_measurement": 1, "measurements_not_run": 1, "needs_you_pending": 0}, str(sm))
 h.test_result("open_findings: the unfixed doing_it and the unrun measurement",
               [f["id"] for f in review.open_findings(box.flow)] == ["r0-2", "r0-5"])
+
+# ---- sizing: a small diff gets a capped panel, a small follow-up round gets no sweep --------------
+
+others = [e["name"] for e in lenses if e["name"] not in review.ALWAYS_PROMOTED][:5]
+sw = {others[0]: [{"note": "a"}], others[1]: [{"note": "b"}, {"note": "b2"}], others[2]: [{"note": "c"}],
+      others[3]: [{"note": "d"}, {"note": "d2"}, {"note": "d3"}], others[4]: [{"note": "e"}]}
+always = [e["name"] for e in lenses if e["name"] in review.ALWAYS_PROMOTED]
+h.test_result("changed_lines counts added and removed lines, not file headers",
+              review.changed_lines("--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-old\n+new\n+more\n context\n") == 3)
+h.test_result("panel: a diff that is not small seats every lens with candidates",
+              sorted(review.panel(lenses, sw, False)) == sorted(others + always))
+h.test_result("panel: a small diff seats the always-on lenses and the 3 with most candidates, ties in lens order",
+              sorted(review.panel(lenses, sw, True)) == sorted([others[3], others[1], others[0]] + always),
+              str(review.panel(lenses, sw, True)))
+
+box = Box()
+box.commit("src/a.py", "x = 1\n")
+script(scouts({others[0]: [{"file": "src/a.py", "line": 1, "note": "NOTE-0"}],
+               others[1]: [{"file": "src/a.py", "note": "NOTE-1"}, {"file": "src/a.py", "note": "NOTE-1b"}],
+               others[2]: [{"file": "src/a.py", "line": 1, "note": "NOTE-2-UNSEATED"}],
+               others[3]: [{"file": "src/a.py", "note": "NOTE-3"}, {"file": "src/a.py", "note": "NOTE-3b"}]})
+       + [triage()])
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+called = sorted(r["label"] for r in invocations("reviewer"))
+direct = [f for f in rnd["findings"] if f.get("source") == "scout"]
+h.test_result("small first round: 3 routed reviewers plus the always-on ones",
+              called == sorted([others[0], others[1], others[3]] + always) and rnd["size"]["small"] is True, str(called))
+h.test_result("small first round: the unseated lens's scout note becomes a finding the verifier sees",
+              len(direct) == 1 and direct[0]["lens"] == others[2] and "NOTE-2-UNSEATED" in direct[0]["detail"]
+              and direct[0]["file"] == "src/a.py" and direct[0]["line"] == 1
+              and "NOTE-2-UNSEATED" in invocations("verifier")[0]["prompt"], str(direct))
+
+box = Box()
+box.commit("src/a.py", "x = 1\n" + BIG)
+script(scouts({n: [{"file": "src/a.py", "note": "n"}] for n in others}) + [triage()])
+res = review.run(box.ctx)
+called = sorted(r["label"] for r in invocations("reviewer"))
+h.test_result("a diff that is not small: every lens with candidates gets a reviewer, no scout-note findings",
+              called == sorted(others + always) and data(box)["rounds"][0]["size"]["small"] is False
+              and not [f for f in data(box)["rounds"][0]["findings"] if f.get("source") == "scout"], str(called))
+
+box = Box()
+c0 = box.commit("src/a.py", "ROUND0 = 1\n")
+box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
+box.commit("src/a.py", "ROUND0 = 1\n# a comment-only fix\n")
+script([])
+res = review.run(box.ctx)
+called = sorted(r["label"] for r in invocations("reviewer"))
+text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
+h.test_result("small follow-up round: no scout sweep, only the always-on reviewers",
+              counts().get("review_scout", 0) == 0 and called == sorted(always)
+              and data(box)["rounds"][1]["sweep"] == {} and "no scout sweep" in text, str(counts()))
+
+# ---- a finding against the flow's own spec test gets an owner ------------------------------------
+
+box = Box()
+box.commit("tests/test_spec_a.py", "def test_a():\n    assert True\n")
+box.flow.set("protected", ["tests/test_spec_a.py"])
+script(scouts({"Uncle Bob": [{"note": "n"}]})
+       + [reviewer("Uncle Bob", [finding("spec test asserts nothing", "medium", file="tests/test_spec_a.py"),
+                                 finding("code thing", "medium")]),
+          verdicts({"r0-1": "confirmed", "r0-2": "confirmed"}),
+          {"role": "triage", "output": {
+              "doing_it": [{"finding_id": "r0-1", "fix": "assert the value", "files": ["tests/test_spec_a.py"]},
+                           {"finding_id": "r0-2", "fix": "fix the code", "files": ["src/a.py"]}],
+              "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": "none"}}])
+res = review.run(box.ctx)
+cards = {c["id"]: c for c in (questions.open_batch(box.flow) or {}).get("cards", [])}
+card = cards.get("r0-1") or {}
+h.test_result("a doing_it finding that names only spec tests becomes a risk question for the human",
+              res.kind == "needs_human" and list(cards) == ["r0-1"] and card.get("kind") == "risk"
+              and {"fix", "leave"} <= {o["id"] for o in card.get("options", [])}
+              and "tests/test_spec_a.py" in json.dumps(card), str(res) + json.dumps(card)[:400])
+questions.apply_reply(box.ctx, "r0-1: fix")
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+doing = {i["finding_id"]: i for i in rnd["triage"]["doing_it"]}
+h.test_result("a human `fix` on it sends it to fix with the spec test file named",
+              res.info == {"fix_needed": True} and sorted(doing) == ["r0-1", "r0-2"]
+              and doing["r0-1"]["files"] == ["tests/test_spec_a.py"] and review.human_fix_ids(rnd) == ["r0-1"], str(doing))
 
 h.summarize_and_exit()

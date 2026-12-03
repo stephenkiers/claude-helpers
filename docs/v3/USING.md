@@ -102,6 +102,29 @@ which tree it was keyed on. The one exception is a fresh red, which is run once 
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
 
+**Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
+sizes both to the change:
+
+- Make `check.fast` a lint and type check with no tests in it, when the repo has `check.tests`. The ticket's
+  own spec tests run alone after implement and again after every round of review fixes, by exit code, and the
+  whole suite runs once, in the full check before the merge gate. A fast check that also runs tests pays for
+  the same tests several times. A red in the spec tests after a fix gets one fixer round, then stops the flow.
+- A diff of 60 changed lines or fewer gets a smaller review: the lenses that always run, plus the three
+  lenses the scouts found most for. What the scouts found for the lenses left out still becomes findings, and
+  the verifier still checks every finding, so nothing a scout saw is dropped. The review record says what was
+  skipped and why.
+- A follow-up review round on a small diff (the fixes from the round before) runs the always-on lenses only,
+  with no new scout sweep.
+- When the plan synthesis asks questions, it also returns the plan it would write if every question got its
+  recommended option. If you choose the recommended option on every card, with no words of your own and no
+  new direction, that draft is the plan and the synthesis is not called a second time. Any other answer goes
+  back to the synthesis as before.
+
+A review finding against one of the flow's own spec tests is a question for you, because a fixer may not
+edit a spec test on its own. The card offers "fix" (recommended) and "leave". On "fix", that one fix unit may
+edit the named spec test files, and they are protected again as soon as it ends. A path listed under
+`protected_paths` in `flow.yaml` is never released this way.
+
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
 timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and first
@@ -214,6 +237,11 @@ merge <issue> --stop [NOTES]      stop the flow
 
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
+
+`abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
+`_abandoned/` under the flow home, so it leaves `status` and the inbox and the issue can be run again from the
+start. Nothing is deleted, and the ticket's worktree and branch are left for you to remove. Only a stopped
+flow can be abandoned.
 
 ## Fleets
 
