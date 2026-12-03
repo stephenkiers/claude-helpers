@@ -672,8 +672,11 @@ def attach_child(held: Mapping[str, str], pid: int) -> None:
         pass
 
 
-def _accepts_ahead(fn: Callable[..., None]) -> bool:
-    """Whether on_wait takes a third argument (the Ahead list). Called once per wait, via inspect.signature."""
+def _wants_ahead(fn: Callable[..., None]) -> bool:
+    """
+    Whether on_wait takes the Ahead list as a third argument: True when it has *args or at least
+    three positional parameters; False when inspect.signature cannot read it. Called once per wait.
+    """
     try:
         params = list(inspect.signature(fn).parameters.values())
     except (TypeError, ValueError):
@@ -687,27 +690,75 @@ def _accepts_ahead(fn: Callable[..., None]) -> bool:
     return positional >= 3
 
 
+def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool) -> str:
+    """
+    Decide this ticket's fate under one locked section, from a fresh re-read of the tickets.
+
+    Returns 'vanished' when the ticket is gone; 'granted' when it is running (already granted, or
+    legacy first-N) or when next_to_grant picks it, in which case 'granted' is written to the ticket;
+    'timeout' when it is not granted and the deadline has passed (the ticket is removed); else 'wait'.
+    Only the waiter grants its own ticket, and a granted ticket is never removed as timed out.
+    """
+    with _locked(state_dir):
+        tickets = _read_tickets(state_dir)
+        index = next((i for i, t in enumerate(tickets) if t["_file"] == name), None)
+        if index is None:
+            return "vanished"
+        if is_running(tickets, index):
+            return "granted"
+        if next_to_grant(tickets, limit) == name:
+            ticket_path = state_dir / name
+            try:
+                data = json.loads(ticket_path.read_text())
+            except (OSError, ValueError):
+                return "vanished"
+            if not isinstance(data, dict):
+                return "vanished"
+            data["granted"] = time.time()
+            tmp = state_dir / (name + ".tmp")
+            tmp.write_text(json.dumps(data))
+            os.replace(str(tmp), str(ticket_path))
+            return "granted"
+        if deadline_passed:
+            _remove(state_dir, name)
+            return "timeout"
+        return "wait"
+
+
 def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callable[..., None]],
-               deadline: Optional[float] = None) -> bool:
+               deadline: Optional[float] = None, wants_ahead: bool = False) -> bool:
     """
     Block until this ticket is granted a slot, reporting position changes.
 
-    Each pass prunes dead tickets, then under the lock re-reads the live tickets and grants this
-    ticket (sets 'granted') only when next_to_grant picks it. Only the waiter grants its own ticket.
-    If deadline (monotonic) is reached, removes the ticket, logs a max-wait event, warns, and
-    returns False. Otherwise returns True when the ticket is granted.
+    Each pass prunes dead tickets (unlocked, for liveness), then calls _grant_self, which grants
+    this ticket only when it is first in line and a slot is free. If the deadline (monotonic) has
+    passed and the ticket is still not granted, it is removed, a max-wait event is logged, a warning
+    is printed, and False is returned. A vanished ticket logs a 'vanished' event and returns True
+    (fail open). Returns True once the ticket is granted.
+    on_wait is called as (position, limit) or, when wants_ahead, (position, limit, ahead).
     """
     last_key: Any = None
     started = time.monotonic()
-    takes_ahead = on_wait is not None and _accepts_ahead(on_wait)
     while True:
-        # Check deadline
-        if deadline is not None and time.monotonic() >= deadline:
-            # Timeout reached; remove the ticket
-            with _locked(state_dir):
-                _remove(state_dir, name)
+        deadline_passed = deadline is not None and time.monotonic() >= deadline
+        _prune(state_dir)
+        outcome = _grant_self(state_dir, name, limit, deadline_passed)
 
-            # Calculate elapsed time and warn
+        if outcome == "granted":
+            return True
+
+        if outcome == "vanished":
+            # Our ticket was cleaned by hand; do not block on it
+            _log_event(state_dir, {
+                "event": "vanished",
+                "ticket": name,
+                "limit": limit,
+                "pid": os.getpid(),
+                "at": time.time(),
+            })
+            return True
+
+        if outcome == "timeout":
             elapsed = int(time.monotonic() - started)
             _warn("waited %ds for a turn (limit %d); running unqueued" % (elapsed, limit))
             _log_event(state_dir, {
@@ -719,43 +770,30 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
             })
             return False
 
-        live = _prune(state_dir)
-        live_names = set(str(t["_file"]) for t in live)
+        # Still waiting: work out our position and who is ahead
         with _locked(state_dir):
-            tickets = [t for t in _read_tickets(state_dir)
-                       if str(t["_file"]) in live_names or _ticket_alive(t)]
-            mine = next((t for t in tickets if t["_file"] == name), None)
-            if mine is None:
-                return True  # our ticket vanished (cleaned by hand); do not block on it
-            if "granted" not in mine and next_to_grant(tickets, limit) == name:
-                mine["granted"] = time.time()
-                body = {k: v for k, v in mine.items() if k != "_file"}
-                tmp = state_dir / (name + ".tmp")
-                tmp.write_text(json.dumps(body))
-                os.replace(str(tmp), str(state_dir / name))
-            if "granted" in mine:
-                return True
+            tickets = _read_tickets(state_dir)
             ahead = tickets_ahead(tickets, name)
-            running_n = sum(1 for i, t in enumerate(tickets)
-                            if str(t["_file"]) != name and is_running(tickets, i))
-            position = max(1, len(ahead) - running_n + 1)
+            names = [str(t.get("_file")) for t in grant_order(tickets)]
+            position = 1 + names.index(name) if name in names else 1
         key = (position, tuple(ahead))
         if key != last_key:
             last_key = key
             if on_wait is not None:
                 try:
-                    if takes_ahead:
+                    if wants_ahead:
                         on_wait(position, limit, ahead)
                     else:
                         on_wait(position, limit)
                 except Exception:
                     pass
-            # Log the wait event
+            first = ahead[0] if ahead else None
             _log_event(state_dir, {
                 "event": "wait",
                 "ticket": name,
                 "position": position,
                 "limit": limit,
+                "ahead": {"label": first.label, "cwd": first.cwd} if first is not None else None,
                 "pid": os.getpid(),
                 "at": time.time(),
             })
@@ -787,11 +825,13 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
     - label: a label for the ticket (for status display)
     - limit: override the repo's configured limit
     - on_wait: callback(position, limit) or callback(position, limit, ahead) when the wait state
-      changes, where ahead is a list of Ahead (default: print to stderr). Two-argument callbacks are
+      changes, where ahead is a list of Ahead (default: print 'check queue: waiting, position N (limit
+      M)' plus ', behind <label> in <worktree>' when something is ahead). Two-argument callbacks are
       still supported; the arity is detected once.
     - max_wait: maximum seconds to wait; None uses CLAUDE_CHECK_QUEUE_MAX_WAIT env (default 3600)
     - env: environment to read HELD_ENV from (default: os.environ)
-    - priority: PRIORITY_NORMAL or PRIORITY_GATE; a gate waiter is granted before normal waiters
+    - priority: PRIORITY_NORMAL (0) or PRIORITY_GATE (1); a gate waiter is granted before older normal
+      waiters. An invalid value is coerced to PRIORITY_NORMAL.
     """
     state_dir: Optional[Path] = None
     name = ""
@@ -799,6 +839,9 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
     holder: List[str] = []
 
     try:
+        if isinstance(priority, bool) or not isinstance(priority, int) or \
+                priority not in (PRIORITY_NORMAL, PRIORITY_GATE):
+            priority = PRIORITY_NORMAL
         where = Path(cwd) if cwd is not None else Path.cwd()
         if limit is not None:
             resolved_limit = ResolvedLimit(limit, "override")
@@ -842,12 +885,15 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
                             line = "check queue: waiting, position %d (limit %d)" % (position, lim)
                             if ahead:
                                 nearest = ahead[-1]
-                                line += ", behind %s in %s" % (nearest.label, nearest.cwd)
+                                line += ", behind %s in %s" % (nearest.label, Path(nearest.cwd).name)
                             print(line, file=sys.stderr, flush=True)
                         on_wait_fn = default_on_wait
+                    # Arity is detected once, before waiting
+                    wants_ahead = _wants_ahead(on_wait_fn)
 
                     # Wait for our turn
-                    got_turn = _wait_turn(state_dir, name, resolved, on_wait_fn, deadline)
+                    got_turn = _wait_turn(state_dir, name, resolved, on_wait_fn, deadline,
+                                          wants_ahead=wants_ahead)
                     if got_turn:
                         # We got a turn; build the new HELD list
                         new_held_keys = held_keys + [key]
