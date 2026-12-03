@@ -21,7 +21,7 @@ import tempfile
 import os
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, call
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
@@ -1789,16 +1789,13 @@ with tempfile.TemporaryDirectory() as tmpdir:
                                             config=config,
                                             merge_lock_fd=-1,
                                             lock_fd_to_inherit=None,
-                                            config_path=config_path,
+                                            config_path=Path(tmpdir) / "merge-queue.json",
                                         )
                                         test_result(
                                             check_name,
                                             result.outcome == MergeOutcome.MERGED
-                                            and mock_config.call_count == 1
-                                            and mock_config.call_args[0][0] == config_path,
-                                            f"Got outcome={result.outcome}, "
-                                            f"load calls={mock_config.call_count}, "
-                                            f"args={mock_config.call_args}"
+                                            and mock_config.call_args_list == [call(Path(tmpdir) / "merge-queue.json")],
+                                            f"Got outcome={result.outcome}, load_and_validate_config calls={mock_config.call_args_list}"
                                         )
                                     except Exception as e:
                                         test_result(
