@@ -15,7 +15,7 @@ card is open and picks up from the saved phase when the answers arrive.
 import json
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, prompts, questions, record, schemas, voice
+from scripts.flow3 import config, gitops, heal, prompts, questions, record, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -157,6 +157,7 @@ class _Stage:
             ctx.flow.set_data(STAGE, d)
         self.d = d
         self.spec_files: List[str] = [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
+        self._red_spec_files: Optional[List[str]] = None
         # A protected path is never a unit's to change, and never an "existing test edit": the spec
         # tests there are already written. Without this a plan that lists one sends a worker a unit
         # that contradicts its own protected list.
@@ -378,8 +379,10 @@ class _Stage:
         """The spec tests' own run (`check.tests`), else the fast check without a fixer; None with no spec tests."""
         if not self.spec_files:
             return None
-        if self.ctx.cfg.check_tests:
-            return work.run_spec_tests(self.ctx, self.spec_files)
+        if repoconfig.has_tests(self.ctx.cfg):
+            run, files = work.run_spec_tests_grouped(self.ctx, self.spec_files)
+            self._red_spec_files = files
+            return run
         # Without `check.tests` the fast check stands in, and it runs the spec tests too. Its red goes to the
         # judge as a spec-test red, lint included: a lint-only red is a code problem, which the judge sends
         # to a fixer (code_wrong), so no lint-specific route is needed and no config key is added.
@@ -387,10 +390,13 @@ class _Stage:
 
     def _failing_specs(self, run: CheckRun) -> List[str]:
         """
-        Every spec test file. A runner may name a failing file by path, basename, module stem or dotted module
-        name, or name only some of them, so the output is not trusted to narrow the scope: narrowing could
-        leave the file that really failed out of the judge's and the test fixer's reach.
+        The spec test files that were actually run. If _red_spec_files is set (from run_spec_tests_grouped),
+        return those; otherwise return all spec files. A runner may name a failing file by path, basename,
+        module stem or dotted module name, or name only some of them, so the output is not trusted to narrow
+        the scope: narrowing could leave the file that really failed out of the judge's and the test fixer's reach.
         """
+        if self._red_spec_files is not None:
+            return list(self._red_spec_files)
         return list(self.spec_files)
 
     def _names_spec(self, run: CheckRun) -> bool:
@@ -493,7 +499,7 @@ class _Stage:
                            evidence=run.output_path or None,
                            tried=["%d judge rounds" % d["rounds"], "the fixes the judge called for"])
         failure = work.cap(run.trimmed or work.read_text(run.output_path), 8000)
-        if not ctx.cfg.check_tests and not self._names_spec(run):
+        if not repoconfig.has_tests(ctx.cfg) and not self._names_spec(run):
             # The fast check stands in for the spec run and its red names no spec test file: it is a lint or
             # type problem in the code, so a fixer takes it directly and no judge call is spent on it.
             record.journal(ctx.flow, "Unit %s: the fast check is red and names no spec test file; "
@@ -503,10 +509,10 @@ class _Stage:
             return self._diagnose(unit)
         diff = work.cap(gitops.git(["diff", d["start_head"], "HEAD"], wt))
         spec_rows = [str(t.get("behaviour")) for t in self.plan.get("test_spec") or [] if isinstance(t, dict)]
-        measured = ("the spec tests on their own" if ctx.cfg.check_tests else "the fast check, which runs them")
+        measured = ("the spec tests on their own" if repoconfig.has_tests(ctx.cfg) else "the fast check, which runs them")
         files = self._failing_specs(run)
         prompt = prompts.render("judge", spec=work.list_text(spec_rows), test_files=work.list_text(files),
-                                measured=measured, failure=failure, diff=diff)
+                                measured=measured, failure=failure, diff=diff, directions=voice.directions_text(ctx.flow))
         spec = CallSpec(role="judge", prompt=prompt, schema=schemas.JUDGE, cwd=wt, tools=work.READ_TOOLS,
                         allowed_tools=work.READ_TOOLS, label="judge-%s" % uid)
         result = heal.call(ctx, spec)
@@ -533,6 +539,22 @@ class _Stage:
         # A crash between the verdict and that action re-judges on resume instead of losing the verdict.
         self.save()
         record.journal(ctx.flow, "Judge on unit %s (round %d): %s. %s" % (uid, d["rounds"] + 1, verdict, row["reason"]))
+        if verdict == "tests_cannot_run":
+            # Not a spec failure at all: the command did not run these tests. No fixer may touch code or
+            # tests over it, and no judge round is spent, so a resume after the config is fixed measures again.
+            hints = work.tests_command_hint(files, ctx.repo_root)
+            hint_lines = "\n".join("`" + h + "`" for h in hints)
+            reason = str(row.get("reason") or "").rstrip()
+            if reason and not reason.endswith((".", "!", "?")):
+                reason += "."
+            raise FlowStop(
+                "config",
+                "the spec tests could not be run, so their red result says nothing about the code. The judge "
+                "said: %s The command was `%s`. No code or test was changed over it. If that command is wrong "
+                "for these files (%s), save the right one with:\n\n%s\n\nIf the command is right and the test files "
+                "are not part of any test target, tell the flow what to do with `flow3 say <issue> TEXT` and resume."
+                % (reason, run.command, ", ".join(files), hint_lines),
+                evidence=run.output_path or None, tried=["one judge call; no fixer"])
         if verdict == "code_wrong":
             self._fix_code(unit, failure, "The spec tests are red. A judge found the tests are right and the code is "
                                           "wrong: %s" % row["reason"])

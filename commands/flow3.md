@@ -34,13 +34,14 @@ PROJECT="${PWD}"
 cd "$(dirname "${D}")" && python3 -m scripts.flow3 <command> ... --repo-root "${PROJECT}"
 ```
 
-The commands that take `--repo-root` are `init`, `doctor`, `run`, `principles init` and `fleet start`.
+The commands that take `--repo-root` are `init`, `doctor`, `tests-command`, `run`, `principles init` and `fleet start`.
 
 ## Commands
 
 Pass the human's arguments through to the driver as they typed them. The surface:
 
 - `init`, `doctor`: set up and check the repo. `run` refuses until `doctor` has passed.
+- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it.
 - `principles init`, `principles suggest`
 - `run <issue> [--detach]`, `resume <issue> [--detach]`
 - `status`, `inbox`: add `--json` for machine output

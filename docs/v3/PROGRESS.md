@@ -355,6 +355,19 @@ If this session restarts: read this file first, then continue from the first uni
     file's name. The module is stdlib only and never creates directories.
     Scope: this per-repo default does not deliver #448's machine-wide limit or its watchdog. Those stay open under
     #448. The per-repo part of #448 is what this decision makes the default.
+53. **`check.tests` may be a mapping from file pattern to command, and a missing or unusable command is
+    a `config` stop with the fix in it (2026-11-30, from the human).** Four parts. (a) Before the test
+    author is called, every planned spec test file is matched against the patterns; a file with no
+    command stops the flow with nothing spent. (b) The mapping, with `{names}` for runners that select
+    tests by name. (c) `flow3 tests-command PATTERN COMMAND` saves one entry, keeps comments and an
+    existing doctor pass, so the gap is filled once and remembered. (d) A fourth judge verdict,
+    `tests_cannot_run`, stops before any fixer and spends no round. Reason: a trial repo's one command
+    ran only its frontend tests, so a ticket with Rust spec tests would have been measured with the
+    wrong runner, judged as code or test wrong, and patched twice before a misleading stop. Not
+    built: a scout that proposes the command and a card to approve it; the stop already names the
+    exact line to run, and a human who knows the repo writes the command faster than a model guesses
+    it. Known limits: the one-command form allows no fit check (doctor prints a note); a name filter
+    that matches nothing exits green in cargo; a saved command is not run until `doctor --checks`.
 
 ## Spend (notional USD, real model calls)
 

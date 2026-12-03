@@ -301,6 +301,18 @@ argc20 = ARGC_OUT.read_text() if ARGC_OUT.exists() else "missing"
 h.test_result("F20: a spec file path with a space is passed as one quoted argument",
               argc20 == "1" and run20.ok, "argc=%r ok=%s" % (argc20, run20.ok))
 
+# -- tests_command_hint: one runnable line per kind, only '<command>' left to fill -------------------
+hints_two = work.tests_command_hint(["tests/test_b.ts", "tests/test_a.py", "tests/test_c.py"], Path("/my repo"))
+h.test_result("tests_command_hint gives one sorted, runnable line per kind with the repo root quoted",
+              hints_two == ["flow3 tests-command '*.py' '<command>' --repo-root '/my repo'",
+                            "flow3 tests-command '*.ts' '<command>' --repo-root '/my repo'"],
+              "hints=%r" % (hints_two,))
+hints_ext = work.tests_command_hint(["tests/testfile", "tests/my_spec.rs"], Path("/repo"))
+h.test_result("tests_command_hint names a file with no extension by its full path",
+              hints_ext == ["flow3 tests-command '*.rs' '<command>' --repo-root /repo",
+                            "flow3 tests-command tests/testfile '<command>' --repo-root /repo"],
+              "hints=%r" % (hints_ext,))
+
 
 if __name__ == "__main__":
     h.summarize_and_exit()

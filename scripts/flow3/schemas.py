@@ -149,7 +149,7 @@ CONFLICT_RESOLVER: Schema = WORK
 # Why a spec test is still red (PLAN.md section 7.4).
 JUDGE: Schema = _obj(
     {
-        "verdict": {"type": "string", "enum": ["code_wrong", "test_wrong", "spec_wrong"]},
+        "verdict": {"type": "string", "enum": ["code_wrong", "test_wrong", "spec_wrong", "tests_cannot_run"]},
         "reason": _TEXT,
         "edit_weakens": _BOOL,  # for test_wrong: would the correcting edit weaken or remove an assertion
         "test_edit": _STR,  # for test_wrong: what to change in the test, in words

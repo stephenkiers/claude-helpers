@@ -4,6 +4,7 @@ Tests for scripts/flow3/steps/spec_tests.py: the spec-blind test author (PLAN.md
 No real model is called: FLOW3_CLAUDE_BIN is tests/flow3_fake_claude.py, scripted per scenario.
 """
 import copy
+import dataclasses
 import json
 import os
 import subprocess
@@ -265,6 +266,37 @@ b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY},
 stop = expect_stop(lambda: spec_tests.run(b.ctx), "protected")
 h.test_result("an author who edits the existing test file instead is reverted and stopped",
               b.read("tests/test_a.py") == OLD_TEST, str(stop))
+
+
+# -- the fit check: every spec test file must have a check.tests command -------------------------
+def with_tests(bx: Box, pairs: Any, one: Optional[str] = None) -> None:
+    bx.ctx.cfg = dataclasses.replace(bx.ctx.cfg, check_tests=one, check_tests_by_pattern=tuple(pairs))
+
+
+rust = copy.deepcopy(PLAN)
+rust["test_spec"] = [{"id": "t1", "behaviour": "f doubles its input", "test_file": "crate/src/doubling_test.rs"},
+                     {"id": "t2", "behaviour": "f doubles in the page", "test_file": "web/a.test.ts"}]
+RUST_FILES = {"crate/src/doubling_test.rs": "// t\n", "web/a.test.ts": "// t\n"}
+b = Box("s-fit-miss", plan=rust)
+with_tests(b, [("*.ts", "bun test {files}")])
+b.script([])
+stop = expect_stop(lambda: spec_tests.run(b.ctx), "config")
+h.test_result("a spec test file with no check.tests command stops as config before any model call",
+              stop is not None and b.launches() == [] and b.runs() == 0, str(stop))
+h.test_result("the stop names the file, its kind and the command that saves the fix",
+              stop is not None and "crate/src/doubling_test.rs" in stop.reason and "web/a.test.ts" not in stop.reason
+              and "flow3 tests-command '*.rs'" in stop.reason and "{names}" in stop.reason, str(stop and stop.reason))
+with_tests(b, [("*.rs", "cargo test -- {names}"), ("*.ts", "bun test {files}")])
+b.script([{"role": "test_author", "output": DONE, "write_files": RUST_FILES}])
+res = spec_tests.run(b.ctx)
+prompt = b.launches()[0]["prompt"] if b.launches() else ""
+h.test_result("once the command is saved the same stage runs, and the author is shown the matching commands",
+              res.kind == "done" and "cargo test -- {names}" in prompt and "bun test {files}" in prompt, prompt[:400])
+b = Box("s-fit-one", plan=rust)
+with_tests(b, [], one="bun test {files}")
+b.script([{"role": "test_author", "output": DONE, "write_files": RUST_FILES}])
+res = spec_tests.run(b.ctx)
+h.test_result("the one-command form is taken to run every file, so nothing stops here", res.kind == "done", str(res))
 
 if __name__ == "__main__":
     h.summarize_and_exit()

@@ -11,12 +11,12 @@ a card is open, and resume the worker with `resume_worker`. After the answers ar
 """
 
 import shlex
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from scripts.flow3 import config, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
-from scripts.flow3.types import CallResult, CallSpec, CheckRun
+from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
 # Tools a worker that edits files may use. Reads and edits only: the driver runs the check itself.
 WRITE_TOOLS: Tuple[str, ...] = ("Read", "Edit", "Write", "Grep", "Glob")
@@ -112,22 +112,92 @@ def check_unit_or_blocked(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail:
     return cast(CheckRun, run), blocked
 
 
+def tests_command_hint(files: Sequence[str], repo_root: Path) -> List[str]:
+    """
+    Hints to fix missing or wrong `check.tests` commands, one line per distinct kind.
+    Each kind is `"*" + suffix` (the file extension) or the full path for files with no extension.
+    """
+    kinds = sorted({("*" + PurePosixPath(f).suffix if PurePosixPath(f).suffix else f) for f in files})
+    out: List[str] = []
+    for kind in kinds:
+        out.append("flow3 tests-command %s '<command>' --repo-root %s" % (shlex.quote(kind), shlex.quote(str(repo_root))))
+    return out
+
+
+def run_spec_tests_grouped(ctx: Ctx, files: Sequence[str]) -> Tuple[CheckRun, List[str]]:
+    """
+    Run `check.tests` on the flow's spec test files alone: the placeholders become the files, and the
+    exit code is the answer. With a per-pattern `check.tests` the files are grouped by the command that
+    runs them and each command runs once; the first red run is returned, else the last green one.
+
+    Returns the CheckRun and the files of the group whose run is returned (the red group's files, else
+    the last group's).
+
+    Precondition: `check.tests` is set, and `files` is not empty. Either one missing is a caller bug,
+    so this raises ValueError rather than running the whole suite or nothing.
+    Callers: implement.py `_measure_specs` checks both before calling.
+
+    Raises:
+        FlowStop: `config`, when a file has no command (see `uncovered_spec_files`) or when
+            repoconfig.fill_tests_command raises ConfigError.
+    """
+    if not repoconfig.has_tests(ctx.cfg):
+        raise ValueError("run_spec_tests_grouped needs check.tests set in flow.yaml")
+    if not files:
+        raise ValueError("run_spec_tests_grouped needs at least one spec test file")
+    require_spec_commands(ctx, files)
+    groups: Dict[str, List[str]] = {}
+    for f in files:
+        groups.setdefault(str(repoconfig.tests_command_for(ctx.cfg, str(f))), []).append(str(f))
+    run: Optional[CheckRun] = None
+    group_files: List[str] = []
+    for template, group in groups.items():
+        try:
+            run = heal.run_once(ctx, "tests", repoconfig.fill_tests_command(template, ctx.worktree, group))
+        except repoconfig.ConfigError as exc:
+            raise FlowStop("config", str(exc), tried=["filled the tests command template"]) from exc
+        group_files = list(group)
+        if not run.ok:
+            break
+    if run is None:
+        raise ValueError("run_spec_tests_grouped produced no run (no groups)")
+    return run, group_files
+
+
 def run_spec_tests(ctx: Ctx, files: Sequence[str]) -> CheckRun:
     """
-    Run `check.tests` on the flow's spec test files alone: the placeholder becomes their absolute,
-    quoted paths, and the exit code is the answer.
-
-    Precondition: `check.tests` is set and not blank, and `files` is not empty. Either one missing is a
-    caller bug, so this raises ValueError rather than running the whole suite or nothing.
-    Callers: implement.py `_measure_specs` checks both before calling.
+    Run `check.tests` on the flow's spec test files alone. See run_spec_tests_grouped for details.
+    Returns just the CheckRun; use run_spec_tests_grouped to also get the files that were tested.
     """
-    template = ctx.cfg.check_tests
-    if not template or not template.strip():
-        raise ValueError("run_spec_tests needs check.tests set in flow.yaml")
-    if not files:
-        raise ValueError("run_spec_tests needs at least one spec test file")
-    paths = " ".join(shlex.quote(str(ctx.worktree / f)) for f in files)
-    return heal.run_once(ctx, "tests", template.replace(repoconfig.TESTS_PLACEHOLDER, paths))
+    return run_spec_tests_grouped(ctx, files)[0]
+
+
+def uncovered_spec_files(ctx: Ctx, files: Sequence[str]) -> List[str]:
+    """
+    The spec test files `check.tests` has no command for. Always empty when `check.tests` is one command
+    (it is taken to run every file) or is not set (the fast check stands in). No model call, no run.
+    """
+    if not ctx.cfg.check_tests_by_pattern:
+        return []
+    return [str(f) for f in files if repoconfig.tests_command_for(ctx.cfg, str(f)) is None]
+
+
+def require_spec_commands(ctx: Ctx, files: Sequence[str]) -> None:
+    """Stop the flow, naming the fix, when a spec test file has no `check.tests` command."""
+    missing = uncovered_spec_files(ctx, files)
+    if not missing:
+        return
+    kinds = sorted({"*" + PurePosixPath(f).suffix if PurePosixPath(f).suffix else f for f in missing})
+    hints = tests_command_hint(missing, ctx.repo_root)
+    hint_lines = "\n".join("`" + h + "`" for h in hints)
+    raise FlowStop(
+        "config",
+        "check.tests in flow.yaml has no command for %s, so the driver cannot run these spec tests on their "
+        "own: %s. Nothing has been spent on them yet. Save each command:\n\n%s\n\nIn the command, {files} "
+        "becomes the test file paths and {names} their names without the extension (for a runner such as "
+        "cargo that selects tests by name)."
+        % (", ".join(kinds), ", ".join(missing), hint_lines),
+        tried=["matched each spec test file against the patterns in check.tests"])
 
 
 def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, message: str,
