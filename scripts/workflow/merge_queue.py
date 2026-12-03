@@ -895,7 +895,7 @@ def run_gate_step(
             append_queue_log(event)
         except Exception:
             pass
-        behind = f", behind {first.label} in {first.cwd}" if first is not None else ""
+        behind = f", behind {first.label} in {Path(first.cwd).name}" if first is not None else ""
         try:
             print(f"merge gate: waiting for a check-queue turn, position {position} (limit {limit}){behind}",
                   file=sys.stderr, flush=True)

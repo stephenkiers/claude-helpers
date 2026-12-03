@@ -165,7 +165,7 @@ def _status(args: argparse.Namespace) -> int:
                 where = "running" if kind == "running" else "waiting #%d" % i
                 lim = t.get("limit")
                 lim_text = "limit %s (%s)" % (lim, t.get("limit_source") or "?") if lim is not None else "limit ?"
-                label = t.get("label") or "-"
+                label = str(t.get("label") or "-")
                 if t.get("priority") == check_queue.PRIORITY_GATE:
                     label += " gate"
                 print("  %-12s pid %s  %s  %s  %s  %s" % (where, t.get("pid"), age, lim_text,
