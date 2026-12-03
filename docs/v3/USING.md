@@ -133,8 +133,8 @@ format runs are not queued. A repo that sets no limit anywhere runs one check at
 applies to the checks that `/shipit`, `checks validate` and the other `/expert-flow` tools run, and to the local
 merge queue's gate steps. A check typed directly into a shell is not queued, unless the repo's own recipe calls
 `python3 ~/.claude/scripts/check-queue.py run -- <command>`. `python3 ~/.claude/scripts/check-queue.py status`
-shows what is running and waiting, with each repo's label (`--all` for every repo). A check that is running is marked
-as granted; a gate step's ticket is marked with `gate` in that output. Waiters are listed in grant order.
+shows what is running and waiting, with each repo's label (`--all` for every repo). A running check shows `running`
+in the first column; waiters show `waiting #N` in grant order; a gate step's label ends with `gate`.
 
 `check-queue.py run --priority gate -- <command>` queues a check with merge-gate priority, so it is granted ahead of
 ordinary (`normal`) waiters. Priority orders the waiting line only: a running check is never demoted, and a grant, once
