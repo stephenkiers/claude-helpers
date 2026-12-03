@@ -156,8 +156,8 @@ def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[s
 def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequence[str], message: str,
                done_when: Optional[Callable[[], bool]] = None) -> CallResult
     # writing call with the path rule and commit. A turn-cap stop that committed in-bounds work continues on
-    # the same model (up to SHORTFALL_CONTINUATIONS, within hard_usd); no progress or a self-reported `partial`
-    # escalates once; `blocked` is never retried. A turn-cap stop with progress whose continuations are used
+    # the same model (up to SHORTFALL_CONTINUATIONS, within hard_usd). It escalates at most once, and only for
+    # a no-progress turn cap or a `partial` status; `blocked` is never retried. A turn-cap stop with progress whose continuations are used
     # up stops `unit-shortfall` without escalating. `done_when` is called only after a turn-cap stop and only
     # after that attempt's partial work is committed. It must judge HEAD (not the working tree) and must not
     # raise. A directory or glob unit never satisfies it. When it is true the call returns for the stage to
@@ -375,7 +375,7 @@ Stage data (state.json `data.<stage>`), the cross-stage contract:
 | `data.worktree` | worktree | `{"base_sha": <sha the branch was cut from>, "installed": bool, "base_check": "passed"}` |
 | `data.plan` | plan | `{"phase": "done", "plan": <schemas._PLAN object>, "experts": [names], "session": <synthesis session id>, "audit": {...}}` |
 | top-level `protected` | spec_tests | list of spec test paths (in addition to `cfg.protected_paths`) |
-| `data.spec_tests` | spec_tests | `{"files": [paths], "commit": sha or null, "skipped": reason or "", "done": {<file>: {"confirmed": bool, "summary": str (optional)}}}`. One test_author call per spec test file. `done[f].confirmed` is true when neither the author call nor the confirm call ended at the turn cap; false when the confirm call itself hit the turn cap, even if the file is present (a self-reported `partial` skips the confirm call and is recorded true). The record gets an `Unconfirmed` row, and a `spec-tests-unconfirmed` event is emitted. While in progress the stage also keeps `start_head`, `rounds`, `phase`, `file` and `session` (the parked question round). Old-format parked state (`phase: waiting` with no `file`) is migrated to the first file not yet done. |
+| `data.spec_tests` | spec_tests | `{"files": [paths], "commit": sha or null, "skipped": reason or "", "done": {<file>: {"confirmed": bool, "summary": str (optional)}}}`. One test_author call per spec test file. A spec row with no test_file goes to the first per-file author call only, so it is written once. `done[f].confirmed` is true when neither the author call nor the confirm call ended at the turn cap; false when the confirm call itself hit the turn cap, even if the file is present (a self-reported `partial` skips the confirm call and is recorded true). The record gets an `Unconfirmed` row, and a `spec-tests-unconfirmed` event is emitted. While in progress the stage also keeps `start_head`, `rounds`, `phase`, `file` and `session` (the parked question round). Old-format parked state (`phase: waiting` with no `file`) is migrated to the first file not yet done. |
 | `data.implement` | implement | `{"done_units": [ids], "test_edits": [{"file","verdict","reason","applied": bool}], "judgements": [...], "phase": ...}` |
 | `data.review` | review | `{"rounds": [{"round": n, "from": sha, "to": sha, "findings": [finding + "status"], "triage": <schemas.TRIAGE object>, "measurements": [{"finding_id","command","exit_code","output","ran": bool}], "gut_check": str}], "phase": ...}`; a finding's `status` is one of `confirmed`, `refuted`, `needs_measurement` |
 | `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha}]}` |

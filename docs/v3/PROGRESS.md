@@ -342,15 +342,17 @@ If this session restarts: read this file first, then continue from the first uni
     that matches nothing exits green in cargo; a saved command is not run until `doctor --checks`.
 53. **A turn-cap stop continues while it makes progress; a stronger model answers only a no-progress
     turn cap or a `partial` status (2026-12-03, #612; amends decisions 12 and 29; cites ADR-0004).**
-    Decision 12 escalated once on any shortfall. ADR-0004's 2026-10-16 implementer amendment says the
-    implementer escalates once, and only when turn exhaustion did not cause the failure: a stronger
-    model answers "not capable enough", not "not enough turns", so a turn cap was being answered with a
-    costlier model. Applying that rule to flow3's `heal.write_call` is decision 53's own extension; ADR-0004
-    does not mandate it. `heal.write_call` now routes a shortfall by its cause:
+    Decision 12 escalated once on any shortfall. ADR-0004's 2026-10-16 implementer amendment describes a
+    dormant `/expert-flow` path: it would re-run a step once on Sonnet if turn exhaustion did not cause the
+    failure, since a stronger model answers a capability shortfall, not a lack of turns. Its automatic path
+    is dormant until a turns source exists. Decision 53 adopts that same cause-based logic for flow3's
+    `heal.write_call`; it is decision 53's own extension, and ADR-0004 does not mandate it. `heal.write_call`
+    now routes a shortfall by its cause:
     - A turn-cap stop that committed new in-bounds work continues on the same model, up to
       `SHORTFALL_CONTINUATIONS` (3), within `budget.hard_usd`.
     - A turn-cap stop with no progress, or a self-reported `partial`, escalates once to the stronger
-      model. It never escalates twice, and continuations after an escalation stay on that model.
+      model; continuations after an escalation stay on that model. It escalates at most once, and only for
+      a no-progress turn cap or a `partial` status.
     - If the continuations run out while each attempt is still making progress, the stage stops with
       `unit-shortfall` and does not escalate.
     - When every file in the unit is present (`heal.allowed_status`), the stage verifies instead of
@@ -366,7 +368,8 @@ If this session restarts: read this file first, then continue from the first uni
 
     Spec tests (`steps/spec_tests.py`): the test author is called once per file, progress is kept per file
     (`data.spec_tests.done`, each entry `confirmed`), and the confirm call checks each file is complete
-    before the stage moves on.
+    before the stage moves on. A spec row with no test_file goes to the first per-file author call only, so
+    it is written once.
 
     Not done here: plan-time unit sizing (planning units small enough to finish in one call) is deferred
     to a follow-up issue. This decision changes only what happens when a unit runs out of turns.
