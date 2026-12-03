@@ -92,7 +92,7 @@ Prints the valid and invalid run counts per batch, then, for the total (`wall_se
 
 ## Running unattended on a dedicated machine
 
-`scripts/bench-supervise.py` runs benchmark runs one at a time until every slot has a valid record, and is meant to be left running over SSH. Run it from a dedicated clone (the harness), with the code under test in separate checkouts.
+`scripts/bench-supervise.py` runs benchmark runs one at a time until every slot has a valid record, and is meant to be left running over SSH. Run it from a dedicated clone (the harness), with the code under test in separate checkouts. The harness clone must sit in the worktrees layout, at `<dir>/worktrees/<name>/` (for example `git clone <url> ~/bench/claude-helpers/worktrees/main`): some of the fixture's own tests resolve the merge-queue config from the checkout's path and fail on every run in a flat clone, so the supervisor refuses one at startup.
 
 Interleaved (recommended for before/after): both batches in one night, in ABBA order (before, after, after, before, ...), so drift lands on both sides equally.
 

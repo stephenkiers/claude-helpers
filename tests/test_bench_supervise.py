@@ -33,8 +33,8 @@ mod = load_module()
 
 
 def make_repo(root: Path, name: str = "repo") -> tuple:
-    repo = root / name
-    repo.mkdir()
+    repo = root / name / "worktrees" / "main"
+    repo.mkdir(parents=True)
     for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
         subprocess.run(["git", "-C", str(repo)] + args, check=True)
     (repo / "README").write_text(name + "\n")
@@ -302,7 +302,7 @@ def test_interleaved_installs_each_side_and_prunes_the_other():
             return False, f"expected 0, got {rc}: {status(root)['message']}"
         if fake.bench_batches != ["before", "after", "after", "before"]:
             return False, f"ABBA order expected, got {fake.bench_batches}"
-        if [c.name for c in fake.installs] != ["before", "after", "after", "before"]:
+        if [c.parent.parent.name for c in fake.installs] != ["before", "after", "after", "before"]:
             return False, f"each attempt must install its own side, got {fake.installs}"
         for batch, target in seen:
             if not target or f"/{batch}/" not in target:
@@ -310,7 +310,7 @@ def test_interleaved_installs_each_side_and_prunes_the_other():
         for batch, slot in mod.abba_schedule(2):
             rec = json.loads((root / "out" / f"{batch}-{slot}.json").read_text())
             sv = rec["supervisor"]
-            if sv["batch"] != batch or Path(sv["checkout"]).name != batch or not sv["quiet"]["ok"]:
+            if sv["batch"] != batch or Path(sv["checkout"]).parent.parent.name != batch or not sv["quiet"]["ok"]:
                 return False, f"bad supervisor field for {batch}-{slot}: {sv}"
         env = json.loads((root / "out" / "environment.json").read_text())
         if env["claude_version"] != "2.0.0 (Claude Code)" or set(env["sides"]) != {"before", "after"}:
@@ -386,6 +386,21 @@ def test_heal_class_gates_retry():
     return True, "ok"
 
 
+def test_refuses_a_checkout_outside_the_worktrees_layout():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        repo, sha = make_repo(root)
+        flat = root / "flat"
+        subprocess.run(["git", "clone", "-q", str(repo), str(flat)], check=True)
+        fake = FakeRunner([], repo=flat)
+        rc = supervisor(root, flat, sha, fake).run()
+        if rc != 2 or "worktrees/ layout" not in status(root)["message"] or fake.bench_calls:
+            return False, f"flat clone should refuse with 2 before any run, got {rc} {status(root)}"
+        if mod.layout_problem(repo) is not None:
+            return False, f"worktrees/main clone should pass: {mod.layout_problem(repo)}"
+    return True, "ok"
+
+
 def test_cli_rejects_mixed_modes():
     r = subprocess.run([sys.executable, str(SCRIPT), "--batch", "before", "--before-checkout", "/tmp",
                         "--after-checkout", "/", "--out", "/tmp/bench-x"], capture_output=True, text=True)
@@ -404,6 +419,7 @@ if __name__ == "__main__":
             (test_heal_that_changes_code_stops_the_batch, "heal that changes code stops the batch"),
             (test_heal_stop_or_missing_verdict_stops, "heal stop or missing verdict stops"),
             (test_refuses_to_start_on_dirty_tree_or_wrong_sha, "refuses to start on dirty tree or wrong sha"),
+            (test_refuses_a_checkout_outside_the_worktrees_layout, "refuses a checkout outside the worktrees layout"),
             (test_resume_skips_slots_with_valid_records, "resume skips valid slots"),
             (test_no_heal_retries_without_calling_claude, "--no-heal retries without claude"),
         ]),

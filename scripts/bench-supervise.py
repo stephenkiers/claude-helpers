@@ -95,6 +95,28 @@ def code_state(repo: Path) -> Tuple[str, str]:
     return head, status
 
 
+def layout_problem(repo: Path) -> Optional[str]:
+    """Return why repo is not in the worktrees layout the fixture's tests need, or None.
+
+    The fixture's check runs the repo's own suite, and some of its tests resolve
+    the merge-queue config from the checkout's path (scripts/workflow/merge_queue.py,
+    resolve_config_path): the git common dir must be <container>/worktrees/<name>/.git,
+    or <container>/.bare beside a worktrees/ directory. A flat clone fails those
+    tests on every run, so it is refused before any run starts.
+    """
+    r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        return f"cannot read git common dir of {repo}: {r.stderr.strip()}"
+    common = Path(r.stdout.strip()).resolve()
+    if common.name == ".bare" and (common.parent / "worktrees").is_dir():
+        return None
+    if common.parent.parent.name == "worktrees":
+        return None
+    return (f"{repo} is not under a worktrees/ layout (git dir {common}); the fixture's tests need "
+            f"<dir>/worktrees/<name>/, e.g. clone into ~/bench/claude-helpers/worktrees/main")
+
+
 def frozen_problem(repo: Path, tooling_sha: str) -> Optional[str]:
     """Return why repo is not frozen at tooling_sha, or None if it is."""
     try:
@@ -462,6 +484,9 @@ class Supervisor:
             self.harness_sha = code_state(self.repo)[0]
         except (OSError, subprocess.CalledProcessError) as e:
             return f"cannot read harness git state: {e}"
+        problem = layout_problem(self.repo)
+        if problem:
+            return problem
         problem = self.frozen_problems()
         if problem:
             return problem
