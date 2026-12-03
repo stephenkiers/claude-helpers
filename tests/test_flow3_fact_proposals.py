@@ -87,7 +87,7 @@ def make_ctx(body=BODY, plan_body=True, with_principles=False, trust="normal", i
     (issues / ("%d.md" % issue)).write_text("# Retry ticket\n\n%s" % body)
     plan_data = {"phase": "done", "plan": json.loads(json.dumps(PLAN))}
     if plan_body:
-        plan_data["ticket_body"] = body
+        plan_data["ticket_body"] = {"text": body, "read_at": "2026-12-01T00:00:00Z"}
     if issue_comments is not None:
         (issues / ("%d.comments.json" % issue)).write_text(json.dumps(issue_comments))
         objs = [IssueComment(author=c["author"], association=c["association"], created=c["created"], body=c["body"])
