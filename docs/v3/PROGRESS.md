@@ -424,6 +424,23 @@ If this session restarts: read this file first, then continue from the first uni
     superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
     tickets that may be past that step.
 
+53. **Plan questions get a rebuttal round between synthesis and resolution (2026-12-02, from the human).**
+    Four answers to the design questions, then the human's direction on what a card shows. (a) Narrow:
+    the round runs only on split questions, not on every question. (b) All-synthesis: it runs on every
+    synthesis batch, not just the first. (c) Per-expert: each seated expert with a view on a split
+    question gets one `plan_rebuttal` call covering all its split questions, not one call per question.
+    (d) Before-resolve: the round runs before the resolver sees the question. The round itself: experts
+    stay isolated in pass 1; whether a question is split is decided mechanically from the `expert_views`
+    `favours` values (different option ids, or a value that matches no option); then one synthesis resume
+    (`synthesis-panel`) takes the replies. Agreement never settles a question, and the resolver order and
+    decision 48 are unchanged. Cost bound: at most `MAX_REBUTTAL_CALLS = MAX_EXPERTS * MAX_QUESTION_ROUNDS`
+    rebuttal calls per plan stage, and never on auditor questions. Visible: the plan step report has a
+    "Rebuttal rounds" section (questions split and unanimous, calls made and skipped, turns, cost, who
+    moved), and each round writes a journal line. Reuse: results are saved by question id and reused on
+    re-entry, so a resumed stage does not repeat paid calls. The human's direction, binding on the card:
+    each expert's own argument and its criticisms of the options it rejected are shown on the card, and the
+    recommendation cites which of them it relied on. Pattern: blind-first, two-pass (ADR 0002).
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |
