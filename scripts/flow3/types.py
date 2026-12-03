@@ -54,10 +54,14 @@ class FlowStop(Exception):
     """
     A hard stop. It cannot be constructed without a known class and a non-empty reason, so a stop with
     no recorded reason cannot exist (PLAN.md section 5).
+
+    `resumable` is set by the code that raises the stop, never read from the text. It is True only when
+    the stop is about the run (a usage limit, the budget, a killed process, the environment), so a resume
+    can succeed without changing the call. Every other stop is about one call: a resume would repeat it.
     """
 
     def __init__(self, cls: str, reason: str, evidence: Optional[str] = None,
-                 tried: Optional[List[str]] = None) -> None:
+                 tried: Optional[List[str]] = None, resumable: bool = False) -> None:
         if cls not in STOP_CLASSES:
             raise ValueError(f"unknown stop class: {cls!r}")
         if not isinstance(reason, str) or not reason.strip():
@@ -67,6 +71,35 @@ class FlowStop(Exception):
         self.reason = reason.strip()
         self.evidence = evidence
         self.tried: List[str] = list(tried or [])
+        self.resumable = bool(resumable)
+
+
+# Why an expert did not answer a rebuttal round. plan.py stores one of these codes on the round; the card and
+# the plan report show the plain words in ABSENT_TEXT. The codes are the only contract between the two modules.
+ABSENT_CAP = "cap"  # the rebuttal call cap was reached; no call was made (a skip)
+ABSENT_ROSTER = "roster"  # the expert is not in the plan roster; no call was made (a skip)
+ABSENT_PROMPT = "prompt"  # the request could not be built; no call was made (a skip)
+ABSENT_CALL = "call"  # the call stopped or raised; no reply was received
+ABSENT_NO_POSITIONS = "no-positions"  # a reply came back with no usable position
+ABSENT_NO_OUTPUT = "no-output"  # a reply came back with no usable output
+# The codes for an expert that was never called. Only these are skips.
+ABSENT_SKIPS: frozenset = frozenset({ABSENT_CAP, ABSENT_ROSTER, ABSENT_PROMPT})
+ABSENT_UNKNOWN_TEXT = "its reply could not be used"
+ABSENT_TEXT: Dict[str, str] = {
+    ABSENT_CAP: "the call limit was reached",
+    ABSENT_ROSTER: "it was not on this plan's panel",
+    ABSENT_PROMPT: "its request could not be prepared",
+    ABSENT_CALL: "its call failed, so no reply was received",
+    ABSENT_NO_POSITIONS: ABSENT_UNKNOWN_TEXT,
+    ABSENT_NO_OUTPUT: ABSENT_UNKNOWN_TEXT,
+}
+
+
+def absent_text(code: str) -> str:
+    """The plain words for an absence code: "" for no code, and the reply wording for a code it does not know."""
+    if not code:
+        return ""
+    return ABSENT_TEXT.get(code, ABSENT_UNKNOWN_TEXT)
 
 
 @dataclass(frozen=True)

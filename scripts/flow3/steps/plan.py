@@ -24,7 +24,9 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from scripts.flow3 import comments as issue_comments, config, heal, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
-from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop, StageResult
+from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
+                                 ABSENT_ROSTER, ABSENT_SKIPS, Answer, CallResult, CallSpec, FlowStop, StageResult,
+                                 absent_text)
 
 MIN_EXPERTS = 3
 MAX_EXPERTS = 5
@@ -34,11 +36,11 @@ READ_ONLY = ("Read", "Grep", "Glob")
 MAX_QUESTION_ROUNDS = 2
 # Rebuttal calls per plan: one call per seated expert per synthesis batch.
 MAX_REBUTTAL_CALLS: int = MAX_EXPERTS * MAX_QUESTION_ROUNDS
+# A resumable stop (the run was interrupted, not the call) lets the expert be called again on resume. After this
+# many such stops in one round the expert is recorded as not answering, so a call that keeps being cut off cannot
+# stall the stage.
+MAX_RESUMABLE_ATTEMPTS = 2
 _PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-# A rebuttal failure reason that starts with this made no call (it was skipped, not charged). This and `_is_skip`
-# are the only place that convention lives. Note: the reason texts are lower case ("not in the plan roster"), and
-# questions._absent_plain matches them by substring, so a change of wording or case there must change both.
-SKIP_PREFIX = "skipped:"
 
 
 # -- mechanical validation --------------------------------------------------------------------
@@ -518,7 +520,13 @@ def _own_question(q: Dict[str, Any], name: str) -> Dict[str, Any]:
 
 
 def _short(text: str) -> str:
-    return text[:300]
+    """One line of text, at most 300 characters. Model text is flattened so it cannot start a new journal heading."""
+    return " ".join(str(text).split())[:300]
+
+
+def _qid(value: Any) -> str:
+    """A question id the model supplied, flattened and backtick-quoted for journal text."""
+    return "`%s`" % " ".join(str(value).split()).replace("`", "'")
 
 
 _MODEL_FIELDS = ("recommended", "outcome", "open_point", "recommendation_reason")
@@ -576,9 +584,9 @@ def _saved_for(rb: Dict[str, Any], q: Dict[str, Any]) -> Optional[Dict[str, Any]
     return None
 
 
-def _is_skip(reason: str) -> bool:
-    """True when a failure reason is a skip: no call was made for that expert."""
-    return str(reason).startswith(SKIP_PREFIX)
+def _is_skip(code: str) -> bool:
+    """True when an absence code is a skip: no call was made for that expert (types.ABSENT_SKIPS)."""
+    return str(code) in ABSENT_SKIPS
 
 
 def _charged(rnd: Dict[str, Any]) -> int:
@@ -609,43 +617,42 @@ def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]],
             continue
         q = wanted.get(str(pos.get("question_id")))
         if q is None:
+            if dropped is not None:
+                dropped.append("a position on %s, which was not a question sent to this expert"
+                               % _qid(pos.get("question_id")))
             continue
         fav = favoured_option(q, str(pos.get("favours") or ""))
         argument = pos.get("argument")
         if fav is None or not (isinstance(argument, str) and argument.strip()):
             if dropped is not None:
-                dropped.append("the position on %s (no usable favour or argument)" % pos.get("question_id"))
+                dropped.append("the position on %s (no usable favour or argument)" % _qid(pos.get("question_id")))
             continue
         option_ids = {str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict)}
         crits: List[Dict[str, Any]] = []
         for c in pos.get("criticisms") or []:
             if not isinstance(c, dict):
                 if dropped is not None:
-                    dropped.append("a criticism on %s that is not an object" % pos.get("question_id"))
+                    dropped.append("a criticism on %s that is not an object" % _qid(pos.get("question_id")))
                 continue
             option, problem = c.get("option"), c.get("problem")
             if not (isinstance(option, str) and isinstance(problem, str)):
                 if dropped is not None:
-                    dropped.append("a criticism on %s with a non-text option or problem" % pos.get("question_id"))
+                    dropped.append("a criticism on %s with a non-text option or problem" % _qid(pos.get("question_id")))
                 continue
-            if option not in option_ids or option == fav:
+            if option not in option_ids:
+                if dropped is not None:
+                    dropped.append("a criticism on %s of an option that does not exist" % _qid(pos.get("question_id")))
+                continue
+            if option == fav:
+                if dropped is not None:
+                    dropped.append("a criticism on %s of the option it favours" % _qid(pos.get("question_id")))
                 continue
             crits.append({"option": option, "problem": problem})
         reply = pos.get("reply_to_strongest")
         if reply is not None and not isinstance(reply, str) and dropped is not None:
-            dropped.append("a non-text reply on %s" % pos.get("question_id"))
+            dropped.append("a non-text reply on %s" % _qid(pos.get("question_id")))
         keep.append(dict(pos, criticisms=crits, reply_to_strongest=reply if isinstance(reply, str) else ""))
     return dict(out, positions=keep) if keep else None
-
-
-def _call_is_final(exc: FlowStop) -> bool:
-    """
-    True when a stop came from this one call and a resume would repeat it: the API rejected the request (4xx), or
-    the expert ran out of turns. Any other stop (a usage limit, a killed process, budget, environment) is
-    resumable, so the expert is left to be called again.
-    """
-    reason = str(getattr(exc, "reason", "") or exc)
-    return "reported an API error" in reason or "ran out of turns" in reason
 
 
 def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str]) -> None:
@@ -672,11 +679,11 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
         if name in rnd["answers"] or name in rnd["failed"]:
             continue
         if name not in entries:
-            rnd["failed"][name] = "%s not in the plan roster" % SKIP_PREFIX
+            rnd["failed"][name] = ABSENT_ROSTER
             continue
         new_charge = len([n for n in specs if n not in already_sent]) + (0 if name in already_sent else 1)
         if charged_before + new_charge > MAX_REBUTTAL_CALLS:
-            rnd["failed"][name] = "%s rebuttal call cap reached" % SKIP_PREFIX
+            rnd["failed"][name] = ABSENT_CAP
             continue
         try:  # building one expert's prompt is isolated like its call
             mine = [q for q in split_qs if questions.normalise_name(name) in names_on(q)]
@@ -687,13 +694,16 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                 questions=_dumps([_own_question(q, name) for q in mine]))
             specs[name] = _spec(ctx, "plan_rebuttal", text, "rebuttal:%s" % name)
             sent[name] = mine
-        except Exception as exc:
-            rnd["failed"][name] = _short("%s prompt build failed: %s" % (SKIP_PREFIX, exc))
+        except Exception as exc:  # noqa: BLE001 - one expert's prompt failure does not end the round
+            rnd["failed"][name] = ABSENT_PROMPT
+            record.journal(ctx.flow, "Rebuttal round %d: %s's request could not be prepared (%s)."
+                           % (number, name, _short(str(exc))))
     # Recorded before any call is submitted: a name here has been (or is about to be) charged.
     rnd["sent"] = sorted(already_sent | set(specs))
     _save(ctx, d)
 
     stop: Optional[FlowStop] = None
+    attempts: Dict[str, int] = rnd.setdefault("attempts", {})
     if specs:
         with ThreadPoolExecutor(max_workers=6) as pool:
             futures = {pool.submit(heal.call, ctx, spec): name for name, spec in specs.items()}
@@ -703,27 +713,35 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                     result = future.result()
                 except FlowStop as exc:
                     with lock:
-                        if _call_is_final(exc):  # a retry of this call would fail the same way; the round goes on
-                            rnd["failed"][name] = "not answered: its call failed"
+                        if exc.resumable:
+                            # The run was cut short, not this call. The expert stays in `sent` (charged once) and is
+                            # called again on resume, so its side of the argument can still reach the card. After
+                            # MAX_RESUMABLE_ATTEMPTS such stops it is recorded as not answering, so the stage cannot stall.
+                            attempts[name] = attempts.get(name, 0) + 1
+                            record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s), attempt %d of %d."
+                                           % (number, name, exc.cls, attempts[name], MAX_RESUMABLE_ATTEMPTS))
+                            if attempts[name] >= MAX_RESUMABLE_ATTEMPTS:
+                                rnd["failed"][name] = ABSENT_CALL
+                            elif stop is None:
+                                stop = exc  # keep the first; let the rest finish
                         else:
-                            # Any other stop (a usage limit, a runner failure, a budget or environment stop) ends the
-                            # stage: keep the first, let the rest finish. This expert is not recorded as failed, so a
-                            # resume calls it again and its side of the argument can still reach the card. Its name
-                            # stays in `sent`, so the cap is not charged twice.
-                            if stop is None:
-                                stop = exc
+                            # A failure of this one call: a retry would repeat it (a schema, permission, bad-argument
+                            # or 4xx stop, or a transient one that already had its retry). The round goes on.
+                            rnd["failed"][name] = ABSENT_CALL
                         _save(ctx, d)
                     continue
                 except Exception as exc:  # one expert's failure does not end the round
                     with lock:
-                        rnd["failed"][name] = _short("the call raised: %s" % exc)
+                        rnd["failed"][name] = ABSENT_CALL
+                        record.journal(ctx.flow, "Rebuttal round %d: %s's call raised (%s)."
+                                       % (number, name, _short(str(exc))))
                         _save(ctx, d)
                     continue
                 with lock:
                     rnd["turns"] += result.num_turns
                     rnd["cost_usd"] += result.cost_usd
                     if not (result.ok and isinstance(result.output, dict)):
-                        rnd["failed"][name] = _short(result.subtype or "no usable output")
+                        rnd["failed"][name] = ABSENT_NO_OUTPUT
                     else:
                         dropped: List[str] = []
                         checked = _checked(result.output, sent[name], dropped)
@@ -731,7 +749,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                             record.journal(ctx.flow, "Rebuttal round %d: dropped from %s's reply: %s."
                                            % (number, name, _short("; ".join(dropped))))
                         if checked is None:
-                            rnd["failed"][name] = "not answered: no valid positions"
+                            rnd["failed"][name] = ABSENT_NO_POSITIONS
                         else:
                             rnd["answers"][name] = checked
                     _save(ctx, d)
@@ -808,8 +826,9 @@ def _migrate_legacy(ctx: Ctx, d: Dict[str, Any], rb: Dict[str, Any], qs: List[Di
     """
     Bring a save from before fingerprints up to the current shape. The old `seen` list becomes fingerprints of the
     current questions (so those questions count as already deliberated and open no new round). Old `final` entries
-    were bare cards; each becomes {fp, q} for the matching current question. Entries with no current question are
-    dropped, and the count is journalled.
+    were bare cards; each becomes {fp, q} for the matching current question. Only a bare legacy entry with no
+    matching current question is dropped. An entry that already has `fp` and `q` is kept as it is, even when its
+    question is not in `qs`. The count of dropped entries is journalled.
     """
     by_id = {str(q.get("id")): q for q in qs}
     old = rb.get("seen")
@@ -828,7 +847,8 @@ def _migrate_legacy(ctx: Ctx, d: Dict[str, Any], rb: Dict[str, Any], qs: List[Di
     rb["final"] = final
     _save(ctx, d)
     record.journal(ctx.flow, "Migrated an older plan's rebuttal record: %d question(s) carried over; %d legacy "
-                   "entr%s dropped (no matching question)." % (kept_seen, dropped, "y" if dropped == 1 else "ies"))
+                   "entr%s dropped (bare entries with no matching question)."
+                   % (kept_seen, dropped, "y" if dropped == 1 else "ies"))
 
 
 def _deliberate(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str]) -> List[Dict[str, Any]]:
@@ -968,7 +988,7 @@ def _rebuttal_text(rb: Dict[str, Any]) -> str:
             n, ", ".join(r.get("split") or []) or "none", ", ".join(r.get("unanimous") or []) or "none",
             ", ".join(r.get("unchecked") or []) or "none"))
         lines.append("- calls made: %d; skipped: %d; not answering: %d" % (made, skipped, len(failed) - skipped))
-        lines.extend("  - %s: %s" % (name, why) for name, why in failed.items())
+        lines.extend("  - %s: %s" % (name, absent_text(why)) for name, why in failed.items())
         lines.append("- turns: %d; cost_usd: %.4f; moved: %s" % (
             r.get("turns") or 0, float(r.get("cost_usd") or 0.0), ", ".join(r.get("moved") or []) or "nobody"))
     lines.append("Total rebuttal calls: %d of %d allowed; each call is capped at %d turns (plan_rebuttal)."

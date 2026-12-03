@@ -35,7 +35,7 @@ from scripts.flow3 import gitops, principles, prompts, record, runner, schemas, 
 from scripts.flow3.context import Ctx
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
-from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop
+from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop, absent_text
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
 MAX_PARALLEL = 4
@@ -699,19 +699,13 @@ def _round_summary(experts: List[Dict[str, Any]]) -> str:
     return "After one rebuttal round: %s." % "; ".join(parts)
 
 
-def _absent_plain(reason: str) -> str:
+def _absent_plain(code: str) -> str:
     """
-    A plain-words reason for an expert who did not answer the rebuttal round. The stored reason keeps the driver's
-    text; the card shows only this. Unknown text reads as "its reply could not be used".
+    The plain words for an expert who did not answer the rebuttal round, from the absence code plan.py stored
+    (types.ABSENT_*). The card never shows the stored code itself. An unknown code reads as "its reply could not
+    be used".
     """
-    text = reason.strip()
-    if not text:
-        return ""
-    if "rebuttal call cap reached" in text:
-        return "the call limit was reached"
-    if "not in the plan roster" in text:
-        return "it was not on this plan's panel"
-    return "its reply could not be used"
+    return absent_text(str(code or "").strip())
 
 
 def _render_card(card: Dict[str, Any]) -> List[str]:
