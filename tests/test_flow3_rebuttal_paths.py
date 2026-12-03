@@ -28,8 +28,8 @@ from scripts.flow3 import questions, record, runner  # noqa: E402
 from scripts.flow3 import heal as heal_mod  # noqa: E402
 from scripts.flow3.steps import common, plan  # noqa: E402
 from scripts.flow3 import prompts, voice  # noqa: E402
-from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_POSITIONS, ABSENT_PROMPT,  # noqa: E402
-                                 ABSENT_ROSTER, CallResult, CallSpec, FlowStop)
+from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS,  # noqa: E402
+                                 ABSENT_PROMPT, ABSENT_ROSTER, CallResult, CallSpec, FlowStop)
 
 h = Harness("Flow v3 plan rebuttal paths")
 
@@ -128,9 +128,13 @@ for code, text in [
     (ABSENT_ROSTER, "it was not on this plan's panel"),
     (ABSENT_PROMPT, "its request could not be prepared"),
     (ABSENT_CALL, "its call failed, so no reply was received"),
-    (ABSENT_NO_POSITIONS, "its reply could not be used"),
+    (ABSENT_NO_POSITIONS, "its reply held no usable position"),
+    (ABSENT_NO_OUTPUT, "its reply held no usable output"),
 ]:
     h.test_result("card: code %s reads in plain words" % code, questions._absent_plain(code) == text)
+_codes = [ABSENT_CAP, ABSENT_ROSTER, ABSENT_PROMPT, ABSENT_CALL, ABSENT_NO_POSITIONS, ABSENT_NO_OUTPUT]
+h.test_result("card: each distinct cause has its own wording",
+              len({questions._absent_plain(c) for c in _codes}) == len(_codes))
 h.test_result("card: a stored text that is not a code reads as the reply wording, never raw",
               questions._absent_plain("the call raised: KeyError('x')") == "its reply could not be used")
 h.test_result("card: no code means no reason", questions._absent_plain("") == "")
@@ -326,6 +330,33 @@ h.test_result("attempts: after the cap the round finishes", raised is None and r
 h.test_result("attempts: a call stopped on every attempt is recorded as its call failing",
               rnd["failed"].get("Bob") == ABSENT_CALL, repr(rnd["failed"]))
 h.test_result("attempts: Bob was called on each attempt, not more", calls.count("rebuttal:Bob") == 2, repr(calls))
+
+# The decision is typed, not worded: a stop whose text reads like a usage limit but is not typed resumable is final.
+qq, dd, rbk, rnd = new_round()
+calls = []
+worded = FlowStop("runner", "usage limit reached, please wait")
+raised = run_round(dd, rnd, qq, {"rebuttal:Bob": [worded]}, calls)
+h.test_result("typed: a limit-worded stop that is not typed resumable is recorded as the call failing",
+              raised is None and rnd["failed"].get("Bob") == ABSENT_CALL and "Bob" not in rnd.get("attempts", {}),
+              repr(rnd))
+
+# A budget stop is about the run: it is resumed once, and its repeat is capped and recorded as the call failing.
+qq, dd, rbk, rnd = new_round()
+calls = []
+
+
+def budget_stop() -> FlowStop:
+    return FlowStop("budget", "spend 9.00 USD reached the hard ceiling of 5.00 USD", resumable=True)
+
+
+script = {"rebuttal:Bob": [budget_stop(), budget_stop()]}
+first = run_round(dd, rnd, qq, script, calls)
+second = run_round(dd, rnd, qq, script, calls)
+h.test_result("budget: the first budget stop is resumable and stops the stage",
+              first is not None and first.cls == "budget", repr(first))
+h.test_result("budget: the repeat is capped, recorded as the call failing, and the round completes",
+              second is None and rnd["failed"].get("Bob") == ABSENT_CALL and rnd["complete"] is True
+              and calls.count("rebuttal:Bob") == 2, repr((second, rnd["failed"], calls)))
 
 # A failure of one call that a retry would repeat is recorded, and the round goes on.
 qq, dd, rbk, rnd = new_round()

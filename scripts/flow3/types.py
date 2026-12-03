@@ -93,8 +93,8 @@ ABSENT_TEXT: Dict[str, str] = {
     ABSENT_ROSTER: "it was not on this plan's panel",
     ABSENT_PROMPT: "its request could not be prepared",
     ABSENT_CALL: "its call failed, so no reply was received",
-    ABSENT_NO_POSITIONS: ABSENT_UNKNOWN_TEXT,
-    ABSENT_NO_OUTPUT: ABSENT_UNKNOWN_TEXT,
+    ABSENT_NO_POSITIONS: "its reply held no usable position",
+    ABSENT_NO_OUTPUT: "its reply held no usable output",
 }
 
 

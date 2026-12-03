@@ -762,13 +762,13 @@ TICKET = {"issue": 5, "title": "T", "purpose": "P", "stage": "plan"}
 absent_card = {"id": "p1", "kind": "architecture", "ticket": TICKET, "decision": "D?", "why": "W",
                "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
                "reversible": True, "panel": True, "before": {}, "recommended": "a", "while_waiting": "ww",
-               "experts": [{"who": "Ada", "favours": "a", "why": "simpler", "stance": "absent", "absent_reason": "timed out"},
+               "experts": [{"who": "Ada", "favours": "a", "why": "simpler", "stance": "absent", "absent_reason": "call"},
                            {"who": "Bob", "favours": "b", "why": "safer", "stance": "absent"}]}
 text = "\n".join(questions._render_card(absent_card))
 h.test_result("an absent expert with a reason gets the reason on its line",
               "- Ada favours `a` (did not answer the rebuttal round): simpler" in text
-              and "Did not answer the rebuttal round (its reply could not be used), so no criticisms are recorded" in text
-              and "timed out" not in text, text)
+              and "Did not answer the rebuttal round (its call failed, so no reply was received), so no criticisms are recorded" in text
+              and "(call)" not in text, text)
 h.test_result("an absent expert with no reason gets the plain absent line",
               "Did not answer the rebuttal round, so no criticisms are recorded; the earlier view stands." in text, text)
 h.test_result("a card where nobody answered says so in the summary line",
