@@ -452,7 +452,7 @@ this change did not re-verify that value). The time tests in `tests/test_flow_gu
 derive their bound from that default. They use a fixed 5 s wall-clock bound per case, an order of magnitude
 below the default and far above the expected sub-second runtime.
 
-**Command-prefix normaliser.** One table, `TRANSPARENT_PREFIXES` in `scripts/flow-bash-guard.py`, holds the
+**Command-prefix normaliser.** One table, `TRANSPARENT_PREFIXES` in `scripts/flow-bash-guard.py` (moved to `scripts/shell_split.py` 2026-12-03, #607; the table and its rules are unchanged), holds the
 whole closed set. Each entry is a `(kind, word)` pair the normaliser dispatches on, and the normaliser reads
 the table at call time:
 - `assignment`: leading `NAME=value` tokens are dropped (no arguments);
