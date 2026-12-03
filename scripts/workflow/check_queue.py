@@ -782,11 +782,13 @@ def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWai
     if key == last_key:
         return key
     if on_wait is not None:
+        # Typed Any: mypy cannot tie the wants_ahead flag to which OnWait signature is in use.
+        callback: Any = on_wait
         try:
             if wants_ahead:
-                on_wait(position, limit, ahead)
+                callback(position, limit, ahead)
             else:
-                on_wait(position, limit)
+                callback(position, limit)
         except Exception as exc:
             try:
                 _log_event(state_dir, {"event": "on-wait-error", "ticket": name, "error": repr(exc)})
