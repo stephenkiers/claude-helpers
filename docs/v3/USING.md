@@ -95,8 +95,9 @@ The limit is the first of these that is set:
 4. 1.
 
 The check-queue state directory (`check-queue/` under the config home, or `$CLAUDE_CHECK_QUEUE_DIR` when set) follows the
-same config home. So a shell that sets `FLOW3_HOME` without `FLOW3_CONFIG_HOME` gets a different queue directory and a
-different per-repo file location from a shell that does not. Waiters already in the old directory at upgrade are not seen
+same config home. So a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor,
+for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a different queue directory and a different per-repo file
+location from a shell that does not. Waiters already in the old directory at upgrade are not seen
 by the new one and fail open.
 
 If `flow.yaml` and the file both set a value and they disagree, `flow.yaml` wins, and `doctor` prints a note saying so.

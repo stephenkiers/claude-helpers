@@ -335,7 +335,7 @@ If this session restarts: read this file first, then continue from the first uni
     holding `{"check": {"max_concurrent": N}}`, where the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers`
     beside `$FLOW3_HOME` (`$FLOW3_HOME/../claude-helpers`, when `FLOW3_HOME` is set), else `~/.claude/claude-helpers`.
     `check-queue.py limit [N]` reads and writes it. The check-queue state directory follows the same config home, so
-    FLOW3_HOME users get a new queue directory: waiters already in the old directory at upgrade fail open.
+    a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor, for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a new queue directory: waiters already in the old directory at upgrade fail open.
     An explicit `--max` or caller-supplied limit is recorded on the ticket as 'override'.
     Why the file exists: `flow.yaml` is only read when the repo has one, and a valid `flow.yaml` must carry
     `check.full` (`scripts/flow3/repoconfig.py` l187), so a repo that wants a limit and no flow3 config could not
