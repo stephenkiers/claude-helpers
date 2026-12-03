@@ -913,23 +913,25 @@ h.test_result("protected: a file outside `allowed` counts and is removed",
 w1 = Box("short4")
 w1.script([{"mode": "max_turns", "write_files": {"src/a.py": "p1\n"}},
            {"mode": "max_turns", "write_files": {"src/b.py": "p2\n"}},
-           {"mode": "max_turns", "write_files": {"src/c.py": "p3\n"}}])
+           {"mode": "max_turns", "write_files": {"src/c.py": "p3\n"}},
+           {"mode": "max_turns", "write_files": {"src/d.py": "p4\n"}}])
 stop = expect_stop(lambda: heal.write_call(w1.ctx, work_spec(w1), ["src/"], [], "unit 4"), "implement")
 h.test_result("unit-shortfall: progress on every launch names the count and the last model",
-              isinstance(stop, heal.UnitUnfinished) and len(w1.launches()) == 3
-              and "ran out of turns 3 times (last attempt on haiku)" in stop.reason, str(stop))
+              isinstance(stop, heal.UnitUnfinished) and len(w1.launches()) == 4
+              and "ran out of turns 4 times (last attempt on haiku)" in stop.reason, str(stop))
 
 e1 = Box("edit-exist", files={"src/a.py": "a\n", "src/b.py": "b\n"})
 e1_since = e1.head()
 e1.script([{"mode": "max_turns", "write_files": {"src/a.py": "p1\n"}},
            {"mode": "max_turns", "write_files": {"src/a.py": "p2\n"}},
-           {"mode": "max_turns", "write_files": {"src/a.py": "p3\n"}}])
+           {"mode": "max_turns", "write_files": {"src/a.py": "p3\n"}},
+           {"mode": "max_turns", "write_files": {"src/a.py": "p4\n"}}])
 stop = expect_stop(lambda: heal.write_call(e1.ctx, work_spec(e1), ["src/a.py", "src/b.py"], [], "unit e1"),
                    "implement")
 e1_lines = e1.launches()
 h.test_result("unit-shortfall: an existing file the unit edited is written, the untouched one is still missing",
               isinstance(stop, heal.UnitUnfinished) and stop.remaining == ["src/b.py"]
-              and "1 of 2 files written" in stop.reason and len(e1_lines) == 3
+              and "1 of 2 files written" in stop.reason and len(e1_lines) == 4
               and "Already written: src/a.py." in e1_lines[1]["prompt"]
               and "Still missing: src/b.py." in e1_lines[1]["prompt"], str(stop))
 h.test_result("unit-shortfall: a directory unit's remaining says it is not enumerable, never empty",
