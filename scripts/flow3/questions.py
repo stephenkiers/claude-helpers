@@ -599,6 +599,87 @@ def proposal_text(proposal: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> None:
+    """Record an accepted fact or proposal as an addendum to the plan's interfaces. Re-answering replaces it."""
+    d = ctx.flow.data("plan")
+    plan = d.get("plan")
+    if not isinstance(plan, dict):
+        return
+    qid = str(card.get("id") or "")
+    key = "%s:%s" % (stage, qid)
+    entry = {"name": str(card.get("decision") or "")[:80], "signature": answer.text, "file": "",
+             "addendum": {"stage": stage, "question_id": qid, "key": key}}
+    items = plan.get("interfaces")
+    if not isinstance(items, list):
+        items = []
+    for i, item in enumerate(items):
+        if isinstance(item, dict) and isinstance(item.get("addendum"), dict) and item["addendum"].get("key") == key:
+            items[i] = entry
+            break
+    else:
+        items.append(entry)
+    plan["interfaces"] = items
+    ctx.flow.set_data("plan", d)
+
+
+_AMEND_OPTIONS = ("accept", "accept_changes", "provide")
+_FIXED_TEXT = {
+    "leave_untested": "Do not write a test for this; leave it out of the spec tests.",
+    "revisit_plan": "Stop: the human asked to revisit the plan.",
+}
+_FOUND_PREFIX = {"Found in the ticket body": "ticket_body", "Found in the comment": "comment",
+                 "Found in the plan": "plan"}
+
+
+def _settled_from(answer: Answer) -> str:
+    """The outside source a scout-settled fact was found in ("" for the repo or any other answer)."""
+    reason = str(answer.reason or "")
+    for prefix, src in _FOUND_PREFIX.items():
+        if reason.startswith(prefix):
+            return src
+    return ""
+
+
+def _settle_fact_choices(cards: Dict[str, Dict[str, Any]], placed: Dict[str, Dict[str, str]],
+                         unplaced: List[str]) -> None:
+    """Turn the human's choice on each proposal card into the text the asking step will receive."""
+    for cid in list(placed):
+        card = cards[cid]
+        if not card.get("from_fact"):
+            continue
+        oid = placed[cid]["option_id"]
+        proposal = card.get("proposal") if isinstance(card.get("proposal"), dict) else None
+        if oid == "accept":
+            if proposal is not None:
+                placed[cid]["text"] = proposal_text(proposal)
+        elif oid in ("accept_changes", "provide"):
+            label = next((str(o.get("label") or "") for o in card.get("options") or [] if o.get("id") == oid), "")
+            change = placed[cid]["text"].strip()
+            if not change or change == label:
+                del placed[cid]
+                unplaced.append("%s: %s needs your changes in words" % (cid, label))
+                continue
+            if proposal is not None:
+                placed[cid]["text"] = proposal_text(proposal) + "\nChanges from you: " + change
+            else:
+                placed[cid]["text"] = change
+        elif oid in _FIXED_TEXT:
+            placed[cid]["text"] = _FIXED_TEXT[oid]
+
+
+def revisit_requested(answers: Dict[str, Answer]) -> Optional[Answer]:
+    """The first answer that asks to stop and revisit the plan, or None."""
+    for answer in answers.values():
+        if answer.option_id == "revisit_plan":
+            return answer
+    return None
+
+
+def left_untested(answers: Dict[str, Answer]) -> List[Answer]:
+    """The answers that leave a behaviour out of the spec tests."""
+    return [a for a in answers.values() if a.option_id == "leave_untested"]
+
+
 def _verdict(ctx: Ctx, q: Dict[str, Any], text: str) -> Dict[str, Any]:
     qid = str(q["id"])
     prompt = prompts.render("principle_resolver", principles=text,
@@ -817,6 +898,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
                        evidence="; ".join("%s: %s" % (i["id"], ", ".join(i["missing"])) for i in incomplete))
 
     auto: Dict[str, Answer] = {}
+    settled_outside: List[Tuple[Answer, str]] = []
     for o in outcomes:
         if o.answer is None:
             continue
@@ -824,6 +906,10 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         _record(ctx, stage, card, o.answer)
         _journal_auto(ctx, card, o.answer)
         auto[o.answer.question_id] = o.answer
+        src = _settled_from(o.answer) if propose and o.answer.source == "fact" else ""
+        if src:
+            amend_plan_interfaces(ctx, stage, card, o.answer)
+            settled_outside.append((o.answer, src))
     human_cards = list(cards.values())
     for o in waiting:
         if o.proposal is not None:
@@ -834,6 +920,9 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         _save_batch(ctx.flow, batch)
         record.journal(ctx.flow, "Waiting for you at %s: %s." % (
             stage, ", ".join("%s (%s)" % (c["id"], c["kind"]) for c in human_cards)))
+    else:
+        for answer, src in settled_outside:
+            record.journal(ctx.flow, "Settled without you: %s (%s): %s" % (answer.question_id, src, answer.text))
     return auto, human_cards
 
 
@@ -1008,6 +1097,7 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         placed, unplaced = _interpret_items(out, cards)
         directions = [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
 
+    _settle_fact_choices(cards, placed, unplaced)
     answered: List[str] = []
     stage = str(batch.get("stage") or "")
     for cid, p in placed.items():
@@ -1017,6 +1107,9 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         card["answer"] = dataclasses.asdict(answer)
         _record(ctx, stage, card, answer)
         record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
+        if card.get("from_fact") and answer.option_id in _AMEND_OPTIONS:
+            amend_plan_interfaces(ctx, stage, card, answer)
+            ctx.flow.event("proposal_answered", stage=stage, question=cid, option=answer.option_id)
         answered.append(cid)
     for d in directions:
         voice.say(flow, d, source="reply")

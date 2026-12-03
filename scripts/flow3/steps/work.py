@@ -46,8 +46,18 @@ def interfaces_text(plan: Dict[str, Any]) -> str:
         if not isinstance(item, dict):
             continue
         where = " (in %s)" % item["file"] if item.get("file") else ""
-        rows.append("- %s: %s%s" % (item.get("name"), item.get("signature"), where))
+        addendum = item.get("addendum")
+        added = ""
+        if isinstance(addendum, dict):
+            added = " (added at %s, question %s)" % (addendum.get("stage"), addendum.get("question_id"))
+        rows.append("- %s: %s%s%s" % (item.get("name"), item.get("signature"), where, added))
     return "\n".join(rows) if rows else "(none)"
+
+
+def plan_of(ctx: Ctx) -> Dict[str, Any]:
+    """The flow's stored plan dict, or {} when there is none."""
+    plan = ctx.flow.data("plan").get("plan")
+    return plan if isinstance(plan, dict) else {}
 
 
 def worker_spec(ctx: Ctx, role: str, prompt: str, label: str, model: Optional[str] = None,
