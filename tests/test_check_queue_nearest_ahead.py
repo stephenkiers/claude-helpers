@@ -144,16 +144,20 @@ h.test_result("_grant_self with limit 2 returns 'wait' for the waiter behind the
 h.test_result("_grant_self did not write a grant for the waiter at limit 2",
               "granted" not in check_queue._read_tickets(queue_dir)[2])
 
-# Contrast on a copy of the same state: with fallback 1 and limit 1 the legacy tickets are sized
-# differently, so the waiter is granted. If _grant_self dropped its limit argument, the limit-2 case
-# above would be sized with DEFAULT_LIMIT (1) and grant the waiter early, failing the test.
+# Contrast on a copy of the same state with the waiter's limit raised to 3: with fallback 3 and
+# limit 3 both legacy tickets still run (2 < 3), so the waiter is granted. The limit-2 case above
+# is not granted, so the limit argument is what decides.
 contrast_dir = TMP / "legacy-contrast"
 shutil.copytree(queue_dir, contrast_dir)
-h.test_result("next_to_grant with fallback 1 and limit 1 grants the waiter (contrast)",
-              check_queue.next_to_grant(check_queue._read_tickets(contrast_dir), 1, fallback_limit=1)
+waiter_file = contrast_dir / "0000000003.json"
+waiter_body = json.loads(waiter_file.read_text())
+waiter_body["limit"] = 3
+waiter_file.write_text(json.dumps(waiter_body))
+h.test_result("next_to_grant with fallback 3 and limit 3 grants the waiter (contrast)",
+              check_queue.next_to_grant(check_queue._read_tickets(contrast_dir), 3, fallback_limit=3)
               == "0000000003.json")
-h.test_result("_grant_self with limit 1 grants the waiter (contrast, differs from limit 2)",
-              check_queue._grant_self(contrast_dir, "0000000003.json", 1, False) == "granted")
+h.test_result("_grant_self with limit 3 grants the waiter (contrast, differs from limit 2)",
+              check_queue._grant_self(contrast_dir, "0000000003.json", 3, False) == "granted")
 
 # _report_wait with a two-argument (legacy) on_wait callback.
 def make_wait_dir(name):
