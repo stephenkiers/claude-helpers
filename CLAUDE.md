@@ -8,7 +8,7 @@ philosophy and [docs/adr/](docs/adr/) for the design decisions behind it.
 
 ## Setup (new machine or re-sync)
 
-**Precondition:** `install.sh` now checks for Python 3.8+ (required by `scripts/workflow/`); it will fail loudly and early if python3 is missing or too old.
+**Precondition:** `install.sh` now checks for Python 3.10+ (required by `scripts/workflow/`); it will fail loudly and early if python3 is missing or too old.
 
 Run `/setup-local` in this repo (or `./install.sh` for the no-Claude path). It is idempotent — safe to
 re-run any time. Both refuse to run from a linked worktree (`~/.claude` links must point at the main worktree) unless `--from-worktree` is passed.
@@ -53,7 +53,7 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   `scripts/flow-verify-receipt.py`, `scripts/review-ruling.py`, `scripts/unit-sizing.py`,
   `scripts/unit-progress.py`, `scripts/flow-render-questions.py`, `scripts/flow_driver/`, `scripts/flow3/`, `scripts/test-cleanup-check.py`, `scripts/test-change-check.py`, and `scripts/wait-files.py`. Requires
   `pip install -r requirements-dev.txt` to get `mypy==1.16.1`. Type-checks the workflow CLI layer
-  and all its dependencies at signature level, targeting Python 3.8+. `flow-verify-receipt.py` also
+  and all its dependencies at signature level, targeting Python 3.10+. `flow-verify-receipt.py` also
   opts into `strict-equality` with an inline `# mypy: strict-equality`.
 - `just test` — `python3 tests/run_all.py`, the existing custom test runner. It runs suites in parallel
   (`--jobs`, default: CPU count; `just test` takes no flag, so pass it directly for a serial run), and

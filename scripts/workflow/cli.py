@@ -120,10 +120,10 @@ def _run_apply(apply_fn: Callable[[str], Tuple[Any, Any]], plan_json: str) -> No
 
 
 def main() -> None:
-    # Runtime guard: scripts/workflow/ requires python3 3.8+
-    if sys.version_info < (3, 8):
+    # Runtime guard: scripts/workflow/ requires python3 3.10+
+    if sys.version_info < (3, 10):
         print(
-            "Error: Python 3.8 or later is required by scripts/workflow/ "
+            "Error: Python 3.10 or later is required by scripts/workflow/ "
             "(used by /track-and-start, /shipit, /cleanup, /merge-and-cleanup).",
             file=sys.stderr
         )
