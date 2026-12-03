@@ -742,14 +742,11 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
         card = _take_model_fields(m, by_panel[qid]) if qid in by_panel else dict(m)
         missing = questions.card_missing(questions.build_card(ctx, "plan", card))
         if missing:
-            # The post-round card is not showable: keep the card as it was before the round, and say why.
-            original = next(q for q in split_qs if str(q.get("id")) == qid)
-            card = {k: v for k, v in original.items() if k != "panel"}
-            record.journal(ctx.flow, "Rebuttal round %d: question %s kept its card from before the round; the "
-                           "post-round card lacked %s." % (number, qid, ", ".join(missing)))
+            # The post-round card is stored as it is: the repair call in _settle completes it, and re-entry
+            # keeps the post-round views instead of repeating the round.
+            record.journal(ctx.flow, "Rebuttal round %d: question %s's post-round card lacks %s; it goes to repair."
+                           % (number, qid, ", ".join(missing)))
         _store_final(rb, m, card)
-        if missing:
-            continue
         for v in m["expert_views"]:
             if v.get("stance") == "moved" and str(v.get("expert")) not in moved:
                 moved.append(str(v.get("expert")))
