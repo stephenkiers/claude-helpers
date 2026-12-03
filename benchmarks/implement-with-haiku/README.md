@@ -52,10 +52,10 @@ The `before` batch uses a SHA that contains this PR's stage markers, so "before"
 What `run` does, under the benchmark lock (`~/.claude/bench/bench.lock`), once per run and sequentially:
 
 1. Verifies the fixture (plan SHA-256, base SHA) and that `proposals.json` is committed.
-2. Creates a fresh detached worktree of this repository at `base_sha` in a temporary directory, writes `.claude/repo-cache.json` and `.claude/project.yaml` from `target_config`, and copies `plan.md` next to the worktree.
+2. Creates a fresh worktree of this repository at `base_sha` on its own throwaway `bench-run-*` branch (`/implement-with-haiku` refuses a detached HEAD) in a temporary directory, writes `.claude/repo-cache.json` and `.claude/project.yaml` from `target_config`, and copies `plan.md` next to the worktree.
 3. Records the byte size of the telemetry log, then runs `claude -p "/implement-with-haiku <plan>"` with the flags below, with the worktree as its working directory, and times it with a monotonic clock. That elapsed time is the record's `wall_seconds`, the run's total.
 4. Reads only the telemetry lines appended during the run, finds the `implement-with-haiku` `command.begin` whose `cwd` is the worktree, and sums the `elapsed_seconds` of its `stage.end` events per stage into `stages`. Stages can overlap, so their sum is not a total.
-5. Writes the record, then removes the worktree, even if the run failed.
+5. Writes the record, then removes the worktree and deletes every local branch created during the run (the throwaway branch and any the command made), even if the run failed. Run the benchmark from a dedicated clone: a branch you create there by hand during a run is deleted too.
 
 A run is invalid (written with `valid: false` and its `invalid_reasons`) if any of its stages ended swept or interrupted, if it has no `command.begin` in the worktree, if `claude` exited non-zero or reported an error, if the command did not end with `success`, if a targeted stage is missing, or if the unit count is unknown or differs from `expected_units`. The unit count is the last `UNITS: <n>` line in the command's final message, or else the `[<n> units ...]` count on the summary's `Round 1 (implement):` timing line; when neither is present, `units` is `null` and the run is invalid. `run` exits non-zero if any run was invalid. Metrics nothing measures yet (`tool_calls`, `ledger_calls`, `serial_test_loop_seconds`, `judge_opus_count`) are recorded as `null`.
 

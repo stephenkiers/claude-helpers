@@ -619,6 +619,11 @@ class FakeClaude:
             self.problems.append("plan not copied")
         if not (wt / "README").exists():
             self.problems.append("worktree not at base_sha")
+        head = subprocess.run(["git", "-C", str(wt), "symbolic-ref", "-q", "HEAD"], capture_output=True, text=True)
+        if head.returncode != 0:
+            self.problems.append("worktree is on a detached HEAD")
+        # The real command makes its own feature branch; the runner must delete it afterwards.
+        subprocess.run(["git", "-C", str(wt), "switch", "-q", "-c", "bench-sample-impl"], check=True)
         cid = f"cmd-{n}"
         lines = [_ev("command.begin", cid, command="implement-with-haiku", cwd=str(wt))]
         lines += [_ev("stage.end", cid, **e) for e in self.stage_events]
@@ -673,6 +678,12 @@ def test_run_batch_end_to_end_with_fake_claude():
         ).stdout
         if listed.count("worktree ") != 1:
             return False, f"temporary worktrees left registered: {listed}"
+        branches = subprocess.run(
+            ["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+            capture_output=True, text=True, check=True,
+        ).stdout.split()
+        if len(branches) != 1:
+            return False, f"branches created during the runs were left behind: {branches}"
         try:
             mod.run_batch(
                 repo=repo, fixture_dir=fixture_dir, batch="before", runs=1, out_dir=out,

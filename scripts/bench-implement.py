@@ -3,7 +3,7 @@
 Unattended sequential benchmark runner for /implement-with-haiku.
 
 Each run executes `claude -p "/implement-with-haiku <plan>"` in a fresh
-detached worktree at the fixture's base SHA, times it with a monotonic clock
+worktree on its own throwaway branch at the fixture's base SHA, times it with a monotonic clock
 (wall_seconds, the total), and reads per-stage timing from the telemetry
 events appended during the run. Two runs per side (before/after).
 
@@ -518,6 +518,15 @@ def _utc_now() -> str:
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
+def _local_branches(repo: Path) -> Set[str]:
+    """The names of the repo's local branches (refs/heads)."""
+    out = subprocess.run(
+        ["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return {line for line in out.splitlines() if line}
+
+
 def run_once(
     *,
     repo: Path,
@@ -530,10 +539,13 @@ def run_once(
     runner: Runner = subprocess.run,
     required_stages: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Run /implement-with-haiku once in a fresh detached worktree at base_sha; return its record.
+    """Run /implement-with-haiku once in a fresh worktree at base_sha; return its record.
 
-    The worktree and the copied plan live in a new temp directory that is
-    removed afterwards, even on failure. runner is called once, for claude,
+    The worktree is on its own throwaway branch (the command refuses a
+    detached HEAD). The worktree and the copied plan live in a new temp
+    directory that is removed afterwards, even on failure, and every local
+    branch created during the run (the throwaway branch and any branch the
+    command made) is deleted, so runs never see each other's branches. runner is called once, for claude,
     with an argument list, cwd=<worktree>, capture_output and text.
     """
     base_sha = fixture["base_sha"]
@@ -541,9 +553,11 @@ def run_once(
     root = Path(tempfile.mkdtemp(prefix="bench-implement-")).resolve()
     worktree = root / "worktree"
     plan_path = root / "plan.md"
+    run_branch = "bench-run-" + root.name[len("bench-implement-"):]
+    branches_before = _local_branches(repo)
     added = False
     try:
-        _git(repo, ["worktree", "add", "--detach", str(worktree), base_sha])
+        _git(repo, ["worktree", "add", "-b", run_branch, str(worktree), base_sha])
         added = True
         claude_dir = worktree / ".claude"
         claude_dir.mkdir(exist_ok=True)
@@ -595,6 +609,19 @@ def run_once(
                 check=False,
             )
         shutil.rmtree(str(root), ignore_errors=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "prune"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        for branch in sorted(_local_branches(repo) - branches_before):
+            subprocess.run(
+                ["git", "-C", str(repo), "branch", "-D", branch],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
 
 
 def run_batch(
