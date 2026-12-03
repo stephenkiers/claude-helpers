@@ -339,6 +339,28 @@ If this session restarts: read this file first, then continue from the first uni
     exact line to run, and a human who knows the repo writes the command faster than a model guesses
     it. Known limits: the one-command form allows no fit check (doctor prints a note); a name filter
     that matches nothing exits green in cargo; a saved command is not run until `doctor --checks`.
+53. **Fact questions are settled from sources, else a proposal card; the accepted shape goes into the
+    plan (2026-12-02, from the human, ticket #613).** Amends PLAN §6 rule 1 (the old rule was "a fact is
+    never asked"). Each choice:
+    - Order: the repo first, then the ticket body and its comments, then the plan. Each answer cites its
+      source (`repo`, `ticket_body`, `comment` or `plan`) and a quote; `verify_quote` checks the quote
+      against that source, and a non-matching quote is not an answer. A fact none of these settle is not
+      a plain question: it becomes a proposal card.
+    - Proposal card: a design decision defined nowhere is shown as a card with the options accept, accept
+      with changes (needs text), and the third option, leave untested or revisit plan. The card is always
+      shown as a card, at any trust level.
+    - Third options: `leave_untested` at `spec_tests`; `revisit_plan` at `implement` and `fix`. Proposals
+      apply to `spec_tests`, `implement` and `fix`.
+    - Risk: every `spec_tests` card offering `leave_untested` is kind `risk`, including the degraded one.
+    - Degraded: a proposer failure gives a labelled degraded card and a `proposal_failed` event, not a stop.
+    - Accepted shapes: go into the plan's interfaces as a marked addendum, each item ending
+      "(added at <stage>, question <id>)". The addendum is rendered for the test author, the implementer,
+      the fixers, the reviewers and triage.
+    - Ticket shapes: any field name, flag name or message wording the ticket spells out is copied word
+      for word into `interfaces`, citing the ticket or comment. The plan synthesis and auditor prompts
+      require this. The auditor reports a missing one as a `plan_gap`. Reason: the test author sees only
+      `interfaces` and `test_spec`, so a shape left out there is never tested.
+    - Events: `fact_settled`, `proposal_shown`, `proposal_failed`, `proposal_answered`.
 
 ## Spend (notional USD, real model calls)
 

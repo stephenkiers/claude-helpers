@@ -173,7 +173,15 @@ Steps do not ask the human. They return `questions[]` in their output, each with
 
 The resolver handles each question in this order and records every outcome:
 
-1. **Fact:** a scout call checks it and answers. A fact is never asked.
+1. **Fact:** settled in this order: the repo first; then the ticket body and its comments; then the plan.
+   Each answer cites its source (`repo`, `ticket_body`, `comment` or `plan`) and a quote, and the driver
+   checks the quote with `verify_quote` against that source; an answer whose quote does not match is not
+   an answer. A fact the repo, the ticket and comments, and the plan do not settle is not asked as a plain
+   question. It is a design decision shown as a **proposal card**: accept, accept with changes, or leave
+   untested (at `spec_tests`) or revisit plan (at `implement` and `fix`). That card is always shown, at
+   any trust level. A proposer that fails gives a labelled degraded card and a `proposal_failed` event, not a stop.
+   A shape the ticket spells out (field names, flag names, message wording) is copied word for word into
+   the plan's `interfaces`, citing the ticket or comment; the plan synthesis and auditor prompts require it.
 2. **Driver:** some questions are the driver's own bookkeeping (which unit owns a file, what runs first,
    a tool a worker lacks). The driver settles these by its rules and never shows them.
 3. **Principle (only at `questions.trust: normal`):** one call reads the principles files and the
@@ -564,7 +572,7 @@ judge call classifies each edit from the diff; when unsure it must say "weakens"
 |---|---|---|
 | Needed the human (product behaviour, privacy and retention, security posture, scope reach, data architecture) | 36% | Asked, batched, with context. |
 | A principle would have answered it | 53% | Resolver step 2, or step 3 when no principle exists yet. |
-| A checkable fact or a rubber-stamp confirmation | 7% | Resolver step 1. Never asked. |
+| A checkable fact or a rubber-stamp confirmation | 7% | Resolver step 1. Settled from the repo, the ticket and comments, or the plan; otherwise a proposal card. |
 | Test-edit approvals and other | 4% | The rule above. |
 
 The human picked the recommended or first-listed option 75 to 85% of the time and explicitly
