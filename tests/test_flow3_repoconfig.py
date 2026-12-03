@@ -53,6 +53,7 @@ import json  # noqa: E402
 
 from scripts.flow3 import config, repoconfig  # noqa: E402
 from scripts.flow3.repoconfig import ConfigError  # noqa: E402
+from scripts.workflow import check_queue, repo_identity  # noqa: E402
 
 h = Harness("Flow v3 repoconfig")
 
@@ -247,7 +248,9 @@ h.test_result("check.base defaults to false and parses true",
               repoconfig.load(green).check_base is False)
 h.test_result("doctor notes the default limit 1 when check.max_concurrent is unset",
               any(x == "note check limit is 1 (from default)" for x in rep.lines)
-              and not any("check.max_concurrent is" in x for x in rep.lines), str(rep.lines))
+              and not any("check.max_concurrent is" in x for x in rep.lines)
+              and ("note per-repo limit file: %s (not present)" % check_queue.repo_limit_file(green)) in rep.lines,
+              str(rep.lines))
 cap = green / ".claude" / "flow.yaml"
 cap.write_text(cap.read_text().replace("  full:", "  max_concurrent: 2\n  full:"))
 sh(["git", "add", "-A"], green)
@@ -621,6 +624,107 @@ except ConfigError as e:
     msg = str(e)
 h.test_result("a quoted {files} in a one-command check.tests is refused, naming {files}",
               msg == "check.tests: remove the quotes around {files}; the driver quotes the paths itself", msg)
+
+
+# -- doctor limit notes for each source, the subdirectory lookup, and the per-repo file's error paths --
+def limit_repo(name, origin=True):
+    """A repo with a green flow.yaml on main. With origin=False it has no remote at all."""
+    if origin:
+        repo, _ = make_repo(name, {"ok.txt": "yes\n"})
+    else:
+        repo = TMP / name
+        repo.mkdir()
+        sh(["git", "init", "-q", "-b", "main", str(repo)], TMP)
+        sh(["git", "config", "user.name", "t"], repo)
+        sh(["git", "config", "user.email", "t@example.invalid"], repo)
+        (repo / "ok.txt").write_text("yes\n")
+        sh(["git", "add", "-A"], repo)
+        sh(["git", "commit", "-q", "-m", "init"], repo)
+    (repo / ".claude").mkdir(exist_ok=True)
+    (repo / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "test -f ok.txt && echo green"\n')
+    sh(["git", "add", "-A"], repo)
+    sh(["git", "commit", "-q", "-m", "cfg"], repo)
+    if origin:
+        sh(["git", "push", "-q", "origin", "main"], repo)
+    return repo
+
+
+fc = limit_repo("filecap")
+path3 = check_queue.write_repo_limit(fc, 3)
+rep = repoconfig.doctor(fc)
+h.test_result("doctor names a per-repo file of 3 as the source when flow.yaml sets no limit",
+              rep.ok and ("note check limit is 3 (from repo-file %s)" % path3) in rep.lines
+              and not any("check.max_concurrent is" in x for x in rep.lines), "\n".join(rep.lines))
+sub = fc / "deep" / "er"
+sub.mkdir(parents=True)
+r = check_queue.resolve_limit(sub)
+h.test_result("resolve_limit from a subdirectory finds the repo's per-repo file",
+              r.value == 3 and r.source == "repo-file", str(r))
+os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
+try:
+    rep = repoconfig.doctor(fc)
+finally:
+    del os.environ["CLAUDE_CHECK_MAX_CONCURRENT"]
+h.test_result("doctor gives the opted-out note for env 0 and says the env overrides the others",
+              rep.ok and "note check limit is 0 (from env): opted out, checks run without queueing" in rep.lines
+              and "note CLAUDE_CHECK_MAX_CONCURRENT overrides flow.yaml and the per-repo file" in rep.lines,
+              "\n".join(rep.lines))
+
+fz = limit_repo("filezero")
+path0 = check_queue.write_repo_limit(fz, 0)
+rep = repoconfig.doctor(fz)
+h.test_result("a 0 in the per-repo file gets the opted-out note naming the file",
+              rep.ok and ("note check limit is 0 (from repo-file %s): opted out, checks run without queueing"
+                          % path0) in rep.lines, "\n".join(rep.lines))
+
+nf = limit_repo("nofile")
+expect_nf = check_queue.repo_limit_file(nf)
+rep = repoconfig.doctor(nf)
+h.test_result("doctor says the per-repo file is not present when the repo has none",
+              expect_nf is not None and not expect_nf.exists() and rep.ok
+              and ("note per-repo limit file: %s (not present)" % expect_nf) in rep.lines, "\n".join(rep.lines))
+
+nor = limit_repo("noorigin", origin=False)
+rep = repoconfig.doctor(nor)
+h.test_result("doctor says the per-repo file is none when the repo has no origin remote",
+              rep.ok and "note per-repo limit file: none (no origin remote)" in rep.lines
+              and "note check limit is 1 (from default)" in rep.lines, "\n".join(rep.lines))
+
+bad_repo = limit_repo("badfile")
+bad_path = check_queue.repo_limit_file(bad_repo)
+bad_path.parent.mkdir(parents=True, exist_ok=True)
+bad_path.write_bytes(b"\xff\xfe\x00 not utf8")
+try:
+    check_queue.write_repo_limit(bad_repo, 2)
+    msg = ""
+except ValueError as e:
+    msg = str(e)
+h.test_result("write_repo_limit refuses an undecodable per-repo file and leaves it untouched",
+              "cannot read" in msg and bad_path.read_bytes() == b"\xff\xfe\x00 not utf8", msg)
+
+dir_repo = limit_repo("dirfile")
+dir_path = check_queue.repo_limit_file(dir_repo)
+dir_path.mkdir(parents=True)
+try:
+    check_queue.write_repo_limit(dir_repo, 2)
+    msg = ""
+except ValueError as e:
+    msg = str(e)
+h.test_result("write_repo_limit turns an OS error reading the per-repo file into a ValueError",
+              "cannot read" in msg and dir_path.is_dir(), msg)
+
+cred = make_repo("credrepo", {"ok.txt": "yes\n"})[0]
+for url, want_key in (("git@github.com:acme/widgets.git", "acme.widgets"),
+                      ("https://user:tok123@github.com/acme/w.git", "acme.w"),
+                      ("https://x-token:tok456@github.com/acme/v.git/", "acme.v")):
+    sh(["git", "remote", "set-url", "origin", url], cred)
+    stripped = repo_identity._origin_url(cred)
+    h.test_result("origin URL %s: no credentials kept and the key is %s" % (url.split("@")[0][:12], want_key),
+                  repo_identity.repo_key(cred) == want_key and "tok" not in stripped and "git@" not in stripped
+                  and "user:" not in stripped, stripped)
+sh(["git", "remote", "set-url", "origin", "/srv/a@host/repo"], cred)
+h.test_result("a local-path origin with an @ is kept as written",
+              "/srv/a@host/repo" in repo_identity._origin_url(cred), repo_identity._origin_url(cred))
 
 
 h.summarize_and_exit()
