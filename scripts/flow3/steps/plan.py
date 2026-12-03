@@ -923,7 +923,6 @@ def _rebuttal_text(rb: Dict[str, Any]) -> str:
         return "No question was split; no rebuttal calls."
     lines: List[str] = []
     for n, r in enumerate(rounds, 1):
-        answers = r.get("answers") or {}
         failed = r.get("failed") or {}
         skipped = sum(1 for why in failed.values() if _is_skip(why))
         made = _charged(r)
