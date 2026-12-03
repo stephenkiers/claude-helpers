@@ -392,6 +392,30 @@ def parse_claude_output(stdout: str) -> Dict[str, Any]:
     return info
 
 
+def units_from_commits(worktree: Path, base_sha: str) -> Optional[int]:
+    """Count distinct `Unit-Id:` trailers on the worktree's commits since base_sha, or None.
+
+    The command commits each round-1 unit with a `Unit-Id: <id>` trailer, so this
+    count does not depend on how the model words its final summary. None when
+    git fails or no commit carries the trailer.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(worktree), "log", "--format=%(trailers:key=Unit-Id,valueonly)",
+         f"{base_sha}..HEAD"],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    ids = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+    return len(ids) or None
+
+
+def units_from_result_line(text: Optional[str]) -> Optional[int]:
+    """The last `UNITS: <n>` receipt line in the final message, or None."""
+    matches = UNITS_LINE.findall(text or "")
+    return int(matches[-1]) if matches else None
+
+
 def units_from_result(text: Optional[str]) -> Optional[int]:
     """Return the unit count from the command's final message, or None.
 
@@ -583,6 +607,11 @@ def run_once(
         summary = summarize_run_telemetry(read_new_events(telemetry_log, offset), worktree)
         claude_info = parse_claude_output(result.stdout)
         outcome = determine_outcome(result.returncode, claude_info["is_error"], summary["command_status"])
+        units = units_from_result_line(claude_info["result"])
+        if units is None:
+            units = units_from_commits(worktree, base_sha)
+        if units is None:
+            units = units_from_result(claude_info["result"])
         return build_run_record(
             batch=batch,
             run_index=run_index,
@@ -594,7 +623,7 @@ def run_once(
             ended_at=ended_at,
             wall_seconds=wall_seconds,
             outcome=outcome,
-            units=units_from_result(claude_info["result"]),
+            units=units,
             stages=summary["stages"],
             claude_command=command,
             claude_exit_code=result.returncode,

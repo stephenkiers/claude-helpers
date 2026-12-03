@@ -627,6 +627,12 @@ class FakeClaude:
             self.problems.append("worktree is on a detached HEAD")
         # The real command makes its own feature branch; the runner must delete it afterwards.
         subprocess.run(["git", "-C", str(wt), "switch", "-q", "-c", "bench-sample-impl"], check=True)
+        # Like the real command: one commit per round-1 unit with a Unit-Id trailer, and a
+        # prose-only final message, so the runner must take the count from the commits.
+        for unit in ("unit-1", "unit-2", "unit-3"):
+            (wt / f"{unit}.txt").write_text(unit + "\n")
+            _git(wt, "add", f"{unit}.txt")
+            _git(wt, "commit", "-q", "-m", f"{unit}\n\nUnit-Id: {unit}")
         cid = f"cmd-{n}"
         lines = [_ev("command.begin", cid, command="implement-with-haiku", cwd=str(wt))]
         lines += [_ev("stage.end", cid, **e) for e in self.stage_events]
@@ -634,7 +640,7 @@ class FakeClaude:
         with open(self.log, "a") as f:
             for line in lines:
                 f.write(json.dumps(line) + "\n")
-        stdout = json.dumps({"is_error": False, "result": "done\nUNITS: 3\n", "session_id": f"sess-{n}"})
+        stdout = json.dumps({"is_error": False, "result": "Done: three parallel units applied.", "session_id": f"sess-{n}"})
         return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
 
 
@@ -697,6 +703,32 @@ def test_run_batch_end_to_end_with_fake_claude():
                 return False, f"unexpected error on rerun: {e}"
         else:
             return False, "run_batch overwrote existing run records"
+    return True, ""
+
+
+def test_units_from_commits_counts_distinct_unit_id_trailers():
+    """units_from_commits counts distinct Unit-Id trailers since base; None when there are none."""
+    import tempfile
+    mod = _load_bench_module()
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d)
+        _git(repo, "init", "-q")
+        (repo / "f").write_text("0\n")
+        _git(repo, "add", "f")
+        _git(repo, "commit", "-q", "-m", "base")
+        base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        if mod.units_from_commits(repo, base) is not None:
+            return False, "no commits since base should give None"
+        for i, msg in enumerate(["u1\n\nUnit-Id: unit-1", "u2\n\nUnit-Id: unit-2",
+                                 "u2 again\n\nUnit-Id: unit-2", "gate fix", "u3\n\nUnit-Id: unit-3"]):
+            (repo / "f").write_text(f"{i + 1}\n")
+            _git(repo, "commit", "-q", "-am", msg)
+        got = mod.units_from_commits(repo, base)
+        if got != 3:
+            return False, f"want 3 distinct Unit-Id trailers, got {got!r}"
+        if mod.units_from_commits(repo, "0" * 40) is not None:
+            return False, "a bad base sha should give None"
     return True, ""
 
 
@@ -773,6 +805,7 @@ if __name__ == "__main__":
             (test_summarize_picks_command_by_cwd_and_sums_stages, "telemetry: command picked by cwd, stages summed"),
             (test_summarize_swept_or_interrupted_stage_is_invalid, "telemetry: swept/interrupted stage is invalid"),
             (test_outcome_and_units_parsing, "claude output, UNITS and outcome parsing"),
+            (test_units_from_commits_counts_distinct_unit_id_trailers, "unit count from Unit-Id trailers"),
             (test_run_batch_end_to_end_with_fake_claude, "run_batch end to end with fake claude"),
             (test_run_batch_swept_stage_record_is_invalid, "run_batch marks swept run invalid"),
             (test_run_cli_rejects_bad_tooling_sha_without_running, "run CLI rejects bad tooling sha"),
