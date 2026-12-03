@@ -117,6 +117,13 @@ def worker_repair(ctx: Ctx, role: str, session: Optional[str], prompt: str, allo
     return repair
 
 
+def check_revisit(answers: Dict[str, Answer]) -> None:
+    """Stop the flow when a human picked the third option, revisit_plan, on a question."""
+    a = questions.revisit_requested(answers)
+    if a is not None:
+        raise FlowStop("implement", "you asked to revisit the plan at question %s" % a.question_id)
+
+
 def _local_repair(qs: List[Dict[str, Any]]) -> Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]:
     """
     A `repair` for the questions this stage builds itself, where no worker session is open to restate them.
@@ -310,6 +317,7 @@ class _Stage:
             return self._after_judge_answers(unit)
         if pend.get("kind") == "worker" and pend.get("unit") == uid:
             answers = questions.take_answers(ctx, STAGE)
+            check_revisit(answers)
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", pend.get("session"), prompt,
                 questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid)
@@ -333,9 +341,10 @@ class _Stage:
                                tried=["answered %d rounds of questions" % (u["asked"] - 1)])
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(
-                ctx, STAGE, qs, owner=self._owner(unit),
+                ctx, STAGE, qs, owner=self._owner(unit), propose=True,
                 repair=worker_repair(ctx, "implementer", result.session_id, prompt, [str(f) for f in unit["files"]],
                                      message, "implement-unit-%s-repair" % uid))
+            check_revisit(auto)
             if cards:
                 d["pending"] = {"kind": "worker", "unit": uid, "session": result.session_id}
                 self.park("waiting_unit")
