@@ -36,6 +36,7 @@ check:
 questions:
   trust: low                # low (default) | normal
   epic_answers: suggest     # suggest (default) | apply | off: see Fleets
+  confirm_plan: true        # true (default) | false
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -95,6 +96,17 @@ names no spec test file (lint or types) goes straight to the code fixer rather t
 `questions.trust` takes `low` (the default) or `normal`. `doctor` prints `note questions.trust is low (default)`
 when the key is unset or set to `low`, or `note questions.trust is normal` when it is set to `normal`. At `normal` a principle or
 the step's recommendation answers a judgment question, as PLAN.md section 6 describes.
+
+`questions.confirm_plan` takes `true` (the default) or `false`. At `true` a plan that needed no answer from you
+still stops once and asks whether the work should start; answer `plan-confirm: continue`, or say what to change
+in your own words and the plan is revised and shown again. Set it with `init --set questions.confirm_plan=false`.
+
+Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
+look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to
+file it, the driver files the issue and the plan record carries its number. The starter principles no longer
+include "smallest change that meets the ticket". A repository whose principles file was written before
+2026-12-03 still has `P-smallest-change` in it: replace it by hand with `P-sibling-fix` ("Fix the same bug in a
+sibling in the same change. Anything wider is a question for the human. Experts never decide scope themselves.").
 
 The fast check runs once after the last unit of implement and once after the fixes, not after every unit;
 `check.per_unit: true` in `flow.yaml` brings the per-unit run back, which is only worth it when the fast check

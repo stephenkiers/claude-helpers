@@ -9,8 +9,11 @@ from typing import Dict, Mapping, Tuple
 
 # role -> default model alias
 MODELS: Dict[str, str] = {
-    "plan_router": "haiku",
+    # Reads the ticket and the whole expert index, states the ticket's impact, and seats the experts.
+    "plan_selector": "sonnet",
     "plan_expert": "sonnet",
+    # Contrarian Carl, after the others: he reads every expert's advice before he writes his own.
+    "plan_carl": "opus",
     "plan_synthesis": "opus",
     "plan_auditor": "sonnet",
     "plan_rebuttal": "sonnet",
@@ -38,8 +41,9 @@ STRONGER: Dict[str, str] = {"haiku": "sonnet", "sonnet": "opus", "opus": "opus"}
 
 # role -> (max_turns, timeout_secs)
 LIMITS: Dict[str, Tuple[int, int]] = {
-    "plan_router": (6, 180),
+    "plan_selector": (8, 300),
     "plan_expert": (30, 900),
+    "plan_carl": (30, 900),
     "plan_synthesis": (30, 1200),
     "plan_auditor": (25, 900),
     # one expert, all of that expert's split questions, per call; a judgement call with no tool use expected.
