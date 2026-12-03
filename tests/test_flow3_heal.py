@@ -799,19 +799,24 @@ u1.script([{"mode": "max_turns", "write_files": partial_files},
 r = heal.write_call(u1.ctx, work_spec(u1), ["src/"], [], "unit 1")
 lines = u1.launches()
 subjects = u1.log_subjects()
-h.test_result("unit-shortfall: max turns keeps partial work, retries on the stronger model, succeeds",
-              r.ok and len(lines) == 2 and lines[0]["model"] == "haiku" and lines[1]["model"] == "sonnet"
-              and lines[1]["resume"] is None and "already committed" in lines[1]["prompt"]
-              and "implement the unit" in lines[1]["prompt"]
+h.test_result("unit-shortfall: max turns with progress continues on the same model, succeeds",
+              r.ok and len(lines) == 2 and lines[0]["model"] == "haiku" and lines[1]["model"] == "haiku"
+              and "already committed" in lines[1]["prompt"]
               and subjects[:2] == ["unit 1", "unit 1 (partial)"] and gitops.changed_files(u1.clone) == []
               and (u1.clone / "src" / "a.py").exists(), "%s %s" % (subjects, [x["model"] for x in lines]))
 
+# Two progress continuations on haiku, then a no-progress attempt escalates to sonnet, which also
+# reaches max turns with no progress and stops `implement`.
 u2 = Box("short2")
 u2.script([{"mode": "max_turns", "write_files": {"src/a.py": "p1\n"}},
-           {"mode": "max_turns", "write_files": {"src/b.py": "p2\n"}}, {"output": DONE}])
+           {"mode": "max_turns", "write_files": {"src/b.py": "p2\n"}},
+           {"mode": "max_turns"},
+           {"mode": "max_turns"}])
 stop = expect_stop(lambda: heal.write_call(u2.ctx, work_spec(u2), ["src/"], [], "unit 2"), "implement")
-h.test_result("unit-shortfall: second shortfall stops `implement`, partial work kept, two launches",
-              stop is not None and len(u2.launches()) == 2 and u2.log_subjects()[0] == "unit 2 (partial)"
+u2_lines = u2.launches()
+h.test_result("unit-shortfall: progress continues on the same model, no-progress attempt escalates, then stops `implement`",
+              stop is not None and [x["model"] for x in u2_lines] == ["haiku", "haiku", "haiku", "sonnet"]
+              and u2.log_subjects()[:2] == ["unit 2 (partial)", "unit 2 (partial)"]
               and gitops.changed_files(u2.clone) == [], str(stop))
 
 u3 = Box("short3")
