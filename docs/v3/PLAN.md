@@ -514,6 +514,10 @@ A flow is one process with its state on disk, so a fleet is thin:
   typed or pasted spoken reply for one ticket or several at once, runs the interpretation, and hands
   the answers to the driver. It contains no flow logic.
 - Merges still happen one at a time under the per-repo lock, each tested on the tree that lands.
+- The supervisor has two bounded auto-resume classes: a `limit` stop is resumed once after 15 minutes, and a
+  `merge-contended` stop once after 2 minutes. It also sends `answered` to a parked ticket whose questions
+  are all answered and that no driver picked up, after a 60 second grace period. See `EPIC.md`,
+  `Self-healing`.
 
 ## 11. Build order
 

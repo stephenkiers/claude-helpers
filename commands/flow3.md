@@ -51,7 +51,7 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `stop-screen <issue>`, `why <issue> <query>`
 - `abandon <issue>`: put a stopped flow away (its record is moved, not deleted). Only when the human asks.
 - `fleet start 12,13>14 [--max N] [--rule TEXT]`, `fleet status [id]`
-- `fleet board [id] [--wait] [--timeout SECONDS]`: everything a fleet needs from the human, in one list
+- `fleet board [id] [--wait] [--timeout SECONDS] [--json]`: everything a fleet needs from the human, in one list. `--json` prints the board as JSON
 - `fleet rule <id> TEXT`, `fleet rulings [id]`: state a rule for the whole fleet, and list what is in force
 - `watch [fleet id]`: not a driver command; see "Watching a fleet" below
 

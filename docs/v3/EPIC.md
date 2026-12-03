@@ -4,6 +4,13 @@ A fleet is normally one epic: several tickets about one topic. This page is the 
 runs an epic as one thing instead of as several unrelated tickets. `PLAN.md` section 10 is the fleet it
 builds on. `USING.md` is the operator's guide.
 
+## Status: built before the trial
+
+This layer was built on purpose before the v3 trial tracked in epic #582. It is not on the single-ticket
+trial path. Set `questions.epic_answers: off` in the repo's `flow.yaml` to turn the matcher off. The trial
+would justify keeping the layer with two kinds of evidence: fleets where the same question really is asked
+in several tickets, and reused answers that the human did not overrule.
+
 ## The problem
 
 Run a fleet today and three things go wrong.
@@ -43,14 +50,16 @@ the same decision, and reading a free-text reply. Everything else is plain code.
 `source: stated`). An `overrule` of an answer you gave by hand appends a row that replaces it. Rows carry the
 question, the options offered, the option you chose, your words, and the ticket.
 
-A ticket belongs to the newest fleet that lists it.
+A ticket belongs to the newest UNFINISHED fleet that lists it. A fleet that has finished does not claim its
+tickets again.
 
 ### Reusing an answer
 
 Before a question becomes a card, and again for every open card whenever the ledger grows, one matcher call
 is given the question and the fleet's active rulings. It returns the ruling that decides the question, the
 option that ruling selects, and `high` or `low` confidence. The call is skipped when the fleet has no
-rulings, and a card is checked once per ledger version.
+rulings. A card is re-checked only against rulings it has not seen, so a card is not sent again until the
+ledger has a ruling it has not met.
 
 - **High confidence** and `questions.epic_answers: apply` (the default): the question is answered with
   source `epic`. It is recorded like any other answer, shown on the board under *Answered from your earlier
@@ -61,7 +70,11 @@ rulings, and a card is checked once per ledger version.
 - `questions.epic_answers: off`: no matcher call.
 - A `risk` or `purpose` question (and so any question about a protected path) is never answered this way.
   It gets the earlier answer as a note on the card only.
-- A matcher call that fails is not a stop: the question becomes a card.
+- A `high` verdict is applied only when the question's kind is `architecture`, `behaviour`, `detail` or
+  `fact`, and either the ruling is a rule you stated, or the ruling's kind is the question's kind and, when
+  the ruling recorded its options, the option it chose is the option being applied (the same id, or the same
+  label).
+- A matcher call that fails is not a stop: the question becomes a card, and a later pass checks it again.
 
 This is deliberately different from `questions.trust`. At `trust: low` a principle or a step's
 recommendation never answers for you. An epic ruling is your own answer, given in this epic, to a question
@@ -82,8 +95,18 @@ whole board. Its first line is one of:
 - `BOARD blocked-on-you`: nothing is running and nothing is new; the fleet moves when you answer.
 - `BOARD unchanged`: the timeout passed.
 
+`--wait` gives up after 1800 seconds (30 minutes) by default and prints `BOARD unchanged`. `--timeout SECONDS`
+changes that. `--json` prints the board as JSON, with the verdict in a `verdict` field.
+
 The board remembers what it last showed in `fleets/<id>.epic/shown.json`. Printing it also restarts the
-supervisor if it has died while there is still work.
+supervisor if it has died while there is still work. A single command (`board`, `reply`, `answer`, `resume`,
+`merge` or `fleet rule`) always restarts it. `board --wait` relaunches a dead supervisor at most every 30
+seconds, so a loop cannot relaunch a dying one on every poll.
+
+Two lines at the top of the board report a fault. `Supervisor keeps dying; see <fleet id>.log` appears after
+three unforced relaunches in a row. `Epic layer failing: <message> (x<count>)` shows the last error of the
+epic layer and how many times it has failed. A ticket whose state cannot be read is shown as an `unreadable`
+row, and the rest of the board still prints.
 
 ### Self-healing
 
@@ -93,9 +116,11 @@ All of it is code in the supervisor, and each heal is bounded.
 |---|---|---|
 | Supervisor is dead and work remains | `board`, `reply`, `answer`, `resume`, `merge` and `fleet rule` restart it | one supervisor per fleet (lock) |
 | A stopped ticket was resumed by hand | the restarted supervisor launches its dependants | - |
-| A stop of class `limit` or `merge-contended` | resume the ticket after a cool-off (15 minutes, 2 minutes) | once per class per ticket |
-| Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace period | twice per batch of questions |
-| The matcher call fails, or the sweep raises | logged; the card stays for you | - |
+| A stop of class `limit` or `merge-contended` | resume the ticket after a cool-off (15 minutes, 2 minutes) | once per stop |
+| Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace period (`FLOW3_FLEET_GRACE`, in seconds, overrides it) | twice per batch of questions |
+| The answered heal is used up and the ticket is still parked | shown on the board as a stop: `answered but not resumed` | - |
+| The matcher call fails | logged; the card stays for you, and a later pass checks it again | - |
+| The sweep raises | logged; shown as `Epic layer failing`; the epic pass is skipped for about 30 seconds | - |
 | A launch that never gets going | unchanged: three launches, then `stopped` | 3 |
 
 Anything else that stops is shown on the board, a `runner` stop included: retrying one blindly would spend
@@ -103,6 +128,15 @@ a model call on a fault that may not have gone away. A stop the supervisor is ab
 you until the retry has been used. A supervisor started by a human `resume` or `merge` stays up for 30
 seconds so that it sees the ticket move. The supervisor never answers a card from anything but a ruling,
 never merges, and never edits a worktree.
+
+Stop scenarios:
+
+- **A `limit` stop is resumed once.** Given a ticket stopped with class `limit`, when its 15 minute cool-off
+  has passed, then the supervisor resumes it once, and the board does not show that stop while the retry is
+  pending. Each stop gets one resume, so a later `limit` stop is a new stop with its own resume. The board
+  shows a stop to you only when the supervisor has no retry left for it.
+- **A `merge-contended` stop is resumed once.** Given a ticket stopped with class `merge-contended`, when its
+  2 minute cool-off has passed, then the supervisor resumes it once, on the same terms as a `limit` stop.
 
 ### The agent
 
@@ -130,3 +164,6 @@ option and it does not merge.
   answer one, and the sweep answers the rest.
 - An overrule of an answer that the matcher applied changes that ticket only. It does not withdraw the
   ruling the matcher used.
+- The `earlier` note is a third advisory line on a card, beside the recommendation and the principle pick.
+  #613 and #614 rework the same card layout. The card renderer should change once: the `earlier`-note
+  rendering follows whichever of #613 and #614 lands first, rather than being reworked separately.
