@@ -34,7 +34,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict, List, Set, Tuple, TypedDict, Any, NamedTuple, Final, Literal
+from typing import Optional, Dict, List, Set, Tuple, TypedDict, Any, NamedTuple, Final, Literal, Union
 
 # Lazy-load transcript_discovery at point-of-use (see _load_scorer_module pattern below)
 _transcript_discovery = None
@@ -196,7 +196,7 @@ class ParsedFindingsError(TypedDict):
 
 
 # Union type for discriminated-union pattern (similar to SessionRef/Unresolved)
-ParsedFindings = ParsedFindingsOk | ParsedFindingsError
+ParsedFindings = Union[ParsedFindingsOk, ParsedFindingsError]
 
 
 class StratumBucketMetrics(TypedDict):

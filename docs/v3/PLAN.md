@@ -106,7 +106,7 @@ tests/test_flow3_*.py
 docs/v3/           this plan, the kickoff, progress, and the morning report
 ```
 
-Python 3.8+, standard library plus PyYAML (already a dev dependency, used only to read
+Python 3.10+, standard library plus PyYAML (already a dev dependency, used only to read
 `reviewers/index.yaml`). Fully annotated; `scripts/flow3` is added to `mypy.ini`.
 
 Reuse by import where it fits and is small: `scripts/workflow/checks.py` (check command

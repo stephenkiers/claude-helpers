@@ -25,10 +25,15 @@ READ_TOOLS: Tuple[str, ...] = ("Read", "Grep", "Glob")
 
 
 def protected_paths(ctx: Ctx) -> List[str]:
-    """The repo's protected paths plus the spec tests recorded by the spec_tests stage."""
+    """
+    The repo's protected paths plus the spec tests recorded by the spec_tests stage, less any spec test
+    the human released for the fix unit now running (`data.fix_progress.released`, set and cleared by
+    the fix stage). A path from the repo's flow.yaml is never released.
+    """
     out: List[str] = list(ctx.cfg.protected_paths)
+    released = {str(x) for x in ctx.flow.data("fix_progress").get("released") or []}
     for path in ctx.flow.get("protected") or []:
-        if str(path) not in out:
+        if str(path) not in out and str(path) not in released:
             out.append(str(path))
     return out
 
@@ -217,6 +222,36 @@ def unit_files_touched(ctx: Ctx, files: Sequence[str], since: str) -> bool:
     except gitops.GitError:
         return False
     return all(str(f) in changed for f in files)
+
+
+def check_spec_tests(ctx: Ctx, fixer_allowed: Sequence[str]) -> Optional[CheckRun]:
+    """
+    Run the flow's spec tests alone after a change made later than implement (the fix stage calls this
+    beside its fast check). This is what lets `check.fast` be a cheap lint and type check: the tests
+    written for the ticket still run after every fix, and the whole suite runs once, at the merge gate.
+
+    Returns None when the flow has no spec tests or the repo sets no `check.tests`. A red gets one
+    fixer round (spec tests stay protected) and one more run. A fixer that reports it is blocked leaves
+    the red run as the result, as the fast check does.
+
+    Raises:
+        FlowStop: class `check`, when the spec tests are still red after the fixer round.
+    """
+    files = [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
+    if not files or not ctx.cfg.check_tests:
+        return None
+    run = run_spec_tests(ctx, files)
+    if run.ok:
+        return run
+    _, blocked = guard_blocked(check_fixer(ctx, fixer_allowed), run, 1)
+    if blocked is not None:
+        return run
+    again = run_spec_tests(ctx, files)
+    if not again.ok:
+        raise FlowStop("check", "the ticket's spec tests fail after the review fixes",
+                       evidence=again.output_path or None,
+                       tried=["ran `%s` (red)" % run.command, "one fixer round", "ran the spec tests again (red)"])
+    return again
 
 
 def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, message: str,

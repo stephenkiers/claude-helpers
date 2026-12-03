@@ -8,7 +8,7 @@ philosophy and [docs/adr/](docs/adr/) for the design decisions behind it.
 
 ## Setup (new machine or re-sync)
 
-**Precondition:** `install.sh` now checks for Python 3.8+ (required by `scripts/workflow/`); it will fail loudly and early if python3 is missing or too old.
+**Precondition:** `install.sh` now checks for Python 3.10+ (required by `scripts/workflow/`); it will fail loudly and early if python3 is missing or too old.
 
 Run `/setup-local` in this repo (or `./install.sh` for the no-Claude path). It is idempotent — safe to
 re-run any time. Both refuse to run from a linked worktree (`~/.claude` links must point at the main worktree) unless `--from-worktree` is passed.
@@ -53,7 +53,7 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   `scripts/flow-verify-receipt.py`, `scripts/review-ruling.py`, `scripts/unit-sizing.py`,
   `scripts/unit-progress.py`, `scripts/flow-render-questions.py`, `scripts/flow_driver/`, `scripts/flow3/`, `scripts/test-cleanup-check.py`, `scripts/test-change-check.py`, and `scripts/wait-files.py`. Requires
   `pip install -r requirements-dev.txt` to get `mypy==1.16.1`. Type-checks the workflow CLI layer
-  and all its dependencies at signature level, targeting Python 3.8+. `flow-verify-receipt.py` also
+  and all its dependencies at signature level, targeting Python 3.10+. `flow-verify-receipt.py` also
   opts into `strict-equality` with an inline `# mypy: strict-equality`.
 - `just test` — `python3 tests/run_all.py`, the existing custom test runner. It runs suites in parallel
   (`--jobs`, default: CPU count; `just test` takes no flag, so pass it directly for a serial run), and
@@ -77,13 +77,16 @@ in the background, from the worktree, with the timeout `resolve-check` reports, 
 
 Both check runners (`scripts/workflow/checks.py` `execute_check` and flow3's `scripts/flow3/checks.py` `run`), and the
 merge queue's gate steps (`run_gate_step`), wait
-in a per-repo first-in-first-out queue (`scripts/workflow/check_queue.py`) before running a check, when the repo sets
-`check.max_concurrent` in its `flow.yaml`; the wait does not count against the check timeout, and a repo with no
-setting runs checks immediately. `python3 scripts/check-queue.py status` shows the queue. See `docs/v3/USING.md`.
+in a per-repo first-in-first-out queue (`scripts/workflow/check_queue.py`) before running a check; the wait does not
+count against the check timeout. The limit comes from, in order, `CLAUDE_CHECK_MAX_CONCURRENT`, then `check.max_concurrent`
+in the repo's `flow.yaml`, then the per-repo file `<config home>/<owner>.<name>.repo.json` (the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` when that is set, else `~/.claude/claude-helpers`; the queue state directory follows it) (`{"check": {"max_concurrent": 2}}`,
+written by `python3 scripts/check-queue.py limit N`), then 1 by default. `flow.yaml` wins over the file, and `doctor` notes a
+disagreement. A repo with no `origin` has no file. Opt out with `CLAUDE_CHECK_MAX_CONCURRENT=0` or 0 in the file. A bad
+source prints one stderr line and falls through to the next. A ticket keeps the limit it enqueued with.
+`python3 scripts/check-queue.py status` shows the queue. See `docs/v3/USING.md`.
 Environment overrides are `CLAUDE_CHECK_MAX_CONCURRENT` (the limit), `CLAUDE_CHECK_QUEUE_MAX_WAIT` (the ceiling, default
 3600s), and `CLAUDE_CHECK_QUEUE_DIR` (the state directory). A wait prints one stderr line (`check queue: waiting, position N
-(limit M)`); an unreadable limit prints to stderr and runs unqueued. Waits fail open after the ceiling with a log event
-and no retry.
+(limit M)`). Waits fail open after the ceiling with a log event and no retry.
 
 ## How the review system works
 

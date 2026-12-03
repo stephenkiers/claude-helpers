@@ -49,6 +49,7 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `gate <issue>`, `merge <issue> --merge | --send-back NOTES | --stop [NOTES]`
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`
+- `abandon <issue>`: put a stopped flow away (its record is moved, not deleted). Only when the human asks.
 - `fleet start 12,13>14 [--max N]`, `fleet status [id]`
 
 With no arguments, run `inbox` and show it.
