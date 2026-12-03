@@ -34,7 +34,7 @@ _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
-_QUESTION_KEYS = ("trust", "epic_answers")
+_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
@@ -124,6 +124,9 @@ class RepoConfig:
     questions_trust: Trust = "low"
     # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
     questions_epic_answers: EpicAnswers = "suggest"
+    # A plan that needed no answer from the human still stops once and asks whether to continue, with the
+    # decisions the plan made on its own shown beside it. False: such a plan goes straight on.
+    questions_confirm_plan: bool = True
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -310,6 +313,9 @@ def parse(text: str) -> RepoConfig:
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
     epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
+    confirm_plan: Any = qst.get("confirm_plan", True)
+    if not isinstance(confirm_plan, bool):
+        raise ConfigError("questions.confirm_plan: expected true or false")
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -356,6 +362,7 @@ def parse(text: str) -> RepoConfig:
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern,
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
+                      questions_confirm_plan=confirm_plan,
                       comments_trust_org_members=comments_trust)
 
 
@@ -583,6 +590,8 @@ def render(values: Dict[str, Any]) -> str:
               "  # In a fleet, an answer you gave to one ticket is reused for the same question in another:",
               "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
               "  epic_answers: %s" % _q(epic_value),
+              "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
+              "  confirm_plan: %s" % ("false" if (values.get("questions") or {}).get("confirm_plan") is False else "true"),
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
