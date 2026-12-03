@@ -60,6 +60,10 @@ EXEMPT_RULES = frozenset({
 NPM_TEST_RULES = frozenset({"npm test", "npm t", "npm run test"})
 
 
+# `<<WORD`, `<<-WORD`, `<< 'WORD'` (not the here-string `<<<`).
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*[\\'\"]?[A-Za-z_]")
+
+
 class Route(NamedTuple):
     dir: str
     label: str
@@ -246,6 +250,9 @@ def classify(command: str, cwd: str, repo_commands: Sequence[str] = ()) -> Optio
     Never raises for parse faults. A cd the hook cannot resolve statically makes the whole
     command allowed, so the rerun never names a wrong directory.
     """
+    # A heredoc body is not shell syntax the splitter can follow, so allow the command.
+    if HEREDOC_RE.search(command):
+        return None
     try:
         segments = split_segments(command)
     except UnparseableCommand:
@@ -464,11 +471,8 @@ def main() -> None:
         import scripts.workflow.checks  # noqa: F401
         from scripts.workflow import check_queue
 
-        route = classify(command, cwd)
-        if route is None:
-            repo_commands = repo_commands_for(cwd)
-            if repo_commands:
-                route = classify(command, cwd, repo_commands)
+        repo_commands = repo_commands_for(cwd)
+        route = classify(command, cwd, repo_commands)
         if route is None:
             return
         if check_queue.limit_for(Path(route.dir)) is None:
