@@ -35,7 +35,9 @@ MAX_QUESTION_ROUNDS = 2
 # Rebuttal calls per plan: one call per seated expert per synthesis batch.
 MAX_REBUTTAL_CALLS: int = MAX_EXPERTS * MAX_QUESTION_ROUNDS
 _PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-# A rebuttal failure reason that starts with this made no call (it was skipped, not charged).
+# A rebuttal failure reason that starts with this made no call (it was skipped, not charged). This and `_is_skip`
+# are the only place that convention lives. Note: the reason texts are lower case ("not in the plan roster"), and
+# questions._absent_plain matches them by substring, so a change of wording or case there must change both.
 SKIP_PREFIX = "skipped:"
 
 
@@ -589,17 +591,21 @@ def _charged(rnd: Dict[str, Any]) -> int:
     return len(set(rnd["sent"]) | set(rnd["answers"]))
 
 
-def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]],
+             dropped: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """
     An expert's output with only the positions that answer a question it was sent, whose `favours` names one of
     that question's options and whose `argument` is text. A non-text reply becomes "". Criticisms are kept only
     when they are {option, problem} text, name one of the question's options, and are not the favoured option.
-    None when no position is left.
+    None when no position is left. Every wrong-typed position, criticism or reply that is dropped is described
+    in `dropped` (when given), so the caller can journal it.
     """
     wanted = {str(q.get("id")): q for q in sent}
     keep: List[Dict[str, Any]] = []
     for pos in out.get("positions") or []:
         if not isinstance(pos, dict):
+            if dropped is not None:
+                dropped.append("a position that is not an object")
             continue
         q = wanted.get(str(pos.get("question_id")))
         if q is None:
@@ -607,21 +613,39 @@ def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]]) -> Optional[Dict[s
         fav = favoured_option(q, str(pos.get("favours") or ""))
         argument = pos.get("argument")
         if fav is None or not (isinstance(argument, str) and argument.strip()):
+            if dropped is not None:
+                dropped.append("the position on %s (no usable favour or argument)" % pos.get("question_id"))
             continue
         option_ids = {str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict)}
         crits: List[Dict[str, Any]] = []
         for c in pos.get("criticisms") or []:
             if not isinstance(c, dict):
+                if dropped is not None:
+                    dropped.append("a criticism on %s that is not an object" % pos.get("question_id"))
                 continue
             option, problem = c.get("option"), c.get("problem")
             if not (isinstance(option, str) and isinstance(problem, str)):
+                if dropped is not None:
+                    dropped.append("a criticism on %s with a non-text option or problem" % pos.get("question_id"))
                 continue
             if option not in option_ids or option == fav:
                 continue
             crits.append({"option": option, "problem": problem})
         reply = pos.get("reply_to_strongest")
+        if reply is not None and not isinstance(reply, str) and dropped is not None:
+            dropped.append("a non-text reply on %s" % pos.get("question_id"))
         keep.append(dict(pos, criticisms=crits, reply_to_strongest=reply if isinstance(reply, str) else ""))
     return dict(out, positions=keep) if keep else None
+
+
+def _call_is_final(exc: FlowStop) -> bool:
+    """
+    True when a stop came from this one call and a resume would repeat it: the API rejected the request (4xx), or
+    the expert ran out of turns. Any other stop (a usage limit, a killed process, budget, environment) is
+    resumable, so the expert is left to be called again.
+    """
+    reason = str(getattr(exc, "reason", "") or exc)
+    return "reported an API error" in reason or "ran out of turns" in reason
 
 
 def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str]) -> None:
@@ -679,13 +703,13 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                     result = future.result()
                 except FlowStop as exc:
                     with lock:
-                        if exc.cls == "limit":  # this expert ran out of its turn allowance; the round goes on
-                            rnd["failed"][name] = _short("not answered: %s" % exc)
+                        if _call_is_final(exc):  # a retry of this call would fail the same way; the round goes on
+                            rnd["failed"][name] = "not answered: its call failed"
                         else:
-                            # Any other stop (a runner failure, a budget or environment stop) ends the stage: keep
-                            # the first, let the rest finish. This expert is not recorded as failed, so a resume
-                            # calls it again and its side of the argument can still reach the card. Its name stays
-                            # in `sent`, so the cap is not charged twice.
+                            # Any other stop (a usage limit, a runner failure, a budget or environment stop) ends the
+                            # stage: keep the first, let the rest finish. This expert is not recorded as failed, so a
+                            # resume calls it again and its side of the argument can still reach the card. Its name
+                            # stays in `sent`, so the cap is not charged twice.
                             if stop is None:
                                 stop = exc
                         _save(ctx, d)
@@ -701,7 +725,11 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                     if not (result.ok and isinstance(result.output, dict)):
                         rnd["failed"][name] = _short(result.subtype or "no usable output")
                     else:
-                        checked = _checked(result.output, sent[name])
+                        dropped: List[str] = []
+                        checked = _checked(result.output, sent[name], dropped)
+                        if dropped:
+                            record.journal(ctx.flow, "Rebuttal round %d: dropped from %s's reply: %s."
+                                           % (number, name, _short("; ".join(dropped))))
                         if checked is None:
                             rnd["failed"][name] = "not answered: no valid positions"
                         else:

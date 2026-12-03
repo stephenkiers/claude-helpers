@@ -103,4 +103,79 @@ h.test_result("card: a cap skip reads in plain words", questions._absent_plain("
 h.test_result("card: an unknown raw reason never reaches the card",
               questions._absent_plain("the call raised: KeyError('x')") == "its reply could not be used")
 
+# ---- wrong-typed fields are reported, not silently dropped -----------------------------------
+dropped = []
+plan._checked({"positions": [
+    "junk",
+    {"question_id": "q1", "favours": "sql", "argument": "joins", "reply_to_strongest": 7,
+     "criticisms": ["x", {"option": "kv", "problem": 5}]},
+    {"question_id": "q1", "favours": "sql", "argument": 42},
+]}, sent, dropped)
+h.test_result("dropped: each wrong-typed field is described", len(dropped) == 5, repr(dropped))
+
+# ---- which stops are final for one call ------------------------------------------------------
+from scripts.flow3.types import FlowStop  # noqa: E402
+h.test_result("stop: an API rejection is final for that expert",
+              plan._call_is_final(FlowStop("runner", "claude reported an API error 404: gone")))
+h.test_result("stop: a usage limit is resumable, not final",
+              not plan._call_is_final(FlowStop("limit", "usage or rate limit reached (429)")))
+h.test_result("stop: a killed process is resumable, not final",
+              not plan._call_is_final(FlowStop("runner", "the claude process was killed (exit 137)")))
+
+# ---- _migrate_legacy --------------------------------------------------------------------------
+saved, said = [], []
+plan._save = lambda ctx, d: saved.append(1)  # type: ignore[assignment]
+plan.record.journal = lambda flow, text: said.append(text)  # type: ignore[assignment]
+
+
+class _Ctx:
+    flow = object()
+
+
+rb = {"seen": ["q1", "gone"], "final": {"q1": {"id": "q1"}, "gone": {"id": "gone"},
+                                         "q2": {"fp": "f", "q": {"id": "q2"}}}}
+plan._migrate_legacy(_Ctx(), {"rebuttal": rb}, rb, [q])
+h.test_result("migrate: a seen id becomes its fingerprint, an unknown one is dropped",
+              rb["seen"] == {"q1": plan._fingerprint(q)}, repr(rb["seen"]))
+h.test_result("migrate: a bare final card is wrapped, a current one kept, an orphan dropped",
+              rb["final"] == {"q1": {"fp": plan._fingerprint(q), "q": {"id": "q1"}},
+                              "q2": {"fp": "f", "q": {"id": "q2"}}}, repr(rb["final"]))
+h.test_result("migrate: it saves once and journals the dropped count",
+              len(saved) == 1 and len(said) == 1 and "1 legacy entry dropped" in said[0], repr(said))
+
+# ---- _run_round: a resumable stop leaves the expert to be retried -----------------------------
+from scripts.flow3 import heal as heal_mod  # noqa: E402
+
+plan.common.reviewers = lambda stage: [{"name": "Ann"}, {"name": "Bob"}]  # type: ignore[assignment]
+plan.common.persona_text = lambda e: "persona"  # type: ignore[assignment]
+plan.prompts.render = lambda *a, **k: "prompt"  # type: ignore[assignment]
+plan._spec = lambda ctx, role, text, label, **k: label  # type: ignore[assignment]
+
+
+def stopping_call(ctx, spec):
+    if spec == "rebuttal:Bob":
+        raise FlowStop("limit", "usage or rate limit reached (429)")
+    raise FlowStop("runner", "claude reported an API error 404: gone")
+
+
+heal_mod.call = stopping_call  # type: ignore[assignment]
+d = {"chosen": ["Ann", "Bob"], "advice": {}}
+rb2 = {"rounds": [], "calls": 0}
+rnd = {"split": ["q1"], "unanimous": [], "unchecked": [], "answers": {}, "failed": {}, "sent": [],
+       "turns": 0, "cost_usd": 0.0, "moved": [], "complete": False}
+rb2["rounds"].append(rnd)
+d["rebuttal"] = rb2
+inp = {"title": "t", "body": "b", "principles": "", "directions": ""}
+try:
+    plan._run_round(_Ctx(), d, rnd, [q], inp)
+    raised = None
+except FlowStop as exc:
+    raised = exc
+h.test_result("round: a resumable stop ends the stage", raised is not None and raised.cls == "limit", repr(raised))
+h.test_result("round: the stopped expert is not recorded as failed, and stays charged",
+              "Bob" not in rnd["failed"] and "Bob" in rnd["sent"], repr(rnd))
+h.test_result("round: an expert whose call is final is recorded as not answering",
+              rnd["failed"].get("Ann") == "not answered: its call failed", repr(rnd["failed"]))
+h.test_result("round: the round is not complete, so a resume runs it again", rnd["complete"] is False)
+
 h.summarize_and_exit()
