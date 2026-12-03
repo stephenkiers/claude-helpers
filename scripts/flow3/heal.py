@@ -333,6 +333,17 @@ def call(ctx: Ctx, spec: CallSpec) -> CallResult:
     One model call with its heal budget: wait out a limit, retry a transient failure once fresh, resume
     once on a schema mismatch. Raises FlowStop, or Shortfall for an implementer that ran out of turns.
     """
+    spent = {"turns": 0, "cost_usd": 0.0}
+    try:
+        return _call(ctx, spec, spent)
+    except FlowStop as stop:
+        # What the stopped call used, so a caller that keeps round totals can still count it.
+        stop.turns = spent["turns"]
+        stop.cost_usd = spent["cost_usd"]
+        raise
+
+
+def _call(ctx: Ctx, spec: CallSpec, spent: Dict[str, Any]) -> CallResult:
     original_prompt = spec.prompt
     current = spec
     waited = 0.0
@@ -342,6 +353,8 @@ def call(ctx: Ctx, spec: CallSpec) -> CallResult:
     while True:
         _budget_hard(ctx)
         result = runner.run(current, ctx.flow, ctx.cfg.models)
+        spent["turns"] += int(getattr(result, "num_turns", 0) or 0)
+        spent["cost_usd"] += float(getattr(result, "cost_usd", 0.0) or 0.0)
         _budget_soft(ctx)
         failure = classify_call(result, current)
         if failure is None:

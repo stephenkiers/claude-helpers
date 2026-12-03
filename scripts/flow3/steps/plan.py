@@ -713,6 +713,8 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                     result = future.result()
                 except FlowStop as exc:
                     with lock:
+                        rnd["turns"] += int(getattr(exc, "turns", 0) or 0)
+                        rnd["cost_usd"] += float(getattr(exc, "cost_usd", 0.0) or 0.0)
                         if exc.resumable:
                             # The run was cut short, not this call. The expert stays in `sent` (charged once) and is
                             # called again on resume, so its side of the argument can still reach the card. After

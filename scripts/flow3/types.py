@@ -72,6 +72,9 @@ class FlowStop(Exception):
         self.evidence = evidence
         self.tried: List[str] = list(tried or [])
         self.resumable = bool(resumable)
+        # Set by heal.call: what the stopped call used before it stopped.
+        self.turns = 0
+        self.cost_usd = 0.0
 
 
 # Why an expert did not answer a rebuttal round. plan.py stores one of these codes on the round; the card and
