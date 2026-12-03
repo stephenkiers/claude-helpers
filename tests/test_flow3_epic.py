@@ -449,4 +449,226 @@ h.test_result("fleet start --rule records the rule before anything plans",
               rc == 0 and len(rows) == 1 and rows[0]["answer_text"] == "Nails, not screws"
               and "1 rule(s) recorded" in out, out + err)
 
+# ---- round 2: ledger ids, concurrent appenders, sweep failures, unreadable tickets, rule text, fault lines ----
+import threading  # noqa: E402
+
+
+def _fresh_epic(name, spec):
+    proj_n = make_repo(name)
+    repo_n = repoconfig.repo_name(proj_n)
+    call(["doctor", "--repo-root", str(proj_n)])
+    fid_n = fleet.start(repo_n, proj_n, fleet.parse_specs(spec), 3, launch=record_launch)
+    return proj_n, repo_n, fid_n
+
+
+def _parked_pair(name):
+    # Tickets 1 and 2 park with open cards; ticket 3 is answered, so the ledger holds one ruling (R1).
+    proj_n, repo_n, fid_n = _fresh_epic(name, "1,2,3")
+    script([])
+    for n in (1, 2, 3):
+        call(["run", str(n), "--repo-root", str(proj_n), "--title", "Wall %d" % n])
+    call(["answer", "3", "--repo", repo_n], stdin="q3: wood\n")
+    return repo_n, fid_n, fleet.load_fleet(fid_n)
+
+
+# D14: ledger ids survive a corrupt line and the version is the largest suffix.
+proj_i, repo_i, fid_i = _fresh_epic("ledger-ids", "1")
+ledger_i = Path(epic.epic_dir(repo_i, fid_i)) / "rulings.jsonl"
+ledger_i.parent.mkdir(parents=True, exist_ok=True)
+ledger_i.write_text(json.dumps({"id": "R1", "source": "stated", "answer_text": "one"}) + "\n"
+                    + "{not json\n"
+                    + json.dumps({"id": "R5", "source": "stated", "answer_text": "five"}) + "\n")
+skipped_i = io.StringIO()
+with contextlib.redirect_stderr(skipped_i):
+    rows_i = epic.read_rulings(repo_i, fid_i)
+h.test_result("a corrupt ledger line is skipped and the good rows are kept",
+              [r.get("id") for r in rows_i] == ["R1", "R5"], str(rows_i))
+h.test_result("the skipped ledger line is named on stderr by its line number",
+              "skipped unreadable line 2" in skipped_i.getvalue() and "rulings.jsonl" in skipped_i.getvalue(),
+              skipped_i.getvalue())
+h.test_result("the ledger version is the largest id suffix", epic.ledger_version(rows_i) == 5,
+              str(epic.ledger_version(rows_i)))
+with contextlib.redirect_stderr(io.StringIO()):
+    new_i = epic.add_ruling(repo_i, fid_i, {"source": "stated", "answer_text": "six"})
+    ids_i = [r.get("id") for r in epic.read_rulings(repo_i, fid_i)]
+h.test_result("the next id is one past the largest suffix and duplicates no existing id",
+              new_i == "R6" and len(ids_i) == len(set(ids_i)) and ids_i.count("R6") == 1, str(ids_i))
+
+# D14: concurrent appenders get distinct ids and every row is kept.
+proj_c, repo_c, fid_c = _fresh_epic("ledger-threads", "1")
+made_c = []
+errors_c = []
+made_lock = threading.Lock()
+
+
+def _append_one(i):
+    try:
+        rid = epic.add_ruling(repo_c, fid_c, {"source": "stated", "answer_text": "rule %d" % i})
+        with made_lock:
+            made_c.append(rid)
+    except Exception as exc:  # recorded and asserted below
+        with made_lock:
+            errors_c.append(repr(exc))
+
+
+threads_c = [threading.Thread(target=_append_one, args=(i,)) for i in range(8)]
+with contextlib.redirect_stderr(io.StringIO()):
+    for t in threads_c:
+        t.start()
+    for t in threads_c:
+        t.join()
+    rows_c = epic.read_rulings(repo_c, fid_c)
+h.test_result("concurrent appenders all get distinct ids",
+              not errors_c and len(made_c) == 8 and len(set(made_c)) == 8, str(errors_c) + str(made_c))
+h.test_result("every concurrent append is in the ledger",
+              len(rows_c) == 8 and sorted(r.get("id") for r in rows_c) == sorted(made_c), str(rows_c))
+
+# D27: one ticket's failure does not stop the sweep, and it is not retried at the same ledger version.
+repo_s, fid_s, doc_s = _parked_pair("sweep-fail")
+built_s = []
+
+
+def build_fail_first(flow):
+    ctx = context.build(flow)
+    issue = int(ctx.flow.get("issue"))
+    built_s.append(issue)
+    if issue == 1:
+        raise RuntimeError("boom for ticket one")
+    return ctx
+
+
+script([match("q2", "high")])
+LAUNCHED[:] = []
+lines_s = epic.sweep(doc_s, build_fail_first, record_launch)
+h.test_result("a failing ticket is logged as sweep failed and the other ticket is still swept",
+              any("#1 sweep failed: RuntimeError: boom for ticket one" in ln for ln in lines_s)
+              and open_cards(repo_s, 2) == [] and ["drive", repo_s, "2", "answered"] in LAUNCHED,
+              str(lines_s) + str(LAUNCHED))
+built_before_s = len(built_s)
+matchers_before_s = len(matcher_calls())
+epic.sweep(doc_s, build_fail_first, record_launch)
+h.test_result("the failed ticket is not checked again at the same ledger version",
+              built_s[built_before_s:].count(1) == 0 and len(matcher_calls()) == matchers_before_s, str(built_s))
+
+# D27: a failing mark does not make the sweep raise.
+repo_m, fid_m, doc_m = _parked_pair("mark-fail")
+
+
+def build_fail_one(flow):
+    ctx = context.build(flow)
+    if int(ctx.flow.get("issue")) == 1:
+        raise RuntimeError("boom for ticket one")
+    return ctx
+
+
+def mark_broken(*args, **kwargs):
+    raise OSError("disk full")
+
+
+real_mark = getattr(questions, "mark_epic_checked", None)
+script([match("q2", "high")])
+raised_m = None
+lines_m = []
+try:
+    questions.mark_epic_checked = mark_broken
+    lines_m = epic.sweep(doc_m, build_fail_one, record_launch)
+except Exception as exc:
+    raised_m = exc
+finally:
+    if real_mark is not None:
+        questions.mark_epic_checked = real_mark
+h.test_result("a failed mark does not make the sweep raise, and the sweep failed line is still returned",
+              real_mark is not None and raised_m is None and any("#1 sweep failed" in ln for ln in lines_m),
+              "%r %s" % (raised_m, lines_m))
+
+# D20: max_calls caps the matcher calls in one sweep and leaves the rest unchecked.
+repo_x, fid_x, doc_x = _parked_pair("max-calls")
+script([match("q1", "low"), match("q2", "low")])
+before_x = len(matcher_calls())
+epic.sweep(doc_x, context.build, record_launch, max_calls=1)
+h.test_result("max_calls caps the matcher calls in one sweep and leaves the rest unchecked",
+              len(matcher_calls()) - before_x == 1 and len(epic.unchecked(fleet.load_fleet(fid_x))) == 1,
+              str(len(matcher_calls()) - before_x))
+
+# D29: one unreadable ticket does not hide the others from the board.
+proj_u, repo_u, fid_u = _fresh_epic("unreadable", "1,2")
+for n in (1, 2):
+    call(["run", str(n), "--repo-root", str(proj_u), "--title", "Wall %d" % n])
+doc_u = fleet.load_fleet(fid_u)
+real_find_u = FlowDir.find
+orig_dict_find_u = vars(FlowDir)["find"]
+
+
+def find_broken_two(*args, **kwargs):
+    if len(args) >= 2 and str(args[1]) == "2":
+        raise ValueError("flow state unreadable")
+    return real_find_u(*args, **kwargs)
+
+
+data_u = None
+err_u = None
+FlowDir.find = find_broken_two
+try:
+    data_u = epic.board(doc_u)
+except Exception as exc:
+    err_u = repr(exc)
+finally:
+    setattr(FlowDir, "find", orig_dict_find_u)
+rows_u = (data_u or {}).get("tickets") or []
+if isinstance(rows_u, dict):
+    rows_u = list(rows_u.values())
+by_u = {int(r.get("issue")): r for r in rows_u if isinstance(r, dict) and r.get("issue") is not None}
+h.test_result("a ticket whose flow cannot be read does not stop the board listing every ticket",
+              err_u is None and sorted(by_u) == [1, 2], "%s %s" % (err_u, sorted(by_u)))
+h.test_result("the unreadable ticket is marked unreadable with the error in its note",
+              by_u.get(2, {}).get("status") == "unreadable" and "flow state unreadable" in str(by_u.get(2, {}).get("note")),
+              str(by_u.get(2)))
+render_err_u = None
+try:
+    epic.render(data_u or {})
+except Exception as exc:
+    render_err_u = repr(exc)
+h.test_result("rendering a board with an unreadable ticket does not raise", render_err_u is None, str(render_err_u))
+
+# D28: rule text is stripped; blank text is refused, and fleet start refuses it before writing anything.
+h.test_result("a stated rule is stripped of surrounding space", epic.check_rule_text("  brick  ") == "brick", "")
+try:
+    epic.check_rule_text("   ")
+    blank_refused = False
+except fleet.FleetError:
+    blank_refused = True
+h.test_result("blank rule text raises FleetError", blank_refused, "")
+fleets_before_r = len(fleet.list_fleets(REPO))
+launched_before_r = len(LAUNCHED)
+rc_r, out_r, err_r = call(["fleet", "start", "9", "--repo-root", str(proj), "--rule", "   "])
+h.test_result("fleet start refuses a blank rule before it writes or launches anything",
+              rc_r == 1 and len(fleet.list_fleets(REPO)) == fleets_before_r and len(LAUNCHED) == launched_before_r,
+              out_r + err_r)
+
+# D8: a fleet whose every ticket is done is no longer the issue's fleet.
+proj_f, repo_f, fid_f = _fresh_epic("finished", "8")
+call(["run", "8", "--repo-root", str(proj_f), "--title", "Wall 8"])
+before_f = epic.fleet_of(repo_f, 8)
+h.test_result("a fleet with a ticket still open is the issue's fleet",
+              (before_f or {}).get("id") == fid_f, str(before_f))
+call(["merge", "8", "--repo", repo_f, "--merge", "--wait"])
+h.test_result("the merged ticket is done", status(repo_f, 8) == "done", str(status(repo_f, 8)))
+h.test_result("a fleet whose only ticket is done is not returned by fleet_of", epic.fleet_of(repo_f, 8) is None,
+              str(epic.fleet_of(repo_f, 8)))
+
+# D18/D19: fault lines sit directly under the title.
+fault_data = dict(epic.board(fleet.load_fleet(FID)))
+fault_data["supervisor_dying"] = True
+fault_data["epic_error"] = {"message": "boom", "count": 3}
+fault_lines = epic.render(fault_data).splitlines()
+h.test_result("a dying supervisor and a failing epic layer are named as the second and third lines",
+              len(fault_lines) >= 3 and fault_lines[1] == "Supervisor keeps dying; see %s.log" % FID
+              and fault_lines[2] == "Epic layer failing: boom (x3)", "\n".join(fault_lines[:4]))
+healthy_data = dict(epic.board(fleet.load_fleet(FID)))
+healthy_data["supervisor_dying"] = False
+healthy_data["epic_error"] = None
+healthy_text = epic.render(healthy_data)
+h.test_result("a healthy board carries no fault lines",
+              "Supervisor keeps dying" not in healthy_text and "Epic layer failing" not in healthy_text, "")
+
 h.summarize_and_exit()
