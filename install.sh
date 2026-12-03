@@ -149,10 +149,10 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     exit "$drift"
 fi
 
-# scripts/workflow/ (ADR-0013) requires python3 3.8+ and PyYAML for reading project.yaml.
+# scripts/workflow/ (ADR-0013) requires python3 3.10+ and PyYAML for reading project.yaml.
 # Fail loudly and early rather than mid-workflow with an opaque "command not found" or traceback.
 MIN_PY_MAJOR=3
-MIN_PY_MINOR=8
+MIN_PY_MINOR=10
 if ! command -v python3 >/dev/null 2>&1; then
     echo "Error: python3 not found, but scripts/workflow/ (used by /track-and-start, /shipit," >&2
     echo "/cleanup, /merge-and-cleanup) requires Python ${MIN_PY_MAJOR}.${MIN_PY_MINOR}+." >&2
