@@ -16,7 +16,6 @@ with commas: `12>13,14`.
 """
 
 import errno
-import importlib
 import json
 import os
 import subprocess
@@ -26,12 +25,15 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from scripts.flow3 import inbox
+from scripts.flow3 import context, epic, inbox, questions, record
 from scripts.flow3.paths import flow_home, repo_dir
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
+
+if TYPE_CHECKING:
+    from scripts.flow3.context import Ctx
 
 # Seconds between supervisor passes. FLOW3_FLEET_POLL overrides it (a test seam; not for production).
 POLL_SECS = 5.0
@@ -194,7 +196,7 @@ def start(repo: str, repo_root: Path, tickets: List[Ticket], max_parallel: int,
             raise FleetError("a rule needs some words")
     _save(doc)
     for text in rules or []:
-        _epic().state_rule(doc, text)
+        epic.state_rule(doc, text)
     (launch or launch_detached)(["fleet", "supervise", fleet_id], fleets_dir(repo) / ("%s.log" % fleet_id))
     return fleet_id
 
@@ -256,20 +258,15 @@ def classify(doc: Dict[str, Any]) -> Dict[int, str]:
     return {issue: ("ready" if st == "fresh" else st) for issue, st in out.items()}
 
 
-def _epic() -> Any:
-    """The epic layer, imported late: it imports this module."""
-    return importlib.import_module("scripts.flow3.epic")
-
-
-def _default_ctx(flow: FlowDir) -> Any:
-    return importlib.import_module("scripts.flow3.context").build(flow)
+def _default_ctx(flow: FlowDir) -> "Ctx":
+    return context.build(flow)
 
 
 def _stop_cls(doc: Dict[str, Any], issue: int) -> str:
     flow = _flow_for(doc, issue)
     if flow is None:
         return ""
-    stop = importlib.import_module("scripts.flow3.record").read_stop(flow) or {}
+    stop = record.read_stop(flow) or {}
     return str(stop.get("cls") or "")
 
 
@@ -318,9 +315,9 @@ def _auto_resume(doc: Dict[str, Any], room: int, launched: Dict[str, int],
 def _send_on_answered(doc: Dict[str, Any], do_launch: Callable[[List[str], Path], int]) -> None:
     """A parked ticket whose questions are all answered but that no driver picked up is sent on."""
     repo = str(doc["repo"])
-    for flow in _epic().stalled_answered(doc, _secs("FLOW3_FLEET_GRACE", ANSWERED_GRACE_SECS)):
+    for flow in epic.stalled_answered(doc, _secs("FLOW3_FLEET_GRACE", ANSWERED_GRACE_SECS)):
         issue = int(flow.get("issue") or 0)
-        batch = importlib.import_module("scripts.flow3.questions").open_batch(flow) or {}
+        batch = questions.open_batch(flow) or {}
         key = "%d:answered:%s" % (issue, batch.get("created") or "")
         healed = doc.setdefault("healed", {})
         count = int(healed.get(key) or 0)
@@ -333,11 +330,11 @@ def _send_on_answered(doc: Dict[str, Any], do_launch: Callable[[List[str], Path]
         print("#%d every question was answered and nothing picked it up; sent on" % issue, flush=True)
 
 
-def _epic_pass(doc: Dict[str, Any], build_ctx: Callable[[FlowDir], Any],
+def _epic_pass(doc: Dict[str, Any], build_ctx: Callable[[FlowDir], "Ctx"],
                do_launch: Callable[[List[str], Path], int]) -> None:
     """The epic layer's work for one pass. A failure here is logged and never stops the supervisor."""
     try:
-        for line in _epic().sweep(doc, build_ctx, do_launch):
+        for line in epic.sweep(doc, build_ctx, do_launch):
             print(line, flush=True)
         _send_on_answered(doc, do_launch)
     except Exception as exc:  # the launches below must still happen
@@ -346,7 +343,7 @@ def _epic_pass(doc: Dict[str, Any], build_ctx: Callable[[FlowDir], Any],
 
 def supervise(fleet_id: str, launch: Optional[Callable[[List[str], Path], int]] = None,
               sleep: Callable[[float], None] = time.sleep,
-              build_ctx: Optional[Callable[[FlowDir], Any]] = None, linger: float = 0.0) -> int:
+              build_ctx: Optional[Callable[[FlowDir], "Ctx"]] = None, linger: float = 0.0) -> int:
     """
     Run the fleet until every ticket has been launched and has finished its time as a running process,
     or nothing can move without the human. Returns 0. A second supervisor for the same fleet exits 0.
@@ -365,7 +362,7 @@ def supervise(fleet_id: str, launch: Optional[Callable[[List[str], Path], int]] 
 
 
 def _supervise_locked(doc: Dict[str, Any], do_launch: Callable[[List[str], Path], int],
-                      sleep: Callable[[float], None], build_ctx: Callable[[FlowDir], Any],
+                      sleep: Callable[[float], None], build_ctx: Callable[[FlowDir], "Ctx"],
                       linger: float = 0.0) -> int:
     repo = str(doc["repo"])
     root = str(doc["repo_root"])

@@ -8,7 +8,7 @@ import json
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from scripts.flow3 import fleet, inbox, questions, record
 from scripts.flow3.epic_matcher import Launch, _open_cards, unchecked
@@ -94,6 +94,66 @@ def _group_by_theme(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [{"theme": name, "items": members} for name, members in ordered]
 
 
+# The keys the board's items are shown under and remembered by (shown.json). Each is built only here.
+
+def _key_never_started(issue: int) -> str:
+    return "s:%d:never-started" % issue
+
+
+def _key_question(issue: int, card_id: Any, created: Any) -> str:
+    return "q:%d:%s:%s" % (issue, card_id, created)
+
+
+def _key_gate(issue: int, sendbacks: Any) -> str:
+    return "g:%d:%s" % (issue, sendbacks)
+
+
+def _key_stop(issue: int, cls: str, last_activity: Any) -> str:
+    return "s:%d:%s:%s" % (issue, cls, last_activity)
+
+
+def _reused_from(flow: FlowDir, issue: int) -> List[Dict[str, Any]]:
+    """The answers in this ticket that were taken from an earlier answer in the fleet."""
+    out: List[Dict[str, Any]] = []
+    for d in record.read_decisions(flow):
+        raw_ans, raw_card = d.get("answer"), d.get("card")
+        ans: Dict[str, Any] = raw_ans if isinstance(raw_ans, dict) else {}
+        if ans.get("source") == "epic":
+            card: Dict[str, Any] = raw_card if isinstance(raw_card, dict) else {}
+            out.append({"issue": issue, "question_id": str(d.get("question_id") or ""),
+                        "decision": str(card.get("decision") or ""), "answer": str(ans.get("text") or ""),
+                        "ruling_id": str(ans.get("ruling_id") or ""), "reason": str(ans.get("reason") or ""),
+                        "options": [str(o.get("id")) for o in card.get("options") or []
+                                    if isinstance(o, dict)]})
+    return out
+
+
+def _question_items(issue: int, title: str, cards: List[Dict[str, Any]], created: Any,
+                    shown: Set[str]) -> List[Dict[str, Any]]:
+    """One item per open card of a ticket waiting on questions."""
+    out: List[Dict[str, Any]] = []
+    for card in cards:
+        key = _key_question(issue, card.get("id"), created or "")
+        out.append({"key": key, "new": key not in shown, "issue": issue, "title": title, "card": card})
+    return out
+
+
+def _gate_item(issue: int, title: str, sendbacks: Any, shown: Set[str]) -> Dict[str, Any]:
+    key = _key_gate(issue, sendbacks)
+    return {"key": key, "new": key not in shown, "issue": issue, "title": title}
+
+
+def _stop_item(doc: Dict[str, Any], issue: int, title: str, row: Dict[str, Any], flow: FlowDir,
+               shown: Set[str]) -> Dict[str, Any]:
+    stop = record.read_stop(flow) or {}
+    cls = str(stop.get("cls") or "")
+    healing = fleet.will_heal(doc, issue, cls)
+    key = _key_stop(issue, cls, row["last_activity"])
+    return {"key": key, "new": key not in shown and not healing, "issue": issue, "title": title,
+            "cls": cls, "reason": str(stop.get("reason") or ""), "healing": healing,
+            "resume_command": str(stop.get("resume_command") or ""), "log": ""}
+
+
 def board(doc: Dict[str, Any]) -> Dict[str, Any]:
     """Everything the fleet needs from the human, and where every ticket is, as plain data."""
     repo, fid = str(doc["repo"]), str(doc["id"])
@@ -114,47 +174,30 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
         note = ""
         if flow is None:
             if state == "stopped":
-                key = "s:%d:never-started" % issue
+                key = _key_never_started(issue)
                 stops.append({"key": key, "new": key not in shown, "issue": issue, "title": "", "cls": "launch",
                               "reason": "launched %d times and never started" % fleet.MAX_LAUNCHES,
                               "resume_command": "", "healing": False,
                               "log": str(fleet.fleets_dir(repo) / ("%s-%d.log" % (fid, issue)))})
         else:
             assert row is not None
-            for d in record.read_decisions(flow):
-                raw_ans, raw_card = d.get("answer"), d.get("card")
-                ans: Dict[str, Any] = raw_ans if isinstance(raw_ans, dict) else {}
-                if ans.get("source") == "epic":
-                    card: Dict[str, Any] = raw_card if isinstance(raw_card, dict) else {}
-                    reused.append({"issue": issue, "question_id": str(d.get("question_id") or ""),
-                                   "decision": str(card.get("decision") or ""), "answer": str(ans.get("text") or ""),
-                                   "ruling_id": str(ans.get("ruling_id") or ""), "reason": str(ans.get("reason") or ""),
-                                   "options": [str(o.get("id")) for o in card.get("options") or []
-                                               if isinstance(o, dict)]})
+            reused.extend(_reused_from(flow, issue))
             status = str(row["status"])
             if status == "waiting_human":
                 batch = questions.open_batch(flow) or {}
                 cards = _open_cards(flow)
-                for card in cards:
-                    key = "q:%d:%s:%s" % (issue, card.get("id"), batch.get("created") or "")
-                    q_items.append({"key": key, "new": key not in shown, "issue": issue, "title": title,
-                                    "card": card})
+                q_items.extend(_question_items(issue, title, cards, batch.get("created"), shown))
                 note = "%d question(s) open" % len(cards) if cards else "answered; continuing"
                 if not cards:
                     resuming.append(issue)
             elif status == "merge_gate":
-                key = "g:%d:%s" % (issue, row["sendbacks"])
-                gates.append({"key": key, "new": key not in shown, "issue": issue, "title": title})
+                gates.append(_gate_item(issue, title, row["sendbacks"], shown))
                 note = "ready for your merge decision"
             elif status == "stopped" and state == "stopped":
-                stop = record.read_stop(flow) or {}
-                cls = str(stop.get("cls") or "")
-                healing = fleet.will_heal(doc, issue, cls)
-                key = "s:%d:%s:%s" % (issue, cls, row["last_activity"])
-                stops.append({"key": key, "new": key not in shown and not healing, "issue": issue, "title": title,
-                              "cls": cls, "reason": str(stop.get("reason") or ""), "healing": healing,
-                              "resume_command": str(stop.get("resume_command") or ""), "log": ""})
-                note = "stopped (%s)%s" % (cls, "; the fleet will retry it" if healing else "")
+                stop_item = _stop_item(doc, issue, title, row, flow, shown)
+                stops.append(stop_item)
+                note = "stopped (%s)%s" % (stop_item["cls"],
+                                           "; the fleet will retry it" if stop_item["healing"] else "")
         tickets.append({"issue": issue, "state": state, "title": title, "after": [int(a) for a in t.get("after") or []],
                         "stage": row["stage"] if row else "", "status": row["status"] if row else "not started",
                         "cost_usd": row["cost_usd"] if row else 0.0,
@@ -198,25 +241,10 @@ def _reply_template(data: Dict[str, Any]) -> List[str]:
     return lines
 
 
-def render(data: Dict[str, Any]) -> str:
-    """The board as text: questions by theme, merge gates, stops, reused answers, one line per ticket."""
+def _render_themes(data: Dict[str, Any]) -> List[str]:
+    """The QUESTIONS section: each theme's cards, then the reply template."""
     n_q = sum(len(g["items"]) for g in data["themes"])
-    gates, stops, tickets = data["merge_gates"], data["stops"], data["tickets"]
-    by_state = Counter(t["state"] for t in tickets)
-    out: List[str] = [
-        "EPIC BOARD  fleet %s  repo %s" % (data["fleet"], data["repo"]),
-        "Needs you: %d question(s) in %d theme(s), %d merge gate(s), %d stop(s).  Tickets: %s."
-        % (n_q, len(data["themes"]), len(gates), len([s for s in stops if not s["healing"]]),
-           ", ".join("%d %s" % (by_state[s], s) for s in
-                     ("active", "parked", "ready", "waiting", "stopped", "blocked", "done") if by_state[s]) or "none"),
-    ]
-    if not data["supervisor_alive"] and not data["finished"]:
-        out.append("(No supervisor is running for this fleet right now.)")
-    if data["settling"]:
-        out.append("(Checking your latest answer against the open questions of %s.)"
-                   % ", ".join("#%d" % n for n in data["settling"]))
-    out.append("")
-    out.append("QUESTIONS (%d)" % n_q)
+    out: List[str] = ["", "QUESTIONS (%d)" % n_q]
     if not n_q:
         out.append("  (none)")
     for group in data["themes"]:
@@ -233,7 +261,12 @@ def render(data: Dict[str, Any]) -> str:
             out += questions.render_card(item["card"])
     if n_q:
         out += _reply_template(data)
-    out += ["", "MERGE GATES (%d)" % len(gates)]
+    return out
+
+
+def _render_gates(data: Dict[str, Any]) -> List[str]:
+    gates = data["merge_gates"]
+    out: List[str] = ["", "MERGE GATES (%d)" % len(gates)]
     for g in gates:
         out.append("  #%d %s%s" % (g["issue"], g["title"], "  (new)" if g["new"] else ""))
         out.append("    see it: %s gate %d --repo %s" % (DRIVER, g["issue"], data["repo"]))
@@ -241,7 +274,12 @@ def render(data: Dict[str, Any]) -> str:
                    % (DRIVER, g["issue"], data["repo"]))
     if not gates:
         out.append("  (none)")
-    out += ["", "STOPS (%d)" % len(stops)]
+    return out
+
+
+def _render_stops(data: Dict[str, Any]) -> List[str]:
+    stops = data["stops"]
+    out: List[str] = ["", "STOPS (%d)" % len(stops)]
     for s in stops:
         out.append("  #%d %s%s" % (s["issue"], s["title"], "  (new)" if s["new"] else ""))
         out.append("    class: %s" % s["cls"])
@@ -255,23 +293,63 @@ def render(data: Dict[str, Any]) -> str:
             out.append("    log: %s" % s["log"])
     if not stops:
         out.append("  (none)")
-    if data["reused"]:
-        out += ["", "ANSWERED FROM YOUR EARLIER ANSWERS (%d)" % len(data["reused"])]
-        for r in data["reused"]:
-            out.append("  #%d [%s] %s -> %s (ruling %s)" % (r["issue"], r["question_id"], r["decision"], r["answer"],
-                                                         r["ruling_id"]))
-            out.append("    %s" % r["reason"])
-            out.append("    wrong? %s overrule %d %s <%s> --repo %s --reason WHY"
-                       % (DRIVER, r["issue"], r["question_id"], "|".join(r["options"]) or "option", data["repo"]))
-    if data["rulings"]:
-        out += ["", "RULINGS IN FORCE (%d)" % len(data["rulings"])]
-        out += ["  %s" % ruling_line(r) for r in data["rulings"]]
-    out += ["", "TICKETS"]
-    for t in tickets:
+    return out
+
+
+def _render_reused(data: Dict[str, Any]) -> List[str]:
+    if not data["reused"]:
+        return []
+    out: List[str] = ["", "ANSWERED FROM YOUR EARLIER ANSWERS (%d)" % len(data["reused"])]
+    for r in data["reused"]:
+        out.append("  #%d [%s] %s -> %s (ruling %s)" % (r["issue"], r["question_id"], r["decision"], r["answer"],
+                                                     r["ruling_id"]))
+        out.append("    %s" % r["reason"])
+        out.append("    wrong? %s overrule %d %s <%s> --repo %s --reason WHY"
+                   % (DRIVER, r["issue"], r["question_id"], "|".join(r["options"]) or "option", data["repo"]))
+    return out
+
+
+def _render_rulings(data: Dict[str, Any]) -> List[str]:
+    if not data["rulings"]:
+        return []
+    out: List[str] = ["", "RULINGS IN FORCE (%d)" % len(data["rulings"])]
+    out += ["  %s" % ruling_line(r) for r in data["rulings"]]
+    return out
+
+
+def _render_tickets(data: Dict[str, Any]) -> List[str]:
+    out: List[str] = ["", "TICKETS"]
+    for t in data["tickets"]:
         after = "  after %s" % ", ".join("#%d" % a for a in t["after"]) if t["after"] else ""
         out.append("  #%-6d %-8s %-10s $%.2f  %-6s %s%s%s" % (
             t["issue"], t["state"], t["stage"] or "-", t["cost_usd"], inbox.fmt_secs(t["elapsed_secs"]),
             t["title"], after, "  [%s]" % t["note"] if t["note"] else ""))
+    return out
+
+
+def render(data: Dict[str, Any]) -> str:
+    """The board as text: questions by theme, merge gates, stops, reused answers, one line per ticket."""
+    n_q = sum(len(g["items"]) for g in data["themes"])
+    stops, tickets = data["stops"], data["tickets"]
+    by_state = Counter(t["state"] for t in tickets)
+    out: List[str] = [
+        "EPIC BOARD  fleet %s  repo %s" % (data["fleet"], data["repo"]),
+        "Needs you: %d question(s) in %d theme(s), %d merge gate(s), %d stop(s).  Tickets: %s."
+        % (n_q, len(data["themes"]), len(data["merge_gates"]), len([s for s in stops if not s["healing"]]),
+           ", ".join("%d %s" % (by_state[s], s) for s in
+                     ("active", "parked", "ready", "waiting", "stopped", "blocked", "done") if by_state[s]) or "none"),
+    ]
+    if not data["supervisor_alive"] and not data["finished"]:
+        out.append("(No supervisor is running for this fleet right now.)")
+    if data["settling"]:
+        out.append("(Checking your latest answer against the open questions of %s.)"
+                   % ", ".join("#%d" % n for n in data["settling"]))
+    out += _render_themes(data)
+    out += _render_gates(data)
+    out += _render_stops(data)
+    out += _render_reused(data)
+    out += _render_rulings(data)
+    out += _render_tickets(data)
     return "\n".join(out) + "\n"
 
 

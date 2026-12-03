@@ -17,7 +17,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -37,6 +37,7 @@ _EPIC_ANSWERS = ("apply", "suggest", "off")
 _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
+EpicAnswers = Literal["apply", "suggest", "off"]
 TESTS_PLACEHOLDER = "{files}"
 # For runners that select tests by name and not by path (cargo, go): the files' names without the extension.
 NAMES_PLACEHOLDER = "{names}"
@@ -120,7 +121,7 @@ class RepoConfig:
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
     # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
-    questions_epic_answers: str = "apply"
+    questions_epic_answers: EpicAnswers = "apply"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -347,7 +348,7 @@ def parse(text: str) -> RepoConfig:
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern,
                       questions_trust="normal" if trust == "normal" else "low",
-                      questions_epic_answers=str(epic_answers),
+                      questions_epic_answers=cast(EpicAnswers, epic_answers),
                       comments_trust_org_members=comments_trust)
 
 

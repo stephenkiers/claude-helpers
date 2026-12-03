@@ -12,12 +12,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 from scripts.flow3 import inbox, prompts, questions, record, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.epic_rulings import EpicNote, Ruling, active_rulings, fleet_of, read_rulings
+from scripts.flow3.repoconfig import EpicAnswers
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer, CallSpec, FlowStop
 
 # Kinds an earlier answer never settles: the human sees the card, with the earlier answer beside it.
 NEVER_REUSED = ("risk", "purpose")
-MODES = ("apply", "suggest", "off")
 
 BuildCtx = Callable[[FlowDir], Ctx]
 Launch = Callable[[List[str], Path], int]
@@ -25,9 +25,8 @@ Launch = Callable[[List[str], Path], int]
 Verdict = Tuple[Optional[Answer], Optional[EpicNote]]
 
 
-def _mode(ctx: Ctx) -> str:
-    mode = str(getattr(ctx.cfg, "questions_epic_answers", "apply") or "apply")
-    return mode if mode in MODES else "apply"
+def _mode(ctx: Ctx) -> EpicAnswers:
+    return ctx.cfg.questions_epic_answers
 
 
 def _ruling_view(row: Ruling) -> Dict[str, Any]:
@@ -67,7 +66,7 @@ def _said(row: Ruling) -> str:
                                                     row.get("answer_text"))
 
 
-def judge(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: str) -> Verdict:
+def judge(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: EpicAnswers) -> Verdict:
     """
     Ask the matcher whether a ruling decides this question. Returns an answer to apply (high confidence,
     mode `apply`, a kind that may be reused), or a note for the card, or neither. A failed call is
