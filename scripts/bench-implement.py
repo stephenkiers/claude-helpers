@@ -38,8 +38,18 @@ METRIC_NAMES = frozenset({"ledger_calls_seconds", "serial_test_loop_seconds", "j
 
 COMMAND_NAME = "implement-with-haiku"
 
-# Flags passed to every `claude -p` call; recorded verbatim in each run record.
-CLAUDE_FLAGS = ("--output-format", "json", "--permission-mode", "bypassPermissions")
+# Flags passed to every `claude -p` call; recorded verbatim in each run record. The
+# orchestrator model is pinned so a settings.json change cannot move it between batches.
+CLAUDE_FLAGS = ("--output-format", "json", "--permission-mode", "bypassPermissions", "--model", "sonnet")
+
+# A push URL no git transport can reach: a run can commit, but never publish.
+BLOCKED_PUSH_URL = "file:///dev/null/bench-push-blocked"
+
+# Fixture choices: name -> directory under benchmarks/implement-with-haiku/ ("" is the top level).
+FIXTURES = {"small": "", "medium": "medium"}
+
+# Record fields that must match across every run that report compares.
+FINGERPRINT_KEYS = ("claude_version", "fixture_version", "base_sha", "claude_flags", "plan_sha256")
 
 SWEPT_REASON = "swept/interrupted stage"
 
@@ -52,6 +62,14 @@ SUMMARY_UNITS_LINE = re.compile(r"^\s*Units:\s*(\d+)\b", re.MULTILINE)
 def default_fixture_dir() -> Path:
     """Return the benchmark fixture directory, resolved relative to this script."""
     return Path(__file__).resolve().parent.parent / "benchmarks" / "implement-with-haiku"
+
+
+def fixture_dir_for(name: str) -> Path:
+    """Return the directory of a named fixture (see FIXTURES); raises ValueError for an unknown name."""
+    if name not in FIXTURES:
+        raise ValueError(f"unknown fixture {name!r}; choose one of {', '.join(sorted(FIXTURES))}")
+    sub = FIXTURES[name]
+    return default_fixture_dir() / sub if sub else default_fixture_dir()
 
 
 def default_proposals_path() -> Path:
@@ -146,6 +164,7 @@ def check_preconditions(
     repo: Path,
     batch: str,
     tooling_sha: str,
+    proposals_path: Optional[Path] = None,
 ) -> None:
     """Check preconditions that do not need the benchmark lock: proposals.json.
 
@@ -158,14 +177,15 @@ def check_preconditions(
     if not is_sha(tooling_sha):
         raise ValueError(f"tooling_sha is not a 40-character SHA: {tooling_sha!r}")
 
-    proposals_path = fixture_dir / "proposals.json"
+    if proposals_path is None:
+        proposals_path = fixture_dir / "proposals.json"
     suffix = " for 'before' batch" if batch == "before" else ""
 
     if not proposals_path.exists():
         raise ValueError(f"proposals.json not found{suffix}")
 
     # Committed-ness is checked against the git repo that holds the fixture
-    if not _git_ok(fixture_dir, ["ls-files", "--error-unmatch", "--", proposals_path.name]):
+    if not _git_ok(proposals_path.parent, ["ls-files", "--error-unmatch", "--", proposals_path.name]):
         raise ValueError(f"proposals.json not committed{suffix}")
 
 
@@ -255,6 +275,51 @@ def stage_names_from_proposals(proposals: Dict[str, Any]) -> List[str]:
     return sorted(names)
 
 
+def claude_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The environment for a measured claude run: the caller's, pinned and unable to publish.
+
+    The auto-updater is off so the CLI cannot change version mid-batch, and the
+    GitHub tokens are replaced so a stray `gh` call fails fast instead of
+    touching the real repository. Pushes are blocked separately by block_push,
+    in the clone's own config: a GIT_CONFIG_* override here would also reach
+    the fixture's test suite, whose tests push to throwaway local remotes.
+    """
+    env = dict(os.environ if base is None else base)
+    env["DISABLE_AUTOUPDATER"] = "1"
+    env["GH_TOKEN"] = "bench-disabled"
+    env["GITHUB_TOKEN"] = "bench-disabled"
+    return env
+
+
+def block_push(repo: Path) -> None:
+    """Point the clone's origin push URL at BLOCKED_PUSH_URL so no run can publish.
+
+    Sets remote.origin.pushurl in the repository's local config (shared by its
+    worktrees); fetching still uses remote.origin.url. Persistent by design: the
+    benchmark runs from a dedicated clone. Raises ValueError if git fails.
+    """
+    _git(repo, ["config", "--local", "remote.origin.pushurl", BLOCKED_PUSH_URL])
+
+
+def push_blocked(repo: Path) -> bool:
+    """True when the clone's origin push URL is BLOCKED_PUSH_URL."""
+    result = subprocess.run(
+        ["git", "-C", str(repo), "config", "--get", "remote.origin.pushurl"],
+        capture_output=True, text=True, check=False,
+    )
+    return result.returncode == 0 and result.stdout.strip() == BLOCKED_PUSH_URL
+
+
+def claude_version(runner: "Runner") -> Optional[str]:
+    """The `claude --version` output, stripped, or None if it cannot be read."""
+    try:
+        result = runner(["claude", "--version"], capture_output=True, text=True, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (result.stdout or "").strip()
+    return out if result.returncode == 0 and out else None
+
+
 def default_telemetry_log() -> Path:
     """Return the default telemetry log path (the append-only events.jsonl)."""
     return Path.home() / ".claude" / "telemetry" / "events.jsonl"
@@ -311,6 +376,20 @@ def _cwd_in(cwd: Any, worktree: Path) -> bool:
     return resolved == root or root in resolved.parents
 
 
+def _epoch(value: Any) -> Optional[float]:
+    """Seconds since the epoch for an ISO-8601 timestamp (a trailing Z is accepted), or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
 def summarize_run_telemetry(events: List[Dict[str, Any]], worktree: Path) -> Dict[str, Any]:
     """Reduce one run's newly appended telemetry events to stage timings.
 
@@ -319,7 +398,9 @@ def summarize_run_telemetry(events: List[Dict[str, Any]], worktree: Path) -> Dic
     command_id) give stages[name] = sum of numeric elapsed_seconds. A stage.end
     with outcome.status "interrupted" or a truthy "swept" field makes the run
     invalid. Returns command_id, session_id, stages, command_status (the
-    command.end outcome status, or None if there was no command.end) and
+    command.end outcome status, or None if there was no command.end),
+    stage_windows (name -> list of [start, end] epoch seconds, one per
+    stage.end with a timestamp; start is end - elapsed_seconds) and
     invalid_reasons.
     """
     summary: Dict[str, Any] = {
@@ -327,6 +408,7 @@ def summarize_run_telemetry(events: List[Dict[str, Any]], worktree: Path) -> Dic
         "session_id": None,
         "stages": {},
         "command_status": None,
+        "stage_windows": {},
         "invalid_reasons": [],
     }
     begin = next(
@@ -346,6 +428,7 @@ def summarize_run_telemetry(events: List[Dict[str, Any]], worktree: Path) -> Dic
     summary["command_id"] = command_id
     summary["session_id"] = begin.get("session_id")
     stages: Dict[str, float] = {}
+    windows: Dict[str, List[List[float]]] = {}
     swept = False
     for event in events:
         if event.get("command_id") != command_id:
@@ -364,7 +447,11 @@ def summarize_run_telemetry(events: List[Dict[str, Any]], worktree: Path) -> Dic
         elapsed = event.get("elapsed_seconds")
         if isinstance(name, str) and isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool):
             stages[name] = stages.get(name, 0.0) + float(elapsed)
+            end = _epoch(event.get("timestamp"))
+            if end is not None:
+                windows.setdefault(name, []).append([end - float(elapsed), end])
     summary["stages"] = stages
+    summary["stage_windows"] = windows
     if swept:
         summary["invalid_reasons"].append(SWEPT_REASON)
     return summary
@@ -436,6 +523,225 @@ def units_from_result(text: Optional[str]) -> Optional[int]:
     return int(summary[-1]) if summary else None
 
 
+def default_projects_root() -> Path:
+    """Where Claude Code keeps session transcripts (~/.claude/projects)."""
+    return Path.home() / ".claude" / "projects"
+
+
+def find_transcript(session_id: Optional[str], projects_root: Path) -> Optional[Path]:
+    """Return the main transcript <projects_root>/<slug>/<session_id>.jsonl, or None."""
+    if not session_id or not re.fullmatch(r"[A-Za-z0-9._-]+", session_id):
+        return None
+    matches = sorted(projects_root.glob(f"*/{session_id}.jsonl"))
+    return matches[0] if matches else None
+
+
+def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
+    """The JSON-object lines of a jsonl file; unreadable files and junk lines yield nothing."""
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return []
+    out: List[Dict[str, Any]] = []
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    return out
+
+
+def _timestamps(entries: List[Dict[str, Any]]) -> List[float]:
+    return [t for t in (_epoch(e.get("timestamp")) for e in entries) if t is not None]
+
+
+TEST_FILE = re.compile(r"tests/test_[A-Za-z0-9_-]+\.py")
+TEST_LOOP = re.compile(r"\bfor\s+\w+\s+in\s+[^;]*tests/test_")
+
+
+def is_serial_test_loop(command: str) -> bool:
+    """Heuristic: a Bash command that runs test files one after another.
+
+    True for a shell `for` loop over tests/test_* paths, or a command naming two
+    or more distinct tests/test_*.py files (run back to back). The full-suite
+    runner (run_all.py) runs suites in parallel and does not count.
+    """
+    if "run_all.py" in command:
+        return False
+    return bool(TEST_LOOP.search(command)) or len(set(TEST_FILE.findall(command))) >= 2
+
+
+def parse_subagents(directory: Path) -> List[Dict[str, Any]]:
+    """One entry per subagent transcript in directory (agent-<id>.jsonl plus .meta.json).
+
+    Each entry has id, type, model, description, tool_use_id, start, end and
+    seconds (last minus first timestamp in its transcript; None when it has none).
+    """
+    agents: List[Dict[str, Any]] = []
+    if not directory.is_dir():
+        return agents
+    for meta_path in sorted(directory.glob("*.meta.json")):
+        try:
+            meta = json.loads(meta_path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        stem = meta_path.name[: -len(".meta.json")]
+        times = _timestamps(_read_jsonl(directory / f"{stem}.jsonl"))
+        start = min(times) if times else None
+        end = max(times) if times else None
+        agents.append({
+            "id": stem,
+            "type": meta.get("agentType"),
+            "model": meta.get("model"),
+            "description": meta.get("description"),
+            "tool_use_id": meta.get("toolUseId"),
+            "start": start,
+            "end": end,
+            "seconds": (end - start) if start is not None and end is not None else None,
+        })
+    return agents
+
+
+def parse_transcript(path: Path) -> Dict[str, Any]:
+    """Measure one run from its main transcript and its subagent transcripts.
+
+    Tool uses are taken from the first timestamped entry that carries them
+    (transcripts repeat some entries without a timestamp). A foreground tool's
+    duration is its tool_result time minus its tool_use time; background Bash
+    calls have no measurable duration here. Returns:
+    - tool_calls: tool uses in the main transcript (the orchestrator's own calls)
+    - ledger_calls / ledger_calls_seconds: Bash calls running implement-ledger.py
+    - serial_test_loop_seconds: foreground Bash calls that is_serial_test_loop matches
+    - judge_opus_count: distinct Opus agents (Agent input model "opus", or an Opus subagent)
+    - asks: AskUserQuestion calls; gate_scans: Bash calls running anti-cheat-scan.py
+    - agents: parse_subagents of <dir>/<session_id>/subagents
+    """
+    uses: Dict[str, Tuple[float, str, Dict[str, Any]]] = {}
+    results: Dict[str, float] = {}
+    for entry in _read_jsonl(path):
+        ts = _epoch(entry.get("timestamp"))
+        message = entry.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if ts is None or not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and isinstance(block.get("id"), str):
+                inp = block.get("input")
+                uses.setdefault(block["id"], (ts, str(block.get("name")), inp if isinstance(inp, dict) else {}))
+            elif block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
+                results.setdefault(block["tool_use_id"], ts)
+
+    ledger_calls = 0
+    ledger_seconds = 0.0
+    serial_seconds = 0.0
+    asks = 0
+    gate_scans = 0
+    opus_ids: Set[str] = set()
+    for use_id, (ts, name, inp) in uses.items():
+        if name == "Bash":
+            command = str(inp.get("command", ""))
+            done = results.get(use_id)
+            duration = done - ts if done is not None and inp.get("run_in_background") is not True else 0.0
+            if "implement-ledger.py" in command:
+                ledger_calls += 1
+                ledger_seconds += max(0.0, duration)
+            if is_serial_test_loop(command):
+                serial_seconds += max(0.0, duration)
+            if "anti-cheat-scan.py" in command:
+                gate_scans += 1
+        elif name == "AskUserQuestion":
+            asks += 1
+        elif name in ("Agent", "Task") and inp.get("model") == "opus":
+            opus_ids.add(use_id)
+
+    agents = parse_subagents(path.parent / path.stem / "subagents")
+    for agent in agents:
+        if agent["model"] == "opus":
+            opus_ids.add(agent["tool_use_id"] or agent["id"])
+    return {
+        "tool_calls": len(uses),
+        "ledger_calls": ledger_calls,
+        "ledger_calls_seconds": ledger_seconds,
+        "serial_test_loop_seconds": serial_seconds,
+        "judge_opus_count": len(opus_ids),
+        "asks": asks,
+        "gate_scans": gate_scans,
+        "agents": agents,
+    }
+
+
+def _window_bounds(windows: Dict[str, List[List[float]]], name: str) -> Optional[Tuple[float, float]]:
+    spans = windows.get(name) or []
+    if not spans:
+        return None
+    return min(w[0] for w in spans), max(w[1] for w in spans)
+
+
+def derived_metrics(
+    stages: Dict[str, float],
+    windows: Dict[str, List[List[float]]],
+    agents: Optional[List[Dict[str, Any]]],
+) -> Dict[str, Optional[float]]:
+    """Recoverable-time metrics that need more than one stage sum; None when unmeasurable.
+
+    p6_seconds (pre-warm during Round 1): plan-sizing plus the idle gap between
+    the end of round1-join and the start of fanout, capped at round1-join
+    itself, since only work that fits inside the Round 1 wait can be hidden.
+
+    sweep_share_seconds (earlier sweeps): among agents that start inside the
+    fanout window, how long the sweep agents (description contains "sweep") run
+    past the last non-sweep agent (or past the fanout start when there is none).
+    """
+    out: Dict[str, Optional[float]] = {"p6_seconds": None, "sweep_share_seconds": None}
+    join = _window_bounds(windows, "round1-join")
+    fanout = _window_bounds(windows, "fanout")
+    if join is not None and fanout is not None and "plan-sizing" in stages and "round1-join" in stages:
+        hideable = stages["plan-sizing"] + max(0.0, fanout[0] - join[1])
+        out["p6_seconds"] = min(hideable, stages["round1-join"])
+    if fanout is not None and agents is not None:
+        inside = [a for a in agents if a.get("start") is not None and a.get("end") is not None
+                  and fanout[0] <= a["start"] <= fanout[1]]
+        sweeps = [a["end"] for a in inside if "sweep" in str(a.get("description") or "").lower()]
+        others = [a["end"] for a in inside if "sweep" not in str(a.get("description") or "").lower()]
+        if sweeps:
+            out["sweep_share_seconds"] = max(0.0, max(sweeps) - (max(others) if others else fanout[0]))
+        elif inside:
+            out["sweep_share_seconds"] = 0.0
+    return out
+
+
+def path_signature(units: Optional[int], transcript: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The route a run took, so runs that did different work are not averaged together.
+
+    None when the transcript was not read. agents counts subagents by "type:model".
+    """
+    if transcript is None:
+        return None
+    counts: Dict[str, int] = {}
+    for agent in transcript["agents"]:
+        key = f"{agent.get('type')}:{agent.get('model')}"
+        counts[key] = counts.get(key, 0) + 1
+    return {
+        "units": units,
+        "opus_judge": transcript["judge_opus_count"] > 0,
+        "asked": transcript["asks"] > 0,
+        "gate_rescanned": transcript["gate_scans"] > 1,
+        "agents": dict(sorted(counts.items())),
+    }
+
+
+def path_key(record: Dict[str, Any]) -> Optional[str]:
+    """A comparable string for a record's path signature, or None if it has none."""
+    path = record.get("path")
+    return json.dumps(path, sort_keys=True) if isinstance(path, dict) else None
+
+
 def determine_outcome(returncode: int, is_error: Optional[bool], command_status: Optional[str]) -> str:
     """Combine the claude exit code, its is_error flag and the command.end status into one outcome.
 
@@ -459,7 +765,7 @@ def build_run_record(
     run_index: int,
     base_sha: str,
     fixture_version: int,
-    expected_units: int,
+    expected_units: Optional[int],
     tooling_sha: str,
     started_at: str,
     ended_at: str,
@@ -475,14 +781,22 @@ def build_run_record(
     telemetry_reasons: Optional[List[str]] = None,
     load: Optional[Dict[str, Optional[float]]] = None,
     required_stages: Optional[List[str]] = None,
+    plan_sha256: Optional[str] = None,
+    claude_version_text: Optional[str] = None,
+    is_push_blocked: Optional[bool] = None,
+    stage_windows: Optional[Dict[str, List[List[float]]]] = None,
+    transcript: Optional[Dict[str, Any]] = None,
+    transcript_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Build a run record and set valid/invalid_reasons from validate_record.
 
     wall_seconds is the real elapsed time of the claude process (the total that
     select and report use); stages are per-stage sums from telemetry and may
     overlap. units is None when the run did not report a unit count, which
-    validate_record flags. Metrics nothing measures yet (tool calls, ledger
-    calls, the serial test loop, Opus judge count) are null, not zero.
+    validate_record flags. The transcript metrics (tool calls, ledger calls,
+    the serial test loop, Opus judge count) come from parse_transcript and are
+    null, not zero, when the transcript was not found. metrics holds every
+    metric select can target; path is the run's path_signature.
     """
     record: Dict[str, Any] = {
         "batch": batch,
@@ -505,14 +819,28 @@ def build_run_record(
         "claude_exit_code": claude_exit_code,
         "command_id": command_id,
         "session_id": session_id,
-        "tool_calls": None,
-        "ledger_calls": None,
-        "serial_test_loop_seconds": None,
-        "judge_opus_count": None,
+        "tool_calls": transcript["tool_calls"] if transcript else None,
+        "ledger_calls": transcript["ledger_calls"] if transcript else None,
+        "serial_test_loop_seconds": transcript["serial_test_loop_seconds"] if transcript else None,
+        "judge_opus_count": transcript["judge_opus_count"] if transcript else None,
         "telemetry_path": str(telemetry_path),
+        "plan_sha256": plan_sha256,
+        "claude_version": claude_version_text,
+        "push_blocked": is_push_blocked,
+        "stage_windows": dict(stage_windows or {}),
+        "transcript_path": str(transcript_path) if transcript_path else None,
+        "agents": transcript["agents"] if transcript else None,
+        "metrics": {},
+        "path": path_signature(units, transcript),
         "valid": True,
         "invalid_reasons": [],
     }
+    metrics: Dict[str, Optional[float]] = {
+        key: (transcript[key] if transcript else None)
+        for key in ("ledger_calls_seconds", "serial_test_loop_seconds", "judge_opus_count")
+    }
+    metrics.update(derived_metrics(stages, record["stage_windows"], transcript["agents"] if transcript else None))
+    record["metrics"] = metrics
     _, reasons = validate_record(record, required_stages)
     reasons = list(telemetry_reasons or []) + reasons
     record["valid"] = not reasons
@@ -567,6 +895,8 @@ def run_once(
     telemetry_log: Path,
     runner: Runner = subprocess.run,
     required_stages: Optional[List[str]] = None,
+    claude_version_text: Optional[str] = None,
+    projects_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Run /implement-with-haiku once in a fresh worktree at base_sha; return its record.
 
@@ -575,7 +905,9 @@ def run_once(
     directory that is removed afterwards, even on failure, and every local
     branch created during the run (the throwaway branch and any branch the
     command made) is deleted, so runs never see each other's branches. runner is called once, for claude,
-    with an argument list, cwd=<worktree>, capture_output and text.
+    with an argument list, cwd=<worktree>, capture_output, text and env=claude_env().
+    The session transcript is then read from projects_root (default
+    ~/.claude/projects) for the transcript metrics.
     """
     base_sha = fixture["base_sha"]
     target_config = fixture["target_config"]
@@ -599,7 +931,7 @@ def run_once(
         load_before = _loadavg()
         started_at = _utc_now()
         t0 = time.monotonic()
-        result = runner(command, cwd=str(worktree), capture_output=True, text=True, check=False)
+        result = runner(command, cwd=str(worktree), capture_output=True, text=True, check=False, env=claude_env())
         wall_seconds = time.monotonic() - t0
         ended_at = _utc_now()
         load_after = _loadavg()
@@ -612,6 +944,9 @@ def run_once(
             units = units_from_commits(worktree, base_sha)
         if units is None:
             units = units_from_result(claude_info["result"])
+        session_id = claude_info["session_id"] or summary["session_id"]
+        transcript_path = find_transcript(session_id, projects_root or default_projects_root())
+        transcript = parse_transcript(transcript_path) if transcript_path else None
         return build_run_record(
             batch=batch,
             run_index=run_index,
@@ -629,10 +964,16 @@ def run_once(
             claude_exit_code=result.returncode,
             telemetry_path=telemetry_log,
             command_id=summary["command_id"],
-            session_id=claude_info["session_id"] or summary["session_id"],
+            session_id=session_id,
             telemetry_reasons=summary["invalid_reasons"],
             load={"before": load_before, "after": load_after},
             required_stages=required_stages,
+            plan_sha256=hashlib.sha256(plan_text.encode()).hexdigest(),
+            claude_version_text=claude_version_text,
+            is_push_blocked=push_blocked(repo),
+            stage_windows=summary["stage_windows"],
+            transcript=transcript,
+            transcript_path=transcript_path,
         )
     finally:
         if added:
@@ -669,10 +1010,15 @@ def run_batch(
     telemetry_log: Path,
     runner: Runner = subprocess.run,
     bench_dir: Optional[Path] = None,
+    proposals_path: Optional[Path] = None,
+    projects_root: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
     """Run the batch sequentially under the benchmark lock; write <out>/<batch>-<n>.json per run.
 
-    Refuses to start if any output file already exists. Returns the records.
+    Refuses to start if any output file already exists. Blocks pushes from the
+    clone (block_push) and records `claude --version` once for the batch.
+    proposals_path defaults to the fixture's own proposals.json, else the
+    top-level one, which the medium fixture shares. Returns the records.
     """
     if runs < 1:
         raise ValueError(f"--runs must be at least 1, got {runs}")
@@ -687,8 +1033,13 @@ def run_batch(
 
     records: List[Dict[str, Any]] = []
     with bench_lock(bench_dir):
-        check_preconditions(fixture_dir, repo, batch, tooling_sha)
-        required_stages = stage_names_from_proposals(load_proposals(fixture_dir / "proposals.json"))
+        if proposals_path is None:
+            local = fixture_dir / "proposals.json"
+            proposals_path = local if local.exists() else default_proposals_path()
+        check_preconditions(fixture_dir, repo, batch, tooling_sha, proposals_path)
+        required_stages = stage_names_from_proposals(load_proposals(proposals_path))
+        block_push(repo)
+        version = claude_version(runner)
         out_dir.mkdir(parents=True, exist_ok=True)
         for n, target in enumerate(targets, start=1):
             record = run_once(
@@ -701,6 +1052,8 @@ def run_batch(
                 telemetry_log=telemetry_log,
                 runner=runner,
                 required_stages=required_stages,
+                claude_version_text=version,
+                projects_root=projects_root,
             )
             target.write_text(json.dumps(record, indent=2) + "\n")
             records.append(record)
@@ -715,7 +1068,8 @@ def validate_record(
 
     A record is valid only if it has the required keys with the right types,
     a positive numeric wall_seconds, numeric stages including every stage in
-    required_stages, units equal to expected_units, outcome "success", and,
+    required_stages, a known unit count equal to expected_units (when
+    expected_units is not null; the medium fixture leaves it null), outcome "success", and,
     when it carries them, valid true and no invalid_reasons.
 
     required_stages defaults to the stage names targeted by the default
@@ -727,7 +1081,6 @@ def validate_record(
         "tooling_sha": str,
         "base_sha": str,
         "fixture_version": int,
-        "expected_units": int,
         "job_count": int,
         "outcome": str,
         "units": int,
@@ -767,9 +1120,13 @@ def validate_record(
 
     units = record.get("units")
     expected = record.get("expected_units")
+    if "expected_units" not in record:
+        reasons.append("missing key: expected_units")
+    elif expected is not None and not is_int(expected):
+        reasons.append(f"expected_units has wrong type: {type(expected).__name__}, expected int or null")
     if units is None:
         reasons.append("unit count unknown")
-    elif units != expected:
+    elif is_int(expected) and units != expected:
         reasons.append(f"unit count: expected {expected}, got {units}")
 
     outcome = record.get("outcome")
@@ -810,6 +1167,14 @@ def load_proposals(proposals_path: Path) -> Dict[str, Any]:
         if not isinstance(stages, list) or not all(isinstance(s, str) for s in stages):
             raise ValueError(
                 f"proposals.json proposal {p.get('id', '?')!r} has a 'stages' that is not a list of strings: {proposals_path}"
+            )
+        if "metric" in p and not isinstance(p["metric"], str):
+            raise ValueError(
+                f"proposals.json proposal {p.get('id', '?')!r} has a 'metric' that is not a string: {proposals_path}"
+            )
+        if p.get("combine", "sum") not in ("sum", "min"):
+            raise ValueError(
+                f"proposals.json proposal {p.get('id', '?')!r} has a 'combine' other than sum or min: {proposals_path}"
             )
         for key in ("min_share_pct", "min_seconds"):
             if key in p and not _is_number(p[key]):
@@ -871,17 +1236,93 @@ def mean_wall_seconds(runs: List[Dict[str, Any]]) -> float:
     return sum(run["wall_seconds"] for run in runs) / len(runs)
 
 
+def run_measure(run: Dict[str, Any], name: str) -> Optional[float]:
+    """One named measure of a run: a metric from run["metrics"], else a stage; None when absent."""
+    metrics = run.get("metrics")
+    if isinstance(metrics, dict) and _is_number(metrics.get(name)):
+        return float(metrics[name])
+    stages = run.get("stages")
+    if isinstance(stages, dict) and _is_number(stages.get(name)):
+        return float(stages[name])
+    return None
+
+
+def recoverable_seconds(run: Dict[str, Any], proposal: Dict[str, Any]) -> Optional[float]:
+    """A proposal's recoverable time in one run, or None when that run did not measure it.
+
+    With a "metric" key it is that one measure. Otherwise its stages are
+    combined by "combine": "sum" (default) adds the stages the run has, "min"
+    takes the smallest (the overlap of two windows can be no longer than
+    either). None when the run has none of them.
+    """
+    metric = proposal.get("metric")
+    if isinstance(metric, str):
+        return run_measure(run, metric)
+    values = [v for v in (run_measure(run, n) for n in proposal.get("stages", [])) if v is not None]
+    if not values:
+        return None
+    return min(values) if proposal.get("combine") == "min" else sum(values)
+
+
+def modal_path(runs: List[Dict[str, Any]], minimum: int) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Keep the runs that took the most common path, when at least `minimum` of them did.
+
+    Runs that took different routes (another unit count, an Opus judge, a
+    question asked) did different work and are not averaged together. Returns
+    (kept runs, info), info naming the path counts and whether it filtered.
+    Without a path on any run, or with too few on the modal path, every run is
+    kept and info says why.
+    """
+    counts: Dict[str, int] = {}
+    for run in runs:
+        key = path_key(run)
+        if key is not None:
+            counts[key] = counts.get(key, 0) + 1
+    info: Dict[str, Any] = {"paths": [{"path": json.loads(k), "runs": n} for k, n in sorted(counts.items(), key=lambda kv: -kv[1])],
+                            "unrecorded": sum(1 for r in runs if path_key(r) is None),
+                            "filtered": False}
+    if not counts:
+        info["note"] = "no run recorded a path; all runs kept"
+        return runs, info
+    modal, n = max(counts.items(), key=lambda kv: kv[1])
+    if n < minimum:
+        info["note"] = f"modal path has {n} runs (< {minimum}); all runs kept, paths diverge"
+        return runs, info
+    kept = [r for r in runs if path_key(r) == modal]
+    info["filtered"] = len(kept) != len(runs)
+    if info["filtered"]:
+        info["note"] = f"kept {len(kept)} of {len(runs)} runs on the modal path"
+    return kept, info
+
+
+def fingerprint(runs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The FINGERPRINT_KEYS shared by runs; raises ValueError if any of them differ.
+
+    Runs made with another CLI version, fixture, base, flag set or plan are
+    not comparable. A key no run records is reported as None.
+    """
+    out: Dict[str, Any] = {}
+    for key in FINGERPRINT_KEYS:
+        seen = {json.dumps(r.get(key), sort_keys=True) for r in runs}
+        if len(seen) > 1:
+            raise ValueError(f"runs are not comparable: {key} differs ({', '.join(sorted(seen))})")
+        out[key] = runs[0].get(key) if runs else None
+    return out
+
+
 def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
     """Qualify proposals against the valid before-runs.
 
     Reads proposals.json and the before-*.json run records in before_dir.
     Every record is checked with validate_record against the stages that
     proposals.json targets; invalid and malformed files are skipped and named.
-    A targeted metric key missing from a run contributes 0 seconds to that
-    run's recoverable time.
+    The valid runs must share a fingerprint (see fingerprint) and are narrowed
+    to the modal path when at least two runs took it (see modal_path).
 
-    Each proposal is qualified when its recoverable time (the sum of its
-    targeted stages, averaged over the valid runs) is at least min_share_pct of
+    Each proposal's recoverable time per run is recoverable_seconds; runs that
+    did not measure it are left out of its mean, and a proposal no run
+    measured is "unmeasured", never a 0-second "does-not-qualify". It is
+    qualified when that time (averaged over the runs that measured it) is at least min_share_pct of
     the mean wall_seconds or at least min_seconds (either bar suffices; the
     effective threshold is the lower of the two). Already-done proposals
     never qualify.
@@ -900,6 +1341,8 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
             f"fewer than 2 valid before-runs (found {len(before_runs)} valid): "
             f"{', '.join(invalid_paths)}"
         )
+    prints = fingerprint(before_runs)
+    before_runs, path_info = modal_path(before_runs, 2)
 
     # Build selection based on proposals
     defaults = proposals.get("defaults", {"min_share_pct": 5, "min_seconds": 180})
@@ -909,7 +1352,9 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
     mean_total = mean_wall_seconds(before_runs)
 
     selection: Dict[str, Any] = {
-        "fixture_version": proposals.get("fixture_version", 1),
+        "fixture_version": prints["fixture_version"],
+        "fingerprint": prints,
+        "path": path_info,
         "runs": {"valid": len(before_runs), "invalid": len(invalid_paths), "invalid_files": invalid_paths},
         "proposals": [],
     }
@@ -925,21 +1370,21 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
                 "reason": "already-done entries never qualify",
             })
         else:
-            # Compute recoverable time: sum of targeted stages, averaged over before-runs
-            targeted_stages = proposal.get("stages", [])
             proposal_min_share_pct = proposal.get("min_share_pct", min_share)
             proposal_min_seconds = proposal.get("min_seconds", min_seconds)
 
-            # For each before-run, sum the targeted stage times
-            recoverable_times = []
-            for run in before_runs:
-                stages = run.get("stages", {})
-                if isinstance(stages, dict):
-                    recoverable_time = sum(stages.get(stage_name, 0) for stage_name in targeted_stages)
-                    recoverable_times.append(recoverable_time)
-
-            # Average recoverable time across before-runs
-            mean_recoverable = sum(recoverable_times) / len(recoverable_times) if recoverable_times else 0
+            recoverable_times = [
+                t for t in (recoverable_seconds(run, proposal) for run in before_runs) if t is not None
+            ]
+            if not recoverable_times:
+                selection["proposals"].append({
+                    "id": prop_id,
+                    "status": "unmeasured",
+                    "reason": "no valid before-run measured "
+                    + (proposal["metric"] if isinstance(proposal.get("metric"), str) else ", ".join(proposal.get("stages", []))),
+                })
+                continue
+            mean_recoverable = sum(recoverable_times) / len(recoverable_times)
 
             # Compute thresholds. The win rule is OR: either bar suffices, so the
             # effective threshold is the lower of the share bar and the seconds bar.
@@ -954,6 +1399,7 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
                     "numbers": {
                         "mean_total_wall": mean_total,
                         "mean_recoverable": mean_recoverable,
+                        "measured_runs": len(recoverable_times),
                         "threshold": threshold,
                         "min_share_pct": proposal_min_share_pct,
                         "min_seconds": proposal_min_seconds,
@@ -964,6 +1410,8 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
                     "id": prop_id,
                     "status": "does-not-qualify",
                     "reason": f"recoverable {mean_recoverable:.1f}s < threshold {threshold:.1f}s",
+                    "numbers": {"mean_recoverable": mean_recoverable, "measured_runs": len(recoverable_times),
+                                "threshold": threshold},
                 })
 
     return selection
@@ -1003,15 +1451,24 @@ def report(
     and counted. A stage missing from a run is absent for that run (it is not
     counted as 0 seconds). The total is the mean wall_seconds, not a sum of
     stages, which overlap.
+
+    Raises ValueError when the valid runs (both sides together) differ in any
+    FINGERPRINT_KEYS. Each side is narrowed to its modal path when at least 3
+    of its runs took it; otherwise all runs are kept and a limitation says so.
     """
     before_runs, before_invalid = partition_runs(before_dir, "before-*.json", required_stages)
     after_runs, after_invalid = partition_runs(after_dir, "after-*.json", required_stages)
+    prints = fingerprint(before_runs + after_runs)
+    before_runs, before_path = modal_path(before_runs, 3)
+    after_runs, after_path = modal_path(after_runs, 3)
 
     report_data: Dict[str, Any] = {
         "runs": {
             "before": {"valid": len(before_runs), "invalid": len(before_invalid)},
             "after": {"valid": len(after_runs), "invalid": len(after_invalid)},
         },
+        "fingerprint": prints,
+        "path": {"before": before_path, "after": after_path},
         "total": None,
         "stages": {},
         "limitations": [
@@ -1019,6 +1476,9 @@ def report(
             "model-driven stages are noisy and show variance not covered by this analysis",
         ],
     }
+    for side, info in (("before", before_path), ("after", after_path)):
+        if not info["filtered"] and len(info["paths"]) > 1:
+            report_data["limitations"].append(f"{side}: {info.get('note', 'runs took different paths')}")
 
     def stage_values(runs: List[Dict[str, Any]], name: str) -> List[float]:
         values = []
@@ -1062,6 +1522,10 @@ def main() -> int:
     run_parser.add_argument("--tooling-sha", required=True, help="Full 40-character git SHA of tooling to test")
     run_parser.add_argument("--batch", required=True, choices=["before", "after"], help="Batch type")
     run_parser.add_argument("--runs", type=int, default=2, help="Number of runs")
+    run_parser.add_argument(
+        "--fixture", choices=sorted(FIXTURES), default="small",
+        help="Which fixture to run (small: 3 units; medium: 6 independent modules)",
+    )
     run_parser.add_argument("--out", type=Path, required=True, help="Output directory")
     run_parser.add_argument(
         "--telemetry-log",
@@ -1091,7 +1555,7 @@ def main() -> int:
         if args.command == "run":
             records = run_batch(
                 repo=Path(__file__).resolve().parent.parent,
-                fixture_dir=default_fixture_dir(),
+                fixture_dir=fixture_dir_for(args.fixture),
                 batch=args.batch,
                 runs=args.runs,
                 out_dir=args.out,

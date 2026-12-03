@@ -1,6 +1,6 @@
 {
   "fixture_version": 2,
-  "win_rule": "A candidate qualifies if its recoverable time (the targeted stage time, capped as defined in each proposal), averaged over the valid before-runs, is at least min_share_pct of mean total wall time or at least min_seconds.",
+  "win_rule": "A candidate qualifies if its recoverable time (its metric, or its targeted stages combined by 'combine': sum by default, min for P4), averaged over the valid before-runs, is at least min_share_pct of mean total wall time or at least min_seconds.",
   "defaults": {
     "min_share_pct": 5,
     "min_seconds": 180
@@ -50,7 +50,9 @@
       "min_share_pct": 5,
       "min_seconds": 180,
       "model_driven": true,
-      "requires_adr_amendment": true
+      "requires_adr_amendment": true,
+      "combine": "min",
+      "note": "Upper bound: the overlap of the two stages can be no longer than the shorter one; how much of it is really disjoint work is unmeasured."
     },
     {
       "id": "P5",
@@ -74,7 +76,9 @@
       ],
       "min_share_pct": 5,
       "min_seconds": 180,
-      "model_driven": false
+      "model_driven": false,
+      "metric": "p6_seconds",
+      "note": "plan-sizing plus the idle gap before fanout, capped at round1-join (only work that fits inside the Round 1 wait can be hidden)."
     },
     {
       "id": "P7",
@@ -85,7 +89,9 @@
       ],
       "min_share_pct": 5,
       "min_seconds": 180,
-      "model_driven": true
+      "model_driven": true,
+      "metric": "sweep_share_seconds",
+      "note": "How long sweep agents run past the last non-sweep agent in fanout, from the session transcript."
     }
   ]
 }

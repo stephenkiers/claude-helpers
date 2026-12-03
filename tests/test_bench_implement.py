@@ -298,13 +298,14 @@ def test_select_revalidates_records_marked_valid():
 
 
 def _share_rule_status(fanout_seconds, wall_seconds):
-    """Run select with fanout (P7's only stage) at the given value and total; return P7's status."""
+    """Run select with P7's metric (sweep_share_seconds) at the given value and total; return P7's status."""
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = Path(tmp_dir)
         before_dir = tmp / "before"
         stages = _all_stages(0.0)
         stages["fanout"] = fanout_seconds
         rec = _bench_record(stages, wall_seconds=wall_seconds)
+        rec["metrics"] = {"sweep_share_seconds": fanout_seconds}
         _write_runs(before_dir, [rec, rec])
         code, stdout, stderr = run_bench_script(["select", "--before", str(before_dir)], cwd=str(tmp))
         if code != 0:
@@ -449,7 +450,7 @@ def test_build_claude_command_exact_flags():
     cmd = mod.build_claude_command(Path("/tmp/x/plan.md"))
     expected = [
         "claude", "-p", "/implement-with-haiku /tmp/x/plan.md",
-        "--output-format", "json", "--permission-mode", "bypassPermissions",
+        "--output-format", "json", "--permission-mode", "bypassPermissions", "--model", "sonnet",
     ]
     if cmd != expected:
         return False, f"got {cmd}"
@@ -609,6 +610,9 @@ class FakeClaude:
         self.problems = []
 
     def __call__(self, cmd, cwd=None, **kwargs):
+        if list(cmd) == ["claude", "--version"]:
+            self.version_calls = getattr(self, "version_calls", 0) + 1
+            return subprocess.CompletedProcess(cmd, 0, stdout="2.0.0 (Claude Code)\n", stderr="")
         n = len(self.calls) + 1
         self.calls.append({"cmd": list(cmd), "cwd": cwd, "kwargs": kwargs})
         wt = Path(cwd)
@@ -658,13 +662,15 @@ def test_run_batch_end_to_end_with_fake_claude():
         records = mod.run_batch(
             repo=repo, fixture_dir=fixture_dir, batch="before", runs=2, out_dir=out,
             tooling_sha=base_sha, telemetry_log=log, runner=fake, bench_dir=tmp / "bench",
+            projects_root=tmp / "projects",
         )
         if fake.problems:
             return False, f"fake claude saw problems: {fake.problems}"
         if len(fake.calls) != 2:
             return False, f"claude should be called once per run, got {len(fake.calls)}"
         for call in fake.calls:
-            if call["cmd"][3:] != ["--output-format", "json", "--permission-mode", "bypassPermissions"]:
+            if call["cmd"][3:] != ["--output-format", "json", "--permission-mode", "bypassPermissions",
+                                   "--model", "sonnet"]:
                 return False, f"wrong flags: {call['cmd']}"
             if Path(call["cwd"]).exists():
                 return False, f"worktree {call['cwd']} was not removed"
@@ -680,7 +686,7 @@ def test_run_batch_end_to_end_with_fake_claude():
                 return False, f"stages should come from this run's telemetry only, got {rec['stages']}"
             if not (rec["wall_seconds"] > 0 and rec["units"] == 3 and rec["outcome"] == "success"):
                 return False, f"bad record fields: {rec}"
-            if rec["base_sha"] != base_sha or rec["claude_flags"][-1] != "bypassPermissions":
+            if rec["base_sha"] != base_sha or rec["claude_flags"][-1] != "sonnet":
                 return False, f"record missing provenance: {rec}"
         listed = subprocess.run(
             ["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True
@@ -697,6 +703,7 @@ def test_run_batch_end_to_end_with_fake_claude():
             mod.run_batch(
                 repo=repo, fixture_dir=fixture_dir, batch="before", runs=1, out_dir=out,
                 tooling_sha=base_sha, telemetry_log=log, runner=fake, bench_dir=tmp / "bench",
+            projects_root=tmp / "projects",
             )
         except ValueError as e:
             if "refusing to overwrite" not in str(e):
@@ -745,6 +752,7 @@ def test_run_batch_swept_stage_record_is_invalid():
         records = mod.run_batch(
             repo=repo, fixture_dir=fixture_dir, batch="after", runs=1, out_dir=tmp / "out",
             tooling_sha=base_sha, telemetry_log=log, runner=fake, bench_dir=tmp / "bench",
+            projects_root=tmp / "projects",
         )
         written = json.loads((tmp / "out" / "after-1.json").read_text())
     if records[0]["valid"] or "swept/interrupted stage" not in records[0]["invalid_reasons"]:
@@ -766,6 +774,369 @@ def test_run_cli_rejects_bad_tooling_sha_without_running():
             return False, "run with a bad tooling sha must exit non-zero"
         if "tooling-sha" not in stderr or out.exists():
             return False, f"expected a tooling-sha error and no output dir, got stderr={stderr!r}"
+    return True, ""
+
+
+# ---------------------------------------------------------------------------
+# Measurement hardening: pinning, transcripts, derived metrics, comparability
+# ---------------------------------------------------------------------------
+
+def _ts(seconds):
+    """An ISO-8601 UTC timestamp `seconds` after a fixed epoch."""
+    from datetime import datetime, timedelta, timezone
+    base = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    return (base + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+
+def _use(ts, use_id, name, inp):
+    return {"timestamp": _ts(ts), "message": {"content": [{"type": "tool_use", "id": use_id, "name": name, "input": inp}]}}
+
+
+def _result(ts, use_id):
+    return {"timestamp": _ts(ts), "message": {"content": [{"type": "tool_result", "tool_use_id": use_id}]}}
+
+
+def _write_transcript(projects_root, session_id, entries, subagents=()):
+    """Write <projects_root>/proj/<sid>.jsonl and its subagents/<id>.{jsonl,meta.json}; return the path."""
+    proj = projects_root / "proj"
+    proj.mkdir(parents=True, exist_ok=True)
+    path = proj / f"{session_id}.jsonl"
+    path.write_text("\n".join(json.dumps(e) for e in entries) + "\nnot json\n")
+    sub = proj / session_id / "subagents"
+    sub.mkdir(parents=True, exist_ok=True)
+    for agent_id, meta, start, end in subagents:
+        (sub / f"{agent_id}.meta.json").write_text(json.dumps(meta))
+        (sub / f"{agent_id}.jsonl").write_text(
+            json.dumps({"timestamp": _ts(start)}) + "\n" + json.dumps({"timestamp": _ts(end)}) + "\n")
+    return path
+
+
+def test_claude_env_pins_updater_and_disables_github_tokens():
+    """claude_env turns the auto-updater off, replaces both GitHub tokens, and sets no GIT_CONFIG override."""
+    mod = _load_bench_module()
+    env = mod.claude_env({"PATH": "/bin", "GH_TOKEN": "real", "GITHUB_TOKEN": "real"})
+    if env.get("DISABLE_AUTOUPDATER") != "1":
+        return False, f"auto-updater not disabled: {env}"
+    if env.get("GH_TOKEN") != "bench-disabled" or env.get("GITHUB_TOKEN") != "bench-disabled":
+        return False, f"GitHub tokens not replaced: {env}"
+    if env.get("PATH") != "/bin":
+        return False, "the caller's environment should be kept"
+    if any(k.startswith("GIT_CONFIG") for k in env):
+        return False, f"GIT_CONFIG overrides would reach the fixture's own tests: {env}"
+    return True, ""
+
+
+def test_block_push_sets_clone_pushurl_and_fetch_url_is_kept():
+    """block_push points origin's push URL at the blocked URL; push_blocked sees it; the fetch URL is unchanged."""
+    mod = _load_bench_module()
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d)
+        _git(repo, "init", "-q")
+        _git(repo, "remote", "add", "origin", "https://example.invalid/repo.git")
+        if mod.push_blocked(repo):
+            return False, "a fresh clone should not report push blocked"
+        mod.block_push(repo)
+        mod.block_push(repo)  # idempotent
+        if not mod.push_blocked(repo):
+            return False, "push should be blocked after block_push"
+        url = subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
+                             capture_output=True, text=True).stdout.strip()
+        if url != "https://example.invalid/repo.git":
+            return False, f"fetch URL changed: {url}"
+        pushed = subprocess.run(["git", "-C", str(repo), "push", "origin", "HEAD"], capture_output=True, text=True)
+        if pushed.returncode == 0:
+            return False, "a push should fail once blocked"
+    return True, ""
+
+
+def test_claude_version_reads_output_or_none():
+    """claude_version returns the stripped stdout, and None on a non-zero exit or a missing binary."""
+    mod = _load_bench_module()
+
+    def ok(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, stdout="2.1.0 (Claude Code)\n", stderr="")
+
+    def bad(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError("claude")
+
+    got = (mod.claude_version(ok), mod.claude_version(bad), mod.claude_version(missing))
+    if got != ("2.1.0 (Claude Code)", None, None):
+        return False, f"got {got}"
+    return True, ""
+
+
+def test_serial_test_loop_heuristic():
+    """A for-loop over test files or two named test files counts; one file or run_all.py does not."""
+    mod = _load_bench_module()
+    cases = {
+        "for f in tests/test_a.py tests/test_b.py; do python3 $f; done": True,
+        "python3 tests/test_a.py && python3 tests/test_b.py": True,
+        "python3 tests/test_a.py": False,
+        "python3 tests/run_all.py tests/test_a.py tests/test_b.py": False,
+        "just check": False,
+    }
+    wrong = {c: e for c, e in cases.items() if mod.is_serial_test_loop(c) != e}
+    if wrong:
+        return False, f"misclassified: {wrong}"
+    return True, ""
+
+
+def test_parse_transcript_measures_ledger_tests_opus_and_agents():
+    """parse_transcript times foreground ledger and serial-test calls, counts asks, scans and Opus agents."""
+    mod = _load_bench_module()
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        entries = [
+            _use(0, "u1", "Bash", {"command": "python3 ~/.claude/scripts/implement-ledger.py append x"}),
+            _result(4, "u1"),
+            _use(10, "u2", "Bash", {"command": "python3 scripts/implement-ledger.py close"}),
+            _result(13, "u2"),
+            # A repeated entry without a timestamp must not count twice.
+            {"message": {"content": [{"type": "tool_use", "id": "u2", "name": "Bash", "input": {}}]}},
+            _use(20, "u3", "Bash", {"command": "python3 tests/test_a.py; python3 tests/test_b.py"}),
+            _result(50, "u3"),
+            _use(60, "u4", "Bash", {"command": "python3 tests/test_a.py tests/test_b.py", "run_in_background": True}),
+            _result(90, "u4"),
+            _use(100, "u5", "Bash", {"command": "python3 anti-cheat-scan.py --base x"}),
+            _result(101, "u5"),
+            _use(102, "u6", "AskUserQuestion", {}),
+            _use(103, "u7", "Agent", {"model": "opus", "prompt": "judge"}),
+            _result(200, "u7"),
+        ]
+        subagents = [
+            ("agent-a", {"agentType": "plan-implementer", "model": "haiku", "description": "unit 1", "toolUseId": "t1"}, 0, 30),
+            ("agent-b", {"agentType": "expert-reviewer", "model": "opus", "description": "judge", "toolUseId": "u7"}, 103, 200),
+        ]
+        path = _write_transcript(root, "sess-x", entries, subagents)
+        if mod.find_transcript("sess-x", root) != path:
+            return False, "find_transcript did not find the session"
+        if mod.find_transcript("../etc", root) is not None:
+            return False, "find_transcript must reject a path-like session id"
+        got = mod.parse_transcript(path)
+    expect = {"tool_calls": 7, "ledger_calls": 2, "ledger_calls_seconds": 7.0,
+              "serial_test_loop_seconds": 30.0, "judge_opus_count": 1, "asks": 1, "gate_scans": 1}
+    wrong = {k: (got.get(k), v) for k, v in expect.items() if got.get(k) != v}
+    if wrong:
+        return False, f"(got, expected): {wrong}"
+    agents = {a["id"]: a for a in got["agents"]}
+    if agents.get("agent-a", {}).get("seconds") != 30.0 or agents.get("agent-b", {}).get("model") != "opus":
+        return False, f"bad agents: {got['agents']}"
+    return True, ""
+
+
+def test_derived_metrics_p6_and_sweep_share():
+    """p6 is plan-sizing plus the gap before fanout, capped at round1-join; sweep share is sweeps' overrun in fanout."""
+    mod = _load_bench_module()
+    stages = {"plan-sizing": 40.0, "round1-join": 100.0}
+    windows = {"round1-join": [[0.0, 100.0]], "fanout": [[130.0, 400.0]]}
+    agents = [
+        {"description": "spec-blind test author", "start": 140.0, "end": 300.0},
+        {"description": "duplication sweep", "start": 140.0, "end": 380.0},
+        {"description": "doc-drift sweep", "start": 150.0, "end": 350.0},
+        {"description": "before fanout", "start": 10.0, "end": 999.0},
+    ]
+    got = mod.derived_metrics(stages, windows, agents)
+    if got != {"p6_seconds": 70.0, "sweep_share_seconds": 80.0}:
+        return False, f"got {got}"
+    capped = mod.derived_metrics({"plan-sizing": 90.0, "round1-join": 50.0}, windows, None)
+    if capped["p6_seconds"] != 50.0 or capped["sweep_share_seconds"] is not None:
+        return False, f"p6 should cap at round1-join and sweep be None without agents, got {capped}"
+    no_sweeps = mod.derived_metrics({}, windows, [agents[0]])
+    if no_sweeps != {"p6_seconds": None, "sweep_share_seconds": 0.0}:
+        return False, f"no sweeps in fanout should be 0 and p6 unmeasured, got {no_sweeps}"
+    return True, ""
+
+
+def test_path_signature_and_modal_path():
+    """modal_path keeps the most common route when it has enough runs, and keeps all runs otherwise."""
+    mod = _load_bench_module()
+    transcript = {"agents": [{"type": "plan-implementer", "model": "haiku"}] * 3,
+                  "judge_opus_count": 0, "asks": 0, "gate_scans": 1}
+    sig = mod.path_signature(3, transcript)
+    if sig != {"units": 3, "opus_judge": False, "asked": False, "gate_rescanned": False,
+               "agents": {"plan-implementer:haiku": 3}}:
+        return False, f"bad signature: {sig}"
+    if mod.path_signature(3, None) is not None:
+        return False, "no transcript should give no path"
+    other = dict(sig, opus_judge=True)
+    runs = [{"path": sig, "n": 1}, {"path": sig, "n": 2}, {"path": other, "n": 3}]
+    kept, info = mod.modal_path(runs, 2)
+    if [r["n"] for r in kept] != [1, 2] or not info["filtered"]:
+        return False, f"should keep the two modal runs, got {kept} {info}"
+    kept, info = mod.modal_path(runs, 3)
+    if len(kept) != 3 or info["filtered"] or "diverge" not in info.get("note", ""):
+        return False, f"too few on the modal path should keep all, got {info}"
+    kept, info = mod.modal_path([{"n": 1}], 2)
+    if len(kept) != 1 or info["unrecorded"] != 1:
+        return False, f"runs without a path should all be kept, got {info}"
+    return True, ""
+
+
+def test_recoverable_seconds_metric_sum_min_and_unmeasured():
+    """recoverable_seconds uses a metric when named, else sums or takes the min of stages; None if unmeasured."""
+    mod = _load_bench_module()
+    run = {"stages": {"a": 10.0, "b": 30.0}, "metrics": {"m": 7.0, "n": None}}
+    cases = [
+        ({"metric": "m"}, 7.0),
+        ({"metric": "n"}, None),
+        ({"stages": ["a", "b"]}, 40.0),
+        ({"stages": ["a", "b"], "combine": "min"}, 10.0),
+        ({"stages": ["a", "missing"]}, 10.0),
+        ({"stages": ["missing"]}, None),
+    ]
+    wrong = [(p, e, mod.recoverable_seconds(run, p)) for p, e in cases if mod.recoverable_seconds(run, p) != e]
+    if wrong:
+        return False, f"(proposal, expected, got): {wrong}"
+    return True, ""
+
+
+def test_fingerprint_rejects_mixed_runs():
+    """fingerprint returns the shared keys and refuses runs made with another CLI version."""
+    mod = _load_bench_module()
+    a = {"claude_version": "2.0.0", "fixture_version": 2, "base_sha": VALID_SHA,
+         "claude_flags": ["--model", "sonnet"], "plan_sha256": "x"}
+    got = mod.fingerprint([a, dict(a)])
+    if got != a:
+        return False, f"got {got}"
+    try:
+        mod.fingerprint([a, dict(a, claude_version="2.0.1")])
+    except ValueError as e:
+        if "claude_version" not in str(e):
+            return False, f"error should name the key: {e}"
+    else:
+        return False, "mixed CLI versions should be refused"
+    return True, ""
+
+
+def test_select_reports_unmeasured_and_fingerprint():
+    """select marks a proposal no run measured as unmeasured and records the batch fingerprint."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        before_dir = Path(tmp_dir) / "before"
+        rec = _bench_record(_all_stages(10.0), wall_seconds=1000.0)
+        rec["claude_version"] = "2.0.0"
+        _write_runs(before_dir, [rec, rec])
+        code, _, stderr = run_bench_script(["select", "--before", str(before_dir)], cwd=tmp_dir)
+        if code != 0:
+            return False, f"select failed: {stderr}"
+        selection = json.loads((before_dir / "selection.json").read_text())
+    statuses = {p["id"]: p.get("status") for p in selection.get("proposals", [])}
+    if statuses.get("P6") != "unmeasured" or statuses.get("P7") != "unmeasured":
+        return False, f"P6/P7 have no metrics in these runs and should be unmeasured, got {statuses}"
+    if (selection.get("fingerprint") or {}).get("claude_version") != "2.0.0":
+        return False, f"fingerprint missing: {selection.get('fingerprint')}"
+    return True, ""
+
+
+def test_report_refuses_mismatched_fingerprints():
+    """report refuses to compare a before and an after batch made with different CLI versions."""
+    mod = _load_bench_module()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        stages = {"s1": 50.0}
+        before = [dict(_bench_record(stages, 1000.0), claude_version="2.0.0") for _ in range(2)]
+        after = [dict(_bench_record(stages, 900.0), claude_version="2.0.1") for _ in range(2)]
+        _write_runs(tmp / "before", before)
+        _write_runs(tmp / "after", after, prefix="after")
+        try:
+            mod.report(tmp / "before", tmp / "after", required_stages=["s1"])
+        except ValueError as e:
+            if "claude_version" not in str(e):
+                return False, f"error should name claude_version: {e}"
+            return True, ""
+    return False, "report compared batches with different CLI versions"
+
+
+def test_validate_record_accepts_null_expected_units():
+    """With expected_units null (the medium fixture) any known unit count is valid; the key must still be present."""
+    mod = _load_bench_module()
+    rec = _bench_record(_all_stages())
+    rec["expected_units"] = None
+    rec["units"] = 5
+    ok, reasons = mod.validate_record(rec)
+    if not ok:
+        return False, f"null expected_units with 5 units should be valid, got {reasons}"
+    del rec["expected_units"]
+    if mod.validate_record(rec)[0]:
+        return False, "a record without the expected_units key should be invalid"
+    rec["expected_units"] = None
+    rec["units"] = None
+    if mod.validate_record(rec)[0]:
+        return False, "an unknown unit count is invalid even with null expected_units"
+    return True, ""
+
+
+def test_medium_fixture_verifies_and_is_selectable():
+    """The medium fixture's plan hash matches, it shares the top-level proposals, and --fixture resolves it."""
+    mod = _load_bench_module()
+    medium = mod.fixture_dir_for("medium")
+    if medium != FIXTURE_DIR / "medium" or mod.fixture_dir_for("small") != FIXTURE_DIR:
+        return False, f"fixture_dir_for resolved wrong: {medium}"
+    data = json.loads((medium / "fixture.json").read_text())
+    small = json.loads((FIXTURE_DIR / "fixture.json").read_text())
+    if data["fixture_version"] == small["fixture_version"] or data["expected_units"] is not None:
+        return False, f"medium needs its own fixture_version and a null expected_units: {data}"
+    try:
+        mod.verify_fixture(medium, REPO_ROOT)
+    except ValueError as e:
+        if "plan_sha256" in str(e):
+            return False, f"medium plan hash mismatch: {e}"
+    if (medium / "proposals.json").exists():
+        return False, "medium should share the top-level proposals.json"
+    code, _, stderr = run_bench_script(["run", "--fixture", "huge", "--tooling-sha", VALID_SHA,
+                                        "--batch", "before", "--runs", "1", "--out", "/nonexistent"])
+    if code == 0 or "huge" not in stderr:
+        return False, f"an unknown --fixture should be rejected, got {code}: {stderr}"
+    return True, ""
+
+
+class TranscriptFakeClaude(FakeClaude):
+    """FakeClaude that also writes a session transcript under projects_root."""
+
+    def __init__(self, log, projects_root):
+        super().__init__(log)
+        self.projects_root = projects_root
+
+    def __call__(self, cmd, cwd=None, **kwargs):
+        result = super().__call__(cmd, cwd=cwd, **kwargs)
+        if list(cmd) != ["claude", "--version"]:
+            self.env = kwargs.get("env")
+            sid = json.loads(result.stdout)["session_id"]
+            _write_transcript(self.projects_root, sid, [
+                _use(0, "u1", "Bash", {"command": "python3 implement-ledger.py append"}),
+                _result(2, "u1"),
+            ])
+        return result
+
+
+def test_run_batch_records_provenance_and_transcript_metrics():
+    """run_batch blocks pushes, passes the pinned env, and records version, plan hash, transcript metrics and path."""
+    mod = _load_bench_module()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        repo, fixture_dir, base_sha = _make_bench_repo(tmp)
+        log = tmp / "events.jsonl"
+        fake = TranscriptFakeClaude(log, tmp / "projects")
+        records = mod.run_batch(
+            repo=repo, fixture_dir=fixture_dir, batch="before", runs=1, out_dir=tmp / "out",
+            tooling_sha=base_sha, telemetry_log=log, runner=fake, bench_dir=tmp / "bench",
+            projects_root=tmp / "projects",
+        )
+        if not mod.push_blocked(repo):
+            return False, "run_batch should block pushes from the clone"
+    rec = records[0]
+    if (fake.env or {}).get("DISABLE_AUTOUPDATER") != "1":
+        return False, "claude should run with the pinned environment"
+    if rec.get("claude_version") != "2.0.0 (Claude Code)" or rec.get("push_blocked") is not True:
+        return False, f"missing provenance: version={rec.get('claude_version')} push_blocked={rec.get('push_blocked')}"
+    if not isinstance(rec.get("plan_sha256"), str) or len(rec["plan_sha256"]) != 64:
+        return False, f"plan_sha256 missing: {rec.get('plan_sha256')}"
+    if rec.get("ledger_calls") != 1 or (rec.get("metrics") or {}).get("ledger_calls_seconds") != 2.0:
+        return False, f"transcript metrics missing: ledger_calls={rec.get('ledger_calls')} metrics={rec.get('metrics')}"
+    if not isinstance(rec.get("path"), dict) or rec["path"].get("units") != 3:
+        return False, f"path signature missing: {rec.get('path')}"
     return True, ""
 
 
@@ -809,6 +1180,22 @@ if __name__ == "__main__":
             (test_run_batch_end_to_end_with_fake_claude, "run_batch end to end with fake claude"),
             (test_run_batch_swept_stage_record_is_invalid, "run_batch marks swept run invalid"),
             (test_run_cli_rejects_bad_tooling_sha_without_running, "run CLI rejects bad tooling sha"),
+        ]),
+        ("[Section 6] Measurement hardening", [
+            (test_claude_env_pins_updater_and_disables_github_tokens, "claude_env pins the updater and disables tokens"),
+            (test_block_push_sets_clone_pushurl_and_fetch_url_is_kept, "block_push blocks pushes, keeps fetch"),
+            (test_claude_version_reads_output_or_none, "claude_version reads output or None"),
+            (test_serial_test_loop_heuristic, "serial test loop heuristic"),
+            (test_parse_transcript_measures_ledger_tests_opus_and_agents, "parse_transcript measures the run"),
+            (test_derived_metrics_p6_and_sweep_share, "derived metrics: p6 and sweep share"),
+            (test_path_signature_and_modal_path, "path signature and modal path"),
+            (test_recoverable_seconds_metric_sum_min_and_unmeasured, "recoverable_seconds: metric, sum, min, unmeasured"),
+            (test_fingerprint_rejects_mixed_runs, "fingerprint rejects mixed runs"),
+            (test_select_reports_unmeasured_and_fingerprint, "select reports unmeasured and fingerprint"),
+            (test_report_refuses_mismatched_fingerprints, "report refuses mismatched fingerprints"),
+            (test_validate_record_accepts_null_expected_units, "validate_record accepts null expected_units"),
+            (test_medium_fixture_verifies_and_is_selectable, "medium fixture verifies and is selectable"),
+            (test_run_batch_records_provenance_and_transcript_metrics, "run_batch records provenance and transcript metrics"),
         ]),
     ]
     for section, cases in tests:
