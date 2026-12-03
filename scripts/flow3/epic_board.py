@@ -21,10 +21,12 @@ WAIT_POLL_SECS = 5.0
 # A session's `wait` returns at least every 30 minutes, so the agent loop can report `unchanged` and go on.
 WAIT_TIMEOUT_SECS = 1800.0
 DRIVER = inbox.DRIVER
-# After a launch that was not forced, the next one waits this long (a dying supervisor is not relaunched in a loop).
+# `wait` relaunches a dead supervisor at most this often: its loop must not relaunch a dying one every poll.
 SUPERVISOR_BACKOFF_SECS = 30.0
 # Consecutive unforced launches after which the board says the supervisor keeps dying.
 SUPERVISOR_DYING_AFTER = 3
+# A supervisor that ran this long before the next unforced launch was healthy: the count starts again.
+SUPERVISOR_HEALTHY_SECS = 600.0
 
 
 # -- the supervisor's pulse ------------------------------------------------------------------
@@ -60,8 +62,9 @@ def ensure_supervisor(doc: Dict[str, Any], force: bool = False, launch: Optional
     for a human resume or merge: the ticket is about to change state, so the supervisor is started
     anyway and told to stay a little while. Returns True when one was launched.
 
-    Each launch is recorded in supervisor.json. Without `force`, a launch within SUPERVISOR_BACKOFF_SECS of
-    the last one is held back; `relaunches` counts the consecutive unforced launches and a forced one resets it.
+    Each launch is recorded in supervisor.json. `relaunches` counts the consecutive unforced launches; a forced
+    one, or one made SUPERVISOR_HEALTHY_SECS after the last, resets it. A single command always launches; only
+    the `wait` loop holds back (see `_launched_recently`).
     """
     states = fleet.classify(doc)
     if all(s == "done" for s in states.values()) or supervisor_alive(doc):
@@ -72,13 +75,23 @@ def ensure_supervisor(doc: Dict[str, Any], force: bool = False, launch: Optional
     previous = read_json_object(_supervisor_path(doc)) or {}
     now = time.time()
     last = previous.get("last_launch")
-    if not force and last is not None and now - float(last) < SUPERVISOR_BACKOFF_SECS:
-        return False
+    count = int(previous.get("relaunches") or 0)
+    if last is None or now - float(last) >= SUPERVISOR_HEALTHY_SECS:
+        count = 0
     args = ["fleet", "supervise", str(doc["id"])] + (["--kick"] if force else [])
     (launch or fleet.launch_detached)(args, fleet.fleets_dir(str(doc["repo"])) / ("%s.log" % doc["id"]))
-    relaunches = 0 if force else int(previous.get("relaunches") or 0) + 1
+    relaunches = 0 if force else count + 1
     atomic_write_text(_supervisor_path(doc), json.dumps({"last_launch": now, "relaunches": relaunches}) + "\n")
     return True
+
+
+def _launched_recently(doc: Dict[str, Any]) -> bool:
+    """True when a supervisor was launched for this fleet less than SUPERVISOR_BACKOFF_SECS ago."""
+    last = (read_json_object(_supervisor_path(doc)) or {}).get("last_launch")
+    try:
+        return last is not None and time.time() - float(last) < SUPERVISOR_BACKOFF_SECS
+    except (TypeError, ValueError):
+        return False
 
 
 def kick(repo: str, issue: int, force: bool = False) -> None:
@@ -442,7 +455,8 @@ def wait(fleet_id: str, timeout: float = WAIT_TIMEOUT_SECS, sleep: Callable[[flo
     step = poll if poll is not None else WAIT_POLL_SECS
     while True:
         doc = fleet.load_fleet(fleet_id)
-        ensure_supervisor(doc)
+        if not _launched_recently(doc):
+            ensure_supervisor(doc)
         data = board(doc)
         what = verdict(data)
         if not what and time.time() - start >= timeout:
