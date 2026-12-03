@@ -941,5 +941,24 @@ h.test_result("a red group run first makes the result red even when a later grou
 h.test_result("the result carries the red group's command",
               "a_test" in run6.command, run6.command)
 
+# -- a parked implementer resumed with answers: the turn cap after every file is written (done_when) ----
+pl_resume = mkplan(two=False)
+pl_resume["units"][0]["files"] = ["src/a.py", "src/b.py"]
+b = mkbox("i-resume-done", pl_resume)
+b.script([{"role": "implementer", "label": "unit-u1",
+           "output": {"status": "needs_answers", "summary": "asking", "questions": [question("q-park", "risk")]}},
+          {"role": "implementer", "label": "unit-u1-answers", "mode": "max_turns",
+           "write_files": {"src/a.py": "x = 2\n", "src/b.py": "x = 2\n"}}])
+r_park = implement.run(b.ctx)
+parked = card_of(b) if r_park.kind == "needs_human" else {}
+h.test_result("the implementer's question parks the unit on a risk card",
+              r_park.kind == "needs_human" and parked.get("id") == "q-park", "%s %s" % (r_park.kind, str(parked)[:200]))
+questions.apply_reply(b.ctx, "q-park: a")
+res = implement.run(b.ctx)
+h.test_result("resumed with answers, a turn cap after all files are written returns for the stage to verify: one resume, no continuation, no escalation, the check runs, and the stage is done",
+              res.kind == "done" and labels(b) == ["unit-u1", "unit-u1-answers"] and b.runs() == 1
+              and any("every file present" in str(e.get("action")) for e in b.flow.events() if e.get("kind") == "heal"),
+              "%s %s runs=%d" % (res.kind, labels(b), b.runs()))
+
 if __name__ == "__main__":
     h.summarize_and_exit()
