@@ -180,7 +180,7 @@ h.test_result("the tests are committed", sha != before and b.read("tests/test_a.
               and b.subjects()[0] == "flow3 #1: spec tests", str(b.subjects()))
 h.test_result("data.spec_tests records files, commit and no skip",
               b.flow.data("spec_tests") == {"files": ["tests/test_a.py"], "commit": sha, "skipped": "",
-                                              "done": {"tests/test_a.py": {"confirmed": True}}},
+                                              "done": {"tests/test_a.py": {"confirmed": True, "summary": "wrote the tests"}}},
               str(b.flow.data("spec_tests")))
 h.test_result("the spec tests are recorded as protected", b.flow.get("protected") == ["tests/test_a.py"])
 h.test_result("the check is not run", b.runs() == 0)
@@ -299,6 +299,60 @@ with_tests(b, [], one="bun test {files}")
 b.script([{"role": "test_author", "output": DONE, "write_files": {f: body}} for f, body in RUST_FILES.items()])
 res = spec_tests.run(b.ctx)
 h.test_result("the one-command form is taken to run every file, so nothing stops here", res.kind == "done", str(res))
+
+# -- one author call per file: the summary, unconfirmed files, rows without a file, resumed confirms ----
+b = Box("s-summary", plan=PLAN)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+spec_tests.run(b.ctx)
+journal = "".join(p.read_text() for p in b.flow.path.glob("journal*"))
+h.test_result("the author's summary is kept per file and written to the journal",
+              b.flow.data("spec_tests")["done"]["tests/test_a.py"].get("summary") == "wrote the tests"
+              and "tests/test_a.py: wrote the tests" in journal, journal)
+
+b = Box("s-unconfirmed", plan=PLAN)
+b.script([{"role": "test_author", "mode": "max_turns", "write_files": {"tests/test_a.py": TEST_BODY}},
+          {"role": "test_author", "mode": "max_turns"}])
+res = spec_tests.run(b.ctx)
+h.test_result("a confirm call that runs out of turns leaves the file unconfirmed and says so",
+              res.kind == "done" and b.flow.data("spec_tests")["done"]["tests/test_a.py"]["confirmed"] is False
+              and any(e["kind"] == "spec-tests-unconfirmed" and e.get("files") == ["tests/test_a.py"]
+                      for e in b.flow.events()), str(b.flow.data("spec_tests")))
+
+nofile = copy.deepcopy(PLAN)
+nofile["test_spec"].append({"id": "t2", "behaviour": "NOFILE-ROW behaves", "test_file": ""})
+b = Box("s-nofile", plan=nofile)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+spec_tests.run(b.ctx)
+h.test_result("a test spec row with no test file still reaches the author",
+              "NOFILE-ROW behaves" in b.launches()[0]["prompt"])
+
+# A flow parked under the old single-call layout (no `file` key) resumes its session with the answers.
+b = Box("s-legacy", plan=PLAN)
+ask = {"status": "needs_answers", "summary": "unclear", "questions": [question("t-q2", "risk")]}
+b.script([{"role": "test_author", "output": ask, "session_id": "author-old"},
+          {"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+spec_tests.run(b.ctx)
+legacy = dict(b.flow.data("spec_tests"))
+legacy.pop("file", None)  # the shape the previous version saved
+b.flow.set_data("spec_tests", legacy)
+questions.apply_reply(b.ctx, "t-q2: a")
+res = spec_tests.run(b.ctx)
+second = b.launches()[1]
+h.test_result("legacy parked state: the answers are taken and the session resumed, not relaunched cold",
+              res.kind == "done" and second["resume"] == "author-old" and "Name A" in second["prompt"]
+              and "phase" not in b.flow.data("spec_tests"), str(b.flow.data("spec_tests")))
+
+# A resumed author call that runs out of turns with its file written goes to the confirm call, not a continuation.
+b = Box("s-resume-cap", plan=PLAN)
+b.script([{"role": "test_author", "output": ask, "session_id": "author-2"},
+          {"role": "test_author", "mode": "max_turns", "write_files": {"tests/test_a.py": TEST_BODY}},
+          {"role": "test_author", "output": DONE}])
+spec_tests.run(b.ctx)
+questions.apply_reply(b.ctx, "t-q2: a")
+res = spec_tests.run(b.ctx)
+h.test_result("a resumed author that hits its cap with the file written confirms instead of continuing",
+              res.kind == "done" and len(b.launches()) == 3 and "ran out of turns" in b.launches()[2]["prompt"],
+              str([x["prompt"][-120:] for x in b.launches()]))
 
 if __name__ == "__main__":
     h.summarize_and_exit()

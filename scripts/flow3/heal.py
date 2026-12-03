@@ -46,12 +46,11 @@ _BLOCKED_TEXT_CAP = 300
 
 
 class Shortfall(Exception):
-    """A writing call ran out of turns (`unit-shortfall`). write_call handles it."""
+    """A writing call ran out of turns (`unit-shortfall`). write_call handles it. Raised only when a writing call stops at its turn cap."""
 
     def __init__(self, result: CallResult) -> None:
         super().__init__("unit shortfall: %s call ran out of turns" % result.role)
         self.result = result
-        self.kind = 'turn_cap'
 
 
 # ---------------------------------------------------------------------------------------------
@@ -82,7 +81,7 @@ def _is_limit(result: CallResult) -> bool:
 
 def ran_out_of_turns(result: CallResult) -> bool:
     """True when the call stopped at its turn cap."""
-    return result.subtype == 'error_max_turns' or result.terminal_reason == 'max_turns'
+    return result.subtype == "error_max_turns" or result.terminal_reason == "max_turns"
 
 
 def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
@@ -442,26 +441,37 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
     return gitops.commit_all(wt, message, paths, hooks=ctx.cfg.commit_hooks)
 
 
+def in_head(wt: Path, path: str) -> bool:
+    """True when `path` exists in the committed tree HEAD. An uncommitted file is not in HEAD."""
+    try:
+        gitops.git(["cat-file", "-e", "HEAD:" + path], wt)
+        return True
+    except gitops.GitError:
+        return False
+
+
 def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[str], List[str], bool]:
     """
-    What a unit has written so far, as (present, missing, concrete). `concrete` is True when `allowed` is a
-    non-empty list of plain file paths: then `present` is those that exist in HEAD and `missing` the rest.
+    What a unit has written so far, as (present, missing, concrete), judged on committed HEAD against `since`
+    (the commit the unit started from). Uncommitted worktree files count as missing.
+    `concrete` is True when `allowed` is a non-empty list of plain file paths. Then a path is `present` only
+    when it is in HEAD and was changed by the commits from `since` to HEAD, so a file that already existed and
+    that this unit never edited is `missing`. `missing` is every other allowed path.
     Otherwise (directories, globs, or no list) `present` is the paths changed since `since` that match
-    `allowed` (all changed paths when it is empty), and `missing` is empty.
+    `allowed` (all changed paths when it is empty), and `missing` is always empty: it cannot be enumerated.
     """
     concrete = bool(allowed) and not any(
         entry.endswith("/") or any(ch in entry for ch in "*?[") for entry in allowed)
+    changed = [p for p in gitops.git(["diff", "--name-only", since, "HEAD"], wt).splitlines() if p]
     if concrete:
         present: List[str] = []
         missing: List[str] = []
         for path in allowed:
-            try:
-                gitops.git(["cat-file", "-e", "HEAD:" + path], wt)
+            if path in changed and in_head(wt, path):
                 present.append(path)
-            except gitops.GitError:
+            else:
                 missing.append(path)
         return present, missing, True
-    changed = [p for p in gitops.git(["diff", "--name-only", since, "HEAD"], wt).splitlines() if p]
     return [p for p in changed if not allowed or gitops.match_any(p, allowed)], [], False
 
 
@@ -486,10 +496,18 @@ def _files_text(wt: Path, allowed: Sequence[str], since: str) -> str:
 
 
 def _remaining_for(wt: Path, allowed: Sequence[str], since: str, result: CallResult) -> List[str]:
-    """What the worker left: its own `remaining` when it gave one, else the allowed files not yet in HEAD."""
+    """
+    What the worker left: its own `remaining` when it gave one, else the allowed files not yet committed. A
+    directory or glob list cannot be enumerated, so it says so rather than reading as nothing left.
+    """
     output = result.output if isinstance(result.output, dict) else {}
     given = [str(r) for r in output.get("remaining") or []]
-    return given or allowed_status(wt, allowed, since)[1]
+    if given:
+        return given
+    _present, missing, concrete = allowed_status(wt, allowed, since)
+    if concrete:
+        return missing
+    return ["(unit paths not enumerable: %s)" % (", ".join(allowed) or "any file")]
 
 
 def _continue_note(wt: Path, allowed: Sequence[str], since: str, result: CallResult, rule_note: str) -> str:
@@ -537,6 +555,10 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
     its in-bounds work is committed and `Blocked` is raised. Launches per call are bounded at
     1 + SHORTFALL_CONTINUATIONS + 1 escalation + 1 protected retry, and call() checks the hard budget
     before each launch.
+
+    `done_when` is consulted only after a turn-cap stop, and only after that attempt's partial work is
+    committed. It must judge HEAD (not the working tree) and must not raise. A directory or glob unit never
+    satisfies it, so such a unit always uses its continuations or the escalation.
     """
     wt = ctx.worktree
     current = spec
@@ -554,7 +576,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
         except Shortfall as exc:
             result = exc.result
             shortfall = True
-            turn_cap = exc.kind == "turn_cap"
+            turn_cap = True
         else:
             if isinstance(result.output, dict) and result.output.get("status") == "partial":
                 shortfall = True
@@ -580,6 +602,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
                                ["kept the work it did (%s)" % (sha or "nothing to commit")])
 
         if turn_cap:
+            # Order matters: commit first, so done_when (which reads HEAD) sees this attempt's partial work.
             sha = commit(ctx, message + " (partial)")
             progress = _progressed(wt, before, gitops.head_sha(wt), allowed, protected)
             if done_when is not None and done_when():
@@ -595,7 +618,8 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
                 current = dataclasses.replace(spec, model=result.model, resume_session=None, prompt=spec.prompt + note)
                 continue
             if progress:
-                raise _unfinished(ctx, "the unit ran out of turns %d times on %s and its %d continuations are used up; %s"
+                raise _unfinished(ctx, "the unit ran out of turns %d times (last attempt on %s) and its %d "
+                                  "continuations are used up; %s"
                                   % (continuations + 1 + (1 if escalated else 0), result.model,
                                      config.SHORTFALL_CONTINUATIONS, _files_text(wt, allowed, start)),
                                   evidence, [kept, "continued on %s %d times" % (result.model, continuations)],
@@ -630,7 +654,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
             if result.session_id:
                 current = dataclasses.replace(current, resume_session=result.session_id, prompt=rule_note)
             else:
-                current = dataclasses.replace(current, resume_session=None, prompt=spec.prompt + "\n\n" + rule_note)
+                current = dataclasses.replace(current, resume_session=None, prompt=current.prompt + "\n\n" + rule_note)
             continue
 
         commit(ctx, message)

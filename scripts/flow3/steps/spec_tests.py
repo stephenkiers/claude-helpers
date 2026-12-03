@@ -9,7 +9,7 @@ call. Progress is persisted after every change, so a re-entry skips the files al
 
 import dataclasses
 from pathlib import PurePosixPath
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from scripts.flow3 import config, gitops, heal, prompts, questions, record, repoconfig, voice
 from scripts.flow3.context import Ctx
@@ -66,9 +66,15 @@ def _test_files(ctx: Ctx, plan: Dict[str, Any]) -> List[str]:
 
 
 def _rows_for(ctx: Ctx, plan: Dict[str, Any], f: str) -> List[dict]:
-    """The test spec rows whose spec test goes in file `f`."""
-    return [item for item in plan.get("test_spec") or []
-            if isinstance(item, dict) and _target(ctx, str(item.get("test_file") or "")) == f]
+    """The test spec rows whose spec test goes in file `f`, plus rows with no test file (they reach every author)."""
+    out: List[dict] = []
+    for item in plan.get("test_spec") or []:
+        if not isinstance(item, dict):
+            continue
+        target = _target(ctx, str(item.get("test_file") or ""))
+        if target == f or not target:
+            out.append(item)
+    return out
 
 
 def _spec_text(ctx: Ctx, rows: List[dict]) -> str:
@@ -98,6 +104,16 @@ def _save(ctx: Ctx, state: Dict[str, Any]) -> None:
     ctx.flow.set_data(STAGE, state)
 
 
+def _per_file_summaries(files: List[str], done: Optional[Dict[str, Any]]) -> List[Tuple[str, str]]:
+    """(file, the author's own summary) for each written file whose author call returned one."""
+    out: List[Tuple[str, str]] = []
+    for f in files:
+        text = str((done or {}).get(f, {}).get("summary") or "")
+        if text:
+            out.append((f, text))
+    return out
+
+
 def _finish(ctx: Ctx, files: List[str], commit: Optional[str], skipped: str, summary: str,
             done: Optional[Dict[str, Any]] = None, unconfirmed: Optional[List[str]] = None) -> StageResult:
     existing = [str(p) for p in ctx.flow.get("protected") or []]
@@ -107,16 +123,27 @@ def _finish(ctx: Ctx, files: List[str], commit: Optional[str], skipped: str, sum
     if done is not None:
         data["done"] = done
     ctx.flow.set_data(STAGE, data)
+    per_file = _per_file_summaries(files, done)
     rows = [
         ("Spec tests", summary),
         ("Files", work.list_text(files)),
         ("Commit", commit or "(none)"),
     ]
+    if per_file:
+        rows.append(("Per file", "\n".join("- %s: %s" % p for p in per_file)))
     if unconfirmed is not None:
         rows.append(("Unconfirmed", work.list_text(unconfirmed)))
     record.write_step_record(ctx.flow, STAGE, rows)
-    record.journal(ctx.flow, "Spec tests: %s" % summary)
+    detail = "; ".join("%s: %s" % p for p in per_file)
+    record.journal(ctx.flow, "Spec tests: %s%s" % (summary, " (%s)" % detail if detail else ""))
     return StageResult("done", {})
+
+
+def _summary_of(result: Optional[CallResult]) -> str:
+    """The author's own one-line summary from a call's output, or "" when the call gave none."""
+    if result is None or not isinstance(result.output, dict):
+        return ""
+    return str(result.output.get("summary") or "").strip()
 
 
 def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str, Any],
@@ -131,10 +158,15 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
     tried = ["one test author call"]
     result: Optional[CallResult]
 
+    def written() -> bool:
+        # Judged on committed HEAD: heal.write_call consults it only after the partial work is committed.
+        return heal.in_head(ctx.worktree, f)
+
     if state.get("phase") == "waiting" and state.get("file") == f:
         answers = questions.take_answers(ctx, STAGE)
         result = work.resume_worker(ctx, "test_author", state.get("session"), prompt,
-                                    questions.answers_for_prompt(answers), [f], message, "spec-tests-answers")
+                                    questions.answers_for_prompt(answers), [f], message, "spec-tests-answers",
+                                    done_when=written)
         state.pop("phase", None)
         state.pop("file", None)
         state.pop("session", None)
@@ -144,7 +176,7 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
         result = None
     else:
         result = heal.write_call(ctx, work.worker_spec(ctx, "test_author", prompt, "spec-tests-%d" % i), [f],
-                                 protected, message, done_when=lambda: _has(ctx, "HEAD", f))
+                                 protected, message, done_when=written)
 
     while result is not None and work.needs_answers(result):
         state["rounds"] = int(state.get("rounds") or 0) + 1
@@ -162,20 +194,25 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
             _save(ctx, state)
             return StageResult("needs_human", {})
         result = work.resume_worker(ctx, "test_author", result.session_id, prompt,
-                                    questions.answers_for_prompt(auto), [f], message, "spec-tests-answers")
+                                    questions.answers_for_prompt(auto), [f], message, "spec-tests-answers",
+                                    done_when=written)
 
+    said = _summary_of(result)
     confirmed = True
     if result is None or heal.ran_out_of_turns(result):
         base = work.worker_spec(ctx, "test_author", prompt + "\n\n" + CONFIRM_NOTE % f, "spec-tests-confirm-%d" % i)
         confirm_spec = dataclasses.replace(base, max_turns=config.CONFIRM_TURNS)
-        confirm = heal.write_call(ctx, confirm_spec, [f], protected, message,
-                                  done_when=lambda: _has(ctx, "HEAD", f))
+        confirm = heal.write_call(ctx, confirm_spec, [f], protected, message, done_when=written)
         confirmed = not heal.ran_out_of_turns(confirm)
         tried.append("one confirm call")
+        said = _summary_of(confirm) or said
 
-    if not _has(ctx, "HEAD", f):
+    if not written():
         raise FlowStop("implement", "the test author did not write the spec test file %s" % f, tried=tried)
-    state["done"][f] = {"confirmed": confirmed}
+    entry: Dict[str, Any] = {"confirmed": confirmed}
+    if said:
+        entry["summary"] = said
+    state["done"][f] = entry
     state["rounds"] = 0
     _save(ctx, state)
     return None
@@ -203,6 +240,11 @@ def run(ctx: Ctx) -> StageResult:
     state["start_head"] = str(data.get("start_head") or gitops.head_sha(wt))
     state["done"] = dict(data.get("done") or {})
     state["rounds"] = int(data.get("rounds") or 0)
+    if state.get("phase") == "waiting" and "file" not in state:
+        # Parked on a question round under the old single-call layout, which kept no `file`. The parked file is
+        # the first one not yet done, so its session and answers resume instead of being dropped.
+        pending = [f for f in files if f not in state["done"]]
+        state["file"] = pending[0] if pending else ""
     _save(ctx, state)  # persisted before the first call, so a re-entry sees the same start
     start = str(state["start_head"])
     protected_base = list(ctx.cfg.protected_paths)
@@ -218,5 +260,7 @@ def run(ctx: Ctx) -> StageResult:
     commit = head if head != start else None
     written = [f for f in files if f in state["done"]]
     unconfirmed = [f for f in written if not state["done"][f].get("confirmed")]
+    if unconfirmed:
+        ctx.flow.event("spec-tests-unconfirmed", files=unconfirmed)
     summary = "%d spec test files written, %d left unconfirmed" % (len(written), len(unconfirmed))
     return _finish(ctx, written, commit, "", summary, done=state["done"], unconfirmed=unconfirmed)
