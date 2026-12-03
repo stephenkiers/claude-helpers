@@ -1782,6 +1782,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
                                     check_name = "_locked_flow happy path returns MERGED"
                                     config_path = Path(tmpdir) / "merge-queue.json"
                                     try:
+                                        # Pass config_path explicitly so _locked_flow never resolves it from the checkout layout.
                                         result = _locked_flow(
                                             pr=1,
                                             branch="feature-1",
@@ -1789,12 +1790,12 @@ with tempfile.TemporaryDirectory() as tmpdir:
                                             config=config,
                                             merge_lock_fd=-1,
                                             lock_fd_to_inherit=None,
-                                            config_path=Path(tmpdir) / "merge-queue.json",
+                                            config_path=config_path,
                                         )
                                         test_result(
                                             check_name,
                                             result.outcome == MergeOutcome.MERGED
-                                            and mock_config.call_args_list == [call(Path(tmpdir) / "merge-queue.json")],
+                                            and mock_config.call_args_list == [call(config_path)],
                                             f"Got outcome={result.outcome}, load_and_validate_config calls={mock_config.call_args_list}"
                                         )
                                     except Exception as e:
