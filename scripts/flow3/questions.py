@@ -155,7 +155,7 @@ def _view_extras(view: Dict[str, Any]) -> Dict[str, Any]:
                 crits.append({"option": option, "problem": problem})
     if crits:
         out["criticisms"] = crits
-    for key in ("reply", "stance", "was"):
+    for key in ("reply", "stance", "was", "absent_reason"):
         value = str(view.get(key) or "").strip()
         if value:
             out[key] = value
@@ -733,7 +733,13 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         if _filled(e.get("reply")):
             lines.append("  - Reply to the strongest opposing point: %s" % e["reply"])
         if e.get("stance") == "absent":
-            lines.append("  - did not answer the rebuttal round; no criticisms recorded")
+            reason = str(e.get("absent_reason") or "").strip()
+            if reason:
+                lines.append("  - Did not answer the rebuttal round (%s), so no criticisms are recorded; the earlier "
+                             "view stands." % reason)
+            else:
+                lines.append("  - Did not answer the rebuttal round, so no criticisms are recorded; the earlier view "
+                             "stands.")
     before = card.get("before") or {}
     lines += ["", "**What we decided before** (context only, nothing is pre-selected):"]
     items = before.get("principles") or []
