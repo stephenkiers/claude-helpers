@@ -1,17 +1,19 @@
 """
 The epic matcher and sweep (docs/v3/EPIC.md): one model call that says whether a ruling already decides
 a new question (`judge`, `consult`), and the sweep that re-checks a fleet's parked cards after a new
-ruling. The ledger it reads lives in epic_rulings.
+ruling. Cards are re-checked only against rulings they have not seen. The ledger it reads lives in epic_rulings.
 """
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import inbox, prompts, questions, record, schemas
 from scripts.flow3.context import Ctx
-from scripts.flow3.epic_rulings import EpicNote, Ruling, active_rulings, fleet_of, read_rulings
+from scripts.flow3.epic_rulings import (EpicNote, Ruling, active_rulings, fleet_of, ledger_version,
+                                        read_rulings)
 from scripts.flow3.repoconfig import EpicAnswers
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer, CallSpec, FlowStop
@@ -20,6 +22,9 @@ from scripts.flow3.types import Answer, CallSpec, FlowStop
 NEVER_REUSED = ("risk", "purpose")
 # Kinds an earlier answer may settle (the allowlist: every question kind in schemas.py except NEVER_REUSED).
 REUSABLE_KINDS = ("architecture", "behaviour", "detail", "fact")
+# The matcher prompt gets every stated rule plus at most the newest 20 answered rulings.
+MAX_PROMPT_RULINGS = 20
+_RULING_NUM = re.compile(r"^R(\d+)$")
 
 BuildCtx = Callable[[FlowDir], Ctx]
 Launch = Callable[[List[str], Path], int]
@@ -73,6 +78,27 @@ def _fenced(text: str) -> str:
     return text.replace("</rulings>", "<rulings>").replace("</question>", "<question>")
 
 
+def _suffix(row: Ruling) -> int:
+    """The numeric part of a ruling id (R7 is 7), or 0 when it has none."""
+    match = _RULING_NUM.match(str(row.get("id") or ""))
+    return int(match.group(1)) if match else 0
+
+
+def _capped(rulings: List[Ruling]) -> List[Ruling]:
+    """Every stated rule, and the newest MAX_PROMPT_RULINGS answered rulings; order is kept."""
+    answered = sorted((r for r in rulings if r.get("source") != "stated"), key=_suffix)
+    newest = set(str(r.get("id")) for r in answered[-MAX_PROMPT_RULINGS:])
+    return [r for r in rulings if r.get("source") == "stated" or str(r.get("id")) in newest]
+
+
+def _kept_note(card: Dict[str, Any], active_ids: List[str]) -> Optional[EpicNote]:
+    """The card's existing note, when the ruling it points to is still in force; otherwise None."""
+    note = card.get("earlier")
+    if isinstance(note, dict) and str(note.get("ruling_id") or "") in active_ids:
+        return cast(EpicNote, dict(note))
+    return None
+
+
 def _agrees(ruling: Ruling, option: Dict[str, str]) -> bool:
     """
     The option the human chose in an answered ruling and the option being applied name the same choice:
@@ -112,6 +138,7 @@ def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: E
     """
     if mode == "off" or not rulings:
         return None, None, True
+    rulings = _capped(rulings)
     qid = str(view.get("id") or "")
     prompt = prompts.render("epic_matcher",
                             rulings=_fenced(json.dumps([_ruling_view(r) for r in rulings], indent=2, sort_keys=True)),
@@ -171,7 +198,7 @@ def consult(ctx: Ctx, q: Dict[str, Any]) -> Tuple[Optional[Answer], Optional[Epi
         if not rows:
             return None, None, 0
         answer, note, checked = judge_checked(ctx, active_rulings(rows), _view_of_question(q), mode)
-        return answer, note, len(rows) if checked else 0
+        return answer, note, ledger_version(rows) if checked else 0
     except (OSError, ValueError) as exc:
         try:
             record.journal(ctx.flow, "epic_consult_failed: could not check question %s against the fleet's "
@@ -195,7 +222,7 @@ def _parked_on_questions(flow: Optional[FlowDir]) -> bool:
 def unchecked(doc: Dict[str, Any]) -> List[int]:
     """Issues whose open cards have not been checked against the newest ruling."""
     repo = str(doc["repo"])
-    version = len(read_rulings(repo, str(doc["id"])))
+    version = ledger_version(read_rulings(repo, str(doc["id"])))
     out: List[int] = []
     if not version:
         return out
@@ -217,11 +244,12 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch) -> List[str]
     """
     repo, fid = str(doc["repo"]), str(doc["id"])
     rows = read_rulings(repo, fid)
-    version = len(rows)
+    version = ledger_version(rows)
     lines: List[str] = []
     if not version:
         return lines
     active = active_rulings(rows)
+    active_ids = [str(r.get("id")) for r in active]
     for issue in unchecked(doc):
         flow = FlowDir.find(repo, issue)
         if flow is None:
@@ -229,19 +257,31 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch) -> List[str]
         try:
             ctx = build_ctx(flow)
             mode = _mode(ctx)
+            # The batch as read now: apply_epic refuses it if the batch or a card's text has changed since.
+            batch = questions.open_batch(flow) or {}
+            created = str(batch.get("created") or "")
+            open_cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
+            texts = {str(c.get("id") or ""): str(c.get("decision") or "") for c in open_cards}
             results: Dict[str, Verdict] = {}
             unchecked_cards: List[str] = []
-            for card in _open_cards(flow):
-                if int(card.get("epic_checked") or 0) >= version:
+            for card in open_cards:
+                checked_at = int(card.get("epic_checked") or 0)
+                if checked_at >= version:
                     continue
                 cid = str(card.get("id") or "")
-                others = [r for r in active if not (r.get("flow") == flow.name and r.get("question_id") == cid)]
+                others = [r for r in active if not (r.get("flow") == flow.name and r.get("question_id") == cid)
+                          and _suffix(r) > checked_at]
+                kept = _kept_note(card, active_ids)
+                if not others:
+                    # Nothing new to check against: the card is checked at this version, and its note stays.
+                    results[cid] = (None, kept)
+                    continue
                 answer, note, checked = judge_checked(ctx, others, _view_of_card(card), mode)
                 if checked:
-                    results[cid] = (answer, note)
+                    results[cid] = (answer, kept if answer is None and note is None else note)
                 else:
                     unchecked_cards.append(cid)  # left out of results: its epic_checked stays, so it is retried
-            done = questions.apply_epic(ctx, results, version)
+            done = questions.apply_epic(ctx, results, version, created, texts, active_ids)
             for cid in done["answered"]:
                 lines.append("#%d %s answered from an earlier answer" % (issue, cid))
             for cid in unchecked_cards:

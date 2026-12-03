@@ -532,6 +532,8 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
             cid = str(o.question["id"])
             if cid in replacements and card_missing(cards[cid], owner):
                 o.question = replacements[cid]
+                o.earlier = None
+                o.epic_checked = 0
                 cards[cid] = card_of(o)
         incomplete = [{"id": cid, "missing": card_missing(c, owner)} for cid, c in cards.items() if card_missing(c, owner)]
     if incomplete:
@@ -783,33 +785,44 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
 # -- the fleet's sweep (docs/v3/EPIC.md) ------------------------------------------------------
 
 def apply_epic(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
-               version: int) -> Dict[str, Any]:
+               version: int, created: str = "", texts: Optional[Mapping[str, str]] = None,
+               active_ids: Optional[List[str]] = None) -> Dict[str, Any]:
     """
     Give the open cards what the fleet's matcher concluded: an answer closes the card and is recorded
-    like any other; a note is put on the card. Each card named is marked as checked against ledger
-    `version`. Cards the human answered in the meantime are left alone.
+    like any other; a note (or none) replaces the card's earlier note. Each card named is marked as checked
+    against ledger `version`. Cards the human answered in the meantime are left alone. When `created` is
+    given and the open batch has since changed, nothing is applied; when `texts` is given, a card whose
+    text has changed since is skipped. When `active_ids` is given, an open card's earlier note whose ruling
+    is no longer in force is dropped.
     """
     flow = ctx.flow
     with _batch_lock(flow):
         batch = open_batch(flow)
-        if batch is None:
+        if batch is None or (created and created != str(batch.get("created") or "")):
             return {"answered": [], "complete": False}
         stage = str(batch.get("stage") or "")
         answered: List[str] = []
         for card in batch["cards"]:
             cid = str(card.get("id") or "")
-            if card.get("status") != "open" or cid not in results:
+            if card.get("status") != "open":
                 continue
-            answer, note = results[cid]
-            card["epic_checked"] = version
-            if answer is not None:
-                card["status"] = "answered"
-                card["answer"] = dataclasses.asdict(answer)
-                _record(ctx, stage, card, answer)
-                _journal_auto(ctx, card, answer)
-                answered.append(cid)
-            elif note is not None:
-                card["earlier"] = dict(note)
+            if texts is not None and cid in texts and str(card.get("decision") or "") != texts[cid]:
+                continue
+            if cid in results:
+                answer, note = results[cid]
+                card["epic_checked"] = version
+                if answer is not None:
+                    card["status"] = "answered"
+                    card["answer"] = dataclasses.asdict(answer)
+                    _record(ctx, stage, card, answer)
+                    _journal_auto(ctx, card, answer)
+                    answered.append(cid)
+                    continue
+                card["earlier"] = dict(note) if note is not None else None
+            earlier = card.get("earlier")
+            if active_ids is not None and isinstance(earlier, dict) \
+                    and str(earlier.get("ruling_id") or "") not in active_ids:
+                card["earlier"] = None
         _save_batch(flow, batch)
         return {"answered": answered,
                 "complete": not any(c.get("status") == "open" for c in batch["cards"])}
