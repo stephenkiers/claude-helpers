@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -132,5 +133,83 @@ h.test_result("status() counts both legacy no-limit tickets as running under the
 h.test_result("the waiter counts the same legacy tickets as running, so it is not granted early",
               waiter_ahead == ["legacy-a", "legacy-b"] and waiter_order == ["0000000003.json"],
               "ahead=%r order=%r" % (waiter_ahead, waiter_order))
+
+# The waiter's grant decision uses the same fallback as status(): _grant_self and next_to_grant size
+# the legacy no-limit rows with the waiter's limit (2), so the waiter is not granted early.
+h.test_result("next_to_grant with fallback 2 does not grant the waiter over the two legacy tickets",
+              check_queue.next_to_grant(tickets, 2, fallback_limit=2) is None,
+              repr(check_queue.next_to_grant(tickets, 2, fallback_limit=2)))
+h.test_result("_grant_self with limit 2 returns 'wait' for the waiter behind the legacy tickets",
+              check_queue._grant_self(queue_dir, "0000000003.json", 2, False) == "wait")
+h.test_result("_grant_self did not write a grant for the waiter at limit 2",
+              "granted" not in check_queue._read_tickets(queue_dir)[2])
+
+# Contrast on a copy of the same state: with fallback 1 and limit 1 the legacy tickets are sized
+# differently, so the waiter is granted. If _grant_self dropped its limit argument, the limit-2 case
+# above would be sized with DEFAULT_LIMIT (1) and grant the waiter early, failing the test.
+contrast_dir = TMP / "legacy-contrast"
+shutil.copytree(queue_dir, contrast_dir)
+h.test_result("next_to_grant with fallback 1 and limit 1 grants the waiter (contrast)",
+              check_queue.next_to_grant(check_queue._read_tickets(contrast_dir), 1, fallback_limit=1)
+              == "0000000003.json")
+h.test_result("_grant_self with limit 1 grants the waiter (contrast, differs from limit 2)",
+              check_queue._grant_self(contrast_dir, "0000000003.json", 1, False) == "granted")
+
+# _report_wait with a two-argument (legacy) on_wait callback.
+def make_wait_dir(name):
+    d = TMP / name
+    d.mkdir(parents=True, exist_ok=True)
+    for fname, body in rows:
+        (d / fname).write_text(json.dumps(dict(body, enqueued=float(int(fname[:10])))))
+    return d
+
+
+def wait_event_count(d):
+    path = d / "events.jsonl"
+    if not path.exists():
+        return 0
+    return sum(1 for line in path.read_text().splitlines() if json.loads(line).get("event") == "wait")
+
+
+def error_event_count(d):
+    path = d / "events.jsonl"
+    if not path.exists():
+        return 0
+    return sum(1 for line in path.read_text().splitlines() if json.loads(line).get("event") == "on-wait-error")
+
+
+# (a) two-argument callback: called with (position, limit), no Ahead list.
+legacy_dir = make_wait_dir("wait-two-arg")
+two_arg_calls = []
+key_a = check_queue._report_wait(legacy_dir, "0000000003.json", 1,
+                                 lambda pos, lim: two_arg_calls.append((pos, lim)), False, None)
+h.test_result("two-argument on_wait is called with (position, limit)",
+              two_arg_calls == [(2, 1)], repr(two_arg_calls))
+
+# (b) passing the returned key back as last_key skips the callback and logs no new wait event.
+key_b = check_queue._report_wait(legacy_dir, "0000000003.json", 1,
+                                 lambda pos, lim: two_arg_calls.append((pos, lim)), False, key_a)
+h.test_result("an unchanged key does not call on_wait again or log a new wait event",
+              two_arg_calls == [(2, 1)] and wait_event_count(legacy_dir) == 1 and key_b == key_a,
+              "calls=%r waits=%d" % (two_arg_calls, wait_event_count(legacy_dir)))
+
+# (c) a raising callback: no exception escapes, the wait event is logged, and on-wait-error is logged.
+raise_dir = make_wait_dir("wait-raise")
+
+
+def raising_on_wait(pos, lim):
+    raise RuntimeError("callback failed")
+
+
+raised = None
+try:
+    check_queue._report_wait(raise_dir, "0000000003.json", 1, raising_on_wait, False, None)
+except Exception as exc:  # pragma: no cover - this is the failure being tested for
+    raised = exc
+h.test_result("a raising on_wait callback does not escape _report_wait",
+              raised is None, repr(raised))
+h.test_result("a raising on_wait callback still logs the wait event and an on-wait-error event",
+              wait_event_count(raise_dir) == 1 and error_event_count(raise_dir) == 1,
+              "waits=%d errors=%d" % (wait_event_count(raise_dir), error_event_count(raise_dir)))
 
 h.summarize_and_exit()
