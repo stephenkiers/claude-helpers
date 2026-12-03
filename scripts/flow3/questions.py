@@ -271,7 +271,89 @@ def _assume(q: Dict[str, Any], reason: str) -> Optional[Answer]:
     return Answer(str(q["id"]), str(rec["id"]), str(rec.get("label") or ""), "assumed", reason=reason)
 
 
-def _fact(ctx: Ctx, q: Dict[str, Any]) -> Optional[Answer]:
+class Sources(TypedDict):
+    """The text a fact scout may read outside the repository, each part capped at SOURCES_CAP."""
+    body: str
+    comments: str
+    plan: str
+    readable: bool
+    truncated: bool
+
+
+SOURCES_CAP = 12000
+TRUNCATED_MARK = "\n[... truncated by the driver]"
+_OUTSIDE = ("ticket_body", "comment", "plan")
+_COMMENT_HEAD = "### Comment"
+_NOT_MEMBER = "not a project member"
+_REASON_LABEL = {"ticket_body": "ticket body", "comment": "comment", "plan": "plan"}
+
+
+def _cap(text: str) -> Tuple[str, bool]:
+    if len(text) <= SOURCES_CAP:
+        return text, False
+    return text[:SOURCES_CAP] + TRUNCATED_MARK, True
+
+
+def _plan_text(ctx: Ctx) -> str:
+    from scripts.flow3.steps import work  # lazy: the work step imports this module
+    plan = ctx.flow.data("plan").get("plan") or {}
+    lines = ["Interfaces:", work.interfaces_text(plan)]
+    rows = [d for d in record.read_decisions(ctx.flow) if d.get("stage") == "plan"]
+    if rows:
+        lines.append("Decisions made at plan:")
+        for row in rows:
+            lines.append("- %s -> %s" % (str(row.get("question") or ""), str(row.get("answer_text") or "")))
+    return "\n".join(lines)
+
+
+def ticket_sources(ctx: Ctx) -> Sources:
+    """The ticket body, the trusted comments and the plan, for a fact scout to check a fact against."""
+    data = ctx.flow.data("plan")
+    readable = True
+    body: Optional[str] = (data.get("ticket_body") or {}).get("text")
+    if body is None:
+        try:
+            body = str(ctx.provider.get_issue(ctx.issue).body or "")
+        except Exception:  # an unreadable ticket is reported to the scout, not treated as "not found"
+            readable = False
+            body = ""
+    comments = str((data.get("comments_block") or {}).get("text", "") or "")
+    plan = _plan_text(ctx)
+    body, t1 = _cap(str(body))
+    comments, t2 = _cap(comments)
+    plan, t3 = _cap(plan)
+    return Sources(body=body, comments=comments, plan=plan, readable=readable, truncated=t1 or t2 or t3)
+
+
+def _squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def verify_quote(sources: Sources, source: str, quote: str) -> bool:
+    """True when `quote` really is in the named source. A repo or unnamed source is not checked here."""
+    if source in ("repo", ""):
+        return True
+    needle = _squash(quote or "")
+    if len("".join(needle.split())) < 3:
+        return False
+    if source == "ticket_body":
+        return needle in _squash(sources["body"])
+    if source == "plan":
+        return needle in _squash(sources["plan"])
+    if source == "comment":
+        for chunk in re.split(r"(?m)^(?=### Comment)", sources["comments"]):
+            if not chunk.startswith(_COMMENT_HEAD):
+                continue
+            header = chunk.splitlines()[0]
+            if _NOT_MEMBER in header.lower():
+                continue  # a comment from someone who is not a project member never settles a fact
+            if needle in _squash(chunk):
+                return True
+        return False
+    return False
+
+
+def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage: str = "") -> Optional[Answer]:
     """One scout call. Answers when the fact is found; otherwise None, so the question goes to the human as a card."""
     qid = str(q["id"])
     raw = str(ctx.flow.get("worktree") or "")
@@ -279,18 +361,35 @@ def _fact(ctx: Ctx, q: Dict[str, Any]) -> Optional[Answer]:
     if raw:
         if Path(raw).is_dir():
             cwd = Path(raw)
-    prompt = prompts.render("fact_scout", question=json.dumps(_prompt_question(q), indent=2, sort_keys=True))
+    if sources is None:
+        ticket_text = comments_text = plan_text = "(not provided for this question)"
+        checked = Sources(body="", comments="", plan="", readable=False, truncated=False)
+    else:
+        checked = sources
+        ticket_text = "The ticket could not be read." if not sources["readable"] else (sources["body"] or "(empty)")
+        comments_text = sources["comments"] or "(none)"
+        plan_text = sources["plan"] or "(none)"
+    prompt = prompts.render("fact_scout", question=json.dumps(_prompt_question(q), indent=2, sort_keys=True),
+                            ticket=ticket_text, comments=comments_text, plan=plan_text)
     spec = CallSpec(role="fact_scout", prompt=prompt, schema=schemas.FACT_SCOUT, cwd=cwd, tools=FACT_TOOLS,
                     allowed_tools=FACT_TOOLS, label=qid)
     out = _call(ctx, spec).output or {}
     entries = [e for e in out.get("answers") or [] if isinstance(e, dict)]
     found = next((e for e in entries if e.get("question_id") == qid), entries[0] if len(entries) == 1 else None)
     if found and found.get("found"):
+        src = str(found.get("source") or "repo")
+        quote = str(found.get("quote") or "").strip()
+        evidence = str(found.get("evidence") or "").strip()
+        if src in _OUTSIDE and not verify_quote(checked, src, quote):
+            return None  # the quote is not in the real text: the fact is not settled
         opt = _option(q, str(found.get("option_id") or ""))
         text = str(opt.get("label") if opt else found.get("answer") or "")
         if opt or text:
+            label = _REASON_LABEL.get(src, "repository")
+            shown = quote or evidence or text or "checked in the repository"
+            ctx.flow.event("fact_settled", stage=stage, question=qid, source=src)
             return Answer(qid, str(opt["id"]) if opt else "", text, "fact",
-                          reason=str(found.get("evidence") or found.get("answer") or "checked in the repository"))
+                          reason='Found in the %s: "%s"' % (label, shown))
     return None
 
 
@@ -350,7 +449,7 @@ def _settle(ctx: Ctx, q: Dict[str, Any], driver_kind: str, why: str) -> Optional
 
 
 def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
-            owner: Optional[Owner] = None) -> _Outcome:
+            owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None) -> _Outcome:
     out = _Outcome(question=q)
     kind = str(q.get("kind") or "")
     named = [] if kind in NEVER_BY_PRINCIPLE else _protected_named(ctx, q)
@@ -361,7 +460,7 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
         if not str(q.get("risk") or "").strip():
             q["risk"] = "This question is about a protected path (%s); only you can allow a change there." % ", ".join(named)
     if kind == "fact":
-        out.answer = _fact(ctx, q)  # None when the scout cannot find the fact: a card
+        out.answer = _fact(ctx, q, sources, stage)  # None when the scout cannot find the fact: a card
         return out
     if kind not in NEVER_BY_PRINCIPLE and owner is not None:
         bad = unhonourable({"options": _options(q)}, owner)
@@ -471,8 +570,9 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     goal, plist = principles.load_for(ctx)
     text = principles.as_text(goal, plist)
     by_id = {p.id: p for p in plist}
+    sources = ticket_sources(ctx) if any(q.get("kind") == "fact" for q in questions) else None
     with ThreadPoolExecutor(max_workers=max(1, min(MAX_PARALLEL, len(questions)))) as pool:
-        outcomes = list(pool.map(lambda q: _decide(ctx, q, text, by_id, owner), questions))
+        outcomes = list(pool.map(lambda q: _decide(ctx, q, text, by_id, owner, stage, sources), questions))
     purpose = _purpose(ctx)
 
     def card_of(o: _Outcome) -> Dict[str, Any]:
