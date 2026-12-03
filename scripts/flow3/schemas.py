@@ -334,7 +334,7 @@ TRIAGE: Schema = _obj(
         ),
         "deferred": _arr(_obj({
             "finding_id": _TEXT, "reason": _TEXT,
-            "kind": {"type": "string", "enum": list(DEFER_KINDS)},
+            "kind": {"type": "string", "enum": list(DEFER_KINDS)}, "non_goal": _STR,
             "recommended": {"type": "string", "enum": list(DEFER_OPTIONS)},
             "recommended_why": _STR, "fix_cost": _STR, "leave_risk": _STR,
             "issue_title": _STR, "issue_body": _STR,

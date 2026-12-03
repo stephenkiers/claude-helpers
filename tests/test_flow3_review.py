@@ -132,7 +132,7 @@ def triage(doing: Optional[List[str]] = None, needs_you: Optional[List[Dict[str,
         "doing_it": [{"finding_id": f, "fix": "do the fix for " + f, "files": ["src/a.py"]} for f in doing or []],
         "needs_you": needs_you or [],
         "needs_measurement": measure or [],
-        "deferred": [{"finding_id": f, "reason": "later", "kind": "non_goal"} for f in deferred or []],
+        "deferred": [{"finding_id": f, "reason": "later", "kind": "non_goal", "non_goal": "N1"} for f in deferred or []],
         "gut_check": "one shared premise: none"}}
 
 
@@ -263,7 +263,8 @@ h.test_result("triage: refuted findings never reach it; goal and non-goals do",
 t = rnd["triage"]
 h.test_result("triage: a non-goal deferral stays deferred and is not asked again",
               [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
-              and t["deferred"] == [{"finding_id": "r0-3", "reason": "later", "kind": "non_goal"}]
+              and t["deferred"] == [{"finding_id": "r0-3", "reason": 'the plan\'s non-goal "Rewrite b": later',
+                                     "kind": "non_goal", "non_goal": "N1"}]
               and "Contrarian Carl (after the others)" in rnd["promoted"], str(t))
 h.test_result("round is recorded: from base, to head, gut check, buckets on findings",
               rnd["round"] == 0 and rnd["from"] == box.base and rnd["to"] == sh(["git", "rev-parse", "HEAD"], box.clone), "")
@@ -647,6 +648,15 @@ left = data(box)["current"]["triage"]["deferred"]
 h.test_result("more deferrals than the cap: the worst are asked first, the rest say they were not asked",
               len(cards) == review.MAX_DEFER_CARDS and cards[0] == "r0-1" and len(left) == 2
               and all("not put to you" in i["reason"] for i in left), str(cards) + str(left))
+
+box = deferral_round([{"finding_id": "r0-1", "reason": "out of scope", "kind": "non_goal", "non_goal": "N7"}])
+res = review.run(box.ctx)
+cards = (questions.open_batch(box.flow) or {}).get("cards") or []
+h.test_result("a deferral called a non-goal that names no non-goal in the plan is asked like any other",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"]
+              and "names no non-goal in the plan" in json.dumps(cards), str(res))
+h.test_result("the triage is shown the plan's non-goals by number",
+              "- N1: Rewrite b" in invocations("triage")[0]["prompt"])
 
 q0 = review._build_question({"question": dict(question("x")["question"], must_ask=True)},
                             {"id": "x", "lens": "L", "file": "f", "title": "t", "detail": "d"})

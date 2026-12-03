@@ -29,7 +29,9 @@ and you must respect them).
   leave it), so nothing is deferred silently and nothing is promised and then forgotten. Give a
   `reason` that survives being read aloud, and a `kind`:
   - `non_goal`: it asks for something the plan lists under its non-goals. The human already agreed to
-    those, so this one is listed, not asked again. Name the non-goal in the reason.
+    those, so this one is listed, not asked again. Give its number in `non_goal` (for example `N2`,
+    from the numbered list below). The driver checks the number: a deferral that names no non-goal in
+    the plan is put to the human like any other, so use this kind only for a real match.
   - `beyond_ticket`: it is real, and wider than what the ticket asks for.
   - `not_worth_it`: it is real, and you judge the fix costs more than it gives.
   For `beyond_ticket` and `not_worth_it` also give `recommended` (`fix`, `file_it` or `leave`),

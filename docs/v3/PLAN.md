@@ -459,7 +459,8 @@ relies on the judge's own `edit_weakens` self-report.
 4a. **No silent deferral.** Every deferred finding, and every finding the triage left out, becomes a
    card only the human may answer: fix it here, file it, or leave it, with the cost of fixing and the
    risk of leaving. The one exception is a deferral of kind `non_goal`, which restates a non-goal the
-   human already accepted in the plan. On "file it" the driver files the issue itself and records its
+   human already accepted in the plan. The triage must name that non-goal by its number, and the driver
+   checks the number against the plan: a deferral that names no real non-goal gets a card like the rest. On "file it" the driver files the issue itself and records its
    number; if filing fails the draft is kept and the record says it was not filed. At most eight such
    cards per round, worst severity first; the rest stay deferred with a reason that says they were
    not asked, and are listed at the merge gate. *Needs measurement* items whose command the driver can run
