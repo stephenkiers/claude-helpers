@@ -975,6 +975,28 @@ def test_path_signature_and_modal_path():
     return True, ""
 
 
+def test_model_spelling_does_not_split_routes():
+    """A full model ID and its alias are one route, in new signatures and in records already written."""
+    mod = _load_bench_module()
+    mixed = {"agents": [{"type": "plan-implementer", "model": "haiku"},
+                        {"type": "plan-implementer", "model": "claude-haiku-4-5-20251001"}],
+             "judge_opus_count": 0, "asks": 0, "gate_scans": 1}
+    sig = mod.path_signature(3, mixed)
+    if sig["agents"] != {"plan-implementer:haiku": 2}:
+        return False, f"aliases should merge in a new signature, got {sig['agents']}"
+    base = {"units": 3, "opus_judge": False, "asked": False, "gate_rescanned": False}
+    old_alias = {"path": dict(base, agents={"plan-implementer:haiku": 8}), "n": 1}
+    old_full = {"path": dict(base, agents={"plan-implementer:claude-haiku-4-5-20251001": 8}), "n": 2}
+    if mod.path_key(old_alias) != mod.path_key(old_full):
+        return False, "stored records differing only in model spelling should share a path key"
+    kept, info = mod.modal_path([old_alias, old_full], 2)
+    if len(kept) != 2 or info["filtered"]:
+        return False, f"both runs should be on the modal path, got {info}"
+    if mod.model_family("claude-opus-5-5") != "opus" or mod.model_family(None) is not None:
+        return False, "model_family should map full IDs and pass None through"
+    return True, ""
+
+
 def test_recoverable_seconds_metric_sum_min_and_unmeasured():
     """recoverable_seconds uses a metric when named, else sums or takes the min of stages; None if unmeasured."""
     mod = _load_bench_module()
@@ -1189,6 +1211,7 @@ if __name__ == "__main__":
             (test_parse_transcript_measures_ledger_tests_opus_and_agents, "parse_transcript measures the run"),
             (test_derived_metrics_p6_and_sweep_share, "derived metrics: p6 and sweep share"),
             (test_path_signature_and_modal_path, "path signature and modal path"),
+            (test_model_spelling_does_not_split_routes, "model spelling does not split routes"),
             (test_recoverable_seconds_metric_sum_min_and_unmeasured, "recoverable_seconds: metric, sum, min, unmeasured"),
             (test_fingerprint_rejects_mixed_runs, "fingerprint rejects mixed runs"),
             (test_select_reports_unmeasured_and_fingerprint, "select reports unmeasured and fingerprint"),

@@ -662,7 +662,7 @@ def parse_transcript(path: Path) -> Dict[str, Any]:
 
     agents = parse_subagents(path.parent / path.stem / "subagents")
     for agent in agents:
-        if agent["model"] == "opus":
+        if model_family(agent["model"]) == "opus":
             opus_ids.add(agent["tool_use_id"] or agent["id"])
     return {
         "tool_calls": len(uses),
@@ -716,16 +716,33 @@ def derived_metrics(
     return out
 
 
+MODEL_FAMILIES = ("haiku", "sonnet", "opus", "fable")
+
+
+def model_family(model: Any) -> Any:
+    """Map a model alias or full ID to its family ("claude-haiku-4-5-2025..." -> "haiku").
+
+    Subagent metadata records either form for the same model, so routes and the
+    Opus-judge check compare families. Values with no known family pass through.
+    """
+    if isinstance(model, str):
+        low = model.lower()
+        for family in MODEL_FAMILIES:
+            if family in low:
+                return family
+    return model
+
+
 def path_signature(units: Optional[int], transcript: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The route a run took, so runs that did different work are not averaged together.
 
-    None when the transcript was not read. agents counts subagents by "type:model".
+    None when the transcript was not read. agents counts subagents by "type:model family".
     """
     if transcript is None:
         return None
     counts: Dict[str, int] = {}
     for agent in transcript["agents"]:
-        key = f"{agent.get('type')}:{agent.get('model')}"
+        key = f"{agent.get('type')}:{model_family(agent.get('model'))}"
         counts[key] = counts.get(key, 0) + 1
     return {
         "units": units,
@@ -737,9 +754,23 @@ def path_signature(units: Optional[int], transcript: Optional[Dict[str, Any]]) -
 
 
 def path_key(record: Dict[str, Any]) -> Optional[str]:
-    """A comparable string for a record's path signature, or None if it has none."""
+    """A comparable string for a record's path signature, or None if it has none.
+
+    Agent keys are re-normalized to "type:model family", so records written
+    before model_family existed compare equal when only the model's spelling differs.
+    """
     path = record.get("path")
-    return json.dumps(path, sort_keys=True) if isinstance(path, dict) else None
+    if not isinstance(path, dict):
+        return None
+    agents = path.get("agents")
+    if isinstance(agents, dict):
+        merged: Dict[str, Any] = {}
+        for key, n in agents.items():
+            kind, _, model = str(key).rpartition(":")
+            norm = f"{kind}:{model_family(model)}" if kind else str(key)
+            merged[norm] = merged.get(norm, 0) + n
+        path = dict(path, agents=dict(sorted(merged.items())))
+    return json.dumps(path, sort_keys=True)
 
 
 def determine_outcome(returncode: int, is_error: Optional[bool], command_status: Optional[str]) -> str:
