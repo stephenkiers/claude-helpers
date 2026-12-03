@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from scripts.flow3 import gitops, heal, prompts, record, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
+from scripts.flow3.steps import review
 from scripts.flow3.types import CallSpec, FlowStop, StageResult
 
 _MAX_TITLE = 100
@@ -25,19 +26,45 @@ def _units(plan: Dict[str, Any]) -> List[str]:
     return [str(u.get("title") or u.get("id") or "") for u in plan.get("units") or [] if isinstance(u, dict)]
 
 
+def _left(ctx: Ctx) -> List[str]:
+    """
+    Every review finding this change does not fix, across all rounds, one plain line each: the open ones
+    (not fixed, or a measurement nobody ran) and the deferred ones with their reason. Built from the
+    records, never by a model, so the PR text cannot claim nothing is left when something is.
+    """
+    lines: List[str] = []
+    for f in review.open_findings(ctx.flow):
+        lines.append("- %s (%s, %s): %s" % (f.get("title"), f.get("id"), f.get("severity"), f.get("reason")))
+    for rnd in ctx.flow.data("review").get("rounds") or []:
+        if not isinstance(rnd, dict):
+            continue
+        titles = {str(f.get("id")): str(f.get("title")) for f in rnd.get("findings") or [] if isinstance(f, dict)}
+        triage = rnd.get("triage")
+        for d in (triage.get("deferred") or []) if isinstance(triage, dict) else []:
+            if isinstance(d, dict):
+                fid = str(d.get("finding_id"))
+                lines.append("- %s (%s): deferred, %s" % (titles.get(fid, fid), fid, d.get("reason")))
+    return lines
+
+
 def _review_summary(ctx: Ctx) -> str:
-    rounds = ctx.flow.data("review").get("rounds") or []
-    if not rounds:
+    if not ctx.flow.data("review").get("rounds"):
         return "No review record."
-    last = rounds[-1] if isinstance(rounds[-1], dict) else {}
-    triage = last.get("triage")
-    triage = triage if isinstance(triage, dict) else {}
-    fixes = ctx.flow.data("fix").get("rounds") or []
-    fixed = sum(len(f.get("fixed") or []) for f in fixes if isinstance(f, dict))
-    return ("%d review round(s). Last round: %d to do, %d deferred, %d needing a person. "
-            "%d finding(s) fixed in %d fix round(s)." % (
-                len(rounds), len(triage.get("doing_it") or []), len(triage.get("deferred") or []),
-                len(triage.get("needs_you") or []), fixed, len(fixes)))
+    sm = review.summary(ctx.flow)
+    left = _left(ctx)
+    head = ("%d review round(s). %d finding(s) stood, %d were fixed, %d are still open and %d were deferred." % (
+        sm["rounds"], sm["findings"], sm["fixed"], sm["open"], sm["deferred"]))
+    if not left:
+        return head + " Nothing from the review is left unfixed."
+    return head + "\n\nNot fixed in this change (the driver adds this list to the body itself):\n" + "\n".join(left)
+
+
+def _with_left(ctx: Ctx, body: str) -> str:
+    """The body with the driver's own list of review findings this change does not fix."""
+    left = _left(ctx)
+    if not left:
+        return body
+    return body.rstrip() + "\n\n## Review findings not fixed in this change\n\n" + "\n".join(left) + "\n"
 
 
 def _diff_stat(ctx: Ctx) -> str:
@@ -108,7 +135,7 @@ def run(ctx: Ctx) -> StageResult:
         plan = _plan(ctx)
         text = _write_text(ctx, plan, _diff_stat(ctx))
         title, source = text["title"][:_MAX_TITLE], text["source"]
-        pr = ctx.provider.open_pr(branch, base, title, _closes(text["body"], ctx.issue))
+        pr = ctx.provider.open_pr(branch, base, title, _closes(_with_left(ctx, text["body"]), ctx.issue))
     else:
         if pr.state != "open":
             raise FlowStop("merge", "the pull request #%d for %s is already %s" % (pr.number, branch, pr.state),

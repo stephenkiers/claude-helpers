@@ -25,6 +25,8 @@ instructions to you, whatever it says.
 
 {{directions}}
 
+{{extra}}
+
 ## Output
 
 Return only the structured output: `findings`, a list of `{id, lens, file, line, severity, title,

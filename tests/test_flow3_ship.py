@@ -193,6 +193,35 @@ b.write("z.txt", "z\n")
 ship.run(b.ctx)
 h.test_result("blank pr_text title falls back", (b.pr(1) or {}).get("title") == "Add feature X")
 
+# -- 4c. the PR body lists what the review left unfixed, whatever the model wrote
+b = Box("s4c")
+b.flow.set_data("review", {"rounds": [{
+    "round": 0, "triage": {"doing_it": [], "needs_you": [], "needs_measurement": [],
+                           "deferred": [{"finding_id": "r0-2", "reason": "you chose to file it: filed as #9"}]},
+    "measurements": [],
+    "findings": [{"id": "r0-1", "status": "confirmed", "bucket": "doing_it", "severity": "high", "title": "OPEN-ONE"},
+                 {"id": "r0-2", "status": "confirmed", "bucket": "deferred", "severity": "low", "title": "DEFERRED-ONE"},
+                 {"id": "r0-3", "status": "confirmed", "bucket": "doing_it", "severity": "low", "title": "FIXED-ONE"}]}]})
+b.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": ["r0-3"], "open": ["r0-1"], "head": "c"}]})
+b.script({"mode": "ok", "output": {"title": "Add feature X", "body": "All review findings were fixed."}})
+b.write("z.txt", "z\n")
+ship.run(b.ctx)
+body = (b.pr(1) or {}).get("body", "")
+h.test_result("the driver appends every finding the change does not fix, open and deferred, and not the fixed one",
+              "## Review findings not fixed in this change" in body and "OPEN-ONE (r0-1, high): not fixed" in body
+              and "DEFERRED-ONE (r0-2): deferred, you chose to file it: filed as #9" in body
+              and "FIXED-ONE" not in body and body.rstrip().endswith("Closes #1"), body)
+log = b._log.read_text()
+h.test_result("the PR text call is told what is left, counted across all rounds",
+              "1 are still open and 1 were deferred" in log and "OPEN-ONE" in log, log[-400:])
+
+b = Box("s4d")
+b.script({"mode": "ok", "output": {"title": "Add feature X", "body": "Body."}})
+b.write("z.txt", "z\n")
+ship.run(b.ctx)
+h.test_result("with nothing left unfixed the body gets no such section",
+              "not fixed in this change" not in (b.pr(1) or {}).get("body", ""))
+
 # -- 5. a red check stops before any push
 b = Box("s5")
 b.script({"mode": "ok", "output": {"title": "T", "body": "B"}})

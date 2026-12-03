@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -29,6 +29,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import config, context, heal, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import common, review  # noqa: E402
 from scripts.flow3.types import StageResult  # noqa: E402
@@ -130,7 +131,7 @@ def triage(doing: Optional[List[str]] = None, needs_you: Optional[List[Dict[str,
         "doing_it": [{"finding_id": f, "fix": "do the fix for " + f, "files": ["src/a.py"]} for f in doing or []],
         "needs_you": needs_you or [],
         "needs_measurement": measure or [],
-        "deferred": [{"finding_id": f, "reason": "later"} for f in deferred or []],
+        "deferred": [{"finding_id": f, "reason": "later", "kind": "non_goal"} for f in deferred or []],
         "gut_check": "one shared premise: none"}}
 
 
@@ -140,6 +141,11 @@ def question(fid: str, options: Optional[List[Dict[str, str]]] = None, rec: str 
         "options": options or [{"id": "fix", "label": "Fix it", "consequence": "The code changes"},
                                {"id": "leave", "label": "Leave as-is", "consequence": "The defect stays"}],
         "recommended": rec, "kind": "behaviour", "reversible": True}}
+
+
+def reviewer_labels() -> List[str]:
+    """Labels of every full-reviewer call, on either reviewer role (Carl's own call is not one of them)."""
+    return sorted(r["label"] for r in invocations() if r["role"] in ("reviewer", "reviewer_mech"))
 
 
 def data(box: Box) -> Dict[str, Any]:
@@ -155,7 +161,7 @@ BIG = "".join("filler_%d = %d\n" % (i, i) for i in range(review.SMALL_DIFF_LINES
 
 # ---- lens_groups ------------------------------------------------------------------------------
 
-lenses = common.reviewers("review")
+lenses = [e for e in common.reviewers("review") if e["name"] != review.CARL]
 groups = review.lens_groups(lenses)
 flat = [e["name"] for g in groups for e in g]
 h.test_result("lens_groups: every review lens exactly once", sorted(flat) == sorted(e["name"] for e in lenses)
@@ -213,7 +219,7 @@ script(scouts({"Uncle Bob": [{"file": "src/a.py", "line": 1, "note": "NOTE-UB"}]
           reviewer("Rachel", [finding("T-RACHEL-medium", "medium")]),
           reviewer("Security Sage", [finding("T-SAGE-low", "low")]),
           verdicts({"r0-1": "confirmed", "r0-2": "refuted"}),
-          triage(doing=["r0-1"])])
+          triage(doing=["r0-1"], deferred=["r0-3"])])
 res = review.run(box.ctx)
 n = counts()
 h.test_result("sweep: one scout call per group, each with the same diff, covering every lens",
@@ -222,9 +228,18 @@ h.test_result("sweep: one scout call per group, each with the same diff, coverin
               and sorted(r["label"] for r in invocations("review_scout")) == ["sweep-%d" % i for i in range(6)]
               and all(e["name"] in " ".join(r["prompt"] for r in invocations("review_scout")) for e in lenses),
               str(n))
-called = sorted(r["label"] for r in invocations("reviewer"))
-h.test_result("promote: exactly the lenses with candidates plus Security Sage and North Star Nick",
-              called == sorted(["Uncle Bob", "Rachel", "Security Sage", "North Star Nick"]), str(called))
+called = reviewer_labels()
+h.test_result("promote: exactly the lenses with candidates plus the four always-run reviewers",
+              called == sorted(["Uncle Bob", "Rachel", "Security Sage", "North Star Nick", "Code Rot Cody",
+                                "Consistency Checker"]), str(called))
+h.test_result("promote: the reviewers the index marks haiku run on the cheap role, the rest on the reviewer role",
+              sorted(r["label"] for r in invocations("reviewer_mech")) == ["Code Rot Cody", "Consistency Checker"], str(n))
+carl_calls = invocations("review_carl")
+h.test_result("Carl runs once, after the others, with their findings in front of him, and is not a swept lens",
+              len(carl_calls) == 1 and "T-UB-high" in carl_calls[0]["prompt"] and "T-SAGE-low" in carl_calls[0]["prompt"]
+              and "UNIQUE_DIFF_MARK" in carl_calls[0]["prompt"]
+              and not any("- Contrarian Carl:" in r["prompt"] for r in invocations("review_scout"))
+              and "Contrarian Carl" not in called, str(n))
 by_label = {r["label"]: r["prompt"] for r in invocations("reviewer")}
 h.test_result("promote: blind, no reviewer prompt holds another reviewer's candidates or findings",
               "NOTE-UB" in by_label["Uncle Bob"] and "NOTE-RACHEL" not in by_label["Uncle Bob"]
@@ -245,9 +260,10 @@ h.test_result("triage: refuted findings never reach it; goal and non-goals do",
               "T-UB-high" in tri_prompt and "T-RACHEL-medium" in tri_prompt and "T-SAGE-low" not in tri_prompt
               and "Add the a module." in tri_prompt and "Rewrite b" in tri_prompt, "")
 t = rnd["triage"]
-h.test_result("triage: omitted medium finding is deferred 'not triaged'",
+h.test_result("triage: a non-goal deferral stays deferred and is not asked again",
               [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
-              and t["deferred"] == [{"finding_id": "r0-3", "reason": "not triaged"}], str(t))
+              and t["deferred"] == [{"finding_id": "r0-3", "reason": "later", "kind": "non_goal"}]
+              and "Contrarian Carl (after the others)" in rnd["promoted"], str(t))
 h.test_result("round is recorded: from base, to head, gut check, buckets on findings",
               rnd["round"] == 0 and rnd["from"] == box.base and rnd["to"] == sh(["git", "rev-parse", "HEAD"], box.clone), "")
 h.test_result("done with fix_needed true when there is a doing_it item",
@@ -393,7 +409,7 @@ box.flow.set_data("review", {"rounds": [], "phase": "promoted", "current": {
 script([verdicts({"r0-1": "confirmed"}), triage(doing=["r0-1"])])
 res = review.run(box.ctx)
 h.test_result("re-entry mid-round does not redo the sweep or promote",
-              counts() == {"verifier": 1, "triage": 1} and res.info == {"fix_needed": True}
+              counts() == {"review_carl": 1, "verifier": 1, "triage": 1} and res.info == {"fix_needed": True}
               and data(box)["rounds"][0]["findings"][0]["title"] == "saved finding", str(counts()))
 
 # ---- measurements -----------------------------------------------------------------------------
@@ -460,10 +476,10 @@ script(scouts({others[0]: [{"file": "src/a.py", "line": 1, "note": "NOTE-0"}],
                others[1]: [{"file": "src/a.py", "note": "NOTE-1"}, {"file": "src/a.py", "note": "NOTE-1b"}],
                others[2]: [{"file": "src/a.py", "line": 1, "note": "NOTE-2-UNSEATED"}],
                others[3]: [{"file": "src/a.py", "note": "NOTE-3"}, {"file": "src/a.py", "note": "NOTE-3b"}]})
-       + [triage()])
+       + [triage(deferred=["r0-1"])])
 res = review.run(box.ctx)
 rnd = data(box)["rounds"][0]
-called = sorted(r["label"] for r in invocations("reviewer"))
+called = reviewer_labels()
 direct = [f for f in rnd["findings"] if f.get("source") == "scout"]
 h.test_result("small first round: 3 routed reviewers plus the always-on ones",
               called == sorted([others[0], others[1], others[3]] + always) and rnd["size"]["small"] is True, str(called))
@@ -476,7 +492,7 @@ box = Box()
 box.commit("src/a.py", "x = 1\n" + BIG)
 script(scouts({n: [{"file": "src/a.py", "note": "n"}] for n in others}) + [triage()])
 res = review.run(box.ctx)
-called = sorted(r["label"] for r in invocations("reviewer"))
+called = reviewer_labels()
 h.test_result("a diff that is not small: every lens with candidates gets a reviewer, no scout-note findings",
               called == sorted(others + always) and data(box)["rounds"][0]["size"]["small"] is False
               and not [f for f in data(box)["rounds"][0]["findings"] if f.get("source") == "scout"], str(called))
@@ -487,10 +503,11 @@ box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base,
 box.commit("src/a.py", "ROUND0 = 1\n# a comment-only fix\n")
 script([])
 res = review.run(box.ctx)
-called = sorted(r["label"] for r in invocations("reviewer"))
+called = reviewer_labels()
 text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
-h.test_result("small follow-up round: no scout sweep, only the always-on reviewers",
-              counts().get("review_scout", 0) == 0 and called == sorted(always)
+h.test_result("small follow-up round: no scout sweep, only the follow-up reviewers, and Carl after them",
+              counts().get("review_scout", 0) == 0 and called == sorted(review.FOLLOW_UP_ALWAYS)
+              and counts().get("review_carl") == 1
               and data(box)["rounds"][1]["sweep"] == {} and "no scout sweep" in text, str(counts()))
 
 # ---- a finding against the flow's own spec test gets an owner ------------------------------------
@@ -520,5 +537,118 @@ doing = {i["finding_id"]: i for i in rnd["triage"]["doing_it"]}
 h.test_result("a human `fix` on it sends it to fix with the spec test file named",
               res.info == {"fix_needed": True} and sorted(doing) == ["r0-1", "r0-2"]
               and doing["r0-1"]["files"] == ["tests/test_spec_a.py"] and review.human_fix_ids(rnd) == ["r0-1"], str(doing))
+
+# ---- Carl after the others: his findings and his disputes -----------------------------------------
+
+box = Box()
+box.commit("src/a.py", "x = 1\n")
+script(scouts({"Uncle Bob": [{"note": "n"}]})
+       + [reviewer("Uncle Bob", [finding("bob thing", "high")]),
+          {"role": "review_carl", "output": {
+              "findings": [finding("what everyone walked past", "low")],
+              "challenges": [{"finding_id": "r0-1", "why": "CARL-REASON the guard is already there"},
+                             {"finding_id": "r9-9", "why": "no such finding"}]}},
+          verdicts({"r0-1": "confirmed", "r0-2": "confirmed"}), triage(doing=["r0-1", "r0-2"])])
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+fnd = {f["id"]: f for f in rnd["findings"]}
+h.test_result("Carl's own finding is numbered after the others and carries his name",
+              list(fnd) == ["r0-1", "r0-2"] and fnd["r0-2"]["lens"] == "Contrarian Carl"
+              and fnd["r0-2"]["severity"] == "low", str(fnd))
+text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
+h.test_result("a finding Carl disputes carries his reason to the checker, the Triage Chief and the record",
+              "CARL-REASON" in fnd["r0-1"].get("challenge", "") and "CARL-REASON" in invocations("verifier")[0]["prompt"]
+              and "CARL-REASON" in invocations("triage")[0]["prompt"] and "CARL-REASON" in text
+              and rnd.get("promoted", [])[-1] == "Contrarian Carl (after the others)", str(fnd["r0-1"]))
+
+# ---- no silent deferral: every deferred finding is a card -------------------------------------------
+
+
+def deferral_round(defer: List[Dict[str, Any]], n_findings: int = 1) -> Box:
+    b = Box()
+    b.commit("src/a.py", "x = 1\n")
+    script(scouts({"Uncle Bob": [{"note": "n"}]})
+           + [reviewer("Uncle Bob", [finding("thing %d" % i, "low" if i else "high") for i in range(n_findings)]),
+              verdicts({"r0-%d" % (i + 1): "confirmed" for i in range(n_findings)}),
+              {"role": "triage", "output": {"doing_it": [], "needs_you": [], "needs_measurement": [],
+                                            "deferred": defer, "gut_check": ""}}])
+    return b
+
+
+box = deferral_round([{"finding_id": "r0-1", "reason": "REASON-WIDER", "kind": "beyond_ticket", "recommended": "file_it",
+                       "recommended_why": "WHY-FILE", "fix_cost": "COST-TWO-FILES", "leave_risk": "RISK-STAYS-BROKEN",
+                       "issue_title": "ISSUE-TITLE", "issue_body": "ISSUE-BODY"}])
+res = review.run(box.ctx)
+card = ((questions.open_batch(box.flow) or {}).get("cards") or [{}])[0]
+blob = json.dumps(card)
+h.test_result("a deferred finding becomes a card the human answers: fix it here, file it, or leave it",
+              res.kind == "needs_human" and card.get("id") == "r0-1"
+              and [o["id"] for o in card.get("options", [])] == ["fix", "file_it", "leave"]
+              and card.get("recommended") == "file_it" and "REASON-WIDER" in blob and "COST-TWO-FILES" in blob
+              and "RISK-STAYS-BROKEN" in blob and "WHY-FILE" in blob and "Triage Chief" in blob, blob[:600])
+filed_calls: List[Tuple[str, str]] = []
+box.ctx.provider.create_issue = lambda title, body: (filed_calls.append((title, body)) or 77)  # type: ignore[method-assign]
+questions.apply_reply(box.ctx, "r0-1: file_it")
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+jr = (box.flow.path / "journal.md").read_text()
+h.test_result("`file_it`: the driver files the issue itself and the record carries its number",
+              res.kind == "done" and res.info == {"fix_needed": False} and len(filed_calls) == 1
+              and filed_calls[0][0] == "ISSUE-TITLE" and "ISSUE-BODY" in filed_calls[0][1]
+              and rnd["triage"]["deferred"][0]["reason"] == "you chose to file it: filed as #77"
+              and "Filed follow-up #77" in jr, str(rnd["triage"]) + str(filed_calls))
+
+box = deferral_round([])  # the Triage Chief left the finding out altogether
+res = review.run(box.ctx)
+h.test_result("a high finding the Triage Chief left out is fixed, not deferred",
+              res.kind == "done" and res.info == {"fix_needed": True}, str(res))
+
+box = deferral_round([{"finding_id": "r0-1", "reason": "not worth it", "kind": "not_worth_it"}])
+res = review.run(box.ctx)
+
+
+def cannot_file(title: str, body: str) -> int:
+    raise ProviderError("no network")
+
+
+box.ctx.provider.create_issue = cannot_file  # type: ignore[method-assign]
+questions.apply_reply(box.ctx, "r0-1: file_it")
+res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+drafts = list((box.flow.path / "followups").glob("*.md"))
+h.test_result("`file_it` when the issue cannot be filed: the draft is kept and the record says it is NOT filed",
+              res.kind == "done" and "could NOT be filed" in d0["reason"] and len(drafts) == 1
+              and "thing 0" in drafts[0].read_text(), str(d0))
+
+box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
+review.run(box.ctx)
+questions.apply_reply(box.ctx, "r0-1: fix")
+res = review.run(box.ctx)
+t = data(box)["rounds"][0]["triage"]
+h.test_result("`fix` on a deferral card sends the finding to the fixers",
+              res.info == {"fix_needed": True} and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
+              and t["deferred"] == [], str(t))
+
+box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
+review.run(box.ctx)
+questions.apply_reply(box.ctx, "r0-1: leave")
+res = review.run(box.ctx)
+t = data(box)["rounds"][0]["triage"]
+h.test_result("`leave` keeps it deferred with the human's answer as the reason",
+              res.info == {"fix_needed": False} and t["deferred"][0]["reason"].startswith("you answered"), str(t))
+
+many = review.MAX_DEFER_CARDS + 2
+box = deferral_round([{"finding_id": "r0-%d" % (i + 1), "reason": "later", "kind": "not_worth_it"} for i in range(many)],
+                     n_findings=many)
+res = review.run(box.ctx)
+cards = [c["id"] for c in (questions.open_batch(box.flow) or {}).get("cards", [])]
+left = data(box)["current"]["triage"]["deferred"]
+h.test_result("more deferrals than the cap: the worst are asked first, the rest say they were not asked",
+              len(cards) == review.MAX_DEFER_CARDS and cards[0] == "r0-1" and len(left) == 2
+              and all("not put to you" in i["reason"] for i in left), str(cards) + str(left))
+
+q0 = review._build_question({"question": dict(question("x")["question"], must_ask=True)},
+                            {"id": "x", "lens": "L", "file": "f", "title": "t", "detail": "d"})
+h.test_result("a model-written review question cannot mark itself must-ask", "must_ask" not in q0, str(q0))
 
 h.summarize_and_exit()

@@ -471,6 +471,23 @@ If this session restarts: read this file first, then continue from the first uni
     stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
     pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
 
+57. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
+    The second half of decision 56. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
+    Nick get a full reviewer call in every first round; the two the index marks haiku run on a new role
+    `reviewer_mech`. Nick gets the in-flight snapshot. (b) Contrarian Carl runs after the others
+    (`review_carl`, sonnet; the plan's Carl stays on opus), sees their findings, adds his own and disputes
+    the ones he thinks are wrong. The verifier is the second pass and rules on his findings too. (c) No
+    silent deferral: every deferred or untriaged finding is a driver-built card (fix, file it, leave) that
+    only the human answers, except kind `non_goal`. "File it" files the issue through the same code the plan
+    stage uses. Cap of eight cards a round, worst first, the rest marked as not asked. (d) The fixer prompts
+    no longer say "smallest change": fix in full, and fix the same mistake in a sibling place in the same
+    files. (e) The PR text is told the counts across all rounds, is forbidden to claim nothing remains, and
+    the driver appends its own list of every finding the change does not fix. Known gaps: a re-ship does
+    not rewrite the body of a pull request that already exists; a small follow-up round keeps only Sage,
+    Nick and Carl; the triage can still mislabel a deferral `non_goal` to avoid a card, and nothing checks
+    that label against the plan's non-goals. Cost: three more reviewer calls and one Carl call per first
+    round, and more cards.
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |
