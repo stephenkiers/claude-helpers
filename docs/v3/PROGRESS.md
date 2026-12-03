@@ -332,8 +332,11 @@ If this session restarts: read this file first, then continue from the first uni
     that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
     coupling is deliberate and is revisited if flow3's configuration moves", and that sentence is overridden too:
     a repo that uses neither now queues at 1 with no setup. The file is `<config home>/<owner>.<name>.repo.json`,
-    holding `{"check": {"max_concurrent": N}}`, where the config home is `$FLOW3_CONFIG_HOME`, else
-    `~/.claude/claude-helpers`. `check-queue.py limit [N]` reads and writes it.
+    holding `{"check": {"max_concurrent": N}}`, where the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers`
+    beside `$FLOW3_HOME` (`$FLOW3_HOME/../claude-helpers`, when `FLOW3_HOME` is set), else `~/.claude/claude-helpers`.
+    `check-queue.py limit [N]` reads and writes it. The check-queue state directory follows the same config home, so
+    FLOW3_HOME users get a new queue directory: waiters already in the old directory at upgrade fail open.
+    An explicit `--max` or caller-supplied limit is recorded on the ticket as 'override'.
     Why the file exists: `flow.yaml` is only read when the repo has one, and a valid `flow.yaml` must carry
     `check.full` (`scripts/flow3/repoconfig.py` l187), so a repo that wants a limit and no flow3 config could not
     have one. The file needs no `check.full`.
@@ -344,7 +347,8 @@ If this session restarts: read this file first, then continue from the first uni
     source. A change to a setting applies to later arrivals only; a waiter keeps the limit it enqueued with.
     Fall-through rule: a source that cannot be used (a bad environment value, an unparseable `flow.yaml` or file, a
     bad value) prints one stderr line and the next source applies. A bad source never blocks a check. A repo with no
-    `origin` remote has no file: `limit N` exits 2 there, and the limit is 1.
+    `origin` remote has no per-repo file, so `limit N` exits 2 there, and the limit comes from
+    CLAUDE_CHECK_MAX_CONCURRENT or flow.yaml, else the default 1.
     Opt-out: `CLAUDE_CHECK_MAX_CONCURRENT=0`, or 0 in the file, runs checks without a turn.
     Shared repo identity: `scripts/workflow/repo_identity.py` holds `config_home()` and `repo_key()`, the one place
     that derives `<owner>.<name>` from `origin`. flow3 delegates to it, so flow3 and the workflow layer agree on the

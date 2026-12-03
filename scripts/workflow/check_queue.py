@@ -30,7 +30,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, NamedTuple, Optional
 
 from . import fsutil
 from . import repo_identity
@@ -44,9 +44,13 @@ POLL_SECONDS = 1.0
 DEFAULT_LIMIT = 1
 
 
+LimitSource = Literal["env", "flow.yaml", "repo-file", "default", "override"]
+
+
 class ResolvedLimit(NamedTuple):
     value: int
-    source: str  # 'env' | 'flow.yaml' | 'repo-file' | 'default'
+    # 'env' | 'flow.yaml' | 'repo-file' | 'default' | 'override' (an explicit caller or --max limit)
+    source: LimitSource
 
 
 def queue_root() -> Path:
@@ -155,7 +159,7 @@ def repo_limit_file(cwd: Path) -> Optional[Path]:
 def read_repo_limit(cwd: Path) -> Optional[int]:
     """
     The per-repo `check.max_concurrent` (0 allowed), or None when there is no file, no key, or a
-    faulty file. A faulty file warns once and is skipped. Never raises.
+    faulty file. A faulty file warns on each read of it and is skipped. Never raises.
     """
     try:
         path = repo_limit_file(cwd)
@@ -190,8 +194,8 @@ def read_repo_limit(cwd: Path) -> Optional[int]:
 def write_repo_limit(cwd: Path, value: int) -> Path:
     """
     Write `check.max_concurrent` into the repo's per-repo file, keeping other keys, and return its path.
-    Raises ValueError for a bad value, a repo with no origin remote, or an existing file that is not a
-    JSON object (that file is left untouched).
+    Raises ValueError for a bad value, a repo with no origin remote, an existing file that cannot be
+    read or is not a JSON object (that file is left untouched), or a write that fails with an OSError.
     """
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError("limit must be an integer")
@@ -199,13 +203,18 @@ def write_repo_limit(cwd: Path, value: int) -> Path:
         raise ValueError("limit must be >= 0")
     path = repo_limit_file(cwd)
     if path is None:
-        raise ValueError("no origin remote: cannot name a per-repo limit file")
+        raise ValueError("no origin remote: cannot name a per-repo limit file; add an origin remote, or set "
+                         "check.max_concurrent in .claude/flow.yaml or CLAUDE_CHECK_MAX_CONCURRENT")
 
     data: Dict[str, Any] = {}
     if path.exists():
         try:
-            loaded = json.loads(path.read_text())
-        except (OSError, ValueError) as e:
+            text = path.read_text()
+        except OSError as e:
+            raise ValueError("cannot read %s (%s)" % (path, e))
+        try:
+            loaded = json.loads(text)
+        except ValueError as e:
             raise ValueError("%s is not valid JSON (%s); left untouched" % (path, e))
         if not isinstance(loaded, dict):
             raise ValueError("%s is not a JSON object; left untouched" % path)
@@ -216,8 +225,11 @@ def write_repo_limit(cwd: Path, value: int) -> Path:
         raise ValueError("%s: 'check' is not an object; left untouched" % path)
     data["check"]["max_concurrent"] = value
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fsutil.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fsutil.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+    except OSError as e:
+        raise ValueError("cannot write %s (%s)" % (path, e))
     return path
 
 
@@ -236,11 +248,10 @@ def _limit_from_env() -> Optional[int]:
     return value
 
 
-def _limit_from_flow_yaml(cwd: Path) -> Optional[int]:
-    """flow.yaml's check.max_concurrent when it is a positive int, else None (a load fault warns)."""
+def _limit_from_flow_yaml(root: Path) -> Optional[int]:
+    """flow.yaml's check.max_concurrent at the repo root `root` when it is a positive int, else None (a load fault warns)."""
     try:
         repoconfig = _import_repoconfig()
-        root = Path(cwd).resolve()
         if not repoconfig.config_file(root).is_file():
             return None
         configured = getattr(repoconfig.load(root), "check_max_concurrent", None)
@@ -253,24 +264,26 @@ def _limit_from_flow_yaml(cwd: Path) -> Optional[int]:
     return None
 
 
-def _limit_from_repo_file(cwd: Path) -> Optional[int]:
-    """The per-repo file's check.max_concurrent, or None."""
-    return read_repo_limit(cwd)
+def _limit_from_repo_file(root: Path) -> Optional[int]:
+    """The per-repo file's check.max_concurrent for the repo at `root`, or None."""
+    return read_repo_limit(root)
 
 
 def resolve_limit(cwd: Path) -> ResolvedLimit:
     """
     The concurrent-check limit for the repo at `cwd` and where it came from. Sources in order: env,
-    flow.yaml, per-repo file; the first valid value wins, else DEFAULT_LIMIT. Never raises.
+    flow.yaml, per-repo file; the first valid value wins, else DEFAULT_LIMIT. Both file sources are
+    looked up at the git toplevel of `cwd`, so a subdirectory resolves the same as the repo root. Never raises.
     """
     try:
         value = _limit_from_env()
         if value is not None:
             return ResolvedLimit(value, "env")
-        value = _limit_from_flow_yaml(cwd)
+        root = _repo_root(Path(cwd))
+        value = _limit_from_flow_yaml(root)
         if value is not None:
             return ResolvedLimit(value, "flow.yaml")
-        value = _limit_from_repo_file(cwd)
+        value = _limit_from_repo_file(root)
         if value is not None:
             return ResolvedLimit(value, "repo-file")
         return ResolvedLimit(DEFAULT_LIMIT, "default")
@@ -282,8 +295,8 @@ def resolve_limit(cwd: Path) -> ResolvedLimit:
 
 def limit_for(cwd: Path) -> Optional[int]:
     """
-    The repo's concurrent-check limit from `resolve_limit`, or None when it is 0 (no queueing).
-    Never raises.
+    Compatibility/test helper equal to `resolve_limit(cwd).value`, or None when that value is 0 (no
+    queueing). New callers should use resolve_limit, which also reports the source. Never raises.
     """
     v = resolve_limit(cwd).value
     return v if v > 0 else None
@@ -501,7 +514,7 @@ def _prune(state_dir: Path) -> List[Dict[str, object]]:
     return live
 
 
-def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: str,
+def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: LimitSource,
              holder: Optional[List[str]] = None) -> str:
     """
     Write this process's ticket under the lock and return its file name.
@@ -750,9 +763,10 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
     With a `cwd` only that repo's key is reported, using resolve_limit(cwd). With None (--all)
     every key is, and each key's limit is resolved from the cwd recorded in that key's first live
     ticket; if that directory is gone or resolving fails, DEFAULT_LIMIT is used for that key only.
-    A limit of 0 counts every ticket as running. Running versus waiting is decided by order alone.
-    Each ticket carries 'key' and 'repo' (the strict repo_key of its recorded cwd, or '-').
-    Never raises.
+    Each ticket is classified by its own recorded 'limit', with the same rule as _wait_turn: the ticket
+    at 1-based index i is running when its limit is <= 0 or i <= its limit. Only a ticket with no
+    'limit' field uses the freshly resolved limit above. Each ticket carries 'key' and 'repo' (the
+    strict repo_key of its recorded cwd, or '-'). Never raises.
     """
     result: Dict[str, Dict[str, List[Dict[str, object]]]] = {}
     try:
@@ -788,11 +802,18 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
                 if first_path is not None and first_path.is_dir():
                     repo = repo_identity.repo_key(first_path, strict=True) or "-"
 
-                for t in live:
+                running: List[Dict[str, object]] = []
+                waiting: List[Dict[str, object]] = []
+                for index, t in enumerate(live, 1):
                     t["key"] = key
                     t["repo"] = repo
-                cut = len(live) if limit <= 0 else limit
-                result[key] = {"running": live[:cut], "waiting": live[cut:]}
+                    recorded = t.get("limit")
+                    own = recorded if isinstance(recorded, int) and not isinstance(recorded, bool) else limit
+                    if own <= 0 or index <= own:
+                        running.append(t)
+                    else:
+                        waiting.append(t)
+                result[key] = {"running": running, "waiting": waiting}
             except Exception:
                 continue
     except Exception:

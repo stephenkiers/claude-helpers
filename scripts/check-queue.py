@@ -153,7 +153,10 @@ def _status(args: argparse.Namespace) -> int:
                 enq = t.get("enqueued")
                 age = _age(now - enq) if isinstance(enq, (int, float)) else "?"
                 where = "running" if kind == "running" else "waiting #%d" % i
-                print("  %-12s pid %s  %s  %s  %s" % (where, t.get("pid"), age, t.get("label") or "-", t.get("cwd")))
+                lim = t.get("limit")
+                lim_text = "limit %s (%s)" % (lim, t.get("limit_source") or "?") if lim is not None else "limit ?"
+                print("  %-12s pid %s  %s  %s  %s  %s" % (where, t.get("pid"), age, lim_text,
+                                                       t.get("label") or "-", t.get("cwd")))
     return 0
 
 

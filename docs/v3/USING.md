@@ -89,17 +89,25 @@ The limit is the first of these that is set:
 
 1. `CLAUDE_CHECK_MAX_CONCURRENT` in the environment.
 2. `check.max_concurrent` in the repo's `flow.yaml`.
-3. The per-repo file `<config home>/<owner>.<name>.repo.json`, where the config home is `$FLOW3_CONFIG_HOME`, else
-   `~/.claude/claude-helpers`. Its content is `{"check": {"max_concurrent": 2}}`.
+3. The per-repo file `<config home>/<owner>.<name>.repo.json`. Its content is `{"check": {"max_concurrent": 2}}`. The
+   config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` (that is, `$FLOW3_HOME/../claude-helpers`,
+   used when `FLOW3_HOME` is set), else `~/.claude/claude-helpers`.
 4. 1.
 
+The check-queue state directory (`check-queue/` under the config home, or `$CLAUDE_CHECK_QUEUE_DIR` when set) follows the
+same config home. So a shell that sets `FLOW3_HOME` without `FLOW3_CONFIG_HOME` gets a different queue directory and a
+different per-repo file location from a shell that does not. Waiters already in the old directory at upgrade are not seen
+by the new one and fail open.
+
 If `flow.yaml` and the file both set a value and they disagree, `flow.yaml` wins, and `doctor` prints a note saying so.
-`doctor` also prints the effective limit and where it came from.
+`doctor` also prints the effective limit and where it came from. An explicit `--max` or caller-supplied limit is recorded
+on the ticket as 'override'.
 
 `python3 ~/.claude/scripts/check-queue.py limit` with no N prints `limit <N> (from <source>)`. `limit N` writes the
 per-repo file and prints the path and the effective limit. `limit 0` writes the opt-out. A bad N, a repo with no
 `origin` remote, or an unparseable existing file exits 2 with one line on stderr. The file is keyed by the `origin`
-remote, so a repo with no remote has no file and its limit is the default 1.
+remote. A repo with no `origin` remote has no per-repo file, so `limit N` exits 2 there, and the limit comes from
+`CLAUDE_CHECK_MAX_CONCURRENT` or `flow.yaml`, else the default 1.
 
 Opt out with `CLAUDE_CHECK_MAX_CONCURRENT=0` or a 0 in the per-repo file: checks then run without a turn.
 
