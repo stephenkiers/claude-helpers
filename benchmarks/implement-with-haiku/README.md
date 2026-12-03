@@ -22,7 +22,7 @@ Before running the benchmark, ensure your machine meets these requirements:
 - **Dedicated machine:** A machine reserved for benchmarking (no other heavy jobs running during the batches)
 - **Claude CLI account:** Signed in with `claude auth login`
 - **Model tier:** The tier used at planning time (early 2026; apply the tier consistently across before and after batches)
-- **Tools:** gh (GitHub CLI), python3 (3.8+), just
+- **Tools:** gh (GitHub CLI), just, ruff, shellcheck, and `python3` 3.10 or newer first on `PATH` with `requirements-dev.txt` installed. Each run executes `just check` in its fixture worktree, and the fixture's base commit needs 3.10+ (on macOS the system `/usr/bin/python3` is 3.9; use a venv: `python3.12 -m venv ~/bench/venv && . ~/bench/venv/bin/activate && pip install -r requirements-dev.txt`)
 - **claude-helpers installed:** Run `/setup-local` from the SHA of the code under test (the worktree's HEAD or a fresh clone)
 - **No background processes:** No other `claude` processes or heavy jobs running (avoid time-of-day API speed drift and measurement noise)
 
