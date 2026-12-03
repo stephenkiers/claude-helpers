@@ -559,8 +559,9 @@ def _take_model_fields(ctx: Ctx, m: Dict[str, Any], r: Dict[str, Any]) -> Dict[s
 
 
 def _fingerprint(q: Dict[str, Any]) -> str:
-    """What makes a question the same question across batches: its text and its option ids."""
-    options = sorted(str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict))
+    """What makes a question the same question across batches: its text and its options (id and label)."""
+    options = sorted([str(o.get("id") or ""), str(o.get("label") or "")]
+                     for o in q.get("options") or [] if isinstance(o, dict))
     return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
 
 
