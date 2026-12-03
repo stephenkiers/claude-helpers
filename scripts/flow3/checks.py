@@ -47,7 +47,8 @@ UNQUEUED_MODES = ("install", "format")
 
 def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
         env: Optional[Mapping[str, str]] = None,
-        on_wait: Optional[Callable[[int, int], None]] = None) -> CheckRun:
+        on_wait: Optional[Callable[[int, int], None]] = None,
+        priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     """
     Run `command` through the shell in cwd, streaming stdout and stderr to out_path. The process runs
     in its own session; on timeout the whole group is killed. When the repo limits concurrent checks
@@ -56,7 +57,8 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     queued = mode not in UNQUEUED_MODES
-    turn = check_queue.slot(cwd, label=mode, on_wait=on_wait) if queued else contextlib.nullcontext({})
+    turn = (check_queue.slot(cwd, label=mode, on_wait=on_wait, priority=priority) if queued
+            else contextlib.nullcontext({}))
     with turn as held:
         try:
             tree = gitops.tree_id(cwd)
