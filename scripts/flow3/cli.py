@@ -262,15 +262,20 @@ _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
              "merge.command", "check.tests", "questions.trust", "questions.epic_answers")
+_BOOL_KEYS = ("questions.confirm_plan",)
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:
     key, eq, raw = item.partition("=")
     key = key.strip()
-    if not eq or key not in _LIST_KEYS + _INT_KEYS + _FLOAT_KEYS + _STR_KEYS:
+    if not eq or key not in _LIST_KEYS + _INT_KEYS + _FLOAT_KEYS + _STR_KEYS + _BOOL_KEYS:
         raise CliError("--set takes KEY=VALUE with a key from: %s"
-                       % ", ".join(_STR_KEYS + _LIST_KEYS + _INT_KEYS + _FLOAT_KEYS))
+                       % ", ".join(_STR_KEYS + _LIST_KEYS + _INT_KEYS + _FLOAT_KEYS + _BOOL_KEYS))
     value: Any = raw
+    if key in _BOOL_KEYS:
+        if raw.strip().lower() not in ("true", "false"):
+            raise CliError("--set %s needs true or false, got %r" % (key, raw))
+        value = raw.strip().lower() == "true"
     try:
         if key in _LIST_KEYS:
             value = [v.strip() for v in raw.split(",") if v.strip()]

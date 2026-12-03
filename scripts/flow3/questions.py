@@ -475,6 +475,8 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
 def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
                   owner: Optional[Owner] = None) -> _Outcome:
     out = _Outcome(question=q)
+    if q.get("must_ask") is True:
+        return out  # the driver built this card for the human alone: no principle, scout or default answers it
     kind = str(q.get("kind") or "")
     named = [] if kind in NEVER_BY_PRINCIPLE else _protected_named(ctx, q)
     if named:
@@ -604,7 +606,7 @@ def open_batch(flow: FlowDir) -> Optional[Dict[str, Any]]:
 
 
 def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optional[Repair] = None,
-            owner: Optional[Owner] = None) -> Tuple[Dict[str, Answer], List[Dict[str, Any]]]:
+            owner: Optional[Owner] = None, preface: str = "") -> Tuple[Dict[str, Answer], List[Dict[str, Any]]]:
     """
     Resolve a step's questions. Returns the answers reached without the human and the cards that need
     the human; when there are cards, questions.json and questions.md are already written. `owner`
@@ -667,6 +669,8 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     if human_cards:
         batch = {"stage": stage, "created": _now(), "status": "open", "cards": human_cards,
                  "auto": {qid: dataclasses.asdict(a) for qid, a in auto.items()}}
+        if preface.strip():
+            batch["preface"] = preface  # shown above the cards: who advised, what was decided, what to look at
         _save_batch(ctx.flow, batch)
         record.journal(ctx.flow, "Waiting for you at %s: %s." % (
             stage, ", ".join("%s (%s)" % (c["id"], c["kind"]) for c in human_cards)))
@@ -787,6 +791,13 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         lines.append("- Would change if: %s" % reasoning.get("would_change_if", ""))
     else:
         lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), card.get("while_waiting", ""))]
+    rec = str(card.get("recommended") or "")
+    named = [e for e in experts if _filled(e.get("who")) and _filled(e.get("favours"))]
+    backing = [str(e["who"]) for e in named if str(e["favours"]) == rec]
+    against = ["%s (favours `%s`)" % (e["who"], e["favours"]) for e in named if str(e["favours"]) != rec]
+    if named:
+        lines.append("- Backing the recommendation: %s. Against it: %s." % (
+            ", ".join(backing) or "nobody", ", ".join(against) or "nobody"))
     pick = card.get("principle_pick")
     if pick:
         lines.append("Principle %s points to option `%s`: %s. Nothing is applied until you answer."
@@ -813,6 +824,8 @@ def render_md(batch: Dict[str, Any]) -> str:
     cards = [c for c in batch.get("cards") or [] if isinstance(c, dict)]
     lines = ["# Questions waiting for you at %s" % batch.get("stage", ""), "",
              "Reply in your own words, or one line per card as `<card id>: <option id>`.", ""]
+    if str(batch.get("preface") or "").strip():
+        lines += [str(batch["preface"]).rstrip(), "", "# The questions", ""]
     for card in cards:
         if card.get("status") == "answered":
             ans = card.get("answer") or {}

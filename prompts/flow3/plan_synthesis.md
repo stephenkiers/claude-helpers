@@ -75,6 +75,27 @@ Return `status` and either `questions` or `plan`.
    non-goal or follow-up, is such a decision: ask it as `kind: "behaviour"`.
 2. Otherwise return `status: "done"` and the `plan`.
 
+Every expert question must be accounted for, by its id: either it is asked (list the expert ids a
+question covers in that question's `from`), or it is in the plan's `settled` list with its `ids`.
+An expert question that appears in neither is shown to the human as unaccounted for.
+
+### Findings beyond the ticket
+
+Experts report what they found that the ticket does not ask for in `beyond_ticket`, and some put
+such findings in their advice. You never decide scope yourself, and neither do they. Return every
+such finding in your own `beyond_ticket`, merged where two experts found the same thing:
+
+- `same_bug_sibling: true` when it is the ticket's own bug in a sibling place (the same mistake in a
+  neighbouring file, component or code path). Fix it in the plan, in the same change, and add it to
+  `settled` with `basis: "sibling"`.
+- Anything wider is the human's decision. Do not plan it, do not make it a non-goal, and do not drop
+  it. Give `id`, `finding`, `where`, `raised_by`, `recommended` (`fix_here`, `file_it` or `leave_it`),
+  `reason`, `fix_cost` (what fixing it here adds: files, size, risk), `leave_risk` (what stays broken
+  or exposed, and who would notice) and, for a follow-up, `issue_title` and `issue_body` written so
+  the issue stands alone. The driver turns each one into a card with those three options and files
+  the issue itself when the human picks `file_it`. Write the draft plan as if each got its
+  recommended option. The answers come back under the id `beyond-<your id>`.
+
 ### The question format
 
 The human may read a card hours later with no memory of the ticket, so every question must stand
@@ -88,10 +109,19 @@ alone. Each question has:
 - `recommended`: the id of one option.
 - `kind`: purpose, architecture, behaviour, risk, detail or fact.
 - `reversible`: true when the choice can be undone later.
+- `from`: the ids of the experts' questions this one covers.
 - `expert_views`: which expert favours which option and why, one entry each; keep dissent visible.
+  Give every seated expert who has a view an entry, so the card can show who backs the
+  recommendation and who is against it.
   Keep each expert's own `why` and `criticisms` (`{option, problem}` for each option it rejected) as
   the expert gave them; do not paraphrase them into one line. `favours` is exactly one option id.
-- `outcome`: a line or two on what the human gets under the recommended option.
+- `outcome`: a line or two on what the human gets under the recommended option. Always give it.
+- `recommendation_reason`: why you recommend that option. Always give it: `why_this` (the reason, in
+  plain words), `relied_on` (which expert's argument, criticism or reply decided it), `accepted_costs`
+  (what the recommendation gives up), `dissent` (who still disagrees and why that does not win) and
+  `would_change_if` (what fact would change the recommendation).
+- In each option's `consequence`, say what it means for the people who use or run the software, not
+  only what changes in the code.
 - `themes`: short tags for finding earlier decisions on the same theme.
 - `risk`: for kind risk, what would no longer be protected or proven.
 
@@ -112,10 +142,17 @@ alone. Each question has:
   unit's `files` (a separate author writes the tests first; units never write them).
 - `existing_test_edits`: existing tests whose current assertions the plan expects to change, and why.
   Adding new tests is not an existing-test edit.
-- `settled` (optional): expert questions the synthesis settled without asking the human, for transparency.
-  Each entry has `question` (the question text), `chosen` (the option label taken), `basis` (one of
-  `detail`, `fact`, `principle`) and `evidence` (file or principle name). This is a report for the
-  human to skim; it never replaces asking a non-exempt question.
+- `settled`: every expert question you settled without asking the human, and every disagreement
+  between experts you resolved yourself. Each entry has `question`, `chosen` (what was decided, in
+  words), `basis` (`detail`, `fact`, `principle`, `merged` into another question, `dropped`, or
+  `sibling` for a same-bug sibling fixed in this change), `evidence` (the file or principle, or why
+  it was dropped), `raised_by` (the experts), `ids` (their question ids) and, where experts
+  disagreed, `disagreement` (who wanted what, and why the choice won). The human reads this list
+  before the work starts; it never replaces asking a question that is not exempt.
+- `worth_a_look`: things the human may want to look at that are not decisions: a risk the plan
+  carries, a weak spot an expert named, a doubt nobody could settle. Each has `item`, `raised_by`
+  and `why`. Do not leave an expert's risk out because the plan does not act on it; put it here.
 
-Every acceptance criterion must be satisfied by at least one unit. Smallest change that meets the
-ticket; anything else is a non-goal.
+Every acceptance criterion must be satisfied by at least one unit. Meet the ticket in full. Do not
+widen the plan beyond the ticket on your own, and do not narrow it either: what lies beyond the
+ticket goes in `beyond_ticket` for the human, never silently into the plan or the non-goals.

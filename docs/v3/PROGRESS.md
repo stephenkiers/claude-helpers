@@ -449,6 +449,28 @@ If this session restarts: read this file first, then continue from the first uni
     failure is not recorded as a failure, so a resume calls that expert again. Pattern: blind-first, two-pass
     (ADR 0002).
 
+56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
+    audits found one pattern: experts raised the right things and the plan buried them (questions settled
+    silently, advice turned into a non-goal, findings deferred and never filed). What changed in the plan
+    stage: (a) `plan_router` is replaced by `plan_selector`, which states the ticket's impact first and
+    seats every expert with a strong voice, with no instruction to prefer fewer; floor three, ceiling
+    seven domain experts, Nick and Carl outside the count; the seating and each reason are saved and
+    shown. (b) Contrarian Carl has a real seat again: one `plan_carl` call on opus after the others, with
+    all of their advice. (c) The seed principle `P-smallest-change` is replaced by `P-sibling-fix`:
+    "Fix the same bug in a sibling in the same change. Anything wider is a question for the human.
+    Experts never decide scope themselves." Existing principles files are not rewritten. (d) Each finding
+    wider than the ticket is a driver-built card (fix here, file it, leave it) that nothing but the human
+    may answer; "file it" makes the driver file the issue at once. (e) Cards say who backs the
+    recommendation and who is against it, computed from the experts' favoured options. (f) "Who advised,
+    and why", "Decided without you" and "Worth a look" are always written above the cards and in the step
+    record; the driver itself lists any expert question the synthesis neither asked nor settled, with no
+    extra model call. (g) A plan with no question for the human still stops once and asks whether to
+    continue (`questions.confirm_plan`, default true; single-ticket flow, a fleet may group these later).
+    Not restored yet, said plainly: Nick gets the in-flight snapshot but not his three Haiku scouts;
+    Precedent Pat is not wired in (cards still show earlier decisions from the decision log); the review
+    stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
+    pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |

@@ -50,7 +50,7 @@ def make_ctx(trust="normal"):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
+    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: false}\n" % trust)
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
@@ -94,12 +94,17 @@ def panel_calls():
 
 
 NICK, RACHEL, TARA = "North Star Nick", "Rachel", "Tara TypeSafe"
+# This file tests the rebuttal round on a fixed panel of three. The floor of three domain experts and
+# Contrarian Carl's seat are covered in test_flow3_plan.py, so both are switched off here.
+plan.MIN_EXPERTS = 2
+plan.CARL = "(not seated in this file)"
 SEATED = [NICK, RACHEL, TARA]
 TAG = {NICK: "NICK", RACHEL: "RACHEL", TARA: "TARA"}
 
 
 def router():
-    return {"role": "plan_router", "output": {"experts": [RACHEL, TARA]}}
+    return {"role": "plan_selector", "output": {"impact": {"summary": "IMPACT-SUMMARY a small change.", "level": "low"},
+                                               "experts": [{"name": n, "why": "WHY-" + n} for n in [RACHEL, TARA]]}}
 
 
 def experts():
@@ -224,8 +229,8 @@ def experts_by_who(card):
 h = Harness("Flow v3 plan rebuttal round")
 
 # ---- T9: the bound and the role are configured ---------------------------------------------------
-h.test_result("MAX_REBUTTAL_CALLS is MAX_EXPERTS * MAX_QUESTION_ROUNDS",
-              plan.MAX_REBUTTAL_CALLS == plan.MAX_EXPERTS * plan.MAX_QUESTION_ROUNDS)
+h.test_result("MAX_REBUTTAL_CALLS covers every seat (the domain experts, Nick and Carl) in every question round",
+              plan.MAX_REBUTTAL_CALLS == (plan.MAX_EXPERTS + 2) * plan.MAX_QUESTION_ROUNDS)
 h.test_result("config has a plan_rebuttal model and limits",
               bool(config.MODELS.get("plan_rebuttal")) and config.LIMITS.get("plan_rebuttal") == (8, 600),
               repr((config.MODELS.get("plan_rebuttal"), config.LIMITS.get("plan_rebuttal"))))
