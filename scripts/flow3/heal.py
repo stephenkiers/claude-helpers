@@ -507,7 +507,7 @@ def _remaining_for(wt: Path, allowed: Sequence[str], since: str, result: CallRes
     _present, missing, concrete = allowed_status(wt, allowed, since)
     if concrete:
         return missing
-    return ["(unit paths not enumerable: %s)" % (", ".join(allowed) or "any file")]
+    return ["unknown: the worker did not list what is left (unit covers %s); review the changes there and re-run to continue" % (", ".join(allowed) or "any file")]
 
 
 def _continue_note(wt: Path, allowed: Sequence[str], since: str, result: CallResult, rule_note: str) -> str:
