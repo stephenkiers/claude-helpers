@@ -420,7 +420,7 @@ directions are listed in the ledger below.
 **Parser contract.** The splitter is a single pass with three quote states (unquoted, single-quoted,
 double-quoted), following `shlex` posix escape rules: a backslash is literal in single quotes; inside double
 quotes only `\"`, `\\`, `\$`, `` \` `` and backslash-newline are escapes; unquoted, a backslash escapes the
-next character.
+next character. The splitter now lives in `scripts/shell_split.py`, shared with `flow-bash-guard.py` (moved 2026-12-03, #607; the rules are unchanged).
 - No operator splits inside single quotes. Inside double quotes `; && || | & ( ) { } \n` do not split, but
   `$(...)` and backticks are still extracted and recursed into.
 - `<(` and `>(` are ordinary groups whose body is recursed into, as they already were.
@@ -837,3 +837,33 @@ The other first-entry sites listed under Follow-ups still carry the old pipeline
   (ticket 293) vector above.
 - #475: fleet fast-forward handling in the primary-checkout-drift compare (`head-advanced`); see the
   2026-11-16 amendment.
+
+## Amendment 2026-12-03 (#607): check-route-guard is a convenience hook, not a guardrail
+
+`scripts/check-route-guard.py` is a PreToolUse Bash hook registered by `install.sh` for **every**
+session. It routes raw heavy check commands through the per-repo check queue (ADR-0021, "Per-repo check
+queue gates merge-queue steps"). It is a convenience hook. It is **not** a guardrail, it is outside the
+control matrix above, and it is not a guardrail bypass.
+
+- **Fail-open is intentional.** Any internal error, parse fault, or unresolved command allows the call.
+  The hook only denies and never rewrites or runs a command. The off switch is `CLAUDE_CHECK_ROUTE=0`.
+  The hook never denies when the repo's limit is 0.
+- **Applies to every session**, not only agent sessions. It is not tied to any agent's frontmatter.
+- **Bypasses are expected:** `bash -c`, `eval`, `make`, scripts, and inline env assignments are not
+  classified. The hook is advisory routing for a careless caller, not an enforcement point.
+- **Subprocess checks are not seen.** Checks run by flow3, the merge queue, `checks validate`, and
+  `validation.py` are invoked as subprocesses and never pass through the hook. `HELD` is dropped at
+  `validation.py:507`. This is a known residual, not a gap the hook can close.
+- **Heavy table.** The heavy-command table is exempt from the mutants file
+  (`tests/test_flow_bash_guard_mutants.py`). Instead, every entry has a deny test and an allow sibling in
+  `tests/test_check_route_guard.py`.
+- **Shared parser.** The parser now lives in `scripts/shell_split.py`, shared with `flow-bash-guard.py`.
+  `flow-bash-guard.py` still fails closed, including when the import of `shell_split` fails. The
+  #403-#405 amendment's parser text is unchanged; only its home moved.
+- **Settings lag.** A change to `~/.claude/settings.json` takes about 30 s to hot-load, as recorded in
+  the 2026-10-30 (#402) amendment.
+- **direnv limit.** A direnv-set `CLAUDE_CHECK_MAX_CONCURRENT` only reaches sessions started inside the
+  repo. Other sessions use the remaining limit sources.
+
+Setup and the rerun form are in `commands/setup-local.md` ("Check routing hook"). The queue design and
+the check-queue section of ADR-0021 are the reference for the limit and the deny rationale.
