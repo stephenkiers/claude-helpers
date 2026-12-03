@@ -339,6 +339,30 @@ If this session restarts: read this file first, then continue from the first uni
     exact line to run, and a human who knows the repo writes the command faster than a model guesses
     it. Known limits: the one-command form allows no fit check (doctor prints a note); a name filter
     that matches nothing exits green in cargo; a saved command is not run until `doctor --checks`.
+53. **A turn-cap stop continues while it makes progress; a stronger model answers only "not capable
+    enough" (2026-12-03, #612; amends decisions 12 and 29; cites ADR-0004).** Decision 12 escalated once
+    on any shortfall. ADR-0004 says a stronger model answers "not capable enough", not "not enough
+    turns", so a turn cap was being answered with a costlier model. `heal.write_call` now routes a
+    shortfall by its cause:
+    - A turn-cap stop that committed new in-bounds work continues on the same model, up to
+      `SHORTFALL_CONTINUATIONS` (3), within `budget.hard_usd`.
+    - A turn-cap stop with no progress, or a self-reported `partial`, escalates once to the stronger
+      model. It never escalates twice, and continuations after an escalation stay on that model.
+    - When every file in the unit is present (`heal.allowed_status`), the stage verifies instead of
+      continuing: by `check`, or for spec tests by the confirm call (`CONFIRM_TURNS`, 12). The caller
+      passes this as `done_when`.
+    - `blocked` is never retried (decision 40).
+
+    Decision 29 is amended in one place: the fixer also gets continuations before its unfinished unit
+    counts as done. Only after those and the one escalation are spent do its findings stay open for the
+    merge gate.
+
+    Spec tests (`steps/spec_tests.py`): the test author is called once per file, progress is kept per file
+    (`data.spec_tests.done`, each entry `confirmed`), and the confirm call checks each file is complete
+    before the stage moves on.
+
+    Not done here: plan-time unit sizing (planning units small enough to finish in one call) is deferred
+    to a follow-up issue. This decision changes only what happens when a unit runs out of turns.
 
 ## Spend (notional USD, real model calls)
 

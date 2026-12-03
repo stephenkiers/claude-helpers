@@ -142,8 +142,13 @@ with `schemas.validate`, writes `calls/<nnn>-<role>/` (`prompt.md`, `argv.json`,
 ## heal.py
 
 ```python
-class Shortfall(Exception):                       # an implementer or fixer did not finish (unit-shortfall)
+class Shortfall(Exception):                       # a writing call ran out of turns (unit-shortfall)
     result: CallResult
+def ran_out_of_turns(result: CallResult) -> bool  # True when the call hit its turn cap, not a crash or a limit
+def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[str], List[str], bool]
+    # (present, missing, concrete): which allowed files exist in the worktree, which do not, and whether the
+    # allowed list names concrete files (no directory prefix or glob), so "every file present" can be judged.
+    # `since` is the commit the call started from.
 def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]   # None when the call is good
 def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure
 def call(ctx: Ctx, spec: CallSpec) -> CallResult  # healed; raises FlowStop, or Shortfall
@@ -322,8 +327,9 @@ Every stage is `run(ctx: Ctx) -> StageResult` in `scripts/flow3/steps/<stage>.py
 `merge`). Rules every stage follows:
 
 - **Model calls** go through `heal.call(ctx, spec)` (read-only) or
-  `heal.write_call(ctx, spec, allowed, protected, message)` (edits files; reverts out-of-bounds paths,
-  keeps partial work, escalates once, commits). Never `runner.run` directly, never `subprocess` to
+  `heal.write_call(ctx, spec, allowed, protected, message, done_when=None)` (edits files; reverts
+  out-of-bounds paths, keeps partial work, continues on a turn-cap stop that made progress, escalates
+  once otherwise, stops verifying when `done_when()` is true, commits; see PROGRESS decision 53). Never `runner.run` directly, never `subprocess` to
   `claude`. Parallel read-only calls use a `ThreadPoolExecutor` (max 6); writing calls are sequential.
 - **Checks** go through `heal.check(ctx, mode, fixer, raise_on_fail)`; base syncing through
   `heal.sync_base(ctx)`. Git through `gitops`. The PR and issue through `ctx.provider`.
