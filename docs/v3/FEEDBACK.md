@@ -286,8 +286,8 @@ minutes and about 3.60 USD for a 38-line change, and the human said it felt like
 ticket. Where the time and money went:
 
 - **91 of 152 minutes were waiting for the human.** Not addressed; a park notification would help.
-- **A flaky red under machine load doubled both checks (about 25 minutes).** Addressed by configuration:
-  `check.max_concurrent: 1` (PROGRESS decision 50).
+- **A flaky red under machine load doubled both checks (about 25 minutes).** Addressed: checks queue at 1 by
+  default (PROGRESS decision 55).
 - **The fast check ran the tests before review and again after a comment-only fix (about 22 minutes).**
   Addressed by PROGRESS decision 53: spec tests alone after fixes, so the fast check can drop its tests.
 - **Thirteen reviewers ran twice on 38 lines (1.09 USD).** Addressed by decision 53 (review sized to the

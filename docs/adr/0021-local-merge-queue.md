@@ -555,22 +555,31 @@ unchanged, and so is the queue's own pinned push, which still runs only after th
 
 ## Amendment: Per-repo check queue gates merge-queue steps (#448 2026-11-30)
 
-**Status:** Accepted (2026-11-30). Gate steps take turns in the per-repo check queue.
+**Status:** Accepted (2026-11-30); amended (2026-12-02): every repo queues at limit 1 by default. Gate steps take turns in the per-repo check queue.
 
-Each `run_gate_step` call acquires a turn in the per-repo check queue before running the merge-gate step command,
-when the repo sets `check.max_concurrent` in its flow3 `flow.yaml` (or `CLAUDE_CHECK_MAX_CONCURRENT` is set). The queue
-is shared: flow3's driver, the workflow-layer
+Each `run_gate_step` call acquires a turn in the per-repo check queue before running the merge-gate step command. No
+setting is needed: with no source set, the limit is 1, so every repo's gate steps queue. The limit comes from, in order,
+`CLAUDE_CHECK_MAX_CONCURRENT`, then `check.max_concurrent` in the repo's flow3 `flow.yaml`, then the per-repo file
+`<config home>/<owner>.<name>.repo.json` (`{"check": {"max_concurrent": N}}`), then 1. A source that cannot be used
+(a bad environment value, an unparseable `flow.yaml` or file, a bad value) prints one stderr line and the next source
+applies; it never blocks a gate step. The queue is shared: flow3's driver, the workflow-layer
 check runners (`checks validate`, `/shipit`'s check), and the merge queue's gate all serialize checks of the same repo
-through the same FIFO queue (`scripts/workflow/check_queue.py`).
+through the same FIFO queue (`scripts/workflow/check_queue.py`), and all read the limit through the same resolution.
 
 The wait happens while the queue holds `merge.lock`, so a long check-queue wait stalls the merge queue until the check
 gets its turn. The wait is bounded by `GATE_QUEUE_MAX_WAIT_SECS` (1800 seconds); if a turn does not arrive within that
 window, the gate step runs unqueued with a fail-open (the queue is never a blocker for a merge). This explicit ceiling
 takes the place of `CLAUDE_CHECK_QUEUE_MAX_WAIT` for gate steps.
 
+**Interim risk (until gate priority lands).** Gate steps and ordinary checks share one FIFO and no gate has priority.
+A gate step therefore waits behind any ordinary checks already queued for the repo, and it does so while holding
+`merge.lock`, so the merge queue is stalled for that whole wait. The stall is capped at the 1800 s fail-open, after
+which the gate step runs unqueued. Since every repo now queues at 1 by default, this stall applies to every repo, not
+only those that opted in. It stays until gate priority lands later in the #605 series; until then, a repo with
+frequent ordinary checks should raise its limit or expect the merge queue to wait behind them.
+
 A gate-step wait is recorded as a `check-queue-wait` event (position and limit) in the merge-queue log and printed to
 stderr (`merge gate: waiting for a check-queue turn, position N (limit M)`). The check queue also records its own `wait`
-and `max-wait` events in `events.jsonl` under its state directory. An unreadable limit prints to stderr
-(`check queue: could not read check.max_concurrent (...); running unqueued`) and runs unqueued. The wait time does not
-count against the step's `timeout_secs`. Decision 50 in `docs/v3/PROGRESS.md` records the shared setting and its coupling
-between flow3 and the workflow layer.
+and `max-wait` events in `events.jsonl` under its state directory. The wait time does not
+count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` amends the shared setting and its
+resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.

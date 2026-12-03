@@ -77,13 +77,16 @@ in the background, from the worktree, with the timeout `resolve-check` reports, 
 
 Both check runners (`scripts/workflow/checks.py` `execute_check` and flow3's `scripts/flow3/checks.py` `run`), and the
 merge queue's gate steps (`run_gate_step`), wait
-in a per-repo first-in-first-out queue (`scripts/workflow/check_queue.py`) before running a check, when the repo sets
-`check.max_concurrent` in its `flow.yaml`; the wait does not count against the check timeout, and a repo with no
-setting runs checks immediately. `python3 scripts/check-queue.py status` shows the queue. See `docs/v3/USING.md`.
+in a per-repo first-in-first-out queue (`scripts/workflow/check_queue.py`) before running a check; the wait does not
+count against the check timeout. The limit comes from, in order, `CLAUDE_CHECK_MAX_CONCURRENT`, then `check.max_concurrent`
+in the repo's `flow.yaml`, then the per-repo file `<config home>/<owner>.<name>.repo.json` (the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` when that is set, else `~/.claude/claude-helpers`; the queue state directory follows it) (`{"check": {"max_concurrent": 2}}`,
+written by `python3 scripts/check-queue.py limit N`), then 1 by default. `flow.yaml` wins over the file, and `doctor` notes a
+disagreement. A repo with no `origin` has no file. Opt out with `CLAUDE_CHECK_MAX_CONCURRENT=0` or 0 in the file. A bad
+source prints one stderr line and falls through to the next. A ticket keeps the limit it enqueued with.
+`python3 scripts/check-queue.py status` shows the queue. See `docs/v3/USING.md`.
 Environment overrides are `CLAUDE_CHECK_MAX_CONCURRENT` (the limit), `CLAUDE_CHECK_QUEUE_MAX_WAIT` (the ceiling, default
 3600s), and `CLAUDE_CHECK_QUEUE_DIR` (the state directory). A wait prints one stderr line (`check queue: waiting, position N
-(limit M)`); an unreadable limit prints to stderr and runs unqueued. Waits fail open after the ceiling with a log event
-and no retry.
+(limit M)`). Waits fail open after the ceiling with a log event and no retry.
 
 ## How the review system works
 

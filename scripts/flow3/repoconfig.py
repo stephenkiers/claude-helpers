@@ -23,6 +23,7 @@ import yaml  # type: ignore[import-untyped]
 
 from scripts.flow3 import checks, config, gitops
 from scripts.flow3.paths import config_home, repo_dir
+from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 CONFIG_RELPATH = ".claude/flow.yaml"
@@ -386,26 +387,14 @@ def _git_out(repo_root: Path, args: List[str]) -> str:
         return ""
 
 
-def _safe_component(name: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "-", name).strip(".-")
-    return cleaned
-
-
 def repo_name(repo_root: Path) -> str:
     """
     The repo's name for state directories: the last path component of the origin URL without `.git`,
     else the directory name. Always a safe single path component.
     """
-    url = _git_out(repo_root, ["remote", "get-url", "origin"]).strip().rstrip("/")
-    if url:
-        last = re.split(r"[/:\\]", url)[-1]
-        if last.endswith(".git"):
-            last = last[:-4]
-        name = _safe_component(last)
-        if name:
-            return name
-    name = _safe_component(repo_root.resolve().name)
-    return name or "repo"
+    name = repo_identity.repo_name(repo_root)
+    assert name is not None
+    return name
 
 
 def repo_key(repo_root: Path) -> str:
@@ -413,11 +402,9 @@ def repo_key(repo_root: Path) -> str:
     The repo's name for config kept outside the repo: `<owner>.<name>` from the origin URL, so two
     repos with the same name under different owners do not share a file. Falls back to repo_name.
     """
-    name = repo_name(repo_root)
-    url = _git_out(repo_root, ["remote", "get-url", "origin"]).strip().rstrip("/")
-    parts = [p for p in re.split(r"[/:\\]", url) if p]
-    owner = _safe_component(parts[-2]) if len(parts) >= 2 else ""
-    return "%s.%s" % (owner, name) if owner else name
+    key = repo_identity.repo_key(repo_root)
+    assert key is not None
+    return key
 
 
 def _recipes(text: str) -> List[str]:
@@ -541,7 +528,9 @@ def render(values: Dict[str, Any]) -> str:
         if chk.get("confirm_red") is False:
             lines += ["  confirm_red: false"]
         lines += ["  # max_concurrent: at most this many checks of this repo run at once on this machine; the",
-                  "  # rest wait in order, and the wait does not count toward timeout_secs. Unset: no limit."]
+                  "  # rest wait in order, and the wait does not count toward timeout_secs. Unset means the per-repo",
+                  "  # `<owner>.<name>.repo.json` (set via `check-queue.py limit N`), else 1; CLAUDE_CHECK_MAX_CONCURRENT=0",
+                  "  # opts out."]
         if chk.get("max_concurrent"):
             lines += ["  max_concurrent: %d" % int(chk["max_concurrent"])]
         if chk.get("tests"):
@@ -603,6 +592,69 @@ def _command_program(command: str) -> str:
         if not _ASSIGNMENT.match(word):
             return word
     return ""
+
+
+def _file_exists(path: Path) -> bool:
+    """True when `path` exists, including a symlink whose target is gone (that is a present, unusable file).
+    An OS error while checking counts as existing, so the doctor never claims a file is absent when it
+    could not look."""
+    try:
+        p = Path(path)
+        return p.is_symlink() or p.exists()
+    except OSError:
+        return True
+
+
+def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
+    """
+    Doctor notes on the check limit, built from the resolved source so they never contradict it.
+    The flow.yaml and file notes appear only when flow.yaml is the source; the per-repo file is read at
+    most once, and only on that path (resolve_limit did not reach it there). Never raises from the
+    check_queue lookups; a failed lookup just yields no notes.
+    """
+    notes: List[str] = []
+    cfg_limit = cfg.check_max_concurrent
+    try:
+        from scripts.workflow import check_queue
+        limit = check_queue.resolve_limit(repo_root)
+        repo_path = check_queue.repo_limit_file(repo_root)
+        repo_limit = None
+        if limit.source == "flow.yaml" and cfg_limit is not None:
+            repo_limit = check_queue.read_repo_limit(repo_root)
+    except Exception:  # noqa: BLE001 - a broken limit lookup must not fail the doctor
+        return notes
+    if cfg_limit is not None:
+        if limit.source == "flow.yaml":
+            notes.append("note check.max_concurrent is %d: at most %s of this repo runs at a time on this "
+                         "machine; others wait in order" % (cfg_limit,
+                         "one check" if cfg_limit == 1 else "%d checks" % cfg_limit))
+        else:
+            notes.append("note flow.yaml sets check.max_concurrent %d (overridden by %s)"
+                         % (cfg_limit, limit.source))
+    src = "repo-file %s" % repo_path if limit.source == "repo-file" else limit.source
+    if limit.value == 0:
+        notes.append("note check limit is 0 (from %s): opted out, checks run without queueing" % src)
+    else:
+        notes.append("note check limit is %d (from %s)" % (limit.value, src))
+    if limit.source == "default":
+        if repo_path is None:
+            notes.append("note per-repo limit file: none (no origin remote)")
+        elif _file_exists(repo_path):
+            notes.append("note per-repo limit file: %s (present but not used: no valid check.max_concurrent; "
+                         "ignored)" % repo_path)
+        else:
+            notes.append("note per-repo limit file: %s (not present)" % repo_path)
+    if limit.source == "env":
+        notes.append("note CLAUDE_CHECK_MAX_CONCURRENT overrides flow.yaml and the per-repo file")
+    elif limit.source == "flow.yaml" and cfg_limit is not None:
+        if repo_limit is not None and repo_path is not None:
+            if repo_limit == 0:
+                notes.append("note %s opts out (0) but flow.yaml sets check.max_concurrent %d, which wins: "
+                             "checks still queue" % (repo_path, cfg_limit))
+            elif repo_limit != cfg_limit:
+                notes.append("note check.max_concurrent is %d in flow.yaml but %d in %s; flow.yaml wins"
+                             % (cfg_limit, repo_limit, repo_path))
+    return notes
 
 
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
@@ -694,10 +746,8 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         if cfg.check_confirm_red:
             lines.append("note a failing mid-flow check is re-run once before a fixer is called. Set "
                          "check.confirm_red: false to skip that re-run if the check is slow.")
-    if ok and cfg.check_max_concurrent is not None:
-        lines.append("note check.max_concurrent is %d: at most %s of this repo runs at a time on this "
-                     "machine; others wait in order" % (cfg.check_max_concurrent,
-                     "one check" if cfg.check_max_concurrent == 1 else "%d checks" % cfg.check_max_concurrent))
+    if ok:
+        lines.extend(_limit_notes(cfg, repo_root))
     if ok and cfg.check_tests:
         lines.append("note check.tests is one command for every test file. If this repo has tests in more than "
                      "one language, make it a mapping from file pattern to command (`tests-command`), so a "

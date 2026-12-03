@@ -127,19 +127,52 @@ edit the named spec test files, and they are protected again as soon as it ends.
 
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
-timing tests fail. With the key set, a check waits for a turn: the queue is per repo, shared by all of its
-worktrees, and first in first out. Time spent waiting does not count against `check.timeout_secs` or the
-reported duration. Installs and format runs are not queued. Leave the key out for no limit, which is the
-default. `doctor` prints a note when it is set. The same key limits the checks that `/shipit`, `checks
-validate` and the other `/expert-flow` tools run, because both layers read it from `flow.yaml`. The local merge
-queue's gate steps wait for a turn too. A check typed
-directly into a shell is not queued, unless the repo's own recipe calls
+timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and first
+in first out. Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
+format runs are not queued. A repo that sets no limit anywhere runs one check at a time (limit 1). The same limit
+applies to the checks that `/shipit`, `checks validate` and the other `/expert-flow` tools run, and to the local
+merge queue's gate steps. A check typed directly into a shell is not queued, unless the repo's own recipe calls
 `python3 ~/.claude/scripts/check-queue.py run -- <command>`. `python3 ~/.claude/scripts/check-queue.py status`
-shows what is running and waiting (`--all` for every repo).
+shows what is running and waiting, with each repo's label (`--all` for every repo).
+
+The limit is the first of these that is set:
+
+1. `CLAUDE_CHECK_MAX_CONCURRENT` in the environment.
+2. `check.max_concurrent` in the repo's `flow.yaml`.
+3. The per-repo file `<config home>/<owner>.<name>.repo.json`. Its content is `{"check": {"max_concurrent": 2}}`. The
+   config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` (that is, `$FLOW3_HOME/../claude-helpers`,
+   used when `FLOW3_HOME` is set), else `~/.claude/claude-helpers`.
+4. 1.
+
+The check-queue state directory (`check-queue/` under the config home, or `$CLAUDE_CHECK_QUEUE_DIR` when set) follows the
+same config home. So a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor,
+for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a different queue directory and a different per-repo file
+location from a shell that does not. Waiters already in the old directory at upgrade are not seen
+by the new one and fail open.
+
+If `flow.yaml` and the file both set a value and they disagree, `flow.yaml` wins, and `doctor` prints a note saying so.
+`doctor` also prints the effective limit and where it came from. An explicit `--max` or caller-supplied limit is recorded
+on the ticket as 'override'.
+
+`python3 ~/.claude/scripts/check-queue.py limit` with no N prints `limit <N> (from <source>)`. `limit N` writes the
+per-repo file and prints the path and the effective limit. `limit 0` writes the opt-out. A bad N, a repo with no
+`origin` remote, or an unparseable existing file exits 2 with one line on stderr. The file is keyed by the `origin`
+remote. A repo with no `origin` remote has no per-repo file, so `limit N` exits 2 there, and the limit comes from
+`CLAUDE_CHECK_MAX_CONCURRENT` or `flow.yaml`, else the default 1.
+
+Opt out with `CLAUDE_CHECK_MAX_CONCURRENT=0` or a 0 in the per-repo file: checks then run without a turn.
+
+A source that cannot be used (an environment value that is not a whole number, an unparseable `flow.yaml` or file, a
+bad value) prints one line to stderr, and the next source in the list applies. The check never fails because of it.
+
+The limit is read when a check joins the queue, and the ticket keeps that limit (recorded with its source in
+the state directory) until the check runs. A change to a setting applies to checks that start after it, not to
+checks already waiting.
+
 Environment overrides: `CLAUDE_CHECK_MAX_CONCURRENT` sets the limit, `CLAUDE_CHECK_QUEUE_MAX_WAIT` sets the ceiling
 (default 3600s; the merge gate uses its own 1800s), `CLAUDE_CHECK_QUEUE_DIR` sets the state directory. Waits print to
-stderr (`check queue: waiting, position N (limit M)`); an unreadable limit prints to stderr and runs unqueued. Waits fail
-open after the ceiling. The queue logs `wait` and `max-wait` events to `events.jsonl` in its state directory.
+stderr (`check queue: waiting, position N (limit M)`). Waits fail open after the ceiling. The queue logs `wait` and
+`max-wait` events to `events.jsonl` in its state directory.
 
 If the repo has a commit hook that checks formatting, set `format: <command>` in `flow.yaml`: the driver
 runs it before each commit it makes. If the hook also validates code (typecheck, tests), set `commit_hooks: false`: spec

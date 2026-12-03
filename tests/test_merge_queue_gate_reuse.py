@@ -78,6 +78,8 @@ from workflow.models import CHECK_RECORD_SCHEMA_VERSION, CheckRecord, FullKey, M
 # merge gate holds): these tests assume no limit unless they set one themselves.
 for _key in [k for k in os.environ if k.startswith("CLAUDE_CHECK_")]:
     del os.environ[_key]
+# An unset limit now means 1 (#605); this suite wants no queueing, so say so.
+os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
 
 h = Harness("MERGE QUEUE GATE REUSE TEST SUITE")
 test_result = h.test_result
