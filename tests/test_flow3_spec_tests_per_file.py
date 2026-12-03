@@ -219,8 +219,8 @@ h.test_result("T14: exactly one confirm call and no author call",
 three = NAMES[:3]
 b = Box("t15", plan_of(three))
 ask = {"status": "needs_answers", "summary": "unclear", "questions": [question("t-q1")]}
-b.script([author("alpha", "done"), CONFIRM, {"output": ask, "session_id": "author-2"},
-          author("bravo", "done"), CONFIRM, author("charlie", "done"), CONFIRM])
+b.script([author("alpha", "done"), {"output": ask, "session_id": "author-2"},
+          author("bravo", "done"), author("charlie", "done")])
 res = spec_tests.run(b.ctx)
 data = b.flow.data("spec_tests")
 h.test_result("T15: the stage parks, waiting, on file 2",
@@ -241,7 +241,7 @@ h.test_result("T15: the stage goes on to file 3 and finishes",
 b = Box("t16", plan_of(["alpha", "bravo"]))
 stray = {"write_files": {path_of("bravo"): body("bravo"), path_of("alpha"): body("alpha", "  # clobbered")},
          "output": DONE}
-b.script([author("alpha", "done"), CONFIRM, stray, author("bravo", "done"), CONFIRM])
+b.script([author("alpha", "done"), stray, author("bravo", "done")])
 res = spec_tests.run(b.ctx)
 h.test_result("T16: the earlier file's content is unchanged and the stage finishes",
               res.kind == "done" and b.in_head(path_of("alpha")) == body("alpha").strip()
