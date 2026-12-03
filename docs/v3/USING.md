@@ -128,12 +128,23 @@ sizes both to the change:
   lenses the scouts found most for. What the scouts found for the lenses left out still becomes findings, and
   the verifier still checks every finding, so nothing a scout saw is dropped. The review record says what was
   skipped and why.
-- A follow-up review round on a small diff (the fixes from the round before) runs the always-on lenses only,
-  with no new scout sweep.
+- A follow-up review round on a small diff (the fixes from the round before) runs Security Sage and North
+  Star Nick, then Contrarian Carl, with no new scout sweep.
 - When the plan synthesis asks questions, it also returns the plan it would write if every question got its
   recommended option. If you choose the recommended option on every card, with no words of your own and no
   new direction, that draft is the plan and the synthesis is not called a second time. Any other answer goes
   back to the synthesis as before.
+
+The lenses that always run in a first review round are Code Rot Cody, the Consistency Checker, Security Sage
+and North Star Nick. Contrarian Carl runs after them in every round, reads what they found, adds what they
+missed and disputes what he thinks is wrong; his reason is shown beside the finding.
+
+Nothing from the review is deferred without you. Each finding the triage would put off becomes a card with
+three options: fix it here, file it, or leave it. If you choose "file it" the driver files the issue and the
+record carries its number. A round asks at most eight of these, worst first; any beyond that are listed at
+the merge gate as deferred and not asked. The pull request body ends with a list, written by the driver from
+its records, of every review finding the change does not fix. A pull request that already exists keeps its
+old body when the flow ships again.
 
 A review finding against one of the flow's own spec tests is a question for you, because a fixer may not
 edit a spec test on its own. The card offers "fix" (recommended) and "leave". On "fix", that one fix unit may

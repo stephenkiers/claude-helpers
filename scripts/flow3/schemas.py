@@ -294,6 +294,18 @@ REVIEW_SCOUT: Schema = _obj(
 
 REVIEWER: Schema = _obj({"findings": _arr(_FINDING)})
 
+# Contrarian Carl reads the other reviewers' findings: his own findings, and the ones he disputes.
+REVIEW_CARL: Schema = _obj(
+    {
+        "findings": _arr(_FINDING),
+        "challenges": _arr(_obj({"finding_id": _TEXT, "why": _TEXT}, required=["finding_id", "why"])),
+    },
+    required=["findings"],
+)
+
+DEFER_KINDS = ("beyond_ticket", "non_goal", "not_worth_it")
+DEFER_OPTIONS = ("fix", "file_it", "leave")
+
 VERIFIER: Schema = _obj(
     {
         "verdicts": _arr(
@@ -320,7 +332,13 @@ TRIAGE: Schema = _obj(
                 required=["finding_id", "command", "read_only", "confirms_if"],
             )
         ),
-        "deferred": _arr(_obj({"finding_id": _TEXT, "reason": _TEXT})),
+        "deferred": _arr(_obj({
+            "finding_id": _TEXT, "reason": _TEXT,
+            "kind": {"type": "string", "enum": list(DEFER_KINDS)},
+            "recommended": {"type": "string", "enum": list(DEFER_OPTIONS)},
+            "recommended_why": _STR, "fix_cost": _STR, "leave_risk": _STR,
+            "issue_title": _STR, "issue_body": _STR,
+        }, required=["finding_id", "reason"])),
         "gut_check": _STR,
     },
     required=["doing_it", "needs_you", "needs_measurement", "deferred"],
@@ -463,6 +481,8 @@ BY_ROLE: Dict[str, Schema] = {
     "edit_judge": EDIT_JUDGE,
     "review_scout": REVIEW_SCOUT,
     "reviewer": REVIEWER,
+    "reviewer_mech": REVIEWER,
+    "review_carl": REVIEW_CARL,
     "verifier": VERIFIER,
     "triage": TRIAGE,
     "fix_verify": FIX_VERIFY,

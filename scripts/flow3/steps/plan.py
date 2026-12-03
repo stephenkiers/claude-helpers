@@ -31,7 +31,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from scripts.flow3 import comments as issue_comments, config, heal, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
-from scripts.flow3.provider import ProviderError
 from scripts.flow3.steps import common
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
                                  ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode, Answer, CallResult, CallSpec, FlowStop,
@@ -265,6 +264,11 @@ def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> List[str]:
                       "why": "Always seated, last: reads the others' advice and challenges it."})
     d["seating"] = {"impact": impact, "seats": seats}
     return fixed + domain
+
+
+def in_flight(ctx: Ctx, d: Dict[str, Any]) -> str:
+    """The in-flight snapshot text for North Star Nick, cached in `d` (the review stage uses it too)."""
+    return _in_flight(ctx, d)
 
 
 def _in_flight(ctx: Ctx, d: Dict[str, Any]) -> str:
@@ -1150,17 +1154,7 @@ def _file_followup(ctx: Ctx, d: Dict[str, Any], bid: str, b: Dict[str, Any]) -> 
     body = "%s\n\nFound while planning #%s%s. Raised by %s. Filed because the human chose to track it separately." % (
         str(b.get("issue_body") or "").strip() or finding, ctx.issue,
         " (%s)" % b["where"] if b.get("where") else "", _names(b.get("raised_by")) or "the planning panel")
-    try:
-        number = ctx.provider.create_issue(title, body)
-        filed[bid] = {"issue": number, "title": title}
-        record.journal(ctx.flow, "Filed follow-up #%s for a finding beyond the ticket: %s" % (number, title))
-    except (ProviderError, NotImplementedError) as exc:
-        draft = ctx.flow.path / "followups" / ("%s.md" % "".join(c if c.isalnum() or c in "-_" else "-" for c in bid))
-        draft.parent.mkdir(parents=True, exist_ok=True)
-        draft.write_text("# %s\n\n%s\n" % (title, body), encoding="utf-8")
-        filed[bid] = {"issue": None, "title": title, "draft": str(draft), "error": str(exc)}
-        record.journal(ctx.flow, "Could NOT file the follow-up \"%s\" (%s). The draft is at %s; it is not filed "
-                                 "until someone files it." % (title, exc, draft))
+    filed[bid] = common.file_issue(ctx, bid, title, body, "a finding beyond the ticket")
     _save(ctx, d)
 
 

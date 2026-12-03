@@ -31,6 +31,8 @@ A change that departs from these names or shapes is a finding; a fix that would 
 
 {{directions}}
 
+{{extra}}
+
 ## Output
 
 Return only the structured output: `findings`, a list of `{id, lens, file, line, severity, title,

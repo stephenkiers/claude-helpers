@@ -309,7 +309,8 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 | spec-blind test author | sonnet |
 | implementer, fixer | haiku, escalating to sonnet |
 | review scouts | haiku |
-| full reviewers, verifier | sonnet |
+| full reviewers, Contrarian Carl's review pass, verifier | sonnet |
+| Code Rot Cody, Consistency Checker (marked haiku in the index) | haiku |
 | triage | opus |
 | resolver, fact scout | sonnet / haiku |
 | PR text | haiku |
@@ -439,15 +440,29 @@ relies on the judge's own `edit_weakens` self-report.
    diff. A scout returns, per lens, candidate findings with file and line, or "nothing". A follow-up
    round on a diff of 60 changed lines or fewer has no sweep (`SMALL_DIFF_LINES`, decision 53).
 2. **Promote.** Lenses with candidates get a full blind reviewer call with the persona file and the
-   diff. Security Sage and North Star Nick always get one. Reviewers do not see each other's output
-   or the scouts' candidates from other lenses. On a diff of 60 changed lines or fewer, seats are
-   limited to the always-on lenses plus the three lenses with the most scout candidates; the candidates
-   of the unseated lenses become findings, so the verifier still sees them (decision 53).
-3. **Verify.** One or two skeptic calls check every finding against the code: confirmed, refuted, or
-   needs measurement.
+   diff. Code Rot Cody, the Consistency Checker, Security Sage and North Star Nick always get one,
+   whatever the scouts found; Nick also gets the snapshot of open issues and pull requests. Reviewers
+   do not see each other's output or the scouts' candidates from other lenses. On a diff of 60 changed
+   lines or fewer, seats are limited to the always-on lenses plus the three lenses with the most scout
+   candidates; the candidates of the unseated lenses become findings, so the verifier still sees them
+   (decision 53).
+2a. **Contrarian Carl, after the others.** One call (`review_carl`) reads the diff and every finding
+   the others returned. He adds what they walked past and names the findings he thinks are wrong,
+   with his reason. A disputed finding carries that reason to the verifier, the Triage Chief and the
+   record. Carl is not one of the swept lenses.
+3. **Verify (the second pass).** One or two skeptic calls check every finding against the code,
+   Carl's included: confirmed, refuted, or needs measurement.
 4. **Triage.** One call sorts confirmed findings into *doing it*, *needs you*, *needs measurement*,
-   *deferred* (with a reason), plus the gut check across findings. *Needs you* items become
-   questions and go through the resolver. *Needs measurement* items whose command the driver can run
+   *deferred* (with a reason and a kind), plus the gut check across findings. The same bug in a
+   sibling place is *doing it*, not deferred. *Needs you* items become questions and go through the
+   resolver.
+4a. **No silent deferral.** Every deferred finding, and every finding the triage left out, becomes a
+   card only the human may answer: fix it here, file it, or leave it, with the cost of fixing and the
+   risk of leaving. The one exception is a deferral of kind `non_goal`, which restates a non-goal the
+   human already accepted in the plan. On "file it" the driver files the issue itself and records its
+   number; if filing fails the draft is kept and the record says it was not filed. At most eight such
+   cards per round, worst severity first; the rest stay deferred with a reason that says they were
+   not asked, and are listed at the merge gate. *Needs measurement* items whose command the driver can run
    safely (read-only, inside the worktree) are run and resolved; the rest are listed at the merge gate.
 
 ### 7.6 Fix
