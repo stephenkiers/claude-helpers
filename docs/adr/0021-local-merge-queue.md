@@ -581,5 +581,5 @@ frequent ordinary checks should raise its limit or expect the merge queue to wai
 A gate-step wait is recorded as a `check-queue-wait` event (position and limit) in the merge-queue log and printed to
 stderr (`merge gate: waiting for a check-queue turn, position N (limit M)`). The check queue also records its own `wait`
 and `max-wait` events in `events.jsonl` under its state directory. The wait time does not
-count against the step's `timeout_secs`. Decision 52 in `docs/v3/PROGRESS.md` amends the shared setting and its
+count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` amends the shared setting and its
 resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.
