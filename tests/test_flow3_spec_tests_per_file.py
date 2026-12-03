@@ -205,6 +205,7 @@ h.test_result("T13: the stage finishes with all 4 files",
 # T14: a crash after the commit but before the progress record: one confirm, no author
 b = Box("t14", plan_of(["alpha"]))
 b.flow.set_data("spec_tests", {"start_head": b.base, "done": {}})
+(b.clone / path_of("alpha")).parent.mkdir(parents=True, exist_ok=True)
 (b.clone / path_of("alpha")).write_text(body("alpha"))
 sh(["git", "add", "-A"], b.clone)
 sh(["git", "commit", "-q", "-m", "flow3 #1: spec tests"], b.clone)
