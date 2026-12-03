@@ -35,6 +35,7 @@ check:
   tests: pytest {files}     # runs named test files; {files} becomes absolute, shell-quoted paths
 questions:
   trust: low                # low (default) | normal
+  epic_answers: apply       # apply (default) | suggest | off: see Fleets
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -253,15 +254,40 @@ flow can be abandoned.
 ## Fleets
 
 ```
-fleet start 12,13>14 --max 2 --repo-root <project>
+fleet start 12,13>14 --max 2 --repo-root <project> [--rule TEXT ...]
 fleet status [id]
+fleet board [id] [--wait] [--timeout SECONDS] [--json] [--repo-root <project>]
+fleet rule <id> TEXT
+fleet rulings [id]
 ```
 
 `12,13>14` means 12 and 13 are independent and 14 waits for 13. A cycle or a non-number is an error. At most
 `--max` tickets run at once (default 3). A ticket that is waiting for you (a question or a merge gate) does not
 hold a slot. A dependant starts only once its prerequisite is merged and done; if the prerequisite stops, the
-dependant shows as blocked. The fleet supervisor never answers a question or merges: you still use `inbox`,
-`reply` and `merge`. It exits when nothing is left that it can start or advance.
+dependant shows as blocked. The fleet supervisor never merges: you still use `reply` and `merge`. It exits
+when nothing is left that it can start or advance, and `board`, `reply`, `answer`, `resume`, `merge` and
+`fleet rule` start it again when there is.
+
+A fleet is treated as one epic (`EPIC.md` has the design).
+
+- **The board.** `fleet board` prints everything the fleet needs from you in one list: open questions grouped
+  by theme, merge gates, stops, and the answers that were reused. `fleet board --wait` blocks until something
+  new arrives and then prints the whole list again. Its first line is `BOARD changed`, `BOARD finished`,
+  `BOARD blocked-on-you` (nothing is running; the fleet moves when you answer) or `BOARD unchanged` (the
+  timeout, 30 minutes by default, passed).
+- **An answer is given once.** When you answer a card in a fleet ticket, the answer becomes a ruling for the
+  fleet. One small model call per question judges whether a ruling already decides it. With
+  `questions.epic_answers: apply`, a confident match answers the question in the other tickets, and each
+  such answer is listed on the board and at the merge gate with its `overrule` command. With `suggest`, the
+  card is still shown, with your earlier answer on it. `off` turns the call off. A `risk` or `purpose`
+  question is never answered this way.
+- **Rules up front.** `fleet start --rule "Walls are wood"` or `fleet rule <id> "Nails, not screws"` records a
+  rule before any ticket asks. `fleet rulings` lists what is in force.
+- **Healing.** The supervisor resumes a ticket once after a `limit` or `merge-contended` stop, sends on a
+  ticket whose questions are all answered, and is restarted by the commands above if it has died. Every
+  other stop is shown on the board for you.
+
+`/flow3 watch [fleet id]` runs the board in a loop in a Claude session and relays your answers.
 
 ## Exit codes
 

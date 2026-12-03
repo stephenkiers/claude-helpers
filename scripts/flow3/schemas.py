@@ -244,6 +244,17 @@ FACT_SCOUT: Schema = _obj(
 # What a question the driver settles itself is about (questions.py, "bookkeeping").
 DRIVER_KINDS = ("ownership", "ordering", "tooling", "fact")
 
+# Does an earlier ruling in this fleet already decide a question (docs/v3/EPIC.md)?
+EPIC_MATCHER: Schema = _obj(
+    {
+        "ruling_id": _STR,  # the ruling that decides it, or "" when none does
+        "option_id": _STR,  # the option of THIS question that the ruling selects
+        "confidence": {"type": "string", "enum": ["high", "low", "none"]},
+        "reason": _STR,
+    },
+    required=["confidence"],
+)
+
 PRINCIPLE_RESOLVER: Schema = _obj(
     {
         "results": _arr(
@@ -317,6 +328,7 @@ BY_ROLE: Dict[str, Schema] = {
     "fix_verify": FIX_VERIFY,
     "fact_scout": FACT_SCOUT,
     "resolver": PRINCIPLE_RESOLVER,
+    "epic_matcher": EPIC_MATCHER,
     "voice": VOICE,
     "pr_text": PR_TEXT,
 }

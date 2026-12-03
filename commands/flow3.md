@@ -1,7 +1,7 @@
 ---
 name: flow3
 description: Experimental Flow v3 front door. Run, resume, answer, merge and inspect tickets driven by the Python flow3 driver.
-argument-hint: "run <issue> | status | inbox | reply | merge <issue> | fleet start 12,13>14 | ..."
+argument-hint: "run <issue> | status | inbox | reply | merge <issue> | fleet start 12,13>14 | watch [fleet id] | ..."
 allowed-tools: Bash(python3 -m scripts.flow3:*), Bash(cd:*), Bash(readlink:*), Bash(ls:*), AskUserQuestion, Read
 ---
 
@@ -34,7 +34,7 @@ PROJECT="${PWD}"
 cd "$(dirname "${D}")" && python3 -m scripts.flow3 <command> ... --repo-root "${PROJECT}"
 ```
 
-The commands that take `--repo-root` are `init`, `doctor`, `tests-command`, `run`, `principles init` and `fleet start`.
+The commands that take `--repo-root` are `init`, `doctor`, `tests-command`, `run`, `principles init`, `fleet start` and `fleet board`.
 
 ## Commands
 
@@ -50,7 +50,10 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`
 - `abandon <issue>`: put a stopped flow away (its record is moved, not deleted). Only when the human asks.
-- `fleet start 12,13>14 [--max N]`, `fleet status [id]`
+- `fleet start 12,13>14 [--max N] [--rule TEXT]`, `fleet status [id]`
+- `fleet board [id] [--wait] [--timeout SECONDS]`: everything a fleet needs from the human, in one list
+- `fleet rule <id> TEXT`, `fleet rulings [id]`: state a rule for the whole fleet, and list what is in force
+- `watch [fleet id]`: not a driver command; see "Watching a fleet" below
 
 With no arguments, run `inbox` and show it.
 
@@ -72,6 +75,34 @@ A reply is either `<card id>: <option id>` lines or free text. Never choose an o
 shorten their words, and never answer a merge gate: merging needs the human's explicit `merge --merge`.
 
 When a flow stops (exit 2), run `stop-screen <issue>` and show it. Do not retry on your own.
+
+## Watching a fleet
+
+`watch [fleet id]` is a loop that you run. The driver does the grouping, the reuse of earlier answers and the
+healing; you wait, show and relay. Repeat these steps until the board says `finished` or the human stops you.
+
+1. Wait for the board. Run this in the foreground with a Bash timeout of 600000 ms. Give the fleet id if the
+   human gave one; otherwise leave it out, and the project's unfinished fleet is used:
+
+   ```bash
+   python3 -m scripts.flow3 fleet board <fleet id> --wait --timeout 540 --repo-root "${PROJECT}"
+   ```
+
+2. Read the first line.
+   - `BOARD unchanged`: say nothing and go back to step 1.
+   - `BOARD finished`: show the board and stop.
+   - `BOARD changed` or `BOARD blocked-on-you`: show everything below that line to the human, unchanged and
+     in full. It is the whole set of what needs them, not only the new items.
+3. Ask the human for their answers in prose. Pass what they say to `reply`, as in "Relaying a human's
+   answer". One reply may answer cards in several tickets. Do not answer a card yourself, even when the
+   board shows an earlier answer on it.
+4. When the human states something that holds for the whole fleet ("every wall is wood"), record it with
+   `fleet rule <fleet id>` and their words on stdin, through a quoted heredoc. Go back to step 1.
+
+For a stop on the board, run `stop-screen <issue>` and show it. Say what you would do and why, and run
+`resume <issue>` only when the human says so. For a merge gate, run `gate <issue>` and show it; the human
+decides. If the human asks to change an answer the board lists as reused, run the `overrule` command shown
+beside it with their choice and their reason.
 
 ## Rules
 

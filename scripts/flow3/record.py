@@ -187,6 +187,8 @@ def _explain(doc: Dict[str, Any]) -> str:
     source = str(answer.get("source", ""))
     if source == "principle":
         source += f" ({answer.get('principle_id', '')})"
+    if source == "epic":
+        source = f"your earlier answer in this fleet (ruling {answer.get('ruling_id', '')})"
     lines.append(f"Decided by: {source}")
     lines.append(f"Reason: {answer.get('reason', '')}")
     if answer.get("verbatim_path"):

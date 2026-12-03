@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from scripts.flow3 import engine, fleet as fleet_mod, inbox, record, repoconfig, voice
+from scripts.flow3 import engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -30,6 +30,8 @@ from scripts.flow3.types import Event
 
 DRIVER = "python3 -m scripts.flow3"
 BuildCtx = Callable[[FlowDir], Any]
+# A supervisor started by a human resume or merge stays at least this long, so the ticket has taken its run lock.
+KICK_LINGER_SECS = 30.0
 
 
 class CliError(Exception):
@@ -150,12 +152,28 @@ def _parser() -> argparse.ArgumentParser:
     p = fsub.add_parser("start", help="start a fleet, e.g. `fleet start 12,13>14 --max 2`")
     p.add_argument("spec")
     p.add_argument("--max", type=int, default=3)
+    p.add_argument("--rule", dest="rules", action="append", default=[], metavar="TEXT",
+                   help="a decision that holds for every ticket in the fleet (repeatable)")
     _common(p)
     p = fsub.add_parser("status", help="each ticket's fleet state")
     p.add_argument("fleet_id", nargs="?")
     _common(p, root=False)
+    p = fsub.add_parser("board", help="everything a fleet needs from you, grouped by theme")
+    p.add_argument("fleet_id", nargs="?", help="default: the newest fleet with unfinished tickets")
+    p.add_argument("--wait", action="store_true", help="block until the board has something new")
+    p.add_argument("--timeout", type=float, default=epic.WAIT_TIMEOUT_SECS, help="seconds to wait (default 1800)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--repo-root", default=None, help="a checkout of the repo whose fleet to show")
+    _common(p, root=False)
+    p = fsub.add_parser("rule", help="state a decision that holds for every ticket in the fleet")
+    p.add_argument("fleet_id")
+    p.add_argument("text", nargs="*", help="the rule (default: read stdin)")
+    p = fsub.add_parser("rulings", help="the answers and rules in force for a fleet")
+    p.add_argument("fleet_id", nargs="?")
+    _common(p, root=False)
     p = fsub.add_parser("supervise", help="(re)start a fleet's supervisor in this process")
     p.add_argument("fleet_id")
+    p.add_argument("--kick", action="store_true", help=argparse.SUPPRESS)  # started by a human resume or merge
 
     p = sub.add_parser("drive", help=argparse.SUPPRESS)  # internal: what detached children run
     p.add_argument("repo")
@@ -243,7 +261,7 @@ _LIST_KEYS = ("protected_paths", "merge.pre_merge", "merge.post_merge")
 _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
-             "merge.command", "check.tests", "questions.trust")
+             "merge.command", "check.tests", "questions.trust", "questions.epic_answers")
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:
@@ -422,6 +440,7 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     if not raw.isdigit():
         raise CliError("%r is not an issue number" % raw)
     flow = _find(args, int(raw))
+    _kick(flow, force=True)  # before an in-process run: its fleet should watch for what this unblocks
     return _drive(flow, Event("resume"), args.detach, stages, build_ctx)
 
 
@@ -464,6 +483,7 @@ def cmd_answer(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     text = _read_stdin("your answer")
     message, send = _apply(flow, text, build_ctx)
     print(message)
+    _kick(flow)
     return _drive(flow, Event("answered"), not args.wait, stages, build_ctx) if send else 0
 
 
@@ -515,6 +535,7 @@ def cmd_reply(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
             continue
         message, send = _apply(flow, body, build_ctx)
         print(message)
+        _kick(flow)
         if send:
             worst = max(worst, _drive(flow, Event("answered"), not args.wait, stages, build_ctx))
     return worst
@@ -555,6 +576,7 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         event = Event("merge_decision", decision="send_back", notes=notes)
     else:
         event = Event("merge_decision", decision="stop", notes=(args.stop or ""))
+    _kick(flow, force=True)
     return _drive(flow, event, not args.wait, stages, build_ctx)
 
 
@@ -597,6 +619,10 @@ def cmd_overrule(args: Any) -> int:
     if not args.reason.strip():
         raise CliError("--reason is required: say why you are overruling it")
     principles.mark_overruled(str(flow.get("repo")), flow.name, args.question, args.option, args.reason.strip())
+    rid = epic.note_overrule(flow, args.question, args.option, args.reason.strip())
+    if rid:
+        print("%s: your fleet ruling for this question is now %s; later questions are checked against it."
+              % (flow.name, rid))
     voice.say(flow, "Overruled question %s: the answer is now %s. Reason: %s"
               % (args.question, args.option, args.reason.strip()), source="overrule")
     print("%s: recorded. Send the flow back from the gate so the change is made: `%s merge %s --send-back NOTES`."
@@ -604,7 +630,44 @@ def cmd_overrule(args: Any) -> int:
     return 0
 
 
-def cmd_fleet(args: Any) -> int:
+def _kick(flow: FlowDir, force: bool = False) -> None:
+    """After the human acts on a ticket, make sure its fleet's supervisor is running."""
+    epic.kick(str(flow.get("repo") or ""), int(flow.get("issue") or 0), force=force)
+
+
+def _fleet_doc(args: Any) -> Dict[str, Any]:
+    if getattr(args, "fleet_id", None):
+        return fleet_mod.load_fleet(args.fleet_id)
+    repo = getattr(args, "repo", None)
+    if not repo and getattr(args, "repo_root", None):
+        repo = repoconfig.repo_name(Path(args.repo_root).resolve())
+    doc = epic.default_fleet(repo)
+    if doc is None:
+        raise CliError("no fleets%s" % (" in %s" % repo if repo else ""))
+    return doc
+
+
+def cmd_board(args: Any) -> int:
+    doc = _fleet_doc(args)
+    if args.wait:
+        what, data = epic.wait(str(doc["id"]), timeout=args.timeout)
+    else:
+        epic.ensure_supervisor(doc)
+        data = epic.board(doc)
+        what = ""
+    if args.json:
+        out = dict(data)
+        out["verdict"] = what
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        if args.wait:
+            print("BOARD %s" % what)
+        print(epic.render(data).rstrip("\n"))
+    epic.mark_shown(doc, data["keys"])
+    return 0
+
+
+def cmd_fleet(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     try:
         if args.fcommand == "start":
             root = _root(args)
@@ -612,10 +675,28 @@ def cmd_fleet(args: Any) -> int:
                 raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first"
                                % DRIVER)
             tickets = fleet_mod.parse_specs(args.spec)
-            fid = fleet_mod.start(_repo_of(args), root, tickets, args.max)
-            print("Fleet %s started: %d ticket(s), at most %d running at once.\nWatch: `%s fleet status %s` and "
-                  "`%s inbox`. Questions wait in the inbox; nothing is answered or merged for you."
-                  % (fid, len(tickets), args.max, DRIVER, fid, DRIVER))
+            fid = fleet_mod.start(_repo_of(args), root, tickets, args.max, rules=list(args.rules))
+            print("Fleet %s started: %d ticket(s), at most %d running at once%s.\nWatch: `%s fleet board %s --wait` "
+                  "prints everything that needs you each time something new arrives. An answer you give is reused "
+                  "for the same question in the fleet's other tickets; nothing is merged for you."
+                  % (fid, len(tickets), args.max, ", %d rule(s) recorded" % len(args.rules) if args.rules else "",
+                     DRIVER, fid))
+            return 0
+        if args.fcommand == "board":
+            return cmd_board(args)
+        if args.fcommand == "rule":
+            doc = fleet_mod.load_fleet(args.fleet_id)
+            text = " ".join(args.text).strip() or _read_stdin("the rule")
+            rid = epic.state_rule(doc, text)
+            epic.ensure_supervisor(doc)
+            print("Fleet %s: rule %s recorded. Open questions in the fleet are checked against it." % (doc["id"], rid))
+            return 0
+        if args.fcommand == "rulings":
+            doc = _fleet_doc(args)
+            rows = epic.active_rulings(epic.read_rulings(str(doc["repo"]), str(doc["id"])))
+            print("Fleet %s: %d ruling(s) in force." % (doc["id"], len(rows)))
+            for row in rows:
+                print("  %s" % epic.ruling_line(row))
             return 0
         if args.fcommand == "status":
             docs = [fleet_mod.load_fleet(args.fleet_id)] if args.fleet_id else fleet_mod.list_fleets(args.repo)
@@ -625,10 +706,11 @@ def cmd_fleet(args: Any) -> int:
                 print(fleet_mod.status_text(doc), end="")
             return 0
         if args.fcommand == "supervise":
-            return fleet_mod.supervise(args.fleet_id)
+            return fleet_mod.supervise(args.fleet_id, build_ctx=build_ctx,
+                                       linger=KICK_LINGER_SECS if args.kick else 0.0)
     except fleet_mod.FleetError as exc:
         raise CliError(str(exc))
-    raise CliError("fleet needs a subcommand: start, status or supervise")
+    raise CliError("fleet needs a subcommand: start, status, board, rule, rulings or supervise")
 
 
 def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
@@ -689,7 +771,7 @@ def main(argv: Optional[List[str]] = None,
             print(record.why(_find(args, args.issue), args.query))
             return 0
         if cmd == "fleet":
-            return cmd_fleet(args)
+            return cmd_fleet(args, ctx_fn)
         if cmd == "drive":
             return cmd_drive(args, stage_map, ctx_fn)
         raise CliError("unknown command %r" % cmd)
