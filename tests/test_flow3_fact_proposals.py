@@ -5,7 +5,6 @@ find in the ticket, and a fact nobody can find becomes a proposal card the human
 declines. No real model is called: the fake claude binary answers.
 """
 
-import dataclasses
 import json
 import os
 import re
