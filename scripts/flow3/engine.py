@@ -65,7 +65,15 @@ def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         # The flow directory was moved away (abandon) after this process looked it up. Not a crash.
         if flow.path.exists():
             raise
-        raise FlowGone("no flow for issue %s" % flow.get("issue")) from None
+        raise FlowGone("no flow for issue %s" % _issue_label(flow)) from None
+
+
+def _issue_label(flow: FlowDir) -> str:
+    # The directory is gone, so its state.json cannot be read: fall back to the directory name.
+    try:
+        return str(flow.get("issue"))
+    except OSError:
+        return flow.name
 
 
 class FlowGone(LookupError):

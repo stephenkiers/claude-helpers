@@ -372,6 +372,16 @@ h.test_result("an abandoned flow leaves status, and the other flows still list",
               rc == 0 and old_path.name not in out and flow_of(REPO, 5).name in out, out + err)
 rc, out, err = call(["inbox", "--repo", REPO])
 h.test_result("the inbox still works with an abandoned record on disk", rc == 0, out + err)
+# A process that looked the flow up before the abandon, then runs it: a FlowGone, not a traceback.
+from scripts.flow3 import engine  # noqa: E402
+from scripts.flow3.types import Event  # noqa: E402
+try:
+    engine.run_flow(FlowDir(old_path), Event("stage_done", stage="x", info={}), {}, lambda f: None)
+    gone_msg = None
+except engine.FlowGone as exc:
+    gone_msg = str(exc)
+h.test_result("a run on a flow moved away after lookup reports 'no flow for issue', not a traceback",
+              gone_msg is not None and gone_msg.startswith("no flow for issue"), repr(gone_msg))
 plan({})
 rc, out, err = call(["run", "6", "--repo-root", str(proj)])
 h.test_result("the issue can be run again from the start after an abandon",
