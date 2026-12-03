@@ -22,6 +22,7 @@ Implements the per-repo part of #448 (machine-wide limits and watchdog are left 
 
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -43,6 +44,19 @@ MAX_WAIT_ENV = "CLAUDE_CHECK_QUEUE_MAX_WAIT"
 POLL_SECONDS = 1.0
 DEFAULT_LIMIT = 1
 
+# Ticket priorities: a higher priority is granted before an older waiter of lower priority.
+PRIORITY_NORMAL: int = 0
+PRIORITY_GATE: int = 1
+PRIORITY_NAMES: Dict[str, int] = {'normal': PRIORITY_NORMAL, 'gate': PRIORITY_GATE}
+
+
+def priority_from_name(name: str) -> int:
+    """The priority number for a name ('normal' or 'gate'); ValueError on any other name."""
+    if name not in PRIORITY_NAMES:
+        raise ValueError("unknown priority %r; expected one of: %s"
+                         % (name, ", ".join(sorted(PRIORITY_NAMES))))
+    return PRIORITY_NAMES[name]
+
 
 LimitSource = Literal["env", "flow.yaml", "repo-file", "default", "override"]
 
@@ -51,6 +65,12 @@ class ResolvedLimit(NamedTuple):
     value: int
     # 'env' | 'flow.yaml' | 'repo-file' | 'default' | 'override' (an explicit caller or --max limit)
     source: LimitSource
+
+
+class Ahead(NamedTuple):
+    """A ticket queued ahead of a waiter, for the wait message: its label and worktree."""
+    label: str
+    cwd: str
 
 
 def queue_root() -> Path:
@@ -472,6 +492,70 @@ def _read_tickets(state_dir: Path) -> List[Dict[str, object]]:
     return out
 
 
+def _ticket_priority(t: Dict[str, object]) -> int:
+    """The ticket's priority; a missing or invalid value on disk reads as PRIORITY_NORMAL."""
+    value = t.get("priority")
+    if isinstance(value, int) and not isinstance(value, bool) and value in (PRIORITY_NORMAL, PRIORITY_GATE):
+        return value
+    return PRIORITY_NORMAL
+
+
+def is_running(tickets: List[Dict[str, object]], index: int) -> bool:
+    """
+    Whether the ticket at 0-based `index` in the file-ordered `tickets` holds a slot.
+
+    A granted ticket ('granted' set) always runs. A ticket with no 'priority' is a legacy ticket
+    written before grants: it runs when it is among the first N by file name, N being its recorded
+    limit (a non-int limit means DEFAULT_LIMIT; a limit <= 0 means unqueued, so it runs).
+    LEGACY FALLBACK, temporary: remove it once old tickets are gone. Removal is tracked in
+    https://github.com/stephenkiers/claude-helpers/issues/626
+    Any other ticket is waiting until it is granted.
+    """
+    t = tickets[index]
+    if "granted" in t:
+        return True
+    if "priority" in t:
+        return False
+    recorded = t.get("limit")
+    limit = recorded if isinstance(recorded, int) and not isinstance(recorded, bool) else DEFAULT_LIMIT
+    return limit <= 0 or index < limit
+
+
+def grant_order(tickets: List[Dict[str, object]]) -> List[Dict[str, object]]:
+    """The ungranted, non-running tickets, in the order they will be granted: by priority (high first), then file name."""
+    waiting = [t for i, t in enumerate(tickets) if "granted" not in t and not is_running(tickets, i)]
+    return sorted(waiting, key=lambda t: (-_ticket_priority(t), str(t.get("_file", ""))))
+
+
+def next_to_grant(tickets: List[Dict[str, object]], limit: int) -> Optional[str]:
+    """The file name of the ticket to grant next, or None when the running count has reached `limit` or nobody waits."""
+    running = sum(1 for i in range(len(tickets)) if is_running(tickets, i))
+    if running >= limit:
+        return None
+    order = grant_order(tickets)
+    return str(order[0]["_file"]) if order else None
+
+
+def _ahead_of(t: Dict[str, object]) -> Ahead:
+    return Ahead(str(t.get("label") or ""), str(t.get("cwd") or ""))
+
+
+def tickets_ahead(tickets: List[Dict[str, object]], name: str) -> List[Ahead]:
+    """
+    The tickets queued ahead of `name`: every running ticket (file order), then the waiters that
+    come before it in grant order. A name that is not waiting has no waiters ahead of it.
+    """
+    out: List[Ahead] = []
+    for i, t in enumerate(tickets):
+        if str(t.get("_file")) != name and is_running(tickets, i):
+            out.append(_ahead_of(t))
+    order = grant_order(tickets)
+    names = [str(t.get("_file")) for t in order]
+    if name in names:
+        out.extend(_ahead_of(t) for t in order[:names.index(name)])
+    return out
+
+
 def _prune(state_dir: Path) -> List[Dict[str, object]]:
     """
     Delete tickets whose owner is gone and return the live ones in order.
@@ -515,12 +599,13 @@ def _prune(state_dir: Path) -> List[Dict[str, object]]:
 
 
 def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: LimitSource,
-             holder: Optional[List[str]] = None) -> str:
+             holder: Optional[List[str]] = None, priority: int = PRIORITY_NORMAL) -> str:
     """
     Write this process's ticket under the lock and return its file name.
 
-    The ticket records the limit this waiter resolved ('limit') and where it came from
-    ('limit_source'). A waiter keeps that snapshot for its whole wait.
+    The ticket records the limit this waiter resolved ('limit'), where it came from
+    ('limit_source') and its 'priority'. A waiter keeps that snapshot for its whole wait.
+    The ticket gets a 'granted' timestamp later, when it is granted a slot.
 
     If holder is provided, appends the ticket name to it before os.replace, so the caller
     knows the name even if interrupted.
@@ -538,7 +623,8 @@ def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: L
                 continue
         name = "%010d.json" % (highest + 1)
         body = {"pid": pid, "started": start_time, "cwd": str(cwd), "label": label,
-                "enqueued": enqueue_time, "limit": limit, "limit_source": limit_source}
+                "enqueued": enqueue_time, "limit": limit, "limit_source": limit_source,
+                "priority": priority}
         tmp = state_dir / (name + ".tmp")
         tmp.write_text(json.dumps(body))
 
@@ -586,16 +672,34 @@ def attach_child(held: Mapping[str, str], pid: int) -> None:
         pass
 
 
-def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callable[[int, int], None]],
+def _accepts_ahead(fn: Callable[..., None]) -> bool:
+    """Whether on_wait takes a third argument (the Ahead list). Called once per wait, via inspect.signature."""
+    try:
+        params = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    positional = 0
+    for p in params:
+        if p.kind == p.VAR_POSITIONAL:
+            return True
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD):
+            positional += 1
+    return positional >= 3
+
+
+def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callable[..., None]],
                deadline: Optional[float] = None) -> bool:
     """
-    Block until the ticket is among the first `limit` live tickets, reporting position changes.
+    Block until this ticket is granted a slot, reporting position changes.
 
+    Each pass prunes dead tickets, then under the lock re-reads the live tickets and grants this
+    ticket (sets 'granted') only when next_to_grant picks it. Only the waiter grants its own ticket.
     If deadline (monotonic) is reached, removes the ticket, logs a max-wait event, warns, and
-    returns False. Otherwise returns True when the turn arrives.
+    returns False. Otherwise returns True when the ticket is granted.
     """
-    last_position = 0
+    last_key: Any = None
     started = time.monotonic()
+    takes_ahead = on_wait is not None and _accepts_ahead(on_wait)
     while True:
         # Check deadline
         if deadline is not None and time.monotonic() >= deadline:
@@ -616,18 +720,34 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
             return False
 
         live = _prune(state_dir)
-        files = [str(t["_file"]) for t in live]
-        if name not in files:
-            return True  # our ticket vanished (cleaned by hand); do not block on it
-        index = files.index(name) + 1
-        if index <= limit:
-            return True
-        position = index - limit
-        if position != last_position:
-            last_position = position
+        live_names = set(str(t["_file"]) for t in live)
+        with _locked(state_dir):
+            tickets = [t for t in _read_tickets(state_dir)
+                       if str(t["_file"]) in live_names or _ticket_alive(t)]
+            mine = next((t for t in tickets if t["_file"] == name), None)
+            if mine is None:
+                return True  # our ticket vanished (cleaned by hand); do not block on it
+            if "granted" not in mine and next_to_grant(tickets, limit) == name:
+                mine["granted"] = time.time()
+                body = {k: v for k, v in mine.items() if k != "_file"}
+                tmp = state_dir / (name + ".tmp")
+                tmp.write_text(json.dumps(body))
+                os.replace(str(tmp), str(state_dir / name))
+            if "granted" in mine:
+                return True
+            ahead = tickets_ahead(tickets, name)
+            running_n = sum(1 for i, t in enumerate(tickets)
+                            if str(t["_file"]) != name and is_running(tickets, i))
+            position = max(1, len(ahead) - running_n + 1)
+        key = (position, tuple(ahead))
+        if key != last_key:
+            last_key = key
             if on_wait is not None:
                 try:
-                    on_wait(position, limit)
+                    if takes_ahead:
+                        on_wait(position, limit, ahead)
+                    else:
+                        on_wait(position, limit)
                 except Exception:
                     pass
             # Log the wait event
@@ -644,9 +764,10 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
 
 @contextmanager
 def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
-         on_wait: Optional[Callable[[int, int], None]] = None,
+         on_wait: Optional[Callable[..., None]] = None,
          max_wait: Optional[float] = None,
-         env: Optional[Mapping[str, str]] = None) -> Iterator[Held]:
+         env: Optional[Mapping[str, str]] = None,
+         priority: int = PRIORITY_NORMAL) -> Iterator[Held]:
     """
     Wait for a turn, then yield the environment additions for the child.
 
@@ -665,9 +786,12 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
     - cwd: working directory to find the repo
     - label: a label for the ticket (for status display)
     - limit: override the repo's configured limit
-    - on_wait: callback(position, limit) when the position changes (default: print to stderr)
+    - on_wait: callback(position, limit) or callback(position, limit, ahead) when the wait state
+      changes, where ahead is a list of Ahead (default: print to stderr). Two-argument callbacks are
+      still supported; the arity is detected once.
     - max_wait: maximum seconds to wait; None uses CLAUDE_CHECK_QUEUE_MAX_WAIT env (default 3600)
     - env: environment to read HELD_ENV from (default: os.environ)
+    - priority: PRIORITY_NORMAL or PRIORITY_GATE; a gate waiter is granted before normal waiters
     """
     state_dir: Optional[Path] = None
     name = ""
@@ -708,14 +832,18 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
             elif key is not None:
                 try:
                     state_dir = queue_root() / key
-                    name = _enqueue(state_dir, label, where, resolved, resolved_limit.source, holder)
+                    name = _enqueue(state_dir, label, where, resolved, resolved_limit.source, holder,
+                                    priority=priority)
 
                     # Set default on_wait if not provided
                     on_wait_fn = on_wait
                     if on_wait_fn is None:
-                        def default_on_wait(position: int, lim: int) -> None:
-                            print("check queue: waiting, position %d (limit %d)" % (position, lim),
-                                  file=sys.stderr, flush=True)
+                        def default_on_wait(position: int, lim: int, ahead: Any = None) -> None:
+                            line = "check queue: waiting, position %d (limit %d)" % (position, lim)
+                            if ahead:
+                                nearest = ahead[-1]
+                                line += ", behind %s in %s" % (nearest.label, nearest.cwd)
+                            print(line, file=sys.stderr, flush=True)
                         on_wait_fn = default_on_wait
 
                     # Wait for our turn
@@ -760,13 +888,11 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
     """
     The live tickets per repo key as `{key: {"running": [...], "waiting": [...]}}`.
 
-    With a `cwd` only that repo's key is reported, using resolve_limit(cwd). With None (--all)
-    every key is, and each key's limit is resolved from the cwd recorded in that key's first live
-    ticket; if that directory is gone or resolving fails, DEFAULT_LIMIT is used for that key only.
-    Each ticket is classified by its own recorded 'limit', with the same rule as _wait_turn: the ticket
-    at 1-based index i is running when its limit is <= 0 or i <= its limit. Only a ticket with no
-    'limit' field uses the freshly resolved limit above. Each ticket carries 'key' and 'repo' (the
-    strict repo_key of its recorded cwd, or '-'). Never raises.
+    With a `cwd` only that repo's key is reported. With None (--all) every key is.
+    Each ticket is classified with is_running, the same rule the waiter uses: a granted ticket runs,
+    and a legacy ticket (no 'priority', no 'granted') runs when it is among the first N by file name
+    (its recorded limit). Waiting tickets are listed in grant order (grant_order). Each ticket carries
+    'key' and 'repo' (the strict repo_key of its recorded cwd, or '-'). Never raises.
     """
     result: Dict[str, Dict[str, List[Dict[str, object]]]] = {}
     try:
@@ -788,31 +914,15 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
                 first_cwd = live[0].get("cwd")
                 first_path = Path(first_cwd) if isinstance(first_cwd, str) and first_cwd else None
 
-                if cwd is not None:
-                    limit = resolve_limit(Path(cwd)).value
-                elif first_path is not None and first_path.is_dir():
-                    try:
-                        limit = resolve_limit(first_path).value
-                    except Exception:
-                        limit = DEFAULT_LIMIT
-                else:
-                    limit = DEFAULT_LIMIT
-
                 repo = "-"
                 if first_path is not None and first_path.is_dir():
                     repo = repo_identity.repo_key(first_path, strict=True) or "-"
 
-                running: List[Dict[str, object]] = []
-                waiting: List[Dict[str, object]] = []
-                for index, t in enumerate(live, 1):
+                for t in live:
                     t["key"] = key
                     t["repo"] = repo
-                    recorded = t.get("limit")
-                    own = recorded if isinstance(recorded, int) and not isinstance(recorded, bool) else limit
-                    if own <= 0 or index <= own:
-                        running.append(t)
-                    else:
-                        waiting.append(t)
+                running = [t for i, t in enumerate(live) if is_running(live, i)]
+                waiting = grant_order(live)
                 result[key] = {"running": running, "waiting": waiting}
             except Exception:
                 continue
