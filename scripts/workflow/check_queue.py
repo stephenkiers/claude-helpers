@@ -530,10 +530,15 @@ def grant_order(tickets: List[Dict[str, object]]) -> List[Dict[str, object]]:
 def next_to_grant(tickets: List[Dict[str, object]], limit: int) -> Optional[str]:
     """The file name of the ticket to grant next, or None when the running count has reached `limit` or nobody waits."""
     running = sum(1 for i in range(len(tickets)) if is_running(tickets, i))
-    if running >= limit:
-        return None
     order = grant_order(tickets)
-    return str(order[0]["_file"]) if order else None
+    if not order:
+        return None
+    head = order[0]
+    recorded = head.get("limit")
+    bound = recorded if isinstance(recorded, int) and not isinstance(recorded, bool) and recorded > 0 else limit
+    if running >= bound:
+        return None
+    return str(head["_file"])
 
 
 def _ahead_of(t: Dict[str, object]) -> Ahead:
