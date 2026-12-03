@@ -230,10 +230,19 @@ def section_fail_open(h, root, repo):
     def boom(_dir):
         raise RuntimeError("boom")
 
+    # A command only the repo's own config marks heavy, so the hook must reach repo_commands_for.
+    # (npm test is on the static list and is denied before the lookup runs.)
+    own = make_repo(root / "fail-open-own")
+    (own / ".claude").mkdir()
+    (own / ".claude" / "project.yaml").write_text("commands:\n  check: make ci\n")
+    own_env = make_env(root, {"CLAUDE_CHECK_ROUTE_CACHE_DIR": str(root / "fail-open-cache")})
+    code, stderr = call_main(module, bash_payload("make ci", own), own, own_env)
+    h.test_result("control: make ci from the repo's config is denied", code == 2, f"exit {code}, stderr={stderr!r}")
+
     original = module.repo_commands_for
     module.repo_commands_for = boom
     try:
-        code, stderr = call_main(module, bash_payload("npm test", repo), repo, make_env(root))
+        code, stderr = call_main(module, bash_payload("make ci", own), own, own_env)
     finally:
         module.repo_commands_for = original
     h.test_result("repo_commands_for raising: main exits 0", code == 0, f"exit {code}, stderr={stderr!r}")
