@@ -331,6 +331,9 @@ def _settle(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], tag: str, sou
                           "question repair")
         return [q for q in out.get("questions") or [] if isinstance(q, dict)]
 
+    # Plan-stage fact questions deliberately stay plain cards (no proposal): the plan is still being
+    # written, so there is no settled ticket/plan context to draft a proposal against. This carve-out
+    # is not yet recorded in PLAN §6 rule 1, PROGRESS decision 53 or USING.md.
     answers, cards = questions.resolve(ctx, "plan", qs, repair=repair)
     if cards:
         d["waiting"] = tag
