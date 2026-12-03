@@ -69,26 +69,10 @@ from typing import Optional, Tuple, List
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from shell_split import (
-        MAX_NESTING,
-        _WORD_BREAK,
         TRANSPARENT_PREFIXES,
-        _ASSIGN_RE,
         UnparseableCommand,
-        _NeedFallback,
-        _flush,
-        _scan_single_quoted,
-        _scan_dollar_group,
-        _scan_backtick_group,
-        _scan_double_quoted,
-        _scan_unquoted_backslash,
-        _is_fd_dup_amp,
-        _scan_unquoted,
-        _scan,
-        _drop_ansi_c_dollars,
-        _split_quote_blind,
         split_segments,
         tokenize_segment,
-        _strip_one,
         strip_command_prefix as _shell_strip_command_prefix,
     )
 except Exception as exc:
