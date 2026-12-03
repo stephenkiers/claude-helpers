@@ -196,7 +196,8 @@ class _Stage:
             pre = gitops.head_sha(wt)
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
             result = heal.write_call(ctx, spec, files, work.protected_paths(ctx),
-                                     "flow3 #%d: edit existing tests" % ctx.issue)
+                                     "flow3 #%d: edit existing tests" % ctx.issue,
+                                     done_when=lambda: work._unit_files_touched(ctx, files, pre))
             if work.needs_answers(result):
                 raise FlowStop("implement", "the implementer asked questions while editing existing tests",
                                evidence=json.dumps((result.output or {}).get("questions"))[:500])

@@ -14,7 +14,7 @@ import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import config, heal, prompts, repoconfig, schemas, voice
+from scripts.flow3 import config, gitops, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
@@ -200,6 +200,20 @@ def require_spec_commands(ctx: Ctx, files: Sequence[str]) -> None:
         tried=["matched each spec test file against the patterns in check.tests"])
 
 
+def _unit_files_touched(ctx: Ctx, files: Sequence[str], since: str) -> bool:
+    """
+    True only when `files` is a non-empty list of plain file paths, every one exists in HEAD, and every one
+    was changed by the commits from `since` to HEAD. A directory or glob in the list makes it False.
+    """
+    if not files:
+        return False
+    _present, missing, concrete = heal.allowed_status(ctx.worktree, files, since)
+    if not concrete or missing:
+        return False
+    changed = set(gitops.git(["diff", "--name-only", since, "HEAD"], ctx.worktree).splitlines())
+    return all(str(f) in changed for f in files)
+
+
 def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, message: str,
                      fixer_allowed: Optional[Sequence[str]] = None, raise_on_fail: bool = True,
                      use_fixer: bool = True, resume_session: Optional[str] = None,
@@ -214,7 +228,9 @@ def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, mes
     """
     files = [str(f) for f in unit["files"]]
     spec = worker_spec(ctx, role, prompt, "unit-%s" % unit.get("id"), resume_session=resume_session)
-    result = heal.write_call(ctx, spec, files, protected_paths(ctx), message)
+    unit_start = gitops.head_sha(ctx.worktree)
+    result = heal.write_call(ctx, spec, files, protected_paths(ctx), message,
+                             done_when=lambda: _unit_files_touched(ctx, files, unit_start))
     if needs_answers(result) or not check:
         return result, None
     run = check_unit(ctx, fixer_allowed or files, raise_on_fail=raise_on_fail, use_fixer=use_fixer)
