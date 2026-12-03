@@ -594,6 +594,15 @@ def _command_program(command: str) -> str:
     return ""
 
 
+def _file_exists(path: Path) -> bool:
+    """True when `path` exists. An OS error while checking counts as existing, so the doctor never claims
+    a file is absent when it could not look."""
+    try:
+        return Path(path).exists()
+    except OSError:
+        return True
+
+
 def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
     """
     Doctor notes on the check limit, built from the resolved source so they never contradict it.
@@ -620,17 +629,19 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
         else:
             notes.append("note flow.yaml sets check.max_concurrent %d (overridden by %s)"
                          % (cfg_limit, limit.source))
-    if limit.source == "repo-file":
-        notes.append("note check limit is %d (from repo-file %s)" % (limit.value, repo_path))
-    elif limit.value == 0:
-        notes.append("note check limit is 0 (from %s): opted out, checks run without queueing" % limit.source)
+    src = "repo-file %s" % repo_path if limit.source == "repo-file" else limit.source
+    if limit.value == 0:
+        notes.append("note check limit is 0 (from %s): opted out, checks run without queueing" % src)
     else:
-        notes.append("note check limit is %d (from %s)" % (limit.value, limit.source))
+        notes.append("note check limit is %d (from %s)" % (limit.value, src))
     if limit.source == "default":
-        if repo_path is not None:
-            notes.append("note per-repo limit file: %s (not present)" % repo_path)
-        else:
+        if repo_path is None:
             notes.append("note per-repo limit file: none (no origin remote)")
+        elif _file_exists(repo_path):
+            notes.append("note per-repo limit file: %s (present but not used: no valid check.max_concurrent; "
+                         "ignored)" % repo_path)
+        else:
+            notes.append("note per-repo limit file: %s (not present)" % repo_path)
     if limit.source == "env":
         notes.append("note CLAUDE_CHECK_MAX_CONCURRENT overrides flow.yaml and the per-repo file")
     elif limit.source == "flow.yaml" and cfg_limit is not None:
