@@ -479,21 +479,26 @@ def parse_claude_output(stdout: str) -> Dict[str, Any]:
     return info
 
 
+UNIT_ID_LINE = re.compile(r"^Unit-Id:[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+
+
 def units_from_commits(worktree: Path, base_sha: str) -> Optional[int]:
-    """Count distinct `Unit-Id:` trailers on the worktree's commits since base_sha, or None.
+    """Count distinct `Unit-Id:` lines on the worktree's commits since base_sha, or None.
 
     The command commits each round-1 unit with a `Unit-Id: <id>` trailer, so this
-    count does not depend on how the model words its final summary. None when
-    git fails or no commit carries the trailer.
+    count does not depend on how the model words its final summary. The whole
+    message body is scanned, not just git's trailer block: a model that commits
+    with `-m "$M" -m "Unit-Id: $U" -m "Co-Authored-By: ..."` puts the id in its
+    own paragraph, where git does not parse it as a trailer. None when git fails
+    or no commit carries the line.
     """
     proc = subprocess.run(
-        ["git", "-C", str(worktree), "log", "--format=%(trailers:key=Unit-Id,valueonly)",
-         f"{base_sha}..HEAD"],
+        ["git", "-C", str(worktree), "log", "--format=%B", f"{base_sha}..HEAD"],
         capture_output=True, text=True, check=False,
     )
     if proc.returncode != 0:
         return None
-    ids = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+    ids = {m.group(1) for m in UNIT_ID_LINE.finditer(proc.stdout)}
     return len(ids) or None
 
 

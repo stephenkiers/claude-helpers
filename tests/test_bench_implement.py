@@ -728,12 +728,13 @@ def test_units_from_commits_counts_distinct_unit_id_trailers():
         if mod.units_from_commits(repo, base) is not None:
             return False, "no commits since base should give None"
         for i, msg in enumerate(["u1\n\nUnit-Id: unit-1", "u2\n\nUnit-Id: unit-2",
-                                 "u2 again\n\nUnit-Id: unit-2", "gate fix", "u3\n\nUnit-Id: unit-3"]):
+                                 "u2 again\n\nUnit-Id: unit-2", "gate fix", "u3\n\nUnit-Id: unit-3",
+                                 "u4\n\nUnit-Id: unit-4\n\nCo-Authored-By: x <x@example.com>"]):
             (repo / "f").write_text(f"{i + 1}\n")
             _git(repo, "commit", "-q", "-am", msg)
         got = mod.units_from_commits(repo, base)
-        if got != 3:
-            return False, f"want 3 distinct Unit-Id trailers, got {got!r}"
+        if got != 4:
+            return False, f"want 4 distinct Unit-Id lines (one outside the trailer block), got {got!r}"
         if mod.units_from_commits(repo, "0" * 40) is not None:
             return False, "a bad base sha should give None"
     return True, ""
