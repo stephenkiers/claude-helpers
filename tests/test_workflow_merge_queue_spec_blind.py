@@ -1534,6 +1534,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
                     config=MergeQueueConfig(base="main", steps=[Step(cmd="echo test")]),
                     merge_lock_fd=-1,
                     lock_fd_to_inherit=None,
+                    config_path=Path(tmpdir) / "merge-queue.json",
                 )
                 test_result(
                     "_locked_flow dirty-tree kickback does not raise",
@@ -1778,6 +1779,8 @@ with tempfile.TemporaryDirectory() as tmpdir:
                                     mock_step.return_value.success = True
                                     mock_merge.return_value = MergePROutcome.SUCCESS
 
+                                    check_name = "_locked_flow happy path returns MERGED"
+                                    config_path = Path(tmpdir) / "merge-queue.json"
                                     try:
                                         result = _locked_flow(
                                             pr=1,
@@ -1786,15 +1789,20 @@ with tempfile.TemporaryDirectory() as tmpdir:
                                             config=config,
                                             merge_lock_fd=-1,
                                             lock_fd_to_inherit=None,
+                                            config_path=config_path,
                                         )
                                         test_result(
-                                            "_locked_flow happy path returns MERGED",
-                                            result.outcome == MergeOutcome.MERGED,
-                                            f"Got outcome={result.outcome}"
+                                            check_name,
+                                            result.outcome == MergeOutcome.MERGED
+                                            and mock_config.call_count == 1
+                                            and mock_config.call_args[0][0] == config_path,
+                                            f"Got outcome={result.outcome}, "
+                                            f"load calls={mock_config.call_count}, "
+                                            f"args={mock_config.call_args}"
                                         )
                                     except Exception as e:
                                         test_result(
-                                            "_locked_flow happy path execution",
+                                            check_name,
                                             False,
                                             f"Got error: {e}"
                                         )
