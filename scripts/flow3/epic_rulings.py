@@ -170,11 +170,17 @@ def add_ruling(repo: str, fleet_id: str, row: Ruling) -> str:
     return rid
 
 
-def state_rule(doc: Dict[str, Any], text: str) -> str:
-    """A rule the human states for the whole fleet (`fleet rule`, `fleet start --rule`)."""
+def check_rule_text(text: str) -> str:
+    """The rule's words, stripped. Raises FleetError when there are none. The one place a blank rule is refused."""
     words = text.strip()
     if not words:
         raise fleet.FleetError("a rule needs some words")
+    return words
+
+
+def state_rule(doc: Dict[str, Any], text: str) -> str:
+    """A rule the human states for the whole fleet (`fleet rule`, `fleet start --rule`)."""
+    words = check_rule_text(text)
     return add_ruling(str(doc["repo"]), str(doc["id"]), cast(StatedRule, {
         "source": "stated", "flow": "", "issue": 0, "question_id": "", "kind": "", "themes": [],
         "question": "", "options": [], "answer": "", "answer_text": words, "reason": "", "supersedes": "",

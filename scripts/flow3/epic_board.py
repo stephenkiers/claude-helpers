@@ -16,14 +16,31 @@ from scripts.flow3.epic_rulings import _now, active_rulings, epic_dir, fleet_of,
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
-DRIVER = inbox.DRIVER
+# The board's `wait` polls every 5 seconds, the same as the supervisor's pass (fleet.POLL_SECS).
 WAIT_POLL_SECS = 5.0
+# A session's `wait` returns at least every 30 minutes, so the agent loop can report `unchanged` and go on.
 WAIT_TIMEOUT_SECS = 1800.0
+DRIVER = inbox.DRIVER
+# After a launch that was not forced, the next one waits this long (a dying supervisor is not relaunched in a loop).
+SUPERVISOR_BACKOFF_SECS = 30.0
+# Consecutive unforced launches after which the board says the supervisor keeps dying.
+SUPERVISOR_DYING_AFTER = 3
 
 
 # -- the supervisor's pulse ------------------------------------------------------------------
 
+def _supervisor_pid(doc: Dict[str, Any]) -> Optional[int]:
+    """The pid the running supervisor wrote while it holds the fleet lock, or None."""
+    try:
+        return int(fleet.pid_path(str(doc["repo"]), str(doc["id"])).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
 def supervisor_alive(doc: Dict[str, Any]) -> bool:
+    pid = _supervisor_pid(doc)
+    if pid is not None and fleet._pid_alive(pid):
+        return True
     try:
         with nonblocking_flock(fleet.fleets_dir(str(doc["repo"])) / ("%s.lock" % doc["id"])):
             return False
@@ -33,11 +50,18 @@ def supervisor_alive(doc: Dict[str, Any]) -> bool:
         return False
 
 
+def _supervisor_path(doc: Dict[str, Any]) -> Path:
+    return epic_dir(str(doc["repo"]), str(doc["id"])) / "supervisor.json"
+
+
 def ensure_supervisor(doc: Dict[str, Any], force: bool = False, launch: Optional[Launch] = None) -> bool:
     """
     Start the fleet's supervisor when it is not running and there is work it could move. `force` is
     for a human resume or merge: the ticket is about to change state, so the supervisor is started
     anyway and told to stay a little while. Returns True when one was launched.
+
+    Each launch is recorded in supervisor.json. Without `force`, a launch within SUPERVISOR_BACKOFF_SECS of
+    the last one is held back; `relaunches` counts the consecutive unforced launches and a forced one resets it.
     """
     states = fleet.classify(doc)
     if all(s == "done" for s in states.values()) or supervisor_alive(doc):
@@ -45,8 +69,15 @@ def ensure_supervisor(doc: Dict[str, Any], force: bool = False, launch: Optional
     movable = any(s in ("active", "ready", "parked", "waiting") for s in states.values())
     if not (force or movable or fleet.heal_pending(doc)):
         return False
+    previous = read_json_object(_supervisor_path(doc)) or {}
+    now = time.time()
+    last = previous.get("last_launch")
+    if not force and last is not None and now - float(last) < SUPERVISOR_BACKOFF_SECS:
+        return False
     args = ["fleet", "supervise", str(doc["id"])] + (["--kick"] if force else [])
     (launch or fleet.launch_detached)(args, fleet.fleets_dir(str(doc["repo"])) / ("%s.log" % doc["id"]))
+    relaunches = 0 if force else int(previous.get("relaunches") or 0) + 1
+    atomic_write_text(_supervisor_path(doc), json.dumps({"last_launch": now, "relaunches": relaunches}) + "\n")
     return True
 
 
@@ -154,54 +185,90 @@ def _stop_item(doc: Dict[str, Any], issue: int, title: str, row: Dict[str, Any],
             "resume_command": str(stop.get("resume_command") or ""), "log": ""}
 
 
+def _answered_heals(doc: Dict[str, Any], issue: int, batch: Dict[str, Any]) -> int:
+    """How many times the supervisor has sent this ticket on after its batch was answered (see _send_on_answered)."""
+    key = "%d:answered:%s" % (issue, batch.get("created") or "")
+    return int((doc.get("healed") or {}).get(key) or 0)
+
+
+def _answered_stuck_item(doc: Dict[str, Any], issue: int, title: str, row: Dict[str, Any],
+                         shown: Set[str]) -> Dict[str, Any]:
+    """A parked ticket whose questions were all answered and that the fleet will not send on again."""
+    key = _key_stop(issue, "stalled", row["last_activity"])
+    return {"key": key, "new": key not in shown, "issue": issue, "title": title, "cls": "stalled",
+            "reason": "answered but not resumed", "healing": False,
+            "resume_command": "%s drive %s %d answered" % (DRIVER, str(doc["repo"]), issue), "log": ""}
+
+
+def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str], shown: Set[str],
+                  out: Dict[str, List[Any]]) -> Dict[str, Any]:
+    """One ticket's share of the board: its items go into `out`, and its ticket row is returned."""
+    repo, fid = str(doc["repo"]), str(doc["id"])
+    issue = int(t["issue"])
+    state = states[issue]
+    flow = FlowDir.find(repo, issue)
+    row = inbox.flow_row(flow) if flow is not None else None
+    title = str(row["title"]) if row else ""
+    note = ""
+    if flow is None:
+        if state == "stopped":
+            key = _key_never_started(issue)
+            out["stops"].append({"key": key, "new": key not in shown, "issue": issue, "title": "", "cls": "launch",
+                                 "reason": "launched %d times and never started" % fleet.MAX_LAUNCHES,
+                                 "resume_command": "", "healing": False,
+                                 "log": str(fleet.fleets_dir(repo) / ("%s-%d.log" % (fid, issue)))})
+    else:
+        if row is None:
+            raise ValueError("the flow for #%d could not be read" % issue)
+        out["reused"].extend(_reused_from(flow, issue))
+        status = str(row["status"])
+        if status == "waiting_human":
+            batch = questions.open_batch(flow) or {}
+            cards = _open_cards(flow)
+            out["q_items"].extend(_question_items(issue, title, cards, batch.get("created"), shown))
+            batch_cards = [c for c in batch.get("cards") or [] if isinstance(c, dict)]
+            if cards:
+                note = "%d question(s) open" % len(cards)
+            elif batch_cards and _answered_heals(doc, issue, batch) < fleet.MAX_ANSWERED_HEALS:
+                note = "answered; continuing"
+                out["resuming"].append(issue)  # every card answered and the fleet still sends it on
+            else:
+                note = "answered but not resumed"
+                out["stops"].append(_answered_stuck_item(doc, issue, title, row, shown))
+        elif status == "merge_gate":
+            out["gates"].append(_gate_item(issue, title, row["sendbacks"], shown))
+            note = "ready for your merge decision"
+        elif status == "stopped" and state == "stopped":
+            stop_item = _stop_item(doc, issue, title, row, flow, shown)
+            out["stops"].append(stop_item)
+            note = "stopped (%s)%s" % (stop_item["cls"],
+                                       "; the fleet will retry it" if stop_item["healing"] else "")
+    return {"issue": issue, "state": state, "title": title, "after": [int(a) for a in t.get("after") or []],
+            "stage": row["stage"] if row else "", "status": row["status"] if row else "not started",
+            "cost_usd": row["cost_usd"] if row else 0.0,
+            "elapsed_secs": row["elapsed_secs"] if row else 0.0, "note": note}
+
+
+def _unreadable_row(t: Dict[str, Any], state: str, exc: Exception) -> Dict[str, Any]:
+    """The ticket row for a flow the board could not read; the board carries on with the next ticket."""
+    return {"issue": int(t["issue"]), "state": state, "title": "", "after": [int(a) for a in t.get("after") or []],
+            "stage": "", "status": "unreadable", "cost_usd": 0.0, "elapsed_secs": 0.0, "note": str(exc)}
+
+
 def board(doc: Dict[str, Any]) -> Dict[str, Any]:
     """Everything the fleet needs from the human, and where every ticket is, as plain data."""
     repo, fid = str(doc["repo"]), str(doc["id"])
     states = fleet.classify(doc)
     shown = set(read_shown(doc))
-    q_items: List[Dict[str, Any]] = []
-    gates: List[Dict[str, Any]] = []
-    stops: List[Dict[str, Any]] = []
-    reused: List[Dict[str, Any]] = []
+    out: Dict[str, List[Any]] = {"q_items": [], "gates": [], "stops": [], "reused": [], "resuming": []}
     tickets: List[Dict[str, Any]] = []
-    resuming: List[int] = []  # every card answered; the driver is about to pick the ticket up
     for t in doc.get("tickets") or []:
-        issue = int(t["issue"])
-        state = states[issue]
-        flow = FlowDir.find(repo, issue)
-        row = inbox.flow_row(flow) if flow is not None else None
-        title = str(row["title"]) if row else ""
-        note = ""
-        if flow is None:
-            if state == "stopped":
-                key = _key_never_started(issue)
-                stops.append({"key": key, "new": key not in shown, "issue": issue, "title": "", "cls": "launch",
-                              "reason": "launched %d times and never started" % fleet.MAX_LAUNCHES,
-                              "resume_command": "", "healing": False,
-                              "log": str(fleet.fleets_dir(repo) / ("%s-%d.log" % (fid, issue)))})
-        else:
-            assert row is not None
-            reused.extend(_reused_from(flow, issue))
-            status = str(row["status"])
-            if status == "waiting_human":
-                batch = questions.open_batch(flow) or {}
-                cards = _open_cards(flow)
-                q_items.extend(_question_items(issue, title, cards, batch.get("created"), shown))
-                note = "%d question(s) open" % len(cards) if cards else "answered; continuing"
-                if not cards:
-                    resuming.append(issue)
-            elif status == "merge_gate":
-                gates.append(_gate_item(issue, title, row["sendbacks"], shown))
-                note = "ready for your merge decision"
-            elif status == "stopped" and state == "stopped":
-                stop_item = _stop_item(doc, issue, title, row, flow, shown)
-                stops.append(stop_item)
-                note = "stopped (%s)%s" % (stop_item["cls"],
-                                           "; the fleet will retry it" if stop_item["healing"] else "")
-        tickets.append({"issue": issue, "state": state, "title": title, "after": [int(a) for a in t.get("after") or []],
-                        "stage": row["stage"] if row else "", "status": row["status"] if row else "not started",
-                        "cost_usd": row["cost_usd"] if row else 0.0,
-                        "elapsed_secs": row["elapsed_secs"] if row else 0.0, "note": note})
+        try:
+            tickets.append(_board_ticket(doc, t, states, shown, out))
+        except (OSError, ValueError, KeyError) as exc:
+            tickets.append(_unreadable_row(t, states.get(int(t["issue"]), ""), exc))
+    q_items, gates, stops = out["q_items"], out["gates"], out["stops"]
+    reused, resuming = out["reused"], out["resuming"]
     themes = _group_by_theme(q_items)
     # A stop the fleet will retry by itself is not yet something for the human.
     keys = [i["key"] for i in q_items] + [g["key"] for g in gates] + [s["key"] for s in stops if not s["healing"]]
@@ -209,9 +276,13 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
     settling = unchecked(doc)
     moving = [t["issue"] for t in tickets if t["state"] in ("active", "ready", "waiting")]
     moving += [s["issue"] for s in stops if s["healing"]] + resuming
+    record_path = read_json_object(_supervisor_path(doc)) or {}
+    dying = int(record_path.get("relaunches") or 0) >= SUPERVISOR_DYING_AFTER and not alive
+    epic_error = doc.get("epic_error") or None
     return {"fleet": fid, "repo": repo, "generated": _now(), "themes": themes, "merge_gates": gates,
             "stops": stops, "reused": reused, "tickets": tickets, "keys": keys,
             "new": [k for k in keys if k not in shown], "supervisor_alive": alive, "settling": settling,
+            "supervisor_dying": dying, "epic_error": epic_error,
             "moving": sorted(set(moving + settling)),
             "finished": bool(tickets) and all(t["state"] == "done" for t in tickets),
             "rulings": active_rulings(read_rulings(repo, fid))}
@@ -339,6 +410,13 @@ def render(data: Dict[str, Any]) -> str:
            ", ".join("%d %s" % (by_state[s], s) for s in
                      ("active", "parked", "ready", "waiting", "stopped", "blocked", "done") if by_state[s]) or "none"),
     ]
+    top: List[str] = []  # right under the title line
+    if data.get("supervisor_dying"):
+        top.append("Supervisor keeps dying; see %s.log" % data["fleet"])
+    if data.get("epic_error"):
+        err = data["epic_error"]
+        top.append("Epic layer failing: %s (x%d)" % (err.get("message"), int(err.get("count") or 0)))
+    out[1:1] = top
     if not data["supervisor_alive"] and not data["finished"]:
         out.append("(No supervisor is running for this fleet right now.)")
     if data["settling"]:

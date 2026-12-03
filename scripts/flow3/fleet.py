@@ -52,6 +52,10 @@ EPIC_BACKOFF_PASSES = 6
 SWEEP_CALLS_PER_PASS = 8
 # Epic-pass passes still to skip, per fleet id (this process only).
 _EPIC_SKIP: Dict[str, int] = {}
+# A starting supervisor may find the fleet lock held for an instant by a probe (epic_board.supervisor_alive
+# takes it when no pid file is readable). It retries the lock this many times, this far apart, before it gives up.
+LOCK_RETRIES = 5
+LOCK_RETRY_SECS = 0.05
 CHECKOUT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
@@ -125,6 +129,11 @@ def fleets_dir(repo: str) -> Path:
 
 def _fleet_path(repo: str, fleet_id: str) -> Path:
     return fleets_dir(repo) / ("%s.json" % fleet_id)
+
+
+def pid_path(repo: str, fleet_id: str) -> Path:
+    """The file a running supervisor keeps its pid in while it holds the fleet lock."""
+    return fleets_dir(repo) / ("%s.pid" % fleet_id)
 
 
 def load_fleet(fleet_id: str) -> Dict[str, Any]:
@@ -218,8 +227,7 @@ def start(repo: str, repo_root: Path, tickets: List[Ticket], max_parallel: int,
         "tickets": [{"issue": t.issue, "after": t.after} for t in tickets], "launched": {},
     }
     for text in rules or []:
-        if not text.strip():
-            raise FleetError("a rule needs some words")
+        epic.check_rule_text(text)  # refuses a blank rule before anything is written or launched
     _save(doc)
     for text in rules or []:
         epic.state_rule(doc, text)
@@ -431,12 +439,23 @@ def supervise(fleet_id: str, launch: Optional[Callable[[List[str], Path], int]] 
     doc = load_fleet(fleet_id)
     repo = str(doc["repo"])
     do_launch = launch or launch_detached
-    try:
-        with nonblocking_flock(fleets_dir(repo) / ("%s.lock" % fleet_id)):
-            return _supervise_locked(doc, do_launch, sleep, build_ctx or _default_ctx, linger)
-    except LockHeld:
-        print("fleet %s already has a supervisor" % fleet_id)
-        return 0
+    lock = fleets_dir(repo) / ("%s.lock" % fleet_id)
+    for attempt in range(LOCK_RETRIES):
+        try:
+            with nonblocking_flock(lock):
+                atomic_write_text(pid_path(repo, fleet_id), "%d\n" % os.getpid())
+                try:
+                    return _supervise_locked(doc, do_launch, sleep, build_ctx or _default_ctx, linger)
+                finally:
+                    try:
+                        pid_path(repo, fleet_id).unlink()
+                    except OSError:
+                        pass
+        except LockHeld:
+            if attempt + 1 < LOCK_RETRIES:
+                time.sleep(LOCK_RETRY_SECS)
+    print("fleet %s already has a supervisor" % fleet_id)
+    return 0
 
 
 def _supervise_locked(doc: Dict[str, Any], do_launch: Callable[[List[str], Path], int],
