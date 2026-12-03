@@ -252,7 +252,8 @@ EPIC_MATCHER: Schema = _obj(
         "confidence": {"type": "string", "enum": ["high", "low", "none"]},
         "reason": _STR,
     },
-    required=["confidence"],
+    # ruling_id and option_id are both required; both are empty strings when confidence is "none".
+    required=["ruling_id", "option_id", "confidence"],
 )
 
 PRINCIPLE_RESOLVER: Schema = _obj(

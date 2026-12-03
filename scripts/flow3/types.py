@@ -281,3 +281,7 @@ class Answer:
     def __post_init__(self) -> None:
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
+        if self.source == "epic" and not self.ruling_id:
+            raise ValueError("an epic answer requires the ruling_id it reuses")
+        if self.ruling_id and self.source != "epic":
+            raise ValueError("only an epic answer may name a ruling_id")

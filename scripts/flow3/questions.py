@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypedDict, cast
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, TypedDict, cast
 
 from scripts.flow3 import gitops, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
@@ -782,7 +782,7 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
 
 # -- the fleet's sweep (docs/v3/EPIC.md) ------------------------------------------------------
 
-def apply_epic(ctx: Ctx, results: Dict[str, Tuple[Optional[Answer], Optional[Dict[str, Any]]]],
+def apply_epic(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
                version: int) -> Dict[str, Any]:
     """
     Give the open cards what the fleet's matcher concluded: an answer closes the card and is recorded

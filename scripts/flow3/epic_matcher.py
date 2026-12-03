@@ -18,6 +18,8 @@ from scripts.flow3.types import Answer, CallSpec, FlowStop
 
 # Kinds an earlier answer never settles: the human sees the card, with the earlier answer beside it.
 NEVER_REUSED = ("risk", "purpose")
+# Kinds an earlier answer may settle (the allowlist: every question kind in schemas.py except NEVER_REUSED).
+REUSABLE_KINDS = ("architecture", "behaviour", "detail", "fact")
 
 BuildCtx = Callable[[FlowDir], Ctx]
 Launch = Callable[[List[str], Path], int]
@@ -66,62 +68,117 @@ def _said(row: Ruling) -> str:
                                                     row.get("answer_text"))
 
 
-def judge(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: EpicAnswers) -> Verdict:
+def _fenced(text: str) -> str:
+    """Inserted text with any literal closing tag of the prompt's data blocks made harmless."""
+    return text.replace("</rulings>", "<rulings>").replace("</question>", "<question>")
+
+
+def _agrees(ruling: Ruling, option: Dict[str, str]) -> bool:
+    """
+    The option the human chose in an answered ruling and the option being applied name the same choice:
+    by id, or by label (case-insensitive, stripped) when the ids differ. Nothing to compare is no agreement.
+    """
+    chosen_id = str(ruling.get("answer") or "")
+    chosen = next((o for o in _options_view(ruling.get("options")) if chosen_id and o["id"] == chosen_id), None)
+    if chosen is None:
+        return False
+    if chosen["id"] == option["id"]:
+        return True
+    if chosen["label"].strip() and option["label"].strip():
+        return chosen["label"].strip().lower() == option["label"].strip().lower()
+    return False
+
+
+def _may_apply(kind: str, ruling: Ruling, option: Dict[str, str]) -> bool:
+    """Whether a ruling may answer a question outright. Anything not clearly allowed is a note instead."""
+    if kind not in REUSABLE_KINDS:
+        return False
+    if ruling.get("source") == "stated":
+        return True
+    ruling_kind = str(ruling.get("kind") or "")
+    if ruling_kind not in REUSABLE_KINDS or ruling_kind != kind:
+        return False
+    if _options_view(ruling.get("options")):
+        return _agrees(ruling, option)
+    return True
+
+
+def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: EpicAnswers) -> Tuple[Optional[Answer], Optional[EpicNote], bool]:
     """
     Ask the matcher whether a ruling decides this question. Returns an answer to apply (high confidence,
-    mode `apply`, a kind that may be reused), or a note for the card, or neither. A failed call is
-    neither: the question simply goes to the human.
+    mode `apply`, a kind that may be reused), or a note for the card, or neither, and whether the check
+    ran: False only when the matcher call itself failed. A failed call is neither answer nor note: the
+    question simply goes to the human, and the check is retried on a later pass.
     """
     if mode == "off" or not rulings:
-        return None, None
+        return None, None, True
     qid = str(view.get("id") or "")
     prompt = prompts.render("epic_matcher",
-                            rulings=json.dumps([_ruling_view(r) for r in rulings], indent=2, sort_keys=True),
-                            question=json.dumps(view, indent=2, sort_keys=True))
+                            rulings=_fenced(json.dumps([_ruling_view(r) for r in rulings], indent=2, sort_keys=True)),
+                            question=_fenced(json.dumps(view, indent=2, sort_keys=True)))
     spec = CallSpec(role="epic_matcher", prompt=prompt, schema=schemas.EPIC_MATCHER, cwd=ctx.repo_root,
                     tools=(), label=qid)
     try:
         out = questions.model_call(ctx, spec).output or {}
     except FlowStop as stop:
         record.journal(ctx.flow, "Could not check question %s against the fleet's earlier answers (%s); "
-                                 "it is left for you." % (qid, stop.reason))
-        return None, None
+                                 "it is left for you and will be checked again." % (qid, stop.reason))
+        return None, None, False
     confidence = str(out.get("confidence") or "none")
     ruling = next((r for r in rulings if str(r.get("id")) == str(out.get("ruling_id") or "")), None)
     if ruling is None or confidence not in ("high", "low"):
-        return None, None
+        return None, None, True
     option = next((o for o in view.get("options") or [] if o.get("id") == str(out.get("option_id") or "")), None)
     why = str(out.get("reason") or "").strip()
     kind = str(view.get("kind") or "")
-    reusable = kind not in NEVER_REUSED and str(ruling.get("kind") or "") not in NEVER_REUSED
-    if mode == "apply" and confidence == "high" and option is not None and reusable:
+    if mode == "apply" and confidence == "high" and option is not None and _may_apply(kind, ruling, option):
         reason = "Taken from %s. %s" % (_said(ruling), why)
         return Answer(qid, str(option["id"]), str(option.get("label") or ""), "epic",
-                      reason=reason.strip(), ruling_id=str(ruling.get("id"))), None
+                      reason=reason.strip(), ruling_id=str(ruling.get("id"))), None, True
     return None, cast(EpicNote, {
         "ruling_id": str(ruling.get("id")), "issue": ruling.get("issue") or 0,
         "source": str(ruling.get("source") or ""), "question": str(ruling.get("question") or ""),
         "answer_text": str(ruling.get("answer_text") or ""),
         "option_id": str(option["id"]) if option is not None else "", "confidence": confidence, "reason": why,
-    })
+    }), True
+
+
+def judge(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: EpicAnswers) -> Verdict:
+    """
+    Ask the matcher whether a ruling decides this question: an answer to apply, or a note for the card,
+    or neither. A failed call is neither (see judge_checked, which also says whether the check ran).
+    """
+    answer, note, _ = judge_checked(ctx, rulings, view, mode)
+    return answer, note
 
 
 def consult(ctx: Ctx, q: Dict[str, Any]) -> Tuple[Optional[Answer], Optional[EpicNote], int]:
     """
     For the resolver, before a question becomes a card: the verdict, and the ledger version it was
-    checked against (0 when the ticket is in no fleet or reuse is off).
+    checked against (0 when the ticket is in no fleet, reuse is off, or the check could not run; a failed
+    check is retried on a later pass). Never raises for ledger or fleet read trouble: that is journaled
+    and the question goes to the human.
     """
-    mode = _mode(ctx)
-    if mode == "off":
+    qid = str(q.get("id") or "")
+    try:
+        mode = _mode(ctx)
+        if mode == "off":
+            return None, None, 0
+        doc = fleet_of(ctx.repo, ctx.issue)
+        if doc is None:
+            return None, None, 0
+        rows = read_rulings(str(doc["repo"]), str(doc["id"]))
+        if not rows:
+            return None, None, 0
+        answer, note, checked = judge_checked(ctx, active_rulings(rows), _view_of_question(q), mode)
+        return answer, note, len(rows) if checked else 0
+    except (OSError, ValueError) as exc:
+        try:
+            record.journal(ctx.flow, "epic_consult_failed: could not check question %s against the fleet's "
+                                     "earlier answers (%s); it is left for you." % (qid, exc))
+        except OSError:
+            pass  # the journal itself is unwritable; the question still goes to the human
         return None, None, 0
-    doc = fleet_of(ctx.repo, ctx.issue)
-    if doc is None:
-        return None, None, 0
-    rows = read_rulings(str(doc["repo"]), str(doc["id"]))
-    if not rows:
-        return None, None, 0
-    answer, note = judge(ctx, active_rulings(rows), _view_of_question(q), mode)
-    return answer, note, len(rows)
 
 
 # -- the sweep -------------------------------------------------------------------------------
@@ -154,8 +211,9 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
 def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch) -> List[str]:
     """
     Re-check every parked ticket's open cards against the rulings they have not seen. A card that a
-    ruling decides is answered; a ticket whose last card was answered this way is sent on. Returns
-    one line per thing done, for the fleet log. One ticket's failure never stops the others.
+    ruling decides is answered; a ticket whose last card was answered this way is sent on. A card whose
+    matcher call failed is left unchecked, so a failed call is retried on a later pass. Returns one line
+    per thing done, for the fleet log. One ticket's failure never stops the others.
     """
     repo, fid = str(doc["repo"]), str(doc["id"])
     rows = read_rulings(repo, fid)
@@ -172,15 +230,22 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch) -> List[str]
             ctx = build_ctx(flow)
             mode = _mode(ctx)
             results: Dict[str, Verdict] = {}
+            unchecked_cards: List[str] = []
             for card in _open_cards(flow):
                 if int(card.get("epic_checked") or 0) >= version:
                     continue
                 cid = str(card.get("id") or "")
                 others = [r for r in active if not (r.get("flow") == flow.name and r.get("question_id") == cid)]
-                results[cid] = judge(ctx, others, _view_of_card(card), mode)
+                answer, note, checked = judge_checked(ctx, others, _view_of_card(card), mode)
+                if checked:
+                    results[cid] = (answer, note)
+                else:
+                    unchecked_cards.append(cid)  # left out of results: its epic_checked stays, so it is retried
             done = questions.apply_epic(ctx, results, version)
             for cid in done["answered"]:
                 lines.append("#%d %s answered from an earlier answer" % (issue, cid))
+            for cid in unchecked_cards:
+                lines.append("#%d %s could not be checked; will retry" % (issue, cid))
             if done["complete"] and done["answered"] and _parked_on_questions(flow):
                 launch(["drive", repo, str(issue), "answered"], flow.path / "driver.log")
                 lines.append("#%d every question is answered; sent on" % issue)
