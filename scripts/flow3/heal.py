@@ -46,7 +46,7 @@ _BLOCKED_TEXT_CAP = 300
 
 
 class Shortfall(Exception):
-    """A writing call ran out of turns (`unit-shortfall`). `write_call` handles it."""
+    """A writing call ran out of turns (`unit-shortfall`). write_call handles it."""
 
     def __init__(self, result: CallResult) -> None:
         super().__init__("unit shortfall: %s call ran out of turns" % result.role)
