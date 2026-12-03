@@ -2,7 +2,7 @@
 """Run a command in the per-repo check queue, or show the queue.
 
 Usage:
-  check-queue.py run [--max N] [--label TEXT] -- <command...>
+  check-queue.py run [--priority {gate,normal}] [--max N] [--label TEXT] -- <command...>
   check-queue.py status [--all]
   check-queue.py limit [N]
 
@@ -70,8 +70,12 @@ def _run(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
-    def on_wait(position: int, limit: int) -> None:
-        print("check queue: waiting, position %d (limit %d)" % (position, limit), file=sys.stderr, flush=True)
+    def on_wait(position: int, limit: int, ahead: List[check_queue.Ahead]) -> None:
+        line = "check queue: waiting, position %d (limit %d)" % (position, limit)
+        if ahead:
+            nearest = ahead[-1]
+            line += ", behind %s in %s" % (nearest.label, Path(nearest.cwd).name)
+        print(line, file=sys.stderr, flush=True)
 
     # Parse max_wait if provided
     max_wait: Optional[float] = None
@@ -83,8 +87,14 @@ def _run(args: argparse.Namespace) -> int:
             return 2
 
     try:
+        priority = check_queue.priority_from_name(args.priority)
+    except ValueError as exc:
+        print("check-queue.py run: %s" % exc, file=sys.stderr)
+        return 2
+
+    try:
         with check_queue.slot(Path.cwd(), label=args.label or "", limit=args.max,
-                             on_wait=on_wait, max_wait=max_wait) as extra:
+                             on_wait=on_wait, max_wait=max_wait, priority=priority) as extra:
             env = dict(os.environ)
             env.update(extra)
             launching[0] = True
@@ -155,8 +165,11 @@ def _status(args: argparse.Namespace) -> int:
                 where = "running" if kind == "running" else "waiting #%d" % i
                 lim = t.get("limit")
                 lim_text = "limit %s (%s)" % (lim, t.get("limit_source") or "?") if lim is not None else "limit ?"
+                label = t.get("label") or "-"
+                if t.get("priority") == check_queue.PRIORITY_GATE:
+                    label += " gate"
                 print("  %-12s pid %s  %s  %s  %s  %s" % (where, t.get("pid"), age, lim_text,
-                                                       t.get("label") or "-", t.get("cwd")))
+                                                       label, t.get("cwd")))
     return 0
 
 
@@ -168,6 +181,7 @@ def main(argv: List[str]) -> int:
     run.add_argument("--max", type=int, default=None)
     run.add_argument("--max-wait", type=str, default=None)
     run.add_argument("--label", default="")
+    run.add_argument("--priority", choices=sorted(check_queue.PRIORITY_NAMES), default="normal")
     run.add_argument("command", nargs=argparse.REMAINDER)
     st = sub.add_parser("status")
     st.add_argument("--all", action="store_true")
