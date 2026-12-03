@@ -50,8 +50,8 @@ the same decision, and reading a free-text reply. Everything else is plain code.
 `source: stated`). An `overrule` of an answer you gave by hand appends a row that replaces it. Rows carry the
 question, the options offered, the option you chose, your words, and the ticket.
 
-A ticket belongs to the newest UNFINISHED fleet that lists it. A fleet that has finished does not claim its
-tickets again.
+A ticket belongs to the newest fleet that lists it. When that fleet has finished, the ticket belongs to no
+fleet: an older fleet that also lists it does not claim it again.
 
 ### Reusing an answer
 
@@ -83,8 +83,8 @@ the matcher judged to be the same one. `suggest` gives the conservative behaviou
 ### The board
 
 `fleet board [id]` prints, in this order: questions grouped by theme (each card in full, with its reply
-line), merge gates, stops with their resume command, what was answered from earlier answers, and one line
-per ticket. Themes come from the tags the cards already carry: a card goes to its most common tag among the
+line), merge gates, stops with their resume command, what was answered from earlier answers, the rulings in
+force (`RULINGS IN FORCE`), and one line per ticket. Themes come from the tags the cards already carry: a card goes to its most common tag among the
 open cards, so four questions tagged `building-materials` are one group. No model is involved.
 
 `fleet board [id] --wait` blocks until an item appears that the board has not shown before, then prints the

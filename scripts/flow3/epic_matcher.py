@@ -5,7 +5,6 @@ ruling. Cards are re-checked only against rulings they have not seen. The ledger
 """
 
 import json
-import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import inbox, prompts, questions, record, schemas
 from scripts.flow3.context import Ctx
-from scripts.flow3.epic_rulings import (EpicNote, Ruling, active_rulings, fleet_of, ledger_version,
+from scripts.flow3.epic_rulings import (RULING_ID, EpicNote, Ruling, active_rulings, fleet_of, ledger_version,
                                         read_rulings)
 from scripts.flow3.repoconfig import EpicAnswers
 from scripts.flow3.state import FlowDir
@@ -25,7 +24,6 @@ NEVER_REUSED = ("risk", "purpose")
 REUSABLE_KINDS = ("architecture", "behaviour", "detail", "fact")
 # The matcher prompt gets every stated rule plus at most the newest 20 answered rulings.
 MAX_PROMPT_RULINGS = 20
-_RULING_NUM = re.compile(r"^R(\d+)$")
 
 BuildCtx = Callable[[FlowDir], Ctx]
 Launch = Callable[[List[str], Path], int]
@@ -81,7 +79,7 @@ def _fenced(text: str) -> str:
 
 def _suffix(row: Ruling) -> int:
     """The numeric part of a ruling id (R7 is 7), or 0 when it has none."""
-    match = _RULING_NUM.match(str(row.get("id") or ""))
+    match = RULING_ID.match(str(row.get("id") or ""))
     return int(match.group(1)) if match else 0
 
 
@@ -229,10 +227,13 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
         return out
     for t in doc.get("tickets") or []:
         issue = int(t["issue"])
-        flow = FlowDir.find(repo, issue)
-        if flow is not None and _parked_on_questions(flow) and any(
-                int(c.get("epic_checked") or 0) < version for c in _open_cards(flow)):
-            out.append(issue)
+        try:
+            flow = FlowDir.find(repo, issue)
+            if flow is not None and _parked_on_questions(flow) and any(
+                    int(c.get("epic_checked") or 0) < version for c in _open_cards(flow)):
+                out.append(issue)
+        except (OSError, ValueError, KeyError):
+            continue  # an unreadable flow is shown as unreadable on the board; the other tickets still settle (D29)
     return out
 
 

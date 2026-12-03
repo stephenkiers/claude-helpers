@@ -245,6 +245,13 @@ def _number(value: Any, where: str) -> float:
     return float(value)
 
 
+def check_epic_answers(value: Any) -> str:
+    """The one validation of `questions.epic_answers` (apply, suggest or off); used by parse and by init."""
+    if value not in _EPIC_ANSWERS:
+        raise ConfigError("questions.epic_answers: must be apply, suggest or off, got %r" % (value,))
+    return str(value)
+
+
 def parse(text: str) -> RepoConfig:
     """Parse flow.yaml text. Raises ConfigError naming the bad key."""
     try:
@@ -300,9 +307,7 @@ def parse(text: str) -> RepoConfig:
     trust = qst.get("trust", "low")
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
-    epic_answers = qst.get("epic_answers", "apply")
-    if epic_answers not in _EPIC_ANSWERS:
-        raise ConfigError("questions.epic_answers: must be apply, suggest or off, got %r" % (epic_answers,))
+    epic_answers = check_epic_answers(qst.get("epic_answers", "apply"))
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -497,9 +502,7 @@ def render(values: Dict[str, Any]) -> str:
     trust_value = str((values.get("questions") or {}).get("trust") or "low")
     if trust_value not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % trust_value)
-    epic_value = str((values.get("questions") or {}).get("epic_answers") or "apply")
-    if epic_value not in _EPIC_ANSWERS:
-        raise ConfigError("questions.epic_answers: must be apply, suggest or off, got %r" % epic_value)
+    epic_value = check_epic_answers((values.get("questions") or {}).get("epic_answers") or "apply")
     full = chk.get("full")
     fast = chk.get("fast") or full
     lines = [

@@ -671,4 +671,43 @@ healthy_text = epic.render(healthy_data)
 h.test_result("a healthy board carries no fault lines",
               "Supervisor keeps dying" not in healthy_text and "Epic layer failing" not in healthy_text, "")
 
+# Round 3 follow-up: a torn ledger line, an overrule keyed to its batch, and each module importable first.
+from scripts.flow3 import epic_rulings as er  # noqa: E402
+proj_t, repo_t, fid_t = _fresh_epic("torn-line", "1")
+with contextlib.redirect_stderr(io.StringIO()):
+    epic.add_ruling(repo_t, fid_t, {"source": "stated", "answer_text": "before the tear"})
+with open(str(er._rulings_path(repo_t, fid_t)), "a") as torn_fh:
+    torn_fh.write('{"id": "R2", "source": "answer", "answer_text": "half a row')  # no newline: a crash mid-write
+with contextlib.redirect_stderr(io.StringIO()):
+    epic.add_ruling(repo_t, fid_t, {"source": "stated", "answer_text": "after the tear"})
+texts_t = [r.get("answer_text") for r in epic.read_rulings(repo_t, fid_t)]
+h.test_result("a row appended after a torn last line is not swallowed by it",
+              "after the tear" in texts_t and "before the tear" in texts_t, str(texts_t))
+
+class _FakeFlow:
+    name = "fake-1"
+
+    def get(self, key, default=None):
+        return {"repo": repo_t, "issue": 1}.get(key, default)
+
+# Batch plan:A answered q1 (R-row); batch plan:B's q1 was applied by the matcher. Overruling plan:B's q1 must not
+# supersede plan:A's row.
+with contextlib.redirect_stderr(io.StringIO()):
+    rid_a = epic.add_ruling(repo_t, fid_t, {"source": "answer", "flow": "fake-1", "issue": 1, "question_id": "q1",
+                                             "kind": "architecture", "options": [{"id": "wood", "label": "Wood"},
+                                                                                  {"id": "brick", "label": "Brick"}],
+                                             "answer": "wood", "answer_text": "Wood", "batch": "plan:A",
+                                             "supersedes": "", "question": "wall 1?", "themes": [], "reason": ""})
+    epic.note_overrule(_FakeFlow(), "q1", "brick", "changed my mind", "plan:B")
+active_t = [r.get("id") for r in epic.active_rulings(epic.read_rulings(repo_t, fid_t))]
+h.test_result("an overrule keyed to another batch leaves that batch's ruling in force",
+              rid_a in active_t, str(active_t))
+
+# Each epic-layer module imports cleanly when it is the first thing a fresh interpreter loads (D9).
+for mod_t in ("epic_rulings", "epic_matcher", "epic_board", "epic", "fleet"):
+    proc_t = subprocess.run([sys.executable, "-c", "import scripts.flow3.%s" % mod_t], cwd=str(ROOT),
+                            capture_output=True, text=True)
+    h.test_result("scripts.flow3.%s imports first in a fresh interpreter" % mod_t, proc_t.returncode == 0,
+                  proc_t.stderr.strip()[-200:])
+
 h.summarize_and_exit()

@@ -40,9 +40,7 @@ def _supervisor_pid(doc: Dict[str, Any]) -> Optional[int]:
 
 
 def supervisor_alive(doc: Dict[str, Any]) -> bool:
-    pid = _supervisor_pid(doc)
-    if pid is not None and fleet._pid_alive(pid):
-        return True
+    """The fleet lock decides: held by a running supervisor, free otherwise (a stale pid file proves nothing)."""
     try:
         with nonblocking_flock(fleet.fleets_dir(str(doc["repo"])) / ("%s.lock" % doc["id"])):
             return False

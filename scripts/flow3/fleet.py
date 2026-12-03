@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from scripts.flow3 import context, epic, inbox, questions, record
+from scripts.flow3 import context, inbox, questions, record
 from scripts.flow3.paths import flow_home, repo_dir
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 # Seconds between supervisor passes. FLOW3_FLEET_POLL overrides it (a test seam; not for production).
 POLL_SECS = 5.0
 MAX_LAUNCHES = 3
-# Stop classes the supervisor resumes by itself, once per class per ticket, and how long it waits first.
+# Stop classes the supervisor resumes by itself, once per stop, and how long it waits first.
 # FLOW3_FLEET_COOLOFF overrides the wait (a test seam).
 AUTO_RESUME: Dict[str, float] = {"limit": 900.0, "merge-contended": 120.0}
 # A parked ticket with every question answered and no driver for this long is sent on, at most twice a
@@ -226,6 +226,7 @@ def start(repo: str, repo_root: Path, tickets: List[Ticket], max_parallel: int,
         "created": datetime.now(timezone.utc).isoformat(),
         "tickets": [{"issue": t.issue, "after": t.after} for t in tickets], "launched": {},
     }
+    from scripts.flow3 import epic  # function-local: epic imports fleet, so a top-level import is a cycle (D9)
     for text in rules or []:
         epic.check_rule_text(text)  # refuses a blank rule before anything is written or launched
     _save(doc)
@@ -246,6 +247,22 @@ def _status_of(doc: Dict[str, Any], issue: int) -> str:
     return flow.flow_state().status if flow else "not_started"
 
 
+def _base_state(doc: Dict[str, Any], issue: int, launched: Dict[int, int]) -> str:
+    """One ticket's state before the dependency pass in `classify`."""
+    flow = _flow_for(doc, issue)
+    if flow is None:
+        return "active" if issue in launched and _pid_alive(launched[issue]) else "fresh"
+    status = flow.flow_state().status
+    alive = inbox.is_running(flow) or (issue in launched and _pid_alive(launched[issue]))
+    if status == "done":
+        return "done"
+    if status in ("waiting_human", "merge_gate"):
+        return "active" if alive else "parked"
+    if status == "stopped":
+        return "active" if alive else "stopped"
+    return "active" if alive else "fresh"  # running status, no live process: needs (re)launch
+
+
 def classify(doc: Dict[str, Any]) -> Dict[int, str]:
     """
     Each ticket's fleet state: done, active (a process is driving it), parked (waiting for the human or at
@@ -256,20 +273,10 @@ def classify(doc: Dict[str, Any]) -> Dict[int, str]:
     base: Dict[int, str] = {}
     for t in doc["tickets"]:
         issue = int(t["issue"])
-        flow = _flow_for(doc, issue)
-        if flow is None:
-            base[issue] = "active" if issue in launched and _pid_alive(launched[issue]) else "fresh"
-            continue
-        status = flow.flow_state().status
-        alive = inbox.is_running(flow) or (issue in launched and _pid_alive(launched[issue]))
-        if status == "done":
-            base[issue] = "done"
-        elif status in ("waiting_human", "merge_gate"):
-            base[issue] = "active" if alive else "parked"
-        elif status == "stopped":
-            base[issue] = "active" if alive else "stopped"
-        else:
-            base[issue] = "active" if alive else "fresh"  # running status, no live process: needs (re)launch
+        try:
+            base[issue] = _base_state(doc, issue, launched)
+        except (OSError, ValueError, KeyError):
+            base[issue] = "unreadable"  # one unreadable flow does not stop the others (D29)
     deps = {int(t["issue"]): [int(x) for x in t["after"]] for t in doc["tickets"]}
     attempts = doc.get("attempts") or {}
     for issue, st in list(base.items()):
@@ -376,6 +383,7 @@ def _auto_resume(doc: Dict[str, Any], room: int, launched: Dict[str, int],
 def _send_on_answered(doc: Dict[str, Any], do_launch: Callable[[List[str], Path], int]) -> None:
     """A parked ticket whose questions are all answered but that no driver picked up is sent on."""
     repo = str(doc["repo"])
+    from scripts.flow3 import epic  # function-local: see start()
     for flow in epic.stalled_answered(doc, _secs("FLOW3_FLEET_GRACE", ANSWERED_GRACE_SECS)):
         issue = int(flow.get("issue") or 0)
         try:
@@ -385,13 +393,13 @@ def _send_on_answered(doc: Dict[str, Any], do_launch: Callable[[List[str], Path]
             count = int(healed.get(key) or 0)
             if count >= MAX_ANSWERED_HEALS:
                 continue
-            healed[key] = count + 1
-            _save_merged(doc, ["healed"])
             do_launch(["drive", repo, str(issue), "answered"], flow.path / "driver.log")
+            healed[key] = count + 1  # recorded only once the launch works (D16)
+            _save_merged(doc, ["healed"])
             os.utime(str(flow.path / "questions.json"))  # the grace period starts again
             print("#%d every question was answered and nothing picked it up; sent on" % issue, flush=True)
-        except OSError as exc:
-            print("#%d answered-heal failed: %s" % (issue, exc), flush=True)
+        except Exception as exc:  # one ticket's trouble is logged; the other tickets are still sent on (D17)
+            print("#%d answered-heal failed: %s: %s" % (issue, type(exc).__name__, exc), flush=True)
 
 
 def _epic_pass(doc: Dict[str, Any], build_ctx: Callable[[FlowDir], "Ctx"],
@@ -406,6 +414,7 @@ def _epic_pass(doc: Dict[str, Any], build_ctx: Callable[[FlowDir], "Ctx"],
         _EPIC_SKIP[fid] -= 1
         return
     try:
+        from scripts.flow3 import epic  # function-local: see start()
         for line in epic.sweep(doc, build_ctx, do_launch, max_calls=SWEEP_CALLS_PER_PASS):
             print(line, flush=True)
         _send_on_answered(doc, do_launch)
@@ -420,7 +429,10 @@ def _epic_pass(doc: Dict[str, Any], build_ctx: Callable[[FlowDir], "Ctx"],
             print(message, flush=True)
         doc["epic_error"] = {"message": message, "count": count,
                              "ts": datetime.now(timezone.utc).isoformat()}
-        _save_merged(doc, ["healed", "epic_error"])
+        try:
+            _save_merged(doc, ["healed", "epic_error"])
+        except (OSError, FleetError) as save_exc:  # the failure path must not stop the supervisor (D18)
+            print("epic error could not be saved: %s: %s" % (type(save_exc).__name__, save_exc), flush=True)
         return
     if "epic_error" in doc:
         del doc["epic_error"]
@@ -453,7 +465,7 @@ def supervise(fleet_id: str, launch: Optional[Callable[[List[str], Path], int]] 
                         pass
         except LockHeld:
             if attempt + 1 < LOCK_RETRIES:
-                time.sleep(LOCK_RETRY_SECS)
+                sleep(LOCK_RETRY_SECS)
     print("fleet %s already has a supervisor" % fleet_id)
     return 0
 

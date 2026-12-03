@@ -136,14 +136,14 @@ def read_rulings(repo: str, fleet_id: str) -> List[Ruling]:
     return rows
 
 
-_RULING_ID = re.compile(r"^R(\d+)$")
+RULING_ID = re.compile(r"^R(\d+)$")  # the one ruling-id shape: R1, R2, ...
 
 
 def ledger_version(rows: List[Ruling]) -> int:
     """The largest numeric id suffix among all rows (0 for none). On a clean ledger it equals len(rows)."""
     best = 0
     for row in rows:
-        match = _RULING_ID.match(str(row.get("id") or ""))
+        match = RULING_ID.match(str(row.get("id") or ""))
         if match:
             best = max(best, int(match.group(1)))
     return best
@@ -164,7 +164,10 @@ def add_ruling(repo: str, fleet_id: str, row: Ruling) -> str:
         rid = "R%d" % (ledger_version(read_rulings(repo, fleet_id)) + 1)
         full = dict(row)
         full.update(id=rid, ts=_now())
-        os.write(fd, (json.dumps(full, sort_keys=True) + "\n").encode("utf-8"))
+        size = os.fstat(fd).st_size
+        # A torn last line (no newline) would swallow this row: start on a fresh line (D14).
+        lead = b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
+        os.write(fd, lead + (json.dumps(full, sort_keys=True) + "\n").encode("utf-8"))
     finally:
         os.close(fd)
     return rid
@@ -221,20 +224,22 @@ def note_answer(ctx: Ctx, card: Dict[str, Any], answer: Answer, batch_id: str = 
     }))
 
 
-def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str) -> Optional[str]:
+def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str,
+                  batch_id: Optional[str] = None) -> Optional[str]:
     """
     An overrule of an answer the human gave replaces that answer's ruling: the newest still-active row
     for this flow and question is superseded, and the new row copies its batch. It returns None when the
     ticket is not in an unfinished fleet, and also when the answer was one the matcher applied (there is
     no ruling of the ticket's own to replace). An overrule of a matcher-applied answer changes that
     ticket only: the ruling it used was right for the ticket it came from, so it stays.
+    `batch_id` is the batch of the answer being overruled: only that batch's own ruling is superseded.
     """
     repo, issue = str(flow.get("repo") or ""), int(flow.get("issue") or 0)
     doc = fleet_of(repo, issue)
     if doc is None:
         return None
     fid = str(doc["id"])
-    old = _own_ruling(read_rulings(repo, fid), flow.name, question_id)
+    old = _own_ruling(read_rulings(repo, fid), flow.name, question_id, batch_id)
     if old is None:
         return None
     label = next((str(o.get("label") or "") for o in old.get("options") or []
