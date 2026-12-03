@@ -46,6 +46,7 @@ SWEPT_REASON = "swept/interrupted stage"
 # The command's final message may carry a receipt-style `UNITS: <n>` line.
 UNITS_LINE = re.compile(r"^UNITS:\s*(\d+)\s*$", re.MULTILINE)
 ROUND1_UNITS_LINE = re.compile(r"Round 1 \(implement\):[^\n\[]*\[(\d+) units?\b")
+SUMMARY_UNITS_LINE = re.compile(r"^\s*Units:\s*(\d+)\b", re.MULTILINE)
 
 
 def default_fixture_dir() -> Path:
@@ -396,7 +397,8 @@ def units_from_result(text: Optional[str]) -> Optional[int]:
 
     Prefers the last `UNITS: <n>` line (flow receipt shape). Outside a flow the
     final summary carries no receipt, so fall back to the TIMING block's
-    `Round 1 (implement): <mm:ss>  [<n> units ...]` line.
+    `Round 1 (implement): <mm:ss>  [<n> units ...]` line, and then to the
+    round-1 section's `Units: <n>` line (the model sometimes omits TIMING).
     """
     if not text:
         return None
@@ -404,7 +406,10 @@ def units_from_result(text: Optional[str]) -> Optional[int]:
     if matches:
         return int(matches[-1])
     timing = ROUND1_UNITS_LINE.findall(text)
-    return int(timing[-1]) if timing else None
+    if timing:
+        return int(timing[-1])
+    summary = SUMMARY_UNITS_LINE.findall(text)
+    return int(summary[-1]) if summary else None
 
 
 def determine_outcome(returncode: int, is_error: Optional[bool], command_status: Optional[str]) -> str:

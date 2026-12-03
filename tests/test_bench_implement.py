@@ -541,6 +541,9 @@ def test_outcome_and_units_parsing():
     timing = "TIMING\n  Round 1 (implement):        06:12  [3 units in parallel]\n"
     if mod.units_from_result(timing) != 3:
         return False, "units_from_result should fall back to the Round 1 TIMING line"
+    summary = "ROUND 1 — Implementer\n  Units: 3   Applied clean: 3   Conflicts: 0\n"
+    if mod.units_from_result(summary) != 3:
+        return False, "units_from_result should fall back to the summary's Units: line"
     checks = [
         ((0, False, "success"), "success"),
         ((1, False, "success"), "claude exit 1"),
