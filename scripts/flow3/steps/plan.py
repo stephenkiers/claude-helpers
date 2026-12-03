@@ -11,7 +11,7 @@ once, then one panel resume of the synthesis writes the card. The round runs at 
 content (text plus option ids), across synthesis batches, never for auditor questions. A question whose text or
 options change counts as a new question and may get one new round. Its calls are bounded by MAX_REBUTTAL_CALLS
 and the plan_rebuttal limits, and its results are saved by question id and reused on re-entry. It never changes
-who answers a question: questions.resolve still decides that (decision 53).
+who answers a question: questions.resolve still decides that (decision 55).
 """
 
 import hashlib
@@ -379,7 +379,7 @@ def _settle(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], tag: str, sou
             if orig is not None and orig.get("panel"):
                 # A repaired panel card keeps the driver's question and post-round views; the model
                 # supplies only the answer fields (_take_model_fields).
-                r = _take_model_fields(orig, r)
+                r = _take_model_fields(ctx, orig, r)
                 if not questions.card_missing(questions.build_card(ctx, "plan", r)):
                     _store_final(d["rebuttal"], orig, r)
                     _save(ctx, d)
@@ -487,7 +487,7 @@ def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
             out.append(dict(v, stance="absent", was=original, absent_reason=reason))
             continue
         # The driver derives hold/moved from the favoured option. The model's own `stance` word is advisory:
-        # where it disagrees with the derived value, the derived one wins (decision 53).
+        # where it disagrees with the derived value, the derived one wins (decision 55).
         now = favoured_option(q, str(pos.get("favours") or ""))
         if now is None:  # a favours value that names no option is not a position on this question
             out.append(dict(v, stance="absent", was=original, absent_reason=reason))
@@ -522,13 +522,15 @@ def _short(text: str) -> str:
 _MODEL_FIELDS = ("recommended", "outcome", "open_point", "recommendation_reason")
 
 
-def _take_model_fields(m: Dict[str, Any], r: Dict[str, Any]) -> Dict[str, Any]:
+def _take_model_fields(ctx: Ctx, m: Dict[str, Any], r: Dict[str, Any]) -> Dict[str, Any]:
     """
     The driver's question m, with only the answer fields the model may set copied from r: `recommended`
     (kept only when it is one of m's option ids), `outcome`, `open_point` and `recommendation_reason`. The id,
-    question, context, options, expert views and `panel` stay the driver's.
+    question, context, options, expert views and `panel` stay the driver's. A rejected `outcome`, `open_point`
+    or `recommendation_reason` keeps the earlier value, and the journal names it.
     """
     out = dict(m)
+    rejected: List[str] = []
     for key in _MODEL_FIELDS:
         if key not in r:
             continue
@@ -536,11 +538,18 @@ def _take_model_fields(m: Dict[str, Any], r: Dict[str, Any]) -> Dict[str, Any]:
         if key in ("outcome", "open_point"):
             if isinstance(value, str) and value.strip():
                 out[key] = value
+            else:
+                rejected.append(key)
         elif key == "recommendation_reason":
             if isinstance(value, dict):
                 out[key] = value
+            else:
+                rejected.append(key)
         else:
             out[key] = value
+    if rejected:
+        record.journal(ctx.flow, "Question %s: the model's %s was empty or of the wrong type; the earlier value was "
+                                 "kept." % (m.get("id"), ", ".join(rejected)))
     ids = {str(o.get("id") or "") for o in m.get("options") or [] if isinstance(o, dict)}
     if str(out.get("recommended") or "") not in ids:
         out["recommended"] = m.get("recommended")
@@ -670,9 +679,12 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                     result = future.result()
                 except FlowStop as exc:
                     with lock:
-                        rnd["failed"][name] = _short("not answered: %s" % exc)
-                        if exc.cls not in ("limit", "runner"):  # this expert's output was bad; the round goes on
-                            # Any other stop ends the stage: keep the first, let the rest finish.
+                        if exc.cls in ("limit", "runner"):  # this expert's output was bad; the round goes on
+                            rnd["failed"][name] = _short("not answered: %s" % exc)
+                        else:
+                            # Any other stop ends the stage: keep the first, let the rest finish. This expert is
+                            # not recorded as failed, so a resume calls it again. Its name stays in `sent`, so the
+                            # cap is not charged twice.
                             if stop is None:
                                 stop = exc
                         _save(ctx, d)
@@ -739,7 +751,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
     moved: List[str] = []
     for m in merged:
         qid = str(m.get("id"))
-        card = _take_model_fields(m, by_panel[qid]) if qid in by_panel else dict(m)
+        card = _take_model_fields(ctx, m, by_panel[qid]) if qid in by_panel else dict(m)
         missing = questions.card_missing(questions.build_card(ctx, "plan", card))
         if missing:
             # The post-round card is stored as it is: the repair call in _settle completes it, and re-entry
@@ -772,7 +784,7 @@ def _migrate_legacy(ctx: Ctx, d: Dict[str, Any], rb: Dict[str, Any], qs: List[Di
     """
     by_id = {str(q.get("id")): q for q in qs}
     old = rb.get("seen")
-    legacy_seen = [str(i) for i in (old if isinstance(old, list) else old or {})]  # a dict keys its ids
+    legacy_seen = [str(i) for i in (list(old) if isinstance(old, (list, dict)) else [])]  # a dict's ids are its keys
     rb["seen"] = {i: _fingerprint(by_id[i]) for i in legacy_seen if i in by_id}
     kept_seen = len(rb["seen"])
     final: Dict[str, Any] = {}
@@ -985,7 +997,7 @@ def run(ctx: Ctx) -> StageResult:
     A synthesis batch's split questions go through one rebuttal round, at most once per question id and
     never for auditor questions. Its calls are bounded by MAX_REBUTTAL_CALLS and the plan_rebuttal limits,
     and its results are saved by question id and reused on re-entry. The round never changes who answers a
-    question: questions.resolve still decides that (decision 53).
+    question: questions.resolve still decides that (decision 55).
     """
     d = dict(ctx.flow.data("plan"))
     if d.get("phase") == "done":

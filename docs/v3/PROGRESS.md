@@ -425,7 +425,7 @@ If this session restarts: read this file first, then continue from the first uni
     superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
     tickets that may be past that step.
 
-53. **Plan questions get a rebuttal round between synthesis and resolution (2026-12-02, from the human).**
+55. **Plan questions get a rebuttal round between synthesis and resolution (2026-12-02, from the human).**
     Four answers to the design questions, then the human's direction on what a card shows. (a) Narrow:
     the round runs only on split questions, not on every question. (b) All-synthesis: it runs on every
     synthesis batch, not just the first. (c) Per-expert: each seated expert with a view on a split
@@ -443,7 +443,11 @@ If this session restarts: read this file first, then continue from the first uni
     recommendation cites which of them it relied on. The driver derives hold/moved from the expert's favoured
     option before and after the round; the expert's own stance word is advisory. Auditor questions are
     excluded because the round is called only from the synthesis path (`_deliberate`), never from the audit
-    path. Pattern: blind-first, two-pass (ADR 0002).
+    path. Skips: an expert who is not in the plan roster is now a skip, not a failed call, so it is not charged
+    (before this change it was charged as "not answered"). Every skip reason starts with `skipped:` and is
+    uncharged: the roster, the call cap and a prompt build failure. A stop that is not a call limit or a runner
+    failure is not recorded as a failure, so a resume calls that expert again. Pattern: blind-first, two-pass
+    (ADR 0002).
 
 ## Spend (notional USD, real model calls)
 
