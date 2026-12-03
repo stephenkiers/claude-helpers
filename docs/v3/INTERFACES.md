@@ -149,6 +149,13 @@ def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[s
     # (present, missing, concrete): which allowed files exist in the worktree, which do not, and whether the
     # allowed list names concrete files (no directory prefix or glob), so "every file present" can be judged.
     # `since` is the commit the call started from.
+def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequence[str], message: str,
+               done_when: Optional[Callable[[], bool]] = None) -> CallResult
+    # writing call with the path rule and commit. A turn-cap stop that committed in-bounds work continues on
+    # the same model (up to SHORTFALL_CONTINUATIONS, within hard_usd); no progress or a self-reported `partial`
+    # escalates once; `blocked` is never retried. `done_when` (checked when every allowed file is present)
+    # ends the continuations: the stage verifies instead. See PROGRESS decision 53.
+    # UnitUnfinished.remaining: model's remaining, else the missing allowed files from the worktree.
 def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]   # None when the call is good
 def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure
 def call(ctx: Ctx, spec: CallSpec) -> CallResult  # healed; raises FlowStop, or Shortfall
