@@ -41,7 +41,8 @@ def _origin_url(repo_root: Path) -> str:
     url = proc.stdout.strip().rstrip("/")
     # Strip userinfo (tokens, user:password) so a credential never reaches the key, the file name or output.
     if "://" in url:
-        return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^@/]*@", r"\1", url)
+        # Greedy [^/]* runs to the last '@' in the authority, so a password containing '@' is fully removed.
+        return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/]*@", r"\1", url)
     # Excluding '/' and ':' from the user part keeps local paths containing '@' (e.g. /home/a@b/repo.git) intact.
     m = re.match(r"^[^/@:]+@([^/:]+:.*)$", url)
     if m:
