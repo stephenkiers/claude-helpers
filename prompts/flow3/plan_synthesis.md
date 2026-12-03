@@ -146,7 +146,7 @@ alone. Each question has:
   between experts you resolved yourself. Each entry has `question`, `chosen` (what was decided, in
   words), `basis` (`detail`, `fact`, `principle`, `merged` into another question, `dropped`, or
   `sibling` for a same-bug sibling fixed in this change), `evidence` (the file or principle, or why
-  it was dropped), `raised_by` (the experts), `ids` (their question ids) and, where experts
+  it was dropped; for `principle`, the principle's id exactly as written above, which the driver checks), `raised_by` (the experts), `ids` (their question ids) and, where experts
   disagreed, `disagreement` (who wanted what, and why the choice won). The human reads this list
   before the work starts; it never replaces asking a question that is not exempt.
 - `worth_a_look`: things the human may want to look at that are not decisions: a risk the plan

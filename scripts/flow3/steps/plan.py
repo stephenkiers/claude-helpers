@@ -175,6 +175,7 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
     issue = ctx.provider.get_issue(ctx.issue)
     goal, plist = principles.load_for(ctx)
     text = principles.as_text(goal, plist)
+    d["principle_ids"] = [p.id for p in plist]
     directions = voice.directions_text(ctx.flow)
 
     if "comments_block" not in d:
@@ -1120,6 +1121,12 @@ def _worth_lines(d: Dict[str, Any]) -> List[str]:
             who = _names(x.get("raised_by"))
             lines.append("- %s%s%s" % (x["item"], " %s" % x["why"] if x.get("why") else "",
                                        " (raised by %s)" % who if who else ""))
+    known = [str(i) for i in d.get("principle_ids") or []]
+    for x in _plan_now(d).get("settled") or []:
+        if isinstance(x, dict) and x.get("basis") == "principle" and "principle_ids" in d \
+                and not any(i and i in str(x.get("evidence") or "") for i in known):
+            lines.append("- \"%s\" was decided as \"%s\" on the strength of a principle, but it names no principle "
+                         "in your principles file. Check it." % (x.get("question"), x.get("chosen") or "?"))
     for who, qid, text in _unaccounted(d):
         lines.append("- %s asked \"%s\" (%s), and the plan does not say what was done with it." % (who, text, qid or "no id"))
     asked = set(d.get("beyond_asked") or [])

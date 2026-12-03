@@ -484,9 +484,17 @@ If this session restarts: read this file first, then continue from the first uni
     files. (e) The PR text is told the counts across all rounds, is forbidden to claim nothing remains, and
     the driver appends its own list of every finding the change does not fix. Known gaps: a re-ship does
     not rewrite the body of a pull request that already exists; a small follow-up round keeps only Sage,
-    Nick and Carl; the triage can still mislabel a deferral `non_goal` to avoid a card, and nothing checks
-    that label against the plan's non-goals. Cost: three more reviewer calls and one Carl call per first
+    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 58.) Cost: three more reviewer calls and one Carl call per first
     round, and more cards.
+58. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
+    triage sees the plan's non-goals numbered (`N1`, `N2`, ...) and a `non_goal` deferral must give that
+    number in `non_goal`. `_check_non_goals` accepts it only when the number is in the plan and puts the
+    non-goal's own words in the reason; otherwise the item becomes `not_worth_it` and gets a card. (b) Plan:
+    a `settled` entry with basis `principle` must name, in `evidence`, the id of a principle in the
+    principles file. One that does not is listed under Worth a look, so the human sees it before the work
+    starts. Both checks are plain Python. Known gap: the driver checks that the label points at something
+    real, not that the non-goal or principle truly covers the finding; the quoted words are there so the
+    human can judge that.
 
 ## Spend (notional USD, real model calls)
 

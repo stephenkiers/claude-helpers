@@ -13,6 +13,7 @@ a stop or a crash) never redoes a finished phase:
 """
 
 import json
+import re
 import shlex
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -428,7 +429,7 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc]) -> Doc:
         views.append(v)
     prompt = prompts.render(
         "triage", goal=str(plan.get("goal") or "(no plan goal recorded)"),
-        non_goals="\n".join("- %s" % g for g in plan.get("non_goals") or []) or "(none)",
+        non_goals="\n".join("- N%d: %s" % (i + 1, g) for i, g in enumerate(plan.get("non_goals") or [])) or "(none)",
         principles=principles.as_text(goal, plist) or "(none recorded)",
         directions=voice.directions_text(ctx.flow), last_round=last_text,
         findings=json.dumps(views, indent=2))
@@ -513,12 +514,32 @@ def _deferral_question(item: Doc, f: Doc) -> Doc:
     }
 
 
-def _deferral_cards(triage: Doc, by_id: Dict[str, Doc]) -> None:
+def _check_non_goals(triage: Doc, non_goals: List[str]) -> None:
+    """
+    A deferral may skip its card as a `non_goal` only when it names one of the plan's own non-goals by its
+    number (`non_goal: "N2"`). The driver checks that here, so the label cannot be used to bury a finding:
+    one that names no real non-goal becomes an ordinary deferral and is asked like the rest. A real one has
+    the non-goal's own words put in its reason, so the record shows what the human had agreed to.
+    """
+    for item in triage["deferred"]:
+        if item.get("kind") != "non_goal":
+            continue
+        m = re.fullmatch(r"\s*N?(\d+)\s*", str(item.get("non_goal") or ""))
+        pos = int(m.group(1)) if m else 0
+        if 1 <= pos <= len(non_goals):
+            item["reason"] = 'the plan\'s non-goal "%s": %s' % (non_goals[pos - 1], item.get("reason"))
+        else:
+            item["kind"] = "not_worth_it"
+            item["reason"] = "%s (the triage called this a non-goal, but it names no non-goal in the plan)" % item.get("reason")
+
+
+def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) -> None:
     """
     No finding is deferred silently. Every deferred item that is not a non-goal the human already agreed to
     in the plan moves to `needs_you` as a card nothing but the human may answer, worst severity first, at
     most MAX_DEFER_CARDS a round. What is over the cap stays deferred and its reason says it was not asked.
     """
+    _check_non_goals(triage, non_goals)
     wanted = [i for i in triage["deferred"] if i.get("kind") != "non_goal" and str(i.get("finding_id")) in by_id]
     wanted.sort(key=lambda i: _SEVERITY_ORDER.get(str(by_id[str(i["finding_id"])].get("severity")), 2))
     for pos, item in enumerate(wanted):
@@ -799,7 +820,8 @@ def run(ctx: Ctx) -> StageResult:
             "doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""}
         cur["answers"] = {}
         _spec_test_items(ctx, cur["triage"], {str(f["id"]): f for f in findings})
-        _deferral_cards(cur["triage"], {str(f["id"]): f for f in findings})
+        _deferral_cards(cur["triage"], {str(f["id"]): f for f in findings},
+                        [str(g) for g in (ctx.flow.data("plan").get("plan") or {}).get("non_goals") or []])
         _save(flow, cur, "triaged")
     triage: Doc = cur["triage"]
     by_id = {str(f["id"]): f for f in findings}
