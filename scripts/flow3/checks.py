@@ -13,7 +13,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from scripts.flow3 import gitops
 from scripts.flow3.paths import repo_dir
@@ -47,7 +47,7 @@ UNQUEUED_MODES = ("install", "format")
 
 def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
         env: Optional[Mapping[str, str]] = None,
-        on_wait: Optional[Callable[..., None]] = None,
+        on_wait: Optional[check_queue.OnWait] = None,
         priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     """
     Run `command` through the shell in cwd, streaming stdout and stderr to out_path. The process runs

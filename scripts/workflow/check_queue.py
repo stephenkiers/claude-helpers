@@ -31,7 +31,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 from . import fsutil
 from . import repo_identity
@@ -71,6 +71,12 @@ class Ahead(NamedTuple):
     """A ticket queued ahead of a waiter, for the wait message: its label and worktree."""
     label: str
     cwd: str
+
+
+# The wait-state key: (position, tickets ahead). A waiter passes the last key it reported back in.
+WaitKey = Tuple[int, Tuple[Ahead, ...]]
+# on_wait takes (position, limit), or (position, limit, ahead) when it wants the Ahead list.
+OnWait = Union[Callable[[int, int], None], Callable[[int, int, Sequence[Ahead]], None]]
 
 
 def queue_root() -> Path:
@@ -506,11 +512,13 @@ def is_running(tickets: List[Dict[str, object]], index: int, fallback_limit: int
 
     A granted ticket ('granted' set) always runs. A ticket with no 'priority' is a legacy ticket
     written before grants: it runs when it is among the first N by file name, N being its recorded
-    limit (a missing or non-int limit means `fallback_limit`, which status() and every waiter set to the
-    repo's resolved limit, and which is DEFAULT_LIMIT otherwise; a limit <= 0 means unqueued, so it runs).
-    LEGACY FALLBACK, temporary: remove it once old tickets are gone. Removal is tracked in
-    https://github.com/stephenkiers/claude-helpers/issues/626. It is removed once no ticket without a
-    'granted' or 'priority' field can exist, because tickets written before grants have drained.
+    limit (a missing or non-int limit means `fallback_limit`: the limit the waiter was given (its --max
+    override, or else the repo's resolved limit); status() uses the repo's resolved limit, so a waiter
+    with an override may size legacy no-limit tickets differently; a limit <= 0 means unqueued, so it runs).
+    LEGACY FALLBACK, temporary: remove it once old tickets are gone. Accepted: this legacy first-N
+    fallback is temporary, see https://github.com/stephenkiers/claude-helpers/issues/626. It is removed
+    once no ticket without a 'granted' or 'priority' field can exist, because tickets written before
+    grants have drained.
     Any other ticket is waiting until it is granted.
     """
     t = tickets[index]
@@ -756,8 +764,8 @@ def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool) -
         return "wait"
 
 
-def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[Callable[..., None]],
-                 wants_ahead: bool, last_key: Any) -> Any:
+def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait],
+                 wants_ahead: bool, last_key: Optional[WaitKey]) -> WaitKey:
     """
     Report this waiter's position and who is ahead, when either changed since `last_key`.
 
@@ -779,8 +787,11 @@ def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[Calla
                 on_wait(position, limit, ahead)
             else:
                 on_wait(position, limit)
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                _log_event(state_dir, {"event": "on-wait-error", "ticket": name, "error": repr(exc)})
+            except Exception:
+                pass
     nearest = nearest_ahead(ahead)
     _log_event(state_dir, {
         "event": "wait",
@@ -794,7 +805,7 @@ def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[Calla
     return key
 
 
-def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callable[..., None]],
+def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait],
                deadline: Optional[float] = None, wants_ahead: bool = False) -> bool:
     """
     Block until this ticket is granted a slot, reporting position changes.
@@ -806,7 +817,7 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
     (fail open). Returns True once the ticket is granted.
     on_wait is called as (position, limit) or, when wants_ahead, (position, limit, ahead).
     """
-    last_key: Any = None
+    last_key: Optional[WaitKey] = None
     started = time.monotonic()
     while True:
         deadline_passed = deadline is not None and time.monotonic() >= deadline
@@ -846,7 +857,7 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[Callabl
 
 @contextmanager
 def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
-         on_wait: Optional[Callable[..., None]] = None,
+         on_wait: Optional[OnWait] = None,
          max_wait: Optional[float] = None,
          env: Optional[Mapping[str, str]] = None,
          priority: int = PRIORITY_NORMAL) -> Iterator[Held]:
