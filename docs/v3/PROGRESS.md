@@ -438,6 +438,28 @@ If this session restarts: read this file first, then continue from the first uni
     and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
+57. **Auto-resume and the answered heal are bounded, named cases in the stop table (2026-12-03).** A
+    fleet is run as one epic (`docs/v3/EPIC.md`). Answers given in a fleet are rulings, and one matcher
+    call may reuse a ruling for the same question in another ticket. `questions.epic_answers` sets this:
+    `suggest` (the default, decision 58), `apply`, or `off`. A `risk` or `purpose` question is never answered this way.
+    The sweep re-checks open cards only against rulings they have not seen, with at most eight matcher
+    calls per supervisor pass. The supervisor resumes a `limit` stop after 15 minutes and a
+    `merge-contended` stop after 2 minutes, once per stop and at most twice per ticket for each class. A
+    failed matcher call is tried again after 60 seconds, at most 5 times for one state of the ledger. An
+    answer in the human's own words is never applied to another question. It sends `answered` to a parked ticket whose
+    questions are all answered after a 60 second grace period, at most twice per batch. A supervisor
+    started by a human `resume` or `merge` lingers 30 seconds. None of these answers a card from anything
+    but a ruling, merges, or edits a worktree. This is an addition to the stop table, made as named,
+    bounded cases.
+
+58. **The matcher suggests by default; overruling warns and re-opens nothing (2026-12-03, from the human).**
+    Decision 48 keeps a model from answering judgment questions at `trust: low`, and no record amended it,
+    so `questions.epic_answers` now defaults to `suggest`: the card is shown with the earlier answer on it.
+    `apply` stays opt-in, and the trial is the evidence that would justify making it the default. Overruling
+    an origin answer supersedes its ruling but changes no other ticket: it prints the tickets already
+    answered from that ruling with their `overrule` commands, and the board marks such answers "based on a
+    superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
+    tickets that may be past that step.
 
 ## Spend (notional USD, real model calls)
 

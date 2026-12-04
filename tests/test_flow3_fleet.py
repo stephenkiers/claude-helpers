@@ -291,8 +291,8 @@ rc, out, err = call(["fleet", "start", "2>1,1>2", "--repo-root", str(proj5)])
 h.test_result("fleet start rejects a cycle", rc == 1 and "cycle" in err, err)
 rc, out, err = call(["fleet", "start", "1,2", "--max", "2", "--repo-root", str(proj5)])
 h.test_result("fleet start launches one detached supervisor and says what to run next",
-              rc == 0 and launched and launched[-1][:2] == ["fleet", "supervise"] and "fleet status" in out
-              and "nothing is answered or merged for you" in out, "%s %s" % (launched, out + err))
+              rc == 0 and launched and launched[-1][:2] == ["fleet", "supervise"] and "fleet board" in out
+              and "nothing is merged for you" in out, "%s %s" % (launched, out + err))
 rc, out, err = call(["fleet", "status", "no-such-fleet"])
 h.test_result("fleet status of an unknown id is exit 1", rc == 1, err)
 
