@@ -767,9 +767,9 @@ absent_card = {"id": "p1", "kind": "architecture", "ticket": TICKET, "decision":
 text = "\n".join(questions._render_card(absent_card))
 h.test_result("an absent expert with a reason gets the reason on its line",
               "- Ada favours `a` (did not answer the rebuttal round): simpler" in text
-              and "Did not answer the rebuttal round (its reply could not be used), so no criticisms are recorded" in text, text)
+              and "Did not reply to the second round of questions (its reply could not be used), so no criticisms are recorded" in text, text)
 h.test_result("an absent expert with no reason gets the plain absent line",
-              "Did not answer the rebuttal round, so no criticisms are recorded; the earlier view stands." in text, text)
+              "Did not reply to the second round of questions, so no criticisms are recorded; the earlier view stands." in text, text)
 h.test_result("a card where nobody answered says so in the summary line",
               "No rebuttal answers were recorded for this question" in text, text)
 
