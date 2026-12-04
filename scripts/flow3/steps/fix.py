@@ -15,10 +15,10 @@ A finding against one of the flow's own spec tests is fixed only when the human 
 risk question review asks for it; that unit's fixer may then edit those test files, and no other.
 
 A fixer that reports it is blocked is not retried: its finding is left
-open for the merge gate with the fixer's own reason. Then ONE read-only `fix_verify` call rules on every finding. Findings
-it does not call addressed get one more round (units rebuilt from just those, then one more verify). A
-finding still unaddressed is left out of `fixed`, which is what review.open_findings reads to list it at
-the merge gate.
+open for the merge gate with the fixer's own reason. Then ONE read-only `fix_verify` call rules on every
+finding. Findings it does not call addressed get one more round (units rebuilt from just those, then one
+more verify). A finding still unaddressed is left out of `fixed`, which is what review.open_findings reads
+to list it at the merge gate.
 
 The stage writes data.fix = {"rounds": [{review_round, fixed, open, head}]}, one entry per run. Its
 working state lives in data.fix_progress, which is empty between runs, so a resumed run does not redo a
@@ -206,7 +206,7 @@ class _Stage:
             # A fixer that could not finish is not a stop: its work so far is committed, the
             # verifier rules on each finding, and what it left stays open for the merge gate.
             left = "; ".join(stop.remaining) or "(not stated)"
-            self.log("Fix %s was left unfinished after a retry on a stronger model. Left: %s" % (uid, left))
+            self.log("Fix %s was left unfinished. Left: %s" % (uid, left))
             ctx.flow.event("heal", cls="unit-shortfall", action="fix left open for the merge gate", unit=uid)
             p["pending"] = {}
             if ctx.cfg.check_per_unit:
