@@ -583,12 +583,12 @@ Resume rules, applied in this order:
    Classify the newest line by its third space-separated field, after stripping any ` (` suffix (so `failed (reason)` is classified as `failed`, and `accepted (audit-reduced: …)` as `accepted`).
 
    - **Newest line is `taken-over`** → **hand-finished** (a human-attested Take over finish). Skip receipt
-     validation entirely (rules 1–8, including the `ATTEMPT:` check) and the Fidelity audit. Log
+     validation entirely (rules 1–8, including the `ATTEMPT:` check) and the Fidelity audit. Run **Hand-finished coverage** (implement and fix only). Log
      `hand-finished` (the newest line stays `taken-over` until a later `begin`, `retry`, `ok`, `failed`, or `accepted`
      line supersedes it, so this check still reads hand-finished on every later resume), `WRITE-STATE`, and
      run the gate with the digest prefixed by the line `hand-finished, not audited`. The audit exists to
      catch agent shortcuts, and a human finish has none to catch. Do not touch `failures[STEP]`.
-   - **Newest line is `accepted`** → **accepted** (a human-attested Accept and continue of a rejected step). Treat it exactly like `taken-over`: skip receipt validation (rules 1–8) and the Fidelity audit, do not read `steps/<NN>-<STEP>.audit.md` (for audit-class accepts, its `FIDELITY: reduced` stays as the evidence the human reviewed; validation-class accepts have no audit evidence to read), and log nothing new. The `accepted` line stays newest until a later `begin`, `retry`, `ok`, `failed`, or `taken-over` line supersedes it. Extract the step's required values from the receipt (`plan_path` from `FINAL_PLAN_PATH`; `review_dir` from `REVIEW_DIR`, with the `.claude/github-cache.json` repoint for review), then run `WRITE-STATE`, then run the gate with the digest prefixed by the line `accepted, not audited: <class> — <reason>` (from the line's suffix). When the gate is skipped (no `--gates`, or fleet), advance `STEP` as the Accept procedure does. Do not touch `failures[STEP]`.
+   - **Newest line is `accepted`** → **accepted** (a human-attested Accept and continue of a rejected step). Treat it exactly like `taken-over`: skip receipt validation (rules 1–8) and the Fidelity audit, do not read `steps/<NN>-<STEP>.audit.md` (for audit-class accepts, its `FIDELITY: reduced` stays as the evidence the human reviewed; validation-class accepts have no audit evidence to read), and log nothing new. The `accepted` line stays newest until a later `begin`, `retry`, `ok`, `failed`, or `taken-over` line supersedes it. Extract the step's required values from the receipt (`plan_path` from `FINAL_PLAN_PATH`; `review_dir` from `REVIEW_DIR`, with the `.claude/github-cache.json` repoint for review), then run **Hand-finished coverage** (implement and fix only), then run `WRITE-STATE`, then run the gate with the digest prefixed by the line `accepted, not audited: <class> — <reason>` (from the line's suffix). When the gate is skipped (no `--gates`, or fleet), advance `STEP` as the Accept procedure does. Do not touch `failures[STEP]`.
    - **Newest line is `ok`** → **for `plan`, `implement`, `review`, and `fix`**: read `steps/<NN>-<STEP>.audit.md`. If its first line is `FIDELITY: ok` and its last line is `<!-- audit-end -->`, go to the gate. Otherwise (missing, `STUB:`, `FIDELITY: reduced`, or malformed), do **not** re-ask the gate and do **not** run a new audit. Log `failed (resume: ok without audit evidence)`, `WRITE-STATE`, and go to "Hard stop". Do not increment `failures[STEP]`. **For `verify`** (not audited): go to the gate as-is.
    - **Newest line is `failed` (with or without `(<reason>)`)** → **with a completed `FIDELITY: reduced` (the sentinel present)**: set `stop_source[STEP]` to `"audit"` and `stop_reason[STEP]` to `reduced run (audit): <r>` where `<r>` is the audit's reason; read it, go to Hard stop with the same reason, no new audit run, `failures` untouched. **With a completed `FIDELITY: ok` (the failure happened after a passing audit, e.g. a later validation failure)**: do not re-audit. Re-validate rules 1–8 only; on pass, log `ok` and go to the gate (the audit evidence is the existing completed one); on fail, set `stop_source[STEP]` to `"validation"` and `stop_reason[STEP]` to the failure reason, log `failed (<reason>)` and go to Hard stop. **With no completed audit** (`STUB:` or absent, because validation failed before the audit): keep today's path. Re-validate rules 1–8, then run the Fidelity audit; only a pass of both logs `ok` and goes to the gate. This is not a re-audit, because none completed for this attempt.
    - **Newest line is `begin`, `retry`, or there is none** → keep today's validate-then-audit path (not hand-finished; spawn the step as normal).
@@ -1257,6 +1257,29 @@ printf 'STUB: superseded before audit\n' > "$FLOW_DIR/steps/<NN>-<STEP>.coverage
 [ "<STEP>" = fix ] && printf '%s\n' '{"format":1,"available":false,"reason":"superseded"}' > "$FLOW_DIR/steps/<NN>-fix.evidence.json"
 ```
 
+**Hand-finished coverage (implement and fix only).** Runs only on a taken-over or accepted path, and only when STEP is `implement` or `fix`. It runs only when `$FLOW_DIR/steps/<NN>-<STEP>.coverage.txt` is missing or its first line starts with `STUB:`, so a real table from a completed audit or fix coverage step is never overwritten:
+
+```bash
+COV="$FLOW_DIR/steps/<NN>-<STEP>.coverage.txt"
+if [ ! -f "$COV" ] || head -n 1 "$COV" | grep -q '^STUB:'; then
+  echo "run the command below for STEP"
+fi
+```
+
+Take `plan_path`, `review_dir`, `bases`, `WORKTREE` and `BRANCH` from `state.json`, not from the receipt. For `implement`:
+
+```bash
+python3 "$HOME/.claude/scripts/flow-verify-receipt.py" --step implement --coverage --hand-finished --plan <PLAN_PATH> --receipt "$FLOW_DIR/steps/<NN>-implement.md" --repo "<WORKTREE>" --branch "<BRANCH>" --base "<bases[implement]>" --flow-dir "$FLOW_DIR" --coverage-out "$FLOW_DIR/steps/<NN>-implement.coverage.txt"
+```
+
+For `fix`:
+
+```bash
+python3 "$HOME/.claude/scripts/flow-verify-receipt.py" --step fix --coverage --hand-finished --plan <REVIEW_DIR>/claude-action-plan.md --receipt "$FLOW_DIR/steps/<NN>-fix.md" --repo "<WORKTREE>" --branch "<BRANCH>" --base "<bases[fix]>" --flow-dir "$FLOW_DIR" --coverage-out "$FLOW_DIR/steps/<NN>-fix.coverage.txt" --evidence-out "$FLOW_DIR/steps/<NN>-fix.evidence.json"
+```
+
+The verifier is the single writer of these files on this path; the orchestrator does not `Write` them. On exit 0 the coverage table is in place. On exit 2 the verifier has already written `STUB: coverage unavailable: <reason>`: print the reason and continue. On any other non-zero exit, print it and continue. A failure here never fails the step, never goes to Hard stop and never touches `failures[STEP]`. This coverage is a computed plan-vs-diff table, not an audit.
+
 Spawn one `Task`, `subagent_type: "expert-scout"` (no model override), in the background, and wait for
 its notification. Prompt, with only the current step's checklist kept:
 
@@ -1858,7 +1881,7 @@ On a validated `FAILED` (the stage is already closed as `failure` by the loop), 
       python3 "$HOME/.claude/scripts/flow-ledger.py" mark --flow-dir "$FLOW_DIR" --seq <seq> --status addressed --by <receipt-path>
       ```
       Then set `redo_archive: null`, as redo step 8 does after an OK.
-   5. **State.** Leave `failures[STEP]` untouched. Clear `stop_source[STEP]` and `stop_reason[STEP]`. Set `status: running`. Extract the step's required values from the receipt as the OK branch does (`plan_path` from `FINAL_PLAN_PATH`; `review_dir` from `REVIEW_DIR`, with the `.claude/github-cache.json` repoint for review). `WRITE-STATE`.
+   5. **State.** Leave `failures[STEP]` untouched. Clear `stop_source[STEP]` and `stop_reason[STEP]`. Set `status: running`. Extract the step's required values from the receipt as the OK branch does (`plan_path` from `FINAL_PLAN_PATH`; `review_dir` from `REVIEW_DIR`, with the `.claude/github-cache.json` repoint for review). Run **Hand-finished coverage** (implement and fix only). `WRITE-STATE`.
    6. **Continue.** Run the "Step gate" when `flags.step_gates` is set, with the digest prefixed by the line `accepted, not audited: <class> — <reason>`. Otherwise advance `STEP` and restart the loop at 1, exactly as the OK branch's tail does. The telemetry stage stays closed as `failure`, which is how loop step 5 closed it. No `command-end` is issued, because the flow continues.
 
    **Post-escalation menu** (after an escalated Sonnet retry fails): only **Take over**, **Accept and continue** (when 3c says yes), and **Abort** are offered, plus **Keep previous attempt** when the failed attempt is a redo with a complete archive; no further plain `Retry` or `Retry with sonnet`. The escalation-once limit is binding at this point. Accept and continue is the same human-only procedure as above.
@@ -2169,7 +2192,7 @@ Artifact check: `REVIEW_DIR` files and checkpoints (script).
 **fix.** The Deps precondition runs before the spawn (when the step is not skipped). Skipped (log `skipped`, no stage opened) when `critical`, `high`, `medium`, and `low`
 are all `0`. Otherwise `/implement-with-haiku <REVIEW_DIR>/claude-action-plan.md` with step name
 `fix` and receipt `05-fix.md`.
-On OK, run the fix-audit coverage step: `python3 "$HOME/.claude/scripts/flow-verify-receipt.py" --step fix --coverage --plan <PLAN_PATH or <REVIEW_DIR>/claude-action-plan.md> --receipt "${FLOW_DIR}/steps/05-fix.md" --repo "<WORKTREE>" --branch "<BRANCH>" --base "<bases[fix]>" --flow-dir "${FLOW_DIR}" --coverage-out "${FLOW_DIR}/steps/05-fix.coverage.txt" --evidence-out "${FLOW_DIR}/steps/05-fix.evidence.json"` (the same coverage mode reader as the audit's coverage verifier above, with the fix artifact paths). The coverage table is written to the coverage file, and the frozen evidence artifact (changed files, hunks, line counts, commits, and resolved paths with ranges per Doing-it row) is written to the evidence file. Both STUB sites (fix step at L~1023 "superseded before attempt" and L~1224 "superseded before audit") overwrite the evidence file with `{"format":1,"available":false,"reason":"superseded"}` so a superseded attempt's evidence is never read. A Fix now re-run also writes a fresh artifact. These files are read by `check_assess` rule 5 (assess stage) to verify unknown rows.
+On OK, run the fix-audit coverage step: `python3 "$HOME/.claude/scripts/flow-verify-receipt.py" --step fix --coverage --plan <PLAN_PATH or <REVIEW_DIR>/claude-action-plan.md> --receipt "${FLOW_DIR}/steps/05-fix.md" --repo "<WORKTREE>" --branch "<BRANCH>" --base "<bases[fix]>" --flow-dir "${FLOW_DIR}" --coverage-out "${FLOW_DIR}/steps/05-fix.coverage.txt" --evidence-out "${FLOW_DIR}/steps/05-fix.evidence.json"` (the same coverage mode reader as the audit's coverage verifier above, with the fix artifact paths). The coverage table is written to the coverage file, and the frozen evidence artifact (changed files, hunks, line counts, commits, and resolved paths with ranges per Doing-it row) is written to the evidence file. Both STUB sites (fix step at L~1023 "superseded before attempt" and L~1224 "superseded before audit") overwrite the evidence file with `{"format":1,"available":false,"reason":"superseded"}` so a superseded attempt's evidence is never read. A Fix now re-run also writes a fresh artifact. These files are read by `check_assess` rule 5 (assess stage) to verify unknown rows. A taken-over or accepted fix has no OK, so its coverage and evidence come from **Hand-finished coverage** instead.
 Artifact check: ≥1 new commit since `bases.fix`, unless the review's `claude-action-plan.md` has no *Doing it* items (script, `--review-dir`). If it still fails on a legitimate no-op, the stop text names `--from verify` as the way forward.
 
 **verify.** The Deps precondition runs before the spawn, and again before a re-run after an auto-rebase. Resolve the check command by running:
