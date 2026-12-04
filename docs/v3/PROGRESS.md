@@ -395,17 +395,19 @@ If this session restarts: read this file first, then continue from the first uni
     removing those is the human's call.
 56. **A turn-cap stop continues while it makes progress; a stronger model answers only a no-progress
     turn cap or a `partial` status (2026-12-03, #612; amends decisions 12 and 29; cites ADR-0004).**
-    Decision 12 escalated once on any shortfall. ADR-0004's 2026-10-16 implementer amendment describes a
-    dormant `/expert-flow` path: it would re-run a step once on Sonnet if turn exhaustion did not cause the
-    failure, since a stronger model answers a capability shortfall, not a lack of turns. Its automatic path
-    is dormant until a turns source exists. Decision 56 adopts that same cause-based logic for flow3's
-    `heal.write_call`; it is decision 56's own extension, and ADR-0004 does not mandate it. `heal.write_call`
+    Decision 12 escalated once on any shortfall. ADR-0004's 2026-10-16 implementer amendment covers a
+    single-unit implement/fix shortfall, is never automatic for multi-unit runs, and rests on the rationale
+    that the task exceeds what Haiku can reliably do. It describes a dormant `/expert-flow` path: it would
+    re-run that single unit once on Sonnet if turn exhaustion did not cause the failure. Its automatic path
+    is dormant until a turns source exists. We read that rationale as meaning a stronger model answers a
+    capability shortfall, not a lack of turns; this is decision 56's reading, not ADR text. Decision 56
+    adopts that same cause-based logic for flow3's `heal.write_call`; it is decision 56's own extension,
+    and ADR-0004 does not mandate it. `heal.write_call`
     now routes a shortfall by its cause:
     - A turn-cap stop that committed new in-bounds work continues on the same model, up to
       `SHORTFALL_CONTINUATIONS` (3), within `budget.hard_usd`.
-    - A turn-cap stop with no progress, or a self-reported `partial`, escalates once to the stronger
-      model; continuations after an escalation stay on that model. It escalates at most once, and only for
-      a no-progress turn cap or a `partial` status.
+    - Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial`
+      status; continuations after an escalation stay on that model.
     - If the continuations run out while each attempt is still making progress, the stage stops with
       `unit-shortfall` and does not escalate.
     - When every file in the unit is present (`heal.allowed_status`), the stage verifies instead of

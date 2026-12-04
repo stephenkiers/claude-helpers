@@ -156,9 +156,10 @@ def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[s
 def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequence[str], message: str,
                done_when: Optional[Callable[[], bool]] = None) -> CallResult
     # writing call with the path rule and commit. A turn-cap stop that committed in-bounds work continues on
-    # the same model (up to SHORTFALL_CONTINUATIONS, within hard_usd). It escalates at most once, and only for
-    # a no-progress turn cap or a `partial` status; `blocked` is never retried. A turn-cap stop with progress whose continuations are used
-    # up stops `unit-shortfall` without escalating. `done_when` is called only after a turn-cap stop and only
+    # the same model (up to SHORTFALL_CONTINUATIONS, within hard_usd). Escalates to the stronger model at most
+    # once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on
+    # that model. `blocked` is never retried. A turn-cap stop with progress whose continuations are used up
+    # stops `unit-shortfall` without escalating. `done_when` is called only after a turn-cap stop and only
     # after that attempt's partial work is committed. It must judge HEAD (not the working tree) and must not
     # raise. A directory or glob unit never satisfies it. When it is true the call returns for the stage to
     # verify. See PROGRESS decision 53.
