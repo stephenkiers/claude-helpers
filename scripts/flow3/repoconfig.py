@@ -807,11 +807,17 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     return DoctorReport(ok, tuple(lines))
 
 
+def git_ls_files(wt: Path) -> List[str]:
+    """The tracked files of the checkout at `wt`, relative to its root, in git's order."""
+    return [line for line in gitops.git(["ls-files"], wt).splitlines() if line]
+
+
 def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
     """
     Run the `check.tests` command saved for `pattern` once on a throwaway worktree of the base, after
-    install (if set). Never runs check.fast or check.full and never writes doctor.json. Stops at the
-    first failure.
+    install (if set), with {files}/{names} filled with the first base file matching `pattern`. When no
+    base file matches, the test run is skipped and noted. Never runs check.fast or check.full and never
+    writes doctor.json. Stops at the first failure.
     """
     lines: List[str] = []
     try:
@@ -838,7 +844,13 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
         steps: List[Tuple[str, str, str]] = []
         if cfg.install:
             steps.append(("install", cfg.install, "install"))
-        steps.append(("tests", fill_tests_command(command, wt, []), "tests"))
+        # Run the command on one real base file that matches the pattern, so only that spec runs. With no
+        # such file there is nothing to measure: the run is skipped, not sent to the whole suite.
+        sample = next((f for f in git_ls_files(wt) if gitops.match_any(f, [pattern])), None)
+        if sample is None:
+            lines.append("skip tests: no file on the base matches %s, so `%s` was not run" % (pattern, command))
+        else:
+            steps.append(("tests", fill_tests_command(command, wt, [sample]), "tests"))
         for mode, step_command, label in steps:
             res = checks.run(step_command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"))
             if res.ok:
