@@ -29,10 +29,9 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 from flow3_fake_claude import generate  # noqa: E402
 
-from scripts.flow3 import comments, context, heal, questions, repoconfig, runner, schemas  # noqa: E402
+from scripts.flow3 import comments, context, heal, plan_interfaces, questions, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.provider import IssueComment, ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.steps import work  # noqa: E402
 from scripts.flow3.types import Answer, FlowStop  # noqa: E402
 
 heal._sleep = lambda s: None  # type: ignore[assignment]
@@ -354,7 +353,8 @@ h.test_result("T8: the plan's interfaces gain one entry marked with the stage an
               len(after) == before + 1 and len(added) == 1 and added[0]["addendum"].get("stage") == "spec_tests"
               and added[0]["addendum"].get("question_id") == "Q1", repr(after))
 h.test_result("T8: interfaces_text shows where the entry was added",
-              MARK in work.interfaces_text(work.plan_of(ctx)), work.interfaces_text(work.plan_of(ctx)))
+              MARK in plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
+              plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)))
 
 # ---- T9: accepting with changes ------------------------------------------------------------------
 
