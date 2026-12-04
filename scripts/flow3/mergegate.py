@@ -2,7 +2,8 @@
 The merge gate (PLAN.md section 7.8): the screen the human sees, and the merge stage that runs after
 the human chose merge.
 
-The merge runs under a per-repo lock so merges happen one at a time. Base is merged into the branch,
+The merge runs in the repo's shared merge line (merge_line, under <git-common-dir>/merge-queue) so merges
+happen one at a time. Base is merged into the branch,
 never rebased, so there is no force push anywhere. The exact tree that will merge gets the full check;
 the provider's own report, not a command's exit code, says whether it merged.
 """
@@ -226,30 +227,38 @@ def _who(info: Dict[str, Any]) -> str:
 @contextlib.contextmanager
 def _line(ctx: Ctx) -> Iterator[Tuple[Path, merge_line.Turn]]:
     """Hold the shared merge line for this repo for the whole merge stage. Waits are bounded by LOCK_WAIT_SECS."""
-    state_dir = merge_line.state_dir_for(ctx.repo_root)
+    try:
+        state_dir = merge_line.state_dir_for(ctx.repo_root)
+    except RuntimeError as exc:
+        raise FlowStop("merge", "the repo root %s is not a git repository, so the merge line cannot be taken"
+                       % ctx.repo_root) from exc
     pr = int(ctx.flow.get("pr") or ctx.flow.data("ship").get("pr") or 0)
     branch = str(ctx.flow.get("branch"))
     waited = 0.0
     journaled = False
+    start = time.monotonic()
 
     def sleep(secs: float) -> None:
         nonlocal waited
         _sleep(secs)
         waited += secs
 
-    clock = lambda: waited  # noqa: E731
+    def clock() -> float:
+        # The deadline is the larger of the summed poll sleeps (so tests can patch _sleep to a no-op and
+        # still reach it) and the real elapsed time (which also counts scans and alloc.lock waits).
+        return max(waited, time.monotonic() - start)
 
     def on_wait(ahead: Dict[str, Any], _waited: float) -> None:
         nonlocal journaled
         if journaled:
             return
         journaled = True
-        record.journal(ctx.flow, "Waiting for the merge lock held by %s (pid %s)."
+        record.journal(ctx.flow, "Waiting for the merge line held by %s (pid %s)."
                        % (_who(ahead), ahead.get("pid") or "unknown"))
 
     def on_reap(data: Dict[str, Any]) -> None:
         if data.get("pid"):
-            record.journal(ctx.flow, "Took over the merge lock from a dead process (pid %s, flow %s)."
+            record.journal(ctx.flow, "Took over the merge line from a dead process (pid %s, flow %s)."
                            % (data.get("pid"), data.get("flow")))
 
     with contextlib.ExitStack() as stack:
@@ -264,10 +273,17 @@ def _line(ctx: Ctx) -> Iterator[Tuple[Path, merge_line.Turn]]:
                            evidence=str(state_dir / "tickets"),
                            tried=["waited %d s for the merge line" % int(exc.waited_secs)]) from exc
         except merge_line.LineReentry as exc:
-            raise FlowStop("merge", "the merge line is already held by this process") from exc
-        except RuntimeError as exc:
+            raise FlowStop("merge",
+                           "the merge line is already held by this process (CLAUDE_MERGE_LINE_HELD is set); "
+                           "if no merge is running, unset it or run from a fresh shell",
+                           evidence=str(state_dir),
+                           tried=["entered the merge line on %s while this process already held it" % state_dir]
+                           ) from exc
+        except merge_line.DuplicateTicket as exc:
             raise FlowStop("merge-contended",
-                           "PR #%d is already in the merge line (another merge of it is running)" % pr) from exc
+                           "PR #%d is already in the merge line (another merge of it is running)" % pr,
+                           evidence=str(state_dir / "tickets"),
+                           tried=["refused a second ticket for PR #%d" % pr]) from exc
         yield state_dir, turn
 
 
@@ -415,7 +431,8 @@ def run(ctx: Ctx) -> StageResult:
         except (gitops.GitError, OSError):
             pass
         if not resumed:
-            # D5 (base-verified-when = always): the attempt that merged saw base unmoved, so this base is verified.
+            # Record the new main sha as base-verified: this flow's full check passed on the tip that merged;
+            # see ADR-0021, 2026-12-03 amendment.
             if merged_sha:
                 try:
                     merge_line.record_base_verified(state_dir, merged_sha, {

@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .fsutil import atomic_write_text, read_json_object
 from .git import abs_git_common_dir
@@ -31,7 +31,7 @@ from .git import abs_git_common_dir
 POLL_SLEEP_INTERVAL = 1.0  # Poll for lower tickets and PR convergence once per second
 HELD_ENV = "CLAUDE_MERGE_LINE_HELD"  # Set to the held state_dir while a process holds the line
 
-_SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
 class LineTimeout(Exception):
@@ -45,6 +45,15 @@ class LineTimeout(Exception):
 
 class LineReentry(Exception):
     """hold() was entered on a state_dir this process already holds (nested entry)."""
+
+
+class DuplicateTicket(RuntimeError):
+    """A live ticket already names this PR, so acquire_ticket refuses a second entry. Subclasses RuntimeError."""
+
+    def __init__(self, pr: int, ticket: int) -> None:
+        super().__init__(f"PR {pr} already enqueued (ticket {ticket})")
+        self.pr = pr
+        self.ticket = ticket
 
 
 @dataclass(frozen=True)
@@ -78,15 +87,27 @@ def ensure_dirs(state_dir: Path) -> None:
         (state_dir / name).mkdir(mode=0o700, exist_ok=True)
 
 
-def _reap(ticket_file: Path, on_reap: Optional[Callable[[Dict[str, Any]], None]]) -> None:
-    """Call on_reap with a dead ticket's metadata before it is unlinked. Unreadable JSON is {}; callback errors are ignored."""
-    if on_reap is None:
-        return
+def _reap(ticket_file: Path, dead: List[Dict[str, Any]]) -> None:
+    """
+    Under alloc.lock: read a dead ticket's metadata into dead, before the caller unlinks it.
+
+    The callback is not run here. _run_on_reap runs it after alloc.lock is released. Unreadable JSON is {}.
+    """
     try:
-        data = read_json_object(ticket_file) or {}
-        on_reap(data)
+        dead.append(read_json_object(ticket_file) or {})
     except Exception:
         pass
+
+
+def _run_on_reap(dead: List[Dict[str, Any]], on_reap: Optional[Callable[[Dict[str, Any]], None]]) -> None:
+    """Call on_reap for each collected dead ticket, outside alloc.lock. Callback errors are ignored."""
+    if on_reap is None:
+        return
+    for data in dead:
+        try:
+            on_reap(data)
+        except Exception:
+            pass
 
 
 def acquire_ticket(
@@ -115,9 +136,13 @@ def acquire_ticket(
     - flock(LOCK_EX)
     - Release alloc.lock and return
 
-    on_reap, when given, is called with each dead ticket's metadata before it is unlinked.
+    on_reap, when given, is called with each dead ticket's metadata before it is unlinked; it runs
+    after alloc.lock is released.
+
+    Raises DuplicateTicket (a RuntimeError) when a live ticket already names pr.
     """
     tickets_dir = state_dir / "tickets"
+    dead: List[Dict[str, Any]] = []
 
     alloc_lock_fd = os.open(str(alloc_lock_path), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
     try:
@@ -139,7 +164,7 @@ def acquire_ticket(
                         fcntl.flock(ticket_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         # Ticket is dead, unlock and close
                         fcntl.flock(ticket_fd, fcntl.LOCK_UN)
-                        _reap(ticket_file, on_reap)
+                        _reap(ticket_file, dead)
                         ticket_file.unlink(missing_ok=True)
                     except BlockingIOError:
                         # Ticket is live
@@ -163,7 +188,7 @@ def acquire_ticket(
                     with open(ticket_path) as f:
                         data = json.load(f)
                         if data.get("pr") == pr:
-                            raise RuntimeError(f"PR {pr} already enqueued (ticket {ticket_num})")
+                            raise DuplicateTicket(pr, ticket_num)
                 except (json.JSONDecodeError, OSError):
                     pass
 
@@ -177,15 +202,20 @@ def acquire_ticket(
             os.O_CREAT | os.O_WRONLY | os.O_EXCL | os.O_CLOEXEC,
             0o600
         )
+        try:
+            # Write ticket metadata
+            ticket_data: Dict[str, Any] = asdict(Ticket(pr=pr, branch=branch, worktree=worktree, enqueued_at=time.time()))
+            if metadata:
+                ticket_data.update(metadata)
+            os.write(ticket_fd, json.dumps(ticket_data).encode())
 
-        # Write ticket metadata
-        ticket_data: Dict[str, Any] = asdict(Ticket(pr=pr, branch=branch, worktree=worktree, enqueued_at=time.time()))
-        if metadata:
-            ticket_data.update(metadata)
-        os.write(ticket_fd, json.dumps(ticket_data).encode())
-
-        # flock(LOCK_EX) the ticket
-        fcntl.flock(ticket_fd, fcntl.LOCK_EX)
+            # flock(LOCK_EX) the ticket
+            fcntl.flock(ticket_fd, fcntl.LOCK_EX)
+        except BaseException:
+            # Do not leave an empty, unlocked ticket behind or leak its fd
+            os.close(ticket_fd)
+            ticket_path.unlink(missing_ok=True)
+            raise
 
         return next_num, ticket_fd
 
@@ -196,6 +226,7 @@ def acquire_ticket(
         except OSError:
             pass
         os.close(alloc_lock_fd)
+        _run_on_reap(dead, on_reap)
 
 
 def wait_turn(
@@ -217,13 +248,15 @@ def wait_turn(
     Poll about once a second. Under alloc.lock, probe and unlink dead lower tickets.
     Once no live lower ticket remains, block on flock(merge.lock, LOCK_EX).
 
-    With max_wait_secs unset, this is the unbounded path and returns the merge_lock_fd
-    after the blocking acquire.
+    poll_secs and sleep govern the poll interval on both paths.
+
+    With max_wait_secs unset, this is the unbounded path: it polls with sleep(poll_secs) until
+    no live lower ticket remains, then blocks on merge.lock and returns the merge_lock_fd.
 
     With max_wait_secs set, the wait polls merge.lock with LOCK_NB. On success it keeps
     that lock and returns the fd. Before each sleep it calls on_wait(ahead, waited). Once
     clock() - start >= max_wait_secs it closes merge.lock and raises LineTimeout. Any
-    exception closes merge.lock before propagating. The deadline bounds the wait only.
+    exception closes merge.lock before propagating, on both paths. The deadline bounds the wait only.
     """
     tickets_dir = state_dir / "tickets"
 
@@ -240,6 +273,7 @@ def wait_turn(
             # Check for lower live tickets
             ahead: Dict[str, Any] = {}
             ahead_num = 0
+            dead: List[Dict[str, Any]] = []
             alloc_lock_fd = os.open(str(alloc_lock_path), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
             try:
                 fcntl.flock(alloc_lock_fd, fcntl.LOCK_EX)
@@ -265,7 +299,7 @@ def wait_turn(
                             try:
                                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                                 fcntl.flock(fd, fcntl.LOCK_UN)
-                                _reap(ticket_file, on_reap)
+                                _reap(ticket_file, dead)
                                 ticket_file.unlink(missing_ok=True)
                             except BlockingIOError:
                                 if not has_lower_live:
@@ -299,9 +333,10 @@ def wait_turn(
                 pass
             finally:
                 os.close(alloc_lock_fd)
+                _run_on_reap(dead, on_reap)
 
             if max_wait_secs is None:
-                time.sleep(POLL_SLEEP_INTERVAL)
+                sleep(poll_secs)
             else:
                 waited = clock() - start
                 if waited >= max_wait_secs:
@@ -315,11 +350,10 @@ def wait_turn(
                     on_wait(ahead, waited)
                 sleep(poll_secs)
     except BaseException:
-        if max_wait_secs is not None:
-            try:
-                os.close(merge_lock_fd)
-            except OSError:
-                pass
+        try:
+            os.close(merge_lock_fd)
+        except OSError:
+            pass
         raise
 
     if max_wait_secs is not None:
@@ -400,10 +434,18 @@ def hold(
     """
     Take a ticket, wait for the line, and yield a Turn while holding merge.lock.
 
-    Raises LineReentry at once if this process already holds the line on state_dir.
+    Raises:
+        DuplicateTicket (a RuntimeError; a live ticket already exists for pr),
+        LineTimeout (max_wait_secs elapsed while waiting),
+        LineReentry (this process already holds the line on state_dir).
     max_wait_secs bounds only the wait; once the line is held there is no limit.
     On every exit the ticket, the ticket fd and the merge-lock fd are released. A release
     error is printed to stderr and never replaces an exception already propagating.
+
+    Per process, not per thread: the re-entry guard is the process-global os.environ[HELD_ENV].
+    hold() is single-thread-per-process; a second thread on the same line is refused with
+    LineReentry, not queued. Child processes inherit the marker, so a child that calls hold()
+    on the same state_dir is refused too.
     """
     marker = str(state_dir.resolve())
     if os.environ.get(HELD_ENV) == marker:
@@ -432,7 +474,7 @@ def hold(
             skip_dup_when_nonpositive=True,
             on_reap=on_reap,
         )
-        # If wait_turn raises, merge_fd stays -1 and the finally below releases the ticket.
+        # If wait_turn raises, it has already closed merge.lock; merge_fd stays -1 and the finally below releases the ticket.
         merge_fd = wait_turn(
             state_dir,
             alloc_lock_path,
@@ -469,9 +511,11 @@ def record_base_verified(state_dir: Path, sha: str, info: Dict[str, Any]) -> Non
 
     The file is written atomically. The queue only checks that the file exists
     (merge_queue near l1110 and l1901), so the content is free-form: the JSON of info plus 'by'.
+    sha is lowercased first, so marker files are always lowercase.
     Raises ValueError unless sha is 40 hex characters.
     """
-    if not _SHA_RE.fullmatch(sha or ""):
+    sha = (sha or "").lower()
+    if not _SHA_RE.fullmatch(sha):
         raise ValueError(f"base sha must be 40 hex characters, got {sha!r}")
     directory = state_dir / "base-verified"
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)

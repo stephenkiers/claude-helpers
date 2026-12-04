@@ -6,6 +6,7 @@ Ports the deterministic merge logic from /merge-and-cleanup into a plan/apply pa
 - apply_merge: execute the 3-path merge gate and write cache
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -511,15 +512,21 @@ def _merge_line_turn(plan: MergePlan) -> Any:
 
 
 def _behind_base(target_worktree: Path) -> Optional[str]:
-    """None when origin/<base> is an ancestor of HEAD after a fresh fetch; otherwise the refusal message (D4)."""
-    if _base_ancestor_fresh(target_worktree):
-        return None
-    base, _ = git.get_default_branch(cwd=target_worktree)
+    """
+    None when origin/<base> is an ancestor of HEAD after a fresh fetch. Otherwise the refusal message.
+
+    A failed fetch and a branch behind the base get different advice. See ADR-0021, 2026-12-03 amendment.
+    """
+    base, err = git.get_default_branch(cwd=target_worktree)
     base_name = base or "base"
-    return (
-        f"branch is behind origin/{base_name} or the base could not be fetched; "
-        "merge the base in, push, and run the merge again"
-    )
+    if err or not base or not _fetch_base(target_worktree, base):
+        return f"could not fetch origin/{base_name}; check network/remote access and re-run"
+    try:
+        if git.is_ancestor(f"origin/{base}", "HEAD", cwd=target_worktree):
+            return None
+    except Exception:
+        pass
+    return f"branch is behind origin/{base_name}; merge the base in, push, and run the merge again"
 
 
 def _head_sha(target_worktree: Path) -> str:
@@ -545,13 +552,15 @@ def apply_merge(plan_json: str, cwd: Optional[Path] = None) -> Tuple[MergeResult
     0. Refuse cheaply if the per-worktree merge lock (already merged) exists (see merge_lock_path).
     1. Take the shared merge line (merge_line.hold, kind 'direct', keyed by the repo path). A line
        timeout or a duplicate-PR refusal returns an error and runs no fetch and no check.
-    2. Fetch and refuse if origin/<base> is not an ancestor of HEAD, or the fetch fails (D4).
+    2. Fetch and refuse if origin/<base> is not an ancestor of HEAD, or the fetch fails (see ADR-0021, 2026-12-03 amendment).
     3. Run the full check once at gate priority (_run_merge_gate_checks with base_fresh=True).
     4. Create the per-worktree merge lock file.
     5. Path 1: 'just merge' (if recipe exists).
     6. Path 2/3: gh pr merge --squash --match-head-commit <checked HEAD>, when no 'just merge' ran. Path 2
        when the full check resolved and passed; Path 3 (no gate, with warning marker) when none resolves.
     The line is released on every exit of the with block, KeyboardInterrupt included.
+    Raises (inside the function, handled): DuplicateTicket from merge_line.hold is returned as a refusal; a
+    RuntimeError from the body propagates to the caller's error handling.
 
     Note: 'just merge' (Path 1) and the check command resolved for the gate are deliberately
     NOT routed through mutations.check_mutation_allowed() — they're already-trusted,
@@ -595,96 +604,96 @@ def apply_merge(plan_json: str, cwd: Optional[Path] = None) -> Tuple[MergeResult
             return result, result.error
 
         # The direct route takes the shared merge line first, then does everything else inside it. Inside the
-        # line: refuse a branch behind origin/<base> (D4), run the full check once at gate priority, then merge
-        # pinned to the HEAD that was checked. The line is released on every exit, including KeyboardInterrupt.
-        # Nothing has merged before the lock file is created, so a refusal before that point needs no cleanup.
-        try:
-            with _merge_line_turn(plan):
-                behind = _behind_base(Path(plan.target_worktree))
-                if behind:
-                    result.error = Unknown(behind)
-                    return result, result.error
-
-                check_success, gate_applied, check_detail = _run_merge_gate_checks(
-                    Path(plan.target_worktree), base_fresh=True
+        # line: refuse a branch behind origin/<base> (see ADR-0021, 2026-12-03 amendment), run the full check once
+        # at gate priority, then merge pinned to the HEAD that was checked. The line is released on every exit,
+        # including KeyboardInterrupt. Nothing has merged before the lock file is created, so a refusal before
+        # that point needs no cleanup.
+        with contextlib.ExitStack() as line:
+            # Only entering the line is covered by the refusal handlers. A RuntimeError from the body propagates.
+            try:
+                line.enter_context(_merge_line_turn(plan))
+            except merge_line.LineTimeout as e:
+                ahead = e.ahead or {}
+                ahead_desc = (
+                    f"PR {ahead.get('pr', '?')} (branch {ahead.get('branch', '?')})" if ahead else "an unknown ticket"
                 )
-                if not check_success:
-                    if check_detail:
-                        result.error = Unknown(f"Merge gate check failed: {check_detail}")
-                    else:
-                        result.error = Unknown("Merge gate check failed")
-                    return result, result.error
+                result.error = Unknown(f"merge line busy for {int(e.waited_secs)} s behind {ahead_desc}")
+                return result, result.error
+            except merge_line.LineReentry as e:
+                result.error = Unknown(f"merge line already held by this process: {e}")
+                return result, result.error
+            except merge_line.DuplicateTicket:
+                result.error = Unknown(f"PR #{plan.pr_number} is already in the merge line")
+                return result, result.error
 
-                head = _head_sha(Path(plan.target_worktree))
+            behind = _behind_base(Path(plan.target_worktree))
+            if behind:
+                result.error = Unknown(behind)
+                return result, result.error
 
-                try:
-                    lock_file.parent.mkdir(parents=True, exist_ok=True)
-                    os.chmod(lock_file.parent, 0o700)
-                    lock_content = f"PR #{plan.pr_number} locked by merge-and-cleanup at {time.time()}\n"
-                    lock_fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                    try:
-                        os.write(lock_fd, lock_content.encode())
-                    finally:
-                        os.close(lock_fd)
-                except FileExistsError:
-                    result.error = _merge_lock_exists_error(lock_file)
-                    return result, result.error
-                except OSError as e:
-                    result.error = Unknown(f"Failed to create lock file: {e}")
-                    return result, result.error
-
-                merge_gate_used = ""
-                merge_succeeded = False
-
-                if _check_just_merge(plan.target_worktree):
-                    success, detail = _run_just_merge(plan.target_worktree)
-                    if success:
-                        merge_gate_used = "just merge"
-                        merge_succeeded = True
-                    else:
-                        result.error = Unknown(f"'just merge' failed: {detail}")
-                        _release_lock_if_still_open(lock_file, plan, effective_cwd)
-                        return result, result.error
-
-                if not merge_succeeded:
-                    if gate_applied:
-                        merge_gate_used = _resolved_check_label(Path(plan.target_worktree))
-                    else:
-                        merge_gate_used = "gh pr merge (no gate)"
-                    success, detail = _run_gh_pr_merge(plan.pr_number, effective_cwd, head)
-                    if success:
-                        merge_succeeded = True
-                    else:
-                        result.error = Unknown(f"gh pr merge failed: {detail}")
-                        _release_lock_if_still_open(lock_file, plan, effective_cwd)
-                        return result, result.error
-
-                if merge_succeeded:
-                    cache_success, cache_err = _write_merge_cache(Path(plan.target_worktree))
-                    if not cache_success:
-                        result.cache_write_failed = str(cache_err) if cache_err else "unknown cache write failure"
-                    result.success = True
-                    result.pr_merged = True
-                    result.merge_gate_used = merge_gate_used
-
-                return result, None
-
-        except merge_line.LineTimeout as e:
-            ahead = e.ahead or {}
-            ahead_desc = (
-                f"PR {ahead.get('pr', '?')} (branch {ahead.get('branch', '?')})" if ahead else "an unknown ticket"
+            check_success, gate_applied, check_detail = _run_merge_gate_checks(
+                Path(plan.target_worktree), base_fresh=True
             )
-            result.error = Unknown(f"merge line busy for {int(e.waited_secs)} s behind {ahead_desc}")
-            return result, result.error
-        except merge_line.LineReentry as e:
-            result.error = Unknown(f"merge line already held by this process: {e}")
-            return result, result.error
-        except RuntimeError as e:
-            # acquire_ticket raises RuntimeError for a PR that already has a live ticket; anything else propagates.
-            if "already enqueued" not in str(e):
-                raise
-            result.error = Unknown(f"PR #{plan.pr_number} is already in the merge line")
-            return result, result.error
+            if not check_success:
+                if check_detail:
+                    result.error = Unknown(f"Merge gate check failed: {check_detail}")
+                else:
+                    result.error = Unknown("Merge gate check failed")
+                return result, result.error
+
+            head = _head_sha(Path(plan.target_worktree))
+
+            try:
+                lock_file.parent.mkdir(parents=True, exist_ok=True)
+                os.chmod(lock_file.parent, 0o700)
+                lock_content = f"PR #{plan.pr_number} locked by merge-and-cleanup at {time.time()}\n"
+                lock_fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                try:
+                    os.write(lock_fd, lock_content.encode())
+                finally:
+                    os.close(lock_fd)
+            except FileExistsError:
+                result.error = _merge_lock_exists_error(lock_file)
+                return result, result.error
+            except OSError as e:
+                result.error = Unknown(f"Failed to create lock file: {e}")
+                return result, result.error
+
+            merge_gate_used = ""
+            merge_succeeded = False
+
+            if _check_just_merge(plan.target_worktree):
+                success, detail = _run_just_merge(plan.target_worktree)
+                if success:
+                    merge_gate_used = "just merge"
+                    merge_succeeded = True
+                else:
+                    result.error = Unknown(f"'just merge' failed: {detail}")
+                    _release_lock_if_still_open(lock_file, plan, effective_cwd)
+                    return result, result.error
+
+            if not merge_succeeded:
+                if gate_applied:
+                    merge_gate_used = _resolved_check_label(Path(plan.target_worktree))
+                else:
+                    merge_gate_used = "gh pr merge (no gate)"
+                success, detail = _run_gh_pr_merge(plan.pr_number, effective_cwd, head)
+                if success:
+                    merge_succeeded = True
+                else:
+                    result.error = Unknown(f"gh pr merge failed: {detail}")
+                    _release_lock_if_still_open(lock_file, plan, effective_cwd)
+                    return result, result.error
+
+            if merge_succeeded:
+                cache_success, cache_err = _write_merge_cache(Path(plan.target_worktree))
+                if not cache_success:
+                    result.cache_write_failed = str(cache_err) if cache_err else "unknown cache write failure"
+                result.success = True
+                result.pr_merged = True
+                result.merge_gate_used = merge_gate_used
+
+            return result, None
 
     except json.JSONDecodeError as e:
         return MergeResult(success=False, error=Unknown(f"Invalid plan JSON: {e}")), None
@@ -902,6 +911,16 @@ def _base_ancestor_fresh(target_worktree: Path) -> bool:
     base, err = git.get_default_branch(cwd=target_worktree)
     if err or not base:
         return False
+    if not _fetch_base(target_worktree, base):
+        return False
+    try:
+        return git.is_ancestor(f"origin/{base}", "HEAD", cwd=target_worktree)
+    except Exception:
+        return False
+
+
+def _fetch_base(target_worktree: Path, base: str) -> bool:
+    """True when the fetch of origin/<base> succeeds."""
     try:
         git.run_git_command(
             ["fetch", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}"],
@@ -909,10 +928,7 @@ def _base_ancestor_fresh(target_worktree: Path) -> bool:
         )
     except Exception:
         return False
-    try:
-        return git.is_ancestor(f"origin/{base}", "HEAD", cwd=target_worktree)
-    except Exception:
-        return False
+    return True
 
 
 def _resolved_check_label(target_worktree: Path) -> str:
@@ -963,7 +979,7 @@ def _run_merge_gate_checks(target_worktree: Path, base_fresh: Optional[bool] = N
     Run the full check gate before a merge (the only merge gate; a minimum check never satisfies it).
 
     The command resolves through resolve_check_detail (project.yaml, repo-cache, package.json, then
-    the justfile check recipe), so a repo without a repo-cache is still gated (#387). A malformed
+    the justfile check recipe), so a repo without a repo-cache is still gated. A malformed
     repo-cache.json fails closed. The gate runs through checks.validate(mode="full") with the main
     worktree, and under the timeout resolve_check_timeout reports for it, so the command and timeout
     the gate reports are the ones that ran. A stored full record for this tree is reused only when

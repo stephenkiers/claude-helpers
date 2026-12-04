@@ -577,7 +577,7 @@ After approval, `mergegate.py`:
 5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
-force-push. The shared helper reaps a dead holder's ticket. After a merge, main is recorded as base-verified.
+force-push. The shared helper reaps a dead holder's ticket. After a merge this stage performed (not a resumed, already-merged PR), flow3 records the new main sha as base-verified, best effort: a failed write is journaled, not fatal.
 
 ## 8. The record, cost, and time
 
@@ -676,119 +676,8 @@ A flow is one process with its state on disk, so a fleet is thin:
 - The slash command `/flow3` is the comfortable front end to the inbox: it shows the cards, takes a
   typed or pasted spoken reply for one ticket or several at once, runs the interpretation, and hands
   the answers to the driver. It contains no flow logic.
-- Merges still happen one at a time under the per-repo lock, each tested on the tree that lands.
+- Merges still happen one at a time in the repo's shared merge line, each tested on the tree that lands.
 - The supervisor has two bounded auto-resume classes: a `limit` stop is resumed once after 15 minutes, and a
   `merge-contended` stop once after 2 minutes, each at most twice per ticket. It also sends `answered` to a parked ticket whose questions
   are all answered and that no driver picked up, after a 60 second grace period. See `EPIC.md`,
   `Self-healing`.
-
-## 11. Build order
-
-Each unit is written by a cheaper model, with tests, and accepted only after the orchestrator reads
-the diff and the tests pass. Units 1 to 4 are the spine; the rest hang off it.
-
-| # | Unit | Proves |
-|---|---|---|
-| 0 | Probes: parallel headless calls (4 at once), a forced `--max-turns` exhaustion, a schema mismatch, a call killed mid-run. Record the real result shapes in `docs/v3/probes.md`. | `heal.py` classifies from real shapes, not guesses |
-| 1 | `runner.py` + fake `claude` binary for tests (`FLOW3_CLAUDE_BIN`) | launch, parse, timeout, retry, limits, resume |
-| 2 | `state.py`, `driver.py` (pure transitions), `record.py`, `cli.py` skeleton | state machine tested without any model; the record is written from the first call |
-| 3 | `repoconfig.py`, `checks.py`, `gitops.py`, `provider.py` (`local` first), `init`, `doctor` | driver-owned facts; per-repo process |
-| 4 | `heal.py` | every row of the section 5 table, by test |
-| 5 | `questions.py`, `voice.py`, `principles.py` | resolver order, complete cards, spoken replies, decision log, suggest |
-| 6 | `steps/plan.py` + prompts | plan validation |
-| 7 | spec tests + `steps/implement.py` + prompts | protected paths, escalation, judge |
-| 8 | `steps/review.py` + prompts | sweep covers every review lens, promote, verify, triage |
-| 9 | `steps/fix.py`, `steps/ship.py`, `mergegate.py`, `provider.py` (`github`) | lock, pinned merge, retry on moved base |
-| 10 | `fleet.py`, inbox, `commands/flow3.md`, `flow3 why`, `flow3 principles init`, docs | fleet, the human surface |
-| 11 | End-to-end on a sandbox repo with real models (`local` provider) | section 13 |
-
-## 12. Last month's hard stops
-
-Measured over one month of v1 flow records across all repos (2026-10-25 to 2026-11-25). Failure rows
-are one distinct reason per flow and step, classified by rule; question splits are extrapolated from
-92 hand-labelled items. Treat the numbers as plus or minus ten points.
-
-### Failure stops (715 rows)
-
-| Cause | Share | What it was | In v3 |
-|---|---|---|---|
-| Machinery | 28% (200) | Malformed receipt lines, fidelity audit and ledger errors, checkpoint handles, unit-record anchors | **Gone by construction.** There are no receipts, audits, or unit records to get wrong. A bad structured output is the `schema` row: one resume with the error. |
-| Environment | 25% (178) | Branch behind base blocking the check, check timeout, skill or agent not registered, primary-checkout drift, cleanup failing after a merge | **Healed.** `base-stale` merges base in and re-checks. No skills or agent registry are involved in launching a step. Cleanup after a confirmed merge is retried and, if it still fails, reported as a warning on a finished flow, never as a failed one. |
-| Work failed | 17% (120) | Fix loop exhausted, implementer delivered part of a unit, final check not run | **Mostly healed.** The human took over two thirds of the time and usually just finished the code or rebased and retried; retry worked about 70% of the time when chosen. v3 does both itself: keep partial work, escalate the model, two fixer rounds. What survives is a real `check` or `implement` stop. |
-| Test-edit approval | 16% (113) | The plan required an existing test to change and the gate stopped to ask, or the anti-cheat gate refused the plan's own edit | **Mostly gone.** See the rule below. |
-| No reason recorded | 12% (86) | A failure counter with nothing written down | **Impossible.** A stop without class and reason cannot be constructed. |
-| Genuine | 3% (18) | Prerequisite ticket not merged, upstream release missing | Still a stop, with the reason. Dependencies named in the issue are checked in 7.1 before any model runs. |
-
-**Existing-test edits.** The plan lists the existing tests it expects to change and why. An edit that
-keeps or tightens what a test asserts (new cases, stricter expectations, renames, moved fixtures) is
-applied without asking and listed at the merge gate. An edit that removes a test or an assertion, or
-loosens an expectation, is a `risk` question that leads with what would no longer be proven. One
-judge call classifies each edit from the diff; when unsure it must say "weakens".
-
-### Questions (about 1,490 items in 766 batches; 69% came from planning)
-
-| Kind | Share | In v3 |
-|---|---|---|
-| Needed the human (product behaviour, privacy and retention, security posture, scope reach, data architecture) | 36% | Asked, batched, with context. |
-| A principle would have answered it | 53% | Resolver step 2, or step 3 when no principle exists yet. |
-| A checkable fact or a rubber-stamp confirmation | 7% | Resolver step 1. Settled from the repo, the ticket and comments, or the plan; otherwise a proposal card. |
-| Test-edit approvals and other | 4% | The rule above. |
-
-The human picked the recommended or first-listed option 75 to 85% of the time and explicitly
-overruled 8.5%. So taking the recommendation and reporting it, with overrule at the merge gate, would
-have matched roughly four answers in five.
-
-The principle themes that kept recurring, which seed `flow3 principles init` (the human edits or
-drops each one; none is assumed):
-
-1. **Docs follow code.** When code and an ADR or doc disagree, fix the doc in the same change unless
-   that changes direction.
-2. **Fix the sibling, ask about the rest.** Fix the same bug in a sibling in the same change.
-   Anything wider is a question for the human. Experts never decide scope themselves.
-3. **Fail closed.** Model absent as absent, not as empty. Validate strictly at boundaries.
-4. **Extend what exists.** Reuse the shared helper or module; enforce invariants at the lowest layer
-   (the type or the datastore); one source for a constant.
-5. **Tests prove behaviour.** Strengthened, never weakened; real evidence over throwaway proofs.
-6. **Bounded budgets.** Explicit timeouts and limits; say what is not safe to cancel.
-
-### Expected effect
-
-Machinery, no-reason, most environment, and most test-edit stops go away: roughly 70% of failure
-stops. Because a batch still stops if any one item needs the human, question batches fall by an
-estimated 35 to 50%, not by the 60% of items that are answerable. Overall, stops should fall by
-about half to two thirds. This is an estimate to test against real tickets, not a result.
-
-## 13. Done means
-
-- `just check` is green on the branch (lint, typecheck including `scripts/flow3`, full test suite).
-- Tests cover: every transition in `driver.py`; every row of the section 5 table; the resolver order;
-  no `Stop` without class and reason; protected-path enforcement; the merge lock and pinned merge
-  against the `local` provider; the review sweep including every `review`-context reviewer in the index.
-- One real end-to-end run on a sandbox repository (created under a temporary directory, `local`
-  provider, real models): a small ticket goes from issue text to merged on the sandbox's base, with
-  at least one question answered by a principle, one `assumed`, and one injected check failure healed.
-  The run's `events.jsonl` and a short transcript are saved under `docs/v3/e2e/`.
-- A fleet run on the sandbox: three tickets at once, one of them parked on a question while the others
-  proceed, answered with a free-text reply covering two questions and one direction, all three merged
-  one at a time.
-- A sandbox repo using `merge.method: command` merges correctly, and `flow3 doctor` rejects a repo
-  whose full check is red.
-- For the end-to-end run, `flow3 why` explains one decision from each source (human, principle,
-  assumed, fact).
-- `docs/v3/REPORT.md` says plainly what works, what was not verified, what was cut, and the first
-  things to try by hand.
-- Nothing pushed, no PR opened, nothing outside the worktree changed except flow state under
-  `~/.claude/flow3/` and temporary directories.
-- v1 and v2 are **not deleted** overnight, though their code may be reused, moved, or changed. REPORT
-  lists what v3 makes redundant, with line counts, so removal is one decision after the first real
-  ticket merges through v3.
-
-## 14. What the human should check in the morning
-
-1. Read `docs/v3/REPORT.md`.
-2. `just check`.
-3. In one real repo: `flow3 init`, `flow3 doctor`, `flow3 principles init`, then one small real ticket
-   with the `github` provider. Watch where it stops and whether the question cards are enough to
-   answer cold.
-4. Then a fleet of three small tickets.
-5. Compare the stops against section 12.
