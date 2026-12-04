@@ -222,7 +222,7 @@ mergegate.run(b.ctx)
 mergegate._sleep = lambda s: None  # type: ignore[assignment]
 h.test_result("waited once for the holder, then merged", waits == [mergegate.LOCK_POLL_SECS]
               and "x.txt" in b.main_files(), str(waits))
-h.test_result("the wait was journaled", "Waiting for the merge lock" in b.journal())
+h.test_result("the wait was journaled", "Waiting for the merge line" in b.journal())
 
 # -- 5. lock: bounded wait ends in merge-contended
 b = Box("g5")
@@ -246,7 +246,7 @@ ticket = state_dir_for(b.clone) / "tickets" / ("%012d" % 1)
 ticket.parent.mkdir(parents=True, exist_ok=True)
 ticket.write_text(json.dumps({"pid": dead.pid, "flow": "old-flow", "since": "2026-01-01T00:00:00+00:00"}))
 mergegate.run(b.ctx)
-h.test_result("takeover is journaled", "Took over the merge lock from a dead process" in b.journal()
+h.test_result("takeover is journaled", "Took over the merge line from a dead process" in b.journal()
               and "old-flow" in b.journal())
 h.test_result("merge proceeded after takeover", "x.txt" in b.main_files())
 

@@ -262,7 +262,7 @@ def _t13a() -> None:
     assert log, "flow3 never waited"
     assert seen.get("merged_early") is False
     assert res.kind == "done"
-    assert "Waiting for the merge lock" in b.journal(), b.journal()
+    assert "Waiting for the merge line" in b.journal(), b.journal()
     assert "x.txt" in b.main_files()
 
 
@@ -332,7 +332,7 @@ def _t15() -> None:
     res = mergegate.run(b.ctx)
     assert res.kind == "done" and "x.txt" in b.main_files()
     journal = b.journal()
-    assert "Took over the merge lock from a dead process" in journal, journal
+    assert "Took over the merge line from a dead process" in journal, journal
     assert str(child.pid) in journal, journal
 
 
