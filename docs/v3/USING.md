@@ -250,7 +250,8 @@ Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the 
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
 and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
 For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
-(`abandon` prints both with the real paths). Only a stopped flow can be abandoned.
+(`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
+worktree still exists, and `git branch -D` only if a branch is recorded). Only a stopped flow can be abandoned.
 
 ## Fleets
 
