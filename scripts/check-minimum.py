@@ -145,7 +145,8 @@ def _reference_patterns(file_path: str) -> List["re.Pattern[str]"]:
             else:
                 parent_re = r"scripts"
             patterns.append(
-                r"^\s*from\s+" + parent_re + r"\s+import\s+(?:\([^)]*?|[^\n]*?)\b" + last + r"\b"
+                r"^\s*from\s+" + parent_re + r"\s+import\s+"
+                + r"(?:\((?:[^)#]|#[^\n]*\n)*?|(?:[^\n#\\]|\\[ \t]*\r?\n)*?)\b" + last + r"\b"
             )
     return [re.compile(p, re.MULTILINE) for p in patterns]
 
