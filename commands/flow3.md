@@ -104,8 +104,44 @@ For a stop on the board, run `stop-screen <issue>` and show it. Say what you wou
 decides. If the human asks to change an answer the board lists as reused, run the `overrule` command shown
 beside it with their choice and their reason.
 
+## Waiting for a started flow
+
+1. What to run. For one ticket, run each of these in a Bash call with `run_in_background: true`:
+   - `answer <issue> --wait`
+   - `merge <issue> --merge --wait`, `merge <issue> --send-back NOTES --wait`, `merge <issue> --stop --wait`
+   - `reply --wait`, when the reply holds exactly one ticket's text
+   - `run <issue>` or `resume <issue>`, with no `--detach`. `run` and `resume` have no `--wait` flag; they run in the foreground unless `--detach` is given. Never write `--wait` after a `run` or `resume` command.
+
+   Example:
+
+   ```bash
+   python3 -m scripts.flow3 answer <issue> --wait <<'FLOW3_ANSWER'
+   <the human's words, verbatim>
+   FLOW3_ANSWER
+   ```
+
+2. After starting. Tell the human which ticket you started and that you will report when its state changes, then end the turn. Never poll, never sleep, and never run `status` in a loop; the harness re-invokes you when the call exits. If a background run for that issue is still in flight, do not start another one for it.
+
+3. On re-invocation. Read the call's full output and exit code before you report, never from the completion notice alone.
+   - Exit 0 does not mean done. Read the printed line.
+     - `waiting for you`: a park. Relay the line. Do not run an unscoped `inbox` on your own.
+     - `ready to merge`: the merge gate. Report it as waiting for the human's `merge <issue> --merge`, and never act on it.
+     - `merged and done`: finished.
+     - If the line is missing or unclear, run `status --json` and read only that issue's entry.
+   - Exit 2: the foreground run already printed the stop screen (cli.py `_run`). Relay it, and do not run `stop-screen <issue>` again.
+   - Exit 1: relay the one stderr line. If that line is FlowBusy ('another process is already running') after `answer`, the answers were applied and another driver held the lock. Say so and apply the recovery rule.
+   - Any other exit code (for example 137 or 143), no output, or exit 1 with a traceback: say the background call was cut off and apply the recovery rule.
+
+4. Recovery. The run ends if the session ends or the call is killed. The lock is released, so this is an interruption, not corruption. Right before acting, run `status --json` and read only that issue's entry. If `status` is `running` and `alive` is `false`, run `resume <issue>` in the same background form. If `alive` is `true` or the read is unclear, never start a second driver; report it, then wait for the next re-invocation or ask the human. If `resume` fails with FlowBusy, report it and stop. This recovery is the only time you run `resume <issue>` without being asked; for a stop, resume only when the human says so.
+   `status --json` briefly probes every flow's lock, so read it only on these fallback paths.
+
+5. Report. Start with one headline line naming only the ticket and its state, with no interpretation and no option choice, for example `#629 is at the merge gate.`. Then show the driver output unchanged. When several calls finish close together, each ticket gets its own headline and its own output, never merged.
+
+6. Detach. If the human types `--detach`, pass it through as typed. Say the run will not be watched and that `status` shows progress. These per-ticket background runs are the interim front-door behaviour; fleets are watched through `watch` and #632's board.
+
 ## Rules
 
-- Everything the driver prints is for the human; relay it, do not summarise it away.
+- Everything the driver prints is for the human; relay it, do not summarise it away. The only line you may add
+  above driver output is the one headline in "Waiting for a started flow".
 - Use `printf '%s'`, never `echo`, when piping text anywhere, and `jq --arg` to build JSON.
 - Do not touch `~/.claude/flow3`. Read it with the driver's commands only.
