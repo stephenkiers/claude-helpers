@@ -11,7 +11,7 @@ once, then one panel resume of the synthesis writes the card. The round runs at 
 content (text plus option ids), across synthesis batches, never for auditor questions. A question whose text or
 options change counts as a new question and may get one new round. Its calls are bounded by MAX_REBUTTAL_CALLS
 and the plan_rebuttal limits, and its results are saved by question id and reused on re-entry. It never changes
-who answers a question: questions.resolve still decides that (decision 55).
+who answers a question: questions.resolve still decides that (decision 57).
 """
 
 import hashlib
@@ -25,8 +25,8 @@ from scripts.flow3 import comments as issue_comments, config, heal, principles, 
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
-                                 ABSENT_ROSTER, ABSENT_SKIPS, Answer, CallResult, CallSpec, FlowStop, StageResult,
-                                 absent_text)
+                                 ABSENT_ROSTER, ABSENT_SKIPS, ABSENT_TEXT, Answer, CallResult, CallSpec, FlowStop,
+                                 StageResult, absent_text)
 
 MIN_EXPERTS = 3
 MAX_EXPERTS = 5
@@ -36,10 +36,14 @@ READ_ONLY = ("Read", "Grep", "Glob")
 MAX_QUESTION_ROUNDS = 2
 # Rebuttal calls per plan: one call per seated expert per synthesis batch.
 MAX_REBUTTAL_CALLS: int = MAX_EXPERTS * MAX_QUESTION_ROUNDS
-# A resumable stop (the run was interrupted, not the call) lets the expert be called again on resume. After this
-# many such stops in one round the expert is recorded as not answering, so a call that keeps being cut off cannot
-# stall the stage.
+# A resumable stop lets the expert be called again on resume. A stop counts as an attempt only when that expert's
+# own call ran and was stopped; a stop about the whole run (RUN_LEVEL_CLASSES) never counts. MAX_RESUMABLE_ATTEMPTS
+# counts attempts, not retries: the first counted stop is retried once, and the second ends that expert as not
+# answering, so a call that keeps being cut off cannot stall the stage. Why 2: 1 would end an expert at its first
+# interruption, and each retry costs one more call, so 2 gives one retry and caps the cost of a call that keeps failing.
 MAX_RESUMABLE_ATTEMPTS = 2
+# Stops about the run, not the call: a usage limit or the budget. They stop the stage but never use up an expert's attempts.
+RUN_LEVEL_CLASSES = ("limit", "budget")
 _PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
@@ -491,7 +495,7 @@ def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
             out.append(dict(v, stance="absent", was=original, absent_reason=reason))
             continue
         # The driver derives hold/moved from the favoured option. The model's own `stance` word is advisory:
-        # where it disagrees with the derived value, the derived one wins (decision 55).
+        # where it disagrees with the derived value, the derived one wins (decision 57).
         now = favoured_option(q, str(pos.get("favours") or ""))
         if now is None:  # a favours value that names no option is not a position on this question
             out.append(dict(v, stance="absent", was=original, absent_reason=reason))
@@ -559,7 +563,7 @@ def _take_model_fields(ctx: Ctx, m: Dict[str, Any], r: Dict[str, Any]) -> Dict[s
             out[key] = value
     if rejected:
         record.journal(ctx.flow, "Question %s: the model's %s was empty or of the wrong type; the earlier value was "
-                                 "kept." % (m.get("id"), ", ".join(rejected)))
+                                 "kept." % (_qid(m.get("id")), ", ".join(rejected)))
     ids = {str(o.get("id") or "") for o in m.get("options") or [] if isinstance(o, dict)}
     if str(out.get("recommended") or "") not in ids:
         out["recommended"] = m.get("recommended")
@@ -587,6 +591,45 @@ def _saved_for(rb: Dict[str, Any], q: Dict[str, Any]) -> Optional[Dict[str, Any]
 def _is_skip(code: str) -> bool:
     """True when an absence code is a skip: no call was made for that expert (types.ABSENT_SKIPS)."""
     return str(code) in ABSENT_SKIPS
+
+
+def _counts_as_attempt(exc: FlowStop) -> bool:
+    """True when a resumable stop uses up one of the expert's attempts: its call ran (turns used) and it is not about the run."""
+    return int(getattr(exc, "turns", 0) or 0) > 0 and exc.cls not in RUN_LEVEL_CLASSES
+
+
+def _absent_code(value: Any) -> str:
+    """
+    The absence code for a stored `failed` value. A code stays as it is. A saved free-text reason from before codes
+    existed maps as: 'skipped:' text naming the roster, the cap or neither becomes the roster, cap or prompt skip;
+    any other text was a failed call.
+    """
+    text = str(value)
+    if text in ABSENT_TEXT:
+        return text
+    low = text.lower()
+    if low.startswith("skipped:"):
+        if "roster" in low:
+            return ABSENT_ROSTER
+        if "cap" in low:
+            return ABSENT_CAP
+        return ABSENT_PROMPT
+    return ABSENT_CALL
+
+
+def _normalise_rounds(rb: Dict[str, Any]) -> bool:
+    """Rewrite every saved round's `failed` values as absence codes (a save from before codes). True when one changed."""
+    changed = False
+    for r in rb.get("rounds") or []:
+        failed = r.get("failed") if isinstance(r, dict) else None
+        if not isinstance(failed, dict):
+            continue
+        for name, value in list(failed.items()):
+            code = _absent_code(value)
+            if code != value:
+                failed[name] = code
+                changed = True
+    return changed
 
 
 def _charged(rnd: Dict[str, Any]) -> int:
@@ -717,14 +760,19 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                         rnd["cost_usd"] += float(getattr(exc, "cost_usd", 0.0) or 0.0)
                         if exc.resumable:
                             # The run was cut short, not this call. The expert stays in `sent` (charged once) and is
-                            # called again on resume, so its side of the argument can still reach the card. After
-                            # MAX_RESUMABLE_ATTEMPTS such stops it is recorded as not answering, so the stage cannot stall.
-                            attempts[name] = attempts.get(name, 0) + 1
-                            record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s), attempt %d of %d."
-                                           % (number, name, exc.cls, attempts[name], MAX_RESUMABLE_ATTEMPTS))
-                            if attempts[name] >= MAX_RESUMABLE_ATTEMPTS:
-                                rnd["failed"][name] = ABSENT_CALL
-                            elif stop is None:
+                            # called again on resume, so its side of the argument can still reach the card. Only a stop
+                            # where this expert's call ran (turns used) and is not about the run counts as an attempt;
+                            # after MAX_RESUMABLE_ATTEMPTS counted stops it is recorded as not answering.
+                            if _counts_as_attempt(exc):
+                                attempts[name] = attempts.get(name, 0) + 1
+                                record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s), attempt %d "
+                                               "of %d." % (number, name, exc.cls, attempts[name], MAX_RESUMABLE_ATTEMPTS))
+                                if attempts[name] >= MAX_RESUMABLE_ATTEMPTS:
+                                    rnd["failed"][name] = ABSENT_CALL
+                            else:
+                                record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s) for the run; "
+                                               "no attempt counted." % (number, name, exc.cls))
+                            if name not in rnd["failed"] and stop is None:
                                 stop = exc  # keep the first; let the rest finish
                         else:
                             # A failure of this one call: a retry would repeat it (a schema, permission, bad-argument
@@ -767,7 +815,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
         rb["calls"] = sum(_charged(r) for r in rb["rounds"])
         _save(ctx, d)
         record.journal(ctx.flow, "Rebuttal round %d on %s: no expert answered; original cards kept."
-                       % (number, ", ".join(rnd["split"])))
+                       % (number, ", ".join(_qid(i) for i in rnd["split"])))
         return
 
     merged: List[Dict[str, Any]] = []
@@ -806,7 +854,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
             # The post-round card is stored as it is: the repair call in _settle completes it, and re-entry
             # keeps the post-round views instead of repeating the round.
             record.journal(ctx.flow, "Rebuttal round %d: question %s's post-round card lacks %s; it goes to repair."
-                           % (number, qid, ", ".join(missing)))
+                           % (number, _qid(qid), ", ".join(missing)))
         _store_final(rb, m, card)
         for v in m["expert_views"]:
             if v.get("stance") == "moved" and str(v.get("expert")) not in moved:
@@ -868,6 +916,8 @@ def _deliberate(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict
     rb.setdefault("seen", {})
     rb.setdefault("final", {})
     rb.setdefault("rounds", [])
+    if _normalise_rounds(rb):  # a save from before absence codes: its free-text reasons become codes
+        _save(ctx, d)
     pending = next((r for r in rb["rounds"] if not r.get("complete")), None)
     if pending is None:
         # Not fresh only when this id was seen with the same text and options; changed content is a new question.
@@ -1048,7 +1098,7 @@ def run(ctx: Ctx) -> StageResult:
     A synthesis batch's split questions go through one rebuttal round, at most once per question id and
     never for auditor questions. Its calls are bounded by MAX_REBUTTAL_CALLS and the plan_rebuttal limits,
     and its results are saved by question id and reused on re-entry. The round never changes who answers a
-    question: questions.resolve still decides that (decision 55).
+    question: questions.resolve still decides that (decision 57).
     """
     d = dict(ctx.flow.data("plan"))
     if d.get("phase") == "done":

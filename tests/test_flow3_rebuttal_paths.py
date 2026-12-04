@@ -293,6 +293,13 @@ def run_round(dd, rnd, qq, script, calls, roster=("Ann", "Bob"), extra=()):
             return exc
 
 
+def ran_stop(cls: str, turns: int = 2) -> FlowStop:
+    """A resumable stop of one expert's call that ran for `turns` turns before it was stopped."""
+    stop = FlowStop(cls, "the process was killed (137)", resumable=True)
+    stop.turns = turns
+    return stop
+
+
 # A resumable stop ends the stage, and the expert is not recorded as failed.
 qq, dd, rbk, rnd = new_round()
 calls: list = []
@@ -303,7 +310,8 @@ h.test_result("round: the stopped expert is not recorded as failed, and stays ch
               "Bob" not in rnd["failed"] and "Bob" in rnd["sent"], repr(rnd))
 h.test_result("round: the expert that answered is kept", "Ann" in rnd["answers"], repr(rnd["answers"]))
 h.test_result("round: the round is not complete, so a resume runs it again", rnd["complete"] is False)
-h.test_result("round: the stopped expert counts one attempt", rnd.get("attempts") == {"Bob": 1}, repr(rnd.get("attempts")))
+h.test_result("round: a usage-limit stop uses no attempt (it is about the run)", rnd.get("attempts", {}) == {},
+              repr(rnd.get("attempts")))
 h.test_result("round: the stop is journalled with the expert's name",
               any("Bob's call was stopped" in t for t in JOURNAL), repr(JOURNAL[-1:]))
 
@@ -319,18 +327,23 @@ h.test_result("resume: Bob's reply reaches the card", card_views.get("Bob", {}).
 h.test_result("resume: the cap is not charged twice", rbk["calls"] == 2 and plan._charged(rnd) == 2,
               repr((rbk["calls"], plan._charged(rnd))))
 
-# A resumable stop that repeats is capped: the expert is recorded as not answering and the round goes on.
+# A resumable stop of a call that ran, repeated: the expert is recorded as not answering and the round goes on.
 qq, dd, rbk, rnd = new_round()
 calls = []
-again = FlowStop("limit", "usage or rate limit reached (429)", resumable=True)
-run_round(dd, rnd, qq, {"rebuttal:Bob": [again]}, calls)
+run_round(dd, rnd, qq, {"rebuttal:Bob": [ran_stop("environment")]}, calls)
 # The script is per run, so the second stop is handed to the resumed run.
-raised = run_round(dd, rnd, qq,
-                   {"rebuttal:Bob": [FlowStop("limit", "usage or rate limit reached (429)", resumable=True)]}, calls)
+raised = run_round(dd, rnd, qq, {"rebuttal:Bob": [ran_stop("environment")]}, calls)
 h.test_result("attempts: after the cap the round finishes", raised is None and rnd["complete"] is True, repr(raised))
 h.test_result("attempts: a call stopped on every attempt is recorded as its call failing",
               rnd["failed"].get("Bob") == ABSENT_CALL, repr(rnd["failed"]))
 h.test_result("attempts: Bob was called on each attempt, not more", calls.count("rebuttal:Bob") == 2, repr(calls))
+h.test_result("attempts: the counted attempts are the cap",
+              rnd.get("attempts") == {"Bob": plan.MAX_RESUMABLE_ATTEMPTS}, repr(rnd.get("attempts")))
+h.test_result("attempts: a stop that never ran is not counted",
+              plan._counts_as_attempt(ran_stop("environment", turns=0)) is False)
+h.test_result("attempts: a stop of a call that ran is counted", plan._counts_as_attempt(ran_stop("environment")) is True)
+h.test_result("attempts: a usage-limit stop is never counted, even after turns",
+              plan._counts_as_attempt(ran_stop("limit")) is False)
 
 # The decision is typed, not worded: a stop whose text reads like a usage limit but is not typed resumable is final.
 qq, dd, rbk, rnd = new_round()
@@ -341,13 +354,14 @@ h.test_result("typed: a limit-worded stop that is not typed resumable is recorde
               raised is None and rnd["failed"].get("Bob") == ABSENT_CALL and "Bob" not in rnd.get("attempts", {}),
               repr(rnd))
 
-# A budget stop is about the run: it is resumed once, and its repeat is capped and recorded as the call failing.
+# Run-level stops: two budget stops in a row (even though Bob's call ran) stop the stage each time, use no attempt,
+# leave Bob unfailed, and Bob is called again on resume and answers.
 qq, dd, rbk, rnd = new_round()
 calls = []
 
 
 def budget_stop() -> FlowStop:
-    return FlowStop("budget", "spend 9.00 USD reached the hard ceiling of 5.00 USD", resumable=True)
+    return ran_stop("budget", turns=3)
 
 
 script = {"rebuttal:Bob": [budget_stop(), budget_stop()]}
@@ -355,9 +369,13 @@ first = run_round(dd, rnd, qq, script, calls)
 second = run_round(dd, rnd, qq, script, calls)
 h.test_result("budget: the first budget stop is resumable and stops the stage",
               first is not None and first.cls == "budget", repr(first))
-h.test_result("budget: the repeat is capped, recorded as the call failing, and the round completes",
-              second is None and rnd["failed"].get("Bob") == ABSENT_CALL and rnd["complete"] is True
-              and calls.count("rebuttal:Bob") == 2, repr((second, rnd["failed"], calls)))
+h.test_result("budget: a repeat budget stop also stops the stage, with no attempt used",
+              second is not None and second.cls == "budget" and rnd.get("attempts", {}) == {}, repr((second, rnd)))
+h.test_result("budget: two run-level stops leave Bob unfailed", "Bob" not in rnd["failed"], repr(rnd["failed"]))
+third = run_round(dd, rnd, qq, {}, calls)
+h.test_result("budget: on resume Bob is called again and answers, and the round completes",
+              third is None and "Bob" in rnd["answers"] and rnd["complete"] is True
+              and calls.count("rebuttal:Bob") == 3, repr((third, rnd["failed"], calls)))
 
 # A failure of one call that a retry would repeat is recorded, and the round goes on.
 qq, dd, rbk, rnd = new_round()
@@ -419,5 +437,44 @@ h.test_result("skip: a prompt that cannot be built is never sent",
               "rebuttal:Bob" not in calls and "rebuttal:Ann" in calls, repr(calls))
 h.test_result("skip: a prompt-build failure reads as not prepared",
               questions._absent_plain(ABSENT_PROMPT) == "its request could not be prepared")
+
+# ---- a saved round in the old 'skipped: ...' wording reads as codes ----------------------------
+legacy_rnd = {"split": ["q1"], "answers": {}, "failed": {
+    "Ann": "skipped: rebuttal call cap reached",
+    "Bob": "skipped: not in the plan roster",
+    "Cy": "not answered: its call failed",
+    "Dee": ABSENT_CAP,
+}, "turns": 0, "cost_usd": 0.0}
+legacy_rb = {"rounds": [legacy_rnd]}
+h.test_result("legacy: a save with old text needs normalising", plan._normalise_rounds(legacy_rb) is True)
+h.test_result("legacy: old skip and call texts become absence codes",
+              legacy_rnd["failed"] == {"Ann": ABSENT_CAP, "Bob": ABSENT_ROSTER, "Cy": ABSENT_CALL, "Dee": ABSENT_CAP},
+              repr(legacy_rnd["failed"]))
+h.test_result("legacy: normalising a second time changes nothing", plan._normalise_rounds(legacy_rb) is False)
+h.test_result("legacy: the old skips are not charged, the failed call is", plan._charged(legacy_rnd) == 1,
+              repr(plan._charged(legacy_rnd)))
+h.test_result("legacy: the card reads the old reasons in plain words",
+              [questions._absent_plain(legacy_rnd["failed"][n]) for n in ("Ann", "Bob", "Cy")] == [
+                  "the call limit was reached", "it was not on this plan's panel",
+                  "its call failed, so no reply was received"])
+h.test_result("legacy: the report counts the old skips as skipped",
+              "- calls made: 1; skipped: 3; not answering: 1" in plan._rebuttal_text(legacy_rb),
+              plan._rebuttal_text(legacy_rb))
+
+# ---- model-supplied question ids cannot forge a journal heading -------------------------------
+FORGED = "x\n## 2026-01-01 forged heading"
+JOURNAL.clear()
+with patched((record, "journal", lambda flow, text: JOURNAL.append(text))):
+    plan._take_model_fields(CTX, {"id": FORGED, "options": [{"id": "a"}], "recommended": "a"}, {"outcome": "  "})
+h.test_result("journal: a question id with a newline and heading writes no new line",
+              len(JOURNAL) == 1 and "\n" not in JOURNAL[0] and "`x ## 2026-01-01 forged heading`" in JOURNAL[0],
+              repr(JOURNAL))
+
+JOURNAL.clear()
+qq, dd, rbk, rnd = new_round()
+rnd["split"] = ["q1\n## 2026-01-01 forged heading"]  # no question matches, so no expert is called
+run_round(dd, rnd, qq, {}, [], roster=())
+h.test_result("journal: a split id with a newline writes no new line",
+              any("no expert answered" in t for t in JOURNAL) and all("\n" not in t for t in JOURNAL), repr(JOURNAL))
 
 h.summarize_and_exit()
