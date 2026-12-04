@@ -143,13 +143,21 @@ h.test_result("one optional space after the colon is dropped, a second is kept",
               split_reply("#2:  x\n") == [(2, " x")])
 h.test_result("a header with no space after the colon still splits",
               split_reply("#3:go\n") == [(3, "go")])
+h.test_result("one optional tab after the colon is dropped like a space",
+              split_reply("#2:\tx\n") == [(2, "x")])
+h.test_result("only one whitespace character after the colon is consumed",
+              split_reply("#2: \tx\n") == [(2, "\tx")])
+h.test_result("a tab after the colon is dropped with no space following",
+              split_reply("#4:\tx\n") == [(4, "x")])
+h.test_result("a header with empty text followed by a blank line and body",
+              split_reply("#5:\n\nbody\n") == [(5, "body")])
 h.test_result("multi-line block keeps inner text and trims edge blank lines",
               split_reply("#1: a\n\n\nline2\n\n#2: b\n") == [(1, "a\n\n\nline2"), (2, "b")])
 h.test_result("blank lines before the first header are ignored",
               split_reply("\n\n#1: a\n") == [(1, "a")])
-h.test_result("text before the first header is issue 0 (refused by cmd_reply)",
+h.test_result("split_reply puts text before the first header under issue 0 (cmd_reply refusal not checked here)",
               split_reply("hello\n#1: a\n")[0] == (0, "hello"))
-h.test_result("a repeated issue shows up twice, so cmd_reply refuses it",
+h.test_result("split_reply returns a repeated issue twice (cmd_reply refusal not checked here)",
               [n for n, _ in split_reply("#1: a\n#1: b\n")] == [1, 1])
 
 h.summarize_and_exit()
