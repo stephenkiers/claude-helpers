@@ -103,7 +103,10 @@ def absent_text(code: str) -> str:
     """The plain words for an absence code: "" for no code, and the reply wording for a code it does not know."""
     if not code:
         return ""
-    return ABSENT_TEXT.get(code, ABSENT_UNKNOWN_TEXT)
+    for known, text in ABSENT_TEXT.items():
+        if known == code:
+            return text
+    return ABSENT_UNKNOWN_TEXT
 
 
 @dataclass(frozen=True)
