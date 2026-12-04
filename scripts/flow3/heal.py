@@ -44,10 +44,13 @@ _OUTPUT_READ_CAP = 16 * 1024 * 1024
 _DEP_READ_CAP = 200 * 1024
 _TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
 _BLOCKED_TEXT_CAP = 300
+# The start of a `remaining` entry for a unit whose worker listed nothing and whose files cannot be enumerated.
+# Descriptive only: it states what is unknown and gives no next step, since the right next step depends on the stop.
+UNKNOWN_REMAINING = "unknown: the worker did not list what is left"
 
 
 class Shortfall(Exception):
-    """An implementer or fixer did not finish its unit (`unit-shortfall`). `write_call` handles it."""
+    """A writing call ran out of turns (`unit-shortfall`). write_call handles it. Raised only when a writing call stops at its turn cap."""
 
     def __init__(self, result: CallResult) -> None:
         super().__init__("unit shortfall: %s call ran out of turns" % result.role)
@@ -80,6 +83,11 @@ def _is_limit(result: CallResult) -> bool:
     return bool(_LIMIT_WORDING.search(result.result_text or "") or _LIMIT_WORDING.search(result.stderr or ""))
 
 
+def ran_out_of_turns(result: CallResult) -> bool:
+    """True when the call stopped at its turn cap."""
+    return result.subtype == "error_max_turns" or result.terminal_reason == "max_turns"
+
+
 def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
     """The failure a call shows, or None when it is good. Reads is_error and terminal_reason before subtype."""
     if result.ok:
@@ -98,7 +106,7 @@ def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
     if status is not None and 400 <= status < 500 and status != 429:
         return Failure("transient", "claude reported an API error %d: %s"
                        % (status, (result.result_text or "").strip()[:200]), detail={"no-retry": True})
-    if result.subtype == "error_max_turns" or result.terminal_reason == "max_turns":
+    if ran_out_of_turns(result):
         if spec.writes:
             return Failure("unit-shortfall", "the %s call ran out of turns" % spec.role)
         return Failure("transient", "the %s call ran out of turns" % spec.role)
@@ -455,25 +463,142 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
     return gitops.commit_all(wt, message, paths, hooks=ctx.cfg.commit_hooks)
 
 
+def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
+    """True when `path` exists in the committed tree of `rev` (HEAD by default). An uncommitted file is not in it."""
+    try:
+        gitops.git(["cat-file", "-e", "%s:%s" % (rev, path)], wt)
+        return True
+    except gitops.GitError:
+        return False
+
+
+def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[str], List[str], bool]:
+    """
+    What a unit has written so far, as (present, missing, concrete), judged on committed HEAD against `since`
+    (the commit the unit started from). Uncommitted worktree files count as missing.
+    `concrete` is True when `allowed` is a non-empty list of plain file paths. Then a path is `present` only
+    when it is in HEAD and was changed by the commits from `since` to HEAD, so a file that already existed and
+    that this unit never edited is `missing`. `missing` is every other allowed path.
+    Otherwise (directories, globs, or no list) `present` is the paths changed since `since` that match
+    `allowed` (all changed paths when it is empty), and `missing` is always empty: it cannot be enumerated.
+    """
+    concrete = bool(allowed) and not any(
+        entry.endswith("/") or any(ch in entry for ch in "*?[") for entry in allowed)
+    changed = [p for p in gitops.git(["diff", "--name-only", since, "HEAD"], wt).splitlines() if p]
+    if concrete:
+        present: List[str] = []
+        missing: List[str] = []
+        for path in allowed:
+            if path in changed and in_head(wt, path):
+                present.append(path)
+            else:
+                missing.append(path)
+        return present, missing, True
+    return [p for p in changed if not allowed or gitops.match_any(p, allowed)], [], False
+
+
+def _progressed(wt: Path, before: str, after: str, allowed: Sequence[str], protected: Sequence[str]) -> bool:
+    """True when the commits from `before` to `after` changed at least one allowed, unprotected path."""
+    if before == after:
+        return False
+    for path in gitops.git(["diff", "--name-only", before, after], wt).splitlines():
+        if not path or gitops.match_any(path, protected):
+            continue
+        if not allowed or gitops.match_any(path, allowed):
+            return True
+    return False
+
+
+def _files_text(wt: Path, allowed: Sequence[str], since: str) -> str:
+    present, missing, concrete = allowed_status(wt, allowed, since)
+    if concrete:
+        text = "%d of %d files written" % (len(present), len(present) + len(missing))
+        return text + (" (missing: %s)" % ", ".join(missing) if missing else "")
+    return "%d files changed" % len(present)
+
+
+def _remaining_for(wt: Path, allowed: Sequence[str], since: str, result: CallResult) -> List[str]:
+    """
+    What the worker left: its own `remaining` when it gave one, else the allowed files not yet committed. A
+    directory or glob list cannot be enumerated, so it says so rather than reading as nothing left.
+    """
+    output = result.output if isinstance(result.output, dict) else {}
+    given = [str(r) for r in output.get("remaining") or []]
+    if given:
+        return given
+    _present, missing, concrete = allowed_status(wt, allowed, since)
+    if concrete:
+        return missing
+    return ["%s (unit covers %s)" % (UNKNOWN_REMAINING, ", ".join(allowed) or "any file")]
+
+
+def _continue_note(wt: Path, allowed: Sequence[str], since: str, result: CallResult, rule_note: str) -> str:
+    """The text appended to the spec's prompt for a continuation or an escalated retry."""
+    note = "\n\nPartial work from an earlier attempt is already committed. Continue from it; do not redo it."
+    present, missing, concrete = allowed_status(wt, allowed, since)
+    if concrete:
+        if present:
+            note += " Already written: %s." % ", ".join(present)
+        if missing:
+            note += " Still missing: %s." % ", ".join(missing)
+    elif present:
+        note += " Files changed so far: %s." % ", ".join(present)
+    output = result.output if isinstance(result.output, dict) else {}
+    said = [str(r) for r in output.get("remaining") or []]
+    if said:
+        note += " The last attempt also said still to do: %s." % "; ".join(said)
+    if rule_note:
+        note += "\n" + rule_note
+    return note
+
+
+def _unfinished(ctx: Ctx, reason: str, evidence: Optional[str], tried: List[str], wt: Path,
+                allowed: Sequence[str], since: str, result: CallResult) -> FlowStop:
+    """A `unit-shortfall` stop, with `remaining` filled in."""
+    stop = _stop(ctx, "unit-shortfall", reason, evidence, tried)
+    if isinstance(stop, UnitUnfinished):
+        stop.remaining = _remaining_for(wt, allowed, since, result)
+    return stop
+
+
 def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequence[str],
-               message: str) -> CallResult:
+               message: str, done_when: Optional[Callable[[], bool]] = None) -> CallResult:
     """
     A healed call that edits files in the worktree. Out-of-bounds changes are reverted and retried once
-    with the rule restated; a shortfall keeps the partial work and retries once on the stronger model.
-    A worker that reports `blocked` is not retried: its in-bounds work is committed and `Blocked` is raised.
+    with the rule restated. Transitions after a turn cap (`unit-shortfall`); `progress` means the commits
+    made by this attempt changed an allowed, unprotected path:
+      1. `done_when()` is true (every file is present): return the result for the stage to verify.
+      2. progress and continuations < config.SHORTFALL_CONTINUATIONS: continue on the same model.
+      3. progress and continuations used up: stop `unit-shortfall`.
+      4. no progress and not yet escalated: retry once on config.stronger(model).
+      5. no progress after the escalation: stop `unit-shortfall`.
+    A self-reported `status: partial` (no turn cap) commits its work, escalates once, and a second partial
+    stops `unit-shortfall`; it never uses continuations. A worker that reports `blocked` is not retried:
+    its in-bounds work is committed and `Blocked` is raised. Launches per call are bounded at
+    1 + SHORTFALL_CONTINUATIONS + 1 escalation + 1 protected retry, and call() checks the hard budget
+    before each launch.
+
+    `done_when` is consulted only after a turn-cap stop, and only after that attempt's partial work is
+    committed. It must judge HEAD (not the working tree) and must not raise. A directory or glob unit never
+    satisfies it, so such a unit always uses its continuations or the escalation.
     """
     wt = ctx.worktree
     current = spec
     reverted: List[str] = []
     protected_used = False
-    shortfall_used = False
+    continuations = 0
+    escalated = False
+    start = gitops.head_sha(wt)
     while True:
+        before = gitops.head_sha(wt)
         shortfall = False
+        turn_cap = False
         try:
             result = call(ctx, current)
         except Shortfall as exc:
             result = exc.result
             shortfall = True
+            turn_cap = True
         else:
             if isinstance(result.output, dict) and result.output.get("status") == "partial":
                 shortfall = True
@@ -498,27 +623,50 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
             raise blocked_stop(ctx, spec.role, result.output, evidence,
                                ["kept the work it did (%s)" % (sha or "nothing to commit")])
 
+        if turn_cap:
+            # Order matters: commit first, so done_when (which reads HEAD) sees this attempt's partial work.
+            sha = commit(ctx, message + " (partial)")
+            progress = _progressed(wt, before, gitops.head_sha(wt), allowed, protected)
+            if done_when is not None and done_when():
+                _heal(ctx, "unit-shortfall", "every file present after the turn cap; returning for the stage to verify",
+                      role=spec.role, committed=sha)
+                return result
+            kept = "kept the partial work (%s)" % (sha or "nothing new to commit")
+            if progress and continuations < config.SHORTFALL_CONTINUATIONS:
+                continuations += 1
+                note = _continue_note(wt, allowed, start, result, rule_note)
+                _heal(ctx, "unit-shortfall", "kept partial work, continuing on the same model (%s)" % result.model,
+                      model=result.model, committed=sha, continuation=continuations)
+                current = dataclasses.replace(spec, model=result.model, resume_session=None, prompt=spec.prompt + note)
+                continue
+            if progress:
+                raise _unfinished(ctx, "the unit ran out of turns %d times (last attempt on %s) and its %d "
+                                  "continuations are used up; %s"
+                                  % (continuations + 1 + (1 if escalated else 0), result.model,
+                                     config.SHORTFALL_CONTINUATIONS, _files_text(wt, allowed, start)),
+                                  evidence, [kept, "continued on %s %d times" % (result.model, continuations)],
+                                  wt, allowed, start, result)
+            if not escalated:
+                escalated = True
+                stronger = config.stronger(result.model)
+                note = _continue_note(wt, allowed, start, result, rule_note)
+                _heal(ctx, "unit-shortfall", "kept partial work, retrying once on %s" % stronger,
+                      model=stronger, committed=sha)
+                current = dataclasses.replace(spec, model=stronger, resume_session=None, prompt=spec.prompt + note)
+                continue
+            raise _unfinished(ctx, "the unit ran out of turns on %s and made no progress after a retry on a "
+                                   "stronger model; %s" % (result.model, _files_text(wt, allowed, start)),
+                              evidence, [kept, "retried once on a stronger model"], wt, allowed, start, result)
+
         if shortfall:
             sha = commit(ctx, message + " (partial)")
-            if shortfall_used:
-                stop = _stop(ctx, "unit-shortfall",
-                             "the unit is still unfinished after a retry on %s" % result.model,
-                             evidence, ["kept the partial work (%s)" % (sha or "nothing new to commit"),
-                                        "retried once on a stronger model"])
-                if isinstance(stop, UnitUnfinished) and isinstance(result.output, dict):
-                    stop.remaining = [str(r) for r in result.output.get("remaining") or []]
-                raise stop
-            shortfall_used = True
+            kept = "kept the partial work (%s)" % (sha or "nothing new to commit")
+            if escalated:
+                raise _unfinished(ctx, "the unit is still unfinished after a retry on %s" % result.model,
+                                  evidence, [kept, "retried once on a stronger model"], wt, allowed, start, result)
+            escalated = True
             stronger = config.stronger(result.model)
-            remaining = []
-            if isinstance(result.output, dict):
-                remaining = [str(r) for r in result.output.get("remaining") or []]
-            note = ("\n\nPartial work from an earlier attempt is already committed. Continue from it; "
-                    "do not redo it.")
-            if remaining:
-                note += " Still to do: %s." % "; ".join(remaining)
-            if rule_note:
-                note += "\n" + rule_note
+            note = _continue_note(wt, allowed, start, result, rule_note)
             _heal(ctx, "unit-shortfall", "kept partial work, retrying once on %s" % stronger,
                   model=stronger, committed=sha)
             current = dataclasses.replace(spec, model=stronger, resume_session=None, prompt=spec.prompt + note)
@@ -528,7 +676,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
             if result.session_id:
                 current = dataclasses.replace(current, resume_session=result.session_id, prompt=rule_note)
             else:
-                current = dataclasses.replace(current, resume_session=None, prompt=spec.prompt + "\n\n" + rule_note)
+                current = dataclasses.replace(current, resume_session=None, prompt=current.prompt + "\n\n" + rule_note)
             continue
 
         commit(ctx, message)

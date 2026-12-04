@@ -405,8 +405,9 @@ def repo_name(repo_root: Path) -> str:
     The repo's name for state directories: the last path component of the origin URL without `.git`,
     else the directory name. Always a safe single path component.
     """
-    name = repo_identity.repo_name(repo_root)
-    assert name is not None
+    name = repo_identity.repo_name(repo_root, strict=False)
+    if name is None:
+        raise ConfigError("could not determine repo identity")
     return name
 
 
@@ -415,8 +416,9 @@ def repo_key(repo_root: Path) -> str:
     The repo's name for config kept outside the repo: `<owner>.<name>` from the origin URL, so two
     repos with the same name under different owners do not share a file. Falls back to repo_name.
     """
-    key = repo_identity.repo_key(repo_root)
-    assert key is not None
+    key = repo_identity.repo_key(repo_root, strict=False)
+    if key is None:
+        raise ConfigError("could not determine repo identity")
     return key
 
 
@@ -627,7 +629,8 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
     Doctor notes on the check limit, built from the resolved source so they never contradict it.
     The flow.yaml and file notes appear only when flow.yaml is the source; the per-repo file is read at
     most once, and only on that path (resolve_limit did not reach it there). Never raises from the
-    check_queue lookups; a failed lookup just yields no notes.
+    check_queue lookups. If a lookup fails (OSError or ValueError), the result is a single note saying the
+    check limit could not be determined, so the caller can tell the notes are missing rather than absent.
     """
     notes: List[str] = []
     cfg_limit = cfg.check_max_concurrent
@@ -638,8 +641,8 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
         repo_limit = None
         if limit.source == "flow.yaml" and cfg_limit is not None:
             repo_limit = check_queue.read_repo_limit(repo_root)
-    except Exception:  # noqa: BLE001 - a broken limit lookup must not fail the doctor
-        return notes
+    except (OSError, ValueError) as exc:
+        return ["note check limit could not be determined (%s)" % exc]
     if cfg_limit is not None:
         if limit.source == "flow.yaml":
             notes.append("note check.max_concurrent is %d: at most %s of this repo runs at a time on this "

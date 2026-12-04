@@ -26,6 +26,7 @@ or the existing .repo.json does not parse.
 
 import argparse
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -122,13 +123,10 @@ def _limit(args: argparse.Namespace) -> int:
         resolved = check_queue.resolve_limit(cwd)
         print("limit %d (from %s)" % (resolved.value, resolved.source))
         return 0
-    try:
-        n = int(args.value)
-    except ValueError:
-        n = -1
-    if n < 0:
+    if not re.fullmatch(r"[0-9]+", args.value, re.ASCII):
         print("check-queue.py limit: N must be an integer >= 0", file=sys.stderr)
         return 2
+    n = int(args.value)
     try:
         path = check_queue.write_repo_limit(cwd, n)
     except ValueError as exc:

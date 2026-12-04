@@ -404,7 +404,7 @@ def _settle(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], tag: str, sou
             fixed.append(r)
         return fixed
 
-    # Plan-stage fact questions stay plain cards, with no proposal. See PLAN §6 rule 1 and decision 53.
+    # Plan-stage fact questions stay plain cards, with no proposal. See PLAN §6 rule 1 and decision 59.
     answers, cards = questions.resolve(ctx, "plan", qs, repair=repair)
     if cards:
         d["waiting"] = tag

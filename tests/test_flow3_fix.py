@@ -518,6 +518,54 @@ h.test_result("spec tests still red after the fixer round stop the flow as a che
               stop is not None and stop.cls == "check" and "spec tests" in stop.reason and b.spec_runs() == 4,
               str(stop))
 
+# -- a fixer's resume hits the turn cap after every file is written (done_when wiring) ----------------
+def fixer_question(qid: str, kind: str) -> Dict[str, Any]:
+    return {"id": qid, "question": "Which name?", "context": "Naming a helper in src/a.py.", "kind": kind,
+            "reversible": True, "risk": "Wrong name renames a public helper." if kind == "risk" else "",
+            "recommended": "a",
+            "options": [{"id": "a", "label": "A", "consequence": "Uses A."},
+                        {"id": "b", "label": "B", "consequence": "Uses B."}]}
+
+
+# (1) parked on a risk question; the answer arrives; the resume returns max_turns with the file written
+b = Box("resume-done-parked", [finding("r0-1", "src/a.py")])
+b.script([{"role": "fixer", "label": "unit-a1-1", "output": {"status": "needs_answers", "summary": "asked",
+                                                              "questions": [fixer_question("q-park", "risk")]}},
+          {"role": "fixer", "label": "unit-a1-1-answers", "mode": "max_turns",
+           "write_files": {"src/a.py": "x = 2\n"}},
+          verdicts(("r0-1", True))])
+r_park = fix.run(b.ctx)
+h.test_result("a fixer's risk question parks the stage before any resume", r_park.kind == "needs_human"
+              and b.labels() == ["unit-a1-1"], "%s %s" % (r_park.kind, b.labels()))
+questions.apply_reply(b.ctx, "q-park: a")
+res = fix.run(b.ctx)
+h.test_result("resumed with answers, a turn cap after the unit's files are written goes on to verify: "
+              "one resume, no continuation, no escalation, the check runs, and the stage is done",
+              res.kind == "done" and b.labels() == ["unit-a1-1", "unit-a1-1-answers", "fix-verify-1"]
+              and b.labels().count("unit-a1-1-answers") == 1 and b.runs() == 1
+              and b.rounds()[0]["fixed"] == ["r0-1"] and b.rounds()[0]["open"] == []
+              and any("every file present" in str(e.get("action")) for e in b.flow.events() if e.get("kind") == "heal"),
+              "%s %s runs=%d" % (res.kind, b.labels(), b.runs()))
+
+# (2) the same outcome on the auto-answered resume: the question is bookkeeping (it asks to widen the
+# unit), so the driver settles it without a card and the resume runs on its own
+b = Box("resume-done-auto", [finding("r0-1", "src/a.py")])
+auto_q = fixer_question("q-auto", "detail")
+auto_q["options"][0] = {"id": "a", "label": "Widen the unit to cover src/b.py", "consequence": "Edits src/b.py too."}
+b.script([{"role": "fixer", "label": "unit-a1-1", "output": {"status": "needs_answers", "summary": "asked",
+                                                              "questions": [auto_q]}},
+          {"role": "fixer", "label": "unit-a1-1-answers", "mode": "max_turns",
+           "write_files": {"src/a.py": "x = 2\n"}},
+          verdicts(("r0-1", True))])
+res = fix.run(b.ctx)
+h.test_result("an auto-answered resume with a turn cap after the unit's files are written goes on to verify: "
+              "one resume, no continuation, no escalation, the check runs, and the stage is done",
+              res.kind == "done" and b.labels() == ["unit-a1-1", "unit-a1-1-answers", "fix-verify-1"]
+              and b.labels().count("unit-a1-1-answers") == 1 and b.runs() == 1
+              and b.rounds()[0]["fixed"] == ["r0-1"] and b.rounds()[0]["open"] == []
+              and any("every file present" in str(e.get("action")) for e in b.flow.events() if e.get("kind") == "heal"),
+              "%s %s runs=%d" % (res.kind, b.labels(), b.runs()))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

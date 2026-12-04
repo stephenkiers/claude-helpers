@@ -207,7 +207,8 @@ class _Stage:
             pre = gitops.head_sha(wt)
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
             result = heal.write_call(ctx, spec, files, work.protected_paths(ctx),
-                                     "flow3 #%d: edit existing tests" % ctx.issue)
+                                     "flow3 #%d: edit existing tests" % ctx.issue,
+                                     done_when=lambda: work.unit_files_touched(ctx, files, pre))
             if work.needs_answers(result):
                 raise FlowStop("implement", "the implementer asked questions while editing existing tests",
                                evidence=json.dumps((result.output or {}).get("questions"))[:500])
@@ -248,7 +249,7 @@ class _Stage:
             [("apply", "Apply the edit", "The test changes as the implementer wrote it; what it proved before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code must satisfy it as written.")],
             "keep") for p in pending]
-        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs))
+        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs), propose=True)
         if cards:
             self.park("waiting_edits")
             return True
@@ -324,7 +325,10 @@ class _Stage:
             answers = questions.take_answers(ctx, STAGE)
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", pend.get("session"), prompt,
-                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
+                # done_when reads u['base']; it is set by `u['base'] = gitops.head_sha(self.wt)`
+                # before any park, so it is never empty here.
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked)
             result = cast(CallResult, result)
@@ -354,7 +358,8 @@ class _Stage:
                 return True
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", result.session_id, prompt,
-                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked)
             result = cast(CallResult, result_new)
@@ -585,7 +590,7 @@ class _Stage:
             [("apply", "Change the test", "The test is edited as the judge describes; what it checked before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again.")],
             "keep")
-        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]))
+        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
         d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure}
         if cards:
             self.park("waiting_judge")
