@@ -143,6 +143,7 @@ def question(qid: str, kind: str = "detail") -> Dict[str, Any]:
             "recommended": "a", "kind": kind, "reversible": True}
 
 from scripts.flow3.steps import work  # noqa: E402
+from scripts.flow3.plan_interfaces import interfaces_text  # noqa: E402
 
 h = Harness("flow3 work")
 DONE = {"status": "done", "summary": "did it"}
@@ -265,7 +266,7 @@ h.test_result("without a session the original prompt is restated",
 
 # -- helpers ----------------------------------------------------------------------------------
 h.test_result("interfaces_text lists signatures",
-              "f(x) -> int" in work.interfaces_text({"interfaces": [{"name": "f", "signature": "f(x) -> int", "file": "src/a.py"}]}))
+              "f(x) -> int" in interfaces_text({"interfaces": [{"name": "f", "signature": "f(x) -> int", "file": "src/a.py"}]}))
 h.test_result("cap cuts and says so", "cut" in work.cap("x" * 50, 10) and work.cap("x", 10) == "x")
 
 # -- round 2 (spec-blind author): F14 run_spec_tests precondition, F20 one quoted argument per spec file --
