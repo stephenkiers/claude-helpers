@@ -5689,6 +5689,42 @@ def _count_lines(blob_text: str) -> int:
     return len(blob_text.rstrip("\n").split("\n")) if blob_text else 0
 
 
+UNAVAILABLE_REASON_MAX = 200
+
+
+def _write_unavailable_coverage(
+    coverage_out: Optional[Path],
+    evidence_out: Optional[Path],
+    step: str,
+    reason: str,
+) -> NoReturn:
+    """Hand-finished failure path: write a reasoned STUB, then exit 2 via error().
+
+    The coverage file becomes the single line 'STUB: coverage unavailable: <reason>'. For fix with
+    --evidence-out, the evidence file becomes {"format":1,"available":false,"reason":"<reason>"}.
+    Both writes are temp-file-and-replace. The reason is sanitised to one line and capped in length.
+    """
+    one_line = reason.replace("\r", " ").replace("\n", " ").strip()
+    if len(one_line) > UNAVAILABLE_REASON_MAX:
+        one_line = one_line[:UNAVAILABLE_REASON_MAX]
+
+    def _replace_write(target: Path, text: str) -> None:
+        temp_path = target.parent / f".{target.name}.tmp"
+        temp_path.write_text(text, encoding="utf-8")
+        temp_path.replace(target)
+
+    try:
+        if coverage_out is not None:
+            _replace_write(coverage_out, f"STUB: coverage unavailable: {one_line}\n")
+        if evidence_out is not None and step == "fix":
+            stub_artifact = {"format": 1, "available": False, "reason": one_line}
+            _replace_write(evidence_out, json.dumps(stub_artifact, indent=2))
+    except OSError as e:
+        error(f"{one_line} (cannot write STUB: {e})")
+
+    error(one_line)
+
+
 def coverage_mode(
     step: str,
     plan_path: str,
@@ -5698,6 +5734,7 @@ def coverage_mode(
     base: str,
     coverage_out: Optional[Path] = None,
     evidence_out: Optional[Path] = None,
+    hand_finished: bool = False,
 ) -> None:
     """Run coverage mode: enumerate units and classify by coverage.
 
@@ -5714,12 +5751,20 @@ def coverage_mode(
 
     Fix mode classifies the Doing-it rows from their File cells (see _classify_doing_it_rows).
     For fix mode with --evidence-out, writes a frozen evidence artifact (--evidence-out path).
+    With --coverage-out (implement or fix), writes the same table text to that path.
+
+    hand_finished=True (a human finished the step): OUTSTANDING lines in the receipt are not read, so no
+    unit is 'declared' and no 'unknown-declared:' line is produced; a missing receipt is allowed. Any
+    failure that would otherwise exit 2 first writes a reasoned 'STUB: coverage unavailable: <reason>'
+    to --coverage-out (and an available:false evidence artifact for fix) via _write_unavailable_coverage.
 
     Exits with 0 unless plan is unreadable (exit 2).
     """
     # Read plan file
     plan_file = Path(plan_path)
     if not plan_file.exists():
+        if hand_finished:
+            _write_unavailable_coverage(coverage_out, evidence_out, step, f"Plan file not found: {plan_path}")
         error(f"Plan file not found: {plan_path}")
 
     plan_text = read_file(plan_file)
@@ -5794,13 +5839,15 @@ def coverage_mode(
         fix_results = _classify_doing_it_rows(doing_it_rows, changed_files, tip_line_counts)
 
     # Parse outstanding items from receipt (validate format first)
+    # Hand-finished mode ignores the receipt's OUTSTANDING lines entirely: no unit is declared.
     outstanding_dict: Dict[str, OutstandingItem] = {}
-    try:
-        valid_items, has_none, has_items = iter_outstanding_lines(receipt_text)
-        for item in valid_items:
-            outstanding_dict[item.unit_id] = item
-    except ValueError as e:
-        error(f"OUTSTANDING validation error: {e}")
+    if not hand_finished:
+        try:
+            valid_items, has_none, has_items = iter_outstanding_lines(receipt_text)
+            for item in valid_items:
+                outstanding_dict[item.unit_id] = item
+        except ValueError as e:
+            error(f"OUTSTANDING validation error: {e}")
 
     # Classify each unit
     results: List[tuple] = []
@@ -5846,7 +5893,7 @@ def coverage_mode(
             unknown_declared.append(declared_item.unit_id)
 
     # Write coverage table if --coverage-out is specified
-    if coverage_out and step == "fix":
+    if coverage_out:
         coverage_lines: List[str] = [f"UNITS: {len(units)}"]
         for unit_id, status, evidence in results:
             coverage_lines.append(f"{unit_id} | {status} | {evidence}")
@@ -5861,6 +5908,8 @@ def coverage_mode(
             temp_path.write_text(coverage_text, encoding="utf-8")
             temp_path.replace(coverage_out)
         except OSError as e:
+            if hand_finished:
+                _write_unavailable_coverage(coverage_out, evidence_out, step, f"Cannot write coverage table: {e}")
             error(f"Cannot write coverage table: {e}")
 
         # Record SHA256 of coverage text for artifact
@@ -6360,12 +6409,17 @@ def main() -> None:
         help="Coverage mode: enumerate and classify plan units by coverage",
     )
     parser.add_argument(
+        "--hand-finished",
+        action="store_true",
+        help="With --coverage: a human finished the step; ignore the receipt's OUTSTANDING lines and, on failure, write a reasoned STUB to --coverage-out",
+    )
+    parser.add_argument(
         "--plan",
         help="Plan file path (for coverage mode; for OK zero-units implement/fix receipts, the plan cross-check)",
     )
     parser.add_argument(
         "--coverage-out",
-        help="Write coverage table to this path (fix mode only; requires --flow-dir; must be under its steps/)",
+        help="Write coverage table to this path (implement and fix; requires --flow-dir; must be under its steps/)",
     )
     parser.add_argument(
         "--evidence-out",
@@ -6593,10 +6647,12 @@ def main() -> None:
 
     # Read receipt file for standard modes
     receipt_file = Path(args.receipt)
-    if not receipt_file.exists():
+    hand_finished_coverage = bool(args.coverage and args.hand_finished)
+    if not receipt_file.exists() and not hand_finished_coverage:
         error(f"Receipt file not found: {args.receipt}")
 
-    receipt = read_file(receipt_file)
+    # coverage_mode treats a missing receipt as empty text (hand-finished mode never reads OUTSTANDING)
+    receipt = read_file(receipt_file) if receipt_file.exists() else ""
 
     # Handle --coverage mode (read-only, no --since required)
     if args.coverage:
@@ -6606,6 +6662,8 @@ def main() -> None:
             error("--coverage only supported for implement/fix steps")
         if not all([args.repo, args.branch, args.base]):
             error("--coverage requires --repo, --branch, --base")
+        if args.hand_finished and not args.coverage_out:
+            error("--hand-finished requires --coverage-out")
         # Refs are validated once here: a ref starting with '-' would be read by git as an option
         for ref in (args.branch, args.base):
             if ref.startswith("-"):
@@ -6624,7 +6682,8 @@ def main() -> None:
             except ValueError:
                 error(f"{flag} must be under {flow_steps_dir} when --flow-dir is given: {out_path}")
         coverage_mode(args.step, args.plan, args.receipt, args.repo, args.branch, args.base,
-                      coverage_out=coverage_out, evidence_out=evidence_out)
+                      coverage_out=coverage_out, evidence_out=evidence_out,
+                      hand_finished=bool(args.hand_finished))
 
     # Handle --escalation mode (check before any --since requirement)
     if args.escalation:
