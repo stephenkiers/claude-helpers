@@ -234,7 +234,85 @@ except FlowStop as exc:
     stop = exc
 h.test_result("a revisit_plan answer stops with a reason naming the stage it came from",
               stop is not None and stop.cls == "human" and "at fix" in stop.reason, repr(stop))
-implement_stage.check_revisit("fix", {"Q1": Answer("Q1", "accept", "ok", "human")})
-h.test_result("an ordinary answer does not stop the flow", True)
+raised = False
+try:
+    implement_stage.check_revisit("fix", {"Q1": Answer("Q1", "accept", "ok", "human")})
+except FlowStop:
+    raised = True
+h.test_result("an ordinary answer does not stop the flow", not raised)
+
+# ---- peek leaves the batch open; take consumes it ------------------------------------------------
+
+ctx = make_ctx()
+_card = dict(fact_q())
+_card["status"] = "answered"
+_card["answer"] = {"question_id": "Q1", "option_id": "revisit_plan", "text": "Stop", "source": "human"}
+_batch = {"stage": "fix", "status": "open", "auto": {}, "cards": [_card]}
+questions._save_batch(ctx.flow, _batch)
+peeked = questions.peek_answers(ctx, "fix")
+h.test_result("peek_answers returns the answers of a fully answered batch",
+              "Q1" in peeked and peeked["Q1"].option_id == "revisit_plan", repr(peeked))
+h.test_result("peek_answers leaves the batch open",
+              questions.open_batch(ctx.flow) is not None and questions._load_batch(ctx.flow)["status"] == "open")
+taken = questions.take_answers(ctx, "fix")
+h.test_result("take_answers returns the same answers and consumes the batch",
+              "Q1" in taken and taken["Q1"].option_id == "revisit_plan"
+              and questions._load_batch(ctx.flow)["status"] == "consumed", repr(taken))
+
+# ---- a plan-tagged part whose quote is not in the plan is downgraded to a guess -----------------
+
+plan_checked = questions.Sources(body=BODY, comments="", plan="The plan fixes the limit at 5 attempts",
+                                 digest_plan="", readable=True, truncated=False)
+plan_out = questions._propose_parts("Q1", {"parts": [
+    {"name": "good", "value": "5", "source": "plan", "quote": "The plan fixes the limit at 5 attempts"},
+    {"name": "bad", "value": "9", "source": "plan", "quote": "The plan fixes the limit at 9 attempts"},
+]}, plan_checked)
+plan_parts = {p["name"]: p for p in (plan_out or {}).get("parts", [])}
+h.test_result("a plan part whose quote is in the plan keeps its source",
+              plan_parts.get("good", {}).get("source") == "plan" and not plan_parts["good"]["is_guess"],
+              repr(plan_parts))
+h.test_result("a plan part whose quote is not in the plan is downgraded to a guess",
+              plan_parts.get("bad", {}).get("source") == "invented" and plan_parts["bad"]["is_guess"],
+              repr(plan_parts))
+
+# ---- the proposal cache key: the ticket body changes it, an addendum does not ------------------
+
+ctx = make_ctx()
+src_a = questions.Sources(body=BODY, comments="", plan="", digest_plan=questions._digest_plan_text(ctx),
+                          readable=True, truncated=False)
+src_body = questions.Sources(body=BODY + "\nMore detail.\n", comments="", plan="",
+                             digest_plan=src_a["digest_plan"], readable=True, truncated=False)
+h.test_result("changing the ticket body changes the sources digest",
+              questions._sources_digest(src_a) != questions._sources_digest(src_body))
+card = {"id": "q1", "decision": "Which name for the helper?", "unit": "u1"}
+questions.amend_plan_interfaces(ctx, "implement", card, Answer("q1", "", "helper", "fact", shape="helper: int"),
+                                unit="u1")
+src_addendum = questions.Sources(body=BODY, comments="", plan="", digest_plan=questions._digest_plan_text(ctx),
+                                 readable=True, truncated=False)
+h.test_result("adding an addendum does not change the sources digest",
+              questions._sources_digest(src_a) == questions._sources_digest(src_addendum),
+              repr((src_a["digest_plan"], src_addendum["digest_plan"])))
+
+# ---- a fact accepted on the card records its shape (and its changed shape) ---------------------
+
+_proposal = {"parts": [{"name": "retry_limit", "value": "5", "source": "ticket"}], "guesses": []}
+cards = {"Q1": {"id": "Q1", "from_fact": True, "proposal": _proposal,
+                "options": [{"id": "accept", "label": "Accept"},
+                            {"id": "accept_changes", "label": "Accept with changes"}]}}
+placed = {"Q1": {"option_id": "accept", "text": "", "reason": ""}}
+unplaced: list = []
+questions._settle_fact_choices(cards, placed, unplaced)
+h.test_result("accepting a proposal records its shape on the answer",
+              placed.get("Q1", {}).get("shape") == "retry_limit: 5", repr(placed))
+
+cards = {"Q1": {"id": "Q1", "from_fact": True, "proposal": _proposal,
+                "options": [{"id": "accept", "label": "Accept"},
+                            {"id": "accept_changes", "label": "Accept with changes"}]}}
+placed = {"Q1": {"option_id": "accept_changes", "text": "use 3 instead", "reason": ""}}
+unplaced = []
+questions._settle_fact_choices(cards, placed, unplaced)
+h.test_result("accepting with changes records the shape with the change line",
+              placed.get("Q1", {}).get("shape") == "retry_limit: 5\nChanges from you: use 3 instead",
+              repr(placed))
 
 h.summarize_and_exit()
