@@ -35,7 +35,7 @@ from scripts.flow3 import gitops, plan_interfaces, principles, prompts, record, 
 from scripts.flow3.context import Ctx
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
-from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop
+from scripts.flow3.types import SETTLED_FROM, Answer, CallResult, CallSpec, FlowStop, SettledFrom
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 MAX_PARALLEL = 4
@@ -326,14 +326,19 @@ class Sources(TypedDict):
     body: str
     comments: str
     plan: str
+    # The plan as the proposal cache digests it: no interface addenda (see _digest_plan_text).
+    digest_plan: str
     readable: bool
     truncated: bool
 
 
 SOURCES_CAP = 12000
 TRUNCATED_MARK = "\n[... truncated by the driver]"
-_OUTSIDE = ("ticket_body", "comment", "plan")
-_SCOUT_SOURCES = ("repo",) + _OUTSIDE  # every source a fact scout may name; anything else is unverified
+# Every source a fact scout may name, from SETTLED_FROM. "repo" is trusted as found. The others are
+# outside sources, which need a quote that verify_quote finds in the real text. Anything else, or no
+# source, is unverified, so the fact is not settled.
+_SCOUT_SOURCES = tuple(s for s in SETTLED_FROM if s)
+_OUTSIDE = tuple(s for s in SETTLED_FROM if s not in ("", "repo"))
 _COMMENT_HEAD = "### Comment"
 _NOT_MEMBER = "not a project member"
 _REASON_LABEL = {"ticket_body": "ticket body", "comment": "comment", "plan": "plan"}
@@ -356,6 +361,22 @@ def _plan_text(ctx: Ctx) -> str:
     return "\n".join(lines)
 
 
+def _digest_plan_text(ctx: Ctx) -> str:
+    """
+    The plan as the proposal cache digests it: the units, the plan-stage decisions and the interfaces
+    without the addenda this module writes. Settling a fact must not change the key of other drafts.
+    """
+    plan = ctx.flow.data("plan").get("plan") or {}
+    items = [i for i in plan.get("interfaces") or []
+             if not (isinstance(i, dict) and isinstance(i.get("addendum"), dict))]
+    lines = ["Units:", json.dumps(plan.get("units"), sort_keys=True, default=str),
+             "Interfaces:", plan_interfaces.interfaces_text({**plan, "interfaces": items})]
+    rows = [d for d in record.read_decisions(ctx.flow) if d.get("stage") == "plan"]
+    for row in rows:
+        lines.append("- %s -> %s" % (str(row.get("question") or ""), str(row.get("answer_text") or "")))
+    return "\n".join(lines)
+
+
 def ticket_sources(ctx: Ctx) -> Sources:
     """The ticket body, the trusted comments and the plan, for a fact scout to check a fact against."""
     data = ctx.flow.data("plan")
@@ -369,10 +390,12 @@ def ticket_sources(ctx: Ctx) -> Sources:
             body = ""
     comments = str((data.get("comments_block") or {}).get("text", "") or "")
     plan = _plan_text(ctx)
+    digest_plan = _digest_plan_text(ctx)
     body, t1 = _cap(str(body))
     comments, t2 = _cap(comments)
     plan, t3 = _cap(plan)
-    return Sources(body=body, comments=comments, plan=plan, readable=readable, truncated=t1 or t2 or t3)
+    return Sources(body=body, comments=comments, plan=plan, digest_plan=digest_plan, readable=readable,
+                   truncated=t1 or t2 or t3)
 
 
 def _squash(text: str) -> str:
@@ -407,6 +430,10 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
     """
     One scout call. Answers when the fact is checked in the repo (and, for writing steps, in the ticket,
     its trusted comments or the plan); otherwise None, so the question goes on to a proposal card.
+
+    The contract: a found answer needs a source in _SCOUT_SOURCES. An answer with no source or an unknown
+    one is treated as not found, so the question falls through to a card or a proposal. A repo-sourced
+    answer is trusted without a quote; a ticket, comment or plan answer must quote a real passage.
     """
     qid = str(q["id"])
     raw = str(ctx.flow.get("worktree") or "")
@@ -416,7 +443,7 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
             cwd = Path(raw)
     if sources is None:
         ticket_text = comments_text = plan_text = "(not provided for this question)"
-        checked = Sources(body="", comments="", plan="", readable=False, truncated=False)
+        checked = Sources(body="", comments="", plan="", digest_plan="", readable=False, truncated=False)
     else:
         checked = sources
         ticket_text = "The ticket could not be read." if not sources["readable"] else (sources["body"] or "(empty)")
@@ -439,12 +466,13 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
             return None  # the quote is not in the real text: the fact is not settled
         opt = _option(q, str(found.get("option_id") or ""))
         shape = str(found.get("answer") or "").strip()
-        text = str(opt.get("label")) if opt else shape
+        text = str(opt.get("label") or "") or shape or str(opt.get("id") or "") if opt else shape
         if opt or text:
             label = _REASON_LABEL.get(src, "repository")
             shown = quote or evidence or text or "checked in the repository"
             return Answer(qid, str(opt["id"]) if opt else "", text, "fact",
-                          reason='Found in the %s: "%s"' % (label, shown), settled_from=src, shape=shape)
+                          reason='Found in the %s: "%s"' % (label, shown),
+                          settled_from=cast(SettledFrom, src), shape=shape)
     return None
 
 
@@ -460,7 +488,7 @@ def _sources_digest(sources: Optional[Sources]) -> str:
     """A short digest of the ticket body, comments and plan, so a draft is re-made when its sources change."""
     if sources is None:
         return ""
-    text = "\n".join([sources["body"], sources["comments"], sources["plan"]])
+    text = "\n".join([sources["body"], sources["comments"], sources["digest_plan"]])
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
 
 
@@ -487,6 +515,7 @@ def _propose_parts(qid: str, out: Dict[str, Any], checked: Sources) -> Optional[
             source, is_guess = "invented", True
         elif source == "plan" and not verify_quote(checked, "plan", quote):
             source, is_guess = "invented", True
+        is_guess = is_guess or source == "invented"  # one rule: an invented part is always a guess
         parts.append({"name": str(p.get("name") or "").strip(), "value": str(p.get("value") or "").strip(),
                       "source": source, "where": str(p.get("where") or ""), "is_guess": is_guess})
     parts = [p for p in parts if p["name"] and p["value"]]
@@ -506,7 +535,7 @@ def _propose(ctx: Ctx, stage: str, q: Dict[str, Any], sources: Optional[Sources]
     cwd = ctx.repo_root
     if raw and Path(raw).is_dir():
         cwd = Path(raw)
-    checked = sources or Sources(body="", comments="", plan="", readable=False, truncated=False)
+    checked = sources or Sources(body="", comments="", plan="", digest_plan="", readable=False, truncated=False)
     ticket_text = "The ticket could not be read." if not checked["readable"] else (checked["body"] or "(empty)")
     prompt = prompts.render("proposer", question=json.dumps(_prompt_question(q), indent=2, sort_keys=True),
                             ticket=ticket_text, comments=checked["comments"] or "(none)",
@@ -607,18 +636,27 @@ def _question_digest(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
 
 
-def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, unit: str = "") -> None:
+def _addendum_key(stage: str, card: Dict[str, Any]) -> str:
     """
-    Record an accepted fact or proposal as an addendum to the plan's interfaces. The key is unique per
-    stage, question id, question text and owning unit, so two units that both ask 'q1' keep both addenda;
-    re-answering the same card replaces its own addendum.
+    The only place an addendum key is built: stage, question id, a digest of the question text and the
+    owning unit, all read from the card. Two units that both ask 'q1' keep both addenda.
+    """
+    qid = str(card.get("id") or "")
+    return "%s:%s:%s:%s" % (stage, qid, _question_digest(str(card.get("decision") or "")),
+                            str(card.get("unit") or ""))
+
+
+def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> None:
+    """
+    Record an accepted fact or proposal as an addendum to the plan's interfaces, keyed by _addendum_key.
+    Re-answering the same card replaces its own addendum, so a repeat call is safe.
     """
     d = ctx.flow.data("plan")
     plan = d.get("plan")
     if not isinstance(plan, dict):
         return
     qid = str(card.get("id") or "")
-    key = "%s:%s:%s:%s" % (stage, qid, _question_digest(str(card.get("decision") or "")), unit)
+    key = _addendum_key(stage, card)
     entry = {"name": str(card.get("decision") or "")[:80], "signature": answer.shape or answer.text, "file": "",
              "addendum": {"stage": stage, "question_id": qid, "key": key}}
     items = plan.get("interfaces")
@@ -921,17 +959,20 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     for o in waiting:
         if o.proposal is not None:
             ctx.flow.event("proposal_shown", stage=stage, question=str(o.question["id"]))
+    # The plan's addenda come before the batch is saved. The plan may then get ahead of the batch if the
+    # process dies before the save; that is safe, because the cards stay open and a re-run re-scouts and
+    # re-applies the same keyed addendum.
+    for card, answer in amendments:
+        amend_plan_interfaces(ctx, stage, card, answer)
     if human_cards:
         batch = {"stage": stage, "created": _now(), "status": "open", "cards": human_cards,
                  "auto": {qid: dataclasses.asdict(a) for qid, a in auto.items()}}
         _save_batch(ctx.flow, batch)
         record.journal(ctx.flow, "Waiting for you at %s: %s." % (
             stage, ", ".join("%s (%s)" % (c["id"], c["kind"]) for c in human_cards)))
-    # Only now that the batch and the journal are saved: the plan's addenda and the events follow them.
     for answer, src in settled_outside:
         record.journal(ctx.flow, "Settled without you: %s (%s): %s" % (answer.question_id, src, answer.text))
-    for card, answer in amendments:
-        amend_plan_interfaces(ctx, stage, card, answer, unit=str(card.get("unit") or ""))
+    # The events come after the save, so they never report an answer the batch does not hold.
     for answer in auto.values():
         if answer.source == "fact":
             ctx.flow.event("fact_settled", stage=stage, question=answer.question_id,
@@ -1128,11 +1169,13 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for d in directions:
         voice.say(flow, d, source="reply")
         record.journal(flow, "Direction from you: %s" % d)
-    _save_batch(flow, batch)
-    # The plan's addenda and the events follow the saved batch, so a failure between them cannot leave
-    # the plan or the journal ahead of the batch.
+    # The plan's addenda come before the batch is saved. The plan may get ahead of the batch if the
+    # process dies before the save; that is safe, because the cards stay open and a re-run re-applies the
+    # same keyed addendum (amends are idempotent).
     for card, answer in amend:
-        amend_plan_interfaces(ctx, stage, card, answer, unit=str(card.get("unit") or ""))
+        amend_plan_interfaces(ctx, stage, card, answer)
+    _save_batch(flow, batch)
+    for card, answer in amend:
         ctx.flow.event("proposal_answered", stage=stage, question=answer.question_id, option=answer.option_id)
 
     still_open = [cid for cid, c in cards.items() if c.get("status") == "open"]

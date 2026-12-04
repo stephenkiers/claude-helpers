@@ -46,6 +46,10 @@ HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
 ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver")
 AnswerSource = Literal["human", "principle", "assumed", "fact", "driver"]
+# Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
+# the source a fact scout may name.
+SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
+SettledFrom = Literal["", "repo", "ticket_body", "comment", "plan"]
 
 FLOW_STATUSES: Tuple[str, ...] = ("running", "waiting_human", "merge_gate", "stopped", "done")
 
@@ -276,13 +280,16 @@ class Answer:
     principle_id: str = ""  # set when source == "principle"
     reason: str = ""  # why: the principle's statement, the fact found, the human's words (quoted)
     verbatim_path: str = ""  # human/<timestamp>.md when source == "human"
-    # For a fact settled by the scout: where it was found, one of "repo", "ticket_body", "comment", "plan".
-    # "" for every other answer (and for decision files written before this field existed).
-    settled_from: str = ""
-    # The verbatim shape to record in the plan's interfaces (a fact's scout value, or a proposal's
-    # name: value lines). "" means use `text`.
+    # For a fact settled by the scout: where it was found, one of SETTLED_FROM. "" for every other answer.
+    settled_from: SettledFrom = ""
+    # `text` is what the asking step receives and may include guess wording; `shape` is the verbatim
+    # contract recorded in the plan's interfaces. "" means record `text`.
     shape: str = ""
 
     def __post_init__(self) -> None:
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
+        if self.settled_from not in SETTLED_FROM:
+            raise ValueError(f"unknown settled_from: {self.settled_from!r}")
+        if self.settled_from and self.source != "fact":
+            raise ValueError(f"settled_from {self.settled_from!r} is only valid for a fact, not {self.source!r}")
