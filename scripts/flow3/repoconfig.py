@@ -1002,6 +1002,7 @@ def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Pat
     passed_before = doctor_passed(repo_root)
 
     rules = _merged_tests_rules(cfg, pattern, command)
+    outcome: TestsSaveOutcome
     if any(p == pattern for p, _ in cfg.check_tests_by_pattern) or (pattern == "*" and cfg.check_tests):
         outcome = "replaced"
     elif cfg.check_tests and not cfg.check_tests_by_pattern:

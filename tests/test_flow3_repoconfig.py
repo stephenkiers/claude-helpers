@@ -588,7 +588,7 @@ h.test_result("set_tests_command keeps a trailing comment on the tests: line",
 # An apostrophe inside a plain (unquoted) tests value is text, not a quote: the trailing comment must survive.
 st8, _ = make_repo("settests8", {"ok.txt": "yes\n"})
 (st8 / ".claude").mkdir(exist_ok=True)
-(st8 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: bun test don\'t  # keep me\n')
+(st8 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: bun test don\\\'t {files}  # keep me\n')
 sh(["git", "add", "-A"], st8)
 sh(["git", "commit", "-q", "-m", "cfg8"], st8)
 sh(["git", "push", "-q", "origin", "main"], st8)
