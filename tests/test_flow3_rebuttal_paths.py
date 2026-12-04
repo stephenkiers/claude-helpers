@@ -48,7 +48,7 @@ h.test_result("split: fewer than two views is never a split", plan.split_questio
 bad = card(expert_views=[{"expert": "Ann", "favours": "sql", "why": "a"},
                          {"expert": "Bob", "favours": "no such option", "why": "b"}])
 h.test_result("split: a favours value naming no option counts as a split", plan.split_question(bad) is True)
-h.test_result("favoured_option: matches a label ignoring case", plan.favoured_option(q, "key-VALUE") == "kv")
+h.test_result("favoured_option: matches a label ignoring case", questions.option_id_named(q, "key-VALUE") == "kv")
 
 # ---- checked positions from one expert -------------------------------------------------------
 sent = [q]
@@ -90,8 +90,8 @@ h.test_result("saved: a matching question reuses its post-round card", plan._sav
 changed = copy.deepcopy(q)
 changed["options"][1]["label"] = "KV store"
 h.test_result("saved: text or options changing means a new question", plan._saved_for(rb, changed) is None)
-h.test_result("skip: a skipped reason is recognised", plan._is_skip("skipped: rebuttal call cap reached"))
-h.test_result("skip: a failed call is not a skip", not plan._is_skip("not answered: no valid positions"))
+h.test_result("skip: a skipped reason is recognised", questions.is_skip_reason("skipped: rebuttal call cap reached"))
+h.test_result("skip: a failed call is not a skip", not questions.is_skip_reason("not answered: no valid positions"))
 rnd_old = {"answers": {"Ann": {}}, "failed": {"Bob": "skipped: x", "Cy": "not answered: y"}}
 h.test_result("charged: an old round charges answers plus non-skipped failures", plan._charged(rnd_old) == 2)
 rnd_new = {"answers": {"Ann": {}}, "failed": {"Bob": "not answered: z"}, "sent": ["Ann", "Bob"]}
