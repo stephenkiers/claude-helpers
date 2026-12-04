@@ -34,8 +34,9 @@ try:
         strip_command_prefix,
         tokenize_segment,
     )
-except Exception:  # if this import failed, classify() raises NameError inside main()'s handler, so the hook fails open
-    pass
+    _PARSER_OK = True
+except Exception:  # the parser is unavailable: main() checks _PARSER_OK and allows every command (fail open)
+    _PARSER_OK = False
 
 # Python interpreter names accepted as a prefix: python, python3, python3.N (matched on basename).
 PYTHON_RE = re.compile(r"^python(3(\.\d+)?)?$")
@@ -388,7 +389,11 @@ def _read_cache(path: Path, worktree: str, mtimes: dict) -> Optional[List[str]]:
     if "failed_at" in data:
         # Negative entry: the resolve timed out or failed. Honoured for NEGATIVE_CACHE_TTL_S, then a miss.
         failed_at = data["failed_at"]
-        if not isinstance(failed_at, (int, float)) or time.time() - failed_at >= NEGATIVE_CACHE_TTL_S:
+        if isinstance(failed_at, bool) or not isinstance(failed_at, (int, float)):
+            return None
+        # A future or NaN failed_at gives an age that fails this test, so it is a miss.
+        age = time.time() - failed_at
+        if not (0 <= age < NEGATIVE_CACHE_TTL_S):
             return None
         return []
     commands = data.get("commands")
@@ -434,8 +439,15 @@ def _write_cache(
     entry = {"worktree": worktree, "mtimes": mtimes, "commands": commands}
     if failed_at is not None:
         entry["failed_at"] = failed_at
-    tmp.write_text(json.dumps(entry))
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(entry))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def repo_commands_for(directory: str) -> List[str]:
@@ -453,9 +465,17 @@ def repo_commands_for(directory: str) -> List[str]:
         commands = _resolve_commands(worktree, main)
         if commands is None:
             # Timeout or worker error: negative-cache it so later calls do not re-pay the deadline.
-            _write_cache(cache_file, str(worktree), mtimes, [], failed_at=time.time())
+            # A failed write must not change the result: still [] (fail open).
+            try:
+                _write_cache(cache_file, str(worktree), mtimes, [], failed_at=time.time())
+            except Exception:  # noqa: BLE001
+                pass
             return []
-        _write_cache(cache_file, str(worktree), mtimes, commands)
+        # A failed write must not discard a successful resolve.
+        try:
+            _write_cache(cache_file, str(worktree), mtimes, commands)
+        except Exception:  # noqa: BLE001
+            pass
         return commands
     except Exception:  # noqa: BLE001 - the hook must fail open
         return []
@@ -464,6 +484,8 @@ def repo_commands_for(directory: str) -> List[str]:
 def main() -> None:
     deny = False
     try:
+        if not _PARSER_OK:
+            return  # the shell_split import failed: advisory hook, so allow
         if os.environ.get("CLAUDE_CHECK_ROUTE") == "0":
             return
         if os.environ.get("CLAUDE_CHECK_QUEUE_HELD"):
