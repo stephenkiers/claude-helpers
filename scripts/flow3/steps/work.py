@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from scripts.flow3 import config, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
-from scripts.flow3.plan_interfaces import interfaces_text, plan_of
+from scripts.flow3 import plan_interfaces
 from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
 # Tools a worker that edits files may use. Reads and edits only: the driver runs the check itself.
@@ -77,7 +77,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
 def fixer_prompt(ctx: Ctx, task: str, allowed: Sequence[str], protected: Sequence[str]) -> str:
     """The fixer prompt for a task written by the driver."""
     return prompts.render("fixer", task=task, allowed=list_text(allowed), protected=list_text(protected),
-                          interfaces=interfaces_text(plan_of(ctx)), directions=voice.directions_text(ctx.flow))
+                          interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)), directions=voice.directions_text(ctx.flow))
 
 
 def check_unit(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail: bool = True,
