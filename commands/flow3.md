@@ -1,7 +1,7 @@
 ---
 name: flow3
 description: Experimental Flow v3 front door. Run, resume, answer, merge and inspect tickets driven by the Python flow3 driver.
-argument-hint: "run <issue> | status | inbox | reply | merge <issue> | fleet start 12,13>14 | watch [fleet id] | ..."
+argument-hint: "run <issue> | wait <issue> | status | inbox | reply | merge <issue> | fleet start 12,13>14 | watch [fleet id] | ..."
 allowed-tools: Bash(python3 -m scripts.flow3:*), Bash(cd:*), Bash(readlink:*), Bash(ls:*), AskUserQuestion, Read
 ---
 
@@ -34,14 +34,15 @@ PROJECT="${PWD}"
 cd "$(dirname "${D}")" && python3 -m scripts.flow3 <command> ... --repo-root "${PROJECT}"
 ```
 
-The commands that take `--repo-root` are `init`, `doctor`, `tests-command`, `run`, `principles init`, `fleet start` and `fleet board`.
+Every command takes `--repo-root "${PROJECT}"` except `status`, `inbox`, `fleet status`, `fleet rulings` and `fleet rule`; those take `--repo NAME` or show every repo, and passing `--repo-root` to them is an error.
 
 ## Commands
 
 Pass the human's arguments through to the driver as they typed them. The surface:
 
 - `init`, `doctor`: set up and check the repo. `run` refuses until `doctor` has passed.
-- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it.
+- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. It checks only the saved command, once, on a clean base; the full check is not run there. If it exits 1, show the output and do not resume. Use `--no-check` only when the human asks.
+- `wait <issue> [--timeout SECONDS]`: block until one flow needs the human or stops moving; see "Watching a flow"
 - `principles init`, `principles suggest`
 - `run <issue> [--detach]`, `resume <issue> [--detach]`
 - `status`, `inbox`: add `--json` for machine output
@@ -62,19 +63,43 @@ With no arguments, run `inbox` and show it.
 Exit codes: 0 fine, 1 error (one line on stderr), 2 the flow stopped for a human.
 
 When the inbox shows open questions, show the driver's rendering unchanged, ask the human with
-AskUserQuestion (or in prose), and pass the reply to `reply` on stdin, exactly as given, through a quoted
-heredoc so nothing is expanded or altered:
+AskUserQuestion (or in prose), and pass the reply on stdin, exactly as given, through a quoted heredoc so nothing is expanded or altered.
+
+For one flow, use `answer <issue>`. It is the safe path:
 
 ```bash
-python3 -m scripts.flow3 reply <<'FLOW3_REPLY'
+python3 -m scripts.flow3 answer <issue> --repo-root "${PROJECT}" <<'FLOW3_REPLY'
 <the human's words, verbatim>
 FLOW3_REPLY
 ```
 
+Use `reply` only when several flows are waiting, and then every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. A reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to. That defaults to the current directory, which after the `cd` is the claude-helpers checkout, so it can land on the wrong flow.
+
 A reply is either `<card id>: <option id>` lines or free text. Never choose an option for the human, never
 shorten their words, and never answer a merge gate: merging needs the human's explicit `merge --merge`.
 
-When a flow stops (exit 2), run `stop-screen <issue>` and show it. Do not retry on your own.
+When a flow stops (exit 2), run `stop-screen <issue>` and show it. Do not retry on your own. For a background
+flow, the watch loop in "Watching a flow" also handles the stop.
+
+## Watching a flow
+
+When `run`, `resume`, `answer`, `reply` or `merge` prints `running in the background`, and the human is not
+already in the fleet `watch` loop for that ticket, start this loop at once. Never end the turn after
+`running in the background` without starting it; it is the only way a background flow gets noticed.
+
+1. Wait. Run this in the foreground with a Bash timeout of 600000 ms:
+
+   ```bash
+   python3 -m scripts.flow3 wait <issue> --timeout 540 --repo-root "${PROJECT}"
+   ```
+
+2. Read the first line.
+   - `FLOW running`: show the one heartbeat line below it, so the human can see the flow is working. Go back to step 1.
+   - `FLOW stopped`: show everything below, unchanged. Say what you would do and why. Resume only when the human says so.
+   - `FLOW waiting`: show the cards unchanged and ask the human. Relay their words with `answer <issue>`, as in "Relaying a human's answer". Then go back to step 1.
+   - `FLOW merge-gate`: run `gate <issue>`, show it, and let the human decide.
+   - `FLOW done`: show it and stop.
+   - `FLOW died`: show it (no driver process is alive) and offer resume. Run `resume <issue>` only when the human says so, then go back to step 1.
 
 ## Watching a fleet
 
