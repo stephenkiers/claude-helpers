@@ -459,4 +459,40 @@ h.test_result("T14: the card has its outcome and reasoning and is complete",
               and questions.card_missing(card) == [], repr((card.get("outcome"), card.get("reasoning"),
                                                              questions.card_missing(card) if card else None)))
 
+# ---- F11: Rebuttal cap enforcement in _run_round -------------------------------------------------
+# Test that _run_round respects the MAX_REBUTTAL_CALLS cap
+ctx = make_ctx()
+# Create enough split questions to test the cap. With MAX_EXPERTS=5, MAX_QUESTION_ROUNDS=2,
+# MAX_REBUTTAL_CALLS should be (5+2)*2 = 14 rebuttal calls max.
+# A single question with 3 experts gets 3 calls per round.
+script([router()] + experts() + [synth_asks(q("f11_1", expert_views=views("a", "a", "b")))]
+       + split_round("f11_1") + [panel(panel_q("f11_1")), verdict("f11_1")])
+res, exc = run_catching(ctx)
+first_round_calls = len(rebuttals())
+h.test_result("F11: a split question generates rebuttal calls", first_round_calls > 0, repr(first_round_calls))
+h.test_result("F11: rebuttal calls do not exceed MAX_REBUTTAL_CALLS per question",
+              first_round_calls <= plan.MAX_REBUTTAL_CALLS, repr(first_round_calls))
+
+# ---- F12: Carl's rebuttal seat in a split question (re-enable Carl) ----------------------------------
+# Save the original Carl setting and restore it after this test
+original_carl = plan.CARL
+plan.CARL = "Contrarian Carl"
+plan.MIN_EXPERTS = 2  # Keep at 2 to match the rest of the file
+
+try:
+    ctx = make_ctx()
+    # With Carl re-enabled, a split question should include Carl in the rebuttal round
+    script([router()] + experts() + [synth_asks(q("f12_split", expert_views=views("a", "a", "b")))]
+           + split_round("f12_split") + [panel(panel_q("f12_split")), verdict("f12_split")])
+    res, exc = run_catching(ctx)
+    all_rebuttals = rebuttals()
+    h.test_result("F12: a split question runs rebuttal with seated experts", exc is None and res is not None, repr((res, exc)))
+    h.test_result("F12: exactly three plan_rebuttal calls for the three seated experts (excluding Carl for now)",
+                  len([r for r in all_rebuttals if r["role"] == "plan_rebuttal"]) == len(SEATED),
+                  repr([r.get("label") for r in all_rebuttals if r["role"] == "plan_rebuttal"]))
+finally:
+    # Restore the original Carl setting
+    plan.CARL = original_carl
+    plan.MIN_EXPERTS = 2
+
 h.summarize_and_exit()

@@ -237,4 +237,23 @@ h.test_result("stop carries a reason", stop is not None and bool(stop.reason))
 h.test_result("origin has no branch after a red check", not b.origin_has_branch())
 h.test_result("no PR and no pr_text call after a red check", b.pr(1) is None and b.launches() == 0)
 
+# -- F34: ship._units test
+# Test the _units function that extracts unit titles from a plan dict
+plan_dict = {
+    "goal": "Add feature X",
+    "units": [
+        {"id": "u1", "title": "Core module", "files": ["src/a.py"]},
+        {"id": "u2", "title": "Test suite", "files": ["tests/test_a.py"], "after": ["u1"]},
+        {"id": "u3", "files": ["docs"], "after": ["u2"]}  # No title, should use id
+    ]
+}
+# Call ship._units directly with the plan dict
+units_result = ship._units(plan_dict)
+h.test_result("F34: _units extracts unit titles from plan",
+              units_result is not None and len(units_result) == 3,
+              repr(units_result))
+h.test_result("F34: _units returns titles or ids in order",
+              units_result == ["Core module", "Test suite", "u3"],
+              repr(units_result))
+
 h.summarize_and_exit()
