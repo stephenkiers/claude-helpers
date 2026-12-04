@@ -591,7 +591,7 @@ def render(values: Dict[str, Any]) -> str:
               "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
-              "  confirm_plan: %s" % ("false" if (values.get("questions") or {}).get("confirm_plan") is False else "true"),
+              "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
@@ -686,6 +686,27 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
                 notes.append("note check.max_concurrent is %d in flow.yaml but %d in %s; flow.yaml wins"
                              % (cfg_limit, repo_limit, repo_path))
     return notes
+
+
+_RETIRED_PRINCIPLE = "P-smallest-change"
+
+
+def _principle_migration_lines(repo_root: Path, principles_path: str) -> List[str]:
+    """
+    A WARN line when the repo's principles file still carries the retired `P-smallest-change` principle
+    (replaced by `P-sibling-fix`; see docs/v3/USING.md). Checks the in-repo file and the external one.
+    Never fails the doctor: the migration is a hand edit the human makes.
+    """
+    candidates = [repo_root / (principles_path or DEFAULT_PRINCIPLES), external_principles_file(repo_root)]
+    for path in candidates:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if _RETIRED_PRINCIPLE in text:
+            return ["WARN principles: %s still has `%s`. Replace it by hand with `P-sibling-fix` (see the "
+                    "principle migration note in docs/v3/USING.md)." % (path, _RETIRED_PRINCIPLE)]
+    return []
 
 
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
@@ -814,6 +835,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     elif ok:
         lines.append("ok   merge: squash with the head commit pinned, through the %s provider" % cfg.provider)
     if ok:
+        lines += _principle_migration_lines(repo_root, cfg.principles)
         lines.append("ok   worktree: removed")
         record = {"config_hash": config_hash(repo_root), "base_sha": base_sha, "ts": time.time()}
         atomic_write_text(_doctor_file(repo_root), json.dumps(record, indent=1) + "\n")

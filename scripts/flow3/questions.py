@@ -44,6 +44,8 @@ from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flo
 MAX_PARALLEL = 4
 # A principle may never answer these (PLAN.md section 6).
 NEVER_BY_PRINCIPLE = ("risk", "purpose")
+# Keys only the driver sets on a question (never taken from model output); see strip_driver_fields.
+DRIVER_OWNED_FIELDS = ("must_ask", "panel")
 FACT_TOOLS = ("Read", "Grep", "Glob")
 
 Repair = Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
@@ -135,6 +137,70 @@ def _option(q: Dict[str, Any], option_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def option_id_named(q: Dict[str, Any], text: str) -> Optional[str]:
+    """
+    The option id that a model-written value names: an exact id, then an id ignoring case and spaces, then an
+    option label ignoring case. None when nothing matches. Public so a step can normalise `favours` and
+    criticism `option` values the same way.
+    """
+    want = str(text or "").strip()
+    if not want:
+        return None
+    options = _options(q)
+    ids = [str(o.get("id") or "") for o in options]
+    if want in ids:
+        return want
+    low = want.lower()
+    for oid in ids:
+        if oid and oid.strip().lower() == low:
+            return oid
+    for o in options:
+        if str(o.get("label") or "").strip().lower() == low:
+            return str(o.get("id") or "") or None
+    return None
+
+
+def normalise_criticisms(q: Dict[str, Any], criticisms: Any) -> List[Dict[str, str]]:
+    """
+    Criticisms of rejected options with each `option` mapped to its option id (labels -> ids, as `favours` is).
+    A value that names no option is kept as written. Entries with neither an option nor a problem are dropped.
+    A caller finds the list empty when nothing usable is left, and then downgrades or re-asks.
+    """
+    out: List[Dict[str, str]] = []
+    for c in criticisms or []:
+        if not isinstance(c, dict):
+            continue
+        raw = str(c.get("option") or "").strip()
+        problem = str(c.get("problem") or "").strip()
+        option = option_id_named(q, raw) or raw
+        if option or problem:
+            out.append({"option": option, "problem": problem})
+    return out
+
+
+def strip_driver_fields(question: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A copy of a model-written question with the driver-owned keys (`must_ask`, `panel`) removed. Every path
+    that takes a question from model output calls this, so a model cannot set a key only the driver sets.
+    """
+    return {k: v for k, v in question.items() if k not in DRIVER_OWNED_FIELDS}
+
+
+# A rebuttal reason that starts with this made no call (it was skipped, not charged). Typed here so that
+# steps write and read the same convention.
+SKIP_REASON_PREFIX = "skipped:"
+
+
+def skip_reason(text: str) -> str:
+    """The stored failure reason for a call that was skipped, with the typed prefix."""
+    return "%s %s" % (SKIP_REASON_PREFIX, text.strip())
+
+
+def is_skip_reason(reason: Any) -> bool:
+    """True when a stored failure reason marks a call that was skipped (made no call)."""
+    return str(reason or "").startswith(SKIP_REASON_PREFIX)
+
+
 def _purpose(ctx: Ctx) -> str:
     """The first non-empty line of the issue body, else the title."""
     title = str(ctx.flow.get("title") or "")
@@ -159,16 +225,10 @@ def normalise_name(name: str) -> str:
 
 # -- cards -----------------------------------------------------------------------------------
 
-def _view_extras(view: Dict[str, Any]) -> Dict[str, Any]:
+def _view_extras(view: Dict[str, Any], question: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The optional panel keys of one expert view, copied only when the view supplies them."""
     out: Dict[str, Any] = {}
-    crits: List[Dict[str, str]] = []
-    for c in view.get("criticisms") or []:
-        if isinstance(c, dict):
-            option = str(c.get("option") or "").strip()
-            problem = str(c.get("problem") or "").strip()
-            if option or problem:
-                crits.append({"option": option, "problem": problem})
+    crits = normalise_criticisms(question or {}, view.get("criticisms"))
     if crits:
         out["criticisms"] = crits
     for key in ("reply", "stance", "was", "absent_reason"):
@@ -207,7 +267,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         if isinstance(view, dict):
             entry: Dict[str, Any] = {"who": str(view.get("expert") or ""), "favours": str(view.get("favours") or ""),
                                      "why": str(view.get("why") or "")}
-            entry.update(_view_extras(view))
+            entry.update(_view_extras(view, question))
             experts.append(entry)
     if not experts:
         experts = [{"who": "%s step" % stage, "favours": recommended, "why": context}]
@@ -1130,7 +1190,9 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     Resolve a step's questions. Returns the answers reached without the human and the cards that need
     the human; when there are cards, questions.json and questions.md are already written. `owner`
     says which unit's worker asked, so bookkeeping questions can be told from real ones. `propose`
-    turns a fact nobody can find into a proposal card (a writing step), drafted at most once.
+    turns a fact nobody can find into a proposal card (a writing step), drafted at most once. `preface`
+    is shown above the cards of the human batch (when there is one): who advised, what was decided
+    without the human, and what is worth a look. An empty or blank preface is not saved.
     """
     if not questions:
         return {}, []
@@ -1327,11 +1389,11 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         if e.get("stance") == "absent":
             reason = _absent_plain(str(e.get("absent_reason") or ""))
             if reason:
-                lines.append("  - Did not answer the rebuttal round (%s), so no criticisms are recorded; the earlier "
-                             "view stands." % reason)
+                lines.append("  - Did not reply to the second round of questions (%s), so no criticisms are recorded; "
+                             "the earlier view stands." % reason)
             else:
-                lines.append("  - Did not answer the rebuttal round, so no criticisms are recorded; the earlier view "
-                             "stands.")
+                lines.append("  - Did not reply to the second round of questions, so no criticisms are recorded; the "
+                             "earlier view stands.")
     before = card.get("before") or {}
     lines += ["", "**What we decided before** (context only, nothing is pre-selected):"]
     items = before.get("principles") or []
