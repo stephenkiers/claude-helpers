@@ -849,27 +849,29 @@ control matrix above, and it is not a guardrail bypass.
   The hook only denies and never rewrites or runs a command. The off switch is `CLAUDE_CHECK_ROUTE=0`.
   The hook never denies when the repo's limit is 0.
 - **Applies to every session**, not only agent sessions. It is not tied to any agent's frontmatter.
-  It is recorded under ADR-0008 for discoverability, even though it is advisory and outside the
-  guardrail control matrix above. Whether it belongs in the guardrail path is a decision for a person.
-- **Per-call cost, accepted.** The hook runs on every Bash call. The common path is light: a static
-  `classify` with lazy imports. Only when that finds nothing does the hook resolve repo commands. That
-  resolution is cached per worktree, has a 3 s deadline (`RESOLVE_DEADLINE_S`), and negative-caches a
-  timeout or failure for 60 s (`NEGATIVE_CACHE_TTL_S`). This cost is accepted.
+  It is recorded under ADR-0008 for discoverability. Placement decided by the human reviewer on #607
+  (review note "Decide now"): the hook is advisory, outside the guardrail control matrix above, and the
+  mutants exemption below stands.
+- **Per-call cost, accepted.** The hook runs on every Bash call. The static `classify` (with lazy imports)
+  runs first. Repo-command resolution runs on every Bash call that misses the static HEAVY table, which is
+  most calls. It is bounded by the per-worktree mtime-keyed cache and by the 60 s negative cache
+  (`NEGATIVE_CACHE_TTL_S`), so a cold or failed resolve costs at most one `RESOLVE_DEADLINE_S` (3 s) wait
+  per TTL window. This cost is accepted; no precheck is added.
 - **Bypasses are expected:** `bash -c`, `eval`, `make`, scripts, inline env assignments, and file-targeted
-  runs (any `.py`/`.ts`/`.js`/`.rs` argument) are not classified. The hook is advisory routing for a
-  careless caller, not an enforcement point.
+  runs (any argument with a source-file suffix in `TEST_FILE_SUFFIXES` (.py, .ts, .tsx, .js, .jsx, .mjs,
+  .cjs, .rs), a `::` test id, or a name containing `.test.` or `.spec.`) are not classified. The hook is
+  advisory routing for a careless caller, not an enforcement point.
 - **Subprocess checks are not seen.** Checks run by flow3, the merge queue, `checks validate`, and
-  `validation.py` are invoked as subprocesses and never pass through the hook. `validation.py` builds
-  the check subprocess environment from an allowlist in `build_validation_env`. `CLAUDE_CHECK_QUEUE_HELD`
-  is not on that allowlist, so it does not reach the check subprocess. `CLAUDE_CHECK_QUEUE_HELD` is the
-  env var the check queue sets on routed children (`HELD_ENV` in `scripts/workflow/check_queue.py`), so
-  nested checks are not queued again and the hook allows them. See `docs/v3/PROGRESS.md` decision 55.
-  This is a known residual, not a gap the hook can close.
+  `validation.py` are invoked as subprocesses and never pass through the hook. The check queue sets
+  `CLAUDE_CHECK_QUEUE_HELD` on its own routed children (`HELD_ENV` in `scripts/workflow/check_queue.py`),
+  so a nested check run under a held command is not queued again and the hook allows it. Separately,
+  `validation.py`'s `build_validation_env` allowlist drops `CLAUDE_CHECK_QUEUE_HELD`, so checks that
+  `validation.py` launches do not inherit it, and those checks never pass through the Bash hook anyway.
+  See `docs/v3/PROGRESS.md` decision 55. This is a known residual, not a gap the hook can close.
 - **Heavy table.** The heavy-command table is exempt from the mutants file
-  (`tests/test_flow_bash_guard_mutants.py`). This amendment decides that: the hook is advisory and fails
-  open, so mutants do not apply. Every HEAVY entry has a deny test; the file-targetable rules (pytest,
-  uv run pytest, bun test, npm test) also have a file-targeted allow sibling in
-  `tests/test_check_route_guard.py`.
+  (`tests/test_flow_bash_guard_mutants.py`). The hook is advisory and fails open, so mutants do not apply.
+  Every HEAVY entry has a deny test; the file-targetable rules (pytest, uv run pytest, bun test, npm test)
+  also have a file-targeted allow sibling in `tests/test_check_route_guard.py`.
 - **Shared parser.** The parser now lives in `scripts/shell_split.py`, shared with `flow-bash-guard.py`.
   `flow-bash-guard.py` still fails closed, including when the import of `shell_split` fails. The
   #403-#405 amendment's parser text is unchanged; only its home moved.
