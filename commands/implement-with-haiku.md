@@ -1195,11 +1195,11 @@ if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRA
 python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:round1" --state-dir "$WAIT_STATE"
 # ... launch the units (one message) ...
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase "<STEP>:round1" --state-dir "$WAIT_STATE" \
-  --deadline 5400 --sentinel '<!-- unit-end -->' \
+  --deadline 5400 --sentinel '<!-- unit-end -->' --end-prefix 'REPORT_FILE:' \
   "<unit-id>=<SCRATCH_PATH>/round1-<unit-id>-report.md" [one ID=PATH per unit]
 ```
 Issue the Bash tool call that runs this `wait` with its `timeout` parameter set to `600000` (milliseconds). If that call is killed or exits 2, re-issue it once; if it still fails, write the FAILED receipt (`~/.claude/prompts/join-barrier-pattern.md` rule 6).
-Exit 3 (`pending:`) means re-issue the same `wait` at once; exit 0 closes the barrier; exit 4 is the deadline hard stop of rule 8 (stage-end `--failure-class timeout`, and in a flow the FAILED receipt `Reason: child-wait deadline: phase <P>, outstanding <ids>, attempt <n>`). Never relaunch an outstanding unit yourself. A unit that never writes its report file holds the barrier until the deadline, which is why every unit prompt below makes the report file, ending in the sentinel, the unit's last action whether it succeeded or not.
+Exit 3 (`pending:`) means re-issue the same `wait` at once; exit 0 closes the barrier; exit 4 is the deadline hard stop of rule 8 (stage-end `--failure-class timeout`, and in a flow the FAILED receipt `Reason: child-wait deadline: phase <P>, outstanding <ids>, attempt <n>`). Never relaunch an outstanding unit yourself. A unit that never writes its report file holds the barrier until the deadline, which is why every unit prompt below makes the report file, ending in the sentinel, the unit's last action whether it succeeded or not. `--end-prefix 'REPORT_FILE:'` also closes a report whose last line is its trailer's `REPORT_FILE:` line: Haiku units sometimes leave the marker out or write it above the trailer, and without the flag each such report held the barrier for whole 540 s slices (#640).
 
 Each prompt must be **fully self-contained** (the agent has no other context). Include:
 - The unit's sub-task text (verbatim, from Step 3)
@@ -1251,7 +1251,7 @@ gates run only after all concurrent agents in a fan-out have completed.
 
 Once the Round-1 wait closes (sequential: once that unit's wait closes), process each unit in
 turn. The orchestrator serializes all applies/commits — never concurrently. The unit's trailer is
-read from its report file (the lines above `<!-- unit-end -->`); a returned reply or task
+read from its report file (the lines above `<!-- unit-end -->`, or the whole file when it ends at its `REPORT_FILE:` line); a returned reply or task
 notification carrying the same trailer is equivalent, and a late one is a no-op.
 
 **First: validate the report.** All four handoff-critical trailer lines must be present:
@@ -1899,7 +1899,7 @@ that were built but never connected to anything).
 
 Max **K = 3** iterations. On each iteration:
 
-1. Launch a fix `plan-implementer` agent with `run_in_background: true`. **Collect:** per `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier (state dir and `<STEP>` as in "Collecting units" above): phase `gate-fix-<i>` (`<i>` is the iteration number), id `fix`, report file `<SCRATCH_PATH>/gate-fix-<i>-report.md` with sentinel `<!-- report-end -->`, deadline 5400 s. That report file is a receipt-path exception, listed with the round-1 unit report files in `~/.claude/prompts/join-barrier-pattern.md`. It runs in an isolated worktree branched from current HEAD (not START_SHA). Prompt it with:
+1. Launch a fix `plan-implementer` agent with `run_in_background: true`. **Collect:** per `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier (state dir and `<STEP>` as in "Collecting units" above): phase `gate-fix-<i>` (`<i>` is the iteration number), id `fix`, report file `<SCRATCH_PATH>/gate-fix-<i>-report.md` with sentinel `<!-- report-end -->` and `--end-prefix 'REPORT_FILE:'`, deadline 5400 s. That report file is a receipt-path exception, listed with the round-1 unit report files in `~/.claude/prompts/join-barrier-pattern.md`. It runs in an isolated worktree branched from current HEAD (not START_SHA). Prompt it with:
    - A literal line **`Working directory: <FIX_WT_PATH>`** (this exact prefix —
      `plan-implementer`'s first step greps for it verbatim to `cd` there before doing anything else),
      where `<FIX_WT_PATH>` is the absolute path of this iteration's fix worktree
@@ -2000,13 +2000,13 @@ The gate and anti-tamper scan are never skippable — they already ran — and n
 Launch all of the following **in a single message** (background, parallel) once round sizing says
 to proceed.
 
-**Collecting the fan-out (file wait).** The fan-out is a *file-wait* site (`~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier, rule 6). Every agent in it writes a report file whose last line is `<!-- report-end -->`. Run `mark` immediately before the launch and block on the report files in the same turn; launch only the agents the round sizing kept, and wait only on their files:
+**Collecting the fan-out (file wait).** The fan-out is a *file-wait* site (`~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier, rule 6). Every agent in it writes a report file whose last line is `<!-- report-end -->`; one that ends at its trailer's `REPORT_FILE:` line instead also counts as finished (`--end-prefix`, #640). Run `mark` immediately before the launch and block on the report files in the same turn; launch only the agents the round sizing kept, and wait only on their files:
 ```bash
 if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
 python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:fanout" --state-dir "$WAIT_STATE"
 # ... launch the fan-out (one message) ...
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase "<STEP>:fanout" --state-dir "$WAIT_STATE" \
-  --deadline 3600 --sentinel '<!-- report-end -->' \
+  --deadline 3600 --sentinel '<!-- report-end -->' --end-prefix 'REPORT_FILE:' \
   "round2=<SCRATCH_PATH>/round2-author-report.md" "round3-pass1=<SCRATCH_PATH>/round3-pass1-report.md" \
   "duplication-sweep=<SCRATCH_PATH>/duplication-sweep-report.md" "doc-drift-sweep=<SCRATCH_PATH>/doc-drift-sweep-report.md"
 ```
@@ -2543,7 +2543,7 @@ Also record the pre-Round-3 SHA for the fence, before the agent launches:
 git rev-parse HEAD > "<SCRATCH_PATH>/pre-round3-sha.txt"
 ```
 
-Launch a `plan-implementer` (`run_in_background: true`, main worktree). **Collect:** per `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier (state dir and `<STEP>` as in "Collecting units" above): phase `round3-followup`, id `followup`, report file `<SCRATCH_PATH>/round3-followup-report.md` with sentinel `<!-- report-end -->`, deadline 5400 s. That report file is a receipt-path exception, listed with the round-1 unit report files in `~/.claude/prompts/join-barrier-pattern.md`. Prompt it with:
+Launch a `plan-implementer` (`run_in_background: true`, main worktree). **Collect:** per `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier (state dir and `<STEP>` as in "Collecting units" above): phase `round3-followup`, id `followup`, report file `<SCRATCH_PATH>/round3-followup-report.md` with sentinel `<!-- report-end -->` and `--end-prefix 'REPORT_FILE:'`, deadline 5400 s. That report file is a receipt-path exception, listed with the round-1 unit report files in `~/.claude/prompts/join-barrier-pattern.md`. Prompt it with:
 
 > `Working directory: <TICKET_WT_PATH>` (this exact prefix — `plan-implementer`'s first step greps for
 > it verbatim to `cd` there before doing anything else)
