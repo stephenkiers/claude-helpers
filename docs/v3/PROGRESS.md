@@ -61,6 +61,7 @@ If this session restarts: read this file first, then continue from the first uni
     command's program exists; it never runs the merge command.
 12. **`heal.write_call`** wraps a writing call with the path rule, partial-work keeping, one escalation
     and the commit, so implement and fix share one code path. Stages never call `runner.run`.
+    *Amended by 60 (a turn-cap stop that makes progress continues on the same model; the one escalation is for a no-progress turn cap or a `partial` status).*
 13. **Risk and purpose questions never go to the principle resolver** (no model call at all): they
     always reach the human.
 14. **Stage data shapes and the shared `steps/work.py` helper** are fixed in `INTERFACES.md`
@@ -108,7 +109,7 @@ If this session restarts: read this file first, then continue from the first uni
     unfinished unit after the one escalation no longer stops the flow: the work that was done is
     checked and kept, the verifier rules per finding, and the rest shows as open at the gate. The
     implement stage still stops (for implement see decision 44). Found by the fleet run, where the
-    remaining work sat in protected tests.
+    remaining work sat in protected tests. *Amended by 60 (continuations come before this applies).*
 30. **A worker's question that names a protected path is a risk.** Whatever kind the step gave it, the
     driver sends it to the human and no principle or default answers it. Found by the fleet run: a
     fixer asked to lift protection for a test file, called it a detail, and its own recommendation
@@ -338,8 +339,8 @@ If this session restarts: read this file first, then continue from the first uni
     a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor, for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a new queue directory: waiters already in the old directory at upgrade fail open.
     An explicit `--max` or caller-supplied limit is recorded on the ticket as 'override'.
     Why the file exists: `flow.yaml` is only read when the repo has one, and a valid `flow.yaml` must carry
-    `check.full` (`scripts/flow3/repoconfig.py` l187), so a repo that wants a limit and no flow3 config could not
-    have one. The file needs no `check.full`.
+    `check.full` (the `check.full: required` ConfigError raised when repoconfig loads flow.yaml), so a repo that
+    wants a limit and no flow3 config could not have one. The file needs no `check.full`.
     Precedence: `CLAUDE_CHECK_MAX_CONCURRENT` > `flow.yaml` `check.max_concurrent` > the per-repo file > 1.
     `flow.yaml` wins over the file when both are set and disagree; `doctor` prints the effective limit, its source,
     and a note of the disagreement.
@@ -463,3 +464,39 @@ If this session restarts: read this file first, then continue from the first uni
 
 These are the figures the binary reports per call. The orchestrating session and the agents that
 wrote the code are not in this table.
+
+60. **A turn-cap stop continues while it makes progress; a stronger model answers only a no-progress
+    turn cap or a `partial` status (2026-12-03, #612; amends decisions 12 and 29; cites ADR-0004).**
+    Decision 12 escalated once on any shortfall. ADR-0004's 2026-10-16 implementer amendment covers a
+    single-unit implement/fix shortfall, is never automatic for multi-unit runs, and rests on the rationale
+    that the task exceeds what Haiku can reliably do. It describes a dormant `/expert-flow` path: it would
+    re-run that single unit once on Sonnet if turn exhaustion did not cause the failure. Its automatic path
+    is dormant until a turns source exists. We read that rationale as meaning a stronger model answers a
+    capability shortfall, not a lack of turns; this is decision 60's reading, not ADR text. Decision 60
+    adopts that same cause-based logic for flow3's `heal.write_call`; it is decision 60's own extension,
+    and ADR-0004 does not mandate it. `heal.write_call`
+    now routes a shortfall by its cause:
+    - A turn-cap stop that committed new in-bounds work continues on the same model, up to
+      `SHORTFALL_CONTINUATIONS` (3), within `budget.hard_usd`.
+    - Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial`
+      status; continuations after an escalation stay on that model.
+    - If the continuations run out while each attempt is still making progress, the stage stops with
+      `unit-shortfall` and does not escalate.
+    - When every file in the unit is present (`heal.allowed_status`), the stage verifies instead of
+      continuing: by `check`, or for spec tests by the confirm call (`CONFIRM_TURNS`, 12). The caller
+      passes this as `done_when`, evaluated only after a turn cap and the commit, and it must not raise.
+      A directory or glob entry never counts as present.
+    - `blocked` is never retried (decision 40).
+
+    Decision 29 is amended in one place: the fixer also gets continuations before its unfinished unit
+    counts as done. Only after those are spent, and the one escalation where it applies (no progress or
+    `partial`), do its findings stay open for the merge gate. If the continuations run out while each
+    attempt still makes progress, the stage stops with `unit-shortfall` and does not escalate.
+
+    Spec tests (`steps/spec_tests.py`): the test author is called once per file, progress is kept per file
+    (`data.spec_tests.done`, each entry `confirmed`), and the confirm call checks each file is complete
+    before the stage moves on. A spec row with no test_file goes to the first per-file author call only, so
+    it is written once.
+
+    Not done here: plan-time unit sizing (planning units small enough to finish in one call) is deferred
+    to a follow-up issue. This decision changes only what happens when a unit runs out of turns.
