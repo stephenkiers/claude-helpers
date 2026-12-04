@@ -26,15 +26,35 @@ def _units(plan: Dict[str, Any]) -> List[str]:
     return [str(u.get("title") or u.get("id") or "") for u in plan.get("units") or [] if isinstance(u, dict)]
 
 
+_MAX_FIELD = 400
+
+
+def _clean(value: Any, cap: int = _MAX_FIELD) -> str:
+    """
+    A model-written field made safe for a pull request body: one line, no @mentions, no links or HTML, and
+    cut at `cap` characters. The words are kept; only the markup that would ping people, link out or inject
+    HTML is escaped.
+    """
+    text = " ".join(str(value if value is not None else "").split())
+    if len(text) > cap:  # cut before escaping, so an escape sequence is never split
+        text = text[:cap - 1].rstrip() + "…"
+    text = text.replace("\\", "\\\\").replace("<", "\\<").replace(">", "\\>").replace("[", "\\[")
+    text = text.replace("]", "\\]").replace("`", "\\`").replace("@", "\\@")
+    text = text.replace("://", "\\://")
+    return text or "(none)"
+
+
 def _left(ctx: Ctx) -> List[str]:
     """
-    Every review finding this change does not fix, across all rounds, one plain line each: the open ones
-    (not fixed, or a measurement nobody ran) and the deferred ones with their reason. Built from the
-    records, never by a model, so the PR text cannot claim nothing is left when something is.
+    Every review finding this change does not fix, across all rounds, one line each with its full title and
+    reason: the open ones (not fixed, or a measurement nobody ran) and the deferred ones with their reason.
+    Built from the records, never by a model, so the PR text cannot claim nothing is left when something is.
+    Every model-written field goes through _clean, so the list cannot ping people or inject markup.
     """
     lines: List[str] = []
     for f in review.open_findings(ctx.flow):
-        lines.append("- %s (%s, %s): %s" % (f.get("title"), f.get("id"), f.get("severity"), f.get("reason")))
+        lines.append("- %s (%s, %s): %s" % (_clean(f.get("title")), _clean(f.get("id"), 80),
+                                             _clean(f.get("severity"), 40), _clean(f.get("reason"))))
     for rnd in ctx.flow.data("review").get("rounds") or []:
         if not isinstance(rnd, dict):
             continue
@@ -43,20 +63,21 @@ def _left(ctx: Ctx) -> List[str]:
         for d in (triage.get("deferred") or []) if isinstance(triage, dict) else []:
             if isinstance(d, dict):
                 fid = str(d.get("finding_id"))
-                lines.append("- %s (%s): deferred, %s" % (titles.get(fid, fid), fid, d.get("reason")))
+                lines.append("- %s (%s): deferred, %s" % (_clean(titles.get(fid, fid)), _clean(fid, 80),
+                                                          _clean(d.get("reason"))))
     return lines
 
 
 def _review_summary(ctx: Ctx) -> str:
+    """
+    The counts from the review record, for the pr_text prompt. The unfixed list is not part of this input: the
+    driver appends it to the body itself (_with_left), so the model is not asked to repeat it.
+    """
     if not ctx.flow.data("review").get("rounds"):
         return "No review record."
     sm = review.summary(ctx.flow)
-    left = _left(ctx)
-    head = ("%d review round(s). %d finding(s) stood, %d were fixed, %d are still open and %d were deferred." % (
+    return ("%d review round(s). %d finding(s) stood, %d were fixed, %d are still open and %d were deferred." % (
         sm["rounds"], sm["findings"], sm["fixed"], sm["open"], sm["deferred"]))
-    if not left:
-        return head + " Nothing from the review is left unfixed."
-    return head + "\n\nNot fixed in this change (the driver adds this list to the body itself):\n" + "\n".join(left)
 
 
 def _with_left(ctx: Ctx, body: str) -> str:
