@@ -306,7 +306,7 @@ one the merge queue and flow3 use (keyed by the git common directory). It runs t
 3. **Fetch.** Fetch the base branch.
 4. **Behind-the-base refusal.** If the branch is behind the base, refuse with **behind the base**. Update the branch and re-run.
 5. **One full check.** Run the full check once on the tree, inside the line at gate priority. This is the same single check as step 0 above, not a second one.
-6. **Head-pinned merge.** Merge with the head commit pinned, so what lands is what was checked.
+6. **Merge.** On the gh path, the merge is head-pinned, so what lands is what was checked. On the `just merge` path, what lands is what the `just merge` recipe merges.
 
 The check, gh and command timeouts bound the holder. The 30 minute limit covers waiting for the line only.
 
