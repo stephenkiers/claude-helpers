@@ -7,7 +7,7 @@ the driver's own vocabulary: calls, checks, failures, stops, stage results, and 
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
 # The stages a flow moves through, in order. "merge_gate" is the human gate; "done" is terminal.
 STAGES: Tuple[str, ...] = (
@@ -79,16 +79,17 @@ class FlowStop(Exception):
 
 # Why an expert did not answer a rebuttal round. plan.py stores one of these codes on the round; the card and
 # the plan report show the plain words in ABSENT_TEXT. The codes are the only contract between the two modules.
-ABSENT_CAP = "cap"  # the rebuttal call cap was reached; no call was made (a skip)
-ABSENT_ROSTER = "roster"  # the expert is not in the plan roster; no call was made (a skip)
-ABSENT_PROMPT = "prompt"  # the request could not be built; no call was made (a skip)
-ABSENT_CALL = "call"  # the call stopped or raised; no reply was received
-ABSENT_NO_POSITIONS = "no-positions"  # a reply came back with no usable position
-ABSENT_NO_OUTPUT = "no-output"  # a reply came back with no usable output
+AbsentCode = Literal["cap", "roster", "prompt", "call", "no-positions", "no-output"]
+ABSENT_CAP: AbsentCode = "cap"  # the rebuttal call cap was reached; no call was made (a skip)
+ABSENT_ROSTER: AbsentCode = "roster"  # the expert is not in the plan roster; no call was made (a skip)
+ABSENT_PROMPT: AbsentCode = "prompt"  # the request could not be built; no call was made (a skip)
+ABSENT_CALL: AbsentCode = "call"  # the call stopped or raised; no reply was received
+ABSENT_NO_POSITIONS: AbsentCode = "no-positions"  # a reply came back with no usable position
+ABSENT_NO_OUTPUT: AbsentCode = "no-output"  # a reply came back with no usable output
 # The codes for an expert that was never called. Only these are skips.
-ABSENT_SKIPS: frozenset = frozenset({ABSENT_CAP, ABSENT_ROSTER, ABSENT_PROMPT})
+ABSENT_SKIPS: FrozenSet[AbsentCode] = frozenset({ABSENT_CAP, ABSENT_ROSTER, ABSENT_PROMPT})
 ABSENT_UNKNOWN_TEXT = "its reply could not be used"
-ABSENT_TEXT: Dict[str, str] = {
+ABSENT_TEXT: Dict[AbsentCode, str] = {
     ABSENT_CAP: "the call limit was reached",
     ABSENT_ROSTER: "it was not on this plan's panel",
     ABSENT_PROMPT: "its request could not be prepared",
