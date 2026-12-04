@@ -298,8 +298,20 @@ Exit 0: read the number in `phase3_exit`; non-zero means Phase 3 failed — prin
 The `just merge` subprocess timeout defaults to 1800s and is configurable per-repo by exporting
 `MERGE_APPLY_TIMEOUT_SECS` (a positive integer, in seconds; anything else falls back to the default).
 
+**Direct-route order and refusals:** The direct route's merge runs under the repo's shared merge line, the same
+one the merge queue and flow3 use (keyed by the git common directory). It runs these steps in order:
+
+1. **Already-merged guard.** If the PR is already MERGED, nothing is merged again.
+2. **Shared line.** Take the merge line. If another holder keeps it past 30 minutes, refuse with **line busy**. Nothing is merged.
+3. **Fetch.** Fetch the base branch.
+4. **Behind-the-base refusal.** If the branch is behind the base, refuse with **behind the base**. Update the branch and re-run.
+5. **One full check.** Run the full check once on the tree, inside the line at gate priority. This is the same single check as step 0 above, not a second one.
+6. **Head-pinned merge.** Merge with the head commit pinned, so what lands is what was checked.
+
+The check, gh and command timeouts bound the holder. The 30 minute limit covers waiting for the line only.
+
 **Queue re-check:** If a merge-queue configuration is active, `merge apply` performs a live check before
-acquiring the merge lock. If the PR's target branch has moved to the queue's base between Phase 1 and Phase 3,
+taking the merge line. If the PR's target branch has moved to the queue's base between Phase 1 and Phase 3,
 or if the queue config has changed, the merge is refused before any lock or gate runs: a non-zero apply exit,
 with the queue message in `apply_result.json`'s `.error` (printed by the failure branch below).
 

@@ -401,6 +401,18 @@ If this session restarts: read this file first, then continue from the first uni
     and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
+57. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
+    The merge queue, flow3 and the direct route (`/merge-and-cleanup`) take one ticketed line per repo, under
+    `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`), implemented once in `scripts/workflow/merge_line.py`.
+    flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed. This amends decision 20. Lock order is merge
+    line, then check slot, as decision 56 states; checks run inside the line use gate priority. Two human decisions,
+    recorded as given: (a) **no holder limit.** The 30 min deadline covers waiting for the line only; the check, gh
+    and command timeouts and the 1800 s check-slot fail-open bound the holder. (b) **base-verified under the literal
+    rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` for
+    both merge methods. It means flow3's full check passed on the branch tip that merged, and it trusts that nothing
+    else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
+    repo. This concurrency PR gets spec-blind tests and an adversary pass before merge. ADR-0021's 2026-12-03
+    amendment has the details (re-entry env, D4 refusal, mixed-version window).
 
 ## Spend (notional USD, real model calls)
 

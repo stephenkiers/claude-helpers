@@ -240,6 +240,15 @@ merge <issue> --send-back NOTES   run fix again with your notes
 merge <issue> --stop [NOTES]      stop the flow
 ```
 
+## Merging alongside the merge queue
+
+flow3, the local merge queue and `/merge-and-cleanup`'s direct route share one merge line per repo. The line is
+keyed by the repo's git common directory, so every worktree of one repo uses the same line. flow3 waits behind
+queue merges, and a queue merge waits behind a flow3 merge, in arrival order. flow3 waits at most 30 minutes and
+then stops `merge-contended`. Restart any running flow3 process after upgrading: an old process keeps its private
+lock until it is restarted, so until then its merges are not serialized with the others. The line's tickets live
+in `<git-common-dir>/merge-queue/tickets/`, and the lock file is `merge.lock` beside them.
+
 ## When a flow stops
 
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
