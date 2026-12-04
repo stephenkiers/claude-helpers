@@ -23,7 +23,6 @@ from scripts.flow3 import config, gitops, heal, plan_interfaces, principles, pro
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common
-from scripts.flow3.steps import plan as plan_step
 from scripts.flow3.types import Answer, CallSpec, StageResult
 
 STAGE = "review"
@@ -321,6 +320,7 @@ def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) ->
     """
     entry = next((e for e in common.reviewers("review") if str(e.get("name")) == CARL), None)
     if entry is None:
+        record.journal(ctx.flow, "Contrarian Carl is not in the roster; skipping his pass.")
         return 0
     text, note = _cap_diff(diff)
     prompt = prompts.render(
@@ -487,7 +487,7 @@ def _spec_test_items(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> None:
 
 def _deferral_question(item: Doc, f: Doc) -> Doc:
     """The card for a finding the Triage Chief would defer: fix it here, file it, or leave it."""
-    rec = item.get("recommended") if item.get("recommended") in schemas.DEFER_OPTIONS else "file_it"
+    rec = item.get("recommended") if item.get("recommended") in schemas.DEFER_OPTIONS else common.FILE_OPTION
     reason = str(item.get("reason") or "").strip() or "no reason given"
     why = str(item.get("recommended_why") or "").strip() or reason
     where = "%s%s" % (f.get("file") or "(no file)", (":%s" % f["line"]) if f.get("line") else "")
@@ -498,30 +498,32 @@ def _deferral_question(item: Doc, f: Doc) -> Doc:
                     "defer it because: %s" % (f.get("lens"), where, f.get("severity"), f.get("detail"),
                                               f.get("evidence") or f.get("status") or "confirmed", reason)),
         "options": [
-            {"id": "fix", "label": "Fix it in this change",
+            {"id": common.FIX_OPTION, "label": "Fix it in this change",
              "consequence": "A fixer makes the change now: %s %s" % (
                  _fix_text(f), str(item.get("fix_cost") or "It adds to this pull request.").strip())},
-            {"id": "file_it", "label": "File it as its own issue",
+            {"id": common.FILE_OPTION, "label": "File it as its own issue",
              "consequence": "The driver files an issue now, so it is tracked, and this change goes on without it. "
                             "Until that issue is done: %s" % (str(item.get("leave_risk") or reason).strip())},
-            {"id": "leave", "label": "Leave it",
+            {"id": common.LEAVE_OPTION, "label": "Leave it",
              "consequence": "Nothing is fixed and nothing is filed. It is listed at the merge gate and in the pull "
                             "request text. %s" % str(item.get("leave_risk") or "").strip()},
         ],
         "recommended": rec, "kind": "behaviour", "reversible": True, "must_ask": True,
         "outcome": why,
-        "expert_views": [{"expert": str(f.get("lens")), "favours": "fix", "why": str(f.get("title"))},
+        "expert_views": [{"expert": str(f.get("lens")), "favours": common.FIX_OPTION, "why": str(f.get("title"))},
                          {"expert": "Triage Chief", "favours": rec, "why": why}],
         "themes": ["review", "deferral"],
     }
 
 
-def _check_non_goals(triage: Doc, non_goals: List[str]) -> None:
+def _apply_non_goal_checks(triage: Doc, non_goals: List[str], by_id: Dict[str, Doc]) -> None:
     """
-    A deferral may skip its card as a `non_goal` only when it names one of the plan's own non-goals by its
-    number (`non_goal: "N2"`). The driver checks that here, so the label cannot be used to bury a finding:
-    one that names no real non-goal becomes an ordinary deferral and is asked like the rest. A real one has
-    the non-goal's own words put in its reason, so the record shows what the human had agreed to.
+    Validate and apply non-goal deferrals. A deferral may skip its card as a `non_goal` only when it names
+    one of the plan's own non-goals by its number (`non_goal: "N2"`). The driver checks that here, so the
+    label cannot be used to bury a finding: one that names no real non-goal becomes an ordinary deferral
+    and is asked like the rest. A real one has the non-goal's own words put in its reason, so the record
+    shows what the human had agreed to. High/critical findings cannot be non-goal-deferred; they are shown
+    to the human. Modifies triage in place.
     """
     for item in triage["deferred"]:
         if item.get("kind") != "non_goal":
@@ -529,7 +531,16 @@ def _check_non_goals(triage: Doc, non_goals: List[str]) -> None:
         m = re.fullmatch(r"\s*N?(\d+)\s*", str(item.get("non_goal") or ""))
         pos = int(m.group(1)) if m else 0
         if 1 <= pos <= len(non_goals):
-            item["reason"] = 'the plan\'s non-goal "%s": %s' % (non_goals[pos - 1], item.get("reason"))
+            # Check severity: high/critical findings require human approval, not non-goal deferral
+            fid = str(item.get("finding_id") or "")
+            f = by_id.get(fid) if fid else None
+            severity = str(f.get("severity") or "").lower() if f else ""
+            if severity in ("high", "critical"):
+                item["kind"] = "not_worth_it"
+                item["reason"] = ("%s (this is a %s-severity finding; it cannot be deferred as a non-goal)"
+                                  % (item.get("reason"), severity))
+            else:
+                item["reason"] = 'the plan\'s non-goal "%s": %s' % (non_goals[pos - 1], item.get("reason"))
         else:
             item["kind"] = "not_worth_it"
             item["reason"] = "%s (the triage called this a non-goal, but it names no non-goal in the plan)" % item.get("reason")
@@ -541,7 +552,7 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
     in the plan moves to `needs_you` as a card nothing but the human may answer, worst severity first, at
     most MAX_DEFER_CARDS a round. What is over the cap stays deferred and its reason says it was not asked.
     """
-    _check_non_goals(triage, non_goals)
+    _apply_non_goal_checks(triage, non_goals, by_id)
     wanted = [i for i in triage["deferred"] if i.get("kind") != "non_goal" and str(i.get("finding_id")) in by_id]
     wanted.sort(key=lambda i: _SEVERITY_ORDER.get(str(by_id[str(i["finding_id"])].get("severity")), 2))
     for pos, item in enumerate(wanted):
@@ -555,18 +566,35 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
                                     "question": _deferral_question(item, f)})
 
 
+def _sanitize_issue_body(text: str) -> str:
+    """Remove @mentions and closing keywords from untrusted model text."""
+    # Neutralize @mentions by replacing @ with [at]
+    text = re.sub(r"@(\w+)", r"[at]\1", text)
+    # Remove closing keywords: fixes, closes, resolves followed by #number
+    text = re.sub(r"(?i)\b(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)\s+#\d+", "", text)
+    return text
+
+
 def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
-    """File the issue for a deferral the human chose to track. Returns the reason line for the record."""
+    """
+    File the issue for a deferral the human chose to track. Returns the reason line for the record.
+    Records intent first (before filing) so a crash does not lose the choice.
+    """
     filed: Doc = cur.setdefault("filed", {})
     fid = str(f["id"])
     if fid not in filed:
         d = item.get("deferral") or {}
         title = str(d.get("issue_title") or "").strip() or str(f.get("title") or "")[:80]
         where = "%s%s" % (f.get("file") or "", (":%s" % f["line"]) if f.get("line") else "")
+        raw_body = str(d.get("issue_body") or "").strip() or "%s\n\n%s" % (f.get("detail"), _fix_text(f))
         body = "%s\n\nFound by %s while reviewing the change for #%s%s. Filed because the human chose to track it separately." % (
-            str(d.get("issue_body") or "").strip() or "%s\n\n%s" % (f.get("detail"), _fix_text(f)),
-            f.get("lens"), ctx.issue, " (%s)" % where if where else "")
-        filed[fid] = common.file_issue(ctx, fid, title, body, "review finding %s" % fid)
+            _sanitize_issue_body(raw_body), f.get("lens"), ctx.issue, " (%s)" % where if where else "")
+        # Record intent first, before filing, so a crash does not lose the choice
+        filed[fid] = {"intent": "file", "title": title}
+        _save(ctx.flow, cur, "filing")
+        # Now make the call and record the result
+        result = common.file_issue(ctx, fid, title, body, "review finding %s" % fid)
+        filed[fid] = result
         _save(ctx.flow, cur, "filing")
     got = filed[fid]
     if got.get("issue"):
@@ -635,7 +663,9 @@ def _ask(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> Tuple[Dict[str, Answer
 def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc]) -> Doc:
     """
     Move each needs_you item by its answer: `fix` to doing_it, anything else to deferred. `file_it` on a
-    deferral card files the issue first, and the deferred reason carries its number.
+    deferral card files the issue first, and the deferred reason carries its number. Each answer is stored
+    before the item is moved, and deferred items are added before removing from needs_you, so a crash does
+    not lose an item.
     """
     stored: Doc = {}
     for item in list(triage["needs_you"]):
@@ -645,7 +675,6 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
             continue
         f = by_id[fid]
         stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source}
-        triage["needs_you"].remove(item)
         if a.option_id == "fix":
             note = _fix_text(f)
             if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
@@ -657,6 +686,7 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                                        "kind": (item["deferral"] or {}).get("kind") or "beyond_ticket"})
         else:
             triage["deferred"].append({"finding_id": fid, "reason": "you answered: %s" % (a.text or a.option_id)})
+        triage["needs_you"].remove(item)
     return stored
 
 
@@ -804,11 +834,13 @@ def run(ctx: Ctx) -> StageResult:
         _save(flow, cur, "swept")
     if "findings" not in cur:
         cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small,
-                                                    {NICK: plan_step.in_flight(ctx, cur)})
+                                                    {NICK: common.in_flight_snapshot(ctx, cur)})
         cur.pop("in_flight", None)  # the snapshot is on disk; do not keep a copy in every round's state
         _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
-    if "carl" not in cur:
+    if "carl" not in cur and cur.get("phase") != "verified" and cur.get("phase") != "triaged" \
+            and cur.get("phase") != "waiting_answers" and cur.get("phase") != "answered" \
+            and cur.get("phase") != "measured":
         cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
         cur["promoted"] = list(cur.get("promoted") or []) + ["%s (after the others)" % CARL]
         _save(flow, cur, "carl")
