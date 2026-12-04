@@ -424,6 +424,34 @@ If this session restarts: read this file first, then continue from the first uni
     answered from that ruling with their `overrule` commands, and the board marks such answers "based on a
     superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
     tickets that may be past that step.
+59. **Fact questions are settled from sources, else a proposal card; the accepted shape goes into the
+    plan (2026-12-02, from the human, ticket #613; numbered 53 on its branch).** Amends PLAN §6 rule 1
+    (the old rule was "a fact is never asked"). Each choice:
+    - Order: the repo first, then the ticket body and its comments, then the plan. Each answer cites its
+      source (`repo`, `ticket_body`, `comment` or `plan`) and a quote; `verify_quote` checks the quote
+      against that source, and a non-matching quote is not an answer. A scout answer with no source, or an
+      unknown one, is not settled. A fact none of these settle is not a plain question: at `spec_tests`,
+      `implement` and `fix` it becomes a proposal card.
+    - Proposal card: a design decision defined nowhere is shown as a card with the options accept, accept
+      with changes (needs text), and the third option, leave untested or revisit plan. The card is always
+      shown as a card, at any trust level.
+    - Third options: `leave_untested` at `spec_tests`; `revisit_plan` at `implement` and `fix`. Proposals
+      apply to `spec_tests`, `implement` and `fix`. At the plan and review stages a fact stays a plain card
+      (propose off; a non-goal of #613).
+    - Proposer sourcing: a proposer part taken from the ticket or the plan must quote that source. A part
+      whose quote does not match is downgraded to a guess.
+    - Risk: every `spec_tests` card offering `leave_untested` is kind `risk`, including the degraded one.
+    - Degraded and stops: `_propose` re-raises budget, limit, permission and kill stops. Only runner
+      failures degrade to a labelled degraded card with a `proposal_failed` event. Failed proposals are not
+      cached.
+    - Accepted shapes: go into the plan's interfaces as a marked addendum, each item ending
+      "(added at <stage>, question <id>)". The addendum is rendered for the test author, the implementer,
+      the fixers, the reviewers and triage. Addendum keys are `stage:qid:digest:unit`.
+    - Ticket shapes: any field name, flag name or message wording the ticket spells out is copied word
+      for word into `interfaces`, citing the ticket or comment. The plan synthesis and auditor prompts
+      require this. The auditor reports a missing one as a `plan_gap`. Reason: the test author sees only
+      `interfaces` and `test_spec`, so a shape left out there is never tested.
+    - Events: `fact_settled`, `proposal_shown`, `proposal_failed`, `proposal_answered`.
 
 ## Spend (notional USD, real model calls)
 

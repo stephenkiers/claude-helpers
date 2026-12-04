@@ -292,14 +292,14 @@ ctx = make_ctx()
 script([router()] + experts() + [
     synth_asks(q("f1", "fact")),
     {"role": "fact_scout", "label": "f1", "output": {"answers": [
-        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1"}]}},
+        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "quote": "provider: local", "evidence": ".claude/flow.yaml line 1", "source": "repo"}]}},
     synth_done(), AUDIT_PASS])
 res = plan.run(ctx)
 syn = invocations("plan_synthesis")
 h.test_result("an auto-answered fact does not park and resumes the synthesis session",
               res.kind == "done" and len(syn) == 2 and "--resume" in syn[1]["argv"] and "--resume" not in syn[0]["argv"]
               and questions.open_batch(ctx.flow) is None)
-h.test_result("the resume prompt carries the answer", "Option B" in syn[1]["prompt"] or "README.md" in syn[1]["prompt"])
+h.test_result("the resume prompt carries the answer", "Option B" in syn[1]["prompt"] or "provider: local" in syn[1]["prompt"])
 h.test_result("the record lists the question and who decided it",
               "f1" in next((ctx.flow.path / "steps").glob("*-plan.md")).read_text())
 

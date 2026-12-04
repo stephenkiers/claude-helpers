@@ -15,7 +15,7 @@ card is open and picks up from the saved phase when the answers arrive.
 import json
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, prompts, questions, record, repoconfig, schemas, voice
+from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -79,7 +79,7 @@ def _unit_prompt(ctx: Ctx, plan: Dict[str, Any], unit: Dict[str, Any],
         "implementer", unit_id=str(unit["id"]), title=str(unit.get("title") or ""),
         files=work.list_text(unit["files"]),
         steps="\n".join("%d. %s" % (n, s) for n, s in enumerate(unit.get("steps") or [], 1)) or "(none)",
-        acceptance=_acceptance_text(plan, unit), interfaces=work.interfaces_text(plan),
+        acceptance=_acceptance_text(plan, unit), interfaces=plan_interfaces.interfaces_text(plan),
         protected=work.list_text(work.protected_paths(ctx)), directions=voice.directions_text(ctx.flow),
         handoffs=_handoffs_text(handoffs or [], str(unit["id"])))
 
@@ -115,6 +115,17 @@ def worker_repair(ctx: Ctx, role: str, session: Optional[str], prompt: str, allo
             raise blocked
         return [q for q in (cast(Any, result).output or {}).get("questions") or [] if isinstance(q, dict)]
     return repair
+
+
+def check_revisit(stage: str, answers: Dict[str, Answer]) -> None:
+    """
+    Stop the flow when a human picked the third option, revisit_plan, on a question. Call it before the
+    batch is consumed: the batch stays open, so the stop repeats on every re-run until the human answers again.
+    """
+    a = questions.revisit_requested(answers)
+    if a is not None:
+        raise FlowStop("human", "you asked to revisit the plan at question %s (at %s); the flow stays stopped "
+                                "until the plan is revised" % (a.question_id, stage))
 
 
 def _local_repair(qs: List[Dict[str, Any]]) -> Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]:
@@ -309,6 +320,7 @@ class _Stage:
         if pend.get("kind") == "judge" and pend.get("unit") == uid:
             return self._after_judge_answers(unit)
         if pend.get("kind") == "worker" and pend.get("unit") == uid:
+            check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
             answers = questions.take_answers(ctx, STAGE)
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", pend.get("session"), prompt,
@@ -333,7 +345,7 @@ class _Stage:
                                tried=["answered %d rounds of questions" % (u["asked"] - 1)])
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(
-                ctx, STAGE, qs, owner=self._owner(unit),
+                ctx, STAGE, qs, owner=self._owner(unit), propose=True,
                 repair=worker_repair(ctx, "implementer", result.session_id, prompt, [str(f) for f in unit["files"]],
                                      message, "implement-unit-%s-repair" % uid))
             if cards:

@@ -28,7 +28,7 @@ finished unit or a finished verify.
 import json
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import gitops, heal, prompts, questions, record, schemas, voice
+from scripts.flow3 import gitops, heal, plan_interfaces, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
@@ -185,6 +185,7 @@ class _Stage:
         allowed = work.list_text(unit["files"], "Any file except the protected paths below.")
         return prompts.render("fix_unit", items=body, allowed=allowed,
                               protected=work.list_text(work.protected_paths(self.ctx)),
+                              interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(self.ctx)),
                               directions=voice.directions_text(self.ctx.flow))
 
     def run_unit(self, unit: Doc) -> bool:
@@ -246,6 +247,7 @@ class _Stage:
         message = "flow3 #%d fix %s: %s" % (ctx.issue, uid, ", ".join(unit["ids"]) or "notes from the merge gate")
         pend = p["pending"]
         if pend.get("unit") == uid:
+            implement_stage.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
             answers = questions.take_answers(ctx, STAGE)
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", pend.get("session"), prompt,
@@ -265,7 +267,7 @@ class _Stage:
                                tried=["answered %d rounds of questions" % (u["asked"] - 1)])
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
-                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]},
+                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]}, propose=True,
                 repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
                                                      [str(f) for f in unit["files"]], message, "fix-unit-%s-repair" % uid))
             if cards:

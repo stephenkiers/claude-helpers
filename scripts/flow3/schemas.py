@@ -232,11 +232,40 @@ FACT_SCOUT: Schema = _obj(
                     "option_id": _STR,
                     "answer": _STR,
                     "evidence": _STR,
+                    # Where an answer came from. Required whenever found is true: a found answer with no
+                    # source, or an unknown one, is treated as unverified and is not settled (questions.py).
+                    "source": {"type": "string", "enum": ["repo", "ticket_body", "comment", "plan"],
+                               "description": "Required when found is true."},
+                    "quote": _STR,
                 },
                 required=["question_id", "found"],
             )
         )
     }
+)
+
+# A draft for a fact question nobody has answered: one entry per part the question asks for (PLAN.md section 6).
+PROPOSER: Schema = _obj(
+    {
+        "question_id": _TEXT,
+        "parts": _arr(
+            _obj(
+                {
+                    "name": _TEXT,
+                    "value": _TEXT,
+                    "source": {"type": "string", "enum": ["ticket", "plan", "repo_convention", "invented"]},
+                    "where": _STR,  # file:line for repo_convention
+                    "is_guess": _BOOL,
+                    # The exact passage for a ticket or plan part. Checked against the source; unverified
+                    # parts are downgraded to invented.
+                    "quote": _STR,
+                },
+                required=["name", "value", "source"],
+            )
+        ),
+        "guesses": _arr(_STR),
+    },
+    required=["question_id", "parts"],
 )
 
 # One entry per question. "decides" answers it; "revisit" means a principle applies but this case looks
@@ -328,6 +357,7 @@ BY_ROLE: Dict[str, Schema] = {
     "triage": TRIAGE,
     "fix_verify": FIX_VERIFY,
     "fact_scout": FACT_SCOUT,
+    "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
     "voice": VOICE,
