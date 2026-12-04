@@ -127,13 +127,18 @@ edit the named spec test files, and they are protected again as soon as it ends.
 
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
-timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and first
-in first out. Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
+timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and waiters are
+granted in grant order (priority, then first in first out). Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
 format runs are not queued. A repo that sets no limit anywhere runs one check at a time (limit 1). The same limit
 applies to the checks that `/shipit`, `checks validate` and the other `/expert-flow` tools run, and to the local
 merge queue's gate steps. A check typed directly into a shell is not queued, unless the repo's own recipe calls
 `python3 ~/.claude/scripts/check-queue.py run -- <command>`. `python3 ~/.claude/scripts/check-queue.py status`
-shows what is running and waiting, with each repo's label (`--all` for every repo).
+shows what is running and waiting, with each repo's label (`--all` for every repo). A running check shows `running`
+in the first column; waiters show `waiting #N` in grant order; a gate step's label ends with `gate`.
+
+`check-queue.py run --priority gate -- <command>` queues a check with merge-gate priority, so it is granted ahead of
+ordinary (`normal`) waiters. Priority orders the waiting line only: a running check is never demoted, and a grant, once
+given, is never revoked. Among equal priority, the earlier arrival goes first.
 
 The limit is the first of these that is set:
 
@@ -171,7 +176,9 @@ checks already waiting.
 
 Environment overrides: `CLAUDE_CHECK_MAX_CONCURRENT` sets the limit, `CLAUDE_CHECK_QUEUE_MAX_WAIT` sets the ceiling
 (default 3600s; the merge gate uses its own 1800s), `CLAUDE_CHECK_QUEUE_DIR` sets the state directory. Waits print to
-stderr (`check queue: waiting, position N (limit M)`). Waits fail open after the ceiling. The queue logs `wait` and
+stderr (`check queue: waiting, position N (limit M)`). When another check is ahead, the line ends with
+`, behind <label> in <worktree>`, naming that check. The merge gate's wait line reads
+`merge gate: waiting for a check-queue turn, position N (limit M)` and ends with the same `behind` clause. Waits fail open after the ceiling. The queue logs `wait` and
 `max-wait` events to `events.jsonl` in its state directory.
 
 If the repo has a commit hook that checks formatting, set `format: <command>` in `flow.yaml`: the driver

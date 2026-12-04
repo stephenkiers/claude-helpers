@@ -17,6 +17,7 @@ from scripts.flow3 import checks, config, gitops, record, runner, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
                                  FlowStop)
+from scripts.workflow import check_queue
 
 # Replaced in tests so waits do not take real time.
 _sleep = time.sleep
@@ -596,14 +597,15 @@ def _local_missing_only(ctx: Ctx, run: CheckRun) -> bool:
     return True
 
 
-def _run_check(ctx: Ctx, mode: str, command: str) -> CheckRun:
+def _run_check(ctx: Ctx, mode: str, command: str,
+               priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     wt = ctx.worktree
     out = record.check_output_path(ctx.flow, mode, _tree(wt))
 
     def waiting(position: int, limit: int) -> None:
         ctx.flow.event("check-wait", mode=mode, position=position, limit=limit)
 
-    run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting)
+    run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting, priority=priority)
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                    tree=run.tree, output=run.output_path)
     return run
@@ -649,7 +651,8 @@ def _stop_check(ctx: Ctx, cls: str, run: CheckRun, reason: str, tried: List[str]
                  run.output_path, tried)
 
 
-def _measure(ctx: Ctx, mode: str, command: str) -> CheckRun:
+def _measure(ctx: Ctx, mode: str, command: str,
+             priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     """
     The result of `command` on the current tree: a recorded one when the worktree is clean and this
     tree already has a result (pass or fail), else a fresh run. Every reuse is journalled with the tree.
@@ -669,7 +672,7 @@ def _measure(ctx: Ctx, mode: str, command: str) -> CheckRun:
             record.journal(ctx.flow, "Check (%s) not re-run: tree %s already failed `%s`; the recorded "
                                      "result is used." % (mode, tree[:12], command))
             return reused
-    return _run_check(ctx, mode, command)
+    return _run_check(ctx, mode, command, priority)
 
 
 def _record_red(ctx: Ctx, run: CheckRun) -> None:
@@ -679,7 +682,8 @@ def _record_red(ctx: Ctx, run: CheckRun) -> None:
         checks.record_red(ctx.flow.path, run)
 
 
-def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: List[str]) -> Tuple[CheckRun, bool]:
+def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: List[str],
+                      priority: int = check_queue.PRIORITY_NORMAL) -> Tuple[CheckRun, bool]:
     """
     F6: Heal an environment failure: re-run after timeout, or run install command once if dependency
     is missing and no external modules are involved. Returns (result, install_was_called) tuple, or raises
@@ -698,7 +702,7 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     if kind == "timeout":
         tried.append("re-ran the check once after the timeout")
         _heal(ctx, "environment", "re-running the check once after a timeout", mode=mode)
-        new_run = _run_check(ctx, mode, command)
+        new_run = _run_check(ctx, mode, command, priority)
         if new_run.ok:
             return new_run, False
         raise _stop_check(ctx, "environment", new_run, "the check timed out again", tried)
@@ -712,7 +716,7 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     irun = _install(ctx, tried)
     if not irun.ok:
         raise _stop_check(ctx, "environment", irun, "the install command failed", tried)
-    new_run = _run_check(ctx, mode, command)
+    new_run = _run_check(ctx, mode, command, priority)
     if new_run.ok:
         return new_run, True
     tried.append("re-ran the check after the install")
@@ -775,7 +779,7 @@ def _manifests_changed(ctx: Ctx) -> bool:
 
 
 def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int], None]] = None,
-          raise_on_fail: bool = True) -> CheckRun:
+          raise_on_fail: bool = True, priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     """
     Run the repo's check and heal what the table allows: reuse a recorded result for this tree (pass
     or fail), install a missing dependency once, re-run a timeout once, re-run a failure once (flaky,
@@ -798,7 +802,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     wt = ctx.worktree
     tried: List[str] = []
     installed = False
-    run = _measure(ctx, mode, command)
+    run = _measure(ctx, mode, command, priority)
     if run.ok:
         return run if run.reused else _passed(ctx, run)
 
@@ -808,7 +812,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
         # can fail for that reason alone, so sync the base before spending fixer rounds on a reused red.
         if _is_clean(wt) and _behind_base(ctx) and sync_base(ctx):
             tried.append("merged the base into the branch")
-            rerun = _run_check(ctx, mode, command)
+            rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
                 return _passed(ctx, rerun)
             current = rerun
@@ -817,7 +821,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
             tried.append("used the failing result already recorded for this tree")
     else:
         # F6: Use helper to handle environment failures
-        current, install_called = _heal_environment(ctx, run, mode, command, tried)
+        current, install_called = _heal_environment(ctx, run, mode, command, tried, priority)
         installed = install_called  # Track whether install was actually called
         if current.ok:
             return current if current.reused else _passed(ctx, current)
@@ -828,7 +832,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
         if synced:
             tried.append("merged the base into the branch")
         if synced or ctx.cfg.check_confirm_red:
-            rerun = _run_check(ctx, mode, command)
+            rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
                 found = classify_check(run, rerun)
                 _heal(ctx, "check-flaky", "re-ran once and it passed", mode=mode, tests=found.detail.get("tests", []))
@@ -849,7 +853,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                     return _passed(ctx, healed)
                 raise
             tried.append("fixer round %d" % rnd)
-            current = _measure(ctx, mode, command)
+            current = _measure(ctx, mode, command, priority)
             if current.ok:
                 _heal(ctx, "check-work", "check green after fixer round %d" % rnd, mode=mode, round=rnd)
                 return current if current.reused else _passed(ctx, current)

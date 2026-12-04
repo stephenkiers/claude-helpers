@@ -20,6 +20,7 @@ from scripts.flow3.context import Ctx
 from scripts.flow3.paths import repo_dir
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
+from scripts.workflow import check_queue
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
 def _d(value: Any) -> Dict[str, Any]:
@@ -332,7 +333,7 @@ def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
     for attempts in range(1, config.MAX_MERGE_ATTEMPTS + 1):
         if heal.sync_base(ctx):
             record.journal(ctx.flow, "Merge attempt %d: base had moved and was merged into the branch." % attempts)
-        heal.check(ctx, "full")
+        heal.check(ctx, "full", priority=check_queue.PRIORITY_GATE)
         for command in ctx.cfg.pre_merge:
             run = _run_command(ctx, command, wt, "pre_merge")
             if not run.ok:
