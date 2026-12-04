@@ -1103,6 +1103,9 @@ def run(ctx: Ctx) -> StageResult:
     d = dict(ctx.flow.data("plan"))
     if d.get("phase") == "done":
         return StageResult("done", {})
+    saved_rb = d.get("rebuttal")
+    if isinstance(saved_rb, dict) and _normalise_rounds(saved_rb):  # a save from before absence codes, read on load
+        _save(ctx, d)
     block_is_new = "comments_block" not in d
     inp = _inputs(ctx, d)
     if block_is_new:

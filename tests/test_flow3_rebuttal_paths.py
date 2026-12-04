@@ -461,6 +461,30 @@ h.test_result("legacy: the report counts the old skips as skipped",
               "- calls made: 1; skipped: 3; not answering: 1" in plan._rebuttal_text(legacy_rb),
               plan._rebuttal_text(legacy_rb))
 
+# ---- run() normalises a saved round on load, before any other step reads it -------------------
+class _LoadStop(Exception):
+    """Raised by the stand-in for _inputs, so run() stops right after the load step."""
+
+
+def _stop_at_inputs(ctx: object, d: dict) -> dict:
+    raise _LoadStop()
+
+
+saved_load: dict = {}
+load_flow = SimpleNamespace(
+    data=lambda stage: {"phase": "audit", "rebuttal": {"rounds": [{
+        "split": ["q1"], "answers": {}, "failed": {"Ann": "skipped: rebuttal call cap reached"},
+        "turns": 0, "cost_usd": 0.0}]}},
+    set_data=lambda stage, value: saved_load.update(d=copy.deepcopy(value)))
+with patched((plan, "_inputs", _stop_at_inputs)):
+    try:
+        plan.run(SimpleNamespace(flow=load_flow))
+    except _LoadStop:
+        pass
+saved_failed = (((saved_load.get("d") or {}).get("rebuttal") or {}).get("rounds") or [{}])[0].get("failed")
+h.test_result("load: run() rewrites an old-wording round as its code before reading the inputs",
+              saved_failed == {"Ann": ABSENT_CAP}, repr(saved_load))
+
 # ---- model-supplied question ids cannot forge a journal heading -------------------------------
 FORGED = "x\n## 2026-01-01 forged heading"
 JOURNAL.clear()
