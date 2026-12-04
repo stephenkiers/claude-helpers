@@ -43,7 +43,7 @@ def atomic_write_text(path: Path, text: str, *, fsync: bool = False) -> None:
     temp_name = str(target.parent / f".{target.name}.{secrets.token_hex(8)}.tmp")
     fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
-        with os.fdopen(fd, "w") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
             if fsync:
                 handle.flush()

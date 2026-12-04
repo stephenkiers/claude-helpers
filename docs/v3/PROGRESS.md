@@ -233,6 +233,7 @@ If this session restarts: read this file first, then continue from the first uni
     file from a missing dependency, so the supersession is of the routing, not of every match. That comparison failed on a third trial
     because the runner printed paths relative to a subfolder. `doctor` notes when the key is missing and, under `doctor --checks`, runs
     the command once with `{files}` blank (a missing program shows as exit 127).
+    *Amended by 53 (small ticket): spec tests also run alone after each fix round, not only once at the check.*
 47. **The judge goes before any fixer when spec tests are red (2026-11-29; amends decisions 18, 40
     and 44).** After the last unit the spec tests run alone. If red, the judge decides first.
     `code_wrong` gets one fixer call with the judge's reason; `test_wrong` with a non-weakening
@@ -254,6 +255,8 @@ If this session restarts: read this file first, then continue from the first uni
     a weakening edit, or a spec that looks wrong, goes to a risk card. Reason: a non-weakening edit is a
     correction toward the ticket and is recorded in `test_edits`. Caveat: this relies on the judge's own
     `edit_weakens` self-report.*
+    *Amended by 52 (tests_cannot_run): a fourth verdict, `tests_cannot_run`, stops before any fixer and spends no round.
+    Amended by 53 (small ticket): spec tests also run alone after each fix round (`work.check_spec_tests`).*
 48. **`questions.trust: low | normal`, default `low` (2026-11-29, from the human; amends decisions
     13, 41 and 42).** At `low`, a principle or a step's recommendation never answers a judgment
     question: it is a card, with the principle named and shown as the recommendation. Facts are still
@@ -356,7 +359,7 @@ If this session restarts: read this file first, then continue from the first uni
     Scope: this per-repo default does not deliver #448's machine-wide limit or its watchdog. Those stay open under
     #448. The per-repo part of #448 is what this decision makes the default.
 52. **`check.tests` may be a mapping from file pattern to command, and a missing or unusable command is
-    a `config` stop with the fix in it (2026-11-30, from the human).** Four parts. (a) Before the test
+    a `config` stop with the fix in it (2026-11-30, from the human; amends decision 47).** Four parts. (a) Before the test
     author is called, every planned spec test file is matched against the patterns; a file with no
     command stops the flow with nothing spent. (b) The mapping, with `{names}` for runners that select
     tests by name. (c) `flow3 tests-command PATTERN COMMAND` saves one entry, keeps comments and an
@@ -369,6 +372,7 @@ If this session restarts: read this file first, then continue from the first uni
     it. Known limits: the one-command form allows no fit check (doctor prints a note); a name filter
     that matches nothing exits green in cargo; a saved command is not run until `doctor --checks`.
 53. **Less waste on a small ticket (2026-12-02, from the fourth trial run; amends decisions 46 and 47).**
+    *Decisions 46 and 47 carry the matching "Amended by 53" notes.*
     The first run that went from issue to merge took 152 minutes for a 38-line change. Five changes, each
     sized to the diff or removing a repeat:
     - *Spec tests after fixes.* The fix stage runs the flow's spec tests alone beside its fast check
@@ -391,7 +395,9 @@ If this session restarts: read this file first, then continue from the first uni
 54. **`abandon <issue>` (2026-12-02).** A stopped flow nobody will resume stayed in `status` and the inbox
     for good. `abandon` moves its directory to `<flow home>/_abandoned/<repo>/`, under the flow's run lock.
     It moves and never deletes, takes only a stopped flow, and leaves the worktree and branch alone, since
-    removing those is the human's call.
+    removing those is the human's call. A new `run` for the issue reuses that worktree and branch, so
+    the output gives the `git worktree remove` and `git branch -D` commands for a fresh start.
+    Abandon re-checks "stopped" under the run lock, so a resume cannot change the flow between the check and the move.
 56. **Stored grants and merge-gate priority (2026-12-03, amends 50 and 55).** *Amends decisions 50 and 55 in
     the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
     and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,

@@ -28,7 +28,7 @@ from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 from scripts.flow3.types import Event
 
-DRIVER = "python3 -m scripts.flow3"
+DRIVER = repoconfig.DRIVER
 BuildCtx = Callable[[FlowDir], Any]
 # A supervisor started by a human resume or merge stays at least this long, so the ticket has taken its run lock.
 KICK_LINGER_SECS = 30.0
@@ -336,22 +336,19 @@ def cmd_doctor(args: Any) -> int:
 
 def cmd_tests_command(args: Any) -> int:
     root = _root(args)
-    old_cfg = repoconfig.load(root)
-    path = repoconfig.set_tests_command(root, args.pattern, args.test_command)
+    path, outcome = repoconfig.save_tests_command(root, args.pattern, args.test_command)
     cfg = repoconfig.load(root)
     print("Saved in %s. check.tests now runs:" % path)
     for pattern, command in cfg.check_tests_by_pattern:
         print("  %s  ->  %s" % (pattern, command))
     print("The first pattern that matches a test file is used.")
-    # Check if this was a replacement or a new entry
-    old_had_pattern = any(p == args.pattern for p, _ in old_cfg.check_tests_by_pattern)
-    if old_had_pattern:
+    if outcome == "replaced":
         print("Replaced the command for %s." % args.pattern)
-    # Check for migration case: old one-command check.tests
-    if old_cfg.check_tests and not old_cfg.check_tests_by_pattern:
+    elif outcome == "migrated":
         print("NOTE: the one command was kept under `*` (catch-all). It matches every file, so the fit check "
-              "never stops a spec test of another kind. Replace it with real patterns, e.g. `flow3 tests-command '*.ts' ...`.")
-    print("The command has not been run yet. Try `flow3 doctor --checks` to validate it, then resume the flow.")
+              "never stops a spec test of another kind. Replace it with real patterns, e.g. `%s tests-command '*.ts' ...`."
+              % DRIVER)
+    print("The command has not been run yet. Try `%s doctor --checks` to validate it, then resume the flow." % DRIVER)
     return 0
 
 
@@ -586,31 +583,43 @@ ABANDONED_DIR = "_abandoned"
 def cmd_abandon(args: Any) -> int:
     """
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
-    leaves `status` and the inbox and the issue can be run again from the start. Nothing is deleted:
-    the record stays readable there, and the ticket's worktree and branch are left as they are.
+    leaves `status` and the inbox. Nothing is deleted: the record stays readable there, and the ticket's
+    worktree and branch are left as they are. A new `run` for the issue reuses that worktree and branch,
+    so the output says how to remove them for a fresh start.
     Only a stopped flow can be abandoned; one that is waiting, running or at the merge gate still has a
-    decision open.
+    decision open. The status is checked again under the run lock, so a resume cannot slip in between.
     """
     flow = _find(args, args.issue)
     status = flow.flow_state().status
     if status != "stopped":
         raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
-    name = flow.name
-    worktree = flow.get("worktree")
-    left = [("worktree", worktree if worktree and Path(str(worktree)).exists() else None),
-            ("branch", flow.get("branch"))]
     dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
-    dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
+            # Re-check under the lock: a resume may have taken and released it since the check above.
+            status = flow.flow_state().status
+            if status != "stopped":
+                raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+            name = flow.name
+            worktree = flow.get("worktree")
+            worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
+            branch = flow.get("branch")
+            dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
             dest_dir.mkdir(parents=True, exist_ok=True)
             flow.path.rename(dest)
     except LockHeld:
-        raise FlowBusy("another process is already running %s" % name)
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+    except FileNotFoundError:
+        # Another abandon moved the directory after this process looked it up.
+        raise CliError("no flow for issue %d" % args.issue) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
-    kept = ["%s %s" % (k, v) for k, v in left if v]
-    if kept:
-        print("Left in place, for you to remove when you are sure: %s." % ", ".join(kept))
+    if worktree_path or branch:
+        print("Left in place: the worktree and branch. A new `run` for this issue reuses them and starts on the "
+              "abandoned work. For a fresh start from the base, first run:")
+        if worktree_path:
+            print("  git worktree remove %s" % worktree_path)
+        if branch:
+            print("  git branch -D %s" % branch)
     return 0
 
 
@@ -816,7 +825,7 @@ def main(argv: Optional[List[str]] = None,
         raise CliError("unknown command %r" % cmd)
     except SystemExit as exc:  # --help
         return int(exc.code or 0) if isinstance(exc.code, int) else 0
-    except CliError as exc:
+    except (CliError, engine.FlowGone) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except (FlowBusy, ConfigError, ProviderError, FileExistsError, GitError, ValueError, RuntimeError) as exc:

@@ -147,6 +147,9 @@ Every failure is classified by `heal.py` before anything else happens:
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
 
+The one exception: a spec-test file the human released by a "fix" answer on a risk card (section 7.6,
+decision 53) may be edited by the one fix unit it was released for. `protected_paths` is never released.
+
 Each automatic response is bounded as written and recorded in `events.jsonl` with what it did. A stop
 writes `stop.json` and prints one screen: what failed, the evidence file, what was already tried,
 and the exact resume command. `flow3 status` shows the same. A stop with no recorded reason is a bug
@@ -368,10 +371,13 @@ relies on the judge's own `edit_weakens` self-report.
 
 1. **Sweep.** Every reviewer with a `review` context (all of them, including the ones v1 only ran
    when named) is covered by about six scout calls, each holding four or five lenses and the same
-   diff. A scout returns, per lens, candidate findings with file and line, or "nothing".
+   diff. A scout returns, per lens, candidate findings with file and line, or "nothing". A follow-up
+   round on a diff of 60 changed lines or fewer has no sweep (`SMALL_DIFF_LINES`, decision 53).
 2. **Promote.** Lenses with candidates get a full blind reviewer call with the persona file and the
    diff. Security Sage and North Star Nick always get one. Reviewers do not see each other's output
-   or the scouts' candidates from other lenses.
+   or the scouts' candidates from other lenses. On a diff of 60 changed lines or fewer, seats are
+   limited to the always-on lenses plus the three lenses with the most scout candidates; the candidates
+   of the unseated lenses become findings, so the verifier still sees them (decision 53).
 3. **Verify.** One or two skeptic calls check every finding against the code: confirmed, refuted, or
    needs measurement.
 4. **Triage.** One call sorts confirmed findings into *doing it*, *needs you*, *needs measurement*,
@@ -385,8 +391,15 @@ relies on the judge's own `edit_weakens` self-report.
 paths, driver-owned check). Then one verify call confirms each finding is addressed in the new diff.
 Unaddressed findings get one more round, then are listed at the merge gate as open.
 
-Then the review runs again on the fix diff only (sweep, promote, verify, triage), because fixes
-introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at
+The fix stage also runs the flow's spec tests alone beside its fast check (`work.check_spec_tests`,
+section 7.4 step 1). A red spec test gets one fixer round, then a `check` stop (decision 53).
+
+A spec-test file may be edited by a fix unit only when the human released it: a finding against a spec
+test becomes a risk card ("fix" or "leave"), and "fix" releases that file for that one fix unit. A
+release never covers a path in `protected_paths`, which stays protected (decision 53).
+
+Then the review runs again on the fix diff only (sweep, promote, verify, triage; on a fix diff of 60
+changed lines or fewer there is no sweep, decision 53), because fixes introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at
 two review rounds after the first; anything still open is listed at the merge gate.
 
 ### 7.7 Ship
