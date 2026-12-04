@@ -26,6 +26,7 @@ finished unit or a finished verify.
 """
 
 import json
+import posixpath
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import gitops, heal, prompts, questions, record, schemas, voice
@@ -54,10 +55,16 @@ def fixed_ids(ctx: Ctx) -> List[str]:
     return out
 
 
+def _norm_path(p: Any) -> str:
+    """A repo-relative path in one form: forward slashes, normalised, no leading './'."""
+    s = posixpath.normpath(str(p).strip().replace("\\", "/"))
+    return s[2:] if s.startswith("./") else s
+
+
 def _clean_files(files: Any) -> List[str]:
     out: List[str] = []
     for f in files or []:
-        s = str(f).strip()
+        s = _norm_path(f) if str(f).strip() else ""
         if s and s not in out:
             out.append(s)
     return out
@@ -101,7 +108,7 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
             # The one exception: the human answered `fix` on a finding against this flow's own spec
             # tests (review asks that as a risk question). Those files are released for that unit only.
             # A path the repo's flow.yaml protects is never released.
-            spec = {str(x) for x in ctx.flow.get("protected") or []}
+            spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
             if (fid in human_fix and all(x in spec for x in named)
                     and not any(gitops.match_any(x, list(ctx.cfg.protected_paths)) for x in named)):
                 files, release = list(named), list(named)
