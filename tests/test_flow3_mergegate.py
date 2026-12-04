@@ -21,10 +21,10 @@ os.environ["FLOW3_HOME"] = str(TMP / "home")
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import config, context, gitops, heal, mergegate, runner  # noqa: E402
-from scripts.flow3.paths import repo_dir  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
+from scripts.workflow.merge_line import state_dir_for  # noqa: E402
 
 h = Harness("flow3 mergegate")
 _REAL_SLEEPS = (heal._sleep, runner._sleep, mergegate._sleep)  # restored before the summary
@@ -113,6 +113,12 @@ class Box:
         return p.read_text() if p.exists() else ""
 
 
+def ticket_files(repo: Path) -> List[Path]:
+    """The merge-line ticket files for this repo (<git-common-dir>/merge-queue/tickets/)."""
+    d = state_dir_for(repo) / "tickets"
+    return sorted(d.iterdir()) if d.exists() else []
+
+
 def stops(fn: Any) -> Optional[FlowStop]:
     try:
         fn()
@@ -185,7 +191,7 @@ h.test_result("local branch deleted", subprocess.run(
     ["git", "rev-parse", "--verify", "--quiet", "refs/heads/" + b.branch], cwd=str(b.clone),
     stdout=subprocess.PIPE).returncode != 0)
 h.test_result("the PR is merged and the issue closed", b.ctx.provider.pr_state(1) == "merged")
-h.test_result("the lock info file is gone", not (repo_dir(b.ctx.repo) / "merge.lock.json").exists())
+h.test_result("the lock info file is gone", not ticket_files(b.clone))
 h.test_result("one full check ran", b.runs("full") == 1, str(b.runs("full")))
 
 # -- 3. the exact tree already passed the full check: it is reused
@@ -198,7 +204,7 @@ h.test_result("a check_reused event was recorded", any(e.get("kind") == "check_r
 
 # -- 4. lock: wait for a live holder, then proceed
 b = Box("g4")
-lock_path = repo_dir(b.ctx.repo) / "merge.lock"
+lock_path = state_dir_for(b.clone) / "merge.lock"
 lock_path.parent.mkdir(parents=True, exist_ok=True)
 stack = contextlib.ExitStack()
 stack.enter_context(nonblocking_flock(lock_path))
@@ -219,7 +225,8 @@ h.test_result("the wait was journaled", "Waiting for the merge lock" in b.journa
 
 # -- 5. lock: bounded wait ends in merge-contended
 b = Box("g5")
-lock_path = repo_dir(b.ctx.repo) / "merge.lock"
+lock_path = state_dir_for(b.clone) / "merge.lock"
+lock_path.parent.mkdir(parents=True, exist_ok=True)
 holder = contextlib.ExitStack()
 holder.enter_context(nonblocking_flock(lock_path))
 old_wait = mergegate.LOCK_WAIT_SECS
@@ -234,9 +241,9 @@ h.test_result("nothing merged while contended", "x.txt" not in b.main_files())
 b = Box("g6")
 dead = subprocess.Popen([sys.executable, "-c", "pass"])
 dead.wait()
-info = repo_dir(b.ctx.repo) / "merge.lock.json"
-info.parent.mkdir(parents=True, exist_ok=True)
-info.write_text(json.dumps({"pid": dead.pid, "flow": "old-flow", "since": "2026-01-01T00:00:00+00:00"}))
+ticket = state_dir_for(b.clone) / "tickets" / ("%012d" % 1)
+ticket.parent.mkdir(parents=True, exist_ok=True)
+ticket.write_text(json.dumps({"pid": dead.pid, "flow": "old-flow", "since": "2026-01-01T00:00:00+00:00"}))
 mergegate.run(b.ctx)
 h.test_result("takeover is journaled", "Took over the merge lock from a dead process" in b.journal()
               and "old-flow" in b.journal())
@@ -278,9 +285,9 @@ mergegate._base_moved = real_moved  # type: ignore[assignment]
 h.test_result("keeps moving stops merge-contended", stop is not None and stop.cls == "merge-contended", str(stop))
 h.test_result("tried MAX_MERGE_ATTEMPTS times", b.runs("full") == config.MAX_MERGE_ATTEMPTS, str(b.runs("full")))
 h.test_result("our file never landed", "x.txt" not in b.main_files())
-h.test_result("the lock was released after the stop", not (repo_dir(b.ctx.repo) / "merge.lock.json").exists())
+h.test_result("the lock was released after the stop", not ticket_files(b.clone))
 try:
-    with nonblocking_flock(repo_dir(b.ctx.repo) / "merge.lock"):
+    with nonblocking_flock(state_dir_for(b.clone) / "merge.lock"):
         again = True
 except Exception:  # noqa: BLE001
     again = False
@@ -299,9 +306,10 @@ script = TMP / "g10-merge.py"
 script.write_text("import json, os, sys\n"
                   "keys = ['FLOW3_PR', 'FLOW3_BRANCH', 'FLOW3_BASE', 'FLOW3_HEAD']\n"
                   "open(sys.argv[1], 'w').write(json.dumps({k: os.environ.get(k) for k in keys}))\n"
-                  "lock = os.path.join(sys.argv[2], 'merge.lock.json')\n"
-                  "open(sys.argv[1] + '.lockseen', 'w').write(str(os.path.exists(lock)))\n")
-b = Box("g10", ["method: command", "command: \"python3 %s %s %s {pr}\"" % (script, envfile, repo_dir("g10"))])
+                  "tickets = os.path.join(sys.argv[2], 'tickets')\n"
+                  "open(sys.argv[1] + '.lockseen', 'w').write(str(os.path.isdir(tickets) and bool(os.listdir(tickets))))\n")
+# the Box clone is TMP/g10, so its git common dir (and the merge-queue state dir) is TMP/g10/.git/merge-queue
+b = Box("g10", ["method: command", "command: \"python3 %s %s %s {pr}\"" % (script, envfile, TMP / "g10" / ".git" / "merge-queue")])
 stop = stops(lambda: mergegate.run(b.ctx))
 seen = json.loads(envfile.read_text()) if envfile.exists() else {}
 h.test_result("command got the FLOW3_ env", seen.get("FLOW3_PR") == "1" and seen.get("FLOW3_BRANCH") == b.branch
