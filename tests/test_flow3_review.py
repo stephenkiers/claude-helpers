@@ -674,9 +674,12 @@ res = review.run(box.ctx)
 cards = (questions.open_batch(box.flow) or {}).get("cards") or []
 card_ids = [c["id"] for c in cards]
 # With the mixed order input, verify they're presented by severity (high severity first)
-# r0-1 is high, so it should come first if it's capped
+# r0-1 is high, so it should come first if it's not excluded by the non-goal check
+# r0-1: HIGH severity + non_goal → converted to not_worth_it (shown first)
+# r0-2: LOW severity + non_goal → stays as non_goal (filtered out)
+# r0-3: not_worth_it → shown after r0-1 (after sorting by severity)
 h.test_result("F35: deferrals are ordered for presentation despite input order",
-              len(cards) >= 1,  # At least one card should be present
+              len(cards) >= 1 and (card_ids[0] == "r0-1" if card_ids else False),  # high severity should come first
               repr(card_ids))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS

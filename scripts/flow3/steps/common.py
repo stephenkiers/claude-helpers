@@ -1,5 +1,6 @@
 """Small read-only helpers shared by the stages."""
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +32,23 @@ LEAVE_OPTION = "leave"
 def is_final_failure(reason: str) -> bool:
     """True when a failure reason names a final failure (an API rejection or running out of turns)."""
     return any(marker in reason for marker in FINAL_FAILURE_MARKERS)
+
+
+def sanitize_body(text: str) -> str:
+    """
+    Sanitize text by removing @mentions and closing keywords so they won't be evaluated by the provider.
+    This prevents inadvertent issue closing or mentions when the body is shared in an issue.
+
+    - Neutralizes @mentions by replacing @ with [at]
+    - Removes closing keywords (fixes, closes, resolves, etc.) followed by issue number (#digit)
+    """
+    if not text:
+        return text
+    # Neutralize @mentions by replacing @ with [at]
+    text = re.sub(r"@(\w+)", r"[at]\1", text)
+    # Remove closing keywords: fixes, closes, resolves followed by #number
+    text = re.sub(r"(?i)\b(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)\s+#\d+", "", text)
+    return text
 
 
 def file_map(root: Path, limit: int = 400) -> str:

@@ -566,13 +566,6 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
                                     "question": _deferral_question(item, f)})
 
 
-def _sanitize_issue_body(text: str) -> str:
-    """Remove @mentions and closing keywords from untrusted model text."""
-    # Neutralize @mentions by replacing @ with [at]
-    text = re.sub(r"@(\w+)", r"[at]\1", text)
-    # Remove closing keywords: fixes, closes, resolves followed by #number
-    text = re.sub(r"(?i)\b(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)\s+#\d+", "", text)
-    return text
 
 
 def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
@@ -588,7 +581,7 @@ def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
         where = "%s%s" % (f.get("file") or "", (":%s" % f["line"]) if f.get("line") else "")
         raw_body = str(d.get("issue_body") or "").strip() or "%s\n\n%s" % (f.get("detail"), _fix_text(f))
         body = "%s\n\nFound by %s while reviewing the change for #%s%s. Filed because the human chose to track it separately." % (
-            _sanitize_issue_body(raw_body), f.get("lens"), ctx.issue, " (%s)" % where if where else "")
+            common.sanitize_body(raw_body), f.get("lens"), ctx.issue, " (%s)" % where if where else "")
         # Record intent first, before filing, so a crash does not lose the choice
         filed[fid] = {"intent": "file", "title": title}
         _save(ctx.flow, cur, "filing")
@@ -686,6 +679,8 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                                        "kind": (item["deferral"] or {}).get("kind") or "beyond_ticket"})
         else:
             triage["deferred"].append({"finding_id": fid, "reason": "you answered: %s" % (a.text or a.option_id)})
+        # Save the item in its destination bucket durably before removing from needs_you, so a crash does not lose it
+        _save(ctx.flow, cur, "filing")
         triage["needs_you"].remove(item)
     return stored
 
