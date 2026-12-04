@@ -846,7 +846,8 @@ queue gates merge-queue steps"). It is a convenience hook. It is **not** a guard
 control matrix above, and it is not a guardrail bypass.
 
 - **Fail-open is intentional.** Any internal error, parse fault, or unresolved command allows the call.
-  The hook only denies and never rewrites or runs a command. The off switch is `CLAUDE_CHECK_ROUTE=0`.
+  The hook only denies or allows. It never rewrites or runs the Bash command it inspects (it runs only
+  read-only repo lookups, such as resolving the repo's check commands). The off switch is `CLAUDE_CHECK_ROUTE=0`.
   The hook never denies when the repo's limit is 0.
 - **Applies to every session**, not only agent sessions. It is not tied to any agent's frontmatter.
   It is recorded under ADR-0008 for discoverability. Placement decided by the human reviewer on #607
@@ -863,9 +864,10 @@ control matrix above, and it is not a guardrail bypass.
   static HEAVY table pays the 3 s deadline again. This is an accepted residual; the hook writes nothing to
   stderr for it, because the hook prints to stderr only to deny. This cost is accepted; no precheck is added.
 - **3 s deadline rationale (`RESOLVE_DEADLINE_S`).** Resolution runs on the hot path of most Bash calls, so
-  it needs a hard ceiling. 3 s is long enough for a normal read of the repo's check configuration and short
-  enough that a slow or broken resolver cannot stall an agent session for long. A resolve that exceeds it is
-  treated as failed, the call is allowed (fail-open), and the failure is cached as a negative entry.
+  it needs a hard ceiling. The 3 s value is a chosen latency budget, not a measured one: it bounds how long
+  a cache miss can delay one call, and a slow or broken resolver can cost at most one such wait per
+  `NEGATIVE_CACHE_TTL_S` (60 s) window. A resolve that exceeds it is treated as failed, the call is allowed
+  (fail-open), and the failure is cached as a negative entry.
 - **Bypasses are expected:** `bash -c`, `eval`, `make`, scripts, and file-targeted
   runs (any argument with a source-file suffix in `TEST_FILE_SUFFIXES` (.py, .ts, .tsx, .js, .jsx, .mjs,
   .cjs, .rs), a `::` test id, or a name containing `.test.` or `.spec.`) are not classified. Inline env
