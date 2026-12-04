@@ -190,7 +190,8 @@ h.test_result("local branch deleted", subprocess.run(
     ["git", "rev-parse", "--verify", "--quiet", "refs/heads/" + b.branch], cwd=str(b.clone),
     stdout=subprocess.PIPE).returncode != 0)
 h.test_result("the PR is merged and the issue closed", b.ctx.provider.pr_state(1) == "merged")
-h.test_result("the lock info file is gone", not ticket_files(b.clone))
+h.test_result("no ticket file remains in merge_line.state_dir_for(b.ctx.repo_root)/tickets",
+              not ticket_files(b.clone))
 h.test_result("one full check ran", b.runs("full") == 1, str(b.runs("full")))
 
 # -- 3. the exact tree already passed the full check: it is reused
@@ -305,10 +306,11 @@ script = TMP / "g10-merge.py"
 script.write_text("import json, os, sys\n"
                   "keys = ['FLOW3_PR', 'FLOW3_BRANCH', 'FLOW3_BASE', 'FLOW3_HEAD']\n"
                   "open(sys.argv[1], 'w').write(json.dumps({k: os.environ.get(k) for k in keys}))\n"
-                  "tickets = os.path.join(sys.argv[2], 'tickets')\n"
+                  "tickets = sys.argv[2]\n"
                   "open(sys.argv[1] + '.lockseen', 'w').write(str(os.path.isdir(tickets) and bool(os.listdir(tickets))))\n")
 # the Box clone is TMP/g10, so its git common dir (and the merge-queue state dir) is TMP/g10/.git/merge-queue
-b = Box("g10", ["method: command", "command: \"python3 %s %s %s {pr}\"" % (script, envfile, TMP / "g10" / ".git" / "merge-queue")])
+b = Box("g10", ["method: command", "command: \"python3 %s %s %s {pr}\"" % (
+    script, envfile, TMP / "g10" / ".git" / "merge-queue" / "tickets")])
 stop = stops(lambda: mergegate.run(b.ctx))
 seen = json.loads(envfile.read_text()) if envfile.exists() else {}
 h.test_result("command got the FLOW3_ env", seen.get("FLOW3_PR") == "1" and seen.get("FLOW3_BRANCH") == b.branch
