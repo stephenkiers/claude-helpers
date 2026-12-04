@@ -700,6 +700,18 @@ If this session restarts: read this file first, then continue from the first uni
     and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
     unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
     needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
+65. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
+    The merge queue, flow3 and the direct route (`/merge-and-cleanup`) take one ticketed line per repo, under
+    `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`), implemented once in `scripts/workflow/merge_line.py`.
+    flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed. This amends decision 20. Lock order is merge
+    line, then check slot, as decision 56 states; checks run inside the line use gate priority. Two human decisions,
+    recorded as given: (a) **no holder limit.** The 30 min deadline covers waiting for the line only; the check, gh
+    and command timeouts and the 1800 s check-slot fail-open bound the holder. (b) **base-verified under the literal
+    rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` for
+    both merge methods. It means flow3's full check passed on the branch tip that merged, and it trusts that nothing
+    else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
+    repo. This concurrency PR gets spec-blind tests and an adversary pass before merge. ADR-0021's 2026-12-03
+    amendment has the details (re-entry env, D4 refusal, mixed-version window).
 
 ## Spend (notional USD, real model calls)
 

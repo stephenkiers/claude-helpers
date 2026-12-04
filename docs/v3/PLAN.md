@@ -566,18 +566,18 @@ any of them here), cost and time. Options: merge, send back with notes (returns 
 
 After approval, `mergegate.py`:
 
-1. Takes a per-repo lock (`flock`). Merges happen one at a time. A second flow waits its turn.
+1. Takes the repo's shared merge line, the same one the merge queue and /merge-and-cleanup use, keyed by the git common dir; waits in arrival order, at most 30 min, then merge-contended.
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
 4. Pushes (a normal push; the branch only moved forward) and merges the way the repo declares: by
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
-   repo's own merge command (section 9), run under the same lock. If base moved during the check, repeat from 2, at most
+   repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most
    three times, then stop `merge-contended`.
-5. Confirms the provider reports the PR merged, removes the worktree, releases the lock.
+5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
-force-push. A stale lock (holder process dead) is detected by pid and taken over.
+force-push. The shared helper reaps a dead holder's ticket. After a merge, main is recorded as base-verified.
 
 ## 8. The record, cost, and time
 

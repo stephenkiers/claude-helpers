@@ -19,6 +19,7 @@ analysis; the queue should catch it automatically.
 
 1. **Serialization:** All PRs queue through `merge.lock` (kernel flock on a never-unlinked file in the
    git state directory). Only one PR holds the lock at a time; the others wait.
+   *(Amended #608 PR4, 2026-12-03: the queue, flow3 and the direct route share this one line. See the amendment at the end of this file.)*
 
 2. **Ordering:** Arrival order is proven via ticket files (`tickets/<n:012d>`) created with `O_EXCL`
    under `alloc.lock` (a short-held allocator lock). Tickets are locked, probed, and unlinked as each
@@ -604,3 +605,20 @@ count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` am
 resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.
 
 The per-repo check queue also has a convenience PreToolUse hook (`scripts/check-route-guard.py`) that routes raw heavy check commands through it for all sessions. It is not a guardrail and fails open; see ADR-0008 Amendment 2026-12-03 (#607).
+
+## Amendment: one merge line (#608 PR4, 2026-12-03)
+
+**Status:** Accepted (2026-12-03). Amends Decision 1 (serialization) and Decision 2 (tickets), and the flow3 lock of PROGRESS decision 20. Restates the lock order of PROGRESS decision 56. Recorded as PROGRESS decision 65. The labels D4 and D5 below refer to the numbered points of this amendment.
+
+1. **One line, one lock.** The merge queue, flow3 and the direct route take the same ticketed line: `tickets/` and `merge.lock` under `<git-common-dir>/merge-queue`. Decision 1's flock and Decision 2's tickets remain the only lock. The line is implemented once, in `scripts/workflow/merge_line.py`, and every caller uses it.
+2. **flow3's private lock is removed.** `~/.claude/flow3/<repo>/merge.lock` no longer exists. flow3's merge stage takes the shared line.
+3. **Lock order.** Merge line, then check slot. Nothing takes the check slot and then the merge line (the #605 PR2 rule, restated). Checks run inside the line use gate priority, so a merge is not held up by ordinary checks.
+4. **Deadline covers waiting only.** The 30 min line deadline (flow3 and the direct route) covers waiting for the line and nothing else. There is no holder limit. The check, gh and command timeouts, and the 1800 s check-slot fail-open bound, are what limit a holder. When the deadline passes, flow3 stops `merge-contended` and the direct route refuses with "line busy".
+5. **Re-entry.** While the line is held, `CLAUDE_MERGE_LINE_HELD` is set. A nested entry from inside the line fails at once with `LineReentry`, instead of waiting on itself.
+6. **Ticket JSON.** A ticket may carry `kind`, `flow`, `pid` and `since`, alongside the PR, branch and worktree. The shared helper reaps a ticket whose holder is dead.
+7. **D4: tightening #387.** The #387 base-ancestor precondition for reusing a cached full-check record becomes a refusal on the direct route. A branch behind `origin/<base>` is refused ("behind the base") and is not merged on a reused or freshly run record.
+8. **D5: base-verified under the literal rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` in the queue state directory, for both merge methods. This is the ticket's literal rule: it means flow3's full check passed on the branch tip that merged. That may differ from the queue's own steps. It is known to trust that nothing else moved main between the merge and the fetch. Hardening is deferred until a problem is seen.
+9. **Mixed-version window.** An old flow3 process keeps using its private lock until it is restarted. Until then it does not use the shared line, so its merges are not serialized with queue or direct-route merges. Restart running flow3 processes after upgrading.
+10. **Evidence.** The change is evidenced in one private repo. No wider claim is made.
+
+Cross-reference: PROGRESS decision 65 (`docs/v3/PROGRESS.md`).
