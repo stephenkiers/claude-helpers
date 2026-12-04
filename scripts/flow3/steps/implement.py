@@ -552,8 +552,8 @@ class _Stage:
                 "the spec tests could not be run, so their red result says nothing about the code. The judge "
                 "said: %s The command was `%s`. No code or test was changed over it. If that command is wrong "
                 "for these files (%s), save the right one with:\n\n%s\n\nIf the command is right and the test files "
-                "are not part of any test target, tell the flow what to do with `flow3 say <issue> TEXT` and resume."
-                % (reason, run.command, ", ".join(files), hint_lines),
+                "are not part of any test target, tell the flow what to do with `%s say <issue> TEXT` and resume."
+                % (reason, run.command, ", ".join(files), hint_lines, repoconfig.DRIVER),
                 evidence=run.output_path or None, tried=["one judge call; no fixer"])
         if verdict == "code_wrong":
             self._fix_code(unit, failure, "The spec tests are red. A judge found the tests are right and the code is "

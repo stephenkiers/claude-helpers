@@ -381,8 +381,8 @@ def load(repo_root: Path) -> RepoConfig:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        raise ConfigError("no flow.yaml at %s or %s (run `flow3 init`)"
-                          % (external_config_file(repo_root), CONFIG_RELPATH))
+        raise ConfigError("no flow.yaml at %s or %s (run `%s init`)"
+                          % (external_config_file(repo_root), CONFIG_RELPATH, DRIVER))
     return parse(text)
 
 
@@ -775,7 +775,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                      "ticket in the other language is not measured with the wrong runner.")
     # Check for catch-all patterns in check.tests_by_pattern
     if ok and cfg.check_tests_by_pattern:
-        # Several probe paths, with and without directories: a catch-all such as `**/*` or `tests/*` must match
+        # Several probe paths, with and without directories: a catch-all such as `**/*` or `*` must match
         # every one, and a pattern that only fits one shape (`*.zzz`, `x*`) must not be flagged.
         probes = ("a/b/x.zzz", "a/x.qqq")
         for pattern in [p for p, _ in cfg.check_tests_by_pattern]:
@@ -919,13 +919,16 @@ def _splice_tests(text: str, rules: Dict[str, str], old_at: int, old_stop: int,
     m = _KEY_LINE.match(old_line)
     if m:
         rest = m.group(3)  # What's after the colon
-        # A ' #' only starts a comment outside quotes: `"pytest {files} # slow"` is part of the command.
+        # A ' #' only starts a comment outside a quoted value: `"pytest {files} # slow"` is part of the command.
+        # Only a quote at the value's first non-space character opens one, as in YAML; an apostrophe in a
+        # plain value (`bun test don't`) is just text.
+        value_start = len(rest) - len(rest.lstrip())
         quote = ""
         for i, ch in enumerate(rest):
             if quote:
                 if ch == quote:
                     quote = ""
-            elif ch in ("'", '"'):
+            elif i == value_start and ch in ("'", '"'):
                 quote = ch
             elif ch == "#" and i > 0 and rest[i - 1] in (" ", "\t"):
                 old_comment = " " + rest[i:]
@@ -963,7 +966,10 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
     return save_tests_command(repo_root, pattern, command)[0]
 
 
-def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Path, str]:
+TestsSaveOutcome = Literal["added", "replaced", "migrated"]
+
+
+def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Path, TestsSaveOutcome]:
     """
     Save `command` as the `check.tests` command for files matching `pattern`, in the flow.yaml in force.
     Returns (that file's path, outcome): "added" for a new pattern, "replaced" when the pattern was already
@@ -988,7 +994,7 @@ def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Pat
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        raise ConfigError("no flow.yaml at %s (run `flow3 init`)" % path)
+        raise ConfigError("no flow.yaml at %s (run `%s init`)" % (path, DRIVER))
     cfg = parse(text)
     passed_before = doctor_passed(repo_root)
 

@@ -476,6 +476,7 @@ def catch_all_notes(patterns: str) -> list:
 
 h.test_result("doctor flags '**/*' as a catch-all", len(catch_all_notes("**/*")) == 1)
 h.test_result("doctor does not flag 'x*' or '*.zzz' as a catch-all", catch_all_notes("x*") == [] and catch_all_notes("*.zzz") == [])
+h.test_result("doctor does not flag 'tests/*' as a catch-all (it never matches the probes)", catch_all_notes("tests/*") == [])
 
 # set_tests_command: the save behind `flow3 tests-command`
 st, _ = make_repo("settests", {"ok.txt": "yes\n"})
@@ -583,6 +584,18 @@ h.test_result("set_tests_command keeps a trailing comment on the tests: line",
               text == 'provider: local\ncheck:\n  full: "true"\n  tests: # file matchers\n'
                       '    "*.py": "pytest {files}"\n    "*.rs": "cargo test -- {names}"\n',
               text)
+
+# An apostrophe inside a plain (unquoted) tests value is text, not a quote: the trailing comment must survive.
+st8, _ = make_repo("settests8", {"ok.txt": "yes\n"})
+(st8 / ".claude").mkdir(exist_ok=True)
+(st8 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: bun test don\'t  # keep me\n')
+sh(["git", "add", "-A"], st8)
+sh(["git", "commit", "-q", "-m", "cfg8"], st8)
+sh(["git", "push", "-q", "origin", "main"], st8)
+repoconfig.set_tests_command(st8, "*.ts", "bun test {files}")
+text8 = (st8 / ".claude" / "flow.yaml").read_text()
+h.test_result("set_tests_command keeps a trailing comment when the plain tests value has an apostrophe",
+              "  tests: # keep me\n" in text8 and text8.count("# keep me") == 1, text8)
 
 st6, _ = make_repo("settests6", {"ok.txt": "yes\n"})
 (st6 / ".claude").mkdir(exist_ok=True)
