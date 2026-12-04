@@ -61,7 +61,7 @@ If this session restarts: read this file first, then continue from the first uni
     command's program exists; it never runs the merge command.
 12. **`heal.write_call`** wraps a writing call with the path rule, partial-work keeping, one escalation
     and the commit, so implement and fix share one code path. Stages never call `runner.run`.
-    *Amended by 53 (a turn-cap stop that makes progress continues on the same model; the one escalation is for a no-progress turn cap or a `partial` status).*
+    *Amended by 56 (a turn-cap stop that makes progress continues on the same model; the one escalation is for a no-progress turn cap or a `partial` status).*
 13. **Risk and purpose questions never go to the principle resolver** (no model call at all): they
     always reach the human.
 14. **Stage data shapes and the shared `steps/work.py` helper** are fixed in `INTERFACES.md`
@@ -109,7 +109,7 @@ If this session restarts: read this file first, then continue from the first uni
     unfinished unit after the one escalation no longer stops the flow: the work that was done is
     checked and kept, the verifier rules per finding, and the rest shows as open at the gate. The
     implement stage still stops (for implement see decision 44). Found by the fleet run, where the
-    remaining work sat in protected tests. *Amended by 53 (continuations come before this applies).*
+    remaining work sat in protected tests. *Amended by 56 (continuations come before this applies).*
 30. **A worker's question that names a protected path is a risk.** Whatever kind the step gave it, the
     driver sends it to the human and no principle or default answers it. Found by the fleet run: a
     fixer asked to lift protection for a test file, called it a detail, and its own recommendation
