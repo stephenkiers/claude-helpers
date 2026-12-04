@@ -301,7 +301,7 @@ The `just merge` subprocess timeout defaults to 1800s and is configurable per-re
 **Direct-route order and refusals:** The direct route's merge runs under the repo's shared merge line, the same
 one the merge queue and flow3 use (keyed by the git common directory). It runs these steps in order:
 
-1. **Already-merged guard.** If the PR is already MERGED, nothing is merged again.
+1. **Already-merged guard.** If this worktree's merge marker (lock file) already exists from a prior or concurrent merge, refuse.
 2. **Shared line.** Take the merge line. If another holder keeps it past 30 minutes, refuse with **line busy**. Nothing is merged.
 3. **Fetch.** Fetch the base branch.
 4. **Behind-the-base refusal.** If the branch is behind the base, refuse with **behind the base**. Update the branch and re-run.
