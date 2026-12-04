@@ -855,11 +855,21 @@ control matrix above, and it is not a guardrail bypass.
 - **Per-call cost, accepted.** The hook runs on every Bash call. The static `classify` (with lazy imports)
   runs first. Repo-command resolution runs on every Bash call that misses the static HEAVY table, which is
   most calls. It is bounded by the per-worktree mtime-keyed cache and by the 60 s negative cache
-  (`NEGATIVE_CACHE_TTL_S`), so a cold or failed resolve costs at most one `RESOLVE_DEADLINE_S` (3 s) wait
-  per TTL window. This cost is accepted; no precheck is added.
-- **Bypasses are expected:** `bash -c`, `eval`, `make`, scripts, inline env assignments, and file-targeted
+  (`NEGATIVE_CACHE_TTL_S`). A cold or failed resolve costs at most one `RESOLVE_DEADLINE_S` (3 s) wait
+  per TTL window only while the watched config mtimes stay the same and the cache write succeeds. An mtime
+  change invalidates both positive and negative entries early, so repeated edits to watched files can
+  trigger repeated resolves, each paying up to 3 s. If the cache directory is unwritable (read-only, full,
+  or owned by another user), the negative entry is never persisted, and every Bash call that misses the
+  static HEAVY table pays the 3 s deadline again. This is an accepted residual; the hook writes nothing to
+  stderr for it, because the hook prints to stderr only to deny. This cost is accepted; no precheck is added.
+- **3 s deadline rationale (`RESOLVE_DEADLINE_S`).** Resolution runs on the hot path of most Bash calls, so
+  it needs a hard ceiling. 3 s is long enough for a normal read of the repo's check configuration and short
+  enough that a slow or broken resolver cannot stall an agent session for long. A resolve that exceeds it is
+  treated as failed, the call is allowed (fail-open), and the failure is cached as a negative entry.
+- **Bypasses are expected:** `bash -c`, `eval`, `make`, scripts, and file-targeted
   runs (any argument with a source-file suffix in `TEST_FILE_SUFFIXES` (.py, .ts, .tsx, .js, .jsx, .mjs,
-  .cjs, .rs), a `::` test id, or a name containing `.test.` or `.spec.`) are not classified. The hook is
+  .cjs, .rs), a `::` test id, or a name containing `.test.` or `.spec.`) are not classified. Inline env
+  assignments such as `FOO=1 npm test` are classified and denied. The hook is
   advisory routing for a careless caller, not an enforcement point.
 - **Subprocess checks are not seen.** Checks run by flow3, the merge queue, `checks validate`, and
   `validation.py` are invoked as subprocesses and never pass through the hook. The check queue sets
@@ -870,8 +880,11 @@ control matrix above, and it is not a guardrail bypass.
   See `docs/v3/PROGRESS.md` decision 55. This is a known residual, not a gap the hook can close.
 - **Heavy table.** The heavy-command table is exempt from the mutants file
   (`tests/test_flow_bash_guard_mutants.py`). The hook is advisory and fails open, so mutants do not apply.
-  Every HEAVY entry has a deny test; the file-targetable rules (pytest, uv run pytest, bun test, npm test)
-  also have a file-targeted allow sibling in `tests/test_check_route_guard.py`.
+  Every HEAVY entry has a deny test. The file-targetable rules are the seven `EXEMPT_RULES`: `npm test`,
+  `npm t`, `npm run test`, `pytest`, `uv run pytest`, `python -m pytest` and `bun test`. A file-targeted
+  form of each is allowed. The tests in `tests/test_check_route_guard.py` cover `pytest`, `uv run pytest`,
+  `bun test` and `npm test` today; file-targeted allow cases for `npm t`, `npm run test` and
+  `python -m pytest` are still to be added (that file is protected in this step).
 - **Shared parser.** The parser now lives in `scripts/shell_split.py`, shared with `flow-bash-guard.py`.
   `flow-bash-guard.py` still fails closed, including when the import of `shell_split` fails. The
   #403-#405 amendment's parser text is unchanged; only its home moved.
