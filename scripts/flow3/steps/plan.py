@@ -21,6 +21,7 @@ who answers a question: questions.resolve still decides that (decision 55).
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -48,13 +49,9 @@ IN_FLIGHT_CHARS = 20000
 READ_ONLY = ("Read", "Grep", "Glob")
 # Question rounds the synthesis may open before the step gives up (the first, and one more).
 MAX_QUESTION_ROUNDS = 2
-# Rebuttal calls per plan: one call per seated expert per synthesis batch.
+# Rebuttal calls per plan: (MAX_EXPERTS + 2 for Nick and Carl) * rounds.
 MAX_REBUTTAL_CALLS: int = (MAX_EXPERTS + 2) * MAX_QUESTION_ROUNDS
 _PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-# A rebuttal failure reason that starts with this made no call (it was skipped, not charged). This and `_is_skip`
-# are the only place that convention lives. Note: the reason texts are lower case ("not in the plan roster"), and
-# questions._absent_plain matches them by substring, so a change of wording or case there must change both.
-SKIP_PREFIX = "skipped:"
 
 
 # -- mechanical validation --------------------------------------------------------------------
@@ -171,6 +168,23 @@ def _spec(ctx: Ctx, role: str, prompt: str, label: str, resume: Optional[str] = 
 # the caps live in scripts/flow3/comments.py (decision 51)
 
 
+def _sanitize_body(body: str) -> str:
+    """
+    Sanitize the issue body by escaping @ mentions and neutralising closing keywords so they won't be
+    evaluated by the provider. This prevents inadvertent issue closing or mentions when the body is shared.
+    """
+    if not body:
+        return body
+    # Escape @ mentions by inserting a zero-width space after @
+    sanitized = body.replace("@", "@​")
+    # Neutralise closing keywords by replacing them with escaped versions
+    closing_keywords = ("closes", "closed", "close", "fixes", "fixed", "fix", "resolves", "resolved", "resolve")
+    for keyword in closing_keywords:
+        # Case-insensitive replacement
+        sanitized = re.sub(r"\b%s\b" % keyword, keyword.upper(), sanitized, flags=re.IGNORECASE)
+    return sanitized
+
+
 def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
     issue = ctx.provider.get_issue(ctx.issue)
     goal, plist = principles.load_for(ctx)
@@ -195,7 +209,7 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
     block = d["comments_block"]
     return {
         "title": issue.title,
-        "body": issue.body,
+        "body": _sanitize_body(issue.body),
         "comments": block["text"],
         "comments_tag": block["tag"],
         "principles": text or "(no principles recorded)",
@@ -204,11 +218,11 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
-def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> List[str]:
+def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> Tuple[List[str], Dict[str, Any]]:
     """
     Names of the experts who advise in isolation: North Star Nick, then the selector's picks. The selector
     states the ticket's impact first and seats everyone with a strong voice; the driver only enforces the
-    floor and the ceiling. The seating, with each reason and who chose the seat, is saved in `d["seating"]`.
+    floor and the ceiling. Returns (chosen, seating), where seating includes each reason and who chose the seat.
     Contrarian Carl is seated too, but he advises after the others (`_run_carl`), so he is not returned here.
     """
     candidates = [e for e in common.reviewers("plan")
@@ -250,8 +264,8 @@ def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> List[str]:
     if CARL in by_lower:
         seats.append({"name": by_lower[CARL], "by": "driver",
                       "why": "Always seated, last: reads the others' advice and challenges it."})
-    d["seating"] = {"impact": impact, "seats": seats}
-    return fixed + domain
+    seating = {"impact": impact, "seats": seats}
+    return (fixed + domain, seating)
 
 
 def in_flight(ctx: Ctx, d: Dict[str, Any]) -> str:
@@ -337,6 +351,7 @@ def _run_carl(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     entry = next((e for e in common.reviewers("plan") if str(e["name"]).lower() == CARL), None)
     if entry is None:
         d["carl_done"] = True
+        record.journal(ctx.flow, "Contrarian Carl is not in the roster; skipping his pass.")
         _save(ctx, d)
         return
     name = str(entry["name"])
@@ -548,28 +563,6 @@ def _panel_repair_text(wanted: List[Dict[str, Any]]) -> str:
 
 # -- rebuttal round ---------------------------------------------------------------------------
 
-def favoured_option(q: Dict[str, Any], favours: str) -> Optional[str]:
-    """
-    The option id that a `favours` value names: an exact id, then an id ignoring case and spaces, then an
-    option label ignoring case. None when nothing matches.
-    """
-    want = str(favours or "").strip()
-    if not want:
-        return None
-    options = [o for o in q.get("options") or [] if isinstance(o, dict)]
-    ids = [str(o.get("id") or "") for o in options]
-    if want in ids:
-        return want
-    low = want.lower()
-    for oid in ids:
-        if oid and oid.strip().lower() == low:
-            return oid
-    for o in options:
-        if str(o.get("label") or "").strip().lower() == low:
-            return str(o.get("id") or "") or None
-    return None
-
-
 def _view_names(q: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [v for v in q.get("expert_views") or [] if isinstance(v, dict) and str(v.get("expert") or "").strip()]
 
@@ -582,7 +575,7 @@ def split_question(q: Dict[str, Any]) -> bool:
     views = _view_names(q)
     if len(views) < 2:
         return False
-    mapped = [favoured_option(q, str(v.get("favours") or "")) for v in views]
+    mapped = [questions.option_id_named(q, str(v.get("favours") or "")) for v in views]
     if any(m is None for m in mapped):
         return True
     return len(set(mapped)) >= 2
@@ -609,11 +602,11 @@ def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
             continue
         # The driver derives hold/moved from the favoured option. The model's own `stance` word is advisory:
         # where it disagrees with the derived value, the derived one wins (decision 55).
-        now = favoured_option(q, str(pos.get("favours") or ""))
+        now = questions.option_id_named(q, str(pos.get("favours") or ""))
         if now is None:  # a favours value that names no option is not a position on this question
             out.append(dict(v, stance="absent", was=original, absent_reason=reason))
             continue
-        before = favoured_option(q, original) or original
+        before = questions.option_id_named(q, original) or original
         out.append({
             "expert": str(v.get("expert") or ""),
             "favours": now,
@@ -696,9 +689,6 @@ def _saved_for(rb: Dict[str, Any], q: Dict[str, Any]) -> Optional[Dict[str, Any]
     return None
 
 
-def _is_skip(reason: str) -> bool:
-    """True when a failure reason is a skip: no call was made for that expert."""
-    return str(reason).startswith(SKIP_PREFIX)
 
 
 def _charged(rnd: Dict[str, Any]) -> int:
@@ -707,7 +697,7 @@ def _charged(rnd: Dict[str, Any]) -> int:
     saved before `sent` was recorded falls back to its answers plus its failures that are not skips.
     """
     if "sent" not in rnd:
-        return len(rnd["answers"]) + sum(1 for r in rnd["failed"].values() if not _is_skip(r))
+        return len(rnd["answers"]) + sum(1 for r in rnd["failed"].values() if not questions.is_skip_reason(r))
     return len(set(rnd["sent"]) | set(rnd["answers"]))
 
 
@@ -730,7 +720,7 @@ def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]],
         q = wanted.get(str(pos.get("question_id")))
         if q is None:
             continue
-        fav = favoured_option(q, str(pos.get("favours") or ""))
+        fav = questions.option_id_named(q, str(pos.get("favours") or ""))
         argument = pos.get("argument")
         if fav is None or not (isinstance(argument, str) and argument.strip()):
             if dropped is not None:
@@ -757,7 +747,7 @@ def _call_is_final(exc: FlowStop) -> bool:
     resumable, so the expert is left to be called again.
     """
     reason = str(getattr(exc, "reason", "") or exc)
-    return "reported an API error" in reason or "ran out of turns" in reason
+    return common.is_final_failure(reason)
 
 
 def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str]) -> None:
@@ -784,11 +774,11 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
         if name in rnd["answers"] or name in rnd["failed"]:
             continue
         if name not in entries:
-            rnd["failed"][name] = "%s not in the plan roster" % SKIP_PREFIX
+            rnd["failed"][name] = questions.skip_reason("not in the plan roster")
             continue
         new_charge = len([n for n in specs if n not in already_sent]) + (0 if name in already_sent else 1)
         if charged_before + new_charge > MAX_REBUTTAL_CALLS:
-            rnd["failed"][name] = "%s rebuttal call cap reached" % SKIP_PREFIX
+            rnd["failed"][name] = questions.skip_reason("rebuttal call cap reached")
             continue
         try:  # building one expert's prompt is isolated like its call
             mine = [q for q in split_qs if questions.normalise_name(name) in names_on(q)]
@@ -797,10 +787,10 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                 body=inp["body"], principles=inp["principles"], directions=inp["directions"],
                 own_advice=_dumps(d.get("advice", {}).get(name)),
                 questions=_dumps([_own_question(q, name) for q in mine]))
-            specs[name] = _spec(ctx, "plan_rebuttal", text, "rebuttal:%s" % name)
+            specs[name] = _spec(ctx, "plan_rebuttal", text, "rebuttal:%s" % name, tools=())
             sent[name] = mine
-        except Exception as exc:
-            rnd["failed"][name] = _short("%s prompt build failed: %s" % (SKIP_PREFIX, exc))
+        except (ValueError, TypeError, KeyError) as exc:
+            rnd["failed"][name] = questions.skip_reason("prompt build failed: %s" % _short(str(exc)))
     # Recorded before any call is submitted: a name here has been (or is about to be) charged.
     rnd["sent"] = sorted(already_sent | set(specs))
     _save(ctx, d)
@@ -908,7 +898,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
     rb["calls"] = sum(_charged(r) for r in rb["rounds"])
     _save(ctx, d)
 
-    skipped = sum(1 for r in rnd["failed"].values() if _is_skip(r))
+    skipped = sum(1 for r in rnd["failed"].values() if questions.is_skip_reason(r))
     record.journal(ctx.flow, "Rebuttal round %d: %d split, %d unanimous, %d unchecked; %d call(s) made, %d not answered, "
                    "%d skipped, %d turns, $%.4f; moved: %s."
                    % (number, len(rnd["split"]), len(rnd.get("unanimous") or []), len(rnd.get("unchecked") or []),
@@ -996,36 +986,33 @@ def _names(value: Any) -> str:
 def _beyond_question(bid: str, b: Dict[str, Any]) -> Dict[str, Any]:
     """The card for one finding beyond the ticket. The options are the driver's; the words are the synthesis's."""
     rec = str(b.get("recommended") or "")
-    if rec not in schemas.BEYOND_OPTIONS:
-        rec = "file_it"
+    if rec not in (common.FIX_OPTION, common.FILE_OPTION, common.LEAVE_OPTION):
+        rec = common.FILE_OPTION
     where = str(b.get("where") or "").strip()
     finding = str(b.get("finding") or "").strip()
     raised = _names(b.get("raised_by")) or "the panel"
     title = str(b.get("issue_title") or "").strip() or finding[:80]
     leave = str(b.get("leave_risk") or "").strip() or "The finding stays as it is."
     cost = str(b.get("fix_cost") or "").strip() or "This ticket grows to include the fix, and the change is larger to review."
-    return {
-        "id": "beyond-%s" % bid,
-        "question": "Something was found%s that this ticket does not ask for. What should happen to it?"
-                    % (" in %s" % where if where else ""),
-        "context": "%s Raised by %s. The ticket does not ask for this, and the panel does not decide scope, "
-                   "so it comes to you." % (finding, raised),
-        "options": [
-            {"id": "fix_here", "label": "Fix it in this ticket", "consequence": cost},
-            {"id": "file_it", "label": "File it as its own issue",
-             "consequence": "This ticket stays as scoped. The driver will try to file a new issue titled \"%s\"; if "
-                            "filing fails, the draft is kept and you can file it by hand. Until that issue is done: %s" % (title, leave)},
-            {"id": "leave_it", "label": "Leave it",
-             "consequence": "Nothing is changed and nothing is filed. %s" % leave},
-        ],
-        "recommended": rec, "kind": "behaviour", "reversible": True,
-        "expert_views": [{"expert": "Plan synthesis", "favours": rec,
-                          "why": str(b.get("reason") or "").strip() or "Recommended without a stated reason."}],
-        "outcome": {"fix_here": "The finding is fixed in this change.",
-                    "file_it": "This ticket ships as scoped and a new issue tracks the finding.",
-                    "leave_it": "This ticket ships as scoped and the finding is left alone."}[rec],
-        "themes": ["scope", "beyond-ticket"], "must_ask": True,
-    }
+    options = [
+        {"id": common.FIX_OPTION, "label": "Fix it in this ticket", "consequence": cost},
+        {"id": common.FILE_OPTION, "label": "File it as its own issue",
+         "consequence": "This ticket stays as scoped. The driver will try to file a new issue titled \"%s\"; if "
+                        "filing fails, the draft is kept and you can file it by hand. Until that issue is done: %s" % (title, leave)},
+        {"id": common.LEAVE_OPTION, "label": "Leave it",
+         "consequence": "Nothing is changed and nothing is filed. %s" % leave},
+    ]
+    return common.decision_card(
+        "beyond-%s" % bid,
+        "Something was found%s that this ticket does not ask for. What should happen to it?" % (" in %s" % where if where else ""),
+        "%s Raised by %s. The ticket does not ask for this, and the panel does not decide scope, so it comes to you." % (finding, raised),
+        rec, options,
+        {common.FIX_OPTION: "The finding is fixed in this change.",
+         common.FILE_OPTION: "This ticket ships as scoped and a new issue tracks the finding.",
+         common.LEAVE_OPTION: "This ticket ships as scoped and the finding is left alone."},
+        [{"expert": "Plan synthesis", "favours": rec,
+          "why": str(b.get("reason") or "").strip() or "Recommended without a stated reason."}],
+        ["scope", "beyond-ticket"])
 
 
 def _beyond_pending(d: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1055,7 +1042,7 @@ def _apply_beyond(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> No
         a = answers.get("beyond-%s" % bid)
         if a is None or bid in outcomes:
             continue
-        if a.option_id == "file_it":
+        if a.option_id == common.FILE_OPTION:
             _file_followup(ctx, d, bid, b)
         outcomes[bid] = {"choice": a.option_id, "text": a.text, "reason": a.reason}
         _save(ctx, d)
@@ -1185,11 +1172,16 @@ def _confirm_question(d: Dict[str, Any]) -> Dict[str, Any]:
                       for u in plan.get("units") or [] if isinstance(u, dict))
     non_goals = "; ".join(str(n) for n in plan.get("non_goals") or []) or "none"
     audit = (d.get("audit") or {}).get("verdict", "not run")
+    context_lines = [
+        "Goal: %s" % (plan.get("goal") or ""),
+        "Work: %s" % (units or "(no units)"),
+        "Left out on purpose: %s" % non_goals,
+        "What the panel decided without you, and what is worth a look, is listed above this card.",
+    ]
     return {
         "id": CONFIRM_ID,
         "question": "The plan is written and nothing in it needed your answer. Should the work start?",
-        "context": "Goal: %s Work: %s. Left out on purpose: %s. What the panel decided without you, and what is "
-                   "worth a look, is listed above this card." % (plan.get("goal") or "", units or "(no units)", non_goals),
+        "context": "\n".join(context_lines),
         "options": [
             {"id": "continue", "label": "Continue",
              "consequence": "The driver writes the tests and starts the implementation from this plan as it stands."},
@@ -1281,7 +1273,7 @@ def _rebuttal_text(rb: Dict[str, Any]) -> str:
     lines: List[str] = []
     for n, r in enumerate(rounds, 1):
         failed = r.get("failed") or {}
-        skipped = sum(1 for why in failed.values() if _is_skip(why))
+        skipped = sum(1 for why in failed.values() if questions.is_skip_reason(why))
         made = _charged(r)
         lines.append("Round %d: split %s; unanimous %s; unchecked (fewer than two views) %s." % (
             n, ", ".join(r.get("split") or []) or "none", ", ".join(r.get("unanimous") or []) or "none",
@@ -1376,7 +1368,7 @@ def run(ctx: Ctx) -> StageResult:
         _save(ctx, d)
 
     if "chosen" not in d:
-        d["chosen"] = _choose(ctx, d, inp)
+        d["chosen"], d["seating"] = _choose(ctx, d, inp)
         d["phase"] = "experts"
         _save(ctx, d)
     _run_experts(ctx, d, inp)
