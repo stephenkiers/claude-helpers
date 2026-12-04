@@ -108,6 +108,17 @@ def get_check_base_and_files() -> tuple:
     return base, computed
 
 
+# Plain (unparenthesised) import: whitespace, or a backslash continuation, between tokens.
+_PLAIN_SEP = r"[ \t]*(?:\\[ \t]*\r?\n[ \t]*)?"
+# Plain import: optionally skip earlier items on the same logical line, then stop after a comma.
+# '#' is excluded so a trailing comment cannot supply the name.
+_PLAIN_BODY = r"(?:(?:[^\n#\\]|\\[ \t]*\r?\n)*?," + _PLAIN_SEP + r")?"
+# Parenthesised import: whitespace or whole comment lines, so a ')' inside a comment is safe.
+_PAREN_SEP = r"(?:\s|#[^\n]*\n)*"
+# Parenthesised import: optionally skip earlier items (ignoring comments), then stop after a comma.
+_PAREN_BODY = r"\(" + _PAREN_SEP + r"(?:(?:[^)#]|#[^\n]*\n)*?," + _PAREN_SEP + r")?"
+
+
 def _reference_patterns(file_path: str) -> List["re.Pattern[str]"]:
     """Patterns that mean a test references the module at `file_path` (path or module-name mentions)."""
     path = Path(file_path)
@@ -139,14 +150,15 @@ def _reference_patterns(file_path: str) -> List["re.Pattern[str]"]:
             # Single-name import rule: 'from pkg.x import y', 'import pkg'
             if len(mod) == 1:
                 patterns.append(r"^\s*(?:from|import)\s+" + dotted + r"\b")
-            # Parent-import rule: 'from <parent> import ... <last>', including the parenthesised form
+            # Parent-import rule: 'from <parent> import ... <last>', including the parenthesised form.
+            # <last> must start an import item (after 'import', '(' or ','), so an alias target after 'as' never counts.
             if len(mod) >= 2:
                 parent_re = r"(?:scripts\.)?" + r"\.".join(esc[:-1])
             else:
                 parent_re = r"scripts"
             patterns.append(
-                r"^\s*from\s+" + parent_re + r"\s+import\s+"
-                + r"(?:\((?:[^)#]|#[^\n]*\n)*?|(?:[^\n#\\]|\\[ \t]*\r?\n)*?)\b" + last + r"\b"
+                r"^\s*from\s+" + parent_re + r"\s+import\s+(?:" + _PAREN_BODY + "|" + _PLAIN_SEP + _PLAIN_BODY
+                + r")\b" + last + r"\b"
             )
     return [re.compile(p, re.MULTILINE) for p in patterns]
 

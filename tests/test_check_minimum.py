@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
 check-minimum parent-import rule: the module name must be a name imported from the parent package.
-A trailing comment, an alias, or a comment inside a parenthesised block must not count, and a
-backslash continuation or a ')' inside a comment must not hide the name.
+A trailing comment or a comment inside a parenthesised block must not count, and a name bound by `as`
+(an alias target) must not count; the module imported under an alias does. A backslash continuation or
+a ')' inside a comment must not hide the name.
 
 Run with: python3 tests/test_check_minimum.py
 """
@@ -47,6 +48,10 @@ def main():
         "from scripts.bench_sample import intervals  # merge helpers",
         "from scripts.bench_sample import \\\n    intervals",
         "from scripts.bench_sample import (\n    a,  # (see x)\n    intervals,\n)",
+        "from scripts.bench_sample import intervals as iv",
+        "from scripts.bench_sample import (\n    intervals as iv,\n)",
+        "from scripts.bench_sample import \\\r\n    intervals",
+        "from scripts.bench_sample import (\n    intervals,\n    # trailing note\n)",
     ], True)
 
     # Should not match: the module name appears only in a trailing or block comment
@@ -54,6 +59,29 @@ def main():
         "from scripts.bench_sample import x  # intervals",
         "from scripts.bench_sample import (\n    a,\n    # intervals\n)",
     ], False)
+
+    # Should not match: 'intervals' is only an alias target (bound by 'as'), not the module
+    check_all("P3 aliases do not match", INTERVALS, [
+        "from scripts.bench_sample import x as intervals",
+        "from scripts.bench_sample import a, x as intervals",
+        "from scripts.bench_sample import (\n    x as intervals,\n)",
+        "from scripts.bench_sample import (x as intervals)",
+    ], False)
+
+    # Package __init__.py with a single-name parent ('scripts')
+    check_all("P4 package __init__ parent imports", "scripts/bench_sample/__init__.py", [
+        "from scripts import bench_sample",
+        "from scripts import (\n    bench_sample,\n)",
+    ], True)
+    check_all("P4b package __init__ alias does not match", "scripts/bench_sample/__init__.py", [
+        "from scripts import x as bench_sample",
+    ], False)
+
+    # Nested package: parent is 'scripts.bench_sample.sub' (or without the 'scripts.' prefix)
+    check_all("P5 nested parent imports match", "scripts/bench_sample/sub/leaf.py", [
+        "from scripts.bench_sample.sub import leaf",
+        "from bench_sample.sub import a, leaf",
+    ], True)
 
     h.summarize_and_exit()
 
