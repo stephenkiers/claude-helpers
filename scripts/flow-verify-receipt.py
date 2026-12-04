@@ -5984,6 +5984,7 @@ def coverage_mode(
 
             artifact = {
                 "format": 1,
+                "available": True,
                 "base": base,
                 "tip": tip_sha,
                 "changed_files": sorted(changed_files),
