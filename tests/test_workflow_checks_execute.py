@@ -123,7 +123,7 @@ if __name__ == "__main__":
         repo_root = Path(tmpdir)
         execution_order = []
 
-        def mock_execute_check(command, cwd=None, timeout=300, env=None):
+        def mock_execute_check(command, cwd=None, timeout=300, env=None, priority=None):
             """Mock execute_check that records order."""
             execution_order.append(command)
             return CheckResult(
@@ -169,7 +169,7 @@ if __name__ == "__main__":
         repo_root = Path(tmpdir)
         execution_calls = []
 
-        def mock_execute_fail(command, cwd=None, timeout=300, env=None):
+        def mock_execute_fail(command, cwd=None, timeout=300, env=None, priority=None):
             """Mock that fails at 'lint' and records all calls."""
             execution_calls.append(command)
             success = "lint" not in command
@@ -259,7 +259,7 @@ if __name__ == "__main__":
         repo_root = Path(tmpdir)
         executed_commands = []
 
-        def mock_execute_track(command, cwd=None, timeout=300, env=None):
+        def mock_execute_track(command, cwd=None, timeout=300, env=None, priority=None):
             """Mock that tracks executed commands."""
             executed_commands.append(command)
             return CheckResult(
@@ -300,7 +300,7 @@ if __name__ == "__main__":
         repo_root = Path(tmpdir)
         executed_types = []
 
-        def mock_execute_selective(command, cwd=None, timeout=300, env=None):
+        def mock_execute_selective(command, cwd=None, timeout=300, env=None, priority=None):
             """Track which command types are called."""
             # Parse the command to guess type (simplistic but works for test)
             if "lint" in command:
@@ -453,7 +453,7 @@ if __name__ == "__main__":
         repo_root = Path(tmpdir)
         executed = []
 
-        def mock_track(command, cwd=None, timeout=300, env=None):
+        def mock_track(command, cwd=None, timeout=300, env=None, priority=None):
             executed.append(command)
             return CheckResult(
                 success=True,
@@ -1017,11 +1017,11 @@ if __name__ == "__main__":
     from workflow import check_queue
 
     @contextmanager
-    def held_slot(cwd, label="", limit=None, on_wait=None):
+    def held_slot(cwd, label="", limit=None, on_wait=None, priority=None):
         yield {check_queue.HELD_ENV: "k1"}
 
     @contextmanager
-    def free_slot(cwd, label="", limit=None, on_wait=None):
+    def free_slot(cwd, label="", limit=None, on_wait=None, priority=None):
         yield {}
 
     probe = 'printf "%%s" "${%s:-none}"' % check_queue.HELD_ENV
@@ -1043,7 +1043,7 @@ if __name__ == "__main__":
                 r3.stdout == "none" and seen["env"] is None, f"{r3.stdout!r} {seen['env']!r}")
 
     @contextmanager
-    def broken_slot(cwd, label="", limit=None, on_wait=None):
+    def broken_slot(cwd, label="", limit=None, on_wait=None, priority=None):
         raise RuntimeError("queue broke")
         yield {}
 
@@ -1055,7 +1055,7 @@ if __name__ == "__main__":
     print("[Section 13] execute_check with no queue limit")
 
     @contextmanager
-    def no_limit_slot(cwd, label="", limit=None, on_wait=None):
+    def no_limit_slot(cwd, label="", limit=None, on_wait=None, priority=None):
         """Simulate no limit configured."""
         yield {}
 
