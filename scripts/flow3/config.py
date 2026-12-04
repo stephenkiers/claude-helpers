@@ -13,6 +13,7 @@ MODELS: Dict[str, str] = {
     "plan_selector": "sonnet",
     "plan_expert": "sonnet",
     # Contrarian Carl, after the others: he reads every expert's advice before he writes his own.
+    # One rule for Carl in both stages: opus, since he makes one judgment call per stage (plan and review).
     "plan_carl": "opus",
     "plan_synthesis": "opus",
     "plan_auditor": "sonnet",
@@ -26,7 +27,7 @@ MODELS: Dict[str, str] = {
     "review_scout": "haiku",
     "reviewer": "sonnet",
     "reviewer_mech": "haiku",
-    "review_carl": "sonnet",
+    "review_carl": "opus",
     "verifier": "sonnet",
     "triage": "opus",
     "fix_verify": "sonnet",

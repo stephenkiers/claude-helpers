@@ -50,6 +50,7 @@ _VIEW: Schema = _obj(
         "reply": _STR,
         "stance": {"type": "string", "enum": ["hold", "moved", "absent", ""]},
         "was": _STR,
+        "absent_reason": _STR,
     },
     required=["expert", "favours", "why"],
 )

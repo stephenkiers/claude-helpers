@@ -105,6 +105,10 @@ file it, the driver files the issue and the plan record carries its number. The 
 include "smallest change that meets the ticket". A repository whose principles file was written before
 2026-12-03 still has `P-smallest-change` in it: replace it by hand with `P-sibling-fix` ("Fix the same bug in a
 sibling in the same change. Anything wider is a question for the human. Experts never decide scope themselves.").
+`doctor` warns (it does not fail) while the retired `P-smallest-change` is still in either principles file.
+
+Model overrides: `models.reviewer` does not reach the reviewers the index marks haiku. Those run on the
+`reviewer_mech` role, so change them with `models.reviewer_mech` (or `models: {"*": ...}`).
 
 The fast check runs once after the last unit of implement and once after the fixes, not after every unit;
 `check.per_unit: true` in `flow.yaml` brings the per-unit run back, which is only worth it when the fast check

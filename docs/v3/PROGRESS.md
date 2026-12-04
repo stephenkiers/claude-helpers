@@ -434,7 +434,7 @@ If this session restarts: read this file first, then continue from the first uni
     stay isolated in pass 1; whether a question is split is decided mechanically from the `expert_views`
     `favours` values (different option ids, or a value that matches no option); then one synthesis resume
     (`synthesis-panel`) takes the replies. Agreement never settles a question, and the resolver order and
-    decision 48 are unchanged. Cost bound: at most `MAX_REBUTTAL_CALLS = MAX_EXPERTS * MAX_QUESTION_ROUNDS`
+    decision 48 are unchanged. Cost bound: at most `MAX_REBUTTAL_CALLS = (MAX_EXPERTS + 2) * MAX_QUESTION_ROUNDS`
     rebuttal calls per plan stage, and never on auditor questions. Visible: the plan step report has a
     "Rebuttal rounds" section (questions split and unanimous, calls made and skipped, turns, cost, who
     moved), and each round writes a journal line. Reuse: results are saved by question id and reused on
@@ -475,7 +475,8 @@ If this session restarts: read this file first, then continue from the first uni
     The second half of decision 56. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
     Nick get a full reviewer call in every first round; the two the index marks haiku run on a new role
     `reviewer_mech`. Nick gets the in-flight snapshot. (b) Contrarian Carl runs after the others
-    (`review_carl`, sonnet; the plan's Carl stays on opus), sees their findings, adds his own and disputes
+    (`review_carl`, opus, the same tier as the plan's `plan_carl`: one rule for Carl in both stages, since he
+    makes one judgment call per stage), sees their findings, adds his own and disputes
     the ones he thinks are wrong. The verifier is the second pass and rules on his findings too. (c) No
     silent deferral: every deferred or untriaged finding is a driver-built card (fix, file it, leave) that
     only the human answers, except kind `non_goal`. "File it" files the issue through the same code the plan
