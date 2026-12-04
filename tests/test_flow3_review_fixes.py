@@ -197,7 +197,7 @@ ctx = make_ctx()
 for unit in ("u1", "u2"):
     card = {"id": "q1", "decision": "Which name for the helper?", "unit": unit}
     questions.amend_plan_interfaces(ctx, "implement", card, Answer("q1", "", "helper_%s" % unit, "fact",
-                                                                   shape="helper_%s: int" % unit), unit=unit)
+                                                                   shape="helper_%s: int" % unit))
 keys = [a["addendum"]["key"] for a in addenda(ctx)]
 h.test_result("two units asking q1 at implement both keep their addenda",
               len(keys) == 2 and len(set(keys)) == 2, repr(keys))
@@ -205,8 +205,7 @@ h.test_result("two units asking q1 at implement both keep their addenda",
 # ---- re-answering the same card replaces its own addendum ---------------------------------------
 
 card = {"id": "q1", "decision": "Which name for the helper?", "unit": "u1"}
-questions.amend_plan_interfaces(ctx, "implement", card, Answer("q1", "", "again", "human", shape="again: int"),
-                                unit="u1")
+questions.amend_plan_interfaces(ctx, "implement", card, Answer("q1", "", "again", "human", shape="again: int"))
 h.test_result("re-answering the same card replaces its addendum, not the other unit's",
               len(addenda(ctx)) == 2 and sorted(a["signature"] for a in addenda(ctx)) == ["again: int", "helper_u2: int"],
               repr(addenda(ctx)))
@@ -285,8 +284,7 @@ src_body = questions.Sources(body=BODY + "\nMore detail.\n", comments="", plan="
 h.test_result("changing the ticket body changes the sources digest",
               questions._sources_digest(src_a) != questions._sources_digest(src_body))
 card = {"id": "q1", "decision": "Which name for the helper?", "unit": "u1"}
-questions.amend_plan_interfaces(ctx, "implement", card, Answer("q1", "", "helper", "fact", shape="helper: int"),
-                                unit="u1")
+questions.amend_plan_interfaces(ctx, "implement", card, Answer("q1", "", "helper", "fact", shape="helper: int"))
 src_addendum = questions.Sources(body=BODY, comments="", plan="", digest_plan=questions._digest_plan_text(ctx),
                                  readable=True, truncated=False)
 h.test_result("adding an addendum does not change the sources digest",

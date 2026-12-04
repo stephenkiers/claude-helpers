@@ -970,8 +970,8 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         _save_batch(ctx.flow, batch)
         record.journal(ctx.flow, "Waiting for you at %s: %s." % (
             stage, ", ".join("%s (%s)" % (c["id"], c["kind"]) for c in human_cards)))
-    for answer, src in settled_outside:
-        record.journal(ctx.flow, "Settled without you: %s (%s): %s" % (answer.question_id, src, answer.text))
+    for answer, where in settled_outside:
+        record.journal(ctx.flow, "Settled without you: %s (%s): %s" % (answer.question_id, where, answer.text))
     # The events come after the save, so they never report an answer the batch does not hold.
     for answer in auto.values():
         if answer.source == "fact":
