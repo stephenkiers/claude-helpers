@@ -315,4 +315,42 @@ h.test_result("accepting with changes records the shape with the change line",
               placed.get("Q1", {}).get("shape") == "retry_limit: 5\nChanges from you: use 3 instead",
               repr(placed))
 
+# ---- a scout answer with an unknown source is not settled ---------------------------------------
+
+ctx = make_ctx()
+script([scout(source="web_search"), proposer()])
+auto, human = questions.resolve(ctx, "spec_tests", [fact_q()], propose=True)
+h.test_result("a scout answer with an unknown source is unverified: not settled, so a card is shown",
+              "Q1" not in auto and [c["id"] for c in human] == ["Q1"], repr((auto, human)))
+
+# ---- apply_reply amends the plan before it saves the batch ---------------------------------------
+
+ctx = make_ctx()
+_card = dict(fact_q())
+_card["status"] = "open"
+_card["from_fact"] = True
+_card["proposal"] = {"parts": [{"name": "retry_limit", "value": "5", "source": "ticket"}], "guesses": []}
+_card["options"] = [{"id": "accept", "label": "Accept", "consequence": "Use the draft."},
+                    {"id": "accept_changes", "label": "Accept with changes", "consequence": "Use a changed draft."}]
+questions._save_batch(ctx.flow, {"stage": "spec_tests", "status": "open", "auto": {}, "cards": [_card]})
+_seen = {}
+_real_amend = questions.amend_plan_interfaces
+
+
+def _spy_amend(ctx_, stage_, card_, answer_, *a, **kw):
+    saved = questions._load_batch(ctx_.flow)
+    _seen["status"] = [c.get("status") for c in saved["cards"]]
+    return _real_amend(ctx_, stage_, card_, answer_, *a, **kw)
+
+
+questions.amend_plan_interfaces = _spy_amend
+try:
+    questions.apply_reply(ctx, "Q1: accept")
+finally:
+    questions.amend_plan_interfaces = _real_amend
+h.test_result("apply_reply amends the plan while the saved batch still has the card open",
+              _seen.get("status") == ["open"], repr(_seen))
+h.test_result("apply_reply then saves the batch with the card answered",
+              [c.get("status") for c in questions._load_batch(ctx.flow)["cards"]] == ["answered"])
+
 h.summarize_and_exit()
