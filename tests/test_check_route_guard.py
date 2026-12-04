@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -398,6 +399,132 @@ def section_repo_commands(h, root):
             os.environ["CLAUDE_CHECK_ROUTE_CACHE_DIR"] = saved
 
 
+def section_negative_cache(h, root):
+    print("[T11] Negative cache")
+    module = load_hook()
+    saved = os.environ.get("CLAUDE_CHECK_ROUTE_CACHE_DIR")
+    restore_attr = module._resolve_commands
+    try:
+        # A timeout writes a failed_at entry, and a second call inside the TTL does not resolve again.
+        proj = make_repo(root / "neg-proj")
+        cache = root / "neg-cache"
+        os.environ["CLAUDE_CHECK_ROUTE_CACHE_DIR"] = str(cache)
+        calls = []
+
+        def timing_out(worktree, main_worktree):
+            calls.append(worktree)
+            return None
+
+        module._resolve_commands = timing_out
+        first = module.repo_commands_for(str(proj))
+        entries = [json.loads(p.read_text()) for p in cache.rglob("*.json")]
+        h.test_result(
+            "timeout writes a failed_at entry",
+            first == [] and len(entries) == 1 and isinstance(entries[0].get("failed_at"), float),
+            f"got {first}, entries={entries}",
+        )
+        n1 = len(calls)
+        second = module.repo_commands_for(str(proj))
+        h.test_result(
+            "fresh negative entry: no second resolve",
+            len(calls) == n1 and second == [],
+            f"calls={calls}, got {second}",
+        )
+
+        # _read_cache rules, checked directly on a hand-written entry.
+        worktree = "wt"
+        entry_file = root / "neg-entry.json"
+
+        def write_entry(failed_at, mtimes=None):
+            entry_file.write_text(json.dumps({
+                "worktree": worktree, "mtimes": mtimes or {}, "commands": [], "failed_at": failed_at,
+            }))
+
+        write_entry(time.time())
+        h.test_result("fresh failed_at returns []", module._read_cache(entry_file, worktree, {}) == [], "")
+
+        write_entry(time.time() - (module.NEGATIVE_CACHE_TTL_S + 5))
+        h.test_result(
+            "expired failed_at is a miss",
+            module._read_cache(entry_file, worktree, {}) is None, "",
+        )
+
+        write_entry("abc")
+        h.test_result(
+            "non-numeric failed_at is a miss",
+            module._read_cache(entry_file, worktree, {}) is None, "",
+        )
+
+        write_entry(time.time() + 600)
+        h.test_result(
+            "future failed_at is a miss",
+            module._read_cache(entry_file, worktree, {}) is None, "",
+        )
+
+        write_entry(time.time(), mtimes={"x": 1})
+        h.test_result(
+            "negative entry is a miss after an mtime change",
+            module._read_cache(entry_file, worktree, {"x": 2}) is None, "",
+        )
+        h.test_result(
+            "negative entry is honoured with unchanged mtimes",
+            module._read_cache(entry_file, worktree, {"x": 1}) == [], "",
+        )
+    finally:
+        module._resolve_commands = restore_attr
+        if saved is None:
+            os.environ.pop("CLAUDE_CHECK_ROUTE_CACHE_DIR", None)
+        else:
+            os.environ["CLAUDE_CHECK_ROUTE_CACHE_DIR"] = saved
+
+
+def section_main_flow(h, root, repo):
+    print("[T12] Two-pass main flow and deny message")
+    module = load_hook()
+
+    # A static-table hit must deny without touching repo resolution.
+    calls = []
+    original = module.repo_commands_for
+
+    def recording(directory):
+        calls.append(directory)
+        raise RuntimeError("repo_commands_for must not run on a static hit")
+
+    module.repo_commands_for = recording
+    try:
+        code, stderr = call_main(module, bash_payload("npm test", repo), repo, make_env(root))
+    finally:
+        module.repo_commands_for = original
+    h.test_result(
+        "static hit denies without repo_commands_for", code == 2 and calls == [],
+        f"exit {code}, calls={calls}, stderr={stderr!r}",
+    )
+
+    # The limit in the message is the limit the decision used, and the hint line is present.
+    code, stderr = call_main(module, bash_payload("npm test", repo), repo, make_env(root, {"CLAUDE_CHECK_MAX_CONCURRENT": "3"}))
+    h.test_result("deny message holds the configured limit", code == 2 and "at most 3 at once" in stderr, f"exit {code}, stderr={stderr!r}")
+    h.test_result(
+        "deny message has the max_concurrent hint",
+        "CLAUDE_CHECK_MAX_CONCURRENT" in stderr and "check.max_concurrent" in stderr,
+        f"stderr={stderr!r}",
+    )
+
+    # A failed shell_split import leaves the parser off, and the hook allows everything (exit 0).
+    missing = object()
+    saved = sys.modules.get("shell_split", missing)
+    sys.modules["shell_split"] = None  # makes `from shell_split import ...` raise ImportError
+    try:
+        broken = load_hook()
+    finally:
+        if saved is missing:
+            sys.modules.pop("shell_split", None)
+        else:
+            sys.modules["shell_split"] = saved
+    h.test_result("failed import sets _PARSER_OK False", broken._PARSER_OK is False, "")
+    code, stderr = call_main(broken, bash_payload("npm test", repo), repo, make_env(root))
+    h.test_result("failed shell_split import: exit 0, empty stderr", code == 0 and stderr == "", f"exit {code}, stderr={stderr!r}")
+
+
 def main():
     h = Harness("CHECK ROUTE GUARD")
     with tempfile.TemporaryDirectory() as raw:
@@ -414,6 +541,10 @@ def main():
         section_round_trip(h, root, repo)
         print()
         section_repo_commands(h, root)
+        print()
+        section_negative_cache(h, root)
+        print()
+        section_main_flow(h, root, repo)
     print()
     h.summarize_and_exit()
 
