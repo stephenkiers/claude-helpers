@@ -271,7 +271,7 @@ If this session restarts: read this file first, then continue from the first uni
     asserts three promises: the stage ends green, at a card, or at a stop that names its cause; no
     fixer runs while spec tests are red and unjudged; no routing depends on the text of check output.
     A new special case must be added as a scenario, not as another patch to the stop table.
-50. **A per-repo check queue, one setting for both layers (2026-11-30).** *Amended by 55: there is now a per-repo file, and a repo with no setting queues at 1.* Many sessions run a repo's
+50. **A per-repo check queue, one setting for both layers (2026-11-30).** *Amended by 55: there is now a per-repo file, and a repo with no setting queues at 1. Amended by 56.* Many sessions run a repo's
     check at once in different worktrees, and the checks thrash the machine. `check.max_concurrent` in
     `flow.yaml` limits concurrent checks per repo; both flow3 (`checks.run`) and the workflow layer
     (`execute_check`) read that one setting through `scripts/workflow/check_queue.py`, so there is no
@@ -328,7 +328,7 @@ If this session restarts: read this file first, then continue from the first uni
     - #576 (the side-by-side v1/v3 run) should compare comment handling too.
     - #580 (the rename) should carry comment handling across with the rest.
 55. **Every repo queues its checks at limit 1 by default; a per-repo file holds the limit (2026-12-02, amends
-    decision 50).** This amends decision 50 in two places. Decision 50 says "so there is no second place to
+    decision 50).** *Amended by 56.* This amends decision 50 in two places. Decision 50 says "so there is no second place to
     configure", and that sentence is overridden: there is a second place, a per-repo file. It also says "a repo
     that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
     coupling is deliberate and is revisited if flow3's configuration moves", and that sentence is overridden too:
@@ -428,6 +428,16 @@ If this session restarts: read this file first, then continue from the first uni
 
     Not done here: plan-time unit sizing (planning units small enough to finish in one call) is deferred
     to a follow-up issue. This decision changes only what happens when a unit runs out of turns.
+
+57. **Stored grants and merge-gate priority (2026-12-03, amends 50 and 55).** *Amends decisions 50 and 55 in
+    the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
+    and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,
+    file name), with FIFO among equal priority. Priority is `gate` (1) or `normal` (0). A waiter grants only
+    itself, against its own recorded limit. Legacy tickets without `granted` count as running if among the first
+    N by name; that fallback is temporary, tracked in https://github.com/stephenkiers/claude-helpers/issues/626,
+    and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
+    The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
+    clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
 
 ## Spend (notional USD, real model calls)
 

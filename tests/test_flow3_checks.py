@@ -162,7 +162,7 @@ yielded_at = []
 
 
 @contextmanager
-def fake_slot(cwd, label="", limit=None, on_wait=None):
+def fake_slot(cwd, label="", limit=None, on_wait=None, priority=check_queue.PRIORITY_NORMAL, **kwargs):
     calls.append(label)
     time.sleep(1.5)  # a wait longer than the timeout below
     yielded_at.append(time.monotonic())

@@ -9,6 +9,11 @@ Selector naming convention (how a changed file finds its tests):
 - scripts/<name>.py selects tests/test_<name>*.py, plus every tests/test_*.py that names the file by
   path, file name or import (grep mapping). The file must exist for the grep to run.
 - scripts/workflow/<name>.py selects tests/test_workflow_<name>*.py, plus the same grep mapping.
+- scripts/<pkg>/.../<name>.py whose path parts are all identifiers also selects tests that mention its
+  dotted module path scripts.<pkg>...<name> ('scripts.' is optional when nested; a mention anywhere
+  counts, including patch strings) or import it with 'from <parent> import ... <name>', including the
+  parenthesised form. A <pkg>/__init__.py maps the same way using the package's dotted path, so tests
+  that import the package or any submodule are selected. Non-identifier names get no dotted mapping.
 - tests/test_*.py that exists selects itself. A deleted or renamed tests/ file is unmapped.
 - Anything else (helpers and fixtures under tests/, non-Python files, unknown scripts) is unmapped,
   which runs the full suite.
@@ -103,6 +108,17 @@ def get_check_base_and_files() -> tuple:
     return base, computed
 
 
+# Plain (unparenthesised) import: whitespace, or a backslash continuation, between tokens.
+_PLAIN_SEP = r"[ \t]*(?:\\[ \t]*\r?\n[ \t]*)?"
+# Plain import: optionally skip earlier items on the same logical line, then stop after a comma.
+# '#' is excluded so a trailing comment cannot supply the name.
+_PLAIN_BODY = r"(?:(?:[^\n#\\]|\\[ \t]*\r?\n)*?," + _PLAIN_SEP + r")?"
+# Parenthesised import: whitespace or whole comment lines, so a ')' inside a comment is safe.
+_PAREN_SEP = r"(?:\s|#[^\n]*\n)*"
+# Parenthesised import: optionally skip earlier items (ignoring comments), then stop after a comma.
+_PAREN_BODY = r"\(" + _PAREN_SEP + r"(?:(?:[^)#]|#[^\n]*\n)*?," + _PAREN_SEP + r")?"
+
+
 def _reference_patterns(file_path: str) -> List["re.Pattern[str]"]:
     """Patterns that mean a test references the module at `file_path` (path or module-name mentions)."""
     path = Path(file_path)
@@ -116,6 +132,34 @@ def _reference_patterns(file_path: str) -> List["re.Pattern[str]"]:
         patterns.append(rf"(?<![\w./-]){re.escape(path.name)}")
         if stem.isidentifier():
             patterns.append(rf"^\s*(?:from|import)\s+{re.escape(stem)}\b")
+
+    # Dotted module and package references for scripts/<pkg>/.../<name>.py (and __init__.py packages)
+    parts = Path(file_path).with_suffix("").parts
+    if parts and parts[0] == "scripts" and len(parts) >= 2 and all(p.isidentifier() for p in parts):
+        rel = list(parts[1:])
+        mod = rel[:-1] if rel[-1] == "__init__" else rel
+        if mod:
+            esc = [re.escape(p) for p in mod]
+            dotted = r"\.".join(esc)
+            last = esc[-1]
+            # Mention rule: a dotted path anywhere in the text. A single name needs the 'scripts.' prefix.
+            if len(mod) >= 2:
+                patterns.append(r"(?<![\w.])(?:scripts\.)?" + dotted + r"\b")
+            else:
+                patterns.append(r"(?<![\w.])scripts\." + dotted + r"\b")
+            # Single-name import rule: 'from pkg.x import y', 'import pkg'
+            if len(mod) == 1:
+                patterns.append(r"^\s*(?:from|import)\s+" + dotted + r"\b")
+            # Parent-import rule: 'from <parent> import ... <last>', including the parenthesised form.
+            # <last> must start an import item (after 'import', '(' or ','), so an alias target after 'as' never counts.
+            if len(mod) >= 2:
+                parent_re = r"(?:scripts\.)?" + r"\.".join(esc[:-1])
+            else:
+                parent_re = r"scripts"
+            patterns.append(
+                r"^\s*from\s+" + parent_re + r"\s+import\s+(?:" + _PAREN_BODY + "|" + _PLAIN_SEP + _PLAIN_BODY
+                + r")\b" + last + r"\b"
+            )
     return [re.compile(p, re.MULTILINE) for p in patterns]
 
 
