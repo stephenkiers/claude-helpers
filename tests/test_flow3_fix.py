@@ -477,7 +477,7 @@ b.script([{"role": "fixer", "label": "unit-a1-1", "output": {"status": "done", "
            "write_files": {"tests/spec_test.py": "def test_a():\n    pass\n", "docs/x.md": "touched a protected path\n"}}],
          default={"role": "fixer", "label": "unit-a1-1", "output": {"status": "done", "summary": "did it"},
                   "write_files": {"docs/x.md": "touched a protected path\n"}})
-stop = None
+stop: Optional[FlowStop] = None
 try:
     fix.run(b.ctx)
 except FlowStop as exc:
