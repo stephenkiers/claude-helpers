@@ -686,8 +686,15 @@ def _question_digest(text: str) -> str:
 
 def _addendum_key(stage: str, card: Dict[str, Any]) -> str:
     """
-    The only place an addendum key is built: stage, question id, a digest of the question text and the
-    owning unit, all read from the card. Two units that both ask 'q1' keep both addenda.
+    The only place an addendum key is built. The key is '<stage>:<question id>:<digest>:<unit>', where:
+
+    - stage is the flow stage that asked the question.
+    - question id is the card's id (qid).
+    - digest is the first 10 hex characters of the sha1 of the card's decision text.
+    - unit is the owning unit, or '' for a card with no unit, so the key then ends in ':'.
+
+    A missing unit and a unit of '' give the same key. The key no longer means 'stage:question'.
+    Two units that both ask 'q1' keep both addenda, because their units differ.
     """
     qid = str(card.get("id") or "")
     return "%s:%s:%s:%s" % (stage, qid, _question_digest(str(card.get("decision") or "")),
@@ -706,7 +713,9 @@ def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: An
         return
     qid = str(card.get("id") or "")
     key = _addendum_key(stage, card)
-    entry = {"name": str(card.get("decision") or "")[:80], "signature": answer.shape or answer.text, "file": "",
+    raw = answer.shape or answer.text
+    signature = " ".join(raw.split())
+    entry = {"name": str(card.get("decision") or "")[:80], "signature": signature, "file": "",
              "addendum": {"stage": stage, "question_id": qid, "key": key}}
     items = plan.get("interfaces")
     if not isinstance(items, list):
