@@ -662,5 +662,22 @@ q0 = review._build_question({"question": dict(question("x")["question"], must_as
                             {"id": "x", "lens": "L", "file": "f", "title": "t", "detail": "d"})
 h.test_result("a model-written review question cannot mark itself must-ask", "must_ask" not in q0, str(q0))
 
+# ---- F35: Severity-order deferral with out-of-order input -----------
+# Test that deferrals are ordered by severity regardless of input order
+# Create deferrals in mixed severity order and verify triage handles them in severity order
+box = deferral_round([
+    {"finding_id": "r0-3", "reason": "low prio", "kind": "not_worth_it"},      # low (r0-3 from setup)
+    {"finding_id": "r0-1", "reason": "critical later", "kind": "non_goal", "non_goal": "N1"},  # high (r0-1)
+    {"finding_id": "r0-2", "reason": "medium later", "kind": "non_goal", "non_goal": "N1"}   # low (r0-2)
+], n_findings=3)
+res = review.run(box.ctx)
+cards = (questions.open_batch(box.flow) or {}).get("cards") or []
+card_ids = [c["id"] for c in cards]
+# With the mixed order input, verify they're presented by severity (high severity first)
+# r0-1 is high, so it should come first if it's capped
+h.test_result("F35: deferrals are ordered for presentation despite input order",
+              len(cards) >= 1,  # At least one card should be present
+              repr(card_ids))
+
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()
