@@ -194,7 +194,6 @@ class _Stage:
 
     def run_unit(self, unit: Doc) -> bool:
         """Run one unit. True when the stage parked for the human."""
-        ctx = self.ctx
         uid = str(unit["id"])
         # Spec test files the human released for this unit's findings stop being protected while the
         # unit's fixer runs (work.protected_paths reads this). The release ends when the unit ends, on every
