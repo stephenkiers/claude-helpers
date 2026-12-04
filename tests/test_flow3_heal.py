@@ -935,7 +935,7 @@ h.test_result("unit-shortfall: an existing file the unit edited is written, the 
               and "Already written: src/a.py." in e1_lines[1]["prompt"]
               and "Still missing: src/b.py." in e1_lines[1]["prompt"], str(stop))
 h.test_result("unit-shortfall: a directory unit's remaining says what is unknown, never empty",
-              heal._remaining_for(e1.clone, ["src/"], e1_since, res())[0].startswith("unknown: the worker did not list what is left"))
+              heal._remaining_for(e1.clone, ["src/"], e1_since, res())[0].startswith(heal.UNKNOWN_REMAINING))
 
 # A protected-path retry after a continuation (no session id) keeps the continuation note.
 pr = Box("prot-cont", files={"locked/secret.txt": "orig\n"}, protected=["locked/"])

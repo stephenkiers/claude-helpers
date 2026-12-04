@@ -28,18 +28,9 @@ def _plan(ctx: Ctx) -> Dict[str, Any]:
     return plan if isinstance(plan, dict) else {}
 
 
-def _has(ctx: Ctx, rev: str, path: str) -> bool:
-    """True when `path` exists in the tree of commit `rev`."""
-    try:
-        gitops.git(["cat-file", "-e", "%s:%s" % (rev, path)], ctx.worktree)
-        return True
-    except gitops.GitError:
-        return False
-
-
 def _in_base(ctx: Ctx, path: str) -> bool:
     base = str(ctx.flow.data("worktree").get("base_sha") or "HEAD")
-    return _has(ctx, base, path)
+    return heal.in_head(ctx.worktree, path, rev=base)
 
 
 def _target(ctx: Ctx, path: str) -> str:
@@ -177,7 +168,7 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
         state.pop("file", None)
         state.pop("session", None)
         _save(ctx, state)
-    elif heal.in_head(ctx.worktree, f) and not _has(ctx, str(state["start_head"]), f):
+    elif heal.in_head(ctx.worktree, f) and not heal.in_head(ctx.worktree, f, rev=str(state["start_head"])):
         # Written by an earlier attempt that did not get recorded: go straight to the confirm step.
         result = None
     else:

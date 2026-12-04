@@ -43,6 +43,9 @@ _OUTPUT_READ_CAP = 16 * 1024 * 1024
 _DEP_READ_CAP = 200 * 1024
 _TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
 _BLOCKED_TEXT_CAP = 300
+# The start of a `remaining` entry for a unit whose worker listed nothing and whose files cannot be enumerated.
+# Descriptive only: it states what is unknown and gives no next step, since the right next step depends on the stop.
+UNKNOWN_REMAINING = "unknown: the worker did not list what is left"
 
 
 class Shortfall(Exception):
@@ -441,10 +444,10 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
     return gitops.commit_all(wt, message, paths, hooks=ctx.cfg.commit_hooks)
 
 
-def in_head(wt: Path, path: str) -> bool:
-    """True when `path` exists in the committed tree HEAD. An uncommitted file is not in HEAD."""
+def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
+    """True when `path` exists in the committed tree of `rev` (HEAD by default). An uncommitted file is not in it."""
     try:
-        gitops.git(["cat-file", "-e", "HEAD:" + path], wt)
+        gitops.git(["cat-file", "-e", "%s:%s" % (rev, path)], wt)
         return True
     except gitops.GitError:
         return False
@@ -507,7 +510,7 @@ def _remaining_for(wt: Path, allowed: Sequence[str], since: str, result: CallRes
     _present, missing, concrete = allowed_status(wt, allowed, since)
     if concrete:
         return missing
-    return ["unknown: the worker did not list what is left (unit covers %s); review the changes there and re-run to continue" % (", ".join(allowed) or "any file")]
+    return ["%s (unit covers %s)" % (UNKNOWN_REMAINING, ", ".join(allowed) or "any file")]
 
 
 def _continue_note(wt: Path, allowed: Sequence[str], since: str, result: CallResult, rule_note: str) -> str:
