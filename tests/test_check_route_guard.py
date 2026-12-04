@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -29,11 +30,12 @@ SCRIPTS = REPO_ROOT / "scripts"
 HOOK = SCRIPTS / "check-route-guard.py"
 BASH_GUARD = SCRIPTS / "flow-bash-guard.py"
 CHECK_QUEUE_CALL = "python3 ~/.claude/scripts/check-queue.py run"
+CACHE_ENV_NAME = "CLAUDE_CHECK_ROUTE_CACHE_DIR"
 
 GATE_VARS = ("CLAUDE_CHECK_ROUTE", "CLAUDE_CHECK_QUEUE_HELD")
 
 DENY = [
-    "npm test", "npm ci", "npm run check", "npm run typecheck", "npm run test",
+    "npm test", "npm t", "npm ci", "npm run check", "npm run typecheck", "npm run test",
     "npx tsc --noEmit", "just check", "just test", "pytest", "pytest -q", "pytest -k foo",
     "uv run pytest", "python3 -m pytest -x", "cargo test", "cargo test foo", "cargo clippy",
     "bun test", "ls && npm test", "npm test; ls", "npm test | tail", "npm test 2>&1 | tee out.log",
@@ -470,12 +472,114 @@ def section_negative_cache(h, root):
             "negative entry is honoured with unchanged mtimes",
             module._read_cache(entry_file, worktree, {"x": 1}) == [], "",
         )
+
+        # Bool, NaN and the exact TTL boundary. A stub clock pins time so the boundary is exact.
+        real_time = module.time
+        clock = {"now": 1.0}
+        module.time = types.SimpleNamespace(time=lambda: clock["now"])
+        try:
+            for name, value in (("bool True", True), ("bool False", False)):
+                write_entry(value)
+                h.test_result(
+                    f"{name} failed_at is a miss",
+                    module._read_cache(entry_file, worktree, {}) is None, "",
+                )
+            write_entry(float("nan"))
+            h.test_result(
+                "NaN failed_at is a miss",
+                module._read_cache(entry_file, worktree, {}) is None, "",
+            )
+            ttl = module.NEGATIVE_CACHE_TTL_S
+            write_entry(clock["now"] - ttl)
+            h.test_result(
+                "failed_at exactly TTL old is a miss",
+                module._read_cache(entry_file, worktree, {}) is None, "",
+            )
+            write_entry(clock["now"] - ttl + 1)
+            h.test_result(
+                "failed_at TTL minus 1s is honoured",
+                module._read_cache(entry_file, worktree, {}) == [], "",
+            )
+        finally:
+            module.time = real_time
     finally:
         module._resolve_commands = restore_attr
         if saved is None:
             os.environ.pop("CLAUDE_CHECK_ROUTE_CACHE_DIR", None)
         else:
             os.environ["CLAUDE_CHECK_ROUTE_CACHE_DIR"] = saved
+
+
+def section_cache_write_failure(h, root):
+    print("[T11b] Cache write failures")
+    module = load_hook()
+    saved_env = os.environ.get(CACHE_ENV_NAME)
+    restore_attr = module._resolve_commands
+    real_replace = os.replace
+
+    def failing_replace(src, dst):
+        raise OSError("replace blew up")
+
+    def tmp_files(cache):
+        return list(cache.rglob("*.tmp")) if cache.exists() else []
+
+    try:
+        proj = make_repo(root / "wf-proj")
+
+        # Success path: the write fails (os.replace raises), the resolved list is still returned.
+        cache = root / "wf-cache-ok"
+        os.environ[CACHE_ENV_NAME] = str(cache)
+        module._resolve_commands = lambda worktree, main: ["make ci"]
+        os.replace = failing_replace
+        try:
+            result = module.repo_commands_for(str(proj))
+        finally:
+            os.replace = real_replace
+        h.test_result("replace fails on success path: resolved list returned", result == ["make ci"], f"got {result}")
+        h.test_result("replace fails on success path: no .tmp left", tmp_files(cache) == [], f"{tmp_files(cache)}")
+
+        # Timeout path: the negative write fails, the result is still [].
+        cache = root / "wf-cache-timeout"
+        os.environ[CACHE_ENV_NAME] = str(cache)
+        module._resolve_commands = lambda worktree, main: None
+        os.replace = failing_replace
+        try:
+            result = module.repo_commands_for(str(proj))
+        finally:
+            os.replace = real_replace
+        h.test_result("replace fails on timeout path: [] returned", result == [], f"got {result}")
+        h.test_result("replace fails on timeout path: no .tmp left", tmp_files(cache) == [], f"{tmp_files(cache)}")
+
+        # Unwritable cache dir: the cache parent is a regular file, so mkdir fails.
+        blocker = root / "wf-blocker"
+        blocker.write_text("not a directory")
+        os.environ[CACHE_ENV_NAME] = str(blocker / "cache")
+        module._resolve_commands = lambda worktree, main: ["make ci"]
+        result = module.repo_commands_for(str(proj))
+        h.test_result("unwritable cache dir: resolved list returned", result == ["make ci"], f"got {result}")
+
+        # _write_cache itself: re-raises and removes its temp file.
+        cache = root / "wf-cache-direct"
+        cache.mkdir()
+        entry_path = cache / "entry.json"
+        os.replace = failing_replace
+        try:
+            raised = False
+            try:
+                module._write_cache(entry_path, "wt", {}, ["make ci"])
+            except OSError:
+                raised = True
+        finally:
+            os.replace = real_replace
+        h.test_result("_write_cache re-raises on replace failure", raised, "")
+        h.test_result("_write_cache leaves no .tmp behind", tmp_files(cache) == [], f"{tmp_files(cache)}")
+    finally:
+        os.replace = real_replace
+        module._resolve_commands = restore_attr
+        if saved_env is None:
+            os.environ.pop(CACHE_ENV_NAME, None)
+        else:
+            os.environ[CACHE_ENV_NAME] = saved_env
 
 
 def section_main_flow(h, root, repo):
@@ -543,6 +647,8 @@ def main():
         section_repo_commands(h, root)
         print()
         section_negative_cache(h, root)
+        print()
+        section_cache_write_failure(h, root)
         print()
         section_main_flow(h, root, repo)
     print()
