@@ -734,6 +734,19 @@ def _principle_migration_lines(repo_root: Path, principles_path: str) -> List[st
     return []
 
 
+def _merge_line_notes(repo_root: Path) -> List[str]:
+    """
+    A doctor note naming the merge line this repo's merges share. A note only, never a failure: on any
+    exception it returns no notes, so a broken lookup never fails the doctor.
+    """
+    try:
+        from scripts.workflow import merge_line
+        return ['note merge line: %s (shared by flow3, the merge queue and /merge-and-cleanup; one merge at a '
+                'time, in arrival order)' % merge_line.state_dir_for(repo_root)]
+    except Exception:  # noqa: BLE001 - a broken lookup must not fail the doctor
+        return []
+
+
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     """
     Prove the repo's flow.yaml works: load it, find the base, make a throwaway worktree of the base,
@@ -830,6 +843,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                          "check.confirm_red: false to skip that re-run if the check is slow.")
     if ok:
         lines.extend(_limit_notes(cfg, repo_root))
+        lines.extend(_merge_line_notes(repo_root))
     if ok and cfg.check_tests:
         lines.append("note check.tests is one command for every test file. If this repo has tests in more than "
                      "one language, make it a mapping from file pattern to command (`tests-command`), so a "
