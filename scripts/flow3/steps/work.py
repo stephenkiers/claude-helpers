@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from scripts.flow3 import config, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
+from scripts.flow3.state import FlowDir
 from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
 # Tools a worker that edits files may use. Reads and edits only: the driver runs the check itself.
@@ -38,13 +39,13 @@ def protected_paths(ctx: Ctx) -> List[str]:
     return out
 
 
-def released_paths(flow: Any) -> List[str]:
+def released_paths(flow: FlowDir) -> List[str]:
     """The spec test files the human released for the fix unit now running. Owned here, so no other stage
     reads the fix stage's record by its key."""
     return [str(x) for x in (flow.data("fix_progress").get("released") or [])]
 
 
-def set_released(flow: Any, paths: Sequence[str]) -> None:
+def set_released(flow: FlowDir, paths: Sequence[str]) -> None:
     """Record the released spec test files (an empty list ends the release). The fix stage is the only writer."""
     progress = dict(flow.data("fix_progress"))
     progress["released"] = [str(p) for p in paths]
