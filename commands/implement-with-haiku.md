@@ -1,6 +1,6 @@
 ---
 description: "Parallel round-1 Haiku implementers, orchestrator-owned integration gate with anti-cheat scanning, bounded convergence loop, machine-checked spec-blind, adversary review."
-allowed-tools: Read, Write, Bash(gh issue view:*), Bash(git log:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git ls-tree:*), Bash(git diff:*), Bash(git worktree:*), Bash(git apply:*), Bash(git add:*), Bash(git status:*), Bash(git commit:*), Bash(git checkout HEAD -- *), Bash(git checkout * -- *), Bash(git mv:*), Bash(git rm:*), Bash(git branch -D:*), Bash(git branch -d:*), Bash(pwd:*), Bash(find:*), Bash(date:*), Bash(echo:*), Bash(cat:*), Bash(wc:*), Bash(grep:*), Bash(rg:*), Bash(mktemp:*), Bash(printf:*), Bash(cargo:*), Bash(npm:*), Bash(npx:*), Bash(pnpm:*), Bash(yarn:*), Bash(swift:*), Bash(xcodebuild:*), Bash(python3 "$HOME/.claude/scripts/run-metrics.py":*), Bash(python3 "$HOME/.claude/scripts/implement-ledger.py":*), Bash(python3 "$HOME/.claude/scripts/anti-cheat-scan.py":*), Bash(python3 "$HOME/.claude/scripts/test-change-check.py":*), Bash(python3 "$HOME/.claude/scripts/test-cleanup-check.py":*), Bash(python3 "$HOME/.claude/scripts/primary-checkout-drift.py":*), Bash(python3 "$HOME/.claude/scripts/unit-sizing.py":*), Bash(python3 "$HOME/.claude/scripts/plan-test-paths.py":*), Bash(python3 "$HOME/.claude/scripts/unit-progress.py":*), Bash(python3 "$HOME/.claude/scripts/wait-files.py":*), Bash(source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh"), Bash(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli checks:*), Bash(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli issue-comments fetch:*), Bash(cd:*), Bash(jq:*), Agent
+allowed-tools: Read, Write, Bash(gh issue view:*), Bash(git log:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git ls-tree:*), Bash(git diff:*), Bash(git worktree:*), Bash(git apply:*), Bash(git add:*), Bash(git status:*), Bash(git commit:*), Bash(git checkout HEAD -- *), Bash(git checkout * -- *), Bash(git mv:*), Bash(git rm:*), Bash(git branch -D:*), Bash(git branch -d:*), Bash(pwd:*), Bash(find:*), Bash(date:*), Bash(echo:*), Bash(cat:*), Bash(wc:*), Bash(grep:*), Bash(rg:*), Bash(mktemp:*), Bash(printf:*), Bash(cargo:*), Bash(npm:*), Bash(npx:*), Bash(pnpm:*), Bash(yarn:*), Bash(swift:*), Bash(xcodebuild:*), Bash(python3 "$HOME/.claude/scripts/run-metrics.py":*), Bash(python3 "$HOME/.claude/scripts/implement-ledger.py":*), Bash(python3 "$HOME/.claude/scripts/anti-cheat-scan.py":*), Bash(python3 "$HOME/.claude/scripts/test-change-check.py":*), Bash(python3 "$HOME/.claude/scripts/test-cleanup-check.py":*), Bash(python3 "$HOME/.claude/scripts/primary-checkout-drift.py":*), Bash(python3 "$HOME/.claude/scripts/unit-sizing.py":*), Bash(python3 "$HOME/.claude/scripts/plan-test-paths.py":*), Bash(python3 "$HOME/.claude/scripts/unit-progress.py":*), Bash(python3 "$HOME/.claude/scripts/wait-files.py":*), Bash(python3 "$HOME/.claude/scripts/optimistic-check.py":*), Bash(source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh"), Bash(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli checks:*), Bash(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli issue-comments fetch:*), Bash(cd:*), Bash(jq:*), Agent
 ---
 
 # Implement with Haiku
@@ -168,6 +168,7 @@ When `FLOW_DIR` is set:
 - **`RECEIPT_PATH`** is the receipt path the orchestrator's step prompt names, verbatim; if it names
   none, `${FLOW_DIR}/steps/03-implement.md` for `implement` and `${FLOW_DIR}/steps/05-fix.md` for
   `fix`.
+- **Optimistic run cleanup (every exit).** Every exit from this command runs `optimistic-check.py cancel --scratch "<SCRATCH_PATH>"` first, with or without `FLOW_DIR` and with or without a FAILED receipt, ignoring its output. That covers accept, a mismatch, a Final check hard stop, every FAILED receipt path, the abort path and the Final summary. Cancel is idempotent: with no optimistic state it exits 0 and changes nothing. Its exit status does not alter the stop that is already under way (the Final check's wait-and-cancel rules in step 1b are the only place a cancel failure is a hard stop).
 - **FAILED receipt on a hard stop.** Every stop in this doc that emits
   `command-end --outcome failure --failure-class <class>` — and every site below that says "write
   the FAILED receipt" — also writes `RECEIPT_PATH` with the `Write` tool: what you would have
@@ -250,6 +251,12 @@ exhausted), as the Final check section sets out. Final-check failures must NOT t
 escalation, so none of them is classified `implementer-shortfall`, even on a single-unit run.
 
 ## Step 0: Resume check
+
+First, reap any optimistic final check left by a dead driver. Run cancel against the scratch path of the run being resumed (when one is known). It exits 0 and changes nothing when no optimistic state exists, so a fresh run passes through it:
+
+```bash
+python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
+```
 
 Parse optional resume flags:
 
@@ -2695,6 +2702,17 @@ if [[ $COMPARE_EXIT -ne 0 ]]; then
 fi
 ```
 
+**Optimistic final check (#596 P3).** Skip this block for a mechanical run, and when Round 4 will be skipped
+(round sizing, or 4.0's no-test-files skip, which holds when `git diff --name-only "$ROUND2_START_SHA"..HEAD`
+prints nothing). Otherwise start the optimistic run in the foreground. It returns at once, and it runs the
+minimum check on a pinned copy of this tree while Round 4 works:
+
+```bash
+python3 "$HOME/.claude/scripts/optimistic-check.py" start --scratch "<SCRATCH_PATH>" --worktree "<WORKTREE>" --main-worktree "<MAIN_WORKTREE>"
+```
+
+Exit `0` means started. Any other exit means there is no optimistic run: keep the printed `not-started: <reason>` line for the Final summary, and the step continues unchanged.
+
 Tell the user: "Round 2 complete — [N tests added, M failing]. Round 3 complete — [K issues,
 J fixed, W weak assertions flagged]. Sweep findings: [duplication: N, doc-drift: N]."
 
@@ -2722,6 +2740,24 @@ runs only once everything is green, except the red tests ruled `test-correct-blo
 judge called correct that the fix loop could not turn green) and, in a zero-unit run, `test-correct-zero-unit`. A ruling-1a test stays committed red, is never
 deleted, and blocks the run at the Final check's spec-blind gate; a `test-correct-zero-unit` test stays committed red, is never deleted, and goes to the human, never the Haiku fix loop (decision D2). Any other red test goes back to the Haiku
 fix loop, never to cleanup.
+
+### Optimistic run and Round 4 test runs
+
+A live optimistic run (started after Round 3 follow-up) shares the worktree with Round 4. Before each Round 4
+test run, run contend with that run's test paths: the 4.0a fix-loop test runs, and the post-cleanup re-run
+(4.6, in `~/.claude/prompts/test-cleanup-reference.md`, which this doc does not repeat):
+
+```bash
+python3 "$HOME/.claude/scripts/optimistic-check.py" contend --scratch "<SCRATCH_PATH>" --worktree "<WORKTREE>" -- <test paths>
+```
+
+It prints `ok` or `cancelled`. A live optimistic run never makes Round 4 skip a suite. Contend cancels the run
+first only when a SERIAL_ONLY suite from the target repo's `tests/run_all.py` is needed. Other Round 4 test runs
+proceed alongside it, and repos without that list never cancel. A non-zero contend exit means the cancel was not
+confirmed: stop with a FAILED receipt, Reason `check-not-run: optimistic run not confirmed stopped`, as step 1b does.
+
+Part C's mutation smoke runs before the optimistic start (which follows Round 3 follow-up), so it has no live run
+to contend with and carries no contend call.
 
 ### 4.0 Applicability
 
@@ -2769,7 +2805,7 @@ Each judge is launched with `run_in_background: true` and collected per `~/.clau
    routing per ADR-0004, flow call handling per ADR-0023).
 3. **On `test-correct`** (from either judge): send the test to the existing Haiku fix-loop machinery (the
    Integration Gate step 4 shape: K=3, "Do not touch test files", the anti-tamper scan) with the judge's
-   diagnosis.
+   diagnosis. Each fix-loop test run first runs contend (see "Optimistic run and Round 4 test runs" above).
    - Green → `impl-fixed` (ruler: the judge that said `test-correct`; reason: its citation). Then re-record the fence
      base as the new `<PRE_4A_SHA>` for the next entry, after the green fix-loop commit:
      ```bash
@@ -2981,6 +3017,40 @@ jq -r '.timeout_secs // empty' <SCRATCH_PATH>/resolve-check.json
 jq -r '.failure_reason // empty' <SCRATCH_PATH>/resolve-check.json
 ```
 
+**1b. Reuse the optimistic run (only when the step started one).** Skip this step when no optimistic run was
+started (see the optimistic block after Round 3 follow-up), and go to step 2. Otherwise run accept and branch on
+its `.verdict`:
+```bash
+python3 "$HOME/.claude/scripts/optimistic-check.py" accept --scratch "<SCRATCH_PATH>"
+```
+Accept always exits `0` and prints JSON with `verdict`, `reason`, `install_secs` and `check_secs`. Keep that JSON for the
+Final summary's Final check line.
+
+- **`running`:** record the wait mark, then wait for the run to finish, then accept again. Issue the wait's Bash
+  call with `timeout: 600000` (milliseconds), with the same `WAIT_STATE` as step 2:
+  ```bash
+  if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
+  python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE"
+  python3 "$HOME/.claude/scripts/wait-files.py" wait --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE" \
+    --deadline <timeout_secs + 300> --exists "optimistic=<SCRATCH_PATH>/optimistic/result.json"
+  ```
+  `<timeout_secs + 300>` is the resolver's `timeout_secs` plus 300, computed as a literal. Exit 3: re-issue at once.
+  Exit 2 or a killed call: re-issue once. Then run accept again. A second `running` verdict counts as the deadline.
+- **`accepted`:** accept has written `<SCRATCH_PATH>/check-exit`, `check-sha.txt` and `full-check.json` (cache:
+  `"optimistic"`). Run cancel to remove the pinned worktree, ignoring its output, then go straight to step 3 and the
+  outcome mapping, which read those three files. Step 2 is skipped for this run. The optimistic result never writes
+  a check record and never satisfies the merge gate (#596 W5); the Final summary's OK receipt still rests on this
+  step's own mapping.
+  ```bash
+  python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
+  ```
+- **`no-record`, or the wait reached its deadline:** run cancel. If cancel exits `1`, the run is not confirmed
+  stopped: hard stop, FAILED, Reason `check-not-run: optimistic run not confirmed stopped`, `FAILURE_CLASS: check_not_run`,
+  `CHECK_EXIT: none`, recorded as in "Recording a hard stop". Otherwise continue with step 2 as today.
+  ```bash
+  python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>"
+  ```
+
 **2. Run the check (only when `command` is set).** Everything in this block runs in one Bash call,
 launched with `run_in_background`. The run's timeout is the JSON's `timeout_secs`, never a value you pick
 or hardcode. The check runs from `<WORKTREE>`: `checks validate` takes its repo root from the current
@@ -3015,7 +3085,7 @@ python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:check" --stat
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase "<STEP>:check" --state-dir "$WAIT_STATE" \
   --deadline <timeout_secs + 300> --exists "check=<SCRATCH_PATH>/check-exit"
 ```
-`<timeout_secs + 300>` is the JSON's `timeout_secs` plus 300, computed as a literal before the call. On exit 0, the number in `<SCRATCH_PATH>/check-exit` is the runner's exit status. Exit 4 with no status file is `check-not-run` (Reason `check-not-run: child-wait deadline: phase <STEP>:check, outstanding check, attempt <n>`): the runner's own `timeout_secs` bounds the run, so a missing file past the extra 300 s means the task was killed or lost. Never start a second run while one is outstanding, and never kill the first. A task notification for the run that arrives later is a no-op. Issue the Bash tool call that runs this `wait` with its `timeout` parameter set to `600000` (milliseconds). If that call is killed or exits 2, re-issue it once; if it still fails, write the FAILED receipt (`~/.claude/prompts/join-barrier-pattern.md` rule 6).
+`<timeout_secs + 300>` is the JSON's `timeout_secs` plus 300, computed as a literal before the call. On exit 0, the number in `<SCRATCH_PATH>/check-exit` is the runner's exit status. Exit 4 with no status file is `check-not-run` (Reason `check-not-run: child-wait deadline: phase <STEP>:check, outstanding check, attempt <n>`): the runner's own `timeout_secs` bounds the run, so a missing file past the extra 300 s means the task was killed or lost. Never start a second run while one is outstanding, and never kill the first. The one carve-out is the optimistic run: optimistic-check.py cancel kills its process group and confirms the exit before the normal check starts (#596 W6). A task notification for the run that arrives later is a no-op. Issue the Bash tool call that runs this `wait` with its `timeout` parameter set to `600000` (milliseconds). If that call is killed or exits 2, re-issue it once; if it still fails, write the FAILED receipt (`~/.claude/prompts/join-barrier-pattern.md` rule 6).
 
 **3. Check that HEAD and the tree did not move.** After the run exits, re-read the tree:
 ```bash
@@ -3050,8 +3120,9 @@ with the CHECK key lines described below). Then stop:
 ```bash
 python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class check_not_run 2>/dev/null || true
 python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class check_not_configured 2>/dev/null || true
+python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
 ```
-Use only the line that matches the outcome. A not-run hard stop appends no `full-check` ledger row, so the
+Use only the telemetry line that matches the outcome; the cancel line always runs. A not-run hard stop appends no `full-check` ledger row, so the
 render shows the step as `NOT RUN`.
 
 **Final check fix loop (real failure only).** The `exit 1 otherwise` row. This loop has its own bound of
@@ -3180,6 +3251,7 @@ it comes back as the answer, write the FAILED receipt with Reason
 - **Abort** — stop the flow entirely. Emit interrupted telemetry:
   ```bash
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome interrupted 2>/dev/null || true
+  python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
   ```
   When `FLOW_DIR` is set, write the FAILED receipt with Reason `aborted: incomplete report
   (<unit or round>)`. Then stop. (Individual abort paths with specific open stages handle their own `stage-end` calls; see Step 4d's user-decline path for reference.)
@@ -3239,6 +3311,12 @@ orchestrator's own verification — never trust round self-reports.
 ---
 
 ## Final summary
+
+Before anything else in this section, cancel any optimistic run still live (ignoring its output; it is a no-op when none exists):
+
+```bash
+python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
+```
 
 **End-of-run compare (final backstop):** the final drift check before emitting the summary. Run after all
 agent passes are complete and before the usage-check-final row:
@@ -3384,7 +3462,13 @@ TIMING (agent compute per round — self-measured; excludes idle between turns)
   Round 3 (pass 1 + follow-up): <mm:ss>
   Round 4 (cleanup — orchestrator): <mm:ss>
   Total agent compute:        <mm:ss>
+  Final check:                <reused optimistic run (install <s>s, check <s>s) | ran normally (optimistic: <reason>)>
 ```
+
+The **Final check** line comes from accept's JSON. It reads `reused optimistic run (install <install_secs>s, check <check_secs>s)`
+when the verdict is `accepted`. Otherwise it reads `ran normally (optimistic: <reason>)`, where the reason is accept's
+`reason`, or the start's `not-started: <reason>` when accept was never called, or `skipped: mechanical` / `skipped: round 4 not run`
+when no run was started. These timings feed the post-merge benchmark (AC10).
 
 Then a one-line **timing read** naming the long pole (e.g. "Round 1 dominated at 6:12 of 9:40 total
 across 2 parallel units; the round-2/round-3 fan-out ran concurrently and added only 1:50 to
