@@ -1652,12 +1652,15 @@ def _evict_older_pass(records_dir: Path, key: CheckKey, run_started: float) -> N
         _evict_one(records_dir, candidate, key, run_started)
 
 
-def _export_check_env(base: Optional[str], changed: List[str]) -> Tuple[Dict[str, str], Optional[str]]:
+def _export_check_env(
+    base: Optional[str], changed: List[str], env_in: Optional[Mapping[str, str]] = None
+) -> Tuple[Dict[str, str], Optional[str]]:
     """
     Environment for a check run. CHECK_BASE is the merge-base (empty when unresolved). CHECK_CHANGED_FILES
     is a scratch file outside the worktree holding the same list validate hashed. Returns (env, scratch).
+    `env_in` is the base environment (default: this process's environment).
     """
-    env = os.environ.copy()
+    env = dict(os.environ if env_in is None else env_in)
     env["CHECK_BASE"] = base or ""
     scratch: Optional[str] = None
     try:
@@ -1673,6 +1676,18 @@ def _export_check_env(base: Optional[str], changed: List[str]) -> Tuple[Dict[str
         return env, None
     env["CHECK_CHANGED_FILES"] = scratch
     return env, scratch
+
+
+def check_env(
+    base: Optional[str], changed: List[str], env: Optional[Mapping[str, str]] = None
+) -> Dict[str, str]:
+    """
+    Environment a check run gets, exactly as validate sets it: CHECK_BASE and CHECK_CHANGED_FILES.
+    The CHECK_CHANGED_FILES scratch file is written outside the worktree and is NOT removed here; the
+    caller owns it and removes the path named in env["CHECK_CHANGED_FILES"] when the run ends.
+    """
+    out, _scratch = _export_check_env(base, changed, env)
+    return out
 
 
 def parse_check_changed_files(content: str) -> Tuple[str, List[str]]:
@@ -1979,28 +1994,34 @@ def expected_full_key(
     )
 
 
-def validate(
+@dataclass(frozen=True)
+class CheckRunPlan:
+    """
+    Everything validate needs to run a check, computed once and not run: the command, timeout, key and
+    the CHECK_BASE / CHECK_CHANGED_FILES inputs. digest is record_filename_hash(key) when key is not None.
+    """
+    command: str
+    source: Optional[str]
+    timeout_secs: int
+    mode_executed: Mode
+    fell_back_to_full: bool
+    tree: Optional[str]
+    key: Optional[CheckKey]
+    digest: Optional[str]
+    base: Optional[str]
+    changed: List[str]
+    changed_source: ChangedFilesSource
+
+
+def plan_check_run(
     worktree: Path,
-    mode: str = "full",
-    force: bool = False,
+    mode: str,
     main_worktree: Optional[Path] = None,
     timeout: Optional[int] = None,
-) -> ValidateReport:
+) -> Union[CheckRunPlan, ValidateErrorReport]:
     """
-    Validate checks idempotently with per-key record caching (ADR-0013 Amendment 11).
-
-    Returns the CheckResults dict plus: schema_version, mode_requested, mode_executed,
-    fell_back_to_full, cache ("hit" | "miss" | "forced"), satisfied_by (record stem or None),
-    changed_files_source ("computed" | "base-unresolved" | "tree-unavailable"), and command and
-    timeout_secs (the resolved command and the timeout this run used; None on an error result).
-    A timeout passed by the caller overrides resolution; otherwise it resolves exactly as
-    resolve_check_timeout reports it for this worktree and main_worktree.
-
-    A hit runs nothing. A miss runs the resolved command with CHECK_BASE and CHECK_CHANGED_FILES
-    exported, and writes a record only after a pass with the tree unchanged across the run. A failed
-    run evicts only an older passing record for the same key. Minimum with no check_minimum runs, and
-    is keyed as, the full check. When the toolchain digest cannot be computed, the run does no lookup and
-    no write (a logged warning); the check still runs and its exit code is unchanged.
+    The preparation half of validate: resolve the command and timeout, build the key and the changed-set.
+    Runs nothing and records nothing. Returns a validate error result on the same failures validate reports.
     """
     requested = parse_mode(mode)
     if requested is None:
@@ -2053,14 +2074,57 @@ def validate(
         if key is None:
             logging.warning("idempotency disabled: no key: this check run is not cached")
 
+    return CheckRunPlan(
+        command=check_command,
+        source=resolution.source,
+        timeout_secs=timeout,
+        mode_executed=mode_executed,
+        fell_back_to_full=resolution.fell_back_to_full,
+        tree=tree,
+        key=key,
+        digest=record_filename_hash(key) if key is not None else None,
+        base=base,
+        changed=changed,
+        changed_source=changed_source,
+    )
+
+
+def validate(
+    worktree: Path,
+    mode: str = "full",
+    force: bool = False,
+    main_worktree: Optional[Path] = None,
+    timeout: Optional[int] = None,
+) -> ValidateReport:
+    """
+    Validate checks idempotently with per-key record caching (ADR-0013 Amendment 11).
+
+    Returns the CheckResults dict plus: schema_version, mode_requested, mode_executed,
+    fell_back_to_full, cache ("hit" | "miss" | "forced"), satisfied_by (record stem or None),
+    changed_files_source ("computed" | "base-unresolved" | "tree-unavailable"), and command and
+    timeout_secs (the resolved command and the timeout this run used; None on an error result).
+    A timeout passed by the caller overrides resolution; otherwise it resolves exactly as
+    resolve_check_timeout reports it for this worktree and main_worktree.
+
+    A hit runs nothing. A miss runs the resolved command with CHECK_BASE and CHECK_CHANGED_FILES
+    exported, and writes a record only after a pass with the tree unchanged across the run. A failed
+    run evicts only an older passing record for the same key. Minimum with no check_minimum runs, and
+    is keyed as, the full check. When the toolchain digest cannot be computed, the run does no lookup and
+    no write (a logged warning); the check still runs and its exit code is unchanged.
+    """
+    plan = plan_check_run(worktree, mode, main_worktree, timeout)
+    if not isinstance(plan, CheckRunPlan):
+        return plan
+    requested: Mode = parse_mode(mode) or "full"  # plan succeeded, so the mode parsed
+
     run = _run_recorded(
         worktree,
-        {"check": check_command},
-        key,
-        mode_executed,
-        timeout,
+        {"check": plan.command},
+        plan.key,
+        plan.mode_executed,
+        plan.timeout_secs,
         force,
-        exports=(base, changed),
+        exports=(plan.base, plan.changed),
     )
     mode_executed = run.mode_executed
     satisfied_by = run.satisfied_by
@@ -2074,10 +2138,10 @@ def validate(
         schema_version=1,
         mode_requested=requested,
         mode_executed=mode_executed,
-        fell_back_to_full=resolution.fell_back_to_full,
+        fell_back_to_full=plan.fell_back_to_full,
         cache=run.cache_action,
         satisfied_by=satisfied_by,
-        changed_files_source=changed_source,
-        command=check_command,
-        timeout_secs=timeout,
+        changed_files_source=plan.changed_source,
+        command=plan.command,
+        timeout_secs=plan.timeout_secs,
     )
