@@ -11,6 +11,7 @@ directory (or `--repo-root`), else the only flow with that number.
 import argparse
 import json
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -590,7 +591,11 @@ def cmd_abandon(args: Any) -> int:
     decision open. The status is checked again under the run lock, so a resume cannot slip in between.
     """
     flow = _find(args, args.issue)
-    status = flow.flow_state().status
+    try:
+        status = flow.flow_state().status
+    except FileNotFoundError:
+        # Another abandon moved the directory between the lookup and this first read.
+        raise CliError("no flow for issue %d" % args.issue) from None
     if status != "stopped":
         raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
     dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
@@ -614,12 +619,12 @@ def cmd_abandon(args: Any) -> int:
         raise CliError("no flow for issue %d" % args.issue) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
     if worktree_path or branch:
-        print("Left in place: the worktree and branch. A new `run` for this issue reuses them and starts on the "
-              "abandoned work. For a fresh start from the base, first run:")
+        print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
+              "abandoned work. For a fresh start from the base, first run:" % (DRIVER, args.issue))
         if worktree_path:
-            print("  git worktree remove %s" % worktree_path)
+            print("  git worktree remove %s" % shlex.quote(worktree_path))
         if branch:
-            print("  git branch -D %s" % branch)
+            print("  git branch -D %s" % shlex.quote(str(branch)))
     return 0
 
 

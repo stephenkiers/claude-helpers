@@ -341,6 +341,26 @@ h.test_result("abandon refuses a flow that is not stopped", rc == 1 and "only a 
               and flow_of(REPO, 6) is not None, out + err)
 call(["merge", "6", "--repo", REPO, "--stop", "wrong ticket", "--wait"])
 old_path = flow_of(REPO, 6).path
+# The first, pre-lock status read raises FileNotFoundError when a concurrent abandon has moved the directory:
+# that must be the one-line 'no flow for issue' error, not a traceback.
+_real_fs = FlowDir.flow_state
+_fs_calls = {"n": 0}
+
+
+def _gone_on_first_read(self):
+    _fs_calls["n"] += 1
+    if _fs_calls["n"] == 1:
+        raise FileNotFoundError(str(self.path))
+    return _real_fs(self)
+
+
+FlowDir.flow_state = _gone_on_first_read
+try:
+    rc, out, err = call(["abandon", "6", "--repo", REPO])
+finally:
+    FlowDir.flow_state = _real_fs
+h.test_result("abandon whose flow vanished before the first status read is one 'no flow for issue' line",
+              rc == 1 and err.strip() == "no flow for issue 6" and old_path.exists(), out + err)
 # The status is checked before the lock and again under it. A flow that is no longer stopped by then
 # (here: a resume got in between) must not be moved.
 from types import SimpleNamespace  # noqa: E402
