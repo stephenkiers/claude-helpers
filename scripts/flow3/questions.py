@@ -697,7 +697,8 @@ def _addendum_key(stage: str, card: Dict[str, Any]) -> str:
 def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> None:
     """
     Record an accepted fact or proposal as an addendum to the plan's interfaces, keyed by _addendum_key.
-    Re-answering the same card replaces its own addendum, so a repeat call is safe.
+    Re-answering the same card replaces its own addendum, so a repeat call is safe. A card that no longer
+    amends the plan on a re-run has its addendum removed by drop_plan_addendum.
     """
     d = ctx.flow.data("plan")
     plan = d.get("plan")
@@ -717,6 +718,28 @@ def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: An
     else:
         items.append(entry)
     plan["interfaces"] = items
+    ctx.flow.set_data("plan", d)
+
+
+def drop_plan_addendum(ctx: Ctx, stage: str, card: Dict[str, Any]) -> None:
+    """
+    Remove the plan interface addendum that a card left on an earlier run, found by _addendum_key. Used on
+    re-entry when the card no longer amends the plan. Other cards' addenda are left alone.
+    """
+    d = ctx.flow.data("plan")
+    plan = d.get("plan")
+    if not isinstance(plan, dict):
+        return
+    key = _addendum_key(stage, card)
+    items = plan.get("interfaces")
+    if not isinstance(items, list):
+        return
+    kept = [item for item in items
+            if not (isinstance(item, dict) and isinstance(item.get("addendum"), dict)
+                    and item["addendum"].get("key") == key)]
+    if len(kept) == len(items):
+        return
+    plan["interfaces"] = kept
     ctx.flow.set_data("plan", d)
 
 
@@ -1043,9 +1066,19 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     for o in waiting:
         if o.proposal is not None:
             ctx.flow.event("proposal_shown", stage=stage, question=str(o.question["id"]))
-    # The plan's addenda come before the batch is saved. The plan may then get ahead of the batch if the
-    # process dies before the save; that is safe, because the cards stay open and a re-run re-scouts and
-    # re-applies the same keyed addendum.
+    # The plan is written before the batch on purpose: a crash between the two never loses an accepted
+    # shape. On re-entry each fact card's addendum is replaced by its key when it amends again, and removed
+    # when it does not (a fact no longer settled from the ticket or plan, or a human answer that is not an
+    # amend). A question reworded between runs gets a new key, so its old addendum is not removed (a known
+    # limit).
+    if propose:
+        amended = {_addendum_key(stage, card) for card, _ in amendments}
+        for o in outcomes:
+            if o.question.get("kind") != "fact":
+                continue
+            card = card_of(o) if o.answer is not None else cards[str(o.question["id"])]
+            if _addendum_key(stage, card) not in amended:
+                drop_plan_addendum(ctx, stage, card)
     for card, answer in amendments:
         amend_plan_interfaces(ctx, stage, card, answer)
     if human_cards:
@@ -1278,9 +1311,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for d in directions:
         voice.say(flow, d, source="reply")
         record.journal(flow, "Direction from you: %s" % d)
-    # The plan's addenda come before the batch is saved. The plan may get ahead of the batch if the
-    # process dies before the save; that is safe, because the cards stay open and a re-run re-applies the
-    # same keyed addendum (amends are idempotent).
+    # The plan is written before the batch on purpose: a crash between the two never loses an accepted
+    # shape. On re-entry each fact card's addendum is replaced by its key when it amends again, and removed
+    # when it does not (the human chose leave_untested or revisit_plan, or the fact is not settled). A
+    # question reworded between runs gets a new key, so its old addendum is not removed (a known limit).
+    for cid, p in placed.items():
+        card = cards[cid]
+        if card.get("from_fact") and p["option_id"] not in _AMEND_OPTIONS:
+            drop_plan_addendum(ctx, stage, card)
     for card, answer in amend:
         amend_plan_interfaces(ctx, stage, card, answer)
     if placed and not any(c.get("status") == "open" for c in batch["cards"]):
