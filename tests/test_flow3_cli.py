@@ -407,4 +407,35 @@ rc, out, err = call(["run", "6", "--repo-root", str(proj)])
 h.test_result("the issue can be run again from the start after an abandon",
               rc == 0 and status_of(REPO, 6) == "merge_gate", out + err)
 
+# ---- abandon: the run lock and the re-check under it -----------------------------------------
+import types  # noqa: E402
+from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
+
+call(["merge", "6", "--repo", REPO, "--stop", "again", "--wait"])
+flow6 = flow_of(REPO, 6)
+h.test_result("setup: flow 6 is stopped again for the lock tests", status_of(REPO, 6) == "stopped", "")
+
+with nonblocking_flock(flow6.path / ".run.lock"):
+    rc, out, err = call(["abandon", "6", "--repo", REPO])
+h.test_result("abandon refuses, and moves nothing, while the run lock is held",
+              rc == 1 and "already running" in err and flow6.path.exists(), out + err)
+
+orig_find = cli._find
+def _find_then_resumed(args, issue):
+    f = orig_find(args, issue)
+    seen = {"n": 0}
+    real_state = f.flow_state
+    def flow_state():
+        seen["n"] += 1
+        return real_state() if seen["n"] == 1 else types.SimpleNamespace(status="running")
+    f.flow_state = flow_state
+    return f
+cli._find = _find_then_resumed
+try:
+    rc, out, err = call(["abandon", "6", "--repo", REPO])
+finally:
+    cli._find = orig_find
+h.test_result("abandon re-checks under the lock: a flow resumed after the first check is not moved",
+              rc == 1 and "only a stopped flow" in err and flow6.path.exists(), out + err)
+
 h.summarize_and_exit()

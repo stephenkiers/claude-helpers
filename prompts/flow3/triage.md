@@ -38,6 +38,12 @@ An empty string is fine when there is nothing to say.
 
 {{last_round}}
 
+## Agreed interfaces
+
+{{interfaces}}
+
+A change that departs from these names or shapes is a finding; a fix that would depart from them needs the human.
+
 ## Output
 
 Return only the structured output: `doing_it`, `needs_you`, `needs_measurement`, `deferred`,

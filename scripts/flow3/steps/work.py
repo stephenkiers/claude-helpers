@@ -14,8 +14,9 @@ import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import config, heal, prompts, repoconfig, schemas, voice
+from scripts.flow3 import config, gitops, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
+from scripts.flow3 import plan_interfaces
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
@@ -58,17 +59,6 @@ def list_text(items: Sequence[Any], empty: str = "(none)") -> str:
     return "\n".join(lines) if lines else empty
 
 
-def interfaces_text(plan: Dict[str, Any]) -> str:
-    """The plan's interface signatures, one per line."""
-    rows: List[str] = []
-    for item in plan.get("interfaces") or []:
-        if not isinstance(item, dict):
-            continue
-        where = " (in %s)" % item["file"] if item.get("file") else ""
-        rows.append("- %s: %s%s" % (item.get("name"), item.get("signature"), where))
-    return "\n".join(rows) if rows else "(none)"
-
-
 def worker_spec(ctx: Ctx, role: str, prompt: str, label: str, model: Optional[str] = None,
                 resume_session: Optional[str] = None) -> CallSpec:
     """A CallSpec for a call that edits files in the ticket worktree."""
@@ -106,7 +96,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
 def fixer_prompt(ctx: Ctx, task: str, allowed: Sequence[str], protected: Sequence[str]) -> str:
     """The fixer prompt for a task written by the driver."""
     return prompts.render("fixer", task=task, allowed=list_text(allowed), protected=list_text(protected),
-                          directions=voice.directions_text(ctx.flow))
+                          interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)), directions=voice.directions_text(ctx.flow))
 
 
 def check_unit(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail: bool = True,
@@ -220,6 +210,25 @@ def require_spec_commands(ctx: Ctx, files: Sequence[str]) -> None:
         tried=["matched each spec test file against the patterns in check.tests"])
 
 
+def unit_files_touched(ctx: Ctx, files: Sequence[str], since: str) -> bool:
+    """
+    True only when `files` is a non-empty list of plain file paths, every one exists in HEAD, and every one
+    was changed by the commits from `since` to HEAD. A directory or glob in the list makes it False, so a
+    directory unit never takes the verify exit and always uses its continuations or escalation. Never raises:
+    a git failure reads as not done.
+    """
+    if not files:
+        return False
+    try:
+        _present, missing, concrete = heal.allowed_status(ctx.worktree, files, since)
+        if not concrete or missing:
+            return False
+        changed = set(gitops.git(["diff", "--name-only", since, "HEAD"], ctx.worktree).splitlines())
+    except gitops.GitError:
+        return False
+    return all(str(f) in changed for f in files)
+
+
 def check_spec_tests(ctx: Ctx, fixer_allowed: Sequence[str]) -> Optional[CheckRun]:
     """
     Run the flow's spec tests alone after a change made later than implement (the fix stage calls this
@@ -265,7 +274,9 @@ def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, mes
     """
     files = [str(f) for f in unit["files"]]
     spec = worker_spec(ctx, role, prompt, "unit-%s" % unit.get("id"), resume_session=resume_session)
-    result = heal.write_call(ctx, spec, files, protected_paths(ctx), message)
+    unit_start = gitops.head_sha(ctx.worktree)
+    result = heal.write_call(ctx, spec, files, protected_paths(ctx), message,
+                             done_when=lambda: unit_files_touched(ctx, files, unit_start))
     if needs_answers(result) or not check:
         return result, None
     run = check_unit(ctx, fixer_allowed or files, raise_on_fail=raise_on_fail, use_fixer=use_fixer)
@@ -306,15 +317,18 @@ def guard_blocked(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Tuple[Op
 
 
 def resume_worker(ctx: Ctx, role: str, session_id: Optional[str], original_prompt: str, answers_text: str,
-                  allowed: Sequence[str], message: str, label: str) -> CallResult:
+                  allowed: Sequence[str], message: str, label: str,
+                  done_when: Optional[Callable[[], bool]] = None) -> CallResult:
     """
     Continue a worker that asked questions, with the answers. Resumes its session when one was kept;
     otherwise restates the original prompt. Same bounds as the first call. No check is run here.
+    `done_when` is passed to heal.write_call, so a turn cap after the work is finished returns for the
+    stage to verify instead of continuing; pass the same test the first call of the unit uses.
     """
     body = prompts.render("work_answers", answers=answers_text, directions=voice.directions_text(ctx.flow))
     prompt = body if session_id else original_prompt + "\n\n" + body
     spec = worker_spec(ctx, role, prompt, label, resume_session=session_id)
-    return heal.write_call(ctx, spec, list(allowed), protected_paths(ctx), message)
+    return heal.write_call(ctx, spec, list(allowed), protected_paths(ctx), message, done_when=done_when)
 
 
 def read_text(path: str, fallback: str = "") -> str:

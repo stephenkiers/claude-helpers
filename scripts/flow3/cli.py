@@ -592,32 +592,35 @@ def cmd_abandon(args: Any) -> int:
     """
     flow = _find(args, args.issue)
     try:
-        status = flow.flow_state().status
+        _refuse_unless_stopped(flow)
     except FileNotFoundError:
         # Another abandon moved the directory between the lookup and this first read.
         raise CliError("no flow for issue %d" % args.issue) from None
-    if status != "stopped":
-        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+    name = flow.name
+    worktree = flow.get("worktree")
+    worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
+    branch = flow.get("branch")
     dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
+    # The timestamp keeps abandoned records of the same issue apart and sortable.
+    dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
-            # Re-check under the lock: a resume may have taken and released it since the check above.
-            status = flow.flow_state().status
-            if status != "stopped":
-                raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
-            name = flow.name
-            worktree = flow.get("worktree")
-            worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
-            branch = flow.get("branch")
-            dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
+            # The lock file moves with the directory: flock follows the open file, so the held lock
+            # stays valid through the rename. The status is read again here, under the lock, because a
+            # resume may have started between the first check and taking the lock.
+            _refuse_unless_stopped(flow)
+            dest = _free_path(dest)
             dest_dir.mkdir(parents=True, exist_ok=True)
             flow.path.rename(dest)
     except LockHeld:
-        raise FlowBusy("another process is already running %s" % flow.name) from None
+        raise FlowBusy("another process is already running %s" % name) from None
     except FileNotFoundError:
         # Another abandon moved the directory after this process looked it up.
         raise CliError("no flow for issue %d" % args.issue) from None
+    except OSError as e:
+        raise CliError("could not move %s to %s: %s; nothing was changed" % (flow.path, dest, e)) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
+    print("To undo: mv %s %s" % (dest, flow.path))
     if worktree_path or branch:
         print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
               "abandoned work. For a fresh start from the base, first run:" % (DRIVER, args.issue))
@@ -626,6 +629,21 @@ def cmd_abandon(args: Any) -> int:
         if branch:
             print("  git branch -D %s" % shlex.quote(str(branch)))
     return 0
+
+
+def _refuse_unless_stopped(flow: Any) -> None:
+    status = flow.flow_state().status
+    if status != "stopped":
+        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+
+
+def _free_path(path: Path) -> Path:
+    """`path`, or the first `path-1`, `path-2`, ... that does not exist yet."""
+    candidate, n = path, 0
+    while candidate.exists():
+        n += 1
+        candidate = path.with_name("%s-%d" % (path.name, n))
+    return candidate
 
 
 def _overruled_answer(flow: FlowDir, question_id: str) -> Tuple[bool, Optional[str]]:
