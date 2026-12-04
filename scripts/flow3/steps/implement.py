@@ -314,7 +314,8 @@ class _Stage:
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", pend.get("session"), prompt,
                 questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
-                # done_when reads u["base"]; it is set at :323 before any park, so it is never empty here.
+                # done_when reads u['base']; it is set by `u['base'] = gitops.head_sha(self.wt)`
+                # before any park, so it is never empty here.
                 done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked)
