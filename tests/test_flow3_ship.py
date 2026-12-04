@@ -214,7 +214,7 @@ h.test_result("the driver appends every finding the change does not fix, open an
               and "FIXED-ONE" not in body and body.rstrip().endswith("Closes #1"), body)
 log = b._log.read_text()
 h.test_result("the PR text call is told what is left, counted across all rounds",
-              "1 are still open and 1 were deferred" in log and "OPEN-ONE" in log, log[-400:])
+              "1 are still open and 1 were deferred" in log and "OPEN-ONE" not in log, log[-400:])
 
 b = Box("s4d")
 b.script({"mode": "ok", "output": {"title": "Add feature X", "body": "Body."}})

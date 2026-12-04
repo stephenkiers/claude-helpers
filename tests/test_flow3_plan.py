@@ -642,7 +642,7 @@ cards = batch.get("cards") or []
 md = (ctx.flow.path / "questions.md").read_text()
 h.test_result("a finding wider than the ticket becomes a card with fix here, file it, leave it; the sibling does not",
               res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b1"]
-              and [o["id"] for o in cards[0]["options"]] == ["fix_here", "file_it", "leave_it"]
+              and [o["id"] for o in cards[0]["options"]] == ["fix", "file_it", "leave"]
               and cards[0]["recommended"] == "file_it", repr(cards)[:600])
 h.test_result("the card carries the finding, each option's cost or risk, and the reason for the recommendation",
               all(t in md for t in ("WIDER-FINDING", "COST-B1", "RISK-B1", "TITLE-B1", "REASON-B1")), md)
@@ -675,7 +675,7 @@ h.test_result("a follow-up already filed is not filed a second time",
 ctx = make_ctx()
 script([router()] + experts() + [synth_beyond()])
 plan.run(ctx)
-questions.apply_reply(ctx, "beyond-b1: fix_here")
+questions.apply_reply(ctx, "beyond-b1: fix")
 script([synth_done(), AUDIT_PASS])
 res = plan.run(ctx)
 syn = invocations("plan_synthesis")
