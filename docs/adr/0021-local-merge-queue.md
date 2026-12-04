@@ -602,7 +602,7 @@ and `max-wait` events in `events.jsonl` under its state directory. The wait time
 count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` amends the shared setting and its
 resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.
 
-## Amendment: one merge line (#608 PR4, 2026-12-03)
+## Amendment (#608 PR4, 2026-12-03): one merge line
 
 **Status:** Accepted (2026-12-03). Amends Decision 1 (serialization) and Decision 2 (tickets), and the flow3 lock of PROGRESS decision 20. Restates the lock order of PROGRESS decision 56. Recorded as PROGRESS decision 57. The labels D4 and D5 below refer to the numbered points of this amendment.
 
