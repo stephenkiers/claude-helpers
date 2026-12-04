@@ -47,6 +47,8 @@ if __name__ == "__main__":
         side_effect=lambda plan: contextlib.nullcontext(),
     ).start()
     mock.patch("workflow.merge._behind_base", return_value=None).start()
+    # The merge is pinned to the checked HEAD; these fixtures are not git repos, so pin the sha.
+    mock.patch("workflow.merge._head_sha", return_value="abc123").start()
 
     try:
         h = Harness("WORKFLOW MERGE TEST SUITE")
