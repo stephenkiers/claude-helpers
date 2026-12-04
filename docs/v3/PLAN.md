@@ -140,7 +140,7 @@ Every failure is classified by `heal.py` before anything else happens:
 | `check-flaky` | a test fails then passes on immediate re-run | re-run once (skipped when `check.confirm_red: false`); record the flaky test name | continue |
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
-| `unit-shortfall` | an implementer did not finish its unit | retry once on the stronger model with the partial work kept | stop `implement` |
+| `unit-shortfall` | an implementer or fixer ran out of turns before finishing its unit | a turn-cap stop that committed new in-bounds work continues on the same model, up to `SHORTFALL_CONTINUATIONS` (3), within `hard_usd`. Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on that model. If the continuations run out while each attempt is still making progress, the stage stops with `unit-shortfall` and does not escalate. When every file in the unit is present, the stage verifies (check, or the spec_tests confirm call) instead of continuing. That check is consulted only after a turn-cap stop and after the partial work is committed, and it must not raise. A directory or glob unit never satisfies it, so it always uses its continuations or the escalation. `blocked` is never retried | stop `implement` once the continuations and the escalation are spent, or once the continuations run out with progress (a fixer's unit instead leaves its findings open, decision 29) |
 | `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker |
 | `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
@@ -173,7 +173,21 @@ Steps do not ask the human. They return `questions[]` in their output, each with
 
 The resolver handles each question in this order and records every outcome:
 
-1. **Fact:** a scout call checks it and answers. A fact is never asked.
+1. **Fact:** settled in this order: the repo first; then the ticket body and its comments; then the plan.
+   Each answer cites its source (`repo`, `ticket_body`, `comment` or `plan`) and a quote, and the driver
+   checks the quote with `verify_quote` against that source; an answer whose quote does not match is not
+   an answer. A scout answer with no source, or an unknown one, is not settled either. A fact the repo,
+   the ticket and comments, and the plan do not settle is not asked as a plain question. At `spec_tests`,
+   `implement` and `fix` it is a design decision shown as a **proposal card**: accept, accept with changes,
+   or leave untested (at `spec_tests`) or revisit plan (at `implement` and `fix`). That card is always shown,
+   at any trust level. At the plan and review stages a fact stays a plain card; proposals are not offered
+   there (a non-goal of #613). A proposer's parts that come from the ticket or the plan must quote that
+   source; a part without a matching quote is downgraded to a guess. A proposer failure caused by the
+   runner gives a labelled degraded card and a `proposal_failed` event, not a stop. Budget, limit,
+   permission and kill stops from the proposer are re-raised and still stop the flow. Failed proposals are
+   not cached.
+   A shape the ticket spells out (field names, flag names, message wording) is copied word for word into
+   the plan's `interfaces`, citing the ticket or comment; the plan synthesis and auditor prompts require it.
 2. **Driver:** some questions are the driver's own bookkeeping (which unit owns a file, what runs first,
    a tool a worker lacks). The driver settles these by its rules and never shows them.
 3. **Principle (only at `questions.trust: normal`):** one call reads the principles files and the
@@ -205,13 +219,22 @@ resumed once to supply it):
 - **Ticket and stage:** which ticket, one line on what it is for, and where the flow is.
 - **The decision:** one sentence, in plain words.
 - **Why it has come up:** what the step was doing when it hit this, with the file or behaviour concerned.
+- **What you get under the recommendation:** the short summary a reader needs first, before the options.
 - **Impact:** what changes in the app or codebase under each option, what it costs, and whether it
   can be undone later.
-- **What the experts think:** which expert favours which option and why, in a line each, with dissent
-  kept visible rather than averaged away.
+- **What the experts think:** opens with a post-round summary (who moved, who still dissents, and the
+  open point). Then each expert's argument for the option it favours, its criticisms of each option it
+  rejected (what goes wrong under that option), and, after the rebuttal round, its reply to the strongest
+  opposing point and whether it held or moved. Dissent stays visible rather than averaged away.
 - **What we decided before:** principles that bear on it and earlier human answers on the same theme,
   each with its date, ticket, and the reason given then. Shown as context; never pre-selected.
-- **Recommendation**, and what happens to the rest of the flow while this waits.
+- **Recommendation**, and what happens to the rest of the flow while this waits. It carries `why_this`
+  (the reason for the choice), `relied_on` (which expert arguments and criticisms decided it), the
+  accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
+
+The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
+accepted costs, dissent and what would change it) are required only on cards that went through the
+rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before.
 
 Questions are batched per stage: one batch after planning, one after review, and more only if fixing
 raises something new.
@@ -304,12 +327,27 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
 3. Synthesis returns the plan: goal, non-goals, **units** (each with files it may touch, steps,
    acceptance criteria), the **test spec** (behaviour to prove, written against public interfaces),
    the public interface signatures, and merged questions.
-4. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
-5. **Verification.** One independent auditor call, which did not take part in planning, checks the
+4a. **Rebuttal round (between synthesis and question resolution).** Experts stay isolated in pass 1: each
+   writes its view without seeing the others. Whether a question is split is decided mechanically, not by
+   a model, from the `expert_views` `favours` values: a question is split when the seated experts favour
+   different option ids, or when a `favours` value matches no option. Each seated expert with a view on a
+   split question gets one `plan_rebuttal` call covering all its split questions, then one synthesis resume
+   (`synthesis-panel`) takes the replies and returns the updated views. The round runs at most once per
+   question id and content (text plus option ids) on every synthesis batch. A question whose text or options
+   change counts as a new question and may get one new round. It never runs on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
+   (`MAX_EXPERTS * MAX_QUESTION_ROUNDS`). Results are saved by question id and reused on re-entry, so a
+   resumed stage does not spend the calls again. Agreement never settles a question: a unanimous question
+   goes to the resolver as before. The resolver order and decision 48 are unchanged. This follows the
+   blind-first, two-pass pattern of `docs/adr/0002-blind-first-two-pass-review.md`: independent views first,
+   then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
+   option before and after the round; the expert's own stance word is advisory. Auditor questions are
+   excluded because the round is called only from the synthesis path, never from the audit path.
+5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
+6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
    was asked, does it honour every answer, is anything in it a decision nobody made. Gaps go back to
    synthesis once; a gap that is really an unasked question goes through the resolver.
-6. The driver validates the plan mechanically: every unit names files, units' files do not overlap
+7. The driver validates the plan mechanically: every unit names files, units' files do not overlap
    unless ordered, every acceptance criterion maps to a unit, the test spec is not empty unless the
    plan declares the change untestable and says why.
 
@@ -568,7 +606,7 @@ judge call classifies each edit from the diff; when unsure it must say "weakens"
 |---|---|---|
 | Needed the human (product behaviour, privacy and retention, security posture, scope reach, data architecture) | 36% | Asked, batched, with context. |
 | A principle would have answered it | 53% | Resolver step 2, or step 3 when no principle exists yet. |
-| A checkable fact or a rubber-stamp confirmation | 7% | Resolver step 1. Never asked. |
+| A checkable fact or a rubber-stamp confirmation | 7% | Resolver step 1. Settled from the repo, the ticket and comments, or the plan; otherwise a proposal card. |
 | Test-edit approvals and other | 4% | The rule above. |
 
 The human picked the recommended or first-listed option 75 to 85% of the time and explicitly

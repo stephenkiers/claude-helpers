@@ -24,6 +24,12 @@ Never edit these:
 
 {{protected}}
 
+## Agreed interfaces
+
+{{interfaces}}
+
+Code must keep to these names and shapes; lines marked 'added at' were settled by the human during the flow.
+
 {{directions}}
 
 ## What to return

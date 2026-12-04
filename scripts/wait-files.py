@@ -8,7 +8,7 @@ background, it blocks on their output files with this script instead.
 Usage:
   wait-files.py mark --phase P --state-dir D [--force]
   wait-files.py wait --phase P --state-dir D --deadline SECS [--timeout SECS] [--since EPOCH]
-                     (--sentinel TEXT | --exists) ID=PATH [ID=PATH ...]
+                     (--sentinel TEXT [--end-prefix TEXT ...] | --exists) ID=PATH [ID=PATH ...]
 
 mark   records the current epoch for phase P in D/child-wait-since.json (atomic write) and prints
        it. Call it immediately before the launch, so the launch time survives context compaction.
@@ -23,10 +23,15 @@ wait   polls the files every 5 s (no model tokens) for one slice of --timeout se
        540, allowed 300..570: the floor stops the wait being tuned down into polling). --since
        defaults to the phase's recorded mark; with neither, it is a usage error. Each id is:
          ok       file exists, mtime >= since, and (--sentinel) its last non-empty line, stripped,
-                  equals TEXT; (--exists) existence plus freshness is enough
+                  equals TEXT, or starts with an --end-prefix; (--exists) existence plus
+                  freshness is enough
          stale    file exists but mtime < since
          writing  fresh file without the sentinel yet (never treated as bad)
          missing  no file
+       --end-prefix (repeatable, --sentinel only) names another line that ends a finished file.
+       A worker whose report should close on its marker sometimes leaves the marker out or puts it
+       above its trailer (#640); a last line starting with the trailer's final field (for example
+       `REPORT_FILE:`) still means the report is complete.
        Exit codes:
          0  every id ok: prints "closed: <n> ids"
          3  slice over before the deadline: prints "pending: <ids>"; re-issue the call at once
@@ -180,8 +185,12 @@ def _last_nonempty_line(path: Path) -> Optional[str]:
     return None
 
 
-def file_state(path: Path, since: int, sentinel: Optional[str]) -> State:
+def file_state(path: Path, since: int, sentinel: Optional[str],
+               end_prefixes: Sequence[str] = ()) -> State:
     """Return ok | stale | writing | missing for one watched file (read-only).
+
+    With a sentinel, a fresh file is ok when its last non-empty line equals the sentinel or starts
+    with one of `end_prefixes`.
 
     A missing file is "missing". Other OSErrors (permission, I/O) also yield "missing", but print
     a one-line stderr warning so the cause is visible.
@@ -197,11 +206,17 @@ def file_state(path: Path, since: int, sentinel: Optional[str]) -> State:
         return "stale"
     if sentinel is None:
         return "ok"
-    return "ok" if _last_nonempty_line(path) == sentinel.strip() else "writing"
+    last = _last_nonempty_line(path)
+    if last is None:
+        return "writing"
+    if last == sentinel.strip() or any(last.startswith(p.strip()) for p in end_prefixes):
+        return "ok"
+    return "writing"
 
 
-def _states(ids: Sequence[Tuple[str, Path]], since: int, sentinel: Optional[str]) -> Dict[str, State]:
-    return {i: file_state(p, since, sentinel) for i, p in ids}
+def _states(ids: Sequence[Tuple[str, Path]], since: int, sentinel: Optional[str],
+            end_prefixes: Sequence[str] = ()) -> Dict[str, State]:
+    return {i: file_state(p, since, sentinel, end_prefixes) for i, p in ids}
 
 
 def _read_attempts(state_dir: Path) -> Dict[str, int]:
@@ -246,6 +261,7 @@ def wait_once(
     deadline: int,
     timeout: float,
     sentinel: Optional[str] = None,
+    end_prefixes: Sequence[str] = (),
     poll: float = POLL_SECS,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
@@ -261,7 +277,7 @@ def wait_once(
     start = clock()
     while True:
         now = clock()
-        states = _states(ids, since, sentinel)
+        states = _states(ids, since, sentinel, end_prefixes)
         outstanding = sorted(i for i, s in states.items() if s != "ok")
         elapsed = int(now - since)
         if not outstanding:
@@ -320,6 +336,8 @@ def _build_parser() -> argparse.ArgumentParser:
     mode = w.add_mutually_exclusive_group(required=True)
     mode.add_argument("--sentinel")
     mode.add_argument("--exists", action="store_true")
+    w.add_argument("--end-prefix", action="append", default=[], dest="end_prefixes",
+                   help="with --sentinel: a last line starting with TEXT also ends the file")
     w.add_argument("pairs", nargs="+", metavar="ID=PATH")
     # Subparsers built by add_parser use the parent's class, so errors raise UsageError too.
     return parser
@@ -343,9 +361,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             raise UsageError("no --since and no recorded mark for phase %r" % args.phase)
         if args.sentinel is not None and not args.sentinel.strip():
             raise UsageError("--sentinel must not be blank")
+        if args.end_prefixes and args.exists:
+            raise UsageError("--end-prefix needs --sentinel")
+        if any(not prefix.strip() for prefix in args.end_prefixes):
+            raise UsageError("--end-prefix must not be blank")
         ids = _parse_ids(args.pairs)
         result = wait_once(args.phase, state_dir, ids, since, args.deadline, args.timeout,
-                           sentinel=None if args.exists else args.sentinel)
+                           sentinel=None if args.exists else args.sentinel,
+                           end_prefixes=args.end_prefixes)
     except UsageError as exc:
         print("usage error: %s" % exc, file=sys.stderr)
         return EXIT_USAGE

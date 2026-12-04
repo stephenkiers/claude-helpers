@@ -27,6 +27,7 @@ from scripts.flow3 import context, gitops, heal, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 _counter = {"n": 0}
@@ -143,6 +144,7 @@ def question(qid: str, kind: str = "detail") -> Dict[str, Any]:
             "recommended": "a", "kind": kind, "reversible": True}
 
 from scripts.flow3.steps import work  # noqa: E402
+from scripts.flow3.plan_interfaces import interfaces_text  # noqa: E402
 
 h = Harness("flow3 work")
 DONE = {"status": "done", "summary": "did it"}
@@ -265,7 +267,7 @@ h.test_result("without a session the original prompt is restated",
 
 # -- helpers ----------------------------------------------------------------------------------
 h.test_result("interfaces_text lists signatures",
-              "f(x) -> int" in work.interfaces_text({"interfaces": [{"name": "f", "signature": "f(x) -> int", "file": "src/a.py"}]}))
+              "f(x) -> int" in interfaces_text({"interfaces": [{"name": "f", "signature": "f(x) -> int", "file": "src/a.py"}]}))
 h.test_result("cap cuts and says so", "cut" in work.cap("x" * 50, 10) and work.cap("x", 10) == "x")
 
 # -- round 2 (spec-blind author): F14 run_spec_tests precondition, F20 one quoted argument per spec file --
@@ -315,4 +317,5 @@ h.test_result("tests_command_hint names a file with no extension by its full pat
 
 
 if __name__ == "__main__":
+    heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
