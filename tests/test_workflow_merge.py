@@ -5,7 +5,6 @@ Test suite for merge planning and application.
 Run with: python3 tests/test_workflow_merge.py
 """
 
-import contextlib
 import sys
 import json
 import os
@@ -38,15 +37,6 @@ if __name__ == "__main__":
         "workflow.merge.queue_guard",
         return_value=QueueGuardDecision(decision="proceed", detection=QueueDetection(state="absent")),
     ).start()
-
-    # apply_merge now takes the merge line (which needs a git directory) and refuses a branch behind
-    # the base before the check. These fixtures are plain temp dirs, so pin both seams: the line is a
-    # no-op context and the branch counts as current. Nothing in this suite asserts the D4 refusal.
-    mock.patch(
-        "workflow.merge._merge_line_turn",
-        side_effect=lambda plan: contextlib.nullcontext(),
-    ).start()
-    mock.patch("workflow.merge._behind_base", return_value=None).start()
 
     try:
         h = Harness("WORKFLOW MERGE TEST SUITE")
