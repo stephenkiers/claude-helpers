@@ -524,8 +524,8 @@ def _behind_base(target_worktree: Path) -> Optional[str]:
     try:
         if git.is_ancestor(f"origin/{base}", "HEAD", cwd=target_worktree):
             return None
-    except Exception:
-        pass
+    except Exception as e:
+        return f"could not compare HEAD with origin/{base_name} ({e}); check the git state and re-run"
     return f"branch is behind origin/{base_name}; merge the base in, push, and run the merge again"
 
 
