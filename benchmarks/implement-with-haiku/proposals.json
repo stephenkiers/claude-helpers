@@ -1,5 +1,5 @@
 {
-  "fixture_version": 2,
+  "fixture_version": 4,
   "win_rule": "A candidate qualifies if its recoverable time (its metric, or its targeted stages combined by 'combine': sum by default, min for P4), averaged over the valid before-runs, is at least min_share_pct of mean total wall time or at least min_seconds.",
   "defaults": {
     "min_share_pct": 5,

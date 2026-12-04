@@ -6,7 +6,7 @@ This directory contains a fixed benchmark fixture for measuring the performance 
 
 The fixture is built and pinned as follows:
 
-- **Base:** claude-helpers at the fixed base SHA `7608b63a0cea58257323e64bc12aab2fd7104ab4` (main at #596 planning time)
+- **Base:** claude-helpers at the fixed base SHA `42ba226aa84cce0d4c77939785a68806fa243b8d` (main once #629 merged). Fixture versions 2 (small) and 3 (medium) used `7608b63a0cea58257323e64bc12aab2fd7104ab4`, whose `check-minimum` could not map the plan's dotted imports (`from scripts.bench_sample.intervals import ...`) to their modules, so a run's final check fell back to the full test suite unless the generated test's docstring happened to name the files. Records from those versions do not compare with later ones.
 - **Plan:** `plan.md` — a synthetic plan that adds three simple, pure-Python utility functions in independent steps under a new `scripts/bench_sample/` namespace package (no `__init__.py`):
   - `slug.py` with `slugify(text)` for URL-friendly slugs
   - `intervals.py` with `merge_intervals()` for merging overlapping intervals
@@ -15,7 +15,7 @@ The fixture is built and pinned as follows:
 
 Changing the fixture requires bumping `fixture_version` in both `fixture.json` and `proposals.json`.
 
-A second, larger fixture lives in `medium/` (`--fixture medium`, `fixture_version` 3): six independent modules from the same base commit, so Round 1 fans out wider and the per-unit stages carry more weight. Its unit count is left to the sizer (`expected_units` is `null`), so a different unit count does not invalidate a run. It shares the top-level `proposals.json`. Neither fixture uses a GitHub issue: the plan is a committed, hash-checked file run in a throwaway worktree at a frozen commit, so nothing can close or change it between runs.
+A second, larger fixture lives in `medium/` (`--fixture medium`, `fixture_version` 5): six independent modules from the same base commit, so Round 1 fans out wider and the per-unit stages carry more weight. Its unit count is left to the sizer (`expected_units` is `null`), so a different unit count does not invalidate a run. It shares the top-level `proposals.json`. Neither fixture uses a GitHub issue: the plan is a committed, hash-checked file run in a throwaway worktree at a frozen commit, so nothing can close or change it between runs.
 
 ## Dedicated Machine Prerequisites
 
