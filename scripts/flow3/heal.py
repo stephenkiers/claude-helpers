@@ -338,8 +338,8 @@ def call(ctx: Ctx, spec: CallSpec) -> CallResult:
         return _call(ctx, spec, spent)
     except FlowStop as stop:
         # What the stopped call used, so a caller that keeps round totals can still count it.
-        stop.turns = spent["turns"]
-        stop.cost_usd = spent["cost_usd"]
+        stop.turns = int(spent["turns"])
+        stop.cost_usd = float(spent["cost_usd"])
         raise
 
 

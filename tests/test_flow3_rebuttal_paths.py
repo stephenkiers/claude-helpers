@@ -323,9 +323,10 @@ h.test_result("resume: the cap is not charged twice", rbk["calls"] == 2 and plan
 qq, dd, rbk, rnd = new_round()
 calls = []
 again = FlowStop("limit", "usage or rate limit reached (429)", resumable=True)
-run_round(dd, rnd, qq, {"rebuttal:Bob": [again, FlowStop("limit", "usage or rate limit reached (429)", resumable=True)]},
-          calls)
-raised = run_round(dd, rnd, qq, {}, calls)
+run_round(dd, rnd, qq, {"rebuttal:Bob": [again]}, calls)
+# The script is per run, so the second stop is handed to the resumed run.
+raised = run_round(dd, rnd, qq,
+                   {"rebuttal:Bob": [FlowStop("limit", "usage or rate limit reached (429)", resumable=True)]}, calls)
 h.test_result("attempts: after the cap the round finishes", raised is None and rnd["complete"] is True, repr(raised))
 h.test_result("attempts: a call stopped on every attempt is recorded as its call failing",
               rnd["failed"].get("Bob") == ABSENT_CALL, repr(rnd["failed"]))
