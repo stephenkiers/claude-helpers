@@ -59,11 +59,11 @@ scripts.flow3 tests-command '*.rs' 'cd crate && cargo test -- {names}' --repo-ro
 keeps a one-command `check.tests` as the `*` entry, leaves the rest of the file alone and keeps an existing doctor
 pass. When the flow.yaml is a committed `.claude/flow.yaml` in the repo, `tests-command` edits it in place and leaves
 the working tree dirty; commit the change. When a ticket plans a spec test file that no pattern matches, the flow
-stops before any test is written and prints that command with the pattern filled in; save the command and resume. With
+stops before any test is written and prints that command with the pattern filled in; save the command and resume. `tests-command` then runs only the saved command, once, on a clean base, and exits 1 if that fails; the command stays saved either way. `--no-check` skips that run. It never runs the full check. With
 the one-command form the driver cannot make that comparison, so a ticket in a second language is only caught later,
 when the judge reports that the tests could not be run. Known limits: a name filter that matches no test still exits
 green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the
-saved command is not run by `doctor` until you run `doctor --checks`.
+saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
 red; `doctor` notes when the key is missing. The `tests` step runs the whole `check.tests` command once with
@@ -190,11 +190,17 @@ tests are written before the implementation and cannot pass such a hook. Only th
 
 ```
 run <issue> --repo-root <project> [--title TEXT] [--detach]
+wait <issue> [--timeout SECONDS] [--grace SECONDS] [--json] [--repo-root <project>]
 ```
 
 `--detach` creates the flow, starts a background driver and returns at once. Without it the driver runs in
 the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue>`) continues a flow that was
 interrupted. A flow holds a lock, so two drivers never run the same flow.
+
+`wait` blocks until the flow stops moving and prints `FLOW <verdict>` as its first line: `stopped`, `waiting`
+(a question or direction is needed), `merge-gate`, `done`, or `died` (the driver is gone without finishing). The
+driver keeps `<flow home>/watch.json`, the last activity time of every flow, and `wait` reads it to tell a live
+driver from a dead one.
 
 When more than one repo has the same issue number, add `--repo <name>`.
 
@@ -216,7 +222,7 @@ Comments are read when the plan is made, so a later comment does not reach a run
 Questions arrive as cards with options. Only a question a person alone can answer becomes a card: one about
 the driver's own bookkeeping (which unit edits a file, the order of units, a command a worker cannot run, a
 fact that can be looked up) is settled by the driver and written to the journal. Every option on a card is
-one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin:
+one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin. A reply with no header goes to the only waiting flow in the repo given by `--repo-root` (default: the current directory); if more than one flow is waiting, name the card id.
 
 ```
 python3 -m scripts.flow3 reply <<'EOF'
@@ -225,7 +231,7 @@ EOF
 ```
 
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
-does the same for one flow. Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
+does the same for one flow, and is the safe way to answer one flow. Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
 
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
