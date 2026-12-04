@@ -25,6 +25,7 @@ import dataclasses
 import hashlib
 import importlib
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -334,9 +335,12 @@ class Sources(TypedDict):
 
 SOURCES_CAP = 12000
 TRUNCATED_MARK = "\n[... truncated by the driver]"
-# Every source a fact scout may name, from SETTLED_FROM. "repo" is trusted as found. The others are
-# outside sources, which need a quote that verify_quote finds in the real text. Anything else, or no
-# source, is unverified, so the fact is not settled.
+# Every source a fact scout may name, from SETTLED_FROM. "repo" needs a quote or evidence that
+# _repo_quote_found finds in the worktree. The others are outside sources, which need a quote that
+# verify_quote finds in the real text. Anything else, or no source, is unverified, so the fact is not settled.
+_REPO_SEARCH_MAX_FILES = 5000
+_REPO_SEARCH_MAX_BYTES = 1_000_000
+_REPO_SKIP_DIRS = (".git", "node_modules")
 _SCOUT_SOURCES = tuple(s for s in SETTLED_FROM if s)
 _OUTSIDE = tuple(s for s in SETTLED_FROM if s not in ("", "repo"))
 _COMMENT_HEAD = "### Comment"
@@ -426,6 +430,33 @@ def verify_quote(sources: Sources, source: str, quote: str) -> bool:
     return False
 
 
+def _repo_quote_found(root: Path, quote: str) -> bool:
+    """
+    True when `quote` (whitespace-squashed) appears in a text file under `root`. The search is bounded by
+    file count and file size, skips .git and node_modules, and does not follow symlinks.
+    """
+    needle = _squash(quote or "")
+    if len("".join(needle.split())) < 3:
+        return False
+    checked = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _REPO_SKIP_DIRS]
+        for name in filenames:
+            checked += 1
+            if checked > _REPO_SEARCH_MAX_FILES:
+                return False
+            path = Path(dirpath) / name
+            try:
+                if path.is_symlink() or path.stat().st_size > _REPO_SEARCH_MAX_BYTES:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if needle in _squash(text):
+                return True
+    return False
+
+
 def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage: str = "") -> Optional[Answer]:
     """
     One scout call. Answers when the fact is checked in the repo (and, for writing steps, in the ticket,
@@ -433,7 +464,8 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
 
     The contract: a found answer needs a source in _SCOUT_SOURCES. An answer with no source or an unknown
     one is treated as not found, so the question falls through to a card or a proposal. A repo-sourced
-    answer is trusted without a quote; a ticket, comment or plan answer must quote a real passage.
+    answer must carry a quote or evidence that really appears in the worktree; a ticket, comment or plan
+    answer must quote a real passage. The scout's word alone never settles a fact.
     """
     qid = str(q["id"])
     raw = str(ctx.flow.get("worktree") or "")
@@ -464,6 +496,8 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
         evidence = str(found.get("evidence") or "").strip()
         if src in _OUTSIDE and not verify_quote(checked, src, quote):
             return None  # the quote is not in the real text: the fact is not settled
+        if src == "repo" and not _repo_quote_found(cwd, quote or evidence):
+            return None  # no repo evidence that the worktree really contains: the fact is not settled
         opt = _option(q, str(found.get("option_id") or ""))
         shape = str(found.get("answer") or "").strip()
         text = str(opt.get("label") or "") or shape or str(opt.get("id") or "") if opt else shape
