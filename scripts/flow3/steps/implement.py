@@ -248,7 +248,7 @@ class _Stage:
             [("apply", "Apply the edit", "The test changes as the implementer wrote it; what it proved before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code must satisfy it as written.")],
             "keep") for p in pending]
-        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs))
+        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs), propose=True)
         if cards:
             self.park("waiting_edits")
             return True
@@ -585,7 +585,7 @@ class _Stage:
             [("apply", "Change the test", "The test is edited as the judge describes; what it checked before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again.")],
             "keep")
-        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]))
+        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
         d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure}
         if cards:
             self.park("waiting_judge")
