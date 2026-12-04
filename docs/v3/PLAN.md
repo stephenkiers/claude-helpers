@@ -205,13 +205,22 @@ resumed once to supply it):
 - **Ticket and stage:** which ticket, one line on what it is for, and where the flow is.
 - **The decision:** one sentence, in plain words.
 - **Why it has come up:** what the step was doing when it hit this, with the file or behaviour concerned.
+- **What you get under the recommendation:** the short summary a reader needs first, before the options.
 - **Impact:** what changes in the app or codebase under each option, what it costs, and whether it
   can be undone later.
-- **What the experts think:** which expert favours which option and why, in a line each, with dissent
-  kept visible rather than averaged away.
+- **What the experts think:** opens with a post-round summary (who moved, who still dissents, and the
+  open point). Then each expert's argument for the option it favours, its criticisms of each option it
+  rejected (what goes wrong under that option), and, after the rebuttal round, its reply to the strongest
+  opposing point and whether it held or moved. Dissent stays visible rather than averaged away.
 - **What we decided before:** principles that bear on it and earlier human answers on the same theme,
   each with its date, ticket, and the reason given then. Shown as context; never pre-selected.
-- **Recommendation**, and what happens to the rest of the flow while this waits.
+- **Recommendation**, and what happens to the rest of the flow while this waits. It carries `why_this`
+  (the reason for the choice), `relied_on` (which expert arguments and criticisms decided it), the
+  accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
+
+The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
+accepted costs, dissent and what would change it) are required only on cards that went through the
+rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before.
 
 Questions are batched per stage: one batch after planning, one after review, and more only if fixing
 raises something new.
@@ -278,11 +287,13 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 
 | Role | Default model |
 |---|---|
-| plan experts, plan synthesis | sonnet (synthesis: opus) |
+| plan selector, plan experts | sonnet |
+| Contrarian Carl's pass, plan synthesis | opus |
 | spec-blind test author | sonnet |
 | implementer, fixer | haiku, escalating to sonnet |
 | review scouts | haiku |
-| full reviewers, verifier | sonnet |
+| full reviewers, Contrarian Carl's review pass, verifier | sonnet |
+| Code Rot Cody, Consistency Checker (marked haiku in the index) | haiku |
 | triage | opus |
 | resolver, fact scout | sonnet / haiku |
 | PR text | haiku |
@@ -298,18 +309,59 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
 1. The driver reads the issue, the principles, and a file map. The issue's comments are read too and handed
    to the experts, the synthesis and the auditor as comments, apart from the body (decision 51); the driver picks and
    quotes them (scripts/flow3/comments.py).
-2. Three to five experts are chosen from reviewers whose `contexts.plan` is set in
-   `reviewers/index.yaml`: North Star Nick always, the rest by one routing call. Each runs isolated,
-   in parallel, read-only, and returns structured advice, risks, and questions.
+2. One selector call (`plan_selector`) reads the ticket and every reviewer whose `contexts.plan` is set
+   in `reviewers/index.yaml`. It first states the ticket's impact (what breaks if it is wrong, who
+   would notice, how hard it is to undo), then seats every expert with a strong voice on it. It is
+   never told to prefer fewer. The driver enforces a floor of three and a ceiling of seven domain
+   experts. North Star Nick and Contrarian Carl are always seated and sit outside that count. The
+   seating, with the reason for each seat and whether the selector or the driver chose it, is saved
+   and shown to the human. Each expert runs isolated, in parallel, read-only, and returns structured
+   advice, risks, questions, and what it found beyond the ticket. Nick is also given a snapshot of the
+   repository's open issues and pull requests (`scripts/in-flight-snapshot.py`, github provider only);
+   when the snapshot cannot be made he is told he is blind.
+2a. Contrarian Carl runs after the others (`plan_carl`, on opus) with all of their advice in front of
+   him, and challenges it. His advice goes to the synthesis with the rest, and he takes part in the
+   rebuttal round like any other seat.
 3. Synthesis returns the plan: goal, non-goals, **units** (each with files it may touch, steps,
    acceptance criteria), the **test spec** (behaviour to prove, written against public interfaces),
-   the public interface signatures, and merged questions.
-4. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
-5. **Verification.** One independent auditor call, which did not take part in planning, checks the
+   the public interface signatures, and merged questions. It also returns `settled` (every expert
+   question it settled without asking, and every disagreement it resolved itself), `worth_a_look`
+   (risks and doubts that are not decisions), and `beyond_ticket` (what the experts found that the
+   ticket does not ask for). The driver, not a model, checks the accounting: an expert question id
+   that is neither asked nor listed as settled is shown to the human under "Worth a look".
+3a. **Beyond the ticket.** The panel never decides scope. The same bug in a sibling place is fixed in
+   the same change and listed as decided. Anything wider becomes a card the driver builds, which no
+   principle or default may answer: fix it here, file it as its own issue, or leave it, each with its
+   cost or risk. When the human picks "file it" the driver files the issue itself, at once, and the
+   record carries its number. If filing fails the draft is kept in the flow directory and the record
+   says it is not filed.
+3b. **Above the cards** the human always sees three lists: who advised and why, what was decided
+   without them, and what is worth a look. The same lists are in the plan's step record.
+3c. **A plan that needed no answer still stops once** and asks whether the work should start
+   (`questions.confirm_plan`, default true). "Continue" starts the work with no further call. Anything
+   else is taken as words to revise the plan with, and the question is asked again. A plan for which
+   the human already answered a card is not stopped a second time.
+4a. **Rebuttal round (between synthesis and question resolution).** Experts stay isolated in pass 1: each
+   writes its view without seeing the others. Whether a question is split is decided mechanically, not by
+   a model, from the `expert_views` `favours` values: a question is split when the seated experts favour
+   different option ids, or when a `favours` value matches no option. Each seated expert with a view on a
+   split question gets one `plan_rebuttal` call covering all its split questions, then one synthesis resume
+   (`synthesis-panel`) takes the replies and returns the updated views. The round runs at most once per
+   question id and content (text plus option ids) on every synthesis batch. A question whose text or options
+   change counts as a new question and may get one new round. It never runs on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
+   (`MAX_EXPERTS * MAX_QUESTION_ROUNDS`). Results are saved by question id and reused on re-entry, so a
+   resumed stage does not spend the calls again. Agreement never settles a question: a unanimous question
+   goes to the resolver as before. The resolver order and decision 48 are unchanged. This follows the
+   blind-first, two-pass pattern of `docs/adr/0002-blind-first-two-pass-review.md`: independent views first,
+   then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
+   option before and after the round; the expert's own stance word is advisory. Auditor questions are
+   excluded because the round is called only from the synthesis path, never from the audit path.
+5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
+6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
    was asked, does it honour every answer, is anything in it a decision nobody made. Gaps go back to
    synthesis once; a gap that is really an unasked question goes through the resolver.
-6. The driver validates the plan mechanically: every unit names files, units' files do not overlap
+7. The driver validates the plan mechanically: every unit names files, units' files do not overlap
    unless ordered, every acceptance criterion maps to a unit, the test spec is not empty unless the
    plan declares the change untestable and says why.
 
@@ -370,13 +422,27 @@ relies on the judge's own `edit_weakens` self-report.
    when named) is covered by about six scout calls, each holding four or five lenses and the same
    diff. A scout returns, per lens, candidate findings with file and line, or "nothing".
 2. **Promote.** Lenses with candidates get a full blind reviewer call with the persona file and the
-   diff. Security Sage and North Star Nick always get one. Reviewers do not see each other's output
-   or the scouts' candidates from other lenses.
-3. **Verify.** One or two skeptic calls check every finding against the code: confirmed, refuted, or
-   needs measurement.
+   diff. Code Rot Cody, the Consistency Checker, Security Sage and North Star Nick always get one,
+   whatever the scouts found; Nick also gets the snapshot of open issues and pull requests. Reviewers
+   do not see each other's output or the scouts' candidates from other lenses.
+2a. **Contrarian Carl, after the others.** One call (`review_carl`) reads the diff and every finding
+   the others returned. He adds what they walked past and names the findings he thinks are wrong,
+   with his reason. A disputed finding carries that reason to the verifier, the Triage Chief and the
+   record. Carl is not one of the swept lenses.
+3. **Verify (the second pass).** One or two skeptic calls check every finding against the code,
+   Carl's included: confirmed, refuted, or needs measurement.
 4. **Triage.** One call sorts confirmed findings into *doing it*, *needs you*, *needs measurement*,
-   *deferred* (with a reason), plus the gut check across findings. *Needs you* items become
-   questions and go through the resolver. *Needs measurement* items whose command the driver can run
+   *deferred* (with a reason and a kind), plus the gut check across findings. The same bug in a
+   sibling place is *doing it*, not deferred. *Needs you* items become questions and go through the
+   resolver.
+4a. **No silent deferral.** Every deferred finding, and every finding the triage left out, becomes a
+   card only the human may answer: fix it here, file it, or leave it, with the cost of fixing and the
+   risk of leaving. The one exception is a deferral of kind `non_goal`, which restates a non-goal the
+   human already accepted in the plan. The triage must name that non-goal by its number, and the driver
+   checks the number against the plan: a deferral that names no real non-goal gets a card like the rest. On "file it" the driver files the issue itself and records its
+   number; if filing fails the draft is kept and the record says it was not filed. At most eight such
+   cards per round, worst severity first; the rest stay deferred with a reason that says they were
+   not asked, and are listed at the merge gate. *Needs measurement* items whose command the driver can run
    safely (read-only, inside the worktree) are run and resolved; the rest are listed at the merge gate.
 
 ### 7.6 Fix
@@ -580,8 +646,8 @@ drops each one; none is assumed):
 
 1. **Docs follow code.** When code and an ADR or doc disagree, fix the doc in the same change unless
    that changes direction.
-2. **Smallest change that meets the ticket.** Everything else becomes a filed follow-up, never
-   silently included.
+2. **Fix the sibling, ask about the rest.** Fix the same bug in a sibling in the same change.
+   Anything wider is a question for the human. Experts never decide scope themselves.
 3. **Fail closed.** Model absent as absent, not as empty. Validate strictly at boundaries.
 4. **Extend what exists.** Reuse the shared helper or module; enforce invariants at the lowest layer
    (the type or the datastore); one source for a constant.

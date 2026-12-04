@@ -91,6 +91,10 @@ class Provider:
     def pr_state(self, number: int) -> str:
         raise NotImplementedError
 
+    def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
+        """File a new issue and return its number. Called only for a follow-up a human chose to file."""
+        raise NotImplementedError
+
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:
         raise NotImplementedError
 
@@ -350,6 +354,16 @@ class GithubProvider(Provider):
         return Issue(number=int(rec.get("number") or number), title=str(rec.get("title") or ""), body=body,
                      state=str(rec.get("state") or "").lower(), depends_on=tuple(dict.fromkeys(deps)),
                      comments=self._as_comments(rec.get("comments")))
+
+    def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
+        text = body
+        if depends_on:
+            text = "Depends on: " + ", ".join("#%d" % d for d in depends_on) + "\n\n" + body
+        url = self._gh(["issue", "create", "--title", title.strip(), "--body", text]).strip().splitlines()[-1:]
+        tail = url[0].rstrip("/").rsplit("/", 1)[-1] if url else ""
+        if not tail.isdigit():
+            raise ProviderError("gh issue create did not return an issue URL")
+        return int(tail)
 
     @staticmethod
     def _as_comments(rows: Any) -> Tuple[IssueComment, ...]:

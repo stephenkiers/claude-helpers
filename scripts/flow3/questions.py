@@ -41,6 +41,8 @@ from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flo
 MAX_PARALLEL = 4
 # A principle may never answer these (PLAN.md section 6).
 NEVER_BY_PRINCIPLE = ("risk", "purpose")
+# Keys only the driver sets on a question (never taken from model output); see strip_driver_fields.
+DRIVER_OWNED_FIELDS = ("must_ask", "panel")
 FACT_TOOLS = ("Read", "Grep", "Glob")
 
 Repair = Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
@@ -119,6 +121,70 @@ def _option(q: Dict[str, Any], option_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def option_id_named(q: Dict[str, Any], text: str) -> Optional[str]:
+    """
+    The option id that a model-written value names: an exact id, then an id ignoring case and spaces, then an
+    option label ignoring case. None when nothing matches. Public so a step can normalise `favours` and
+    criticism `option` values the same way.
+    """
+    want = str(text or "").strip()
+    if not want:
+        return None
+    options = _options(q)
+    ids = [str(o.get("id") or "") for o in options]
+    if want in ids:
+        return want
+    low = want.lower()
+    for oid in ids:
+        if oid and oid.strip().lower() == low:
+            return oid
+    for o in options:
+        if str(o.get("label") or "").strip().lower() == low:
+            return str(o.get("id") or "") or None
+    return None
+
+
+def normalise_criticisms(q: Dict[str, Any], criticisms: Any) -> List[Dict[str, str]]:
+    """
+    Criticisms of rejected options with each `option` mapped to its option id (labels -> ids, as `favours` is).
+    A value that names no option is kept as written. Entries with neither an option nor a problem are dropped.
+    A caller finds the list empty when nothing usable is left, and then downgrades or re-asks.
+    """
+    out: List[Dict[str, str]] = []
+    for c in criticisms or []:
+        if not isinstance(c, dict):
+            continue
+        raw = str(c.get("option") or "").strip()
+        problem = str(c.get("problem") or "").strip()
+        option = option_id_named(q, raw) or raw
+        if option or problem:
+            out.append({"option": option, "problem": problem})
+    return out
+
+
+def strip_driver_fields(question: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A copy of a model-written question with the driver-owned keys (`must_ask`, `panel`) removed. Every path
+    that takes a question from model output calls this, so a model cannot set a key only the driver sets.
+    """
+    return {k: v for k, v in question.items() if k not in DRIVER_OWNED_FIELDS}
+
+
+# A rebuttal reason that starts with this made no call (it was skipped, not charged). Typed here so that
+# steps write and read the same convention.
+SKIP_REASON_PREFIX = "skipped:"
+
+
+def skip_reason(text: str) -> str:
+    """The stored failure reason for a call that was skipped, with the typed prefix."""
+    return "%s %s" % (SKIP_REASON_PREFIX, text.strip())
+
+
+def is_skip_reason(reason: Any) -> bool:
+    """True when a stored failure reason marks a call that was skipped (made no call)."""
+    return str(reason or "").startswith(SKIP_REASON_PREFIX)
+
+
 def _purpose(ctx: Ctx) -> str:
     """The first non-empty line of the issue body, else the title."""
     title = str(ctx.flow.get("title") or "")
@@ -136,7 +202,39 @@ def _principle_view(p: Principle) -> Dict[str, str]:
     return {"id": p.id, "title": p.title, "statement": p.statement}
 
 
+def normalise_name(name: str) -> str:
+    """A name in lower case with only letters and digits, so 'Dr. Ada' and 'dr ada' match."""
+    return "".join(ch for ch in str(name or "").lower() if ch.isalnum())
+
+
 # -- cards -----------------------------------------------------------------------------------
+
+def _view_extras(view: Dict[str, Any], question: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The optional panel keys of one expert view, copied only when the view supplies them."""
+    out: Dict[str, Any] = {}
+    crits = normalise_criticisms(question or {}, view.get("criticisms"))
+    if crits:
+        out["criticisms"] = crits
+    for key in ("reply", "stance", "was", "absent_reason"):
+        value = str(view.get(key) or "").strip()
+        if value:
+            out[key] = value
+    return out
+
+
+def _reasoning(question: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The recommendation's reasoning as the card shows it, or None when the question has none."""
+    rr = question.get("recommendation_reason")
+    if not isinstance(rr, dict):
+        return None
+    relied: List[Dict[str, str]] = []
+    for r in rr.get("relied_on") or []:
+        if isinstance(r, dict):
+            relied.append({"expert": str(r.get("expert") or ""), "part": str(r.get("part") or ""),
+                           "option": str(r.get("option") or "")})
+    return {"why_this": str(rr.get("why_this") or ""), "relied_on": relied,
+            "accepted_costs": [str(c) for c in rr.get("accepted_costs") or []],
+            "dissent": str(rr.get("dissent") or ""), "would_change_if": str(rr.get("would_change_if") or "")}
 
 def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
                bearing: Optional[List[Dict[str, str]]] = None,
@@ -150,8 +248,10 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
     experts: List[Dict[str, str]] = []
     for view in question.get("expert_views") or []:
         if isinstance(view, dict):
-            experts.append({"who": str(view.get("expert") or ""), "favours": str(view.get("favours") or ""),
-                            "why": str(view.get("why") or "")})
+            entry: Dict[str, Any] = {"who": str(view.get("expert") or ""), "favours": str(view.get("favours") or ""),
+                                     "why": str(view.get("why") or "")}
+            entry.update(_view_extras(view, question))
+            experts.append(entry)
     if not experts:
         experts = [{"who": "%s step" % stage, "favours": recommended, "why": context}]
     prior = [
@@ -176,6 +276,10 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "recommended": recommended,
         "while_waiting": "This ticket is parked at %s; other tickets continue." % stage,
         "risk": str(question.get("risk") or ""),
+        "outcome": str(question.get("outcome") or ""),
+        "open_point": str(question.get("open_point") or ""),
+        "panel": bool(question.get("panel")),
+        "reasoning": _reasoning(question),
         "revisit": dict(revisit) if revisit else None,
         "principle_pick": dict(principle_pick) if principle_pick else None,
         "themes": themes,
@@ -217,6 +321,58 @@ def _filled(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _dicts(value: Any) -> List[Dict[str, Any]]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _panel_missing(card: Dict[str, Any]) -> List[str]:
+    """What a card from the rebuttal round lacks. Only checked when card['panel'] is true."""
+    missing: List[str] = []
+    if not _filled(card.get("outcome")):
+        missing.append("outcome")
+    reasoning = card.get("reasoning") if isinstance(card.get("reasoning"), dict) else None
+    if reasoning is None or not (_filled(reasoning.get("why_this")) and _filled(reasoning.get("would_change_if"))):
+        missing.append("reasoning")
+    experts = _dicts(card.get("experts"))
+    names = {normalise_name(str(e.get("who") or "")) for e in experts}
+    relied = _dicts(reasoning.get("relied_on")) if reasoning is not None else []
+    option_ids = {str(o.get("id") or "") for o in _dicts(card.get("options"))}
+    by_name = {normalise_name(str(e.get("who") or "")): e for e in experts}
+    cites_ok = bool(relied)
+    for r in relied:
+        who = normalise_name(str(r.get("expert") or ""))
+        if not who or who not in names:
+            cites_ok = False
+            continue
+        opt = str(r.get("option") or "").strip()
+        if opt and opt not in option_ids:
+            cites_ok = False
+        e = by_name[who]
+        part = str(r.get("part") or "")
+        if part == "argument" and not _filled(e.get("why")):
+            cites_ok = False
+        elif part == "criticism" and not any(_filled(c.get("option")) and _filled(c.get("problem"))
+                                             for c in _dicts(e.get("criticisms"))):
+            cites_ok = False
+        elif part == "reply" and not _filled(e.get("reply")):
+            cites_ok = False
+    if not cites_ok:
+        missing.append("relied_on")
+    moved_or_held = [e for e in experts if e.get("stance") in ("hold", "moved")]
+    for e in moved_or_held:
+        crits = [c for c in _dicts(e.get("criticisms")) if _filled(c.get("option")) and _filled(c.get("problem"))]
+        if not (_filled(e.get("why")) and crits):
+            missing.append("criticisms")
+            break
+    favoured = {str(e.get("favours") or "") for e in moved_or_held} - {""}
+    if len(favoured) >= 2:
+        if not _filled(card.get("open_point")):
+            missing.append("open_point")
+        if reasoning is None or not _filled(reasoning.get("dissent")):
+            missing.append("dissent")
+    return missing
+
+
 def card_missing(card: Dict[str, Any], owner: Optional[Owner] = None) -> List[str]:
     """Names of the parts a card lacks. An empty list means it may be shown. `owner` is set for a worker's question."""
     missing: List[str] = []
@@ -250,6 +406,8 @@ def card_missing(card: Dict[str, Any], owner: Optional[Owner] = None) -> List[st
         missing.append("while_waiting")
     if card.get("kind") == "risk" and not _filled(card.get("risk")):
         missing.append("risk")
+    if card.get("panel"):
+        missing += [m for m in _panel_missing(card) if m not in missing]
     bad = unhonourable(card, owner)
     if bad:
         missing.append("an option the driver cannot carry out (%s)" % ", ".join(bad))
@@ -377,6 +535,8 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
 def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
                   owner: Optional[Owner] = None) -> _Outcome:
     out = _Outcome(question=q)
+    if q.get("must_ask") is True:
+        return out  # the driver built this card for the human alone: no principle, scout or default answers it
     kind = str(q.get("kind") or "")
     named = [] if kind in NEVER_BY_PRINCIPLE else _protected_named(ctx, q)
     if named:
@@ -506,11 +666,13 @@ def open_batch(flow: FlowDir) -> Optional[Dict[str, Any]]:
 
 
 def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optional[Repair] = None,
-            owner: Optional[Owner] = None) -> Tuple[Dict[str, Answer], List[Dict[str, Any]]]:
+            owner: Optional[Owner] = None, preface: str = "") -> Tuple[Dict[str, Answer], List[Dict[str, Any]]]:
     """
     Resolve a step's questions. Returns the answers reached without the human and the cards that need
     the human; when there are cards, questions.json and questions.md are already written. `owner`
-    says which unit's worker asked, so bookkeeping questions can be told from real ones.
+    says which unit's worker asked, so bookkeeping questions can be told from real ones. `preface`
+    is shown above the cards of the human batch (when there is one): who advised, what was decided
+    without the human, and what is worth a look. An empty or blank preface is not saved.
     """
     if not questions:
         return {}, []
@@ -569,6 +731,8 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     if human_cards:
         batch = {"stage": stage, "created": _now(), "status": "open", "cards": human_cards,
                  "auto": {qid: dataclasses.asdict(a) for qid, a in auto.items()}}
+        if preface.strip():
+            batch["preface"] = preface  # shown above the cards: who advised, what was decided, what to look at
         _save_batch(ctx.flow, batch)
         record.journal(ctx.flow, "Waiting for you at %s: %s." % (
             stage, ", ".join("%s (%s)" % (c["id"], c["kind"]) for c in human_cards)))
@@ -576,6 +740,45 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
 
 
 # -- markdown --------------------------------------------------------------------------------
+
+def _stance_note(e: Dict[str, Any]) -> str:
+    stance = str(e.get("stance") or "")
+    if stance == "hold":
+        return " (held)"
+    if stance == "moved":
+        return " (moved from `%s`)" % (e.get("was") or "")
+    if stance == "absent":
+        return " (did not answer the rebuttal round)"
+    return ""
+
+
+def _round_summary(experts: List[Dict[str, Any]]) -> str:
+    """The first line of a rebuttal-round card: who moved, who held, who did not answer."""
+    moved = ["%s moved from `%s` to `%s`" % (e.get("who"), e.get("was") or "", e.get("favours"))
+             for e in experts if e.get("stance") == "moved"]
+    held = ["%s holds `%s`" % (e.get("who"), e.get("favours")) for e in experts if e.get("stance") == "hold"]
+    absent = ["%s did not answer the round" % e.get("who") for e in experts if e.get("stance") == "absent"]
+    parts = moved + held + absent
+    if not (moved or held):
+        return ('No rebuttal answers were recorded for this question; see the plan report\'s "Rebuttal rounds" '
+                'section for why.')
+    return "After one rebuttal round: %s." % "; ".join(parts)
+
+
+def _absent_plain(reason: str) -> str:
+    """
+    A plain-words reason for an expert who did not answer the rebuttal round. The stored reason keeps the driver's
+    text; the card shows only this. Unknown text reads as "its reply could not be used".
+    """
+    text = reason.strip()
+    if not text:
+        return ""
+    if "rebuttal call cap reached" in text:
+        return "the call limit was reached"
+    if "not in the plan roster" in text:
+        return "it was not on this plan's panel"
+    return "its reply could not be used"
+
 
 def _render_card(card: Dict[str, Any]) -> List[str]:
     lines: List[str] = []
@@ -591,13 +794,33 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
     lines += ["**Why it has come up:** %s" % card.get("why", ""), ""]
     if card.get("glossary"):
         lines += ["**Terms:** %s" % card["glossary"], ""]
+    if _filled(card.get("outcome")):
+        lines += ["**What you get under the recommendation:** %s" % card["outcome"], ""]
     lines += ["**What changes under each option:**"]
     for opt in card.get("options") or []:
         lines.append("- `%s` %s: %s" % (opt.get("id"), opt.get("label"), opt.get("consequence")))
     lines.append("- Reversible later: %s" % ("yes" if card.get("reversible") else "no"))
     lines += ["", "**What the experts think:**"]
-    for e in card.get("experts") or []:
-        lines.append("- %s favours `%s`: %s" % (e.get("who"), e.get("favours"), e.get("why")))
+    experts = [e for e in card.get("experts") or [] if isinstance(e, dict)]
+    if card.get("panel"):
+        lines += [_round_summary(experts), ""]
+        if _filled(card.get("open_point")):
+            lines += ["**Still open:** %s" % card["open_point"], ""]
+        lines += ["**Full arguments:**"]
+    for e in experts:
+        lines.append("- %s favours `%s`%s: %s" % (e.get("who"), e.get("favours"), _stance_note(e), e.get("why")))
+        for c in _dicts(e.get("criticisms")):
+            lines.append("  - Against `%s`: %s" % (c.get("option"), c.get("problem")))
+        if _filled(e.get("reply")):
+            lines.append("  - Reply to the strongest opposing point: %s" % e["reply"])
+        if e.get("stance") == "absent":
+            reason = _absent_plain(str(e.get("absent_reason") or ""))
+            if reason:
+                lines.append("  - Did not reply to the second round of questions (%s), so no criticisms are recorded; "
+                             "the earlier view stands." % reason)
+            else:
+                lines.append("  - Did not reply to the second round of questions, so no criticisms are recorded; the "
+                             "earlier view stands.")
     before = card.get("before") or {}
     lines += ["", "**What we decided before** (context only, nothing is pre-selected):"]
     items = before.get("principles") or []
@@ -613,7 +836,30 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
     if revisit:
         lines += ["", "**A principle applies but this may be the exception:** %s. %s"
                   % (revisit.get("principle_id"), revisit.get("why"))]
-    lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), card.get("while_waiting", ""))]
+    reasoning = card.get("reasoning")
+    if isinstance(reasoning, dict):
+        text = " ".join(p for p in [str(reasoning.get("why_this") or "").strip(),
+                                    str(card.get("while_waiting") or "").strip()] if p)
+        lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), text)]
+        relied = ["%s's %s%s" % (r.get("expert"), r.get("part"),
+                                 " of `%s`" % r["option"] if r.get("option") else "")
+                  for r in _dicts(reasoning.get("relied_on"))]
+        if relied:
+            lines.append("- Relied on: %s" % "; ".join(relied))
+        for cost in reasoning.get("accepted_costs") or []:
+            lines.append("- Accepted cost: %s" % cost)
+        if _filled(reasoning.get("dissent")):
+            lines.append("- Remaining dissent and why it does not win: %s" % reasoning["dissent"])
+        lines.append("- Would change if: %s" % reasoning.get("would_change_if", ""))
+    else:
+        lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), card.get("while_waiting", ""))]
+    rec = str(card.get("recommended") or "")
+    named = [e for e in experts if _filled(e.get("who")) and _filled(e.get("favours"))]
+    backing = [str(e["who"]) for e in named if str(e["favours"]) == rec]
+    against = ["%s (favours `%s`)" % (e["who"], e["favours"]) for e in named if str(e["favours"]) != rec]
+    if named:
+        lines.append("- Backing the recommendation: %s. Against it: %s." % (
+            ", ".join(backing) or "nobody", ", ".join(against) or "nobody"))
     pick = card.get("principle_pick")
     if pick:
         lines.append("Principle %s points to option `%s`: %s. Nothing is applied until you answer."
@@ -640,6 +886,8 @@ def render_md(batch: Dict[str, Any]) -> str:
     cards = [c for c in batch.get("cards") or [] if isinstance(c, dict)]
     lines = ["# Questions waiting for you at %s" % batch.get("stage", ""), "",
              "Reply in your own words, or one line per card as `<card id>: <option id>`.", ""]
+    if str(batch.get("preface") or "").strip():
+        lines += [str(batch["preface"]).rstrip(), "", "# The questions", ""]
     for card in cards:
         if card.get("status") == "answered":
             ans = card.get("answer") or {}

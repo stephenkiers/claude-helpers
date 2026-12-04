@@ -93,7 +93,7 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
     (clone / ".claude" / "flow.yaml").write_text(
-        "provider: local\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
+        "provider: local\nquestions: {confirm_plan: false}\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
         "  timeout_secs: 60\n" + yaml_extra)
     (clone / "check.py").write_text(CHECK_PY)
     (clone / "README.md").write_text("calculator\n")
@@ -194,9 +194,11 @@ def good_plan():
 
 def plan_calls(questions=None, extra=None):
     """Router, the experts, synthesis (asking `questions` first when given), and an auditor pass."""
-    calls = [{"role": "plan_router", "output": {"experts": ["Rachel", "Tara TypeSafe"]}}]
-    calls += [{"role": "plan_expert", "label": n, "output": {"advice": ["ADVICE-" + n]}}
-              for n in (NICK, "Rachel", "Tara TypeSafe")]
+    picked = ["Rachel", "Tara TypeSafe", "Uncle Bob"]
+    calls = [{"role": "plan_selector", "output": {"impact": {"summary": "A small change.", "level": "low"},
+                                                  "experts": [{"name": n, "why": "fits"} for n in picked]}}]
+    calls += [{"role": "plan_expert", "label": n, "output": {"advice": ["ADVICE-" + n]}} for n in [NICK] + picked]
+    calls.append({"role": "plan_carl", "output": {"advice": ["ADVICE-Carl"]}})
     if questions:
         calls.append({"role": "plan_synthesis", "output": {"status": "needs_answers", "questions": questions}})
     calls += list(extra or [])
@@ -251,7 +253,7 @@ t0 = time.time()
 proj, origin, REPO = make_sandbox("proj", issues=range(1, 6))
 rc, out, err = call(["init", "--repo-root", str(proj), "--force", "--set", "provider=local",
                      "--set", "check.full=python3 check.py", "--set", "check.tests=python3 check.py {files}",
-                     "--set", "questions.trust=normal"])
+                     "--set", "questions.trust=normal", "--set", "questions.confirm_plan=false"])
 h.test_result("A: init through the CLI", rc == 0, out + err)
 rc, out, err = call(["doctor", "--repo-root", str(proj)])
 h.test_result("A: doctor passes", rc == 0 and "passed" in out, out + err)

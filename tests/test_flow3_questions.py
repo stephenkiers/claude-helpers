@@ -707,5 +707,127 @@ h.test_result("F5: at trust low an incomplete worker detail question is repaired
               "err=%r repairs=%d" % (err_wl, len(seen_wl)))
 
 
+# ---- rebuttal-round cards: _panel_missing relied_on checks, _render_card, _round_summary ----
+
+def panel_card(**over):
+    c = {"panel": True, "outcome": "The helper is reused.", "open_point": "Whether the helper grows.",
+         "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
+         "reasoning": {"why_this": "Ada's argument decided it.", "would_change_if": "the helper grows",
+                       "dissent": "Bob still thinks B is safer.",
+                       "relied_on": [{"expert": "Ada", "part": "argument", "option": "a"},
+                                     {"expert": "Bob", "part": "criticism", "option": "a"}]},
+         "experts": [{"who": "Ada", "favours": "a", "why": "simpler", "stance": "hold",
+                      "criticisms": [{"option": "b", "problem": "adds a file"}], "reply": "B is not safer."},
+                     {"who": "Bob", "favours": "b", "why": "safer", "stance": "hold",
+                      "criticisms": [{"option": "a", "problem": "couples modules"}]}]}
+    c.update(over)
+    return c
+
+
+def panel_mut(mutate):
+    c = panel_card()
+    mutate(c)
+    return questions._panel_missing(c)
+
+
+h.test_result("a complete rebuttal card has nothing missing", questions._panel_missing(panel_card()) == [],
+              repr(questions._panel_missing(panel_card())))
+h.test_result("relied_on naming an option not on the card is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"]["relied_on"][0].update(option="zz")))
+h.test_result("relied_on naming an unknown expert is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"]["relied_on"][0].update(expert="Zed")))
+h.test_result("relied_on citing an argument with an empty why is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][0].update(why="")))
+h.test_result("relied_on citing a criticism the expert did not make is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][1].update(criticisms=[])))
+h.test_result("relied_on citing a criticism with an empty problem is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][1]["criticisms"][0].update(problem=" ")))
+
+
+def cite_reply(c, with_reply):
+    c["reasoning"]["relied_on"][0] = {"expert": "Ada", "part": "reply", "option": ""}
+    if not with_reply:
+        c["experts"][0].pop("reply")
+
+
+h.test_result("relied_on citing a reply that is not there is missing",
+              "relied_on" in panel_mut(lambda c: cite_reply(c, False)))
+h.test_result("relied_on citing a reply that is there is accepted",
+              "relied_on" not in panel_mut(lambda c: cite_reply(c, True)))
+h.test_result("relied_on with no citation at all is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"].update(relied_on=[])))
+
+# _render_card: an absent expert gets its own line, with or without a stated reason.
+TICKET = {"issue": 5, "title": "T", "purpose": "P", "stage": "plan"}
+absent_card = {"id": "p1", "kind": "architecture", "ticket": TICKET, "decision": "D?", "why": "W",
+               "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
+               "reversible": True, "panel": True, "before": {}, "recommended": "a", "while_waiting": "ww",
+               "experts": [{"who": "Ada", "favours": "a", "why": "simpler", "stance": "absent", "absent_reason": "timed out"},
+                           {"who": "Bob", "favours": "b", "why": "safer", "stance": "absent"}]}
+text = "\n".join(questions._render_card(absent_card))
+h.test_result("an absent expert with a reason gets the reason on its line",
+              "- Ada favours `a` (did not answer the rebuttal round): simpler" in text
+              and "Did not reply to the second round of questions (its reply could not be used), so no criticisms are recorded" in text, text)
+h.test_result("an absent expert with no reason gets the plain absent line",
+              "Did not reply to the second round of questions, so no criticisms are recorded; the earlier view stands." in text, text)
+h.test_result("a card where nobody answered says so in the summary line",
+              "No rebuttal answers were recorded for this question" in text, text)
+
+# _round_summary: the no-answers message, and the moved/held/absent ordering.
+h.test_result("_round_summary with only absent experts gives the no-answers message",
+              questions._round_summary([{"who": "Ada", "stance": "absent"}]).startswith("No rebuttal answers were recorded"))
+h.test_result("_round_summary lists moved, then held, then absent",
+              questions._round_summary([{"who": "Ada", "favours": "a", "stance": "hold"},
+                                        {"who": "Bob", "favours": "b", "was": "a", "stance": "moved"},
+                                        {"who": "Cy", "stance": "absent"}])
+              == "After one rebuttal round: Bob moved from `a` to `b`; Ada holds `a`; Cy did not answer the round.")
+
+# ---- F13: _decide must_ask early return when must_ask=True with recommendation -----------
+# Test that _decide returns early without auto-deciding when must_ask=True and there's a recommendation
+ctx = make_ctx()
+q_with_must_ask = q("f13_q", "architecture", rec="a", must_ask=True)
+# When must_ask=True, even if recommended, _decide should not auto-decide
+script([{"role": "resolver", "label": "f13_q", "output": verdict("f13_q", "decides", "P-x", "a", "reuse wins")}])
+auto, human = questions.resolve(ctx, "plan", [q_with_must_ask])
+h.test_result("F13: must_ask=True with recommendation does not auto-decide",
+              auto.get("f13_q") is None and any(c.get("id") == "f13_q" for c in human),
+              repr((auto, [c.get("id") for c in human])))
+
+# ---- F3: strip_driver_fields helper test -----------------------------------------
+# Test the strip_driver_fields function that removes driver-owned fields from cards
+# The strip helper should be used consistently on _take, repair, and _audit_items paths
+strip_driver_fields = questions.strip_driver_fields
+
+# Create a test card with driver-owned fields that should be stripped
+test_card = {
+    "id": "test",
+    "decision": "Test decision",
+    "must_ask": True,
+    "panel": False,
+    "options": [{"id": "a", "label": "Option A"}],
+    "other_field": "should_remain"
+}
+
+stripped = strip_driver_fields(test_card)
+h.test_result("F3: strip_driver_fields removes must_ask field",
+              "must_ask" not in stripped and "decision" in stripped,
+              repr(stripped))
+h.test_result("F3: strip_driver_fields preserves non-driver fields",
+              stripped.get("other_field") == "should_remain",
+              repr(stripped))
+
+# ---- F10: Empty revise handling test --------------------------------------------------
+# Test that strip_driver_fields also handles the panel field correctly
+test_card_with_panel = {
+    "id": "test_panel",
+    "decision": "Test with panel",
+    "panel": True,  # Driver-owned field
+    "must_ask": False,
+    "open_point": "test"  # Non-driver field
+}
+stripped_panel = strip_driver_fields(test_card_with_panel)
+h.test_result("F10: strip_driver_fields also removes panel field if present",
+              "panel" not in stripped_panel and "open_point" in stripped_panel,
+              repr(stripped_panel))
 
 h.summarize_and_exit()

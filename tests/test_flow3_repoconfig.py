@@ -400,6 +400,18 @@ h.test_result("doctor --checks FAILS on a missing check.tests program, exit 127"
               not rep.ok and any(x.startswith("FAIL tests:") and "127" in x for x in rep.lines), "\n".join(rep.lines))
 
 
+# questions.confirm_plan
+h.test_result("questions.confirm_plan defaults to True",
+              repoconfig.parse("check: {full: x}\n").questions_confirm_plan is True)
+h.test_result("questions.confirm_plan parses false",
+              repoconfig.parse("check: {full: x}\nquestions:\n  confirm_plan: false\n").questions_confirm_plan is False)
+h.test_result("questions.confirm_plan must be a boolean",
+              raises(BASE_YAML + "questions:\n  confirm_plan: maybe\n", "questions.confirm_plan"))
+h.test_result("template round trip keeps questions.confirm_plan false",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}, "questions": {"confirm_plan": False}})).questions_confirm_plan is False)
+h.test_result("template writes confirm_plan true by default",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}})).questions_confirm_plan is True)
+
 # comments.trust_org_members
 h.test_result("comments.trust_org_members defaults to False",
               repoconfig.parse("check: {full: x}\n").comments_trust_org_members is False)

@@ -32,7 +32,7 @@ _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
-_QUESTION_KEYS = ("trust", "epic_answers")
+_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
@@ -122,6 +122,9 @@ class RepoConfig:
     questions_trust: Trust = "low"
     # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
     questions_epic_answers: EpicAnswers = "suggest"
+    # A plan that needed no answer from the human still stops once and asks whether to continue, with the
+    # decisions the plan made on its own shown beside it. False: such a plan goes straight on.
+    questions_confirm_plan: bool = True
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -308,6 +311,9 @@ def parse(text: str) -> RepoConfig:
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
     epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
+    confirm_plan: Any = qst.get("confirm_plan", True)
+    if not isinstance(confirm_plan, bool):
+        raise ConfigError("questions.confirm_plan: expected true or false")
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -354,6 +360,7 @@ def parse(text: str) -> RepoConfig:
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern,
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
+                      questions_confirm_plan=confirm_plan,
                       comments_trust_org_members=comments_trust)
 
 
@@ -579,6 +586,8 @@ def render(values: Dict[str, Any]) -> str:
               "  # In a fleet, an answer you gave to one ticket is reused for the same question in another:",
               "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
               "  epic_answers: %s" % _q(epic_value),
+              "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
+              "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
@@ -672,6 +681,27 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
                 notes.append("note check.max_concurrent is %d in flow.yaml but %d in %s; flow.yaml wins"
                              % (cfg_limit, repo_limit, repo_path))
     return notes
+
+
+_RETIRED_PRINCIPLE = "P-smallest-change"
+
+
+def _principle_migration_lines(repo_root: Path, principles_path: str) -> List[str]:
+    """
+    A WARN line when the repo's principles file still carries the retired `P-smallest-change` principle
+    (replaced by `P-sibling-fix`; see docs/v3/USING.md). Checks the in-repo file and the external one.
+    Never fails the doctor: the migration is a hand edit the human makes.
+    """
+    candidates = [repo_root / (principles_path or DEFAULT_PRINCIPLES), external_principles_file(repo_root)]
+    for path in candidates:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if _RETIRED_PRINCIPLE in text:
+            return ["WARN principles: %s still has `%s`. Replace it by hand with `P-sibling-fix` (see the "
+                    "principle migration note in docs/v3/USING.md)." % (path, _RETIRED_PRINCIPLE)]
+    return []
 
 
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
@@ -797,6 +827,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     elif ok:
         lines.append("ok   merge: squash with the head commit pinned, through the %s provider" % cfg.provider)
     if ok:
+        lines += _principle_migration_lines(repo_root, cfg.principles)
         lines.append("ok   worktree: removed")
         record = {"config_hash": config_hash(repo_root), "base_sha": base_sha, "ts": time.time()}
         atomic_write_text(_doctor_file(repo_root), json.dumps(record, indent=1) + "\n")

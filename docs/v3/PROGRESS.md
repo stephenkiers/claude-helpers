@@ -425,6 +425,78 @@ If this session restarts: read this file first, then continue from the first uni
     superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
     tickets that may be past that step.
 
+55. **Plan questions get a rebuttal round between synthesis and resolution (2026-12-02, from the human).**
+    Four answers to the design questions, then the human's direction on what a card shows. (a) Narrow:
+    the round runs only on split questions, not on every question. (b) All-synthesis: it runs on every
+    synthesis batch, not just the first. (c) Per-expert: each seated expert with a view on a split
+    question gets one `plan_rebuttal` call covering all its split questions, not one call per question.
+    (d) Before-resolve: the round runs before the resolver sees the question. The round itself: experts
+    stay isolated in pass 1; whether a question is split is decided mechanically from the `expert_views`
+    `favours` values (different option ids, or a value that matches no option); then one synthesis resume
+    (`synthesis-panel`) takes the replies. Agreement never settles a question, and the resolver order and
+    decision 48 are unchanged. Cost bound: at most `MAX_REBUTTAL_CALLS = (MAX_EXPERTS + 2) * MAX_QUESTION_ROUNDS`
+    rebuttal calls per plan stage, and never on auditor questions. Visible: the plan step report has a
+    "Rebuttal rounds" section (questions split and unanimous, calls made and skipped, turns, cost, who
+    moved), and each round writes a journal line. Reuse: results are saved by question id and reused on
+    re-entry, so a resumed stage does not repeat paid calls. The human's direction, binding on the card:
+    each expert's own argument and its criticisms of the options it rejected are shown on the card, and the
+    recommendation cites which of them it relied on. The driver derives hold/moved from the expert's favoured
+    option before and after the round; the expert's own stance word is advisory. Auditor questions are
+    excluded because the round is called only from the synthesis path (`_deliberate`), never from the audit
+    path. Skips: an expert who is not in the plan roster is now a skip, not a failed call, so it is not charged
+    (before this change it was charged as "not answered"). Every skip reason starts with `skipped:` and is
+    uncharged: the roster, the call cap and a prompt build failure. A stop that is not a call limit or a runner
+    failure is not recorded as a failure, so a resume calls that expert again. Pattern: blind-first, two-pass
+    (ADR 0002).
+
+56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
+    audits found one pattern: experts raised the right things and the plan buried them (questions settled
+    silently, advice turned into a non-goal, findings deferred and never filed). What changed in the plan
+    stage: (a) `plan_router` is replaced by `plan_selector`, which states the ticket's impact first and
+    seats every expert with a strong voice, with no instruction to prefer fewer; floor three, ceiling
+    seven domain experts, Nick and Carl outside the count; the seating and each reason are saved and
+    shown. (b) Contrarian Carl has a real seat again: one `plan_carl` call on opus after the others, with
+    all of their advice. (c) The seed principle `P-smallest-change` is replaced by `P-sibling-fix`:
+    "Fix the same bug in a sibling in the same change. Anything wider is a question for the human.
+    Experts never decide scope themselves." Existing principles files are not rewritten. (d) Each finding
+    wider than the ticket is a driver-built card (fix here, file it, leave it) that nothing but the human
+    may answer; "file it" makes the driver file the issue at once. (e) Cards say who backs the
+    recommendation and who is against it, computed from the experts' favoured options. (f) "Who advised,
+    and why", "Decided without you" and "Worth a look" are always written above the cards and in the step
+    record; the driver itself lists any expert question the synthesis neither asked nor settled, with no
+    extra model call. (g) A plan with no question for the human still stops once and asks whether to
+    continue (`questions.confirm_plan`, default true; single-ticket flow, a fleet may group these later).
+    Not restored yet, said plainly: Nick gets the in-flight snapshot but not his three Haiku scouts;
+    Precedent Pat is not wired in (cards still show earlier decisions from the decision log); the review
+    stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
+    pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
+
+57. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
+    The second half of decision 56. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
+    Nick get a full reviewer call in every first round; the two the index marks haiku run on a new role
+    `reviewer_mech`. Nick gets the in-flight snapshot. (b) Contrarian Carl runs after the others
+    (`review_carl`, opus, the same tier as the plan's `plan_carl`: one rule for Carl in both stages, since he
+    makes one judgment call per stage), sees their findings, adds his own and disputes
+    the ones he thinks are wrong. The verifier is the second pass and rules on his findings too. (c) No
+    silent deferral: every deferred or untriaged finding is a driver-built card (fix, file it, leave) that
+    only the human answers, except kind `non_goal`. "File it" files the issue through the same code the plan
+    stage uses. Cap of eight cards a round, worst first, the rest marked as not asked. (d) The fixer prompts
+    no longer say "smallest change": fix in full, and fix the same mistake in a sibling place in the same
+    files. (e) The PR text is told the counts across all rounds, is forbidden to claim nothing remains, and
+    the driver appends its own list of every finding the change does not fix. Known gaps: a re-ship does
+    not rewrite the body of a pull request that already exists; a small follow-up round keeps only Sage,
+    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 58.) Cost: three more reviewer calls and one Carl call per first
+    round, and more cards.
+58. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
+    triage sees the plan's non-goals numbered (`N1`, `N2`, ...) and a `non_goal` deferral must give that
+    number in `non_goal`. `_check_non_goals` accepts it only when the number is in the plan and puts the
+    non-goal's own words in the reason; otherwise the item becomes `not_worth_it` and gets a card. (b) Plan:
+    a `settled` entry with basis `principle` must name, in `evidence`, the id of a principle in the
+    principles file. One that does not is listed under Worth a look, so the human sees it before the work
+    starts. Both checks are plain Python. Known gap: the driver checks that the label points at something
+    real, not that the non-goal or principle truly covers the finding; the quoted words are there so the
+    human can judge that.
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |
