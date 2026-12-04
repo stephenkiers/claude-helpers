@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
-from scripts.flow3 import principles, questions
+from scripts.flow3 import principles, questions, watch
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
 from scripts.flow3.gitops import GitError
@@ -136,6 +136,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", default="")
     _common(p)
 
+    p = sub.add_parser("wait", help="block until a flow needs you, has stopped, or cannot move")
+    p.add_argument("issue", type=int)
+    p.add_argument("--timeout", type=float, default=watch.WAIT_TIMEOUT_SECS, help="seconds to wait (default 540)")
+    p.add_argument("--grace", type=float, default=watch.WAIT_GRACE_SECS,
+                   help="seconds to wait for the flow's state to settle (default 30)")
+    p.add_argument("--json", action="store_true")
+    _common(p)
     p = sub.add_parser("stop-screen", help="show why a flow stopped")
     p.add_argument("issue", type=int)
     _common(p)
@@ -240,8 +247,8 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
 def _detach(flow: FlowDir, args: List[str]) -> int:
     pid = fleet_mod.launch_detached(["drive", str(flow.get("repo")), str(flow.get("issue"))] + args,
                                     flow.path / "driver.log")
-    print("%s: running in the background (pid %d). Log: %s. `%s status` shows progress."
-          % (flow.name, pid, flow.path / "driver.log", DRIVER))
+    print("%s: running in the background (pid %d). Log: %s. `%s status` shows progress. Watch it: `%s wait %s`."
+          % (flow.name, pid, flow.path / "driver.log", DRIVER, DRIVER, flow.get("issue")))
     return 0
 
 
@@ -752,6 +759,21 @@ def cmd_fleet(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     raise CliError("fleet needs a subcommand: start, status, board, rule, rulings or supervise")
 
 
+def cmd_wait(args: Any) -> int:
+    flow = _find(args, args.issue)
+    what = watch.wait_flow(flow, timeout=args.timeout, grace=args.grace)
+    text = watch.render(flow, what)
+    if args.json:
+        state = flow.flow_state()
+        out = {"verdict": what, "flow": flow.name, "issue": flow.get("issue"), "status": state.status,
+               "stage": state.stage, "text": text}
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        print("FLOW %s" % what)
+        print(text.rstrip("\n"))
+    return 0
+
+
 def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = FlowDir.find(args.repo, args.issue)
     if flow is None:
@@ -803,6 +825,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_overrule(args)
         if cmd == "abandon":
             return cmd_abandon(args)
+        if cmd == "wait":
+            return cmd_wait(args)
         if cmd == "stop-screen":
             print(record.stop_screen(_find(args, args.issue)))
             return 0
