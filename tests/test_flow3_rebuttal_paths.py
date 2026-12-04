@@ -339,11 +339,27 @@ h.test_result("attempts: a call stopped on every attempt is recorded as its call
 h.test_result("attempts: Bob was called on each attempt, not more", calls.count("rebuttal:Bob") == 2, repr(calls))
 h.test_result("attempts: the counted attempts are the cap",
               rnd.get("attempts") == {"Bob": plan.MAX_RESUMABLE_ATTEMPTS}, repr(rnd.get("attempts")))
-h.test_result("attempts: a stop that never ran is not counted",
-              plan._counts_as_attempt(ran_stop("environment", turns=0)) is False)
+h.test_result("attempts: a resumable stop of a call that used no turns is counted",
+              plan._counts_as_attempt(ran_stop("environment", turns=0)) is True)
 h.test_result("attempts: a stop of a call that ran is counted", plan._counts_as_attempt(ran_stop("environment")) is True)
 h.test_result("attempts: a usage-limit stop is never counted, even after turns",
               plan._counts_as_attempt(ran_stop("limit")) is False)
+
+# Zero-turn stops (a runner or environment failure at launch, or a killed process) are counted and capped too: two in
+# a row end with the expert recorded as its call failing, and the round goes on. Nothing waits on the run.
+qq, dd, rbk, rnd = new_round()
+calls = []
+zero_script = {"rebuttal:Bob": [ran_stop("runner", turns=0), ran_stop("runner", turns=0)]}
+first = run_round(dd, rnd, qq, zero_script, calls)
+second = run_round(dd, rnd, qq, zero_script, calls)
+h.test_result("zero turns: the first resumable stop of a call that used no turns stops the stage",
+              first is not None and first.cls == "runner", repr(first))
+h.test_result("zero turns: two such stops in a row end with the expert failed as its call, and the round goes on",
+              second is None and rnd["failed"].get("Bob") == ABSENT_CALL and rnd["complete"] is True,
+              repr((second, rnd["failed"])))
+h.test_result("zero turns: the expert was called once per attempt, and the cap is the counted attempts",
+              calls.count("rebuttal:Bob") == 2 and rnd.get("attempts") == {"Bob": plan.MAX_RESUMABLE_ATTEMPTS},
+              repr((calls, rnd.get("attempts"))))
 
 # The decision is typed, not worded: a stop whose text reads like a usage limit but is not typed resumable is final.
 qq, dd, rbk, rnd = new_round()
@@ -460,6 +476,14 @@ h.test_result("legacy: the card reads the old reasons in plain words",
 h.test_result("legacy: the report counts the old skips as skipped",
               "- calls made: 1; skipped: 3; not answering: 1" in plan._rebuttal_text(legacy_rb),
               plan._rebuttal_text(legacy_rb))
+h.test_result("legacy: a 'skipped:' prompt-build reason maps to the prompt code",
+              plan._absent_code("skipped: the template is missing") == ABSENT_PROMPT)
+h.test_result("legacy: 'skipped: could not capture context' maps to the prompt code",
+              plan._absent_code("skipped: could not capture context") == ABSENT_PROMPT)
+h.test_result("legacy: a skip text that only contains 'cap' as part of a word is not the cap code",
+              plan._absent_code("skipped: capacity planning") == ABSENT_PROMPT)
+h.test_result("legacy: a text that does not start with 'skipped:' is a failed call",
+              plan._absent_code("rebuttal call cap reached") == ABSENT_CALL)
 
 # ---- run() normalises a saved round on load, before any other step reads it -------------------
 class _LoadStop(Exception):

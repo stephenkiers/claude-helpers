@@ -25,8 +25,8 @@ from scripts.flow3 import comments as issue_comments, config, heal, principles, 
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
-                                 ABSENT_ROSTER, ABSENT_SKIPS, ABSENT_TEXT, Answer, CallResult, CallSpec, FlowStop,
-                                 StageResult, absent_text)
+                                 ABSENT_ROSTER, ABSENT_SKIPS, ABSENT_TEXT, AbsentCode, Answer, CallResult, CallSpec,
+                                 FlowStop, StageResult, absent_text)
 
 MIN_EXPERTS = 3
 MAX_EXPERTS = 5
@@ -36,8 +36,9 @@ READ_ONLY = ("Read", "Grep", "Glob")
 MAX_QUESTION_ROUNDS = 2
 # Rebuttal calls per plan: one call per seated expert per synthesis batch.
 MAX_REBUTTAL_CALLS: int = MAX_EXPERTS * MAX_QUESTION_ROUNDS
-# A resumable stop lets the expert be called again on resume. A stop counts as an attempt only when that expert's
-# own call ran and was stopped; a stop about the whole run (RUN_LEVEL_CLASSES) never counts. MAX_RESUMABLE_ATTEMPTS
+# A resumable stop lets the expert be called again on resume. Every resumable stop of an expert's call counts as an
+# attempt, whether or not the call used any turns, except a stop about the whole run (RUN_LEVEL_CLASSES). That way a
+# failure that repeats at launch (a broken runner, a bad environment) cannot stall the stage. MAX_RESUMABLE_ATTEMPTS
 # counts attempts, not retries: the first counted stop is retried once, and the second ends that expert as not
 # answering, so a call that keeps being cut off cannot stall the stage. Why 2: 1 would end an expert at its first
 # interruption, and each retry costs one more call, so 2 gives one retry and caps the cost of a call that keeps failing.
@@ -588,31 +589,42 @@ def _saved_for(rb: Dict[str, Any], q: Dict[str, Any]) -> Optional[Dict[str, Any]
     return None
 
 
-def _is_skip(code: str) -> bool:
+def _is_skip(code: AbsentCode) -> bool:
     """True when an absence code is a skip: no call was made for that expert (types.ABSENT_SKIPS)."""
-    return str(code) in ABSENT_SKIPS
+    return code in ABSENT_SKIPS
 
 
 def _counts_as_attempt(exc: FlowStop) -> bool:
-    """True when a resumable stop uses up one of the expert's attempts: its call ran (turns used) and it is not about the run."""
-    return int(getattr(exc, "turns", 0) or 0) > 0 and exc.cls not in RUN_LEVEL_CLASSES
+    """
+    True when a resumable stop uses up one of the expert's attempts. Every resumable stop counts, whether or not the
+    call used any turns, except a stop about the run (RUN_LEVEL_CLASSES, typed by `cls`): that never counts.
+    """
+    return exc.cls not in RUN_LEVEL_CLASSES
 
 
-def _absent_code(value: Any) -> str:
+# Legacy free-text reasons (saves from before absence codes) that name a skip, mapped exactly. These are the strings
+# the old code wrote. Any other 'skipped: ...' text was a prompt-build failure (ABSENT_PROMPT), and any text that does
+# not start with 'skipped:' was a failed call (ABSENT_CALL). Matching is exact: no substring guesses.
+LEGACY_SKIP_TEXT: Dict[str, AbsentCode] = {
+    "skipped: rebuttal call cap reached": ABSENT_CAP,
+    "skipped: not in the plan roster": ABSENT_ROSTER,
+}
+
+
+def _absent_code(value: Any) -> AbsentCode:
     """
     The absence code for a stored `failed` value. A code stays as it is. A saved free-text reason from before codes
-    existed maps as: 'skipped:' text naming the roster, the cap or neither becomes the roster, cap or prompt skip;
-    any other text was a failed call.
+    existed maps as follows: an exact legacy skip text from LEGACY_SKIP_TEXT maps to its code; any other text that
+    starts with 'skipped:' (for example 'skipped: could not capture context') maps to ABSENT_PROMPT; any other text
+    was a failed call and maps to ABSENT_CALL.
     """
     text = str(value)
-    if text in ABSENT_TEXT:
-        return text
-    low = text.lower()
-    if low.startswith("skipped:"):
-        if "roster" in low:
-            return ABSENT_ROSTER
-        if "cap" in low:
-            return ABSENT_CAP
+    for code in ABSENT_TEXT:
+        if text == code:
+            return code
+    if text in LEGACY_SKIP_TEXT:
+        return LEGACY_SKIP_TEXT[text]
+    if text.startswith("skipped:"):
         return ABSENT_PROMPT
     return ABSENT_CALL
 
@@ -624,10 +636,11 @@ def _normalise_rounds(rb: Dict[str, Any]) -> bool:
         failed = r.get("failed") if isinstance(r, dict) else None
         if not isinstance(failed, dict):
             continue
-        for name, value in list(failed.items()):
+        typed: Dict[str, AbsentCode] = failed
+        for name, value in list(typed.items()):
             code = _absent_code(value)
             if code != value:
-                failed[name] = code
+                typed[name] = code
                 changed = True
     return changed
 
@@ -759,16 +772,20 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                         rnd["turns"] += int(getattr(exc, "turns", 0) or 0)
                         rnd["cost_usd"] += float(getattr(exc, "cost_usd", 0.0) or 0.0)
                         if exc.resumable:
-                            # The run was cut short, not this call. The expert stays in `sent` (charged once) and is
-                            # called again on resume, so its side of the argument can still reach the card. Only a stop
-                            # where this expert's call ran (turns used) and is not about the run counts as an attempt;
-                            # after MAX_RESUMABLE_ATTEMPTS counted stops it is recorded as not answering.
+                            # The expert stays in `sent` (charged once) and is called again on resume, so its side of
+                            # the argument can still reach the card. Every resumable stop of this call counts as an
+                            # attempt except a run-level one (_counts_as_attempt); after MAX_RESUMABLE_ATTEMPTS counted
+                            # stops the expert is recorded as not answering and the round goes on.
                             if _counts_as_attempt(exc):
                                 attempts[name] = attempts.get(name, 0) + 1
-                                record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s), attempt %d "
-                                               "of %d." % (number, name, exc.cls, attempts[name], MAX_RESUMABLE_ATTEMPTS))
+                                record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s) before it gave a "
+                                               "reply, attempt %d of %d." % (number, name, exc.cls, attempts[name],
+                                                                             MAX_RESUMABLE_ATTEMPTS))
                                 if attempts[name] >= MAX_RESUMABLE_ATTEMPTS:
                                     rnd["failed"][name] = ABSENT_CALL
+                                    record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped on every attempt "
+                                                   "(%d); recorded as not answering, and the round goes on."
+                                                   % (number, name, attempts[name]))
                             else:
                                 record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s) for the run; "
                                                "no attempt counted." % (number, name, exc.cls))
