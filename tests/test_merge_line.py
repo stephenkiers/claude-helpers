@@ -25,7 +25,6 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.workflow import merge_line  # noqa: E402
 from scripts.workflow.merge_line import (  # noqa: E402
     HELD_ENV, LineReentry, LineTimeout, hold, record_base_verified, state_dir_for)
 

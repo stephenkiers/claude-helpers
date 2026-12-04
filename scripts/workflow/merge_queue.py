@@ -35,7 +35,6 @@ from . import check_queue, git
 from .checks import full_record_seen_for_tree
 from .gate_reuse import GateReuse, Miss, MissReason, Reuse, decide_gate_reuse, effective_gate_timeout
 from .git import abs_git_common_dir
-from .merge_line import Ticket
 from . import merge_line
 
 
