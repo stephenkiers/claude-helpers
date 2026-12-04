@@ -606,6 +606,11 @@ def _propose(ctx: Ctx, stage: str, q: Dict[str, Any], sources: Optional[Sources]
     return proposal, ""
 
 
+def _proposal_decision(text: str) -> str:
+    """The decision text of a proposal card for a fact question. Its addendum key hashes this text."""
+    return "Proposed answer for: %s" % text
+
+
 def _fact_card_question(stage: str, q: Dict[str, Any], sources: Optional[Sources], proposed: bool) -> Dict[str, Any]:
     """The question as it goes on a proposal card (proposed) or a degraded card (no proposal)."""
     decision = str(q.get("question") or "")
@@ -620,7 +625,7 @@ def _fact_card_question(stage: str, q: Dict[str, Any], sources: Optional[Sources
                     "consequence": "You say what to change; the proposal is used with your changes."},
                    dict(third)]
         recommended = "accept"
-        decision = "Proposed answer for: %s" % decision
+        decision = _proposal_decision(decision)
     else:
         options = [{"id": "provide", "label": "Give the value", "needs_text": True,
                     "consequence": ("You give the exact names, types or wording to use, and that is used "
@@ -694,7 +699,8 @@ def _addendum_key(stage: str, card: Dict[str, Any]) -> str:
 
     - stage is the flow stage that asked the question.
     - question id is the card's id (qid).
-    - digest is the first 10 hex characters of the sha1 of the card's decision text.
+    - digest is the first 10 hex characters of the sha1 of the card's decision text: the question text for
+      a fact card, and 'Proposed answer for: <question>' for a proposal card.
     - unit is the owning unit, or '' for a card with no unit, so the key then ends in ':'.
 
     A missing unit and a unit of '' give the same key. The key no longer means 'stage:question'.
@@ -703,6 +709,19 @@ def _addendum_key(stage: str, card: Dict[str, Any]) -> str:
     qid = str(card.get("id") or "")
     return "%s:%s:%s:%s" % (stage, qid, _question_digest(str(card.get("decision") or "")),
                             str(card.get("unit") or ""))
+
+
+def _fact_addendum_cards(stage: str, q: Dict[str, Any], owner: Optional[Owner]) -> List[Dict[str, Any]]:
+    """
+    The stub cards whose addendum keys a fact question can have: the plain form (its question text, as a
+    settled fact's card has it) and the proposal form (as an accepted proposal card has it). Used to
+    drop either addendum on re-entry, so the key rule lives in _addendum_key and _proposal_decision only.
+    """
+    unit = str((owner or {}).get("unit") or "")
+    plain = str(q.get("question") or "")
+    qid = str(q.get("id") or "")
+    return [{"id": qid, "decision": plain, "unit": unit},
+            {"id": qid, "decision": _proposal_decision(plain), "unit": unit}]
 
 
 def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> None:
@@ -1079,22 +1098,22 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     for o in waiting:
         if o.proposal is not None:
             ctx.flow.event("proposal_shown", stage=stage, question=str(o.question["id"]))
-    # The plan is written before the batch on purpose: a crash between the two never loses an accepted
-    # shape. On re-entry each fact card's addendum is replaced by its key when it amends again, and removed
-    # when it does not (a fact no longer settled from the ticket or plan, or a human answer that is not an
-    # amend). A question reworded between runs gets a new key, so its old addendum is not removed (a known
-    # limit).
+    # The plan is written before the batch. Amends are keyed and idempotent, so a repeat writes the same
+    # addendum. Drops are worked out again from the scout on a re-run, so a crash between the plan write
+    # and the batch save converges on the next run. On re-entry each fact card's addendum is replaced by
+    # its key when it amends again, and removed when it does not. A question reworded between runs gets a
+    # new key, so its old addendum is not removed (a known limit: the key hashes the decision text, the old
+    # text is kept nowhere once the question changes, so the old key cannot be rebuilt).
     if propose:
         amended = {_addendum_key(stage, card) for card, _ in amendments}
-        for q, o in zip(questions, outcomes):
+        for q in questions:
             if q.get("kind") != "fact":
                 continue
-            # The key is the one the card had when the fact was settled: the original question's text,
-            # not the "Proposed answer for: ..." text of a proposal card.
-            card = {"id": str(q.get("id") or ""), "decision": str(q.get("question") or ""),
-                    "unit": str((owner or {}).get("unit") or "")}
-            if _addendum_key(stage, card) not in amended:
-                drop_plan_addendum(ctx, stage, card)
+            # The drop covers both the settled-fact key and the key an accepted proposal card wrote
+            # through apply_reply ("Proposed answer for: ...").
+            for card in _fact_addendum_cards(stage, q, owner):
+                if _addendum_key(stage, card) not in amended:
+                    drop_plan_addendum(ctx, stage, card)
     for card, answer in amendments:
         amend_plan_interfaces(ctx, stage, card, answer)
     if human_cards:
@@ -1328,10 +1347,13 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for d in directions:
         voice.say(flow, d, source="reply")
         record.journal(flow, "Direction from you: %s" % d)
-    # The plan is written before the batch on purpose: a crash between the two never loses an accepted
-    # shape. On re-entry each fact card's addendum is replaced by its key when it amends again, and removed
-    # when it does not (the human chose leave_untested or revisit_plan, or the fact is not settled). A
-    # question reworded between runs gets a new key, so its old addendum is not removed (a known limit).
+    # The plan is written before the batch. Amends are keyed and idempotent, so a repeat writes the same
+    # addendum. Drops are worked out again from the scout on a re-run, so a crash between the plan write
+    # and the batch save converges on the next run. On re-entry each fact card's addendum is replaced by
+    # its key when it amends again, and removed when it does not (the human chose leave_untested or
+    # revisit_plan, or the fact is not settled). A question reworded between runs gets a new key, so its
+    # old addendum is not removed (a known limit: the key hashes the decision text, the old text is kept
+    # nowhere once the question changes, so the old key cannot be rebuilt).
     for cid, p in placed.items():
         card = cards[cid]
         if card.get("from_fact") and p["option_id"] not in _AMEND_OPTIONS:
