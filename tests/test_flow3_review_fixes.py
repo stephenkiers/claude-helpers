@@ -213,7 +213,7 @@ h.test_result("re-answering the same card replaces its addendum, not the other u
 # ---- an unquoted or wrong ticket tag is downgraded to a guess ------------------------------------
 
 ctx = make_ctx()
-checked = questions.Sources(body=BODY, comments="", plan="", readable=True, truncated=False)
+checked = questions.Sources(body=BODY, comments="", plan="", digest_plan="", readable=True, truncated=False)
 out = questions._propose_parts("Q1", {"parts": [
     {"name": "good", "value": "5", "source": "ticket", "quote": QUOTE},
     {"name": "bad", "value": "9", "source": "ticket", "quote": "The retry limit is 9 attempts"},
