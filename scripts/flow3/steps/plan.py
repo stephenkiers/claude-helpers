@@ -263,6 +263,7 @@ def _in_flight(ctx: Ctx, d: Dict[str, Any]) -> str:
     """
     The snapshot of the repo's in-flight work (open issues, pull requests) for North Star Nick, made once by
     the same script the older review flow feeds him with. A failure is not a stop: Nick is told he is blind.
+    For non-github providers or when the script is missing, a NORTH STAR BLIND notice is journaled.
     """
     if "in_flight" in d:
         return str(d["in_flight"])
@@ -283,6 +284,9 @@ def _in_flight(ctx: Ctx, d: Dict[str, Any]) -> str:
         except (OSError, subprocess.TimeoutExpired) as exc:
             text = ("NORTH STAR BLIND: the snapshot of in-flight work could not be made (%s). Say so in your "
                     "advice." % exc)
+    else:
+        text = "NORTH STAR BLIND: the snapshot of in-flight work could not be made (not a GitHub repo or snapshot script not found). Say so in your advice."
+        record.journal(ctx.flow, text)
     d["in_flight"] = text
     return text
 
@@ -381,12 +385,20 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
     covered: List[str] = d.setdefault("covered", [])
     for q in syn.get("questions") or []:
         if isinstance(q, dict):
-            q.pop("must_ask", None)  # the driver owns `must_ask`; a model's value is not trusted
+            q = questions.strip_driver_fields(q)
             covered.extend(str(i) for i in [q.get("id")] + list(q.get("from") or []))
     beyond: Dict[str, Any] = d.setdefault("beyond", {})
     for b in syn.get("beyond_ticket") or []:
-        if isinstance(b, dict) and str(b.get("id") or "") and str(b["id"]) not in (d.get("beyond_asked") or []):
-            beyond[str(b["id"])] = b
+        if isinstance(b, dict) and str(b.get("id") or ""):
+            # Driver owns beyond ids: re-id on collision to ensure uniqueness across runs.
+            bid = str(b["id"])
+            if bid in beyond or bid in (d.get("beyond_asked") or []):
+                # Collision: generate a unique driver-owned id by appending a counter.
+                counter = 1
+                while "%s-%d" % (bid, counter) in beyond:
+                    counter += 1
+                bid = "%s-%d" % (bid, counter)
+            beyond[bid] = b
     d["syn"] = syn
     d["session"] = result.session_id or d.get("session")
     d["directions_seen"] = len(ctx.flow.get("directions") or [])
@@ -412,12 +424,12 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
     Keep the draft plan the synthesis returned beside its questions, when the answers change nothing in
     it. The draft is written on the recommended option of every question, so it stands only if every
     question was answered with exactly that option, no human added words of their own, and no direction
-    arrived since the draft was written. Then the
-    second synthesis call (the most expensive call of a small ticket) is not made. Anything else returns
-    False and the caller resumes the synthesis with the answers, as before.
+    arrived since the draft was written. Beyond-ticket cards are not counted: they are always asked fresh.
+    Then the second synthesis call (the most expensive call of a small ticket) is not made. Anything else
+    returns False and the caller resumes the synthesis with the answers, as before.
     """
     syn = d.get("syn") or {}
-    qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)] + list(d.get("batch_extra") or [])
+    qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
     if not isinstance(syn.get("plan"), dict) or not qs:
         return False
     if len(ctx.flow.get("directions") or []) != d.get("directions_seen"):
@@ -492,8 +504,7 @@ def _settle(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], tag: str, sou
                     _store_final(d["rebuttal"], orig, r)
                     _save(ctx, d)
             else:
-                r = dict(r)
-                r.pop("panel", None)  # the driver owns `panel`
+                r = questions.strip_driver_fields(r)
             fixed.append(r)
         return fixed
 
@@ -727,19 +738,11 @@ def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]],
             continue
         option_ids = {str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict)}
         crits: List[Dict[str, Any]] = []
-        for c in pos.get("criticisms") or []:
-            if not isinstance(c, dict):
-                if dropped is not None:
-                    dropped.append("a criticism on %s that is not an object" % pos.get("question_id"))
-                continue
-            option, problem = c.get("option"), c.get("problem")
-            if not (isinstance(option, str) and isinstance(problem, str)):
-                if dropped is not None:
-                    dropped.append("a criticism on %s with a non-text option or problem" % pos.get("question_id"))
-                continue
-            if option not in option_ids or option == fav:
-                continue
-            crits.append({"option": option, "problem": problem})
+        normalized = questions.normalise_criticisms(q, pos.get("criticisms") or [])
+        for c in normalized:
+            option = c.get("option", "")
+            if option and option in option_ids and option != fav:
+                crits.append(c)
         reply = pos.get("reply_to_strongest")
         if reply is not None and not isinstance(reply, str) and dropped is not None:
             dropped.append("a non-text reply on %s" % pos.get("question_id"))
@@ -1010,8 +1013,8 @@ def _beyond_question(bid: str, b: Dict[str, Any]) -> Dict[str, Any]:
         "options": [
             {"id": "fix_here", "label": "Fix it in this ticket", "consequence": cost},
             {"id": "file_it", "label": "File it as its own issue",
-             "consequence": "This ticket stays as scoped. The driver files a new issue titled \"%s\" as soon as "
-                            "you answer, so it is not lost. Until that issue is done: %s" % (title, leave)},
+             "consequence": "This ticket stays as scoped. The driver will try to file a new issue titled \"%s\"; if "
+                            "filing fails, the draft is kept and you can file it by hand. Until that issue is done: %s" % (title, leave)},
             {"id": "leave_it", "label": "Leave it",
              "consequence": "Nothing is changed and nothing is filed. %s" % leave},
         ],
@@ -1026,12 +1029,21 @@ def _beyond_question(bid: str, b: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _beyond_pending(d: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Cards for the wider findings not yet put to the human, up to MAX_BEYOND_CARDS over the whole plan."""
+    """Cards for the wider findings not yet put to the human, up to MAX_BEYOND_CARDS over the whole plan.
+    Prioritizes by severity (worst first). Findings that exceed the cap are listed under "Worth a look"."""
     asked = list(d.get("beyond_asked") or [])
-    out: List[Dict[str, Any]] = []
+    pending = []
     for bid, b in (d.get("beyond") or {}).items():
-        if bid in asked or b.get("same_bug_sibling") or len(asked) + len(out) >= MAX_BEYOND_CARDS:
-            continue
+        if bid not in asked and not b.get("same_bug_sibling"):
+            # Sort by severity (critical > high > medium > low), then by id for stability.
+            severity = str(b.get("severity") or "").lower()
+            priority = _PRIORITY.get(severity, 999)
+            pending.append((priority, bid, b))
+    pending.sort()
+    out: List[Dict[str, Any]] = []
+    for _, bid, b in pending:
+        if len(asked) + len(out) >= MAX_BEYOND_CARDS:
+            break
         out.append(_beyond_question(bid, b))
     return out
 
@@ -1043,10 +1055,10 @@ def _apply_beyond(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> No
         a = answers.get("beyond-%s" % bid)
         if a is None or bid in outcomes:
             continue
-        outcomes[bid] = {"choice": a.option_id, "text": a.text, "reason": a.reason}
-        _save(ctx, d)
         if a.option_id == "file_it":
             _file_followup(ctx, d, bid, b)
+        outcomes[bid] = {"choice": a.option_id, "text": a.text, "reason": a.reason}
+        _save(ctx, d)
 
 
 def _file_followup(ctx: Ctx, d: Dict[str, Any], bid: str, b: Dict[str, Any]) -> None:
@@ -1054,12 +1066,16 @@ def _file_followup(ctx: Ctx, d: Dict[str, Any], bid: str, b: Dict[str, Any]) -> 
     filed: Dict[str, Any] = d.setdefault("filed", {})
     if bid in filed:
         return
+    # Record the intent first, before the effect, so a crash does not lose the finding.
     finding = str(b.get("finding") or "").strip()
     title = str(b.get("issue_title") or "").strip() or finding[:80]
+    filed[bid] = {"intent": "file", "title": title}
+    _save(ctx, d)
     body = "%s\n\nFound while planning #%s%s. Raised by %s. Filed because the human chose to track it separately." % (
         str(b.get("issue_body") or "").strip() or finding, ctx.issue,
         " (%s)" % b["where"] if b.get("where") else "", _names(b.get("raised_by")) or "the planning panel")
-    filed[bid] = common.file_issue(ctx, bid, title, body, "a finding beyond the ticket")
+    result = common.file_issue(ctx, bid, title, body, "a finding beyond the ticket")
+    filed[bid] = result
     _save(ctx, d)
 
 
@@ -1206,8 +1222,8 @@ def _run_audit(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
 def _audit_items(audit: Dict[str, Any]) -> Tuple[List[str], List[Dict[str, Any]]]:
     """(plan gaps as text, questions to resolve). An unasked-question gap with no card goes back as a gap."""
     gaps = [g for g in audit.get("gaps") or [] if isinstance(g, dict)]
-    # The auditor never gets a rebuttal round, and `panel` is the driver's to set, so it is stripped here.
-    qs = [{k: v for k, v in q.items() if k != "panel"} for q in audit.get("questions") or [] if isinstance(q, dict)]
+    # The auditor never gets a rebuttal round, and driver-owned fields are stripped here.
+    qs = [questions.strip_driver_fields(q) for q in audit.get("questions") or [] if isinstance(q, dict)]
     texts = [str(g.get("text")) for g in gaps if g.get("kind") == "plan_gap"]
     if not qs:
         texts += ["Decision nobody made (ask it as a question): %s" % g.get("text")
@@ -1392,14 +1408,18 @@ def run(ctx: Ctx) -> StageResult:
                     _save(ctx, d)
                 elif words or spoke:
                     d["confirm_revisions"] = int(d.get("confirm_revisions") or 0) + 1
+                    d["q_rounds"] = 0  # Reset question rounds on revisions, so stale verdicts don't carry over.
                     d["validation_sent"] = False
                     record.journal(ctx.flow, "Plan: you asked for a change before the work starts; the plan is revised "
                                              "with your words and shown to you again.")
                     _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers))
                 else:
                     # "Change something first" with no words: there is nothing to revise with, so the card is shown again.
-                    record.journal(ctx.flow, "Plan: you chose to change something but said nothing to change, so the "
-                                             "question is asked again.")
+                    d["confirm_revisions"] = int(d.get("confirm_revisions") or 0) + 1
+                    d["q_rounds"] = 0  # Reset question rounds on revisions.
+                    hint = "Tell us what should change, or choose \"Continue\" to proceed."
+                    record.journal(ctx.flow, "Plan: you chose to change something but said nothing to change. %s The "
+                                             "confirm question is asked again: %s" % (hint, hint))
                     _save(ctx, d)
             else:
                 _note_answers(d, answers)
@@ -1424,11 +1444,11 @@ def run(ctx: Ctx) -> StageResult:
                 qs = _deliberate(ctx, d, qs, inp)
                 d["q_rounds"] += 1
             d["phase"] = "questions"
-            d["beyond_asked"] = list(d.get("beyond_asked") or []) + [str(q["id"])[len("beyond-"):] for q in extra]
             d["batch_extra"] = extra
             answers_now = _settle(ctx, d, qs + extra, "synthesis", "plan_synthesis", d.get("session"))
             if answers_now is None:
                 return StageResult("needs_human")
+            d["beyond_asked"] = list(d.get("beyond_asked") or []) + [str(q["id"])[len("beyond-"):] for q in extra]
             _note_answers(d, answers_now)
             kept = _keep_draft(ctx, d, answers_now)
             d["batch_extra"] = []
