@@ -14,7 +14,7 @@ The flow:
 1. **Round 1 — Implementer(s)** — one Haiku per work unit, in parallel worktrees, staging diffs
    for the orchestrator to apply and commit
 2. **Integration gate** — orchestrator runs build/type-check + anti-cheat scan + bounded fix loop
-3. **Round sizing** — classify the run (mechanical / test-only / full) to skip rounds that don't apply
+3. **Round sizing** — classify the run (mechanical / test-only / full) to skip rounds that don't apply; the round-sizing inputs are pre-warmed during the integration gate and reused on a SHA match
 4. **Round 2 — Spec-blind test author** (own worktree) and **Round 3 pass 1 — Adversary** (read-only)
    run **concurrently**, alongside two read-only sweeps (duplication, doc-drift)
 5. **Round 3 follow-up** — short pass applying earlier findings and reviewing round 2's tests
@@ -658,6 +658,7 @@ in a bare-clone layout (`<repo>/.bare` plus `<repo>/worktrees/*`) that first ent
 which is not a usable checkout. The resolver applies two rules: the first porcelain entry, if it is not
 bare; otherwise the worktree checked out on the default branch (the short name of `origin/HEAD`, then
 `main`, then `master`). If neither rule yields a worktree, the run stops with the cause `no-usable-primary`.
+Happens-before: this snapshot runs before any Round 1 implementer launch (Step 3 single-unit fallback and Step 4b) and before the pre-warm launch; do not move it later.
 
 ```bash
 PRIMARY_CHECKOUT=$(python3 "$HOME/.claude/scripts/primary-checkout-drift.py" primary)
@@ -1793,6 +1794,12 @@ ids. Then stop. Otherwise, proceed to the gate.
 
 ## Integration Gate (Part B — runs after all units merge, before round 2)
 
+**Pre-warm round sizing (background, evidence only).** Once all Round 1 commits exist (including the single-unit fallback commit) and the Round 1 drift compare has run, launch the pre-warm in its own Bash call with `run_in_background: true`:
+```bash
+python3 "$HOME/.claude/scripts/implement-prewarm.py" compute --repo "<TICKET_WT_PATH>" --scratch "<SCRATCH_PATH>" --run-key "<RUN_KEY>" --start-sha "<START_SHA>" --plan "<PLAN_PATH>" --units-json "<RECORD_DIR>/units.json"
+```
+Rules: (1) it runs only after all Round 1 commits and the Round 1 drift compare; (2) do not wait for it; (3) its exit code is never a stop; (4) it writes only `prewarm.json` and is never chained with `implement-ledger.py append`.
+
 ```bash
 python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage integration-gate >/dev/null 2>&1 || true
 ```
@@ -1962,7 +1969,16 @@ Emit a line each time a fix-Haiku is dispatched: `GATE attempt <i>/<K>: dispatch
 ## Round sizing
 
 Before fanning out, classify the run from the round-1 diff (`git diff --name-only "$START_SHA"..HEAD`)
-and the plan. Record the classification for the final summary, and record it in the ledger:
+and the plan. Record the classification for the final summary, and record it in the ledger.
+
+First, resolve the pre-warm against the post-gate HEAD, in its own Bash call:
+```bash
+POST_GATE_SHA=$(git rev-parse HEAD)
+python3 "$HOME/.claude/scripts/implement-prewarm.py" resolve --repo "<TICKET_WT_PATH>" --scratch "<SCRATCH_PATH>" --run-key "<RUN_KEY>" --start-sha "<START_SHA>" --plan "<PLAN_PATH>" --units-json "<RECORD_DIR>/units.json" --post-gate-sha "$POST_GATE_SHA" > "<SCRATCH_PATH>/prewarm-resolved.json"
+```
+The resolver prints `PREWARM: <hit|miss-sha|miss-key|miss-invalid|miss-absent>` on stderr; a `PREWARM: miss-*` line is normal and not an error. When `round_sizing.forced_class` in `prewarm-resolved.json` is non-null, use it as the class. Otherwise classify mechanical / test-only / full from `round_sizing.changed_paths`, `test_paths` and `non_test_paths` instead of re-running the diff. On exit 2 (invalid post-gate SHA or failed recompute), fall back to today's manual classification from the diff and the plan.
+
+Then record the classification:
 ```bash
 printf '%s\n' "class=<mechanical|test-only|full>" > "<SCRATCH_PATH>/round-sizing.txt"
 ```
@@ -2029,6 +2045,7 @@ git rev-parse HEAD  # store as ROUND2_START_SHA
 git rev-parse HEAD > "<SCRATCH_PATH>/round2-start-sha.txt"  # resume reads the same value back
 IMPL_FILES=$(git diff --name-only "$START_SHA"..HEAD)  # round-1 implementation files; in a zero-unit run see the note below
 ```
+When `planned_paths` in `<SCRATCH_PATH>/prewarm-resolved.json` is non-null, `IMPL_FILES` comes from that list instead of the diff above; otherwise it is computed as shown.
 
 In a zero-unit run the diff range is empty, so `IMPL_FILES` is not the diff: it is the target list instead (implement: the plan's Targets line; fix: the non-test anchor paths of the new-test items). The same list feeds every consumer below: the spec-blind author's "DO NOT read" list; the Part C spec-blind overlap check, reference check and mutation-smoke file choice; the Round 3 adversary and the duplication/doc-drift sweeps; and `python3 "$HOME/.claude/scripts/test-cleanup-check.py" --impl-files`.
 
@@ -3320,6 +3337,7 @@ python3 "$HOME/.claude/scripts/implement-ledger.py" render --run-key "<RUN_KEY>"
 
 ```
 ROUND SIZING: <mechanical | test-only | full>
+PREWARM: <outcome>   [read from <SCRATCH_PATH>/prewarm-outcome.txt; hit or miss-*]
 ACTION PLAN SOURCE: <path>  [only when PLAN_SOURCE=claude-action-plan]
   Doing it applied: <n>   Rulings applied: <n>   Skipped (still pending): <n>
 ROUND 1 — Implementer (parallel)
