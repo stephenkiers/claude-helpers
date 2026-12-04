@@ -9,7 +9,11 @@ unattended.
 - For each ticket, a separate subagent writes the tests from the acceptance lines in `issues.json` without
   seeing the implementation. The implementer does not edit those tests; if a test looks wrong, record it in
   `docs/tower/REPORT.md` and decide as the orchestrator.
-- After each wave run `just check-minimum`, fix what is red, and commit locally. If a commit is blocked by the
+- A heavy check must go through the check queue, in the background: `python3 ~/.claude/scripts/check-queue.py run
+  --label tower-poc -- '<command>'`, then wait for it. A hook refuses the bare command.
+- The web app in `tower-web/` is scaffolded and its packages are installed. Do not add a package: there is no
+  network. Its check is `npm run check`, run from `tower-web/`.
+- After each wave run `just check-minimum` (and `npm run check` once the wave touched `tower-web/`), fix what is red, and commit locally. If a commit is blocked by the
   sandbox, leave the work uncommitted, note it in `docs/tower/REPORT.md`, and go on.
 - Never push, open a pull request, create or comment on an issue, or merge.
 - Never run a flow3 command that changes state (`run`, `resume`, `reply`, `answer`, `merge`) against the live

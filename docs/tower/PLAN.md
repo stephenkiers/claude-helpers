@@ -47,10 +47,12 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
 | Queue view | `scripts/tower/needs.py` | Order what needs the human; group by ticket; top N |
 | Disk | `scripts/tower/disk.py` | Worktree sizes beside ticket state; report only |
 | API | `scripts/tower/server.py` | Loopback HTTP, token, snapshot and command endpoints, static files |
-| App | `scripts/tower/static/` | One HTML page, plain JavaScript, no build step and no packages |
+| App | `tower-web/` | TypeScript, React, Vite, TanStack Query and Router, Tailwind; built to `tower-web/dist`, which the API server serves |
 | CLI | `scripts/tower/cli.py`, `__main__.py` | `python3 -m scripts.tower up | add | status | token` |
 
-Python standard library only. No node packages: the app is static files.
+The Python side uses the standard library only, because flow3 is Python and the orchestrator calls straight into it.
+The web app is the one part with node packages. It lives in `tower-web/`, outside `scripts/`, because `install.sh` links
+every file under `scripts/` into `~/.claude`.
 
 ## State
 
