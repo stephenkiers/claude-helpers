@@ -44,8 +44,8 @@ QUESTION_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk
 # Kinds that always go to the human unless a principle may decide them (see questions.py).
 HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
-ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver")
-AnswerSource = Literal["human", "principle", "assumed", "fact", "driver"]
+ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic")
+AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic"]
 
 FLOW_STATUSES: Tuple[str, ...] = ("running", "waiting_human", "merge_gate", "stopped", "done")
 
@@ -272,11 +272,16 @@ class Answer:
     question_id: str
     option_id: str  # the chosen option's id, or "" when the answer is free text only
     text: str  # the answer in words (the option label, or what the human said)
-    source: AnswerSource  # who answered: human, principle, assumed, fact, or driver
+    source: AnswerSource  # who answered: human, principle, assumed, fact, driver, or epic (an earlier answer)
     principle_id: str = ""  # set when source == "principle"
     reason: str = ""  # why: the principle's statement, the fact found, the human's words (quoted)
     verbatim_path: str = ""  # human/<timestamp>.md when source == "human"
+    ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
 
     def __post_init__(self) -> None:
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
+        if self.source == "epic" and not self.ruling_id:
+            raise ValueError("an epic answer requires the ruling_id it reuses")
+        if self.ruling_id and self.source != "epic":
+            raise ValueError("only an epic answer may name a ruling_id")

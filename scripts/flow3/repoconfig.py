@@ -17,7 +17,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -32,10 +32,12 @@ _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
-_QUESTION_KEYS = ("trust",)
+_QUESTION_KEYS = ("trust", "epic_answers")
+_EPIC_ANSWERS = ("apply", "suggest", "off")
 _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
+EpicAnswers = Literal["apply", "suggest", "off"]
 TESTS_PLACEHOLDER = "{files}"
 # For runners that select tests by name and not by path (cargo, go): the files' names without the extension.
 NAMES_PLACEHOLDER = "{names}"
@@ -118,6 +120,8 @@ class RepoConfig:
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
+    # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
+    questions_epic_answers: EpicAnswers = "suggest"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -241,6 +245,13 @@ def _number(value: Any, where: str) -> float:
     return float(value)
 
 
+def check_epic_answers(value: Any) -> str:
+    """The one validation of `questions.epic_answers` (apply, suggest or off); used by parse and by init."""
+    if value not in _EPIC_ANSWERS:
+        raise ConfigError("questions.epic_answers: must be apply, suggest or off, got %r" % (value,))
+    return str(value)
+
+
 def parse(text: str) -> RepoConfig:
     """Parse flow.yaml text. Raises ConfigError naming the bad key."""
     try:
@@ -296,6 +307,7 @@ def parse(text: str) -> RepoConfig:
     trust = qst.get("trust", "low")
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
+    epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -341,6 +353,7 @@ def parse(text: str) -> RepoConfig:
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern,
                       questions_trust="normal" if trust == "normal" else "low",
+                      questions_epic_answers=cast(EpicAnswers, epic_answers),
                       comments_trust_org_members=comments_trust)
 
 
@@ -489,6 +502,7 @@ def render(values: Dict[str, Any]) -> str:
     trust_value = str((values.get("questions") or {}).get("trust") or "low")
     if trust_value not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % trust_value)
+    epic_value = check_epic_answers((values.get("questions") or {}).get("epic_answers") or "suggest")
     full = chk.get("full")
     fast = chk.get("fast") or full
     lines = [
@@ -562,6 +576,9 @@ def render(values: Dict[str, Any]) -> str:
               "# as advice only; normal lets a principle settle a question it directly decides.",
               "questions:",
               "  trust: %s" % _q(trust_value),
+              "  # In a fleet, an answer you gave to one ticket is reused for the same question in another:",
+              "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
+              "  epic_answers: %s" % _q(epic_value),
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
@@ -734,6 +751,8 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     if ok:
         lines.append("note questions.trust is %s" % ("normal" if cfg.questions_trust == "normal"
                                                        else "low (default)"))
+        if cfg.questions_epic_answers != "suggest":
+            lines.append("note questions.epic_answers is %s" % cfg.questions_epic_answers)
     if ok and cfg.comments_trust_org_members:
         lines.append("note comments.trust_org_members is on: comments by GitHub organisation members count as "
                      "project members when planning")
