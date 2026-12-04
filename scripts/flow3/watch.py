@@ -166,5 +166,6 @@ def render(flow: FlowDir, what: str) -> str:
         return "%s: merged and done.\n" % flow.name
     if what == "died":
         return ("%s: no live driver process and nothing waiting on you. Log: %s. Resume with: "
-                "python3 -m scripts.flow3 resume %s\n" % (flow.name, flow.path / "driver.log", flow.get("issue")))
+                "python3 -m scripts.flow3 resume %s %s\n" % (
+                    flow.name, flow.path / "driver.log", flow.get("repo"), flow.get("issue")))
     return heartbeat(flow) + "\n"
