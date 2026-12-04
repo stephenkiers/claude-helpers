@@ -45,7 +45,7 @@ def main():
         "from scripts.bench_sample import intervals",
         "from scripts.bench_sample import x, intervals",
         "from scripts.bench_sample import intervals  # merge helpers",
-        "from scripts.pkg import \\\n    intervals",
+        "from scripts.bench_sample import \\\n    intervals",
         "from scripts.bench_sample import (\n    a,  # (see x)\n    intervals,\n)",
     ], True)
 
