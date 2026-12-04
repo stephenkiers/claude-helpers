@@ -81,8 +81,12 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
 
 def fixer_prompt(ctx: Ctx, task: str, allowed: Sequence[str], protected: Sequence[str]) -> str:
     """The fixer prompt for a task written by the driver."""
-    return prompts.render("fixer", task=task, allowed=list_text(allowed), protected=list_text(protected),
-                          interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)), directions=voice.directions_text(ctx.flow))
+    return prompts.render("fixer",
+                          task=task,
+                          allowed=list_text(allowed),
+                          protected=list_text(protected),
+                          interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
+                          directions=voice.directions_text(ctx.flow))
 
 
 def check_unit(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail: bool = True,

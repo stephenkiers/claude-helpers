@@ -514,7 +514,11 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
             return None  # no repo evidence that the worktree really contains: the fact is not settled
         opt = _option(q, str(found.get("option_id") or ""))
         shape = str(found.get("answer") or "").strip()
-        text = str(opt.get("label") or "") or shape or str(opt.get("id") or "") if opt else shape
+        if opt:
+            label = str(opt.get("label") or "")
+            text = label or shape or str(opt.get("id") or "")
+        else:
+            text = shape
         if opt or text:
             label = _REASON_LABEL.get(src, "repository")
             shown = quote or evidence or text or "checked in the repository"
@@ -1130,7 +1134,8 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
                 continue
             where = str(p.get("where") or "")
             tag = "from %s%s" % (p.get("source"), ", %s" % where if where else "")
-            guess = " (guess)" if p.get("source") == "invented" or p.get("is_guess") else ""
+            is_guess = p.get("source") == "invented" or bool(p.get("is_guess"))
+            guess = " (guess)" if is_guess else ""
             lines.append("- %s: %s%s (%s)" % (p.get("name"), p.get("value"), guess, tag))
         guesses = [str(g) for g in proposal.get("guesses") or [] if str(g).strip()]
         if guesses:
