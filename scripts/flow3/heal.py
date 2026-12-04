@@ -113,7 +113,9 @@ def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
     if result.timed_out:
         return Failure("transient", "the %s call timed out" % spec.role)
     if result.exit_code < 0 or result.exit_code > 128:
-        return Failure("transient", "the claude process was killed (exit %d)" % result.exit_code)
+        # `run` marks the stop as about the run, not this call: a resume may succeed (see FlowStop.resumable).
+        return Failure("transient", "the claude process was killed (exit %d)" % result.exit_code,
+                       detail={"run": True})
     if not result.parsed:
         if "No conversation found" in (result.stderr or ""):
             return Failure("transient", "the session to resume no longer exists")
@@ -282,10 +284,12 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
     return stop
 
 
-def _stop(ctx: Ctx, failure_cls: str, reason: str, evidence: Optional[str], tried: List[str]) -> FlowStop:
+def _stop(ctx: Ctx, failure_cls: str, reason: str, evidence: Optional[str], tried: List[str],
+          resumable: bool = False) -> FlowStop:
     kind = UnitUnfinished if failure_cls == "unit-shortfall" else FlowStop
-    stop = kind(STOP_FOR[failure_cls], reason, evidence=evidence, tried=tried)
-    ctx.flow.event("heal", cls=failure_cls, action="stop", stop=stop.cls, reason=stop.reason)
+    stop = kind(STOP_FOR[failure_cls], reason, evidence=evidence, tried=tried, resumable=resumable)
+    ctx.flow.event("heal", cls=failure_cls, action="stop", stop=stop.cls, reason=stop.reason,
+                   resumable=stop.resumable)
     return stop
 
 
@@ -297,7 +301,8 @@ def _budget_hard(ctx: Ctx) -> None:
     total = ctx.flow.total_cost()
     if total >= ctx.cfg.hard_usd:
         raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD"
-                       % (total, ctx.cfg.hard_usd), evidence=str(ctx.flow.path / "events.jsonl"))
+                       % (total, ctx.cfg.hard_usd), evidence=str(ctx.flow.path / "events.jsonl"),
+                       resumable=True)
 
 
 def _budget_soft(ctx: Ctx) -> None:
@@ -336,6 +341,17 @@ def call(ctx: Ctx, spec: CallSpec) -> CallResult:
     One model call with its heal budget: wait out a limit, retry a transient failure once fresh, resume
     once on a schema mismatch. Raises FlowStop, or Shortfall for an implementer that ran out of turns.
     """
+    spent = {"turns": 0, "cost_usd": 0.0}
+    try:
+        return _call(ctx, spec, spent)
+    except FlowStop as stop:
+        # What the stopped call used, so a caller that keeps round totals can still count it.
+        stop.turns = int(spent["turns"])
+        stop.cost_usd = float(spent["cost_usd"])
+        raise
+
+
+def _call(ctx: Ctx, spec: CallSpec, spent: Dict[str, Any]) -> CallResult:
     original_prompt = spec.prompt
     current = spec
     waited = 0.0
@@ -345,6 +361,8 @@ def call(ctx: Ctx, spec: CallSpec) -> CallResult:
     while True:
         _budget_hard(ctx)
         result = runner.run(current, ctx.flow, ctx.cfg.models)
+        spent["turns"] += int(getattr(result, "num_turns", 0) or 0)
+        spent["cost_usd"] += float(getattr(result, "cost_usd", 0.0) or 0.0)
         _budget_soft(ctx)
         failure = classify_call(result, current)
         if failure is None:
@@ -361,7 +379,7 @@ def call(ctx: Ctx, spec: CallSpec) -> CallResult:
             if waited + wait > _limit_ceiling():
                 tried = ["waited %d s over %d retries" % (waited, limit_retries)] if limit_retries else []
                 raise _stop(ctx, "limit", "%s; the wait would pass the %d s ceiling"
-                            % (failure.reason, _limit_ceiling()), evidence, tried)
+                            % (failure.reason, _limit_ceiling()), evidence, tried, resumable=True)
             runner.note_limit(time.time() + wait)
             _heal(ctx, "limit", "waiting then retrying the same call", wait_secs=wait, role=current.role)
             _sleep(wait)
@@ -374,7 +392,7 @@ def call(ctx: Ctx, spec: CallSpec) -> CallResult:
                 raise _stop(ctx, "transient", failure.reason, evidence, [])
             if transient_used:
                 raise _stop(ctx, "transient", failure.reason, evidence,
-                            ["retried once in a fresh session"])
+                            ["retried once in a fresh session"], resumable=bool(failure.detail.get("run")))
             transient_used = True
             _heal(ctx, "transient", "retrying once in a fresh session", role=current.role,
                   reason=failure.reason)
@@ -796,7 +814,7 @@ def _stop_check(ctx: Ctx, cls: str, run: CheckRun, reason: str, tried: List[str]
         # The output names no failing test, so the command is not evidence of which check failed: it is not named.
         return _stop(ctx, cls, "%s; the output names no failing test" % reason, run.output_path, tried)
     return _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + named if named else ""),
-                 run.output_path, tried)
+                 run.output_path, tried, resumable=cls == "environment")
 
 
 def _measure(ctx: Ctx, mode: str, command: str,

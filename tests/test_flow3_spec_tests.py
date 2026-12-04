@@ -29,6 +29,7 @@ from scripts.flow3 import context, gitops, heal, questions, runner, voice  # noq
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 _counter = {"n": 0}
@@ -370,4 +371,5 @@ h.test_result("a resumed author that hits its cap with the file written confirms
               str([x["prompt"][-120:] for x in b.launches()]))
 
 if __name__ == "__main__":
+    heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

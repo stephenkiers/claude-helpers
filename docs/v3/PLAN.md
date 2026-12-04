@@ -219,13 +219,22 @@ resumed once to supply it):
 - **Ticket and stage:** which ticket, one line on what it is for, and where the flow is.
 - **The decision:** one sentence, in plain words.
 - **Why it has come up:** what the step was doing when it hit this, with the file or behaviour concerned.
+- **What you get under the recommendation:** the short summary a reader needs first, before the options.
 - **Impact:** what changes in the app or codebase under each option, what it costs, and whether it
   can be undone later.
-- **What the experts think:** which expert favours which option and why, in a line each, with dissent
-  kept visible rather than averaged away.
+- **What the experts think:** opens with a post-round summary (who moved, who still dissents, and the
+  open point). Then each expert's argument for the option it favours, its criticisms of each option it
+  rejected (what goes wrong under that option), and, after the rebuttal round, its reply to the strongest
+  opposing point and whether it held or moved. Dissent stays visible rather than averaged away.
 - **What we decided before:** principles that bear on it and earlier human answers on the same theme,
   each with its date, ticket, and the reason given then. Shown as context; never pre-selected.
-- **Recommendation**, and what happens to the rest of the flow while this waits.
+- **Recommendation**, and what happens to the rest of the flow while this waits. It carries `why_this`
+  (the reason for the choice), `relied_on` (which expert arguments and criticisms decided it), the
+  accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
+
+The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
+accepted costs, dissent and what would change it) are required only on cards that went through the
+rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before.
 
 Questions are batched per stage: one batch after planning, one after review, and more only if fixing
 raises something new.
@@ -318,12 +327,27 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
 3. Synthesis returns the plan: goal, non-goals, **units** (each with files it may touch, steps,
    acceptance criteria), the **test spec** (behaviour to prove, written against public interfaces),
    the public interface signatures, and merged questions.
-4. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
-5. **Verification.** One independent auditor call, which did not take part in planning, checks the
+4a. **Rebuttal round (between synthesis and question resolution).** Experts stay isolated in pass 1: each
+   writes its view without seeing the others. Whether a question is split is decided mechanically, not by
+   a model, from the `expert_views` `favours` values: a question is split when the seated experts favour
+   different option ids, or when a `favours` value matches no option. Each seated expert with a view on a
+   split question gets one `plan_rebuttal` call covering all its split questions, then one synthesis resume
+   (`synthesis-panel`) takes the replies and returns the updated views. The round runs at most once per
+   question id and content (text plus option ids) on every synthesis batch. A question whose text or options
+   change counts as a new question and may get one new round. It never runs on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
+   (`MAX_EXPERTS * MAX_QUESTION_ROUNDS`). Results are saved by question id and reused on re-entry, so a
+   resumed stage does not spend the calls again. Agreement never settles a question: a unanimous question
+   goes to the resolver as before. The resolver order and decision 48 are unchanged. This follows the
+   blind-first, two-pass pattern of `docs/adr/0002-blind-first-two-pass-review.md`: independent views first,
+   then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
+   option before and after the round; the expert's own stance word is advisory. Auditor questions are
+   excluded because the round is called only from the synthesis path, never from the audit path.
+5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
+6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
    was asked, does it honour every answer, is anything in it a decision nobody made. Gaps go back to
    synthesis once; a gap that is really an unasked question goes through the resolver.
-6. The driver validates the plan mechanically: every unit names files, units' files do not overlap
+7. The driver validates the plan mechanically: every unit names files, units' files do not overlap
    unless ordered, every acceptance criterion maps to a unit, the test spec is not empty unless the
    plan declares the change untestable and says why.
 

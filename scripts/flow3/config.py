@@ -13,6 +13,7 @@ MODELS: Dict[str, str] = {
     "plan_expert": "sonnet",
     "plan_synthesis": "opus",
     "plan_auditor": "sonnet",
+    "plan_rebuttal": "sonnet",
     "test_author": "sonnet",
     "implementer": "haiku",
     "fixer": "haiku",
@@ -41,6 +42,8 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "plan_expert": (30, 900),
     "plan_synthesis": (30, 1200),
     "plan_auditor": (25, 900),
+    # one expert, all of that expert's split questions, per call; a judgement call with no tool use expected.
+    "plan_rebuttal": (8, 600),
     "test_author": (40, 1200),
     "implementer": (60, 1800),
     "fixer": (40, 1200),

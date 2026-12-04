@@ -59,6 +59,7 @@ from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop  # noqa
 h = Harness("flow3 heal")
 SLEEPS: List[float] = []
 RUNNER_SLEEPS: List[float] = []
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: SLEEPS.append(s)  # type: ignore[assignment]
 runner._sleep = lambda s: RUNNER_SLEEPS.append(s)  # type: ignore[assignment]
 STOPS: List[FlowStop] = []
@@ -1073,4 +1074,5 @@ h.test_result("round 3: run_once with confirm_red on re-runs a red once", ro_run
 
 
 if __name__ == "__main__":
+    heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

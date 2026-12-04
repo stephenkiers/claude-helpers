@@ -27,6 +27,7 @@ from scripts.flow3.steps import ship  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
 h = Harness("flow3 ship")
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 _n = {"n": 0}
@@ -208,4 +209,5 @@ h.test_result("stop carries a reason", stop is not None and bool(stop.reason))
 h.test_result("origin has no branch after a red check", not b.origin_has_branch())
 h.test_result("no PR and no pr_text call after a red check", b.pr(1) is None and b.launches() == 0)
 
+heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

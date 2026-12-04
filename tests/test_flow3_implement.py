@@ -29,6 +29,7 @@ from scripts.flow3.types import CheckRun  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 _counter = {"n": 0}
@@ -961,4 +962,5 @@ h.test_result("resumed with answers, a turn cap after all files are written retu
               "%s %s runs=%d" % (res.kind, labels(b), b.runs()))
 
 if __name__ == "__main__":
+    heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

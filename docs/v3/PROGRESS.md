@@ -454,6 +454,34 @@ If this session restarts: read this file first, then continue from the first uni
       `interfaces` and `test_spec`, so a shape left out there is never tested.
     - Events: `fact_settled`, `proposal_shown`, `proposal_failed`, `proposal_answered`.
 
+61. **Plan questions get a rebuttal round between synthesis and resolution (2026-12-02, from the human).**
+    Four answers to the design questions, then the human's direction on what a card shows. (a) Narrow:
+    the round runs only on split questions, not on every question. (b) All-synthesis: it runs on every
+    synthesis batch, not just the first. (c) Per-expert: each seated expert with a view on a split
+    question gets one `plan_rebuttal` call covering all its split questions, not one call per question.
+    (d) Before-resolve: the round runs before the resolver sees the question. The round itself: experts
+    stay isolated in pass 1; whether a question is split is decided mechanically from the `expert_views`
+    `favours` values (different option ids, or a value that matches no option); then one synthesis resume
+    (`synthesis-panel`) takes the replies. Agreement never settles a question, and the resolver order and
+    decision 48 are unchanged. Cost bound: at most `MAX_REBUTTAL_CALLS = MAX_EXPERTS * MAX_QUESTION_ROUNDS`
+    rebuttal calls per plan stage, and never on auditor questions. Visible: the plan step report has a
+    "Rebuttal rounds" section (questions split and unanimous, calls made and skipped, turns, cost, who
+    moved), and each round writes a journal line. Reuse: results are saved by question id and reused on
+    re-entry, so a resumed stage does not repeat paid calls. The human's direction, binding on the card:
+    each expert's own argument and its criticisms of the options it rejected are shown on the card, and the
+    recommendation cites which of them it relied on. The driver derives hold/moved from the expert's favoured
+    option before and after the round; the expert's own stance word is advisory. Auditor questions are
+    excluded because the round is called only from the synthesis path (`_deliberate`), never from the audit
+    path. Skips: an expert who is not in the plan roster is a skip, not a failed call, so it is not charged
+    (before this change it was charged as "not answered"). A skip is one of the codes in `types.ABSENT_SKIPS`
+    (`roster`, `cap`, `prompt`), and it is uncharged. Only a `FlowStop` with `resumable=True` is retried on
+    resume, up to `MAX_RESUMABLE_ATTEMPTS` (2) counted attempts per expert per round. Every resumable stop of that
+    expert's call counts, whether or not the call used any turns (a zero-turn stop is counted too, so it cannot
+    repeat forever). Only a stop about the run is never counted: a usage limit or the budget (`RUN_LEVEL_CLASSES`).
+    After the cap, and for any other stop, the expert is recorded as `call` (its call failed). The card
+    maps each code to plain words through `types.absent_text`. A saved round that holds the old `skipped:`
+    text is normalised to these codes on load. Pattern: blind-first, two-pass (ADR 0002).
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |

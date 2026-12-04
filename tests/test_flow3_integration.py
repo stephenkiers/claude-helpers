@@ -49,6 +49,7 @@ from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import cli, heal, provider, repoconfig, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 
@@ -461,4 +462,5 @@ h.test_result("F: the supervisor exits once nothing is left to move",
               wait_for(lambda: subprocess.run(["pgrep", "-f", "fleet supervise " + fid], stdout=subprocess.PIPE).stdout == b"",
                        30) if fid else False, "supervisor still running")
 
+heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()
