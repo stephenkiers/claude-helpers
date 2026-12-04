@@ -1472,10 +1472,10 @@ A new `--stale` flag (`commands/expert-flow.md` §Flags) provides read-only clas
 - **Future deletion.** See #357 for future flow-state deletion. This amendment records `/expert-flow --stale` only as a classifier; it does not delete flows.
 - **Impact on fleet.** Unchanged; `/expert-fleet` (ADR-0025) is not affected by this amendment.
 
-## Amendment (2026-12-04): hand-finished steps get a computed coverage table (#644)
+## Amendment (2026-12-04): hand-finished coverage gets a computed table (#644)
 
 Ticket #644 motivated this amendment. On a taken-over or accepted implement/fix step whose coverage file is missing or a `STUB`, the flow runs `flow-verify-receipt.py --coverage --hand-finished`. That run ignores the failed attempt's receipt and classifies plan units from the plan and the diff. Fix also writes its evidence file.
 
 - **A computed table, not an audit.** The result is a computed coverage table. It is not a fidelity audit, so "hand-finished, not audited" still holds.
-- **Unavailable case.** When the verifier cannot produce a table (for example, the plan file is missing), it writes `STUB: coverage unavailable: <reason>`. The outstanding set's `<step>:coverage-unavailable` item then carries that reason.
+- **Unavailable case.** When the verifier cannot produce a table (for example, the plan file is missing), it writes `STUB: coverage unavailable: <reason>`. In the outstanding set, `<step>:coverage-unavailable` carries the verifier's reason.
 - **Consequence.** `<step>:coverage-unavailable` appears only when the hand-finished coverage run cannot produce a table. Its coverage stays `unknown` and it stays always-asked.
