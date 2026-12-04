@@ -823,24 +823,27 @@ def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]],
     return dict(out, positions=keep) if keep else None
 
 
-def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str]) -> None:
-    """Finish one rebuttal round: the expert calls, then the panel resume. Each answer is saved as it lands."""
+def _names_on(q: Dict[str, Any]) -> Set[str]:
+    """The normalised names of the experts who hold a view on question `q`."""
+    return {questions.normalise_name(str(v.get("expert") or "")) for v in _view_names(q)}
+
+
+def _prepare_calls(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], split_qs: List[Dict[str, Any]],
+                   inp: Dict[str, str]) -> Tuple[Dict[str, CallSpec], Dict[str, List[Dict[str, Any]]]]:
+    """
+    Build one rebuttal call per expert who holds a view on a split question, and charge the call cap. An expert
+    who cannot be called is recorded in `rnd["failed"]` as a skip. Returns (specs, the questions each was sent).
+    `rnd["sent"]` is saved before any call is submitted.
+    """
     rb = d["rebuttal"]
-    by_id = {str(q.get("id")): q for q in qs}
-    split_qs = [by_id[i] for i in rnd["split"] if i in by_id]
-    lock = threading.Lock()
-    entries = {str(e["name"]): e for e in common.reviewers("plan")}
     number = rb["rounds"].index(rnd) + 1
-
-    def names_on(q: Dict[str, Any]) -> Set[str]:
-        return {questions.normalise_name(str(v.get("expert") or "")) for v in _view_names(q)}
-
+    entries = {str(e["name"]): e for e in common.reviewers("plan")}
     # The cap is worked out from what the rounds have saved, not from a counter bumped before each call, so a
     # crash between the bump and the answer cannot use the cap up.
     charged_before = sum(_charged(r) for r in rb["rounds"])
     # Experts already sent on an earlier pass of this round are charged already (see `sent` below).
     already_sent = set(rnd.get("sent") or [])
-    callers = [n for n in d["chosen"] if any(questions.normalise_name(n) in names_on(q) for q in split_qs)]
+    callers = [n for n in d["chosen"] if any(questions.normalise_name(n) in _names_on(q) for q in split_qs)]
     specs: Dict[str, CallSpec] = {}
     sent: Dict[str, List[Dict[str, Any]]] = {}
     for name in callers:
@@ -854,7 +857,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
             rnd["failed"][name] = ABSENT_CAP
             continue
         try:  # building one expert's prompt is isolated like its call
-            mine = [q for q in split_qs if questions.normalise_name(name) in names_on(q)]
+            mine = [q for q in split_qs if questions.normalise_name(name) in _names_on(q)]
             text = prompts.render(
                 "plan_rebuttal", expert=name, persona=common.persona_text(entries[name]), title=inp["title"],
                 body=inp["body"], principles=inp["principles"], directions=inp["directions"],
@@ -869,6 +872,52 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
     # Recorded before any call is submitted: a name here has been (or is about to be) charged.
     rnd["sent"] = sorted(already_sent | set(specs))
     _save(ctx, d)
+    return specs, sent
+
+
+def _record_reply(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], name: str, result: Any,
+                  asked: List[Dict[str, Any]], number: int) -> None:
+    """Record one expert's finished call in the round: its cost, then its checked positions or why it failed."""
+    rnd["turns"] += result.num_turns
+    rnd["cost_usd"] += result.cost_usd
+    if not (result.ok and isinstance(result.output, dict)):
+        rnd["failed"][name] = ABSENT_NO_OUTPUT
+        return
+    dropped: List[str] = []
+    checked = _checked(result.output, asked, dropped)
+    if dropped:
+        record.journal(ctx.flow, "Rebuttal round %d: dropped from %s's reply: %s."
+                       % (number, name, _short("; ".join(dropped))))
+    if checked is None:
+        rnd["failed"][name] = ABSENT_NO_POSITIONS
+    else:
+        rnd["answers"][name] = checked
+
+
+def _merged_cards(rnd: Dict[str, Any], split_qs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each split question with its panel views rebuilt from the round's answers and failures."""
+    merged: List[Dict[str, Any]] = []
+    for q in split_qs:
+        qid = str(q.get("id"))
+        positions: Dict[str, Dict[str, Any]] = {}
+        for name, out in rnd["answers"].items():
+            for pos in out.get("positions") or []:
+                if isinstance(pos, dict) and str(pos.get("question_id")) == qid:
+                    positions[questions.normalise_name(name)] = pos
+        reasons = {questions.normalise_name(n): r for n, r in rnd["failed"].items()}
+        merged.append(dict(q, expert_views=panel_views(q, positions, reasons), panel=True))
+    return merged
+
+
+def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str]) -> None:
+    """Finish one rebuttal round: the expert calls, then the panel resume. Each answer is saved as it lands."""
+    rb = d["rebuttal"]
+    by_id = {str(q.get("id")): q for q in qs}
+    split_qs = [by_id[i] for i in rnd["split"] if i in by_id]
+    lock = threading.Lock()
+    number = rb["rounds"].index(rnd) + 1
+
+    specs, sent = _prepare_calls(ctx, d, rnd, split_qs, inp)
 
     stop: Optional[FlowStop] = None
     attempts: Dict[str, int] = rnd.setdefault("attempts", {})
@@ -917,20 +966,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                         _save(ctx, d)
                     continue
                 with lock:
-                    rnd["turns"] += result.num_turns
-                    rnd["cost_usd"] += result.cost_usd
-                    if not (result.ok and isinstance(result.output, dict)):
-                        rnd["failed"][name] = ABSENT_NO_OUTPUT
-                    else:
-                        dropped: List[str] = []
-                        checked = _checked(result.output, sent[name], dropped)
-                        if dropped:
-                            record.journal(ctx.flow, "Rebuttal round %d: dropped from %s's reply: %s."
-                                           % (number, name, _short("; ".join(dropped))))
-                        if checked is None:
-                            rnd["failed"][name] = ABSENT_NO_POSITIONS
-                        else:
-                            rnd["answers"][name] = checked
+                    _record_reply(ctx, d, rnd, name, result, sent[name], number)
                     _save(ctx, d)
     if stop is not None:
         raise stop
@@ -947,16 +983,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                        % (number, ", ".join(_qid(i) for i in rnd["split"])))
         return
 
-    merged: List[Dict[str, Any]] = []
-    for q in split_qs:
-        qid = str(q.get("id"))
-        positions: Dict[str, Dict[str, Any]] = {}
-        for name, out in rnd["answers"].items():
-            for pos in out.get("positions") or []:
-                if isinstance(pos, dict) and str(pos.get("question_id")) == qid:
-                    positions[questions.normalise_name(name)] = pos
-        reasons = {questions.normalise_name(n): r for n, r in rnd["failed"].items()}
-        merged.append(dict(q, expert_views=panel_views(q, positions, reasons), panel=True))
+    merged = _merged_cards(rnd, split_qs)
 
     out = rnd.get("panel_out")
     if not isinstance(out, dict):

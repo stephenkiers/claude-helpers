@@ -186,21 +186,6 @@ def strip_driver_fields(question: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in question.items() if k not in DRIVER_OWNED_FIELDS}
 
 
-# A rebuttal reason that starts with this made no call (it was skipped, not charged). Typed here so that
-# steps write and read the same convention.
-SKIP_REASON_PREFIX = "skipped:"
-
-
-def skip_reason(text: str) -> str:
-    """The stored failure reason for a call that was skipped, with the typed prefix."""
-    return "%s %s" % (SKIP_REASON_PREFIX, text.strip())
-
-
-def is_skip_reason(reason: Any) -> bool:
-    """True when a stored failure reason marks a call that was skipped (made no call)."""
-    return str(reason or "").startswith(SKIP_REASON_PREFIX)
-
-
 def _purpose(ctx: Ctx) -> str:
     """The first non-empty line of the issue body, else the title."""
     title = str(ctx.flow.get("title") or "")
