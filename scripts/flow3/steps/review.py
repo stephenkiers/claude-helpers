@@ -666,6 +666,11 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
             continue
         f = by_id[fid]
         stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source}
+        if any(str(x.get("finding_id")) == fid for x in triage["doing_it"] + triage["deferred"]):
+            # A crash after the item reached its bucket but before it left needs_you: do not add it (or file its
+            # issue) a second time, only finish the move.
+            triage["needs_you"].remove(item)
+            continue
         if a.option_id == "fix":
             note = _fix_text(f)
             if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
