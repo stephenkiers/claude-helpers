@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """The /flow3 skill doc teaches waiting for a started flow, and the CLI backs it."""
+import contextlib
+import io
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -12,7 +15,9 @@ from _test_harness import Harness  # noqa: E402
 
 # Deliberate coupling to the private _parser: the doc's --wait claims are only
 # true if the real argument parser accepts (or refuses) exactly those flags.
-from scripts.flow3.cli import CliError, _parser  # noqa: E402
+import scripts.flow3.cli as cli_mod  # noqa: E402
+from scripts.flow3.cli import CliError, _parser, split_reply  # noqa: E402
+from scripts.flow3.types import Event  # noqa: E402
 
 REPO_ROOT = ROOT
 FLOW3_DOC = REPO_ROOT / "commands" / "flow3.md"
@@ -54,11 +59,42 @@ for needle in ["run_in_background: true", "answer <issue> --wait",
 h.test_result("section says status running and alive false together",
               "`status` is `running` and `alive` is `false`" in SECTION)
 
-# T4
-CLI_SRC = CLI_PY.read_text()
-for phrase in ["waiting for you", "ready to merge", "merged and done"]:
-    h.test_result(f"{phrase!r} is in the section and in cli.py",
-                  phrase in SECTION and phrase in CLI_SRC)
+# T4: the driver's sentinel lines, printed by the real _run for each state.
+# The doc's re-invocation rules must name the exact line the CLI prints.
+FLOW_NAME = "629-demo"
+
+
+class _StubFlow:
+    name = FLOW_NAME
+
+    def get(self, key, default=None):
+        return {"issue": 629}.get(key, default)
+
+
+def _run_capture(kind):
+    """Run cli._run with engine.run_flow stubbed to return `kind`; return (rc, stdout)."""
+    real = cli_mod.engine.run_flow
+    cli_mod.engine.run_flow = lambda *a, **k: SimpleNamespace(kind=kind)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = cli_mod._run(_StubFlow(), Event("start"), {}, lambda f: None)
+    finally:
+        cli_mod.engine.run_flow = real
+    return rc, buf.getvalue()
+
+
+PRINTED = {
+    "park": "%s: waiting for you." % FLOW_NAME,
+    "merge_gate": "%s: ready to merge." % FLOW_NAME,
+    "finish": "%s: merged and done." % FLOW_NAME,
+}
+for kind, line in PRINTED.items():
+    rc, out = _run_capture(kind)
+    first = out.splitlines()[0] if out.splitlines() else ""
+    h.test_result(f"_run prints {line!r} for {kind}", rc == 0 and first.startswith(line))
+    h.test_result(f"doc quotes {line.split(': ', 1)[1].rstrip('.')!r} from the printed line",
+                  line.split(": ", 1)[1].rstrip(".") in SECTION)
 
 # T5
 for needle in ["Copy each block's text exactly", "text before the first header",
@@ -96,5 +132,24 @@ for argv in (["answer", "629", "--wait"], ["reply", "--wait"],
     h.test_result(f"parser accepts {' '.join(argv)}", parses(argv))
 for argv in (["run", "629", "--wait"], ["resume", "629", "--wait"]):
     h.test_result(f"parser rejects {' '.join(argv)}", not parses(argv))
+
+# T9: the doc's split rule, pinned to split_reply.
+EXAMPLE = "#629: q-629-plan: go\n#631: keep the old flag\n"
+h.test_result("doc example splits into the two blocks",
+              split_reply(EXAMPLE) == [(629, "q-629-plan: go"), (631, "keep the old flag")])
+h.test_result("doc example's header text is quoted in the doc",
+              "#631: keep the old flag" in DOC)
+h.test_result("one optional space after the colon is dropped, a second is kept",
+              split_reply("#2:  x\n") == [(2, " x")])
+h.test_result("a header with no space after the colon still splits",
+              split_reply("#3:go\n") == [(3, "go")])
+h.test_result("multi-line block keeps inner text and trims edge blank lines",
+              split_reply("#1: a\n\n\nline2\n\n#2: b\n") == [(1, "a\n\n\nline2"), (2, "b")])
+h.test_result("blank lines before the first header are ignored",
+              split_reply("\n\n#1: a\n") == [(1, "a")])
+h.test_result("text before the first header is issue 0 (refused by cmd_reply)",
+              split_reply("hello\n#1: a\n")[0] == (0, "hello"))
+h.test_result("a repeated issue shows up twice, so cmd_reply refuses it",
+              [n for n, _ in split_reply("#1: a\n#1: b\n")] == [1, 1])
 
 h.summarize_and_exit()
