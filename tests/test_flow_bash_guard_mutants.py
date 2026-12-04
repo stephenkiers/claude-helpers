@@ -17,6 +17,9 @@ Mutation policy: every entry in these three tables needs a single-rule corpus co
 a coverage test fails when one is missing. A future deny-rule table (for example #359's per-agent
 table) must add its own corpus entries and mutants when it lands.
 
+Exempt: the HEAVY table of scripts/check-route-guard.py is not covered here. That hook is advisory and
+fails open, so it is not a guardrail. The decision is recorded in the ADR-0008 amendment (#607).
+
 Run with: python3 tests/test_flow_bash_guard_mutants.py
 """
 

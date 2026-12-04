@@ -338,8 +338,8 @@ If this session restarts: read this file first, then continue from the first uni
     a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor, for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a new queue directory: waiters already in the old directory at upgrade fail open.
     An explicit `--max` or caller-supplied limit is recorded on the ticket as 'override'.
     Why the file exists: `flow.yaml` is only read when the repo has one, and a valid `flow.yaml` must carry
-    `check.full` (the `check.full: required` ConfigError in `scripts/flow3/repoconfig.py`, at line 270), so a repo that wants a limit and no flow3 config could not
-    have one. The file needs no `check.full`.
+    `check.full` (the `check.full: required` ConfigError raised when repoconfig loads flow.yaml), so a repo that
+    wants a limit and no flow3 config could not have one. The file needs no `check.full`.
     Precedence: `CLAUDE_CHECK_MAX_CONCURRENT` > `flow.yaml` `check.max_concurrent` > the per-repo file > 1.
     `flow.yaml` wins over the file when both are set and disagree; `doctor` prints the effective limit, its source,
     and a note of the disagreement.
@@ -396,8 +396,9 @@ If this session restarts: read this file first, then continue from the first uni
     the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
     and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,
     file name), with FIFO among equal priority. Priority is `gate` (1) or `normal` (0). A waiter grants only
-    itself, against its own recorded limit. Legacy tickets without `granted` count as running if among the first
-    N by name; that fallback is temporary, tracked in https://github.com/stephenkiers/claude-helpers/issues/626,
+    itself, against its own recorded limit. Legacy tickets (neither `granted` nor `priority`) count as running if among the
+    first N by name, N being the ticket's recorded limit, or the repo's resolved limit when it has none; a
+    ticket with `priority` but no `granted` is waiting; that fallback is temporary, tracked in https://github.com/stephenkiers/claude-helpers/issues/626,
     and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
@@ -423,8 +424,36 @@ If this session restarts: read this file first, then continue from the first uni
     answered from that ruling with their `overrule` commands, and the board marks such answers "based on a
     superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
     tickets that may be past that step.
+59. **Fact questions are settled from sources, else a proposal card; the accepted shape goes into the
+    plan (2026-12-02, from the human, ticket #613; numbered 53 on its branch).** Amends PLAN §6 rule 1
+    (the old rule was "a fact is never asked"). Each choice:
+    - Order: the repo first, then the ticket body and its comments, then the plan. Each answer cites its
+      source (`repo`, `ticket_body`, `comment` or `plan`) and a quote; `verify_quote` checks the quote
+      against that source, and a non-matching quote is not an answer. A scout answer with no source, or an
+      unknown one, is not settled. A fact none of these settle is not a plain question: at `spec_tests`,
+      `implement` and `fix` it becomes a proposal card.
+    - Proposal card: a design decision defined nowhere is shown as a card with the options accept, accept
+      with changes (needs text), and the third option, leave untested or revisit plan. The card is always
+      shown as a card, at any trust level.
+    - Third options: `leave_untested` at `spec_tests`; `revisit_plan` at `implement` and `fix`. Proposals
+      apply to `spec_tests`, `implement` and `fix`. At the plan and review stages a fact stays a plain card
+      (propose off; a non-goal of #613).
+    - Proposer sourcing: a proposer part taken from the ticket or the plan must quote that source. A part
+      whose quote does not match is downgraded to a guess.
+    - Risk: every `spec_tests` card offering `leave_untested` is kind `risk`, including the degraded one.
+    - Degraded and stops: `_propose` re-raises budget, limit, permission and kill stops. Only runner
+      failures degrade to a labelled degraded card with a `proposal_failed` event. Failed proposals are not
+      cached.
+    - Accepted shapes: go into the plan's interfaces as a marked addendum, each item ending
+      "(added at <stage>, question <id>)". The addendum is rendered for the test author, the implementer,
+      the fixers, the reviewers and triage. Addendum keys are `stage:qid:digest:unit`.
+    - Ticket shapes: any field name, flag name or message wording the ticket spells out is copied word
+      for word into `interfaces`, citing the ticket or comment. The plan synthesis and auditor prompts
+      require this. The auditor reports a missing one as a `plan_gap`. Reason: the test author sees only
+      `interfaces` and `test_spec`, so a shape left out there is never tested.
+    - Events: `fact_settled`, `proposal_shown`, `proposal_failed`, `proposal_answered`.
 
-57. **Plan questions get a rebuttal round between synthesis and resolution (2026-12-02, from the human).**
+61. **Plan questions get a rebuttal round between synthesis and resolution (2026-12-02, from the human).**
     Four answers to the design questions, then the human's direction on what a card shows. (a) Narrow:
     the round runs only on split questions, not on every question. (b) All-synthesis: it runs on every
     synthesis batch, not just the first. (c) Per-expert: each seated expert with a view on a split

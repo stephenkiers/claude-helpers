@@ -106,7 +106,7 @@ The subagent writes to a file path and sentinel pattern determined by its contex
 | Every child's receipt file | `<RUN_DIR>/receipts/<phase>-<id>.md` (the `Receipt file:` line in the dispatch prompt) | `<!-- report-end -->` | Written last; holds the receipt line, or the whole report for an inline-return role (Router, judges, effort-1 scouts). The barrier waits on it; outputs keep their own sentinels |
 | Step 9 (reconciliation, single agent) | `{PLAN_SESSION_DIR}/plan-reconciled.md` | `<!-- reconciliation-end -->` | Single-agent step — N=1; on join-barrier failure after retry, this is a hard command failure (no stand-in — plan-reconciled.md IS the deliverable, unlike per-expert alignment notes where a FAILED stand-in is harmless input signal) |
 
-The file **must end with its designated sentinel on a new line**.
+The file **must end with its designated sentinel on a new line**. One exception: a `plan-implementer` report file (round-1 units, the fan-out, gate-fix, round-3 follow-up in `/implement-with-haiku`) is waited on with `--end-prefix 'REPORT_FILE:'` as well, because its trailer always ends with that line and Haiku sometimes drops or misplaces the marker (#640). Receipt files keep the strict sentinel.
 
 ## Stand-In File on Repeated Failure
 

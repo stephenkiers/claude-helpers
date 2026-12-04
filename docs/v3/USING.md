@@ -76,8 +76,10 @@ reports it. A pipe, `;` or `&&` in the
 template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
 falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle
-named and shown as the recommendation. Expect more cards than before. Facts are still checked for you and
-the driver's own bookkeeping is still never shown. Set `normal` once you trust the answers it would have
+named and shown as the recommendation. Expect more cards than before. Facts are still settled for you, in this
+order: the repo, then the ticket and its comments, then the plan. A fact none of those settle becomes a
+proposal card, which is always shown, at any trust level. Its options are accept, accept with changes, and
+leave untested (at spec tests) or revisit plan (at implement and fix). The driver's own bookkeeping is still never shown. Set `normal` once you trust the answers it would have
 taken. When a spec test turned out to be wrong and the judge corrected it, the journal carries a judge note
 with the verdict and the edit; a correction that would weaken the test is a card instead. That judge edit is
 exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
@@ -214,8 +216,11 @@ Comments are read when the plan is made, so a later comment does not reach a run
 ## Answering
 
 Questions arrive as cards with options. Only a question a person alone can answer becomes a card: one about
-the driver's own bookkeeping (which unit edits a file, the order of units, a command a worker cannot run, a
-fact that can be looked up) is settled by the driver and written to the journal. Every option on a card is
+the driver's own bookkeeping (which unit edits a file, the order of units, a command a worker cannot run) is
+settled by the driver and written to the journal. A fact is settled from the repo, then the ticket and its
+comments, then the plan; a design decision none of those settle is a proposal card, with accept, accept with
+changes, and leave untested (spec tests) or revisit plan (implement and fix). An accepted shape is written into
+the plan's interfaces and reaches the test author, implementer, fixers and reviewers. Every option on a card is
 one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin:
 
 ```

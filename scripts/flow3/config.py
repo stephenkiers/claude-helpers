@@ -28,6 +28,7 @@ MODELS: Dict[str, str] = {
     "resolver": "sonnet",
     "epic_matcher": "sonnet",
     "fact_scout": "haiku",
+    "proposer": "sonnet",
     "voice": "sonnet",
     "pr_text": "haiku",
 }
@@ -57,6 +58,7 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "resolver": (10, 300),
     "epic_matcher": (10, 300),
     "fact_scout": (15, 300),
+    "proposer": (15, 300),
     "voice": (6, 300),
     "pr_text": (6, 180),
 }

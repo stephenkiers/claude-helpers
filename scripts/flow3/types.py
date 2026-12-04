@@ -46,6 +46,10 @@ HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
 ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic")
 AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic"]
+# Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
+# the source a fact scout may name.
+SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
+SettledFrom = Literal["", "repo", "ticket_body", "comment", "plan"]
 
 FLOW_STATUSES: Tuple[str, ...] = ("running", "waiting_human", "merge_gate", "stopped", "done")
 
@@ -325,11 +329,20 @@ class Answer:
     principle_id: str = ""  # set when source == "principle"
     reason: str = ""  # why: the principle's statement, the fact found, the human's words (quoted)
     verbatim_path: str = ""  # human/<timestamp>.md when source == "human"
+    # For a fact settled by the scout: where it was found, one of SETTLED_FROM. "" for every other answer.
+    settled_from: SettledFrom = ""
+    # `text` is what the asking step receives and may include guess wording; `shape` is the verbatim
+    # contract recorded in the plan's interfaces. "" means record `text`.
+    shape: str = ""
     ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
 
     def __post_init__(self) -> None:
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
+        if self.settled_from not in SETTLED_FROM:
+            raise ValueError(f"unknown settled_from: {self.settled_from!r}")
+        if self.settled_from and self.source != "fact":
+            raise ValueError(f"settled_from {self.settled_from!r} is only valid for a fact, not {self.source!r}")
         if self.source == "epic" and not self.ruling_id:
             raise ValueError("an epic answer requires the ruling_id it reuses")
         if self.ruling_id and self.source != "epic":

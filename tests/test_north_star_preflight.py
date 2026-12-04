@@ -526,13 +526,14 @@ def seed_flow_hooks(home):
     settings = home / ".claude" / "settings.json"
     settings.parent.mkdir(parents=True, exist_ok=True)
     entries = [
-        ("Agent|Task", "flow-agent-guard.py"),
-        ("Skill", "flow-skill-guard.py"),
-        ("Bash", "flow-bash-guard.py"),
+        ("Agent|Task", "flow-agent-guard.py --agent auto"),
+        ("Skill", "flow-skill-guard.py --agent auto"),
+        ("Bash", "flow-bash-guard.py --agent auto"),
+        ("Bash", "check-route-guard.py"),
     ]
     settings.write_text(json.dumps({"hooks": {"PreToolUse": [
         {"matcher": m, "hooks": [{"type": "command",
-                                  "command": "%s/.claude/scripts/%s --agent auto" % (home, g)}]}
+                                  "command": "%s/.claude/scripts/%s" % (home, g)}]}
         for m, g in entries]}}))
 
 

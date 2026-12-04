@@ -11,7 +11,7 @@ once, then one panel resume of the synthesis writes the card. The round runs at 
 content (text plus option ids), across synthesis batches, never for auditor questions. A question whose text or
 options change counts as a new question and may get one new round. Its calls are bounded by MAX_REBUTTAL_CALLS
 and the plan_rebuttal limits, and its results are saved by question id and reused on re-entry. It never changes
-who answers a question: questions.resolve still decides that (decision 57).
+who answers a question: questions.resolve still decides that (decision 61).
 """
 
 import hashlib
@@ -179,6 +179,12 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
             "trusted": sum(1 for s in sel.shown if s.trusted),
             "hidden": {"superseded": sel.superseded, "older_plans": sel.older_plans,
                        "capped_members": sel.capped_trusted, "capped_others": sel.capped_other},
+            "read_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+
+    if "ticket_body" not in d:
+        d["ticket_body"] = {
+            "text": issue.body or "",
             "read_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
@@ -398,6 +404,7 @@ def _settle(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], tag: str, sou
             fixed.append(r)
         return fixed
 
+    # Plan-stage fact questions stay plain cards, with no proposal. See PLAN §6 rule 1 and decision 53.
     answers, cards = questions.resolve(ctx, "plan", qs, repair=repair)
     if cards:
         d["waiting"] = tag
@@ -496,7 +503,7 @@ def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
             out.append(dict(v, stance="absent", was=original, absent_reason=reason))
             continue
         # The driver derives hold/moved from the favoured option. The model's own `stance` word is advisory:
-        # where it disagrees with the derived value, the derived one wins (decision 57).
+        # where it disagrees with the derived value, the derived one wins (decision 61).
         now = favoured_option(q, str(pos.get("favours") or ""))
         if now is None:  # a favours value that names no option is not a position on this question
             out.append(dict(v, stance="absent", was=original, absent_reason=reason))
@@ -1115,7 +1122,7 @@ def run(ctx: Ctx) -> StageResult:
     A synthesis batch's split questions go through one rebuttal round, at most once per question id and
     never for auditor questions. Its calls are bounded by MAX_REBUTTAL_CALLS and the plan_rebuttal limits,
     and its results are saved by question id and reused on re-entry. The round never changes who answers a
-    question: questions.resolve still decides that (decision 57).
+    question: questions.resolve still decides that (decision 61).
     """
     d = dict(ctx.flow.data("plan"))
     if d.get("phase") == "done":
