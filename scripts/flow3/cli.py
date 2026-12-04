@@ -75,6 +75,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("pattern", help="which test files, e.g. '*.rs'")
     p.add_argument("test_command", metavar="command",
                    help="the command; {files} becomes the file paths, {names} their names without the extension")
+    p.add_argument("--no-check", action="store_true",
+                   help="save the command without running it once on a clean base")
     p.add_argument("--repo-root", default=".")
     pr = sub.add_parser("principles", help="starter principles file; candidate principles")
     psub = pr.add_subparsers(dest="pcommand", parser_class=_Parser)
@@ -358,8 +360,24 @@ def cmd_tests_command(args: Any) -> int:
     if old_cfg.check_tests and not old_cfg.check_tests_by_pattern:
         print("NOTE: the one command was kept under `*` (catch-all). It matches every file, so the fit check "
               "never stops a spec test of another kind. Replace it with real patterns, e.g. `flow3 tests-command '*.ts' ...`.")
-    print("The command has not been run yet. Try `flow3 doctor --checks` to validate it, then resume the flow.")
-    return 0
+    if args.no_check:
+        print("The command has not been run yet. Try `flow3 doctor --checks` to validate it, then resume the flow.")
+        return 0
+    print("Checking it: running %s once on a clean base (only this command; the full check still runs at the end "
+          "of the flow)." % args.pattern)
+    try:
+        report = repoconfig.check_tests_command(root, args.pattern)
+    except Exception as exc:  # noqa: BLE001 - the saved command must survive a check that cannot run
+        print("The command is saved, but the check could not run: %s. Fix it before resuming the flow." % exc)
+        return 1
+    for line in report.lines:
+        print(line)
+    if report.ok:
+        print("The check passed. Resume the flow with `flow3 resume <issue>`.")
+        return 0
+    print("The command is saved, but the check FAILED. Run `flow3 tests-command` again with a working command "
+          "before resuming the flow.")
+    return 1
 
 
 def _chosen_seeds(args: Any) -> List[principles.Principle]:

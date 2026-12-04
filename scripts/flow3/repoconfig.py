@@ -674,6 +674,14 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
     return notes
 
 
+def _base_ref(repo_root: Path, base: str) -> str:
+    """The ref to check out for the base: origin/<base> when it exists, else <base>; "" when neither does."""
+    for candidate in ("origin/" + base, base):
+        if _git_out(repo_root, ["rev-parse", "--verify", "--quiet", candidate + "^{commit}"]):
+            return candidate
+    return ""
+
+
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     """
     Prove the repo's flow.yaml works: load it, find the base, make a throwaway worktree of the base,
@@ -693,11 +701,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
             lines.append("WARN tests: check.tests `%s` has a pipe, `;` or `&&`; a pipe or chain can hide the test "
                          "command's exit code, so a failure may read as a pass" % command)
 
-    ref = ""
-    for candidate in ("origin/" + cfg.base, cfg.base):
-        if _git_out(repo_root, ["rev-parse", "--verify", "--quiet", candidate + "^{commit}"]):
-            ref = candidate
-            break
+    ref = _base_ref(repo_root, cfg.base)
     if not ref:
         lines.append("FAIL base: branch %r not found (tried origin/%s and %s)" % (cfg.base, cfg.base, cfg.base))
         return DoctorReport(False, tuple(lines))
@@ -800,6 +804,58 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         lines.append("ok   worktree: removed")
         record = {"config_hash": config_hash(repo_root), "base_sha": base_sha, "ts": time.time()}
         atomic_write_text(_doctor_file(repo_root), json.dumps(record, indent=1) + "\n")
+    return DoctorReport(ok, tuple(lines))
+
+
+def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
+    """
+    Run the `check.tests` command saved for `pattern` once on a throwaway worktree of the base, after
+    install (if set). Never runs check.fast or check.full and never writes doctor.json. Stops at the
+    first failure.
+    """
+    lines: List[str] = []
+    try:
+        cfg = load(repo_root)
+    except ConfigError as exc:
+        return DoctorReport(False, ("FAIL config: %s" % exc,))
+    command = next((c for p, c in cfg.check_tests_by_pattern if p == pattern), None)
+    if command is None:
+        return DoctorReport(False, ("FAIL tests: no check.tests command is saved for %s" % pattern,))
+    ref = _base_ref(repo_root, cfg.base)
+    if not ref:
+        return DoctorReport(False, ("FAIL base: branch %r not found (tried origin/%s and %s)"
+                                    % (cfg.base, cfg.base, cfg.base),))
+
+    tmp = Path(tempfile.mkdtemp(prefix="flow3-testscheck-"))
+    wt = tmp / "base"
+    ok = True
+    try:
+        try:
+            gitops.git(["worktree", "add", "--detach", str(wt), ref], repo_root)
+        except gitops.GitError as exc:
+            return DoctorReport(False, ("FAIL worktree: %s" % exc,))
+        lines.append("ok   worktree: throwaway checkout of %s" % ref)
+        steps: List[Tuple[str, str, str]] = []
+        if cfg.install:
+            steps.append(("install", cfg.install, "install"))
+        steps.append(("tests", fill_tests_command(command, wt, []), "tests"))
+        for mode, step_command, label in steps:
+            res = checks.run(step_command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"))
+            if res.ok:
+                lines.append("ok   %s: `%s` passed in %.1fs" % (label, step_command, res.duration_secs))
+            else:
+                why = "timed out after %ds" % cfg.check_timeout_secs if res.timed_out else \
+                    "exited %d" % res.exit_code
+                lines.append("FAIL %s: `%s` %s on the untouched base. %s"
+                             % (label, step_command, why, _last_line(res.trimmed)))
+                ok = False
+                break
+    finally:
+        try:
+            gitops.remove_worktree(repo_root, wt)
+        except gitops.GitError:
+            pass
+        shutil.rmtree(str(tmp), ignore_errors=True)
     return DoctorReport(ok, tuple(lines))
 
 
