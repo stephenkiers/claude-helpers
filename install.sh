@@ -69,12 +69,26 @@ list_source_files() {
     find "$1" -type f -not -path '*/__pycache__/*'
 }
 
-# Hook command per PreToolUse matcher (case, not `declare -A`: macOS ships bash 3.2).
-flow_hook_command() {
+# PreToolUse hooks, keyed by id. Two ids may share a matcher (bash and check-route both use Bash);
+# each id is its own matcher group, so the flow-bash-guard group is never touched by the route guard.
+PRETOOL_HOOK_IDS='agent skill bash check-route'
+
+# Matcher per hook id (case, not `declare -A`: macOS ships bash 3.2).
+hook_matcher() {
     case "${1}" in
-        "Agent|Task") echo "$HOME/.claude/scripts/flow-agent-guard.py --agent auto" ;;
-        "Skill") echo "$HOME/.claude/scripts/flow-skill-guard.py --agent auto" ;;
-        "Bash") echo "$HOME/.claude/scripts/flow-bash-guard.py --agent auto" ;;
+        agent) echo "Agent|Task" ;;
+        skill) echo "Skill" ;;
+        bash|check-route) echo "Bash" ;;
+    esac
+}
+
+# Hook command per hook id (case, not `declare -A`: macOS ships bash 3.2).
+hook_command() {
+    case "${1}" in
+        agent) echo "$HOME/.claude/scripts/flow-agent-guard.py --agent auto" ;;
+        skill) echo "$HOME/.claude/scripts/flow-skill-guard.py --agent auto" ;;
+        bash) echo "$HOME/.claude/scripts/flow-bash-guard.py --agent auto" ;;
+        check-route) echo "$HOME/.claude/scripts/check-route-guard.py" ;;
     esac
 }
 
@@ -85,12 +99,13 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     # Check for missing flow agent hooks in settings.json
     SETTINGS_FILE="$CLAUDE_DIR/settings.json"
     if command -v jq &> /dev/null && [ -e "$SETTINGS_FILE" ] && jq empty "$SETTINGS_FILE" 2>/dev/null; then
-        for matcher in "Agent|Task" "Skill" "Bash"; do
-            hook_command=$(flow_hook_command "$matcher")
-            if ! jq --arg matcher "$matcher" --arg cmd "$hook_command" \
+        for id in $PRETOOL_HOOK_IDS; do
+            matcher=$(hook_matcher "$id")
+            cmd=$(hook_command "$id")
+            if ! jq --arg matcher "$matcher" --arg cmd "$cmd" \
                 '(.hooks.PreToolUse // []) | any(.matcher == $matcher and .hooks[]?.command == $cmd)' \
                 "$SETTINGS_FILE" 2>/dev/null | grep -q "true"; then
-                echo "hook-missing: PreToolUse $matcher"
+                echo "hook-missing: PreToolUse $matcher ($(basename "${cmd%% *}"))"
                 drift=1
             fi
         done
@@ -358,11 +373,12 @@ if command -v jq &> /dev/null; then
     if ! jq empty "$SETTINGS_FILE" 2>/dev/null; then
         echo "Warning: $SETTINGS_FILE is not valid JSON, skipping flow agent hook registration" >&2
     else
-        for matcher in "Agent|Task" "Skill" "Bash"; do
-            hook_command=$(flow_hook_command "$matcher")
+        for id in $PRETOOL_HOOK_IDS; do
+            matcher=$(hook_matcher "$id")
+            cmd=$(hook_command "$id")
 
             # Check if this hook already exists by matching the command exactly
-            if jq --arg matcher "$matcher" --arg cmd "$hook_command" \
+            if jq --arg matcher "$matcher" --arg cmd "$cmd" \
                 '(.hooks.PreToolUse // []) | any(.matcher == $matcher and .hooks[]?.command == $cmd)' \
                 "$SETTINGS_FILE" 2>/dev/null | grep -q "true"; then
                 # Hook already registered
@@ -371,17 +387,17 @@ if command -v jq &> /dev/null; then
 
             # Add a new matcher group with this hook to the PreToolUse array
             TMP_SETTINGS=$(mktemp "$SETTINGS_FILE.XXXXXX")
-            jq --arg matcher "$matcher" --arg cmd "$hook_command" \
+            jq --arg matcher "$matcher" --arg cmd "$cmd" \
                 '.hooks.PreToolUse = ((.hooks.PreToolUse // []) + [{"matcher": $matcher, "hooks": [{"type": "command", "command": $cmd}]}])' \
                 "$SETTINGS_FILE" > "$TMP_SETTINGS"
             if jq empty "$TMP_SETTINGS" 2>/dev/null; then
                 mv "$TMP_SETTINGS" "$SETTINGS_FILE"
             else
-                echo "Warning: jq produced invalid JSON while registering PreToolUse hook for $matcher; leaving $SETTINGS_FILE unchanged" >&2
+                echo "Warning: jq produced invalid JSON while registering PreToolUse hook $id ($matcher); leaving $SETTINGS_FILE unchanged" >&2
                 rm -f "$TMP_SETTINGS"
             fi
         done
-        echo "Flow agent hooks registered in $SETTINGS_FILE"
+        echo "PreToolUse hooks registered in $SETTINGS_FILE"
     fi
 else
     echo "Warning: jq not found; skipping flow agent hook registration (manual setup available in docs/adr/0008-machine-enforced-agent-guardrails.md)" >&2

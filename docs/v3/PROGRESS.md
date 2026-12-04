@@ -396,8 +396,9 @@ If this session restarts: read this file first, then continue from the first uni
     the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
     and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,
     file name), with FIFO among equal priority. Priority is `gate` (1) or `normal` (0). A waiter grants only
-    itself, against its own recorded limit. Legacy tickets without `granted` count as running if among the first
-    N by name; that fallback is temporary, tracked in https://github.com/stephenkiers/claude-helpers/issues/626,
+    itself, against its own recorded limit. Legacy tickets (neither `granted` nor `priority`) count as running if among the
+    first N by name, N being the ticket's recorded limit, or the repo's resolved limit when it has none; a
+    ticket with `priority` but no `granted` is waiting; that fallback is temporary, tracked in https://github.com/stephenkiers/claude-helpers/issues/626,
     and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
