@@ -460,18 +460,33 @@ h.test_result("T14: the card has its outcome and reasoning and is complete",
                                                              questions.card_missing(card) if card else None)))
 
 # ---- F11: Rebuttal cap enforcement in _run_round -------------------------------------------------
-# Test that _run_round respects the MAX_REBUTTAL_CALLS cap
-ctx = make_ctx()
-# Create enough split questions to test the cap. With MAX_EXPERTS=5, MAX_QUESTION_ROUNDS=2,
-# MAX_REBUTTAL_CALLS should be (5+2)*2 = 14 rebuttal calls max.
-# A single question with 3 experts gets 3 calls per round.
-script([router()] + experts() + [synth_asks(q("f11_1", expert_views=views("a", "a", "b")))]
-       + split_round("f11_1") + [panel(panel_q("f11_1")), verdict("f11_1")])
-res, exc = run_catching(ctx)
-first_round_calls = len(rebuttals())
-h.test_result("F11: a split question generates rebuttal calls", first_round_calls > 0, repr(first_round_calls))
-h.test_result("F11: rebuttal calls do not exceed MAX_REBUTTAL_CALLS per question",
-              first_round_calls <= plan.MAX_REBUTTAL_CALLS, repr(first_round_calls))
+# Test that _run_round respects the MAX_REBUTTAL_CALLS cap by temporarily lowering it
+# Save original constants
+original_max_rebuttal = plan.MAX_REBUTTAL_CALLS
+original_max_experts = plan.MAX_EXPERTS
+original_max_rounds = plan.MAX_QUESTION_ROUNDS
+
+try:
+    # Set a small cap to trigger the enforcement code path
+    plan.MAX_EXPERTS = 2
+    plan.MAX_QUESTION_ROUNDS = 1
+    plan.MAX_REBUTTAL_CALLS = 2  # Very small cap: (2+2)*1 = 4, so we should hit the cap
+
+    ctx = make_ctx()
+    # Create a split question with more experts than the cap allows in this round
+    # With cap of 4 and 3 seated experts, the third might be skipped on subsequent rounds
+    script([router()] + experts() + [synth_asks(q("f11_1", expert_views=views("a", "a", "b")))]
+           + split_round("f11_1") + [panel(panel_q("f11_1")), verdict("f11_1")])
+    res, exc = run_catching(ctx)
+    first_round_calls = len(rebuttals())
+    h.test_result("F11: a split question generates rebuttal calls", first_round_calls > 0, repr(first_round_calls))
+    h.test_result("F11: rebuttal calls respect the small MAX_REBUTTAL_CALLS cap",
+                  first_round_calls <= plan.MAX_REBUTTAL_CALLS, repr(first_round_calls))
+finally:
+    # Restore original constants
+    plan.MAX_REBUTTAL_CALLS = original_max_rebuttal
+    plan.MAX_EXPERTS = original_max_experts
+    plan.MAX_QUESTION_ROUNDS = original_max_rounds
 
 # ---- F12: Carl's rebuttal seat in a split question (re-enable Carl) ----------------------------------
 # Save the original Carl setting and restore it after this test

@@ -21,7 +21,6 @@ who answers a question: questions.resolve still decides that (decision 55).
 
 import hashlib
 import json
-import re
 import subprocess
 import sys
 import threading
@@ -168,21 +167,6 @@ def _spec(ctx: Ctx, role: str, prompt: str, label: str, resume: Optional[str] = 
 # the caps live in scripts/flow3/comments.py (decision 51)
 
 
-def _sanitize_body(body: str) -> str:
-    """
-    Sanitize the issue body by escaping @ mentions and neutralising closing keywords so they won't be
-    evaluated by the provider. This prevents inadvertent issue closing or mentions when the body is shared.
-    """
-    if not body:
-        return body
-    # Escape @ mentions by inserting a zero-width space after @
-    sanitized = body.replace("@", "@​")
-    # Neutralise closing keywords by replacing them with escaped versions
-    closing_keywords = ("closes", "closed", "close", "fixes", "fixed", "fix", "resolves", "resolved", "resolve")
-    for keyword in closing_keywords:
-        # Case-insensitive replacement
-        sanitized = re.sub(r"\b%s\b" % keyword, keyword.upper(), sanitized, flags=re.IGNORECASE)
-    return sanitized
 
 
 def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
@@ -209,7 +193,7 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
     block = d["comments_block"]
     return {
         "title": issue.title,
-        "body": _sanitize_body(issue.body),
+        "body": common.sanitize_body(issue.body),
         "comments": block["text"],
         "comments_tag": block["tag"],
         "principles": text or "(no principles recorded)",

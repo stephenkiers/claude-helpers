@@ -796,7 +796,7 @@ h.test_result("F13: must_ask=True with recommendation does not auto-decide",
 # ---- F3: strip_driver_fields helper test -----------------------------------------
 # Test the strip_driver_fields function that removes driver-owned fields from cards
 # The strip helper should be used consistently on _take, repair, and _audit_items paths
-from scripts.flow3.questions import strip_driver_fields
+strip_driver_fields = questions.strip_driver_fields
 
 # Create a test card with driver-owned fields that should be stripped
 test_card = {
