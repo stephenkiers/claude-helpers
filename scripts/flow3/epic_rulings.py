@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, cast
 
-from scripts.flow3 import fleet
+from scripts.flow3 import fleet, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer
@@ -113,30 +113,47 @@ def _rulings_path(repo: str, fleet_id: str) -> Path:
     return epic_dir(repo, fleet_id) / "rulings.jsonl"
 
 
-def read_rulings(repo: str, fleet_id: str) -> List[Ruling]:
-    """
-    Every ruling row, oldest first. A line that is not a JSON object is skipped, and each skipped
-    line is reported once per call on stderr (line number 1-based, file name only).
-    """
-    path = _rulings_path(repo, fleet_id)
+RULING_ID = re.compile(r"^R(\d+)$")  # the one ruling-id shape: R1, R2, ...
+RULING_SOURCES = ("stated", "answer")
+
+
+def _raw_rows(repo: str, fleet_id: str) -> List[Optional[Dict[str, Any]]]:
+    """One entry per ledger line, oldest first: the JSON object on it, or None when it is not one."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _rulings_path(repo, fleet_id).read_text(encoding="utf-8")
     except OSError:
         return []
-    rows: List[Ruling] = []
-    for number, line in enumerate(text.splitlines(), 1):
+    out: List[Optional[Dict[str, Any]]] = []
+    for line in text.splitlines():
         try:
             row = json.loads(line)
         except ValueError:
             row = None
-        if isinstance(row, dict):
+        out.append(row if isinstance(row, dict) else None)
+    return out
+
+
+def _well_formed(row: Dict[str, Any]) -> bool:
+    """A row the rest of the epic layer can use: an id of the ruling-id shape and a known source."""
+    return bool(RULING_ID.match(str(row.get("id") or ""))) and row.get("source") in RULING_SOURCES
+
+
+def read_rulings(repo: str, fleet_id: str) -> List[Ruling]:
+    """
+    Every ruling row, oldest first. A line that is not a JSON object, or an object without a ruling id
+    (R1, R2, ...) and a known source, is skipped, and each skipped line is reported once per call on
+    stderr (line number 1-based, file name only).
+    """
+    name = _rulings_path(repo, fleet_id).name
+    rows: List[Ruling] = []
+    for number, row in enumerate(_raw_rows(repo, fleet_id), 1):
+        if row is not None and _well_formed(row):
             rows.append(cast(Ruling, row))
+        elif row is None:
+            sys.stderr.write("rulings: skipped unreadable line %d in %s\n" % (number, name))
         else:
-            sys.stderr.write("rulings: skipped unreadable line %d in %s\n" % (number, path.name))
+            sys.stderr.write("rulings: skipped malformed row on line %d in %s\n" % (number, name))
     return rows
-
-
-RULING_ID = re.compile(r"^R(\d+)$")  # the one ruling-id shape: R1, R2, ...
 
 
 def ledger_version(rows: List[Ruling]) -> int:
@@ -161,7 +178,9 @@ def add_ruling(repo: str, fleet_id: str, row: Ruling) -> str:
     fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        rid = "R%d" % (ledger_version(read_rulings(repo, fleet_id)) + 1)
+        # Every line that carries an id counts, well formed or not, so an id is never given out twice.
+        taken = cast(List[Ruling], [r for r in _raw_rows(repo, fleet_id) if r is not None])
+        rid = "R%d" % (ledger_version(taken) + 1)
         full = dict(row)
         full.update(id=rid, ts=_now())
         size = os.fstat(fd).st_size
@@ -248,6 +267,30 @@ def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str,
     row.update(answer=option_id, answer_text=label or option_id, reason=reason, supersedes=str(old.get("id")),
                batch=str(old.get("batch") or ""))
     return add_ruling(repo, fid, cast(Ruling, row))
+
+
+def reusers(doc: Dict[str, Any], ruling_id: str) -> List[Dict[str, Any]]:
+    """
+    The answers in the fleet's tickets that were taken from ruling `ruling_id` (source `epic`), each as
+    {issue, question_id, options}. A ticket whose flow cannot be read is skipped: this only informs.
+    """
+    out: List[Dict[str, Any]] = []
+    for t in doc.get("tickets") or []:
+        issue = int(t["issue"])
+        flow = FlowDir.find(str(doc["repo"]), issue)
+        if flow is None:
+            continue
+        try:
+            decisions = record.read_decisions(flow)
+        except OSError:
+            continue
+        for d in decisions:
+            ans, card = d.get("answer"), d.get("card")
+            if isinstance(ans, dict) and ans.get("source") == "epic" and ans.get("ruling_id") == ruling_id:
+                opts = [str(o.get("id")) for o in (card.get("options") if isinstance(card, dict) else None) or []
+                        if isinstance(o, dict)]
+                out.append({"issue": issue, "question_id": str(d.get("question_id") or ""), "options": opts})
+    return out
 
 
 def ruling_line(row: Ruling) -> str:

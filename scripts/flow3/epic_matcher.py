@@ -22,8 +22,13 @@ from scripts.flow3.types import Answer, CallSpec, FlowStop
 NEVER_REUSED = ("risk", "purpose")
 # Kinds an earlier answer may settle (the allowlist: every question kind in schemas.py except NEVER_REUSED).
 REUSABLE_KINDS = ("architecture", "behaviour", "detail", "fact")
-# The matcher prompt gets every stated rule plus at most the newest 20 answered rulings.
+# The matcher prompt gets every stated rule plus at most 20 answered rulings a call, oldest first. What
+# does not fit is checked on a later pass: a card is marked checked only up to the last ruling it was shown.
 MAX_PROMPT_RULINGS = 20
+# A card whose matcher call failed is tried again after this long, at most this many times for one ledger
+# version. After that it is left for the human until a new ruling arrives.
+MATCHER_RETRY_SECS = 60.0
+MATCHER_MAX_TRIES = 5
 
 BuildCtx = Callable[[FlowDir], Ctx]
 Launch = Callable[[List[str], Path], int]
@@ -83,11 +88,35 @@ def _suffix(row: Ruling) -> int:
     return int(match.group(1)) if match else 0
 
 
-def _capped(rulings: List[Ruling]) -> List[Ruling]:
-    """Every stated rule, and the newest MAX_PROMPT_RULINGS answered rulings; order is kept."""
+def _window(rulings: List[Ruling]) -> Tuple[List[Ruling], int]:
+    """
+    What one matcher call is shown: every stated rule and the oldest MAX_PROMPT_RULINGS answered rulings,
+    order kept. Also returns the ledger version this covers in full when some answered rulings were left
+    out (every ruling up to it was shown), or 0 when nothing was left out.
+    """
     answered = sorted((r for r in rulings if r.get("source") != "stated"), key=_suffix)
-    newest = set(str(r.get("id")) for r in answered[-MAX_PROMPT_RULINGS:])
-    return [r for r in rulings if r.get("source") == "stated" or str(r.get("id")) in newest]
+    if len(answered) <= MAX_PROMPT_RULINGS:
+        return rulings, 0
+    oldest = set(str(r.get("id")) for r in answered[:MAX_PROMPT_RULINGS])
+    shown = [r for r in rulings if r.get("source") == "stated" or str(r.get("id")) in oldest]
+    return shown, _suffix(answered[MAX_PROMPT_RULINGS]) - 1
+
+
+def _tries(card: Dict[str, Any], version: int) -> Tuple[int, float]:
+    """Failed matcher tries for this card at this ledger version, and when the last one was (epoch seconds)."""
+    raw = card.get("epic_tries")
+    if not isinstance(raw, dict):
+        return 0, 0.0
+    try:
+        if int(raw.get("version") or 0) != version:
+            return 0, 0.0  # a new ruling arrived since: the count starts again
+        return int(raw.get("count") or 0), float(raw.get("last") or 0.0)
+    except (TypeError, ValueError):
+        return 0, 0.0
+
+
+def _given_up(card: Dict[str, Any], version: int) -> bool:
+    return _tries(card, version)[0] >= MATCHER_MAX_TRIES
 
 
 def _kept_note(card: Dict[str, Any], active_ids: List[str]) -> Optional[EpicNote]:
@@ -123,21 +152,25 @@ def _may_apply(kind: str, ruling: Ruling, option: Dict[str, str]) -> bool:
     ruling_kind = str(ruling.get("kind") or "")
     if ruling_kind not in REUSABLE_KINDS or ruling_kind != kind:
         return False
-    if _options_view(ruling.get("options")):
-        return _agrees(ruling, option)
-    return True
+    # An answer in the human's own words, with no option chosen, names no choice to carry over: it is
+    # shown beside the question as a note and never applied (_agrees is False with nothing to compare).
+    return _agrees(ruling, option)
 
 
-def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: EpicAnswers) -> Tuple[Optional[Answer], Optional[EpicNote], bool]:
+def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: EpicAnswers,
+                  journal: bool = True) -> Tuple[Optional[Answer], Optional[EpicNote], bool]:
     """
     Ask the matcher whether a ruling decides this question. Returns an answer to apply (high confidence,
     mode `apply`, a kind that may be reused), or a note for the card, or neither, and whether the check
-    ran: False only when the matcher call itself failed. A failed call is neither answer nor note: the
-    question simply goes to the human, and the check is retried on a later pass.
+    ran: False only when the matcher call itself failed (a stop, or an OSError or ValueError from it). A
+    failed call is neither answer nor note: the question simply goes to the human, and the check is
+    retried on a later pass. Only the rulings in `_window(rulings)` are shown; the caller marks the
+    question checked no further than that. With `journal` False the failure is not journaled (the sweep
+    journals its own, once).
     """
     if mode == "off" or not rulings:
         return None, None, True
-    rulings = _capped(rulings)
+    rulings = _window(rulings)[0]
     qid = str(view.get("id") or "")
     prompt = prompts.render("epic_matcher",
                             rulings=_fenced(json.dumps([_ruling_view(r) for r in rulings], indent=2, sort_keys=True)),
@@ -146,9 +179,11 @@ def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: E
                     tools=(), label=qid)
     try:
         out = questions.model_call(ctx, spec).output or {}
-    except FlowStop as stop:
-        record.journal(ctx.flow, "Could not check question %s against the fleet's earlier answers (%s); "
-                                 "it is left for you and will be checked again." % (qid, stop.reason))
+    except (FlowStop, OSError, ValueError) as exc:
+        if journal:
+            why_not = exc.reason if isinstance(exc, FlowStop) else "%s: %s" % (type(exc).__name__, exc)
+            record.journal(ctx.flow, "Could not check question %s against the fleet's earlier answers (%s); "
+                                     "it is left for you and will be checked again." % (qid, why_not))
         return None, None, False
     confidence = str(out.get("confidence") or "none")
     ruling = next((r for r in rulings if str(r.get("id")) == str(out.get("ruling_id") or "")), None)
@@ -196,8 +231,11 @@ def consult(ctx: Ctx, q: Dict[str, Any]) -> Tuple[Optional[Answer], Optional[Epi
         rows = read_rulings(str(doc["repo"]), str(doc["id"]))
         if not rows:
             return None, None, 0
-        answer, note, checked = judge_checked(ctx, active_rulings(rows), _view_of_question(q), mode)
-        return answer, note, ledger_version(rows) if checked else 0
+        active = active_rulings(rows)
+        answer, note, checked = judge_checked(ctx, active, _view_of_question(q), mode)
+        # When the prompt could not hold every ruling, the question is checked only up to the last one
+        # shown; the fleet's sweep checks the card against the rest.
+        return answer, note, (_window(active)[1] or ledger_version(rows)) if checked else 0
     except (OSError, ValueError) as exc:
         try:
             record.journal(ctx.flow, "epic_consult_failed: could not check question %s against the fleet's "
@@ -219,7 +257,10 @@ def _parked_on_questions(flow: Optional[FlowDir]) -> bool:
 
 
 def unchecked(doc: Dict[str, Any]) -> List[int]:
-    """Issues whose open cards have not been checked against the newest ruling."""
+    """
+    Issues whose open cards have not been checked against the newest ruling. A card the matcher has
+    failed on MATCHER_MAX_TRIES times at this ledger version does not count: it is left for the human.
+    """
     repo = str(doc["repo"])
     version = ledger_version(read_rulings(repo, str(doc["id"])))
     out: List[int] = []
@@ -230,7 +271,8 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
         try:
             flow = FlowDir.find(repo, issue)
             if flow is not None and _parked_on_questions(flow) and any(
-                    int(c.get("epic_checked") or 0) < version for c in _open_cards(flow)):
+                    int(c.get("epic_checked") or 0) < version and not _given_up(c, version)
+                    for c in _open_cards(flow)):
                 out.append(issue)
         except (OSError, ValueError, KeyError):
             continue  # an unreadable flow is shown as unreadable on the board; the other tickets still settle (D29)
@@ -238,14 +280,19 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
 
 
 def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
-          max_calls: Optional[int] = None) -> List[str]:
+          max_calls: Optional[int] = None, now: Optional[float] = None) -> List[str]:
     """
     Re-check every parked ticket's open cards against the rulings they have not seen. A card that a
     ruling decides is answered; a ticket whose last card was answered this way is sent on. A card whose
-    matcher call failed is left unchecked, so a failed call is retried on a later pass. When `max_calls`
-    is given, at most that many matcher calls are made; the cards beyond stay unchecked for the next pass.
-    Returns one line per thing done, for the fleet log. One ticket's failure never stops the others.
+    matcher call failed is left unchecked and tried again after MATCHER_RETRY_SECS, at most
+    MATCHER_MAX_TRIES times; then it is left for the human until a new ruling arrives. The first failure
+    and the last are journaled and logged, the ones between are not. A card with more unseen rulings than
+    one prompt holds is marked checked only up to the last ruling shown, and the next pass shows it the
+    rest. When `max_calls` is given, at most that many matcher calls are made; the cards beyond stay
+    unchecked for the next pass. Returns one line per thing done, for the fleet log. One ticket's failure
+    never stops the others. `now` is the current time in epoch seconds (a test seam).
     """
+    moment = time.time() if now is None else now
     repo, fid = str(doc["repo"]), str(doc["id"])
     rows = read_rulings(repo, fid)
     version = ledger_version(rows)
@@ -270,7 +317,8 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
             open_cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
             texts = {str(c.get("id") or ""): str(c.get("decision") or "") for c in open_cards}
             results: Dict[str, Verdict] = {}
-            unchecked_cards: List[str] = []
+            versions: Dict[str, int] = {}
+            tries: Dict[str, Dict[str, object]] = {}
             for card in open_cards:
                 checked_at = int(card.get("epic_checked") or 0)
                 if checked_at >= version:
@@ -283,19 +331,34 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
                     # Nothing new to check against: the card is checked at this version, and its note stays.
                     results[cid] = (None, kept)
                     continue
+                failures, last = _tries(card, version)
+                if failures >= MATCHER_MAX_TRIES or (failures and moment - last < MATCHER_RETRY_SECS):
+                    continue  # given up at this version, or too soon to try again (not in results)
                 if max_calls is not None and calls >= max_calls:
                     break  # left unchecked (not in results): the next pass checks it
                 calls += 1
-                answer, note, checked = judge_checked(ctx, others, _view_of_card(card), mode)
+                shown, covered = _window(others)
+                answer, note, checked = judge_checked(ctx, shown, _view_of_card(card), mode, journal=False)
                 if checked:
                     results[cid] = (answer, kept if answer is None and note is None else note)
+                    if covered:
+                        versions[cid] = covered  # more rulings than one prompt holds: the rest next pass
                 else:
-                    unchecked_cards.append(cid)  # left out of results: its epic_checked stays, so it is retried
-            done = questions.apply_epic(ctx, results, version, created, texts, active_ids)
+                    # Left out of results: its epic_checked stays, so it is retried.
+                    tries[cid] = {"version": version, "count": failures + 1, "last": moment}
+            done = questions.apply_epic(ctx, results, version, created, texts, active_ids, versions, tries)
             for cid in done["answered"]:
                 lines.append("#%d %s answered from an earlier answer" % (issue, cid))
-            for cid in unchecked_cards:
-                lines.append("#%d %s could not be checked; will retry" % (issue, cid))
+            for cid, tried in tries.items():
+                said = ""
+                if tried["count"] == 1:
+                    said = "could not be checked against the fleet's earlier answers; will retry"
+                if tried["count"] == MATCHER_MAX_TRIES:
+                    said = ("could not be checked against the fleet's earlier answers after %d tries; it is "
+                            "left for you until a new ruling arrives" % MATCHER_MAX_TRIES)
+                if said:
+                    lines.append("#%d %s %s" % (issue, cid, said))
+                    record.journal(flow, "Question %s %s." % (cid, said))
             if done["complete"] and done["answered"] and _parked_on_questions(flow):
                 launch(["drive", repo, str(issue), "answered"], flow.path / "driver.log")
                 lines.append("#%d every question is answered; sent on" % issue)

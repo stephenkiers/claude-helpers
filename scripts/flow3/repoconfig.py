@@ -121,7 +121,7 @@ class RepoConfig:
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
     # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
-    questions_epic_answers: EpicAnswers = "apply"
+    questions_epic_answers: EpicAnswers = "suggest"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -307,7 +307,7 @@ def parse(text: str) -> RepoConfig:
     trust = qst.get("trust", "low")
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
-    epic_answers = check_epic_answers(qst.get("epic_answers", "apply"))
+    epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -502,7 +502,7 @@ def render(values: Dict[str, Any]) -> str:
     trust_value = str((values.get("questions") or {}).get("trust") or "low")
     if trust_value not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % trust_value)
-    epic_value = check_epic_answers((values.get("questions") or {}).get("epic_answers") or "apply")
+    epic_value = check_epic_answers((values.get("questions") or {}).get("epic_answers") or "suggest")
     full = chk.get("full")
     fast = chk.get("fast") or full
     lines = [
@@ -577,7 +577,7 @@ def render(values: Dict[str, Any]) -> str:
               "questions:",
               "  trust: %s" % _q(trust_value),
               "  # In a fleet, an answer you gave to one ticket is reused for the same question in another:",
-              "  # apply (answer it, listed on the board and at the merge gate), suggest (show it on the card), off.",
+              "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
               "  epic_answers: %s" % _q(epic_value),
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
@@ -751,7 +751,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     if ok:
         lines.append("note questions.trust is %s" % ("normal" if cfg.questions_trust == "normal"
                                                        else "low (default)"))
-        if cfg.questions_epic_answers != "apply":
+        if cfg.questions_epic_answers != "suggest":
             lines.append("note questions.epic_answers is %s" % cfg.questions_epic_answers)
     if ok and cfg.comments_trust_org_members:
         lines.append("note comments.trust_org_members is on: comments by GitHub organisation members count as "

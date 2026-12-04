@@ -54,6 +54,7 @@ from scripts.flow3.epic_rulings import (
     note_answer,
     note_overrule,
     read_rulings,
+    reusers,
     ruling_line,
     state_rule,
 )
@@ -89,6 +90,7 @@ __all__ = [
     "note_answer",
     "note_overrule",
     "read_rulings",
+    "reusers",
     "read_shown",
     "render",
     "ruling_line",

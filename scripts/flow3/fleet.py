@@ -41,6 +41,9 @@ MAX_LAUNCHES = 3
 # Stop classes the supervisor resumes by itself, once per stop, and how long it waits first.
 # FLOW3_FLEET_COOLOFF overrides the wait (a test seam).
 AUTO_RESUME: Dict[str, float] = {"limit": 900.0, "merge-contended": 120.0}
+# The supervisor resumes one ticket at most this many times for one stop class. After that the stop is the
+# human's: the same thing has gone wrong three times and another try is unlikely to clear it.
+MAX_AUTO_RESUMES = 2
 # A parked ticket with every question answered and no driver for this long is sent on, at most twice a
 # batch. FLOW3_FLEET_GRACE overrides it (a test seam).
 ANSWERED_GRACE_SECS = 60.0
@@ -324,12 +327,19 @@ def _heal_key(issue: int, cls: str, stamp: str) -> str:
     return "%d:%s" % (issue, cls)
 
 
+def heal_count(doc: Dict[str, Any], issue: int, cls: str) -> int:
+    """How many times the supervisor has resumed this ticket after a stop of this class."""
+    base = "%d:%s" % (issue, cls)
+    return sum(1 for key in (doc.get("healed") or {}) if key == base or str(key).startswith(base + ":"))
+
+
 def will_heal(doc: Dict[str, Any], issue: int, cls: str, stamp: str = "") -> bool:
     """
-    True when the supervisor will resume this stopped ticket by itself: once per class per stop. With no
-    stamp, the ticket's current stop (its last_activity) is used.
+    True when the supervisor will resume this stopped ticket by itself: once per class per stop, and at
+    most MAX_AUTO_RESUMES times per class per ticket. With no stamp, the ticket's current stop (its
+    last_activity) is used.
     """
-    if cls not in AUTO_RESUME:
+    if cls not in AUTO_RESUME or heal_count(doc, issue, cls) >= MAX_AUTO_RESUMES:
         return False
     if not stamp:
         stamp = _last_activity(doc, issue)
@@ -375,7 +385,8 @@ def _auto_resume(doc: Dict[str, Any], room: int, launched: Dict[str, int],
         doc.setdefault("healed", {})[_heal_key(issue, cls, stamp)] = datetime.now(timezone.utc).isoformat()
         doc["launched"] = launched
         _save_merged(doc, ["healed", "launched"])
-        print("#%d resumed once after a %s stop" % (issue, cls), flush=True)
+        print("#%d resumed after a %s stop (%d of at most %d for this ticket)"
+              % (issue, cls, heal_count(doc, issue, cls), MAX_AUTO_RESUMES), flush=True)
         started += 1
     return started
 

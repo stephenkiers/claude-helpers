@@ -614,15 +614,54 @@ def cmd_abandon(args: Any) -> int:
     return 0
 
 
+def _overruled_answer(flow: FlowDir, question_id: str) -> Tuple[bool, Optional[str]]:
+    """
+    The answer an overrule replaces is the ticket's current decision for that question. Returns whether
+    the human gave it (only then is there a fleet ruling of the ticket's own to replace), and the batch
+    it was given in (`stage:created`; None for a decision recorded before batches were kept, which matches
+    any batch). Question ids repeat across batches, so without the batch an overrule of a later answer
+    could replace an earlier batch's ruling.
+    """
+    current = next((d for d in record.read_decisions(flow) if d.get("question_id") == question_id), None)
+    if current is None:
+        return True, None  # nothing on file to say otherwise: the ledger's own row decides
+    answer = current.get("answer")
+    source = str(answer.get("source") or "") if isinstance(answer, dict) else ""
+    batch = current.get("batch")
+    return source == "human", str(batch) if isinstance(batch, str) and batch else None
+
+
+def _warn_superseded_reuse(flow: FlowDir, rid: str) -> None:
+    """
+    Warn only: list the tickets already answered from the ruling this overrule replaced, with the
+    `overrule` command for each. Nothing in those tickets is changed.
+    """
+    repo = str(flow.get("repo"))
+    doc = epic.fleet_of(repo, int(flow.get("issue") or 0))
+    row = next((r for r in epic.read_rulings(repo, str(doc["id"])) if r.get("id") == rid), None) if doc else None
+    old_id = str(row.get("supersedes") or "") if row else ""
+    if doc is None or not old_id:
+        return
+    for r in epic.reusers(doc, old_id):
+        print("  #%d [%s] was answered from the superseded ruling %s and is unchanged. To change it: "
+              "%s overrule %d %s <%s> --repo %s --reason WHY"
+              % (r["issue"], r["question_id"], old_id, DRIVER, r["issue"], r["question_id"],
+                 "|".join(r["options"]) or "option", repo))
+
+
 def cmd_overrule(args: Any) -> int:
     flow = _find(args, args.issue)
     if not args.reason.strip():
         raise CliError("--reason is required: say why you are overruling it")
     principles.mark_overruled(str(flow.get("repo")), flow.name, args.question, args.option, args.reason.strip())
-    rid = epic.note_overrule(flow, args.question, args.option, args.reason.strip())
+    rid = None
+    human, batch_id = _overruled_answer(flow, args.question)
+    if human:
+        rid = epic.note_overrule(flow, args.question, args.option, args.reason.strip(), batch_id)
     if rid:
         print("%s: your fleet ruling for this question is now %s; later questions are checked against it."
               % (flow.name, rid))
+        _warn_superseded_reuse(flow, rid)
     voice.say(flow, "Overruled question %s: the answer is now %s. Reason: %s"
               % (args.question, args.option, args.reason.strip()), source="overrule")
     print("%s: recorded. Send the flow back from the gate so the change is made: `%s merge %s --send-back NOTES`."

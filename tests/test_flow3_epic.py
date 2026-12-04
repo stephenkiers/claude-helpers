@@ -160,16 +160,16 @@ def open_cards(repo, issue):
 
 h = Harness("Flow v3 epic layer")
 
-proj = make_repo("house")
+proj = make_repo("house", 'questions:\n  epic_answers: "apply"\n')
 REPO = repoconfig.repo_name(proj)
 rc, out, err = call(["doctor", "--repo-root", str(proj)])
 h.test_result("doctor passes in the sandbox", rc == 0, out + err)
 
 # ---- config ----------------------------------------------------------------------------------------------
-cfg = repoconfig.load(proj)
-h.test_result("questions.epic_answers defaults to apply", cfg.questions_epic_answers == "apply",
+cfg = repoconfig.load(make_repo("defaults"))
+h.test_result("questions.epic_answers defaults to suggest", cfg.questions_epic_answers == "suggest",
               cfg.questions_epic_answers)
-h.test_result("the rendered flow.yaml carries epic_answers", 'epic_answers: "apply"' in repoconfig.render(
+h.test_result("the rendered flow.yaml carries epic_answers", 'epic_answers: "suggest"' in repoconfig.render(
     {"check": {"full": "true"}}), "")
 try:
     repoconfig.parse('check: {full: "true"}\nquestions: {epic_answers: "always"}\n')
@@ -330,6 +330,20 @@ h.test_result("overruling an answer the matcher applied leaves the ledger alone"
 rc, out, err = call(["fleet", "rulings", FID])
 h.test_result("fleet rulings prints what is in force", rc == 0 and "2 ruling(s) in force" in out
               and "stated rule: Every wall is wood" in out and "Brick" in out and "R1" not in out, out + err)
+h.test_result("reusers names the tickets answered from the superseded ruling",
+              [(r["issue"], r["question_id"]) for r in epic.reusers(doc, "R1")] == [(2, "q2"), (4, "q4")]
+              and epic.reusers(doc, "R3") == [], str(epic.reusers(doc, "R1")))
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    cli._warn_superseded_reuse(FlowDir.find(REPO, 1), "R3")
+h.test_result("an overrule warns about answers taken from the superseded ruling and changes none",
+              "#2 [q2]" in _buf.getvalue() and "#4 [q4]" in _buf.getvalue() and "superseded ruling R1" in _buf.getvalue()
+              and "overrule 2 q2 <wood|brick>" in _buf.getvalue()
+              and any(d.get("answer", {}).get("source") == "epic" for d in record.read_decisions(FlowDir.find(REPO, 2))),
+              _buf.getvalue())
+_text = epic.render(epic.board(doc))
+h.test_result("the board marks an answer based on a superseded ruling",
+              "based on a superseded ruling" in _text, _text)
 rc, out, err = call(["answer", "3", "--repo", REPO], stdin="q3: brick\n")
 rows = epic.read_rulings(REPO, FID)
 h.test_result("each answer adds one ruling", rc == 0 and rows[-1]["id"] == "R4" and rows[-1]["issue"] == 3, out + err)
@@ -454,7 +468,7 @@ import threading  # noqa: E402
 
 
 def _fresh_epic(name, spec):
-    proj_n = make_repo(name)
+    proj_n = make_repo(name, 'questions:\n  epic_answers: "apply"\n')
     repo_n = repoconfig.repo_name(proj_n)
     call(["doctor", "--repo-root", str(proj_n)])
     fid_n = fleet.start(repo_n, proj_n, fleet.parse_specs(spec), 3, launch=record_launch)
@@ -629,6 +643,10 @@ try:
 except Exception as exc:
     render_err_u = repr(exc)
 h.test_result("rendering a board with an unreadable ticket does not raise", render_err_u is None, str(render_err_u))
+text_u = epic.render(data_u) if data_u else ""
+row_u = next((ln for ln in text_u.splitlines() if "flow state unreadable" in ln), "")
+h.test_result("the rendered board shows the unreadable ticket's row with its error, and the readable ticket",
+              "#2" in row_u and any("#1" in ln and "Wall 1" in ln for ln in text_u.splitlines()), text_u)
 
 # D28: rule text is stripped; blank text is refused, and fleet start refuses it before writing anything.
 h.test_result("a stated rule is stripped of surrounding space", epic.check_rule_text("  brick  ") == "brick", "")
@@ -709,5 +727,250 @@ for mod_t in ("epic_rulings", "epic_matcher", "epic_board", "epic", "fleet"):
                             capture_output=True, text=True)
     h.test_result("scripts.flow3.%s imports first in a fresh interpreter" % mod_t, proc_t.returncode == 0,
                   proc_t.stderr.strip()[-200:])
+
+# ---- decisions from the review: overrule, matcher retries, restart cap, prompt window, free text --------------
+from scripts.flow3 import epic_matcher as em  # noqa: E402
+
+
+def _answered_row(flow_name, issue, qid, batch, answer="wood", text="Wood", options=True):
+    return {"source": "answer", "flow": flow_name, "issue": issue, "question_id": qid, "kind": "architecture",
+            "options": [{"id": "wood", "label": "Wood"}, {"id": "brick", "label": "Brick"}] if options else [],
+            "answer": answer, "answer_text": text, "batch": batch, "supersedes": "", "question": "wall?",
+            "themes": [], "reason": ""}
+
+
+def _active_ids(repo, fid):
+    return [r.get("id") for r in epic.active_rulings(epic.read_rulings(repo, fid))]
+
+
+# 1A: an overrule replaces only the ruling of the answer being overruled.
+repo_o, fid_o, doc_o = _parked_pair("overrule-source")
+flow_o1, flow_o2 = FlowDir.find(repo_o, 1), FlowDir.find(repo_o, 2)
+with contextlib.redirect_stderr(io.StringIO()):
+    old_o1 = epic.add_ruling(repo_o, fid_o, _answered_row(flow_o1.name, 1, "q1", "plan:earlier"))
+    old_o2 = epic.add_ruling(repo_o, fid_o, _answered_row(flow_o2.name, 2, "q2", "plan:earlier"))
+script([match("q1", "high"), match("q2", "low")])
+epic.sweep(fleet.load_fleet(fid_o), context.build, record_launch)
+dec_o1 = next((d for d in record.read_decisions(flow_o1) if d.get("question_id") == "q1"), {})
+h.test_result("the matcher answered q1 on ticket 1, and the decision says so",
+              (dec_o1.get("answer") or {}).get("source") == "epic" and cli._overruled_answer(flow_o1, "q1")[0] is False,
+              str(dec_o1))
+count_o = len(epic.read_rulings(repo_o, fid_o))
+rc_o, out_o, err_o = call(["overrule", "1", "q1", "brick", "--repo", repo_o, "--reason", "damp site"])
+h.test_result("overruling an answer the fleet applied leaves the ticket's earlier ruling in force and adds none",
+              rc_o == 0 and old_o1 in _active_ids(repo_o, fid_o) and len(epic.read_rulings(repo_o, fid_o)) == count_o,
+              out_o + err_o)
+call(["answer", "2", "--repo", repo_o], stdin="q2: wood\n")
+own_o2 = epic.read_rulings(repo_o, fid_o)[-1]
+human_o, batch_o = cli._overruled_answer(flow_o2, "q2")
+h.test_result("a human answer's decision records the batch it was given in",
+              human_o is True and bool(batch_o) and batch_o == own_o2.get("batch") and batch_o.startswith("plan:"),
+              "%s %s %s" % (human_o, batch_o, own_o2))
+rc_o, out_o, err_o = call(["overrule", "2", "q2", "brick", "--repo", repo_o, "--reason", "damp site"])
+rows_o = epic.read_rulings(repo_o, fid_o)
+active_o = _active_ids(repo_o, fid_o)
+h.test_result("overruling a human answer replaces that batch's ruling and no other batch's",
+              rc_o == 0 and own_o2["id"] not in active_o and old_o2 in active_o and rows_o[-1].get("answer") == "brick"
+              and rows_o[-1]["id"] in active_o and rows_o[-1].get("batch") == batch_o, out_o + err_o + str(active_o))
+h.test_result("a question with no decision on file is treated as the human's, with no batch filter",
+              cli._overruled_answer(flow_o2, "q-never-asked") == (True, None), "")
+
+# 2A: a failing matcher call is retried after a wait, a bounded number of times, and said twice only.
+repo_y, fid_y, doc_y = _parked_pair("matcher-retry")
+flow_y1 = FlowDir.find(repo_y, 1)
+calls_y = []
+real_model_call = questions.model_call
+
+
+def failing_call(ctx, spec):
+    calls_y.append(spec.label)
+    raise FlowStop("runner", "the matcher is down")
+
+
+def journal_y():
+    return (flow_y1.path / "journal.md").read_text() if (flow_y1.path / "journal.md").exists() else ""
+
+
+def sweep_y(at):
+    before = len(calls_y)
+    out = epic.sweep(fleet.load_fleet(fid_y), context.build, record_launch, now=at)
+    return out, len(calls_y) - before
+
+
+questions.model_call = failing_call
+try:
+    lines_y1, n_y1 = sweep_y(1000.0)
+    tries_y1 = open_cards(repo_y, 1)[0].get("epic_tries") or {}
+    lines_y2, n_y2 = sweep_y(1030.0)
+    lines_y3, n_y3 = sweep_y(1061.0)
+    tries_y3 = open_cards(repo_y, 1)[0].get("epic_tries") or {}
+    sweep_y(1122.0)
+    lines_y5 = []
+    for at_y in (1183.0, 1244.0):
+        lines_y5, _ = sweep_y(at_y)
+    tries_y5 = open_cards(repo_y, 1)[0].get("epic_tries") or {}
+    lines_y6, n_y6 = sweep_y(99999.0)
+    unchecked_y = epic.unchecked(fleet.load_fleet(fid_y))
+    journaled_y = journal_y().count("could not be checked")
+    with contextlib.redirect_stderr(io.StringIO()):
+        epic.add_ruling(repo_y, fid_y, {"source": "stated", "answer_text": "a new rule"})
+    unchecked_y_new = epic.unchecked(fleet.load_fleet(fid_y))
+    lines_y7, n_y7 = sweep_y(100000.0)
+    tries_y7 = open_cards(repo_y, 1)[0].get("epic_tries") or {}
+finally:
+    questions.model_call = real_model_call
+h.test_result("a failed matcher call is counted on the card, logged once, and the card stays unchecked",
+              n_y1 == 2 and tries_y1.get("count") == 1 and any("#1 q1" in ln and "will retry" in ln for ln in lines_y1)
+              and not open_cards(repo_y, 1)[0].get("epic_checked"), "%s %s %s" % (n_y1, tries_y1, lines_y1))
+h.test_result("a failed card is not tried again inside the wait", (n_y2, lines_y2) == (0, []), "%s %s" % (n_y2, lines_y2))
+h.test_result("after the wait it is tried again, without another log line",
+              n_y3 == 2 and tries_y3.get("count") == 2 and lines_y3 == [], "%s %s %s" % (n_y3, tries_y3, lines_y3))
+h.test_result("the last allowed try says the card is left for the human",
+              tries_y5.get("count") == em.MATCHER_MAX_TRIES
+              and any("#1 q1" in ln and "after 5 tries" in ln for ln in lines_y5), "%s %s" % (tries_y5, lines_y5))
+h.test_result("after the last try no more matcher calls are made and the ticket no longer counts as unchecked",
+              (n_y6, lines_y6, unchecked_y) == (0, [], []), "%s %s %s" % (n_y6, lines_y6, unchecked_y))
+h.test_result("only the first and the last failure are journaled",
+              journaled_y == 2, journal_y()[-600:])
+h.test_result("a new ruling starts the tries again",
+              unchecked_y_new == [1, 2] and n_y7 == 2 and tries_y7.get("count") == 1
+              and any("will retry" in ln for ln in lines_y7), "%s %s %s" % (unchecked_y_new, n_y7, tries_y7))
+NO_MATCH = {"role": "epic_matcher",
+            "output": {"ruling_id": "", "option_id": "", "confidence": "none", "reason": "nothing decides it"}}
+script([], default=NO_MATCH)
+epic.sweep(fleet.load_fleet(fid_y), context.build, record_launch, now=200000.0)
+card_y = open_cards(repo_y, 1)[0]
+h.test_result("a check that works clears the failed tries and marks the card checked",
+              "epic_tries" not in card_y and card_y.get("epic_checked") == 2, str(card_y.get("epic_checked")))
+
+# The matcher call failing with an OSError or a ValueError is a failed check, not a crash.
+ctx_y = context.build(flow_y1)
+view_y = {"id": "q1", "kind": "architecture", "question": "wall?", "context": "", "options": []}
+rulings_y = epic.active_rulings(epic.read_rulings(repo_y, fid_y))
+for exc_y in (OSError("no binary"), ValueError("bad json")):
+    def raising_call(ctx, spec, exc=exc_y):
+        raise exc
+    questions.model_call = raising_call
+    try:
+        got_y = em.judge_checked(ctx_y, rulings_y, view_y, "apply", journal=False)
+    except Exception as raised:
+        got_y = raised
+    finally:
+        questions.model_call = real_model_call
+    h.test_result("a matcher call that raises %s is reported as a check that did not run" % type(exc_y).__name__,
+                  got_y == (None, None, False), repr(got_y))
+
+# 3A: the fleet restarts one ticket at most twice per stop class, then puts the stop to the human.
+proj_c, repo_c, fid_c = _fresh_epic("restart-cap", "6")
+call(["run", "6", "--repo-root", str(proj_c), "--title", "Wall 6"])
+doc_c = fleet.load_fleet(fid_c)
+doc_c["healed"] = {"6:limit:an-earlier-stop": "2026-01-01T00:00:00+00:00"}
+h.test_result("one earlier restart leaves room for one more",
+              status(repo_c, 6) == "stopped" and fleet.heal_count(doc_c, 6, "limit") == 1
+              and fleet.will_heal(doc_c, 6, "limit"), str(status(repo_c, 6)))
+doc_c["healed"]["6:limit:another-stop"] = "2026-01-02T00:00:00+00:00"
+doc_c["healed"]["6:answered:x"] = 1  # another kind of heal for the same ticket does not count
+os.environ["FLOW3_FLEET_COOLOFF"] = "0"
+LAUNCHED[:] = []
+h.test_result("after two restarts for a stop class the fleet does not restart the ticket again",
+              fleet.heal_count(doc_c, 6, "limit") == fleet.MAX_AUTO_RESUMES == 2 and not fleet.will_heal(doc_c, 6, "limit")
+              and not fleet.heal_pending(doc_c) and fleet._auto_resume(doc_c, 3, {}, record_launch) == 0
+              and LAUNCHED == [], str(LAUNCHED))
+data_c = epic.board(doc_c)
+stop_c = next((s for s in data_c["stops"] if s["issue"] == 6), {})
+h.test_result("the capped stop is put to the human and says the fleet will not restart it",
+              stop_c.get("healing") is False and stop_c.get("key") in data_c["keys"] and 6 not in data_c["moving"]
+              and "restarted this ticket 2 times after a limit stop and will not again" in str(stop_c.get("reason")),
+              str(stop_c))
+
+# 4A: more unseen rulings than one prompt holds are carried to the next pass, oldest first.
+repo_w, fid_w, doc_w = _parked_pair("prompt-window")
+with contextlib.redirect_stderr(io.StringIO()):
+    for i_w in range(21):
+        epic.add_ruling(repo_w, fid_w, _answered_row("some-other-flow", 3, "w%d" % i_w, "plan:w"))
+script([], default=NO_MATCH)
+lines_w1 = epic.sweep(fleet.load_fleet(fid_w), context.build, record_launch)
+prompts_w1 = [c["prompt"] for c in matcher_calls()]
+checked_w1 = [open_cards(repo_w, n)[0].get("epic_checked") for n in (1, 2)]
+unchecked_w1 = epic.unchecked(fleet.load_fleet(fid_w))
+h.test_result("a card shown the oldest 20 of 22 rulings is marked checked only up to the last one shown",
+              len(prompts_w1) == 2 and all('"R20"' in p and '"R1"' in p and '"R21"' not in p for p in prompts_w1)
+              and checked_w1 == [20, 20] and unchecked_w1 == [1, 2], "%s %s %s" % (checked_w1, unchecked_w1, lines_w1))
+script([], default=NO_MATCH)
+epic.sweep(fleet.load_fleet(fid_w), context.build, record_launch)
+prompts_w2 = [c["prompt"] for c in matcher_calls()]
+h.test_result("the next pass shows the rulings left out and the card is then checked in full",
+              len(prompts_w2) == 2 and all('"R21"' in p and '"R22"' in p and '"R20"' not in p for p in prompts_w2)
+              and [open_cards(repo_w, n)[0].get("epic_checked") for n in (1, 2)] == [22, 22]
+              and epic.unchecked(fleet.load_fleet(fid_w)) == [], str(len(prompts_w2)))
+shown_w, covered_w = em._window([{"id": "R1", "source": "stated"}] + [{"id": "R%d" % n, "source": "answer"}
+                                                                      for n in (9, 2, 5)])
+h.test_result("a ledger that fits one prompt is shown whole", len(shown_w) == 4 and covered_w == 0, str(covered_w))
+
+# 5A: an answer in the human's own words is shown beside a question, never applied to it.
+repo_x5, fid_x5, doc_x5 = _parked_pair("free-text")
+with contextlib.redirect_stderr(io.StringIO()):
+    free_x5 = epic.add_ruling(repo_x5, fid_x5, _answered_row("some-other-flow", 3, "free", "plan:f", answer="",
+                                                             text="Use timber everywhere", options=False))
+script([match("q1", "high", ruling=free_x5), match("q2", "high", ruling=free_x5)])
+LAUNCHED[:] = []
+lines_x5 = epic.sweep(fleet.load_fleet(fid_x5), context.build, record_launch)
+card_x5 = (open_cards(repo_x5, 1) or [{}])[0]
+h.test_result("a free-text ruling matched with high confidence leaves the card open with the ruling as a note",
+              (card_x5.get("earlier") or {}).get("ruling_id") == free_x5 and len(open_cards(repo_x5, 2)) == 1
+              and LAUNCHED == [] and not any("answered" in ln for ln in lines_x5), "%s %s" % (card_x5.get("earlier"), lines_x5))
+wood_x5 = {"id": "wood", "label": "Wood", "consequence": ""}
+h.test_result("only a ruling with a chosen option that agrees may answer a question outright",
+              not em._may_apply("architecture", _answered_row("f", 3, "q", "b", answer="", options=False), wood_x5)
+              and em._may_apply("architecture", _answered_row("f", 3, "q", "b"), wood_x5)
+              and not em._may_apply("architecture", _answered_row("f", 3, "q", "b", answer="brick"), wood_x5)
+              and em._may_apply("architecture", {"id": "R1", "source": "stated", "answer_text": "wood"}, wood_x5), "")
+
+# A parked ticket with no question on file is not shown as "answered but not resumed".
+repo_e, fid_e, doc_e = _parked_pair("empty-batch")
+flow_e = FlowDir.find(repo_e, 1)
+batch_e = questions.open_batch(flow_e)
+batch_e["cards"] = []
+questions._save_batch(flow_e, batch_e)
+os.environ["FLOW3_FLEET_GRACE"] = "0"
+data_e = epic.board(fleet.load_fleet(fid_e))
+os.environ.pop("FLOW3_FLEET_GRACE", None)
+row_e = next((t for t in data_e["tickets"] if t["issue"] == 1), {})
+h.test_result("a parked ticket with an empty batch is noted as waiting and is not a stop",
+              row_e.get("note") == "waiting, with no questions on file"
+              and not any(s["issue"] == 1 for s in data_e["stops"]) and 1 not in data_e.get("moving", []),
+              "%s %s" % (row_e, data_e["stops"]))
+
+# A row that is JSON but not a ruling is skipped, named, and its id is never handed out again.
+proj_b, repo_b, fid_b = _fresh_epic("malformed-row", "1")
+ledger_b = er._rulings_path(repo_b, fid_b)
+ledger_b.parent.mkdir(parents=True, exist_ok=True)
+ledger_b.write_text(json.dumps({"id": "R1", "source": "stated", "answer_text": "one"}) + "\n"
+                    + json.dumps({"id": "X9", "source": "stated", "answer_text": "bad id"}) + "\n"
+                    + json.dumps({"id": "R3", "source": "guess", "answer_text": "bad source"}) + "\n")
+err_b = io.StringIO()
+with contextlib.redirect_stderr(err_b):
+    rows_b = epic.read_rulings(repo_b, fid_b)
+    new_b = epic.add_ruling(repo_b, fid_b, {"source": "stated", "answer_text": "four"})
+h.test_result("malformed ledger rows are skipped and named by line",
+              [r.get("id") for r in rows_b] == ["R1"] and "malformed row on line 2" in err_b.getvalue()
+              and "malformed row on line 3" in err_b.getvalue(), err_b.getvalue())
+h.test_result("a new ruling does not reuse a malformed row's id", new_b == "R4", str(new_b))
+
+# The supervisor's mark never waits on a batch someone else is writing.
+repo_k, fid_k, doc_k = _parked_pair("mark-lock")
+flow_k = FlowDir.find(repo_k, 1)
+import threading  # noqa: E402
+done_k = []
+with nonblocking_flock(flow_k.path / "questions.lock"):
+    thread_k = threading.Thread(target=lambda: done_k.append(questions.mark_epic_checked(flow_k, 7)), daemon=True)
+    thread_k.start()
+    thread_k.join(5)
+    returned_k = not thread_k.is_alive()
+h.test_result("mark_epic_checked returns at once and marks nothing while the batch lock is held",
+              returned_k and done_k == [None] and not open_cards(repo_k, 1)[0].get("epic_checked"),
+              "%s %s" % (returned_k, done_k))
+questions.mark_epic_checked(flow_k, 7)
+h.test_result("with the lock free it marks the open cards", open_cards(repo_k, 1)[0].get("epic_checked") == 7, "")
 
 h.summarize_and_exit()

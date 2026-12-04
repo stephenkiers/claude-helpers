@@ -48,7 +48,15 @@ the same decision, and reading a free-text reply. Everything else is plain code.
 `fleets/<id>.epic/rulings.jsonl`, append-only. A row is written when you answer a card in a fleet ticket
 (`source: answer`) and when you state a rule (`fleet rule <id> TEXT`, or `fleet start --rule TEXT`;
 `source: stated`). An `overrule` of an answer you gave by hand appends a row that replaces it. Rows carry the
-question, the options offered, the option you chose, your words, and the ticket.
+question, the options offered, the option you chose, your words, the ticket, and the batch of questions the
+answer was given in.
+
+Question ids repeat from one batch to the next, so an overrule is tied to the answer it replaces. The ticket's
+decision record says who gave the current answer and in which batch. When you gave it, the overrule replaces
+that batch's ruling and no other. When the matcher gave it, the overrule adds no ruling and replaces none.
+
+A line that is not JSON, or a row with no valid ruling id or source, is skipped and named on stderr. Its id
+is not given to a later ruling.
 
 A ticket belongs to the newest fleet that lists it. When that fleet has finished, the ticket belongs to no
 fleet: an older fleet that also lists it does not claim it again.
@@ -61,20 +69,28 @@ option that ruling selects, and `high` or `low` confidence. The call is skipped 
 rulings. A card is re-checked only against rulings it has not seen, so a card is not sent again until the
 ledger has a ruling it has not met.
 
-- **High confidence** and `questions.epic_answers: apply` (the default): the question is answered with
+One call is shown every stated rule and at most 20 answered rulings, oldest first. A card with more unseen
+rulings than that is marked checked only as far as the last ruling it was shown. The next pass shows it the
+rest, so no ruling is skipped.
+
+- **High confidence** and `questions.epic_answers: apply` (opt-in; the default is `suggest`, per decision 58): the question is answered with
   source `epic`. It is recorded like any other answer, shown on the board under *Answered from your earlier
   answers* with the `overrule` command beside it, and listed at the merge gate with the other answers you did
   not give by hand.
-- **Low confidence**, or `questions.epic_answers: suggest`: the card is still shown, with the earlier answer
+- **Low confidence**, or `questions.epic_answers: suggest` (the default): the card is still shown, with the earlier answer
   on it. Nothing is applied.
 - `questions.epic_answers: off`: no matcher call.
 - A `risk` or `purpose` question (and so any question about a protected path) is never answered this way.
   It gets the earlier answer as a note on the card only.
 - A `high` verdict is applied only when the question's kind is `architecture`, `behaviour`, `detail` or
-  `fact`, and either the ruling is a rule you stated, or the ruling's kind is the question's kind and, when
-  the ruling recorded its options, the option it chose is the option being applied (the same id, or the same
-  label).
-- A matcher call that fails is not a stop: the question becomes a card, and a later pass checks it again.
+  `fact`, and either the ruling is a rule you stated, or the ruling's kind is the question's kind and the
+  option it chose is the option being applied (the same id, or the same label).
+- An answer you gave in your own words, with no option chosen, is never applied to another question. It is
+  shown on the card as a note. To have your words applied, state them as a rule.
+- A matcher call that fails is not a stop: the question becomes a card. The sweep tries the card again after
+  60 seconds, at most 5 times for one state of the ledger. After the fifth failure the card is left for you
+  until a new ruling arrives, which starts the count again. The first failure and the fifth are logged and
+  journaled. The ones between are not.
 
 This is deliberately different from `questions.trust`. At `trust: low` a principle or a step's
 recommendation never answers for you. An epic ruling is your own answer, given in this epic, to a question
@@ -116,10 +132,10 @@ All of it is code in the supervisor, and each heal is bounded.
 |---|---|---|
 | Supervisor is dead and work remains | `board`, `reply`, `answer`, `resume`, `merge` and `fleet rule` restart it | one supervisor per fleet (lock) |
 | A stopped ticket was resumed by hand | the restarted supervisor launches its dependants | - |
-| A stop of class `limit` or `merge-contended` | resume the ticket after a cool-off (15 minutes, 2 minutes) | once per stop |
+| A stop of class `limit` or `merge-contended` | resume the ticket after a cool-off (15 minutes, 2 minutes) | once per stop, and twice per ticket for each class |
 | Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace period (`FLOW3_FLEET_GRACE`, in seconds, overrides it) | twice per batch of questions |
 | The answered heal is used up and the ticket is still parked | shown on the board as a stop: `answered but not resumed` | - |
-| The matcher call fails | logged; the card stays for you, and a later pass checks it again | - |
+| The matcher call fails | logged; the card stays for you, and the sweep tries it again after 60 seconds | 5 tries per card for one state of the ledger |
 | The sweep raises | logged; shown as `Epic layer failing`; the epic pass is skipped for about 30 seconds | - |
 | A launch that never gets going | unchanged: three launches, then `stopped` | 3 |
 
@@ -135,6 +151,10 @@ Stop scenarios:
   has passed, then the supervisor resumes it once, and the board does not show that stop while the retry is
   pending. Each stop gets one resume, so a later `limit` stop is a new stop with its own resume. The board
   shows a stop to you only when the supervisor has no retry left for it.
+- **A third `limit` stop is yours.** Given a ticket the supervisor has already resumed twice after a `limit`
+  stop, when it stops with class `limit` again, then the supervisor does not resume it. The board shows the
+  stop to you and says the fleet restarted the ticket twice and will not again. A resume by hand does not
+  reset the count. The count is kept for each class, so two `limit` resumes leave two for `merge-contended`.
 - **A `merge-contended` stop is resumed once.** Given a ticket stopped with class `merge-contended`, when its
   2 minute cool-off has passed, then the supervisor resumes it once, on the same terms as a `limit` stop.
 

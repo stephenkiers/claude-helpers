@@ -35,7 +35,7 @@ check:
   tests: pytest {files}     # runs named test files; {files} becomes absolute, shell-quoted paths
 questions:
   trust: low                # low (default) | normal
-  epic_answers: apply       # apply (default) | suggest | off: see Fleets
+  epic_answers: suggest     # suggest (default) | apply | off: see Fleets
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -283,9 +283,10 @@ A fleet is treated as one epic (`EPIC.md` has the design).
   question is never answered this way.
 - **Rules up front.** `fleet start --rule "Walls are wood"` or `fleet rule <id> "Nails, not screws"` records a
   rule before any ticket asks. `fleet rulings` lists what is in force.
-- **Healing.** The supervisor resumes a ticket once after a `limit` or `merge-contended` stop, sends on a
-  ticket whose questions are all answered, and is restarted by the commands above if it has died. Every
-  other stop is shown on the board for you.
+- **Healing.** The supervisor resumes a ticket once after a `limit` or `merge-contended` stop (at most twice
+  per ticket for each of the two, then the stop is yours), sends on a ticket whose questions are all
+  answered, and is restarted by the commands above if it has died. Every other stop is shown on the board
+  for you.
 
 `/flow3 watch [fleet id]` runs the board in a loop in a Claude session and relays your answers.
 

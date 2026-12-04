@@ -31,14 +31,6 @@ SUPERVISOR_HEALTHY_SECS = 600.0
 
 # -- the supervisor's pulse ------------------------------------------------------------------
 
-def _supervisor_pid(doc: Dict[str, Any]) -> Optional[int]:
-    """The pid the running supervisor wrote while it holds the fleet lock, or None."""
-    try:
-        return int(fleet.pid_path(str(doc["repo"]), str(doc["id"])).read_text().strip())
-    except (OSError, ValueError):
-        return None
-
-
 def supervisor_alive(doc: Dict[str, Any]) -> bool:
     """The fleet lock decides: held by a running supervisor, free otherwise (a stale pid file proves nothing)."""
     try:
@@ -191,8 +183,13 @@ def _stop_item(doc: Dict[str, Any], issue: int, title: str, row: Dict[str, Any],
     cls = str(stop.get("cls") or "")
     healing = fleet.will_heal(doc, issue, cls)
     key = _key_stop(issue, cls, row["last_activity"])
+    reason = str(stop.get("reason") or "")
+    retried = fleet.heal_count(doc, issue, cls)
+    if retried >= fleet.MAX_AUTO_RESUMES and cls in fleet.AUTO_RESUME:
+        reason = ("%s (the fleet restarted this ticket %d times after a %s stop and will not again)"
+                  % (reason, retried, cls)).strip()
     return {"key": key, "new": key not in shown and not healing, "issue": issue, "title": title,
-            "cls": cls, "reason": str(stop.get("reason") or ""), "healing": healing,
+            "cls": cls, "reason": reason, "healing": healing,
             "resume_command": str(stop.get("resume_command") or ""), "log": ""}
 
 
@@ -240,7 +237,11 @@ def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str]
             batch_cards = [c for c in batch.get("cards") or [] if isinstance(c, dict)]
             if cards:
                 note = "%d question(s) open" % len(cards)
-            elif batch_cards and _answered_heals(doc, issue, batch) < fleet.MAX_ANSWERED_HEALS:
+            elif not batch_cards:
+                # No question was ever in this batch, so nothing was answered and there is nothing for
+                # the fleet to send on: it is not the "answered but not resumed" stop.
+                note = "waiting, with no questions on file"
+            elif _answered_heals(doc, issue, batch) < fleet.MAX_ANSWERED_HEALS:
                 note = "answered; continuing"
                 out["resuming"].append(issue)  # every card answered and the fleet still sends it on
             else:
@@ -280,6 +281,14 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
             tickets.append(_unreadable_row(t, states.get(int(t["issue"]), ""), exc))
     q_items, gates, stops = out["q_items"], out["gates"], out["stops"]
     reused, resuming = out["reused"], out["resuming"]
+    all_rulings = read_rulings(repo, fid)
+    in_force = {str(r.get("id")) for r in active_rulings(all_rulings)}
+    origin = {str(r.get("id")): r for r in all_rulings if r.get("source") == "answer"}
+    for r in reused:
+        src = origin.get(r["ruling_id"])
+        r["superseded"] = r["ruling_id"] not in in_force
+        r["origin"] = ({"issue": int(src.get("issue") or 0), "question_id": str(src.get("question_id") or "")}
+                       if src else None)
     themes = _group_by_theme(q_items)
     # A stop the fleet will retry by itself is not yet something for the human.
     keys = [i["key"] for i in q_items] + [g["key"] for g in gates] + [s["key"] for s in stops if not s["healing"]]
@@ -386,6 +395,11 @@ def _render_reused(data: Dict[str, Any]) -> List[str]:
         out.append("  #%d [%s] %s -> %s (ruling %s)" % (r["issue"], r["question_id"], r["decision"], r["answer"],
                                                      r["ruling_id"]))
         out.append("    %s" % r["reason"])
+        if r.get("superseded"):
+            out.append("    based on a superseded ruling: you have since overruled the answer it came from")
+        elif r.get("origin"):
+            out.append("    to stop later tickets using ruling %s, overrule it at #%d [%s]"
+                       % (r["ruling_id"], r["origin"]["issue"], r["origin"]["question_id"]))
         out.append("    wrong? %s overrule %d %s <%s> --repo %s --reason WHY"
                    % (DRIVER, r["issue"], r["question_id"], "|".join(r["options"]) or "option", data["repo"]))
     return out

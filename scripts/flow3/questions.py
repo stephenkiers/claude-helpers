@@ -445,8 +445,8 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
     }
 
 
-def _record(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> None:
-    record.write_decision(ctx.flow, card, answer, stage)
+def _record(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, batch_id: str = "") -> None:
+    record.write_decision(ctx.flow, card, answer, stage, batch_id)
     principles.append_decision(ctx.repo, _decision_row(ctx, stage, card, answer))
 
 
@@ -490,6 +490,11 @@ def _save_batch(flow: FlowDir, batch: Dict[str, Any]) -> None:
 
 def _load_batch(flow: FlowDir) -> Optional[Dict[str, Any]]:
     return read_json_object(_batch_path(flow))
+
+
+def _batch_id(batch: Mapping[str, Any]) -> str:
+    """A batch's identity, `stage:created`: question ids repeat from one batch to the next, this does not."""
+    return "%s:%s" % (batch.get("stage") or "", batch.get("created") or "")
 
 
 def open_batch(flow: FlowDir) -> Optional[Dict[str, Any]]:
@@ -747,16 +752,17 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
 
     answered: List[str] = []
     stage = str(batch.get("stage") or "")
+    batch_id = _batch_id(batch)
     for cid, p in placed.items():
         card = cards[cid]
         answer = Answer(cid, p["option_id"], p["text"], "human", reason=p["reason"], verbatim_path=rel)
         card["status"] = "answered"
         card["answer"] = dataclasses.asdict(answer)
-        _record(ctx, stage, card, answer)
+        _record(ctx, stage, card, answer, batch_id)
         record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
         answered.append(cid)
         try:
-            _epic().note_answer(ctx, card, answer, "%s:%s" % (stage, batch.get("created") or ""))
+            _epic().note_answer(ctx, card, answer, batch_id)
         except Exception as exc:  # the answer itself is recorded; only its reuse by other tickets is lost (F16)
             record.journal(flow, "Could not add the answer to %s to the fleet's rulings: %s" % (cid, exc))
     for d in directions:
@@ -788,7 +794,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
 
 def apply_epic(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
                version: int, created: str = "", texts: Optional[Mapping[str, str]] = None,
-               active_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+               active_ids: Optional[List[str]] = None, versions: Optional[Mapping[str, int]] = None,
+               tries: Optional[Mapping[str, Mapping[str, object]]] = None) -> Dict[str, Any]:
     """
     Give the open cards what the fleet's matcher concluded: an answer closes the card and is recorded
     like any other; a note (or none) replaces the card's earlier note. Each card named is marked as checked
@@ -797,17 +804,22 @@ def apply_epic(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[
     text has changed since is skipped. When `active_ids` is given, an open card's earlier note whose ruling
     is no longer in force is dropped. If the batch lock is held by another process, nothing is applied and the
     empty result is returned: the sweep retries on a later pass (the cards keep their epic_checked).
+    `versions` names, per card, a version lower than `version` to mark instead: the card was checked only
+    against the rulings up to it, and the rest are checked on a later pass. `tries` is, per card whose
+    check could not run, the record of failed tries to keep on the card (`epic_tries`).
     """
     try:
         with nonblocking_flock(ctx.flow.path / "questions.lock"):
-            return _apply_epic_locked(ctx, results, version, created, texts, active_ids)
+            return _apply_epic_locked(ctx, results, version, created, texts, active_ids, versions or {},
+                                      tries or {})
     except LockHeld:
         return {"answered": [], "complete": False}
 
 
 def _apply_epic_locked(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
                        version: int, created: str, texts: Optional[Mapping[str, str]],
-                       active_ids: Optional[List[str]]) -> Dict[str, Any]:
+                       active_ids: Optional[List[str]], versions: Mapping[str, int],
+                       tries: Mapping[str, Mapping[str, object]]) -> Dict[str, Any]:
     flow = ctx.flow
     batch = open_batch(flow)
     if batch is None or (created and created != str(batch.get("created") or "")):
@@ -820,13 +832,16 @@ def _apply_epic_locked(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], O
             continue
         if texts is not None and cid in texts and str(card.get("decision") or "") != texts[cid]:
             continue
+        if cid in tries:
+            card["epic_tries"] = dict(tries[cid])
         if cid in results:
             answer, note = results[cid]
-            card["epic_checked"] = version
+            card["epic_checked"] = min(version, int(versions.get(cid) or version))
+            card.pop("epic_tries", None)
             if answer is not None:
                 card["status"] = "answered"
                 card["answer"] = dataclasses.asdict(answer)
-                _record(ctx, stage, card, answer)
+                _record(ctx, stage, card, answer, _batch_id(batch))
                 _journal_auto(ctx, card, answer)
                 answered.append(cid)
                 continue
@@ -843,15 +858,22 @@ def _apply_epic_locked(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], O
 
 
 def mark_epic_checked(flow: FlowDir, version: int) -> None:
-    """Mark every open card as checked against ledger `version`, when the check itself could not run."""
-    with _batch_lock(flow):
-        batch = open_batch(flow)
-        if batch is None:
-            return
-        for card in batch["cards"]:
-            if card.get("status") == "open":
-                card["epic_checked"] = version
-        _save_batch(flow, batch)
+    """
+    Mark every open card as checked against ledger `version`, when the check itself could not run. If
+    the batch lock is held by another process nothing is marked: the caller is the fleet's supervisor,
+    which must not wait on a human's reply, and the next pass comes back to these cards.
+    """
+    try:
+        with nonblocking_flock(flow.path / "questions.lock"):
+            batch = open_batch(flow)
+            if batch is None:
+                return
+            for card in batch["cards"]:
+                if card.get("status") == "open":
+                    card["epic_checked"] = version
+            _save_batch(flow, batch)
+    except LockHeld:
+        return
 
 
 # -- consuming -------------------------------------------------------------------------------
