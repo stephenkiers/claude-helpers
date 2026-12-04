@@ -382,9 +382,11 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
     """Keep a synthesis output and its session."""
     syn = _output(result, what)
     covered: List[str] = d.setdefault("covered", [])
+    if isinstance(syn.get("questions"), list):
+        # strip_driver_fields returns copies, so the stripped questions must replace the originals.
+        syn["questions"] = [questions.strip_driver_fields(q) if isinstance(q, dict) else q for q in syn["questions"]]
     for q in syn.get("questions") or []:
         if isinstance(q, dict):
-            q = questions.strip_driver_fields(q)
             covered.extend(str(i) for i in [q.get("id")] + list(q.get("from") or []))
     beyond: Dict[str, Any] = d.setdefault("beyond", {})
     for b in syn.get("beyond_ticket") or []:
@@ -712,7 +714,18 @@ def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]],
             continue
         option_ids = {str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict)}
         crits: List[Dict[str, Any]] = []
-        normalized = questions.normalise_criticisms(q, pos.get("criticisms") or [])
+        usable: List[Any] = []
+        for c in pos.get("criticisms") or []:
+            # A wrong-typed criticism is reported, not silently dropped.
+            if not isinstance(c, dict):
+                if dropped is not None:
+                    dropped.append("a criticism on %s that is not an object" % pos.get("question_id"))
+            elif not (isinstance(c.get("option"), str) and isinstance(c.get("problem"), str)):
+                if dropped is not None:
+                    dropped.append("a criticism on %s with a non-text option or problem" % pos.get("question_id"))
+            else:
+                usable.append(c)
+        normalized = questions.normalise_criticisms(q, usable)
         for c in normalized:
             option = c.get("option", "")
             if option and option in option_ids and option != fav:
@@ -1400,6 +1413,14 @@ def run(ctx: Ctx) -> StageResult:
             else:
                 _note_answers(d, answers)
                 _apply_beyond(ctx, d, answers)
+                # The beyond-the-ticket cards in this batch are answered; mark them so they are not asked again
+                # and a re-listed finding is re-id'd on collision.
+                asked_now = list(d.get("beyond_asked") or [])
+                for q in d.get("batch_extra") or []:
+                    qid = str(q.get("id") or "")
+                    if qid.startswith("beyond-") and qid[len("beyond-"):] not in asked_now:
+                        asked_now.append(qid[len("beyond-"):])
+                d["beyond_asked"] = asked_now
                 kept = _keep_draft(ctx, d, answers)
                 d["batch_extra"] = []
                 if not kept:
