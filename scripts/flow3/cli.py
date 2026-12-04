@@ -618,9 +618,10 @@ def cmd_abandon(args: Any) -> int:
         # Another abandon moved the directory after this process looked it up.
         raise CliError("no flow for issue %d" % args.issue) from None
     except OSError as e:
-        raise CliError("could not move %s to %s: %s; nothing was changed" % (flow.path, dest, e)) from None
+        raise CliError("could not move %s to %s: %s; the flow was not moved and is still at %s"
+                       % (flow.path, dest, e, flow.path)) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
-    print("To undo: mv %s %s" % (dest, flow.path))
+    print("To undo: mv %s %s" % (shlex.quote(str(dest)), shlex.quote(str(flow.path))))
     if worktree_path or branch:
         print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
               "abandoned work. For a fresh start from the base, first run:" % (DRIVER, args.issue))
