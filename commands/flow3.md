@@ -66,15 +66,44 @@ AskUserQuestion (or in prose), and pass the reply to `reply` on stdin, exactly a
 heredoc so nothing is expanded or altered:
 
 ```bash
-python3 -m scripts.flow3 reply <<'FLOW3_REPLY'
+python3 -m scripts.flow3 reply --wait <<'FLOW3_REPLY'
 <the human's words, verbatim>
 FLOW3_REPLY
 ```
 
-A reply is either `<card id>: <option id>` lines or free text. Never choose an option for the human, never
-shorten their words, and never answer a merge gate: merging needs the human's explicit `merge --merge`.
+Run it in a Bash call with `run_in_background: true`; see "Waiting for a started flow".
 
-When a flow stops (exit 2), run `stop-screen <issue>` and show it. Do not retry on your own.
+A reply is either `<card id>: <option id>` lines or free text. A reply for one ticket needs no header when
+that ticket is the only one with open questions. Otherwise each block starts with `#<issue>:`:
+
+```text
+#629: q-629-plan: go
+#631: keep the old flag
+```
+
+Never choose an option for the human, never shorten their words, and never answer a merge gate: merging
+needs the human's explicit `merge --merge`.
+
+When the reply covers more than one ticket (this applies outside `watch`; the fleet `watch` loop keeps
+sending one `reply`), do not send it as one `reply`. Split it first:
+
+- Split on lines that start with `#<issue>:`. A block's text is the rest of its header line (after the colon
+  and one optional space) plus every following line up to the next header. This is the same rule as
+  `split_reply` in `scripts/flow3/cli.py`; keep the two in step.
+- Copy each block's text exactly: nothing reworded, trimmed inside, merged or reordered.
+- Send each block on stdin through a quoted heredoc to its own `answer <issue> --wait`, in its own
+  background Bash call (`run_in_background: true`).
+
+Before sending anything, refuse and ask the human if there is text before the first header, if an issue
+appears in two headers, or if a header names an issue that has no flow. Check that issue's entry in
+`status --json`; never use an unscoped `inbox`. Do not refuse a ticket that has no open question: the driver
+keeps that text as a binding direction, as `reply` does.
+
+If some starts fail, report which tickets were sent and which were not. Never re-send a block that may
+already have been applied.
+
+When a detached flow stops, or during recovery, run `stop-screen <issue>` and show it. A foreground run
+already printed it. Do not retry on your own.
 
 ## Watching a fleet
 
@@ -141,7 +170,7 @@ beside it with their choice and their reason.
 
 ## Rules
 
-- Everything the driver prints is for the human; relay it, do not summarise it away. The only line you may add
-  above driver output is the one headline in "Waiting for a started flow".
+- Everything the driver prints is for the human; relay it unchanged. The only addition allowed is one headline
+  line before it, naming the ticket and its state. Nothing else may be summarised.
 - Use `printf '%s'`, never `echo`, when piping text anywhere, and `jq --arg` to build JSON.
 - Do not touch `~/.claude/flow3`. Read it with the driver's commands only.
