@@ -3,6 +3,7 @@
 Tests for scripts/flow3/steps/work.py: protected paths, run_unit, and the check fixer.
 No real model is called: FLOW3_CLAUDE_BIN is tests/flow3_fake_claude.py, scripted per scenario.
 """
+import dataclasses
 import json
 import os
 import subprocess
@@ -213,9 +214,6 @@ h.test_result("check_fixer: run_unit ends green and committed",
               str(b.subjects()))
 
 # -- check_spec_tests with check.tests as a mapping (no one command) --------------------------
-import dataclasses  # noqa: E402
-
-
 def mapping_box(name: str) -> Any:
     bx = Box(name)
     cmd = "python3 %s/check.py %s {files}" % (bx.ctl, bx.ctl)
@@ -231,17 +229,23 @@ got = work.check_spec_tests(b.ctx, ["src/a.py"])
 h.test_result("check_spec_tests runs the spec tests when check.tests is a mapping", got is not None and got.ok and b.runs() == 1,
               str(b.runs()))
 b = mapping_box("w-spec-map2")
-b.results("fail", "pass")
+# run 1 red, its confirm re-run red, the fixer round, then the second run green: three runs in all
+b.results("fail", "fail", "pass")
 b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
 got = work.check_spec_tests(b.ctx, ["src/a.py"])
+fx2 = [x for x in b.launches() if x["role"] == "fixer"]
 h.test_result("check_spec_tests (mapping): a red gets one fixer round and then a second run",
-              got is not None and got.ok and b.runs() == 2 and len([x for x in b.launches() if x["role"] == "fixer"]) == 1,
-              str(b.runs()))
+              got is not None and got.ok and b.runs() == 3 and len(fx2) == 1 and "tests" in fx2[0]["prompt"],
+              "runs=%d fixers=%d" % (b.runs(), len(fx2)))
 b = mapping_box("w-spec-map3")
-b.results("fail", "fail")
+# run 1 red and its confirm re-run red, the fixer round, then the second run red and its confirm red: four runs
+b.results("fail", "fail", "fail", "fail")
 b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
+stop3 = expect_stop(lambda: work.check_spec_tests(b.ctx, ["src/a.py"]), "check")
 h.test_result("check_spec_tests (mapping): a second red stops the flow as `check`",
-              expect_stop(lambda: work.check_spec_tests(b.ctx, ["src/a.py"]), "check") is not None and b.runs() == 2)
+              stop3 is not None and "spec tests" in stop3.reason and b.runs() == 4
+              and len([x for x in b.launches() if x["role"] == "fixer"]) == 1,
+              "runs=%d stop=%s" % (b.runs(), stop3 and stop3.reason))
 
 # -- released spec tests are protected again ---------------------------------------------------
 b = Box("w-rel")
@@ -309,9 +313,6 @@ h.test_result("interfaces_text lists signatures",
 h.test_result("cap cuts and says so", "cut" in work.cap("x" * 50, 10) and work.cap("x", 10) == "x")
 
 # -- round 2 (spec-blind author): F14 run_spec_tests precondition, F20 one quoted argument per spec file --
-import dataclasses  # noqa: E402
-
-
 def _raises_value(fn: Callable[[], Any]) -> bool:
     try:
         fn()
@@ -344,13 +345,13 @@ h.test_result("F20: a spec file path with a space is passed as one quoted argume
 # -- tests_command_hint: one runnable line per kind, only '<command>' left to fill -------------------
 hints_two = work.tests_command_hint(["tests/test_b.ts", "tests/test_a.py", "tests/test_c.py"], Path("/my repo"))
 h.test_result("tests_command_hint gives one sorted, runnable line per kind with the repo root quoted",
-              hints_two == ["flow3 tests-command '*.py' '<command>' --repo-root '/my repo'",
-                            "flow3 tests-command '*.ts' '<command>' --repo-root '/my repo'"],
+              hints_two == ["python3 -m scripts.flow3 tests-command '*.py' '<command>' --repo-root '/my repo'",
+                            "python3 -m scripts.flow3 tests-command '*.ts' '<command>' --repo-root '/my repo'"],
               "hints=%r" % (hints_two,))
 hints_ext = work.tests_command_hint(["tests/testfile", "tests/my_spec.rs"], Path("/repo"))
 h.test_result("tests_command_hint names a file with no extension by its full path",
-              hints_ext == ["flow3 tests-command '*.rs' '<command>' --repo-root /repo",
-                            "flow3 tests-command tests/testfile '<command>' --repo-root /repo"],
+              hints_ext == ["python3 -m scripts.flow3 tests-command '*.rs' '<command>' --repo-root /repo",
+                            "python3 -m scripts.flow3 tests-command tests/testfile '<command>' --repo-root /repo"],
               "hints=%r" % (hints_ext,))
 
 

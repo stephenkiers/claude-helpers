@@ -118,10 +118,13 @@ class Box:
         p = self.ctl / "spec" / "runs"
         return len(p.read_text().split()) if p.exists() else 0
 
-    def script(self, calls: List[Dict[str, Any]]) -> None:
+    def script(self, calls: List[Dict[str, Any]], default: Optional[Dict[str, Any]] = None) -> None:
         _counter["n"] += 1
         path = self.ctl / ("script%d.json" % _counter["n"])
-        path.write_text(json.dumps({"calls": calls}))
+        doc: Dict[str, Any] = {"calls": calls}
+        if default is not None:
+            doc["default"] = default
+        path.write_text(json.dumps(doc))
         os.environ["FLOW3_FAKE_SCRIPT"] = str(path)
         self._log = self.ctl / ("log%d.jsonl" % _counter["n"])
         os.environ["FLOW3_FAKE_LOG"] = str(self._log)
@@ -472,15 +475,19 @@ b.flow.set("protected", ["tests/spec_test.py"])
 human_fix(b, "r0-1")
 b.script([{"role": "fixer", "label": "unit-a1-1", "output": {"status": "done", "summary": "did it"},
            "write_files": {"tests/spec_test.py": "def test_a():\n    pass\n", "docs/x.md": "touched a protected path\n"}}],
-         default={"output": {"status": "done", "summary": "did it"}})
-stopped = False
+         default={"role": "fixer", "label": "unit-a1-1", "output": {"status": "done", "summary": "did it"},
+                  "write_files": {"docs/x.md": "touched a protected path again\n"}})
+stop = None
 try:
     fix.run(b.ctx)
-except FlowStop:
-    stopped = True
+except FlowStop as exc:
+    stop = exc
 h.test_result("a fix unit that stops leaves the release cleared: the spec test is protected again",
-              stopped and "tests/spec_test.py" in work.protected_paths(b.ctx)
-              and work.released_paths(b.flow) == [], "stopped=%s %s" % (stopped, work.released_paths(b.flow)))
+              stop is not None and stop.cls == "protected" and "docs/x.md" in stop.reason
+              and "tests/spec_test.py" not in stop.reason
+              and "tests/spec_test.py" in work.protected_paths(b.ctx)
+              and work.released_paths(b.flow) == [],
+              "stop=%s %s" % (stop and (stop.cls, stop.reason), work.released_paths(b.flow)))
 
 b = Box("spec-not-human",[finding("r0-1", "tests/spec_test.py")])
 b.flow.set("protected", ["tests/spec_test.py"])
