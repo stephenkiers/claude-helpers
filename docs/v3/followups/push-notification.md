@@ -1,4 +1,4 @@
-Issue: (not yet filed; URL to be added at the top after `gh issue create`)
+Issue: https://github.com/stephenkiers/claude-helpers/issues/649
 Parent ticket: #638 (flow3 front door doesn't watch a detached flow)
 
 # flow3: push a notification when a detached flow stops or needs the human
