@@ -7,17 +7,51 @@ is held by whichever ticket is at the head of the line.
 
 Functions take explicit state and lock paths so callers decide where state lives.
 merge_queue.py keeps its own signatures and delegates here.
+
+hold() is the context-manager entry point used by flow3 and the direct route. It keys
+the line by an explicit repo path (state_dir_for), bounds only the wait when asked,
+and releases the ticket and every fd on every exit.
 """
 
+import contextlib
 import fcntl
 import json
 import os
+import re
+import sys
 import time
 from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple
+
+from .fsutil import atomic_write_text, read_json_object
+from .git import abs_git_common_dir
 
 POLL_SLEEP_INTERVAL = 1.0  # Poll for lower tickets and PR convergence once per second
+HELD_ENV = "CLAUDE_MERGE_LINE_HELD"  # Set to the held state_dir while a process holds the line
+
+_SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
+
+
+class LineTimeout(Exception):
+    """The wait for the merge line exceeded max_wait_secs. The caller's ticket is already released."""
+
+    def __init__(self, message: str, waited_secs: float, ahead: Dict[str, Any]) -> None:
+        super().__init__(message)
+        self.waited_secs = waited_secs
+        self.ahead = ahead  # Metadata of the lowest live ticket below ours, or {}
+
+
+class LineReentry(Exception):
+    """hold() was entered on a state_dir this process already holds (nested entry)."""
+
+
+@dataclass(frozen=True)
+class Turn:
+    """A held turn on the merge line."""
+    state_dir: Path
+    ticket: int
 
 
 @dataclass
@@ -29,7 +63,43 @@ class Ticket:
     enqueued_at: float
 
 
-def acquire_ticket(state_dir: Path, alloc_lock_path: Path, pr: int, branch: str, worktree: str) -> Tuple[int, int]:
+def state_dir_for(repo_path: Path) -> Path:
+    """The merge-queue state dir for the repo at repo_path (never the process cwd). RuntimeError if not a git repo."""
+    common = abs_git_common_dir(repo_path)
+    if common is None:
+        raise RuntimeError(f"not a git repository: {repo_path}")
+    return common / "merge-queue"
+
+
+def ensure_dirs(state_dir: Path) -> None:
+    """Create state_dir and its tickets/, logs/, base-verified/, base-failed/ and results/ subdirs with mode 0700."""
+    state_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for name in ("tickets", "logs", "base-verified", "base-failed", "results"):
+        (state_dir / name).mkdir(mode=0o700, exist_ok=True)
+
+
+def _reap(ticket_file: Path, on_reap: Optional[Callable[[Dict[str, Any]], None]]) -> None:
+    """Call on_reap with a dead ticket's metadata before it is unlinked. Unreadable JSON is {}; callback errors are ignored."""
+    if on_reap is None:
+        return
+    try:
+        data = read_json_object(ticket_file) or {}
+        on_reap(data)
+    except Exception:
+        pass
+
+
+def acquire_ticket(
+    state_dir: Path,
+    alloc_lock_path: Path,
+    pr: int,
+    branch: str,
+    worktree: str,
+    *,
+    metadata: Optional[Dict[str, Any]] = None,
+    skip_dup_when_nonpositive: bool = False,
+    on_reap: Optional[Callable[[Dict[str, Any]], None]] = None,
+) -> Tuple[int, int]:
     """
     Acquire a ticket under alloc.lock.
 
@@ -37,12 +107,15 @@ def acquire_ticket(state_dir: Path, alloc_lock_path: Path, pr: int, branch: str,
 
     Under alloc.lock:
     - List tickets/ and probe every lower ticket with LOCK_NB
-    - Refuse if a live ticket already names the same PR (duplicate enqueue)
+    - Refuse if a live ticket already names the same PR (duplicate enqueue);
+      skipped when skip_dup_when_nonpositive is set and pr <= 0
     - Compute n = max(live)+1 (or 1 if none)
     - Create tickets/<n:012d> with O_EXCL|O_CLOEXEC
-    - Write ticket metadata
+    - Write ticket metadata (plus any extra metadata keys)
     - flock(LOCK_EX)
     - Release alloc.lock and return
+
+    on_reap, when given, is called with each dead ticket's metadata before it is unlinked.
     """
     tickets_dir = state_dir / "tickets"
 
@@ -66,6 +139,7 @@ def acquire_ticket(state_dir: Path, alloc_lock_path: Path, pr: int, branch: str,
                         fcntl.flock(ticket_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         # Ticket is dead, unlock and close
                         fcntl.flock(ticket_fd, fcntl.LOCK_UN)
+                        _reap(ticket_file, on_reap)
                         ticket_file.unlink(missing_ok=True)
                     except BlockingIOError:
                         # Ticket is live
@@ -82,15 +156,16 @@ def acquire_ticket(state_dir: Path, alloc_lock_path: Path, pr: int, branch: str,
             pass
 
         # Check for duplicate PR
-        for ticket_num in live_tickets:
-            ticket_path = tickets_dir / f"{ticket_num:012d}"
-            try:
-                with open(ticket_path) as f:
-                    data = json.load(f)
-                    if data.get("pr") == pr:
-                        raise RuntimeError(f"PR {pr} already enqueued (ticket {ticket_num})")
-            except (json.JSONDecodeError, OSError):
-                pass
+        if not (skip_dup_when_nonpositive and pr <= 0):
+            for ticket_num in live_tickets:
+                ticket_path = tickets_dir / f"{ticket_num:012d}"
+                try:
+                    with open(ticket_path) as f:
+                        data = json.load(f)
+                        if data.get("pr") == pr:
+                            raise RuntimeError(f"PR {pr} already enqueued (ticket {ticket_num})")
+                except (json.JSONDecodeError, OSError):
+                    pass
 
         # Compute next ticket number
         next_num = (max(live_tickets) + 1) if live_tickets else 1
@@ -104,9 +179,10 @@ def acquire_ticket(state_dir: Path, alloc_lock_path: Path, pr: int, branch: str,
         )
 
         # Write ticket metadata
-        ticket_data = Ticket(pr=pr, branch=branch, worktree=worktree, enqueued_at=time.time())
-        metadata = json.dumps(asdict(ticket_data))
-        os.write(ticket_fd, metadata.encode())
+        ticket_data: Dict[str, Any] = asdict(Ticket(pr=pr, branch=branch, worktree=worktree, enqueued_at=time.time()))
+        if metadata:
+            ticket_data.update(metadata)
+        os.write(ticket_fd, json.dumps(ticket_data).encode())
 
         # flock(LOCK_EX) the ticket
         fcntl.flock(ticket_fd, fcntl.LOCK_EX)
@@ -122,14 +198,32 @@ def acquire_ticket(state_dir: Path, alloc_lock_path: Path, pr: int, branch: str,
         os.close(alloc_lock_fd)
 
 
-def wait_turn(state_dir: Path, alloc_lock_path: Path, merge_lock_path: Path, ticket_num: int) -> int:
+def wait_turn(
+    state_dir: Path,
+    alloc_lock_path: Path,
+    merge_lock_path: Path,
+    ticket_num: int,
+    *,
+    max_wait_secs: Optional[float] = None,
+    poll_secs: float = POLL_SLEEP_INTERVAL,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    on_wait: Optional[Callable[[Dict[str, Any], float], None]] = None,
+    on_reap: Optional[Callable[[Dict[str, Any]], None]] = None,
+) -> int:
     """
     Wait for our ticket's turn.
 
     Poll about once a second. Under alloc.lock, probe and unlink dead lower tickets.
     Once no live lower ticket remains, block on flock(merge.lock, LOCK_EX).
 
-    Returns the merge_lock_fd.
+    With max_wait_secs unset, this is the unbounded path and returns the merge_lock_fd
+    after the blocking acquire.
+
+    With max_wait_secs set, the wait polls merge.lock with LOCK_NB. On success it keeps
+    that lock and returns the fd. Before each sleep it calls on_wait(ahead, waited). Once
+    clock() - start >= max_wait_secs it closes merge.lock and raises LineTimeout. Any
+    exception closes merge.lock before propagating. The deadline bounds the wait only.
     """
     tickets_dir = state_dir / "tickets"
 
@@ -140,62 +234,97 @@ def wait_turn(state_dir: Path, alloc_lock_path: Path, merge_lock_path: Path, tic
         0o600
     )
 
-    while True:
-        # Check for lower live tickets
-        alloc_lock_fd = os.open(str(alloc_lock_path), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
-        try:
-            fcntl.flock(alloc_lock_fd, fcntl.LOCK_EX)
-
-            has_lower_live = False
+    start = clock()
+    try:
+        while True:
+            # Check for lower live tickets
+            ahead: Dict[str, Any] = {}
+            ahead_num = 0
+            alloc_lock_fd = os.open(str(alloc_lock_path), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
             try:
-                for ticket_file in sorted(tickets_dir.iterdir()):
-                    if not ticket_file.is_file():
-                        continue
-                    # Validate ticket filename before int()-parsing
-                    if not ticket_file.name.isdigit():
-                        continue
-                    try:
-                        n = int(ticket_file.name)
-                    except ValueError:
-                        # Non-numeric filename; skip
-                        continue
-                    if n >= ticket_num:
-                        continue
+                fcntl.flock(alloc_lock_fd, fcntl.LOCK_EX)
 
-                    try:
-                        fd = os.open(str(ticket_file), os.O_RDONLY | os.O_CLOEXEC)
-                        try:
-                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            fcntl.flock(fd, fcntl.LOCK_UN)
-                            ticket_file.unlink(missing_ok=True)
-                        except BlockingIOError:
-                            has_lower_live = True
-                        finally:
-                            os.close(fd)
-                    except OSError:
-                        pass
-            except OSError:
-                pass
-
-            if not has_lower_live:
-                # No lower live tickets; try to acquire merge.lock
+                has_lower_live = False
                 try:
-                    fcntl.flock(merge_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    # Got it!
-                    fcntl.flock(merge_lock_fd, fcntl.LOCK_UN)
-                    # Release alloc.lock and go to blocking acquire
-                    fcntl.flock(alloc_lock_fd, fcntl.LOCK_UN)
-                    break
-                except BlockingIOError:
+                    for ticket_file in sorted(tickets_dir.iterdir()):
+                        if not ticket_file.is_file():
+                            continue
+                        # Validate ticket filename before int()-parsing
+                        if not ticket_file.name.isdigit():
+                            continue
+                        try:
+                            n = int(ticket_file.name)
+                        except ValueError:
+                            # Non-numeric filename; skip
+                            continue
+                        if n >= ticket_num:
+                            continue
+
+                        try:
+                            fd = os.open(str(ticket_file), os.O_RDONLY | os.O_CLOEXEC)
+                            try:
+                                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                fcntl.flock(fd, fcntl.LOCK_UN)
+                                _reap(ticket_file, on_reap)
+                                ticket_file.unlink(missing_ok=True)
+                            except BlockingIOError:
+                                if not has_lower_live:
+                                    # Sorted ascending, so the first live one is the lowest ahead of us
+                                    ahead = read_json_object(ticket_file) or {}
+                                    ahead_num = n
+                                has_lower_live = True
+                            finally:
+                                os.close(fd)
+                        except OSError:
+                            pass
+                except OSError:
                     pass
 
-            fcntl.flock(alloc_lock_fd, fcntl.LOCK_UN)
-        except (OSError, BlockingIOError):
-            pass
-        finally:
-            os.close(alloc_lock_fd)
+                if not has_lower_live:
+                    # No lower live tickets; try to acquire merge.lock
+                    try:
+                        fcntl.flock(merge_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        if max_wait_secs is None:
+                            # Unbounded path: drop the probe lock and block below
+                            fcntl.flock(merge_lock_fd, fcntl.LOCK_UN)
+                        # Release alloc.lock and go to the next step
+                        fcntl.flock(alloc_lock_fd, fcntl.LOCK_UN)
+                        break
 
-        time.sleep(POLL_SLEEP_INTERVAL)
+                fcntl.flock(alloc_lock_fd, fcntl.LOCK_UN)
+            except (OSError, BlockingIOError):
+                pass
+            finally:
+                os.close(alloc_lock_fd)
+
+            if max_wait_secs is None:
+                time.sleep(POLL_SLEEP_INTERVAL)
+            else:
+                waited = clock() - start
+                if waited >= max_wait_secs:
+                    raise LineTimeout(
+                        f"timed out after {waited:.1f}s waiting for the merge line; "
+                        f"ticket {ahead_num} ahead (PR {ahead.get('pr', '?')}, branch {ahead.get('branch', '?')})",
+                        waited,
+                        ahead,
+                    )
+                if on_wait is not None:
+                    on_wait(ahead, waited)
+                sleep(poll_secs)
+    except BaseException:
+        if max_wait_secs is not None:
+            try:
+                os.close(merge_lock_fd)
+            except OSError:
+                pass
+        raise
+
+    if max_wait_secs is not None:
+        # Bounded path: keep the LOCK_NB merge lock we already hold
+        return merge_lock_fd
 
     # Now block on merge.lock
     try:
@@ -250,3 +379,101 @@ def release_ticket(state_dir: Path, alloc_lock_path: Path, ticket_num: int, merg
                 os.close(merge_lock_fd)
             except OSError:
                 pass
+
+
+@contextlib.contextmanager
+def hold(
+    state_dir: Path,
+    *,
+    pr: int,
+    branch: str,
+    worktree: str,
+    kind: str,
+    flow: str = "",
+    max_wait_secs: Optional[float] = None,
+    poll_secs: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    on_wait: Optional[Callable[[Dict[str, Any], float], None]] = None,
+    on_reap: Optional[Callable[[Dict[str, Any]], None]] = None,
+) -> Iterator[Turn]:
+    """
+    Take a ticket, wait for the line, and yield a Turn while holding merge.lock.
+
+    Raises LineReentry at once if this process already holds the line on state_dir.
+    max_wait_secs bounds only the wait; once the line is held there is no limit.
+    On every exit the ticket, the ticket fd and the merge-lock fd are released. A release
+    error is printed to stderr and never replaces an exception already propagating.
+    """
+    marker = str(state_dir.resolve())
+    if os.environ.get(HELD_ENV) == marker:
+        raise LineReentry(f"already holding the merge line at {marker}; nested hold() would wait behind itself")
+
+    ensure_dirs(state_dir)
+    alloc_lock_path = state_dir / "alloc.lock"
+    merge_lock_path = state_dir / "merge.lock"
+
+    ticket_num = 0
+    ticket_fd = -1
+    merge_fd = -1
+    try:
+        ticket_num, ticket_fd = acquire_ticket(
+            state_dir,
+            alloc_lock_path,
+            pr,
+            branch,
+            worktree,
+            metadata={
+                "kind": kind,
+                "flow": flow,
+                "pid": os.getpid(),
+                "since": datetime.now(timezone.utc).isoformat(),
+            },
+            skip_dup_when_nonpositive=True,
+            on_reap=on_reap,
+        )
+        # If wait_turn raises, merge_fd stays -1 and the finally below releases the ticket.
+        merge_fd = wait_turn(
+            state_dir,
+            alloc_lock_path,
+            merge_lock_path,
+            ticket_num,
+            max_wait_secs=max_wait_secs,
+            poll_secs=poll_secs,
+            sleep=sleep,
+            clock=clock,
+            on_wait=on_wait,
+            on_reap=on_reap,
+        )
+
+        prev_env = os.environ.get(HELD_ENV)
+        os.environ[HELD_ENV] = marker
+        try:
+            yield Turn(state_dir=state_dir, ticket=ticket_num)
+        finally:
+            if prev_env is None:
+                os.environ.pop(HELD_ENV, None)
+            else:
+                os.environ[HELD_ENV] = prev_env
+    finally:
+        if ticket_num:
+            try:
+                release_ticket(state_dir, alloc_lock_path, ticket_num, merge_fd, ticket_fd)
+            except Exception as exc:
+                print(f"merge_line: release error for ticket {ticket_num}: {exc}", file=sys.stderr)
+
+
+def record_base_verified(state_dir: Path, sha: str, info: Dict[str, Any]) -> None:
+    """
+    Record that base sha was verified, as state_dir/base-verified/<sha>.
+
+    The file is written atomically. The queue only checks that the file exists
+    (merge_queue near l1110 and l1901), so the content is free-form: the JSON of info plus 'by'.
+    Raises ValueError unless sha is 40 hex characters.
+    """
+    if not _SHA_RE.fullmatch(sha or ""):
+        raise ValueError(f"base sha must be 40 hex characters, got {sha!r}")
+    directory = state_dir / "base-verified"
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    payload = {**info, "by": f"pid:{os.getpid()}"}
+    atomic_write_text(directory / sha, json.dumps(payload))
