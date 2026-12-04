@@ -8,8 +8,6 @@ the provider's own report, not a command's exit code, says whether it merged.
 """
 
 import contextlib
-import json
-import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,11 +15,9 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from scripts.flow3 import checks, config, gitops, heal, panel_decided, record
 from scripts.flow3.context import Ctx
-from scripts.flow3.paths import repo_dir
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
-from scripts.workflow import check_queue
-from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
+from scripts.workflow import check_queue, merge_line
 
 def _d(value: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
@@ -215,57 +211,64 @@ def screen(ctx: Ctx) -> str:
 
 
 # ---------------------------------------------------------------------------------------------
-# The lock
+# The merge line (shared with the merge queue and the direct route)
 # ---------------------------------------------------------------------------------------------
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+def _who(info: Dict[str, Any]) -> str:
+    """Who holds or is ahead on the merge line, from its ticket metadata."""
+    if info.get("flow"):
+        return "flow %s" % info["flow"]
+    if info.get("pr"):
+        return "PR #%s via %s" % (info["pr"], info.get("kind") or "unknown")
+    return "unknown"
 
 
 @contextlib.contextmanager
-def _merge_lock(ctx: Ctx) -> Iterator[None]:
-    """One merge per repo at a time. Waits for a live holder; the OS frees the lock when a holder dies."""
-    base = repo_dir(ctx.repo)
-    lock_path, info_path = base / "merge.lock", base / "merge.lock.json"
+def _line(ctx: Ctx) -> Iterator[Tuple[Path, merge_line.Turn]]:
+    """Hold the shared merge line for this repo for the whole merge stage. Waits are bounded by LOCK_WAIT_SECS."""
+    state_dir = merge_line.state_dir_for(ctx.repo_root)
+    pr = int(ctx.flow.get("pr") or ctx.flow.data("ship").get("pr") or 0)
+    branch = str(ctx.flow.get("branch"))
     waited = 0.0
-    with contextlib.ExitStack() as stack:
-        while True:
-            try:
-                stack.enter_context(nonblocking_flock(lock_path))
-                break
-            except LockHeld:
-                holder = read_json_object(info_path) or {}
-                if waited >= LOCK_WAIT_SECS:
-                    raise FlowStop("merge-contended",
-                                   "another merge held the lock for %d s (flow %s, pid %s)"
-                                   % (waited, holder.get("flow", "unknown"), holder.get("pid", "unknown")),
-                                   evidence=str(info_path), tried=["waited %d s for the merge lock" % waited])
-                if waited == 0:
-                    record.journal(ctx.flow, "Waiting for the merge lock held by flow %s (pid %s)."
-                                   % (holder.get("flow", "unknown"), holder.get("pid", "unknown")))
-                _sleep(LOCK_POLL_SECS)
-                waited += LOCK_POLL_SECS
-        old = read_json_object(info_path)
-        if old and old.get("pid") != os.getpid() and not _pid_alive(int(old.get("pid") or 0)):
+    journaled = False
+
+    def sleep(secs: float) -> None:
+        nonlocal waited
+        _sleep(secs)
+        waited += secs
+
+    clock = lambda: waited  # noqa: E731
+
+    def on_wait(ahead: Dict[str, Any], _waited: float) -> None:
+        nonlocal journaled
+        if journaled:
+            return
+        journaled = True
+        record.journal(ctx.flow, "Waiting for the merge lock held by %s (pid %s)."
+                       % (_who(ahead), ahead.get("pid") or "unknown"))
+
+    def on_reap(data: Dict[str, Any]) -> None:
+        if data.get("pid"):
             record.journal(ctx.flow, "Took over the merge lock from a dead process (pid %s, flow %s)."
-                           % (old.get("pid"), old.get("flow")))
-        atomic_write_text(info_path, json.dumps({"pid": os.getpid(), "flow": ctx.flow.name,
-                                                 "since": datetime.now(timezone.utc).isoformat()}) + "\n")
+                           % (data.get("pid"), data.get("flow")))
+
+    with contextlib.ExitStack() as stack:
         try:
-            yield
-        finally:
-            try:
-                info_path.unlink()
-            except OSError:
-                pass
+            turn = stack.enter_context(merge_line.hold(
+                state_dir, pr=pr, branch=branch, worktree=str(ctx.worktree), kind="flow3",
+                flow=ctx.flow.name, max_wait_secs=LOCK_WAIT_SECS, poll_secs=LOCK_POLL_SECS,
+                sleep=sleep, clock=clock, on_wait=on_wait, on_reap=on_reap))
+        except merge_line.LineTimeout as exc:
+            raise FlowStop("merge-contended",
+                           "another merge held the merge line for %d s (%s)" % (int(exc.waited_secs), _who(exc.ahead)),
+                           evidence=str(state_dir / "tickets"),
+                           tried=["waited %d s for the merge line" % int(exc.waited_secs)]) from exc
+        except merge_line.LineReentry as exc:
+            raise FlowStop("merge", "the merge line is already held by this process") from exc
+        except RuntimeError as exc:
+            raise FlowStop("merge-contended",
+                           "PR #%d is already in the merge line (another merge of it is running)" % pr) from exc
+        yield state_dir, turn
 
 
 # ---------------------------------------------------------------------------------------------
@@ -393,11 +396,12 @@ def _post_merge(ctx: Ctx, wt: Path, branch: str) -> List[str]:
 
 def run(ctx: Ctx) -> StageResult:
     """The merge stage: runs only after the human chose merge."""
-    with _merge_lock(ctx):
+    with _line(ctx) as (state_dir, _turn):
         wt = ctx.worktree
         branch = str(ctx.flow.get("branch"))
         pr = int(ctx.flow.get("pr") or ctx.flow.data("ship").get("pr") or 0)
-        if pr and _already_merged(ctx, pr):
+        resumed = bool(pr and _already_merged(ctx, pr))
+        if resumed:
             # a resumed merge stage: never hand an already merged PR to the merge command again
             record.journal(ctx.flow, "PR #%d was already merged; the merge was not run again." % pr)
             won: Dict[str, Any] = {"attempts": 0, "head": gitops.head_sha(wt)}
@@ -410,6 +414,17 @@ def run(ctx: Ctx) -> StageResult:
             merged_sha = gitops.git(["rev-parse", "origin/" + ctx.cfg.base], wt)
         except (gitops.GitError, OSError):
             pass
+        if not resumed:
+            # D5 (base-verified-when = always): the attempt that merged saw base unmoved, so this base is verified.
+            if merged_sha:
+                try:
+                    merge_line.record_base_verified(state_dir, merged_sha, {
+                        "flow": ctx.flow.name, "pr": pr, "head": won["head"], "method": ctx.cfg.merge_method})
+                    record.journal(ctx.flow, "Marked base %s verified." % merged_sha[:12])
+                except (OSError, ValueError) as exc:
+                    record.journal(ctx.flow, "Main was not marked verified: %s." % exc)
+            else:
+                record.journal(ctx.flow, "Main was not marked verified: the new base sha is unknown.")
         warnings = _post_merge(ctx, wt, branch)
         ctx.flow.set_data("merge", {"attempts": won["attempts"], "merged": True, "merged_sha": merged_sha,
                                     "warnings": warnings})
@@ -417,7 +432,7 @@ def run(ctx: Ctx) -> StageResult:
             ("Given", "PR #%d from `%s` into `%s`, merge method `%s`." % (
                 pr, branch, ctx.cfg.base, ctx.cfg.merge_method)),
             ("Did", "\n".join([
-                "- Took the merge lock; attempts: %d." % won["attempts"],
+                "- Took the merge line (shared with the merge queue); attempts: %d." % won["attempts"],
                 "- Full check on the exact tree, pre-merge commands: %d." % len(ctx.cfg.pre_merge),
                 "- Merged head `%s`; the provider reports the PR merged." % won["head"][:12],
                 "- Base is now at `%s`." % (merged_sha[:12] or "unknown"),
