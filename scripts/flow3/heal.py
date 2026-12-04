@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from scripts.flow3 import checks, config, gitops, record, runner, schemas
 from scripts.flow3.context import Ctx
+from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
                                  FlowStop)
 from scripts.workflow import check_queue
@@ -96,12 +97,12 @@ def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
                        % result.stderr.strip()[:200], detail={"no-retry": True})
     status = result.api_error_status
     if status is not None and 400 <= status < 500 and status != 429:
-        return Failure("transient", "claude reported an API error %d: %s"
-                       % (status, (result.result_text or "").strip()[:200]), detail={"no-retry": True})
+        return Failure("transient", "claude %s %d: %s"
+                       % (API_ERROR_MARKER, status, (result.result_text or "").strip()[:200]), detail={"no-retry": True})
     if result.subtype == "error_max_turns" or result.terminal_reason == "max_turns":
         if spec.writes:
-            return Failure("unit-shortfall", "the %s call ran out of turns" % spec.role)
-        return Failure("transient", "the %s call ran out of turns" % spec.role)
+            return Failure("unit-shortfall", "the %s call %s" % (spec.role, OUT_OF_TURNS_MARKER))
+        return Failure("transient", "the %s call %s" % (spec.role, OUT_OF_TURNS_MARKER))
     if result.timed_out:
         return Failure("transient", "the %s call timed out" % spec.role)
     if result.exit_code < 0 or result.exit_code > 128:
