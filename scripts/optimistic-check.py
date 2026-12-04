@@ -23,7 +23,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Iterator, List, Literal, NamedTuple, Optional, TypedDict, cast
+from typing import Any, Dict, FrozenSet, Iterator, List, Literal, Mapping, NamedTuple, Optional, Tuple, TypedDict, cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -383,43 +383,296 @@ def _remove_pinned(state_dir: Path, state: Optional[OptimisticState]) -> None:
             print("optimistic-check: could not remove %s: %s" % (target, exc), file=sys.stderr)
 
 
+def _cancel_body(state_dir: Path) -> Tuple[bool, bool, str]:
+    """Kill, remove and forget the run. Caller holds the lock. Returns (cancelled, confirmed, reason)."""
+    state = _read_state(state_dir)
+    cancelled = False
+    confirmed = True
+    reason = "no-state"
+    if state is not None:
+        was_alive = is_alive(state["pgid"], state["pid_start"])
+        confirmed = kill_and_confirm(state["pgid"], state["pid_start"])
+        cancelled = was_alive
+        reason = ("killed" if was_alive else "not-running") if confirmed else "kill-unconfirmed"
+    _remove_pinned(state_dir, state)
+    for name in (STATE_FILE, RESULT_FILE):
+        try:
+            (state_dir / name).unlink(missing_ok=True)
+        except OSError as exc:
+            print("optimistic-check: could not remove %s: %s" % (name, exc), file=sys.stderr)
+    return cancelled, confirmed, reason
+
+
 def cancel(state_dir: Path) -> int:
     """Kill the recorded group, remove the pinned worktree and state, and print the outcome."""
     with _locked(state_dir):
-        state = _read_state(state_dir)
-        cancelled = False
-        confirmed = True
-        reason = "no-state"
-        if state is not None:
-            was_alive = is_alive(state["pgid"], state["pid_start"])
-            confirmed = kill_and_confirm(state["pgid"], state["pid_start"])
-            cancelled = was_alive
-            reason = ("killed" if was_alive else "not-running") if confirmed else "kill-unconfirmed"
-        _remove_pinned(state_dir, state)
-        for name in (STATE_FILE, RESULT_FILE):
-            try:
-                (state_dir / name).unlink(missing_ok=True)
-            except OSError as exc:
-                print("optimistic-check: could not remove %s: %s" % (name, exc), file=sys.stderr)
+        cancelled, confirmed, reason = _cancel_body(state_dir)
     print(json.dumps({"cancelled": cancelled, "confirmed": confirmed, "reason": reason}))
     return 0 if confirmed else 1
 
 
+# ---- start ----
+
+def _git(repo: Path, args: List[str]) -> Optional[str]:
+    """Stripped stdout of a git command run in repo, or None when git fails."""
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _start_refusal(ticket: Path, main_worktree: Path) -> Tuple[Optional[str], Optional[checks.CheckRunPlan]]:
+    """(reason, None) when the run must not start, or (None, plan) when it may. Checks run in the spec order."""
+    if not _is_clean(ticket):
+        return "dirty", None
+    plan = checks.plan_check_run(ticket, "minimum", main_worktree)
+    if not isinstance(plan, checks.CheckRunPlan) or not plan.command or plan.source == checks.OPT_OUT_SOURCE:
+        return "no-command", None
+    if plan.digest is None:
+        return "no-key", None
+    head_tree = _git(ticket, ["rev-parse", "HEAD^{tree}"])
+    if head_tree is None or checks.worktree_tree(ticket) != head_tree:
+        return "tree-mismatch", None
+    return None, plan
+
+
+def _discard_pinned(ticket: Path, pinned: Path) -> None:
+    """Remove a pinned worktree that failed to start, from git and from disk."""
+    if pinned.exists():
+        _run_git(ticket, ["worktree", "remove", "--force", str(pinned)])
+    _run_git(ticket, ["worktree", "prune"])
+    if pinned.is_dir() and not pinned.is_symlink():
+        shutil.rmtree(pinned, ignore_errors=True)
+
+
+def start(scratch: Path, ticket: Path, main_worktree: Path) -> int:
+    """Start the detached runner for the clean ticket. Prints 'started' or 'not-started: <reason>'."""
+    state_dir = scratch / OPTIMISTIC_DIR
+    with _locked(state_dir):
+        _cancelled, confirmed, _reason = _cancel_body(state_dir)
+        if not confirmed:
+            # A run that cannot be killed would share the scratch dir with a new one, so refuse.
+            print("not-started: spawn-failed")
+            return 3
+        reason, plan = _start_refusal(ticket, main_worktree)
+        if reason is not None or plan is None:
+            print("not-started: %s" % reason)
+            return 3
+        head = _git(ticket, ["rev-parse", "HEAD"])
+        pinned = state_dir / PINNED_DIR
+        if head is None or _git(ticket, ["worktree", "add", "--detach", str(pinned), head]) is None:
+            _discard_pinned(ticket, pinned)
+            print("not-started: spawn-failed")
+            return 3
+        proc: Optional[subprocess.Popen] = None
+        try:
+            with open(str(state_dir / RUN_LOG), "a+b") as log:
+                proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_run",
+                                         "--state-dir", str(state_dir)],
+                                        stdin=log, stdout=log, stderr=log, start_new_session=True)
+            pid_start = check_queue._start_time(proc.pid)
+            state: OptimisticState = {
+                "version": STATE_VERSION, "status": "running", "ticket_worktree": str(ticket),
+                "main_worktree": str(main_worktree), "pinned_worktree": str(pinned), "head": head,
+                "tree": checks.worktree_tree(ticket) or "", "digest": plan.digest or "",
+                "command": plan.command, "timeout_secs": plan.timeout_secs, "pgid": proc.pid,
+                "pid_start": pid_start, "started_at": time.time(),
+            }
+            write_atomic(state_dir / STATE_FILE, json.dumps(state, indent=2) + "\n")
+        except Exception:
+            if proc is not None:
+                kill_and_confirm(proc.pid, check_queue._start_time(proc.pid))
+            _discard_pinned(ticket, pinned)
+            print("not-started: spawn-failed")
+            return 3
+    print("started")
+    return 0
+
+
+# ---- runner ----
+
+RUN_LOG = "run.log"
+RUNNER_STATE_WAIT = 30.0
+GROUP_TERM_WAIT = 5.0
+
+
+def _ignore_term(signum: int, frame: Any) -> None:
+    """The runner stays alive on SIGTERM so it can write its result; its children still get the signal."""
+    return None
+
+
+def _wait_state(state_dir: Path, pgid: int) -> Optional[OptimisticState]:
+    """The state record written for this runner (its pgid is our pid), waiting briefly for start to write it."""
+    deadline = time.monotonic() + RUNNER_STATE_WAIT
+    while True:
+        state = _read_state(state_dir)
+        if state is not None and state["pgid"] == pgid:
+            return state
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
+def _child_env(held: Mapping[str, str]) -> Dict[str, str]:
+    env = dict(os.environ)
+    env.update(held)
+    return env
+
+
+def _write_result(state_dir: Path, result: OptimisticResult) -> None:
+    write_atomic(state_dir / RESULT_FILE, json.dumps(result, indent=2) + "\n")
+
+
+def _stop_check(proc: subprocess.Popen) -> None:
+    """Timed out: SIGTERM the group (the runner ignores it), then SIGKILL it if the check will not stop."""
+    pgid = os.getpgid(0)
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+        proc.wait(timeout=GROUP_TERM_WAIT)
+    except subprocess.TimeoutExpired:
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _run(state_dir: Path) -> int:
+    """The detached runner: install under a check-queue slot, then the minimum command. Writes result.json."""
+    state = _wait_state(state_dir, os.getpid())
+    if state is None:
+        return 3
+    pinned = Path(state["pinned_worktree"])
+    main_worktree = Path(state["main_worktree"])
+    signal.signal(signal.SIGTERM, _ignore_term)
+    install_exit = 1
+    install_secs = 0.0
+    check_secs = 0.0
+    exit_code: Optional[int] = None
+    timed_out = False
+    changed_file: Optional[str] = None
+    try:
+        with check_queue.slot(pinned, label="optimistic-check") as held:
+            started = time.monotonic()
+            install = subprocess.Popen([sys.executable, "-m", "scripts.workflow.cli", "deps", "ensure",
+                                        "--worktree", str(pinned), "--main-worktree", str(main_worktree)],
+                                       cwd=str(REPO_ROOT), env=_child_env(held))
+            check_queue.attach_child(held, install.pid)
+            install_exit = install.wait()
+            install_secs = time.monotonic() - started
+            if install_exit not in INSTALL_OK_CODES:
+                return 0
+            plan = checks.plan_check_run(pinned, "minimum", main_worktree)
+            if not isinstance(plan, checks.CheckRunPlan) or plan.digest != state["digest"]:
+                return 0
+            env = checks.check_env(plan.base, plan.changed, _child_env(held))
+            changed_file = env.get("CHECK_CHANGED_FILES")
+            started = time.monotonic()
+            check = subprocess.Popen(state["command"], shell=True, cwd=str(pinned), env=env)
+            check_queue.attach_child(held, check.pid)
+            try:
+                exit_code = check.wait(timeout=state["timeout_secs"])
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                exit_code = None
+                check_secs = time.monotonic() - started
+                _write_result(state_dir, _result(exit_code, install_exit, install_secs, check_secs, timed_out))
+                _stop_check(check)
+                return 0
+            check_secs = time.monotonic() - started
+    finally:
+        _write_result(state_dir, _result(exit_code, install_exit, install_secs, check_secs, timed_out))
+        if changed_file:
+            try:
+                os.remove(changed_file)
+            except OSError:
+                pass
+    return 0
+
+
+def _result(exit_code: Optional[int], install_exit: int, install_secs: float, check_secs: float,
+            timed_out: bool) -> OptimisticResult:
+    return {"exit_code": exit_code, "install_exit": install_exit, "install_secs": install_secs,
+            "check_secs": check_secs, "timed_out": timed_out}
+
+
+# ---- contend ----
+
+def contend(scratch: Path, ticket: Path, paths: List[str]) -> int:
+    """Cancel a live run when a Round 4 path is a serial-only suite; print 'cancelled' or 'ok'."""
+    state_dir = scratch / OPTIMISTIC_DIR
+    names = {Path(path).name for path in paths}
+    with _locked(state_dir):
+        state = _read_state(state_dir)
+        live = (state is not None and state["status"] != "killed" and _read_result(state_dir) is None
+                and is_alive(state["pgid"], state["pid_start"]))
+        if live and names & read_serial_only(ticket):
+            _cancelled, confirmed, _reason = _cancel_body(state_dir)
+            print("cancelled")
+            return 0 if confirmed else 1
+    print("ok")
+    return 0
+
+
 # ---- CLI ----
 
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="optimistic-check.py", description="Optimistic minimum check state.")
-    sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("status", "accept", "cancel"):
-        command = sub.add_parser(name)
-        command.add_argument("--scratch", required=True, type=Path, help="the scratch directory")
-    args = parser.parse_args(argv)
-    state_dir = Path(args.scratch) / OPTIMISTIC_DIR
+def _dispatch(args: argparse.Namespace) -> int:
+    scratch = Path(args.scratch)
+    state_dir = scratch / OPTIMISTIC_DIR
+    if args.command == "start":
+        return start(scratch, Path(args.worktree), Path(args.main_worktree))
     if args.command == "status":
         return status(state_dir)
     if args.command == "accept":
         return accept(state_dir)
-    return cancel(state_dir)
+    if args.command == "cancel":
+        return cancel(state_dir)
+    if args.command == "contend":
+        return contend(scratch, Path(args.worktree), list(args.paths))
+    return _run(Path(args.state_dir))
+
+
+def _fail_safe(command: str) -> int:
+    """What a subcommand prints and returns when it hits an unexpected error: nothing is trusted or killed silently."""
+    if command == "start":
+        print("not-started: spawn-failed")
+        return 3
+    if command == "status":
+        print(json.dumps({"state": "none"}))
+        return 0
+    if command == "accept":
+        print(json.dumps({"verdict": "no-record", "reason": "error", "install_secs": None, "check_secs": None}))
+        return 0
+    if command == "cancel":
+        print(json.dumps({"cancelled": False, "confirmed": False, "reason": "error"}))
+        return 1
+    if command == "contend":
+        print("cancelled")
+        return 1
+    return 3
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="optimistic-check.py", description="Optimistic minimum check state.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    start_parser = sub.add_parser("start")
+    start_parser.add_argument("--scratch", required=True, type=Path, help="the scratch directory")
+    start_parser.add_argument("--worktree", required=True, type=Path, help="the ticket worktree")
+    start_parser.add_argument("--main-worktree", required=True, type=Path, help="the main worktree")
+    for name in ("status", "accept", "cancel"):
+        command = sub.add_parser(name)
+        command.add_argument("--scratch", required=True, type=Path, help="the scratch directory")
+    contend_parser = sub.add_parser("contend")
+    contend_parser.add_argument("--scratch", required=True, type=Path, help="the scratch directory")
+    contend_parser.add_argument("--worktree", required=True, type=Path, help="the ticket worktree")
+    contend_parser.add_argument("paths", nargs="*", help="the Round 4 test paths")
+    run_parser = sub.add_parser("_run")
+    run_parser.add_argument("--state-dir", required=True, type=Path, help="the optimistic state directory")
+    args = parser.parse_args(argv)
+    try:
+        return _dispatch(args)
+    except Exception as exc:  # every subcommand ends fail-safe
+        print("optimistic-check: %s: %s" % (args.command, type(exc).__name__), file=sys.stderr)
+        return _fail_safe(args.command)
 
 
 if __name__ == "__main__":
