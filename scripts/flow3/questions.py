@@ -1086,10 +1086,13 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     # limit).
     if propose:
         amended = {_addendum_key(stage, card) for card, _ in amendments}
-        for o in outcomes:
-            if o.question.get("kind") != "fact":
+        for q, o in zip(questions, outcomes):
+            if q.get("kind") != "fact":
                 continue
-            card = card_of(o) if o.answer is not None else cards[str(o.question["id"])]
+            # The key is the one the card had when the fact was settled: the original question's text,
+            # not the "Proposed answer for: ..." text of a proposal card.
+            card = {"id": str(q.get("id") or ""), "decision": str(q.get("question") or ""),
+                    "unit": str((owner or {}).get("unit") or "")}
             if _addendum_key(stage, card) not in amended:
                 drop_plan_addendum(ctx, stage, card)
     for card, answer in amendments:
