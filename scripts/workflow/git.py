@@ -10,6 +10,7 @@ import sys
 import subprocess
 import json
 import hashlib
+import re
 from pathlib import Path
 from typing import List, Optional, Tuple, Dict, Any, Union, NamedTuple
 from .safety import Unknown, fail_closed
@@ -579,13 +580,20 @@ def pull_ff_only(remote: str, branch: str, cwd: Optional[Path] = None) -> Tuple[
         return False, Unknown(f"Failed to pull {remote} {branch}: {e}")
 
 
-def pr_merge_squash(pr_number: int, cwd: Optional[Path] = None) -> Tuple[bool, Optional[Unknown]]:
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def pr_merge_squash(
+    pr_number: int, cwd: Optional[Path] = None, match_head_commit: Optional[str] = None
+) -> Tuple[bool, Optional[Unknown]]:
     """
     Merge a PR via 'gh pr merge --squash' through the mutation funnel.
 
     Args:
         pr_number: PR number to merge.
         cwd: Working directory for the gh command.
+        match_head_commit: When given, a 40-char lowercase hex SHA; gh refuses the merge unless the PR
+            head is exactly this commit (--match-head-commit).
 
     Returns:
         (True, None) on success.
@@ -593,7 +601,12 @@ def pr_merge_squash(pr_number: int, cwd: Optional[Path] = None) -> Tuple[bool, O
     """
     from .mutations import check_mutation_allowed
 
-    args = ["pr", "merge", "--squash", str(pr_number)]
+    if match_head_commit is None:
+        args = ["pr", "merge", "--squash", str(pr_number)]
+    else:
+        if not _FULL_SHA_RE.fullmatch(match_head_commit):
+            return False, Unknown(f"match_head_commit must be 40 lowercase hex characters, got {match_head_commit!r}")
+        args = ["pr", "merge", "--squash", "--match-head-commit", match_head_commit, str(pr_number)]
 
     allowed, reason = check_mutation_allowed(args)
     if not allowed:
