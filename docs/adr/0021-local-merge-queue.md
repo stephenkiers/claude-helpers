@@ -581,7 +581,9 @@ Gate steps now take priority over ordinary checks, and the queue stores its gran
   "same FIFO queue" wording.
 - **Own limit only.** A waiter grants only itself, and only against the limit it recorded when it joined. A
   waiter never grants another ticket, so a change to a setting still applies to later arrivals only.
-- **Legacy tickets.** A ticket without `granted` counts as running if it is among the first N by file name. This
+- **Legacy tickets.** A ticket with neither `granted` nor `priority` counts as running if it is among the first N by
+  file name, N being its recorded limit, or the repo's resolved limit when it has none. A ticket with `priority` but
+  no `granted` is waiting. This
   first-N fallback is temporary, and its removal is tracked in https://github.com/stephenkiers/claude-helpers/issues/626.
   The fallback is removed once no ticket without a `granted` or `priority` field can exist, because tickets written
   before grants have drained. Old-code processes may still over-start during the rollout, because they do not read grants.

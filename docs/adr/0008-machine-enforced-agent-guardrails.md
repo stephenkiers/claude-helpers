@@ -846,8 +846,9 @@ queue gates merge-queue steps"). It is a convenience hook. It is **not** a guard
 control matrix above, and it is not a guardrail bypass.
 
 - **Fail-open is intentional.** Any internal error, parse fault, or unresolved command allows the call.
-  The hook only denies or allows. It never rewrites or runs the Bash command it inspects (it runs only
-  read-only repo lookups, such as resolving the repo's check commands). The off switch is `CLAUDE_CHECK_ROUTE=0`.
+  The hook only denies or allows. It never rewrites or runs the Bash command it inspects. Its own side work is
+  resolving the repo's check commands (which reads the repo's config and may run git) and writing its
+  per-worktree route cache. The off switch is `CLAUDE_CHECK_ROUTE=0`.
   The hook never denies when the repo's limit is 0.
 - **Applies to every session**, not only agent sessions. It is not tied to any agent's frontmatter.
   It is recorded under ADR-0008 for discoverability. Placement decided by the human reviewer on #607
@@ -861,12 +862,13 @@ control matrix above, and it is not a guardrail bypass.
   change invalidates both positive and negative entries early, so repeated edits to watched files can
   trigger repeated resolves, each paying up to 3 s. If the cache directory is unwritable (read-only, full,
   or owned by another user), the negative entry is never persisted, and every Bash call that misses the
-  static HEAVY table pays the 3 s deadline again. This is an accepted residual; the hook writes nothing to
+  static HEAVY table resolves again; when that resolve times out, each such call pays the 3 s deadline again. This is an accepted residual; the hook writes nothing to
   stderr for it, because the hook prints to stderr only to deny. This cost is accepted; no precheck is added.
 - **3 s deadline rationale (`RESOLVE_DEADLINE_S`).** Resolution runs on the hot path of most Bash calls, so
   it needs a hard ceiling. The 3 s value is a chosen latency budget, not a measured one: it bounds how long
-  a cache miss can delay one call, and a slow or broken resolver can cost at most one such wait per
-  `NEGATIVE_CACHE_TTL_S` (60 s) window. A resolve that exceeds it is treated as failed, the call is allowed
+  a cache miss can delay one call, and a slow or broken resolver costs one such wait per
+  `NEGATIVE_CACHE_TTL_S` (60 s) window, subject to the caveats in the bullet above (an mtime change or an
+  unwritable cache directory can make it pay more often). A resolve that exceeds it is treated as failed, the call is allowed
   (fail-open), and the failure is cached as a negative entry.
 - **Bypasses are expected:** `bash -c`, `eval`, `make`, scripts, and file-targeted
   runs (any argument with a source-file suffix in `TEST_FILE_SUFFIXES` (.py, .ts, .tsx, .js, .jsx, .mjs,
