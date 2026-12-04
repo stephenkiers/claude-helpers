@@ -570,26 +570,48 @@ def cmd_abandon(args: Any) -> int:
     decision open.
     """
     flow = _find(args, args.issue)
-    status = flow.flow_state().status
-    if status != "stopped":
-        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+    _refuse_unless_stopped(flow)
     name = flow.name
     worktree = flow.get("worktree")
     left = [("worktree", worktree if worktree and Path(str(worktree)).exists() else None),
             ("branch", flow.get("branch"))]
     dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
+    # The timestamp keeps abandoned records of the same issue apart and sortable.
     dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
+            # The lock file moves with the directory: flock follows the open file, so the held lock
+            # stays valid through the rename. The status is read again here, under the lock, because a
+            # resume may have started between the first check and taking the lock.
+            _refuse_unless_stopped(flow)
+            dest = _free_path(dest)
             dest_dir.mkdir(parents=True, exist_ok=True)
             flow.path.rename(dest)
     except LockHeld:
         raise FlowBusy("another process is already running %s" % name)
+    except OSError as e:
+        raise CliError("could not move %s to %s: %s; nothing was changed" % (flow.path, dest, e))
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
+    print("To undo: mv %s %s" % (dest, flow.path))
     kept = ["%s %s" % (k, v) for k, v in left if v]
     if kept:
         print("Left in place, for you to remove when you are sure: %s." % ", ".join(kept))
     return 0
+
+
+def _refuse_unless_stopped(flow: Any) -> None:
+    status = flow.flow_state().status
+    if status != "stopped":
+        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+
+
+def _free_path(path: Path) -> Path:
+    """`path`, or the first `path-1`, `path-2`, ... that does not exist yet."""
+    candidate, n = path, 0
+    while candidate.exists():
+        n += 1
+        candidate = path.with_name("%s-%d" % (path.name, n))
+    return candidate
 
 
 def cmd_overrule(args: Any) -> int:
