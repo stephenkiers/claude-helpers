@@ -60,7 +60,7 @@ def file_issue(ctx: Ctx, key: str, title: str, body: str, what: str) -> Dict[str
     "draft", "error"}: "draft" is the path of the kept draft, or None when the draft itself could not be written
     (then "draft_error" says why). Every outcome is written to the journal.
 
-    Provider failures (ProviderError, NotImplementedError) and OSError from the draft write are caught here, so
+    Provider failures (ProviderError, or a provider without issue creation) and OSError from the draft write are caught here, so
     they never stop the flow. Any other exception from the provider propagates.
     """
     try:
