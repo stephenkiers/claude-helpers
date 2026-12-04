@@ -46,7 +46,7 @@ REAL_USER_BASE = os.environ.get("PYTHONUSERBASE") or site.getuserbase()
 # Wall-clock-bounded suites (timing asserts, or waits on real child processes); run alone after the pool.
 SERIAL_ONLY = frozenset({"test_flow_guard_fail_closed.py", "test_fleet.py", "test_flow3_fleet.py", "test_flow3_integration.py",
                          "test_flow3_slot_priority.py", "test_flow3_slot_priority_extra.py",
-                         "test_tower_end_to_end.py"})
+                         "test_tower_end_to_end.py", "test_optimistic_check_cancel.py"})
 
 # A suite that runs longer than this is killed and counted as a failure (exit 124).
 SUITE_TIMEOUT_SECS = 900
