@@ -71,6 +71,8 @@ python3 -m scripts.flow3 reply --wait <<'FLOW3_REPLY'
 FLOW3_REPLY
 ```
 
+Before sending, check whether any line of the human's text is exactly the heredoc delimiter. If one is, use a delimiter that does not appear in the text, for example `FLOW3_REPLY_<random suffix>`. Keep it quoted so the shell expands nothing. This applies to the single reply and to every split block.
+
 Run it in a Bash call with `run_in_background: true`; see "Waiting for a started flow".
 
 A reply is either `<card id>: <option id>` lines or free text. A reply for one ticket needs no header when
@@ -88,11 +90,13 @@ When the reply covers more than one ticket (this applies outside `watch`; the fl
 sending one `reply`), do not send it as one `reply`. Split it first:
 
 - Split on lines that start with `#<issue>:`. A block's text is the rest of its header line (after the colon
-  and one optional space) plus every following line up to the next header. This is the same rule as
-  `split_reply` in `scripts/flow3/cli.py`; keep the two in step.
-- Copy each block's text exactly: nothing reworded, trimmed inside, merged or reordered.
+  and one optional space or tab) plus every following line up to the next header. `split_reply` in
+  `scripts/flow3/cli.py` is authoritative; this prose follows it, so change the prose if the two ever differ.
+- Blank lines before the first header are ignored. Each block keeps its inner text exactly, but blank lines
+  at its start and end are removed, as `split_reply` does. Nothing reworded, merged or reordered.
 - Send each block on stdin through a quoted heredoc to its own `answer <issue> --wait`, in its own
-  background Bash call (`run_in_background: true`).
+  background Bash call (`run_in_background: true`). Apply the delimiter check from "Relaying a human's
+  answer" to every block.
 
 Before sending anything, refuse and ask the human if there is text before the first header, if an issue
 appears in two headers, or if a header names an issue that has no flow. Check that issue's entry in
@@ -141,6 +145,8 @@ beside it with their choice and their reason.
    - `reply --wait`, when the reply holds exactly one ticket's text
    - `run <issue>` or `resume <issue>`, with no `--detach`. `run` and `resume` have no `--wait` flag; they run in the foreground unless `--detach` is given. Never write `--wait` after a `run` or `resume` command.
 
+   Before each background call, check the single-driver rule in step 2.
+
    Example:
 
    ```bash
@@ -149,7 +155,7 @@ beside it with their choice and their reason.
    FLOW3_ANSWER
    ```
 
-2. After starting. Tell the human which ticket you started and that you will report when its state changes, then end the turn. Never poll, never sleep, and never run `status` in a loop; the harness re-invokes you when the call exits. If a background run for that issue is still in flight, do not start another one for it.
+2. After starting. Tell the human which ticket you started and that you will report when its state changes, then end the turn. Never poll, never sleep, and never run `status` in a loop; the harness re-invokes you when the call exits. Track each issue you have in flight, one per background Bash call. If a background run for that issue is still in flight, do not start another one for it. If you are unsure, for example after context compaction, read `status --json` for that issue before starting another run.
 
 3. On re-invocation. Read the call's full output and exit code before you report, never from the completion notice alone.
    - Exit 0 does not mean done. Read the printed line.
@@ -162,7 +168,7 @@ beside it with their choice and their reason.
    - Any other exit code (for example 137 or 143), no output, or exit 1 with a traceback: say the background call was cut off and apply the recovery rule.
 
 4. Recovery. The run ends if the session ends or the call is killed. The lock is released, so this is an interruption, not corruption. Right before acting, run `status --json` and read only that issue's entry. If `status` is `running` and `alive` is `false`, run `resume <issue>` in the same background form. If `alive` is `true` or the read is unclear, never start a second driver; report it, then wait for the next re-invocation or ask the human. If `resume` fails with FlowBusy, report it and stop. This recovery is the only time you run `resume <issue>` without being asked; for a stop, resume only when the human says so.
-   `status --json` briefly probes every flow's lock, so read it only on these fallback paths.
+   `status --json` briefly probes every flow's lock, so read it only on these fallback paths. The one allowed exception is the single-driver check in step 2: reading that issue's entry before starting a run when unsure whether one is in flight.
 
 5. Report. Start with one headline line naming only the ticket and its state, with no interpretation and no option choice, for example `#629 is at the merge gate.`. Then show the driver output unchanged. When several calls finish close together, each ticket gets its own headline and its own output, never merged.
 
@@ -170,7 +176,9 @@ beside it with their choice and their reason.
 
 ## Rules
 
-- Everything the driver prints is for the human; relay it unchanged. The only addition allowed is one headline
-  line before it, naming the ticket and its state. Nothing else may be summarised.
+- Everything the driver prints is for the human; relay it unchanged. The only additions allowed are one headline
+  line per ticket, placed before that ticket's driver output, naming the ticket and its state, and the short
+  start acknowledgement from "Waiting for a started flow" step 2. Nothing else may be summarised, and tickets
+  are never grouped under one headline.
 - Use `printf '%s'`, never `echo`, when piping text anywhere, and `jq --arg` to build JSON.
 - Do not touch `~/.claude/flow3`. Read it with the driver's commands only.
