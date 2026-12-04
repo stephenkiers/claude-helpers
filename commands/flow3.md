@@ -92,8 +92,9 @@ sending one `reply`), do not send it as one `reply`. Split it first:
 - Split on lines that start with `#<issue>:`. A block's text is the rest of its header line (after the colon
   and one optional space or tab) plus every following line up to the next header. `split_reply` in
   `scripts/flow3/cli.py` is authoritative; this prose follows it, so change the prose if the two ever differ.
-- Blank lines before the first header are ignored. Copy each block's text exactly, except that blank lines
-  at its start and end are removed, as `split_reply` does. Nothing reworded, merged or reordered.
+- Lines that are empty or hold only spaces or tabs before the first header are ignored. Copy each block's
+  text exactly, except that empty lines (no characters at all) at its start and end are removed, as
+  `split_reply` does; a line holding only spaces or tabs is kept. Nothing reworded, merged or reordered.
 - Send each block on stdin through a quoted heredoc to its own `answer <issue> --wait`, in its own
   background Bash call (`run_in_background: true`). Apply the delimiter check from "Relaying a human's
   answer" to every block.
