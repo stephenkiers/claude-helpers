@@ -234,18 +234,26 @@ b.results("fail", "fail", "pass")
 b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
 got = work.check_spec_tests(b.ctx, ["src/a.py"])
 fx2 = [x for x in b.launches() if x["role"] == "fixer"]
+fx2_labels = [x.get("label") for x in fx2]
 h.test_result("check_spec_tests (mapping): a red gets one fixer round and then a second run",
-              got is not None and got.ok and b.runs() == 3 and len(fx2) == 1 and "tests" in fx2[0]["prompt"],
-              "runs=%d fixers=%d" % (b.runs(), len(fx2)))
+              got is not None and got.ok and b.runs() == 3 and len(fx2) == 1
+              and "The tests check failed" in fx2[0]["prompt"],
+              "runs=%d fixers=%d labels=%r" % (b.runs(), len(fx2), fx2_labels))
 b = mapping_box("w-spec-map3")
 # run 1 red and its confirm re-run red, the fixer round, then the second run red and its confirm red: four runs
 b.results("fail", "fail", "fail", "fail")
 b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
-stop3 = expect_stop(lambda: work.check_spec_tests(b.ctx, ["src/a.py"]), "check")
+stop3 = None
+try:
+    work.check_spec_tests(b.ctx, ["src/a.py"])
+except FlowStop as exc:
+    stop3 = exc
+fx3 = [x for x in b.launches() if x["role"] == "fixer"]
 h.test_result("check_spec_tests (mapping): a second red stops the flow as `check`",
-              stop3 is not None and "spec tests" in stop3.reason and b.runs() == 4
-              and len([x for x in b.launches() if x["role"] == "fixer"]) == 1,
-              "runs=%d stop=%s" % (b.runs(), stop3 and stop3.reason))
+              stop3 is not None and stop3.cls == "check"
+              and "spec tests fail after the review fixes" in stop3.reason
+              and b.runs() == 4 and len(fx3) == 1,
+              "runs=%d fixers=%d stop=%s" % (b.runs(), len(fx3), stop3 and (stop3.cls, stop3.reason)))
 
 # -- released spec tests are protected again ---------------------------------------------------
 b = Box("w-rel")
