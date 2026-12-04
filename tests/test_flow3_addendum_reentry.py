@@ -124,7 +124,7 @@ def proposer():
 
     def fit(s, value):
         out = {}
-        for key, sub in s.get("properties", {}).items():
+        for key in s.get("properties", {}):
             if key in value:
                 out[key] = value[key]
         return out
