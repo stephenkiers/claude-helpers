@@ -4514,7 +4514,9 @@ def _read_state(flow_dir: Path) -> Dict:
 
 
 # A coverage file is `UNITS: <n>` then `<id> | <status> | <evidence>` rows (coverage_mode's output),
-# optionally with `unknown-declared: <unit>` lines. `STUB:` marks a superseded attempt.
+# optionally with `unknown-declared: <unit>` lines. `STUB:` marks a superseded attempt; a reasoned
+# `STUB: coverage unavailable: <reason>` line (written when a hand-finished coverage run cannot build a table)
+# carries its reason into the outstanding set.
 _COVERAGE_STATUSES = frozenset({"covered", "declared", "uncovered", "unknown"})
 
 
@@ -4554,7 +4556,9 @@ def derive_outstanding_set(flow_dir: Path) -> Tuple[List[OutstandingSetItem], Op
     - `ok`: the receipt and a valid coverage table (or STUB) are required, else a hard error; a STUB or a
       missing coverage file yields one synthetic `<step>:coverage-unavailable` item (coverage unknown);
     - `taken-over`/`hand-finished`: best effort from whatever receipt and coverage exist, and
-      `<step>:coverage-unavailable` when no valid coverage table can be read.
+      `<step>:coverage-unavailable` when no valid coverage table can be read. A hand-finished step's
+      coverage is computed by the flow first (`--coverage --hand-finished`); coverage-unavailable carries
+      the verifier's reason when the reasoned `STUB: coverage unavailable: <reason>` form is present.
     On hard error, returns ([], error_reason) with exit-2 semantics.
     """
     log_file = flow_dir / "log.md"
@@ -4589,14 +4593,23 @@ def derive_outstanding_set(flow_dir: Path) -> Tuple[List[OutstandingSetItem], Op
         rows: List[Tuple[str, str, str]] = []
         coverage_problem = ""
         if coverage_file.exists():
+            coverage_text = ""
             try:
-                kind, rows, parse_err = _parse_coverage_file(coverage_file.read_text(encoding="utf-8"))
+                coverage_text = coverage_file.read_text(encoding="utf-8")
+                kind, rows, parse_err = _parse_coverage_file(coverage_text)
             except (OSError, UnicodeDecodeError) as e:
                 kind, parse_err = None, str(e)
             if kind is None and strict:
                 return ([], f"outstanding set: steps/{coverage_file.name} is neither a coverage table nor a STUB: {parse_err}")
             if kind == "stub":
                 coverage_problem = "STUB coverage file"
+                first_line = next(
+                    (ln.strip() for ln in coverage_text.split("\n") if ln.strip()),
+                    "",
+                )
+                prefix = "STUB: coverage unavailable:"
+                if first_line.startswith(prefix):
+                    coverage_problem = first_line[len(prefix):].strip() or "STUB coverage file"
             elif kind is None:
                 coverage_problem = f"unreadable coverage file ({parse_err})"
         else:
