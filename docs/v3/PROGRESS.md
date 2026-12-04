@@ -61,7 +61,7 @@ If this session restarts: read this file first, then continue from the first uni
     command's program exists; it never runs the merge command.
 12. **`heal.write_call`** wraps a writing call with the path rule, partial-work keeping, one escalation
     and the commit, so implement and fix share one code path. Stages never call `runner.run`.
-    *Amended by 56 (a turn-cap stop that makes progress continues on the same model; the one escalation is for a no-progress turn cap or a `partial` status).*
+    *Amended by 60 (a turn-cap stop that makes progress continues on the same model; the one escalation is for a no-progress turn cap or a `partial` status).*
 13. **Risk and purpose questions never go to the principle resolver** (no model call at all): they
     always reach the human.
 14. **Stage data shapes and the shared `steps/work.py` helper** are fixed in `INTERFACES.md`
@@ -109,7 +109,7 @@ If this session restarts: read this file first, then continue from the first uni
     unfinished unit after the one escalation no longer stops the flow: the work that was done is
     checked and kept, the verifier rules per finding, and the rest shows as open at the gate. The
     implement stage still stops (for implement see decision 44). Found by the fleet run, where the
-    remaining work sat in protected tests. *Amended by 56 (continuations come before this applies).*
+    remaining work sat in protected tests. *Amended by 60 (continuations come before this applies).*
 30. **A worker's question that names a protected path is a risk.** Whatever kind the step gave it, the
     driver sends it to the human and no principle or default answers it. Found by the fleet run: a
     fixer asked to lift protection for a test file, called it a detail, and its own recommendation
@@ -327,6 +327,35 @@ If this session restarts: read this file first, then continue from the first uni
 
     - #576 (the side-by-side v1/v3 run) should compare comment handling too.
     - #580 (the rename) should carry comment handling across with the rest.
+55. **Every repo queues its checks at limit 1 by default; a per-repo file holds the limit (2026-12-02, amends
+    decision 50).** *Amended by 56.* This amends decision 50 in two places. Decision 50 says "so there is no second place to
+    configure", and that sentence is overridden: there is a second place, a per-repo file. It also says "a repo
+    that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
+    coupling is deliberate and is revisited if flow3's configuration moves", and that sentence is overridden too:
+    a repo that uses neither now queues at 1 with no setup. The file is `<config home>/<owner>.<name>.repo.json`,
+    holding `{"check": {"max_concurrent": N}}`, where the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers`
+    beside `$FLOW3_HOME` (`$FLOW3_HOME/../claude-helpers`, when `FLOW3_HOME` is set), else `~/.claude/claude-helpers`.
+    `check-queue.py limit [N]` reads and writes it. The check-queue state directory follows the same config home, so
+    a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor, for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a new queue directory: waiters already in the old directory at upgrade fail open.
+    An explicit `--max` or caller-supplied limit is recorded on the ticket as 'override'.
+    Why the file exists: `flow.yaml` is only read when the repo has one, and a valid `flow.yaml` must carry
+    `check.full` (the `check.full: required` ConfigError raised when repoconfig loads flow.yaml), so a repo that
+    wants a limit and no flow3 config could not have one. The file needs no `check.full`.
+    Precedence: `CLAUDE_CHECK_MAX_CONCURRENT` > `flow.yaml` `check.max_concurrent` > the per-repo file > 1.
+    `flow.yaml` wins over the file when both are set and disagree; `doctor` prints the effective limit, its source,
+    and a note of the disagreement.
+    Snapshot rule: a check reads the limit once, when it joins the queue, and its ticket records the limit and its
+    source. A change to a setting applies to later arrivals only; a waiter keeps the limit it enqueued with.
+    Fall-through rule: a source that cannot be used (a bad environment value, an unparseable `flow.yaml` or file, a
+    bad value) prints one stderr line and the next source applies. A bad source never blocks a check. A repo with no
+    `origin` remote has no per-repo file, so `limit N` exits 2 there, and the limit comes from
+    CLAUDE_CHECK_MAX_CONCURRENT or flow.yaml, else the default 1.
+    Opt-out: `CLAUDE_CHECK_MAX_CONCURRENT=0`, or 0 in the file, runs checks without a turn.
+    Shared repo identity: `scripts/workflow/repo_identity.py` holds `config_home()` and `repo_key()`, the one place
+    that derives `<owner>.<name>` from `origin`. flow3 delegates to it, so flow3 and the workflow layer agree on the
+    file's name. The module is stdlib only and never creates directories.
+    Scope: this per-repo default does not deliver #448's machine-wide limit or its watchdog. Those stay open under
+    #448. The per-repo part of #448 is what this decision makes the default.
 52. **`check.tests` may be a mapping from file pattern to command, and a missing or unusable command is
     a `config` stop with the fix in it (2026-11-30, from the human).** Four parts. (a) Before the test
     author is called, every planned spec test file is matched against the patterns; a file with no
@@ -364,44 +393,87 @@ If this session restarts: read this file first, then continue from the first uni
     for good. `abandon` moves its directory to `<flow home>/_abandoned/<repo>/`, under the flow's run lock.
     It moves and never deletes, takes only a stopped flow, and leaves the worktree and branch alone, since
     removing those is the human's call.
-55. **Every repo queues its checks at limit 1 by default; a per-repo file holds the limit (2026-12-02, amends
-    decision 50).** *Amended by 56.* This amends decision 50 in two places. Decision 50 says "so there is no second place to
-    configure", and that sentence is overridden: there is a second place, a per-repo file. It also says "a repo
-    that does not use flow3 must write a `flow.yaml` or set the environment variable to limit its checks. This
-    coupling is deliberate and is revisited if flow3's configuration moves", and that sentence is overridden too:
-    a repo that uses neither now queues at 1 with no setup. The file is `<config home>/<owner>.<name>.repo.json`,
-    holding `{"check": {"max_concurrent": N}}`, where the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers`
-    beside `$FLOW3_HOME` (`$FLOW3_HOME/../claude-helpers`, when `FLOW3_HOME` is set), else `~/.claude/claude-helpers`.
-    `check-queue.py limit [N]` reads and writes it. The check-queue state directory follows the same config home, so
-    a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor, for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a new queue directory: waiters already in the old directory at upgrade fail open.
-    An explicit `--max` or caller-supplied limit is recorded on the ticket as 'override'.
-    Why the file exists: `flow.yaml` is only read when the repo has one, and a valid `flow.yaml` must carry
-    `check.full` (the `check.full: required` ConfigError raised when repoconfig loads flow.yaml), so a repo that
-    wants a limit and no flow3 config could not have one. The file needs no `check.full`.
-    Precedence: `CLAUDE_CHECK_MAX_CONCURRENT` > `flow.yaml` `check.max_concurrent` > the per-repo file > 1.
-    `flow.yaml` wins over the file when both are set and disagree; `doctor` prints the effective limit, its source,
-    and a note of the disagreement.
-    Snapshot rule: a check reads the limit once, when it joins the queue, and its ticket records the limit and its
-    source. A change to a setting applies to later arrivals only; a waiter keeps the limit it enqueued with.
-    Fall-through rule: a source that cannot be used (a bad environment value, an unparseable `flow.yaml` or file, a
-    bad value) prints one stderr line and the next source applies. A bad source never blocks a check. A repo with no
-    `origin` remote has no per-repo file, so `limit N` exits 2 there, and the limit comes from
-    CLAUDE_CHECK_MAX_CONCURRENT or flow.yaml, else the default 1.
-    Opt-out: `CLAUDE_CHECK_MAX_CONCURRENT=0`, or 0 in the file, runs checks without a turn.
-    Shared repo identity: `scripts/workflow/repo_identity.py` holds `config_home()` and `repo_key()`, the one place
-    that derives `<owner>.<name>` from `origin`. flow3 delegates to it, so flow3 and the workflow layer agree on the
-    file's name. The module is stdlib only and never creates directories.
-    Scope: this per-repo default does not deliver #448's machine-wide limit or its watchdog. Those stay open under
-    #448. The per-repo part of #448 is what this decision makes the default.
-56. **A turn-cap stop continues while it makes progress; a stronger model answers only a no-progress
+56. **Stored grants and merge-gate priority (2026-12-03, amends 50 and 55).** *Amends decisions 50 and 55 in
+    the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
+    and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,
+    file name), with FIFO among equal priority. Priority is `gate` (1) or `normal` (0). A waiter grants only
+    itself, against its own recorded limit. Legacy tickets (neither `granted` nor `priority`) count as running if among the
+    first N by name, N being the ticket's recorded limit, or the repo's resolved limit when it has none; a
+    ticket with `priority` but no `granted` is waiting; that fallback is temporary, tracked in https://github.com/stephenkiers/claude-helpers/issues/626,
+    and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
+    The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
+    clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
+57. **Auto-resume and the answered heal are bounded, named cases in the stop table (2026-12-03).** A
+    fleet is run as one epic (`docs/v3/EPIC.md`). Answers given in a fleet are rulings, and one matcher
+    call may reuse a ruling for the same question in another ticket. `questions.epic_answers` sets this:
+    `suggest` (the default, decision 58), `apply`, or `off`. A `risk` or `purpose` question is never answered this way.
+    The sweep re-checks open cards only against rulings they have not seen, with at most eight matcher
+    calls per supervisor pass. The supervisor resumes a `limit` stop after 15 minutes and a
+    `merge-contended` stop after 2 minutes, once per stop and at most twice per ticket for each class. A
+    failed matcher call is tried again after 60 seconds, at most 5 times for one state of the ledger. An
+    answer in the human's own words is never applied to another question. It sends `answered` to a parked ticket whose
+    questions are all answered after a 60 second grace period, at most twice per batch. A supervisor
+    started by a human `resume` or `merge` lingers 30 seconds. None of these answers a card from anything
+    but a ruling, merges, or edits a worktree. This is an addition to the stop table, made as named,
+    bounded cases.
+
+58. **The matcher suggests by default; overruling warns and re-opens nothing (2026-12-03, from the human).**
+    Decision 48 keeps a model from answering judgment questions at `trust: low`, and no record amended it,
+    so `questions.epic_answers` now defaults to `suggest`: the card is shown with the earlier answer on it.
+    `apply` stays opt-in, and the trial is the evidence that would justify making it the default. Overruling
+    an origin answer supersedes its ruling but changes no other ticket: it prints the tickets already
+    answered from that ruling with their `overrule` commands, and the board marks such answers "based on a
+    superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
+    tickets that may be past that step.
+59. **Fact questions are settled from sources, else a proposal card; the accepted shape goes into the
+    plan (2026-12-02, from the human, ticket #613; numbered 53 on its branch).** Amends PLAN §6 rule 1
+    (the old rule was "a fact is never asked"). Each choice:
+    - Order: the repo first, then the ticket body and its comments, then the plan. Each answer cites its
+      source (`repo`, `ticket_body`, `comment` or `plan`) and a quote; `verify_quote` checks the quote
+      against that source, and a non-matching quote is not an answer. A scout answer with no source, or an
+      unknown one, is not settled. A fact none of these settle is not a plain question: at `spec_tests`,
+      `implement` and `fix` it becomes a proposal card.
+    - Proposal card: a design decision defined nowhere is shown as a card with the options accept, accept
+      with changes (needs text), and the third option, leave untested or revisit plan. The card is always
+      shown as a card, at any trust level.
+    - Third options: `leave_untested` at `spec_tests`; `revisit_plan` at `implement` and `fix`. Proposals
+      apply to `spec_tests`, `implement` and `fix`. At the plan and review stages a fact stays a plain card
+      (propose off; a non-goal of #613).
+    - Proposer sourcing: a proposer part taken from the ticket or the plan must quote that source. A part
+      whose quote does not match is downgraded to a guess.
+    - Risk: every `spec_tests` card offering `leave_untested` is kind `risk`, including the degraded one.
+    - Degraded and stops: `_propose` re-raises budget, limit, permission and kill stops. Only runner
+      failures degrade to a labelled degraded card with a `proposal_failed` event. Failed proposals are not
+      cached.
+    - Accepted shapes: go into the plan's interfaces as a marked addendum, each item ending
+      "(added at <stage>, question <id>)". The addendum is rendered for the test author, the implementer,
+      the fixers, the reviewers and triage. Addendum keys are `stage:qid:digest:unit`.
+    - Ticket shapes: any field name, flag name or message wording the ticket spells out is copied word
+      for word into `interfaces`, citing the ticket or comment. The plan synthesis and auditor prompts
+      require this. The auditor reports a missing one as a `plan_gap`. Reason: the test author sees only
+      `interfaces` and `test_spec`, so a shape left out there is never tested.
+    - Events: `fact_settled`, `proposal_shown`, `proposal_failed`, `proposal_answered`.
+
+## Spend (notional USD, real model calls)
+
+| What | Cost |
+|---|---|
+| Unit 0 probes (14 haiku calls) | 0.01 |
+| Unit 11 sandbox flows (8 flows, 5 finished, 3 abandoned early runs) | 1.22 |
+| Unit 11 hand-fed `why` probes (3 resolver or scout calls) | under 0.01 |
+
+These are the figures the binary reports per call. The orchestrating session and the agents that
+wrote the code are not in this table.
+
+60. **A turn-cap stop continues while it makes progress; a stronger model answers only a no-progress
     turn cap or a `partial` status (2026-12-03, #612; amends decisions 12 and 29; cites ADR-0004).**
     Decision 12 escalated once on any shortfall. ADR-0004's 2026-10-16 implementer amendment covers a
     single-unit implement/fix shortfall, is never automatic for multi-unit runs, and rests on the rationale
     that the task exceeds what Haiku can reliably do. It describes a dormant `/expert-flow` path: it would
     re-run that single unit once on Sonnet if turn exhaustion did not cause the failure. Its automatic path
     is dormant until a turns source exists. We read that rationale as meaning a stronger model answers a
-    capability shortfall, not a lack of turns; this is decision 56's reading, not ADR text. Decision 56
-    adopts that same cause-based logic for flow3's `heal.write_call`; it is decision 56's own extension,
+    capability shortfall, not a lack of turns; this is decision 60's reading, not ADR text. Decision 60
+    adopts that same cause-based logic for flow3's `heal.write_call`; it is decision 60's own extension,
     and ADR-0004 does not mandate it. `heal.write_call`
     now routes a shortfall by its cause:
     - A turn-cap stop that committed new in-bounds work continues on the same model, up to
@@ -428,46 +500,3 @@ If this session restarts: read this file first, then continue from the first uni
 
     Not done here: plan-time unit sizing (planning units small enough to finish in one call) is deferred
     to a follow-up issue. This decision changes only what happens when a unit runs out of turns.
-
-57. **Stored grants and merge-gate priority (2026-12-03, amends 50 and 55).** *Amends decisions 50 and 55 in
-    the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
-    and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,
-    file name), with FIFO among equal priority. Priority is `gate` (1) or `normal` (0). A waiter grants only
-    itself, against its own recorded limit. Legacy tickets without `granted` count as running if among the first
-    N by name; that fallback is temporary, tracked in https://github.com/stephenkiers/claude-helpers/issues/626,
-    and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
-    The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
-    clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
-57. **Auto-resume and the answered heal are bounded, named cases in the stop table (2026-12-03).** A
-    fleet is run as one epic (`docs/v3/EPIC.md`). Answers given in a fleet are rulings, and one matcher
-    call may reuse a ruling for the same question in another ticket. `questions.epic_answers` sets this:
-    `suggest` (the default, decision 58), `apply`, or `off`. A `risk` or `purpose` question is never answered this way.
-    The sweep re-checks open cards only against rulings they have not seen, with at most eight matcher
-    calls per supervisor pass. The supervisor resumes a `limit` stop after 15 minutes and a
-    `merge-contended` stop after 2 minutes, once per stop and at most twice per ticket for each class. A
-    failed matcher call is tried again after 60 seconds, at most 5 times for one state of the ledger. An
-    answer in the human's own words is never applied to another question. It sends `answered` to a parked ticket whose
-    questions are all answered after a 60 second grace period, at most twice per batch. A supervisor
-    started by a human `resume` or `merge` lingers 30 seconds. None of these answers a card from anything
-    but a ruling, merges, or edits a worktree. This is an addition to the stop table, made as named,
-    bounded cases.
-
-58. **The matcher suggests by default; overruling warns and re-opens nothing (2026-12-03, from the human).**
-    Decision 48 keeps a model from answering judgment questions at `trust: low`, and no record amended it,
-    so `questions.epic_answers` now defaults to `suggest`: the card is shown with the earlier answer on it.
-    `apply` stays opt-in, and the trial is the evidence that would justify making it the default. Overruling
-    an origin answer supersedes its ruling but changes no other ticket: it prints the tickets already
-    answered from that ruling with their `overrule` commands, and the board marks such answers "based on a
-    superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
-    tickets that may be past that step.
-
-## Spend (notional USD, real model calls)
-
-| What | Cost |
-|---|---|
-| Unit 0 probes (14 haiku calls) | 0.01 |
-| Unit 11 sandbox flows (8 flows, 5 finished, 3 abandoned early runs) | 1.22 |
-| Unit 11 hand-fed `why` probes (3 resolver or scout calls) | under 0.01 |
-
-These are the figures the binary reports per call. The orchestrating session and the agents that
-wrote the code are not in this table.

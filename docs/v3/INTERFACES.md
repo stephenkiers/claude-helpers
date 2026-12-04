@@ -162,7 +162,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
     # stops `unit-shortfall` without escalating. `done_when` is called only after a turn-cap stop and only
     # after that attempt's partial work is committed. It must judge HEAD (not the working tree) and must not
     # raise. A directory or glob unit never satisfies it. When it is true the call returns for the stage to
-    # verify. See PROGRESS decision 56.
+    # verify. See PROGRESS decision 60.
     # UnitUnfinished.remaining: the model's remaining, else the missing allowed files as of committed HEAD; for
     # a directory or glob list, one line saying the paths cannot be enumerated (never an empty list).
 def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]   # None when the call is good
@@ -345,7 +345,7 @@ Every stage is `run(ctx: Ctx) -> StageResult` in `scripts/flow3/steps/<stage>.py
 - **Model calls** go through `heal.call(ctx, spec)` (read-only) or
   `heal.write_call(ctx, spec, allowed, protected, message, done_when=None)` (edits files; reverts
   out-of-bounds paths, keeps partial work, continues on a turn-cap stop that made progress, escalates
-  once otherwise, stops verifying when `done_when()` is true, commits; see PROGRESS decision 56). Never `runner.run` directly, never `subprocess` to
+  once otherwise, stops verifying when `done_when()` is true, commits; see PROGRESS decision 60). Never `runner.run` directly, never `subprocess` to
   `claude`. Parallel read-only calls use a `ThreadPoolExecutor` (max 6); writing calls are sequential.
 - **Checks** go through `heal.check(ctx, mode, fixer, raise_on_fail)`; base syncing through
   `heal.sync_base(ctx)`. Git through `gitops`. The PR and issue through `ctx.provider`.

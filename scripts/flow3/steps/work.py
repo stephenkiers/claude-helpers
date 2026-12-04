@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
+from scripts.flow3 import plan_interfaces
 from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
 # Tools a worker that edits files may use. Reads and edits only: the driver runs the check itself.
@@ -42,17 +43,6 @@ def list_text(items: Sequence[Any], empty: str = "(none)") -> str:
     """A dash list, or `empty` when there is nothing to list."""
     lines = ["- %s" % str(i) for i in items if str(i).strip()]
     return "\n".join(lines) if lines else empty
-
-
-def interfaces_text(plan: Dict[str, Any]) -> str:
-    """The plan's interface signatures, one per line."""
-    rows: List[str] = []
-    for item in plan.get("interfaces") or []:
-        if not isinstance(item, dict):
-            continue
-        where = " (in %s)" % item["file"] if item.get("file") else ""
-        rows.append("- %s: %s%s" % (item.get("name"), item.get("signature"), where))
-    return "\n".join(rows) if rows else "(none)"
 
 
 def worker_spec(ctx: Ctx, role: str, prompt: str, label: str, model: Optional[str] = None,
@@ -92,7 +82,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
 def fixer_prompt(ctx: Ctx, task: str, allowed: Sequence[str], protected: Sequence[str]) -> str:
     """The fixer prompt for a task written by the driver."""
     return prompts.render("fixer", task=task, allowed=list_text(allowed), protected=list_text(protected),
-                          directions=voice.directions_text(ctx.flow))
+                          interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)), directions=voice.directions_text(ctx.flow))
 
 
 def check_unit(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail: bool = True,

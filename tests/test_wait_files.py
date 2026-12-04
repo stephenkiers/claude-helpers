@@ -76,6 +76,24 @@ def main() -> None:
         h.test_result("sentinel on last non-empty line is ok", wf.file_state(f, since, SENT) == "ok")
         write(f, SENT + "\ntrailing text\n", since + 1)
         h.test_result("sentinel not last is writing", wf.file_state(f, since, SENT) == "writing")
+        # --end-prefix (#640): a finished report that ends at its trailer instead of the marker
+        END = ("REPORT_FILE:",)
+        trailer = "ELAPSED_SECONDS: 10\nSTAGED: yes\nREPORT_FILE: /scratch/r.md\n"
+        write(f, "body\n" + trailer, since + 1)
+        h.test_result("trailer-only report is ok with --end-prefix", wf.file_state(f, since, SENT, END) == "ok")
+        h.test_result("trailer-only report is writing without --end-prefix", wf.file_state(f, since, SENT) == "writing")
+        write(f, "body\n" + SENT + "\n\n" + trailer + "\n", since + 1)
+        h.test_result("marker above the trailer is ok with --end-prefix", wf.file_state(f, since, SENT, END) == "ok")
+        write(f, "body\n" + trailer + SENT + "\n", since + 1)
+        h.test_result("marker after the trailer is still ok", wf.file_state(f, since, SENT, END) == "ok")
+        write(f, "body\nELAPSED_SECONDS: 10\nSTAGED: yes\n", since + 1)
+        h.test_result("trailer cut before REPORT_FILE is writing", wf.file_state(f, since, SENT, END) == "writing")
+        write(f, "body\n  REPORT_FILE: /scratch/r.md  \n", since + 1)
+        h.test_result("prefix match ignores surrounding space", wf.file_state(f, since, SENT, END) == "ok")
+        write(f, "body\n" + trailer, since - 1)
+        h.test_result("stale trailer-only report is stale", wf.file_state(f, since, SENT, END) == "stale")
+        write(f, "", since + 1)
+        h.test_result("empty file is writing with --end-prefix", wf.file_state(f, since, SENT, END) == "writing")
         write(f, "7\n", since + 1)
         h.test_result("--exists mode: fresh file is ok", wf.file_state(f, since, None) == "ok")
         write(f, "7\n", since - 1)
@@ -147,6 +165,13 @@ def main() -> None:
         code, out, _ = run_cli(["wait", "--phase", "q:x", "--state-dir", str(sd), "--deadline", "60",
                                 "--sentinel", SENT, "ok=" + str(ok)])
         h.test_result("cli wait closed exits 0", code == 0 and out.strip() == "closed: 1 ids")
+        tr = d / "trailer.md"
+        write(tr, "z\nSTAGED: yes\nREPORT_FILE: " + str(tr) + "\n", wf.recorded_since("q:x", sd) + 1)
+        code, out, _ = run_cli(["wait", "--phase", "q:x", "--state-dir", str(sd), "--deadline", "60",
+                                "--sentinel", SENT, "--end-prefix", "REPORT_FILE:", "ok=" + str(ok),
+                                "tr=" + str(tr)])
+        h.test_result("cli wait closes on a trailer-ended report with --end-prefix",
+                      code == 0 and out.strip() == "closed: 2 ids")
         code, out, _ = run_cli(["wait", "--phase", "q:x", "--state-dir", str(d / "state-cli-dl1"), "--deadline", "1",
                                 "--since", "1", "--exists", "gone=" + str(d / "gone")])
         h.test_result("cli wait past deadline exits 4", code == 4 and out.startswith("deadline: outstanding gone"))
@@ -172,6 +197,10 @@ def main() -> None:
                              "a=/x", "a=/y"],
             "blank sentinel": ["wait", "--phase", "q:x", "--state-dir", str(sd), "--deadline", "60",
                                "--sentinel", "  ", "a=/x"],
+            "end-prefix with --exists": ["wait", "--phase", "q:x", "--state-dir", str(sd), "--deadline", "60",
+                                         "--exists", "--end-prefix", "REPORT_FILE:", "a=/x"],
+            "blank end-prefix": ["wait", "--phase", "q:x", "--state-dir", str(sd), "--deadline", "60",
+                                 "--sentinel", "s", "--end-prefix", " ", "a=/x"],
             "zero deadline": ["wait", "--phase", "q:x", "--state-dir", str(sd), "--deadline", "0", "--exists", "a=/x"],
         }
         for name, argv in usage_cases.items():

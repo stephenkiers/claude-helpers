@@ -179,7 +179,7 @@ sha = gitops.head_sha(b.clone)
 h.test_result("the tests are committed", sha != before and b.read("tests/test_a.py") == TEST_BODY
               and b.subjects()[0] == "flow3 #1: spec tests", str(b.subjects()))
 h.test_result("data.spec_tests records files, commit and no skip",
-              b.flow.data("spec_tests") == {"files": ["tests/test_a.py"], "commit": sha, "skipped": "",
+              b.flow.data("spec_tests") == {"files": ["tests/test_a.py"], "commit": sha, "skipped": "", "untested": [],
                                               "done": {"tests/test_a.py": {"confirmed": True, "summary": "wrote the tests"}}},
               str(b.flow.data("spec_tests")))
 h.test_result("the spec tests are recorded as protected", b.flow.get("protected") == ["tests/test_a.py"])
@@ -207,7 +207,8 @@ b.script([])
 res = spec_tests.run(b.ctx)
 h.test_result("an untestable plan is skipped with its reason and no call",
               res.kind == "done" and b.launches() == []
-              and b.flow.data("spec_tests") == {"files": [], "commit": None, "skipped": "It only changes wording in a doc."},
+              and b.flow.data("spec_tests") == {"files": [], "commit": None, "skipped": "It only changes wording in a doc.",
+                                              "untested": []},
               str(b.flow.data("spec_tests")))
 h.test_result("a skipped stage protects nothing", not b.flow.get("protected"))
 

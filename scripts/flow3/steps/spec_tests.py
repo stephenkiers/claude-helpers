@@ -11,7 +11,7 @@ import dataclasses
 from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import config, gitops, heal, prompts, questions, record, repoconfig, voice
+from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement, work
 from scripts.flow3.types import CallResult, FlowStop, StageResult
@@ -80,12 +80,23 @@ def _spec_text(ctx: Ctx, rows: List[dict]) -> str:
     return "\n".join(lines) or "(none)"
 
 
+def _add_untested(untested: List[Dict[str, str]], answers: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Add the behaviours a human or the driver left out of the spec tests (leave_untested), once each."""
+    for a in questions.left_untested(answers):
+        if not any(u["question_id"] == a.question_id for u in untested):
+            untested.append({"question_id": a.question_id, "text": a.text})
+    return untested
+
+
 def _prompt(ctx: Ctx, plan: Dict[str, Any], f: str) -> str:
     # Spec-blind by construction: only this file's test spec rows, interfaces, how tests run, and the
     # human's directions. Never units, steps, the goal, or expert advice.
     return prompts.render(
-        "test_author", test_spec=_spec_text(ctx, _rows_for(ctx, plan, f)), interfaces=work.interfaces_text(plan),
-        test_command=_how_run(ctx, [f]), files=work.list_text([f]),
+        "test_author",
+        test_spec=_spec_text(ctx, _rows_for(ctx, plan, f)),
+        interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
+        test_command=_how_run(ctx, [f]),
+        files=work.list_text([f]),
         directions=voice.directions_text(ctx.flow))
 
 
@@ -110,11 +121,13 @@ def _per_file_summaries(files: List[str], done: Optional[Dict[str, Any]]) -> Lis
 
 
 def _finish(ctx: Ctx, files: List[str], commit: Optional[str], skipped: str, summary: str,
-            done: Optional[Dict[str, Any]] = None, unconfirmed: Optional[List[str]] = None) -> StageResult:
+            done: Optional[Dict[str, Any]] = None, unconfirmed: Optional[List[str]] = None,
+            untested: Optional[List[Dict[str, str]]] = None) -> StageResult:
     existing = [str(p) for p in ctx.flow.get("protected") or []]
     if files:
         ctx.flow.set("protected", sorted(set(existing + files)))
-    data: Dict[str, Any] = {"files": files, "commit": commit, "skipped": skipped}
+    left = list(untested or [])
+    data: Dict[str, Any] = {"files": files, "commit": commit, "skipped": skipped, "untested": left}
     if done is not None:
         data["done"] = done
     ctx.flow.set_data(STAGE, data)
@@ -124,6 +137,7 @@ def _finish(ctx: Ctx, files: List[str], commit: Optional[str], skipped: str, sum
         ("Files", work.list_text(files)),
         ("Commit", commit or "(none)"),
     ]
+    rows.append(("Left untested", work.list_text(["%s: %s" % (u["question_id"], u["text"]) for u in left], "(none)")))
     if per_file:
         rows.append(("Per file", "\n".join("- %s: %s" % p for p in per_file)))
     if unconfirmed is not None:
@@ -161,6 +175,7 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
 
     if state.get("phase") == "waiting" and state.get("file") == f:
         answers = questions.take_answers(ctx, STAGE)
+        state["untested"] = _add_untested(list(state.get("untested") or []), answers)
         result = work.resume_worker(ctx, "test_author", state.get("session"), prompt,
                                     questions.answers_for_prompt(answers), [f], message, "spec-tests-answers",
                                     done_when=written)
@@ -183,9 +198,11 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
                            tried=["answered %d rounds of questions" % (state["rounds"] - 1)])
         qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
         auto, cards = questions.resolve(
-            ctx, STAGE, qs,
+            ctx, STAGE, qs, propose=True,
             repair=implement.worker_repair(ctx, "test_author", result.session_id, prompt, [f], message,
                                            "spec-tests-repair"))
+        state["untested"] = _add_untested(list(state.get("untested") or []), auto)
+        _save(ctx, state)
         if cards:
             state.update(phase="waiting", file=f, session=result.session_id)
             _save(ctx, state)
@@ -237,6 +254,7 @@ def run(ctx: Ctx) -> StageResult:
     state["start_head"] = str(data.get("start_head") or gitops.head_sha(wt))
     state["done"] = dict(data.get("done") or {})
     state["rounds"] = int(data.get("rounds") or 0)
+    state["untested"] = list(data.get("untested") or [])
     if state.get("phase") == "waiting" and "file" not in state:
         # Parked on a question round under the old single-call layout, which kept no `file`. The parked file is
         # the first one not yet done, so its session and answers resume instead of being dropped.
@@ -265,4 +283,5 @@ def run(ctx: Ctx) -> StageResult:
     if unconfirmed:
         ctx.flow.event("spec-tests-unconfirmed", files=unconfirmed)
     summary = "%d spec test files written, %d left unconfirmed" % (len(written), len(unconfirmed))
-    return _finish(ctx, written, commit, "", summary, done=state["done"], unconfirmed=unconfirmed)
+    return _finish(ctx, written, commit, "", summary, done=state["done"], unconfirmed=unconfirmed,
+                   untested=state["untested"])
