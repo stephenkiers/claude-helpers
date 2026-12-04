@@ -1389,11 +1389,11 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         if e.get("stance") == "absent":
             reason = _absent_plain(str(e.get("absent_reason") or ""))
             if reason:
-                lines.append("  - Did not reply to the second round of questions (%s), so no criticisms are recorded; "
-                             "the earlier view stands." % reason)
+                lines.append("  - Did not answer the rebuttal round (%s), so no criticisms are recorded; the earlier "
+                             "view stands." % reason)
             else:
-                lines.append("  - Did not reply to the second round of questions, so no criticisms are recorded; the "
-                             "earlier view stands.")
+                lines.append("  - Did not answer the rebuttal round, so no criticisms are recorded; the earlier view "
+                             "stands.")
     before = card.get("before") or {}
     lines += ["", "**What we decided before** (context only, nothing is pre-selected):"]
     items = before.get("principles") or []
