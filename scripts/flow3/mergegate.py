@@ -20,6 +20,7 @@ from scripts.flow3.context import Ctx
 from scripts.flow3.paths import repo_dir
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
+from scripts.workflow import check_queue
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
 def _d(value: Any) -> Dict[str, Any]:
@@ -153,9 +154,11 @@ def _decisions(ctx: Ctx) -> List[str]:
     for doc in record.read_decisions(ctx.flow):
         ans = _d(doc.get("answer"))
         source = str(ans.get("source") or "")
-        if source not in ("assumed", "principle", "fact", "driver"):
+        if source not in ("assumed", "principle", "fact", "driver", "epic"):
             continue
         who = "principle %s" % ans.get("principle_id") if source == "principle" else source
+        if source == "epic":
+            who = "your earlier answer in this fleet, ruling %s" % ans.get("ruling_id")
         card = _d(doc.get("card"))
         lines.append("  - [%s] %s -> %s (%s). Reason: %s" % (
             doc.get("question_id"), card.get("decision") or card.get("question") or "", ans.get("text")
@@ -332,7 +335,7 @@ def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
     for attempts in range(1, config.MAX_MERGE_ATTEMPTS + 1):
         if heal.sync_base(ctx):
             record.journal(ctx.flow, "Merge attempt %d: base had moved and was merged into the branch." % attempts)
-        heal.check(ctx, "full")
+        heal.check(ctx, "full", priority=check_queue.PRIORITY_GATE)
         for command in ctx.cfg.pre_merge:
             run = _run_command(ctx, command, wt, "pre_merge")
             if not run.ok:

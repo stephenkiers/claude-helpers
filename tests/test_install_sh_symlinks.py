@@ -632,7 +632,7 @@ def test_python3_not_found():
 
 
 def test_python3_old_version():
-    """install.sh fails with the 'too old' message when python3 resolves but is < 3.8."""
+    """install.sh fails with the 'too old' message when python3 resolves but is < 3.10."""
     with tempfile.TemporaryDirectory() as tmpdir:
         tmpdir_path = Path(tmpdir)
 

@@ -8,7 +8,13 @@ one more unit with no file limit, because a human's free-text note rarely names 
 
 Each unit is one `fixer` write call through work.run_unit_checked. The fast check runs once per attempt,
 after that attempt's last unit (healed by the fixer rounds in work.check_fixer), or after every unit when
-the repo sets `check.per_unit`. A fixer that reports it is blocked is not retried: its finding is left
+the repo sets `check.per_unit`. The once-per-attempt check is followed by the flow's spec tests run alone
+(work.check_spec_tests), so `check.fast` may be a cheap lint and type check.
+
+A finding against one of the flow's own spec tests is fixed only when the human answered `fix` on the
+risk question review asks for it; that unit's fixer may then edit those test files, and no other.
+
+A fixer that reports it is blocked is not retried: its finding is left
 open for the merge gate with the fixer's own reason. Then ONE read-only `fix_verify` call rules on every finding. Findings
 it does not call addressed get one more round (units rebuilt from just those, then one more verify). A
 finding still unaddressed is left out of `fixed`, which is what review.open_findings reads to list it at
@@ -75,7 +81,8 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
     # After the last review round only the fixes the human asked for are run (a send-back takes all).
     sb = ctx.flow.data("sendback")
     sent_back = bool(sb) and not sb.get("handled")
-    only = set(review_stage.human_fix_ids(rnd)) if rnd.get("last_round") and not sent_back else None
+    human_fix = set(review_stage.human_fix_ids(rnd))
+    only = human_fix if rnd.get("last_round") and not sent_back else None
     for f in rnd.get("findings") or []:
         fid = str(f.get("id"))
         if f.get("bucket") != "doing_it" or fid in done:
@@ -89,13 +96,22 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
         # unit that contradicts its own protected list.
         guarded = work.protected_paths(ctx)
         files = [x for x in named if not gitops.match_any(x, guarded)]
+        release: List[str] = []
         if named and not files:
-            blocked.append(fid)
-            continue
+            # The one exception: the human answered `fix` on a finding against this flow's own spec
+            # tests (review asks that as a risk question). Those files are released for that unit only.
+            # A path the repo's flow.yaml protects is never released.
+            spec = {str(x) for x in ctx.flow.get("protected") or []}
+            if (fid in human_fix and all(x in spec for x in named)
+                    and not any(gitops.match_any(x, list(ctx.cfg.protected_paths)) for x in named)):
+                files, release = list(named), list(named)
+            else:
+                blocked.append(fid)
+                continue
         items.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
                       "file": str(f.get("file") or ""), "line": f.get("line"),
                       "severity": str(f.get("severity") or ""),
-                      "fix": str(t.get("fix") or f.get("suggestion") or ""), "files": files})
+                      "fix": str(t.get("fix") or f.get("suggestion") or ""), "files": files, "release": release})
     return int(rnd.get("round", len(rounds) - 1)), items, blocked
 
 
@@ -121,7 +137,8 @@ def group_units(items: List[Doc], prefix: str) -> List[Doc]:
             groups.remove(other)
         first["files"].extend(f for f in files if f not in first["files"])
         first["items"].append(item)
-    return [{"id": "%s-%d" % (prefix, n), "files": g["files"], "ids": [i["id"] for i in g["items"]]}
+    return [{"id": "%s-%d" % (prefix, n), "files": g["files"], "ids": [i["id"] for i in g["items"]],
+             "release": sorted({r for i in g["items"] for r in i.get("release") or []})}
             for n, g in enumerate(groups, 1)]
 
 
@@ -176,6 +193,14 @@ class _Stage:
         ctx, p = self.ctx, self.p
         uid = str(unit["id"])
         u = p["units"].setdefault(uid, {"asked": 0})
+        # Spec test files the human released for this unit's findings stop being protected while the
+        # unit's fixer runs (work.protected_paths reads this), and are protected again once it ends.
+        released = list(unit.get("release") or [])
+        if released != (p.get("released") or []):
+            p["released"] = released
+            if released:
+                self.log("Fix %s may edit spec test file(s) the human released: %s." % (uid, ", ".join(released)))
+            self.save()  # saved before the fixer runs: protected_paths reads it from the flow
         try:
             result = self._work_unit(unit, u)
         except heal.UnitUnfinished as stop:
@@ -202,6 +227,7 @@ class _Stage:
             if result is None:
                 return True
             summary = str((result.output or {}).get("summary") or "")
+        p["released"] = []
         head = gitops.head_sha(self.wt)
         u["done"] = True
         u["commit"] = head if head != u.get("base") else None
@@ -272,6 +298,7 @@ class _Stage:
                 break
             allowed += [str(f) for f in unit["files"] if str(f) not in allowed]
         work.check_unit_or_blocked(self.ctx, allowed)  # a blocked fixer leaves the red for the merge gate
+        work.check_spec_tests(self.ctx, allowed)  # the ticket's own tests, so check.fast need not run them
         p["checked"].append(attempt)
         self.save()
 

@@ -2,9 +2,14 @@
 The fleet (PLAN.md section 10): run several tickets at once, at most `max` actively running.
 
 A fleet is a small JSON file plus one detached supervisor process. The supervisor launches
-`run`/`resume` children (each its own `flow3` process holding its flow's run lock) and nothing else:
-it never answers a question, never decides a merge, and never edits a flow. A ticket that parks for the
-human is not "running", so it frees its slot while the others continue.
+`run`/`resume` children (each its own `flow3` process holding its flow's run lock). It never decides a
+merge and never edits a worktree. A ticket that parks for the human is not "running", so it frees its
+slot while the others continue.
+
+Each pass it also does the epic layer's bounded heals (docs/v3/EPIC.md): it re-checks parked tickets'
+open questions against the answers the human has already given in this fleet, restarts a ticket whose
+questions are all answered but that no driver picked up, and resumes a ticket once after a stop that a
+second try usually clears. It answers a question only from one of the human's own rulings.
 
 Spec syntax: `12,13,14` (independent) and `12>13>14` (13 starts only once 12 is done), mixed freely
 with commas: `12>13,14`.
@@ -20,16 +25,40 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from scripts.flow3 import inbox
+from scripts.flow3 import context, inbox, questions, record
 from scripts.flow3.paths import flow_home, repo_dir
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
 
+if TYPE_CHECKING:
+    from scripts.flow3.context import Ctx
+
 # Seconds between supervisor passes. FLOW3_FLEET_POLL overrides it (a test seam; not for production).
 POLL_SECS = 5.0
 MAX_LAUNCHES = 3
+# Stop classes the supervisor resumes by itself, once per stop, and how long it waits first.
+# FLOW3_FLEET_COOLOFF overrides the wait (a test seam).
+AUTO_RESUME: Dict[str, float] = {"limit": 900.0, "merge-contended": 120.0}
+# The supervisor resumes one ticket at most this many times for one stop class. After that the stop is the
+# human's: the same thing has gone wrong three times and another try is unlikely to clear it.
+MAX_AUTO_RESUMES = 2
+# A parked ticket with every question answered and no driver for this long is sent on, at most twice a
+# batch. FLOW3_FLEET_GRACE overrides it (a test seam).
+ANSWERED_GRACE_SECS = 60.0
+MAX_ANSWERED_HEALS = 2
+# After a failed epic pass, the epic pass is skipped for this many supervisor passes. 6 passes of POLL_SECS
+# is about 30 seconds.
+EPIC_BACKOFF_PASSES = 6
+# Matcher model calls one supervisor pass may make in the fleet's epic sweep; the rest wait for the next pass.
+SWEEP_CALLS_PER_PASS = 8
+# Epic-pass passes still to skip, per fleet id (this process only).
+_EPIC_SKIP: Dict[str, int] = {}
+# A starting supervisor may find the fleet lock held for an instant by a probe (epic_board.supervisor_alive
+# takes it when no pid file is readable). It retries the lock this many times, this far apart, before it gives up.
+LOCK_RETRIES = 5
+LOCK_RETRY_SECS = 0.05
 CHECKOUT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
@@ -87,6 +116,14 @@ def _poll() -> float:
         return POLL_SECS
 
 
+def _secs(env: str, default: float) -> float:
+    raw = os.environ.get(env)
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
+
+
 def fleets_dir(repo: str) -> Path:
     path = repo_dir(repo) / "fleets"
     path.mkdir(parents=True, exist_ok=True)
@@ -95,6 +132,11 @@ def fleets_dir(repo: str) -> Path:
 
 def _fleet_path(repo: str, fleet_id: str) -> Path:
     return fleets_dir(repo) / ("%s.json" % fleet_id)
+
+
+def pid_path(repo: str, fleet_id: str) -> Path:
+    """The file a running supervisor keeps its pid in while it holds the fleet lock."""
+    return fleets_dir(repo) / ("%s.pid" % fleet_id)
 
 
 def load_fleet(fleet_id: str) -> Dict[str, Any]:
@@ -129,6 +171,25 @@ def _save(doc: Dict[str, Any]) -> None:
     atomic_write_text(_fleet_path(str(doc["repo"]), str(doc["id"])), json.dumps(doc, indent=2, sort_keys=True) + "\n")
 
 
+def _save_merged(doc: Dict[str, Any], keys: List[str]) -> None:
+    """
+    Save only the named top-level keys: re-read the fleet file, copy those keys from the in-memory doc onto
+    the fresh copy (dict values merge key by key), and drop a key the in-memory doc does not have. The
+    in-memory doc is then updated from the result, so another writer's keys are not clobbered.
+    """
+    fresh = load_fleet(str(doc["id"]))
+    for key in keys:
+        if key not in doc:
+            fresh.pop(key, None)
+        elif isinstance(doc[key], dict) and isinstance(fresh.get(key), dict):
+            fresh[key].update(doc[key])
+        else:
+            fresh[key] = doc[key]
+    _save(fresh)
+    doc.clear()
+    doc.update(fresh)
+
+
 # -- launching -------------------------------------------------------------------------------
 
 def launch_detached(args: List[str], log_path: Path) -> int:
@@ -157,8 +218,9 @@ def _pid_alive(pid: int) -> bool:
 
 
 def start(repo: str, repo_root: Path, tickets: List[Ticket], max_parallel: int,
-          launch: Optional[Callable[[List[str], Path], int]] = None) -> str:
-    """Write the fleet file and start its supervisor. Returns the fleet id."""
+          launch: Optional[Callable[[List[str], Path], int]] = None,
+          rules: Optional[List[str]] = None) -> str:
+    """Write the fleet file, record the rules stated up front, and start its supervisor. Returns the fleet id."""
     if max_parallel < 1:
         raise FleetError("--max must be at least 1")
     fleet_id = "%s-%s" % (datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:4])
@@ -167,7 +229,12 @@ def start(repo: str, repo_root: Path, tickets: List[Ticket], max_parallel: int,
         "created": datetime.now(timezone.utc).isoformat(),
         "tickets": [{"issue": t.issue, "after": t.after} for t in tickets], "launched": {},
     }
+    from scripts.flow3 import epic  # function-local: epic imports fleet, so a top-level import is a cycle (D9)
+    for text in rules or []:
+        epic.check_rule_text(text)  # refuses a blank rule before anything is written or launched
     _save(doc)
+    for text in rules or []:
+        epic.state_rule(doc, text)
     (launch or launch_detached)(["fleet", "supervise", fleet_id], fleets_dir(repo) / ("%s.log" % fleet_id))
     return fleet_id
 
@@ -183,6 +250,22 @@ def _status_of(doc: Dict[str, Any], issue: int) -> str:
     return flow.flow_state().status if flow else "not_started"
 
 
+def _base_state(doc: Dict[str, Any], issue: int, launched: Dict[int, int]) -> str:
+    """One ticket's state before the dependency pass in `classify`."""
+    flow = _flow_for(doc, issue)
+    if flow is None:
+        return "active" if issue in launched and _pid_alive(launched[issue]) else "fresh"
+    status = flow.flow_state().status
+    alive = inbox.is_running(flow) or (issue in launched and _pid_alive(launched[issue]))
+    if status == "done":
+        return "done"
+    if status in ("waiting_human", "merge_gate"):
+        return "active" if alive else "parked"
+    if status == "stopped":
+        return "active" if alive else "stopped"
+    return "active" if alive else "fresh"  # running status, no live process: needs (re)launch
+
+
 def classify(doc: Dict[str, Any]) -> Dict[int, str]:
     """
     Each ticket's fleet state: done, active (a process is driving it), parked (waiting for the human or at
@@ -193,20 +276,10 @@ def classify(doc: Dict[str, Any]) -> Dict[int, str]:
     base: Dict[int, str] = {}
     for t in doc["tickets"]:
         issue = int(t["issue"])
-        flow = _flow_for(doc, issue)
-        if flow is None:
-            base[issue] = "active" if issue in launched and _pid_alive(launched[issue]) else "fresh"
-            continue
-        status = flow.flow_state().status
-        alive = inbox.is_running(flow) or (issue in launched and _pid_alive(launched[issue]))
-        if status == "done":
-            base[issue] = "done"
-        elif status in ("waiting_human", "merge_gate"):
-            base[issue] = "active" if alive else "parked"
-        elif status == "stopped":
-            base[issue] = "active" if alive else "stopped"
-        else:
-            base[issue] = "active" if alive else "fresh"  # running status, no live process: needs (re)launch
+        try:
+            base[issue] = _base_state(doc, issue, launched)
+        except (OSError, ValueError, KeyError):
+            base[issue] = "unreadable"  # one unreadable flow does not stop the others (D29)
     deps = {int(t["issue"]): [int(x) for x in t["after"]] for t in doc["tickets"]}
     attempts = doc.get("attempts") or {}
     for issue, st in list(base.items()):
@@ -229,35 +302,201 @@ def classify(doc: Dict[str, Any]) -> Dict[int, str]:
     return {issue: ("ready" if st == "fresh" else st) for issue, st in out.items()}
 
 
+def _default_ctx(flow: FlowDir) -> "Ctx":
+    return context.build(flow)
+
+
+def _stop_cls(doc: Dict[str, Any], issue: int) -> str:
+    flow = _flow_for(doc, issue)
+    if flow is None:
+        return ""
+    stop = record.read_stop(flow) or {}
+    return str(stop.get("cls") or "")
+
+
+def _last_activity(doc: Dict[str, Any], issue: int) -> str:
+    """The ticket's last journal time: the stamp the board uses for its stop key."""
+    flow = _flow_for(doc, issue)
+    return str(inbox.flow_row(flow).get("last_activity") or "") if flow is not None else ""
+
+
+def _heal_key(issue: int, cls: str, stamp: str) -> str:
+    """The `healed` key for one stop: per class per ticket, and per stop when a stamp is given."""
+    if stamp:
+        return "%d:%s:%s" % (issue, cls, stamp)
+    return "%d:%s" % (issue, cls)
+
+
+def heal_count(doc: Dict[str, Any], issue: int, cls: str) -> int:
+    """How many times the supervisor has resumed this ticket after a stop of this class."""
+    base = "%d:%s" % (issue, cls)
+    return sum(1 for key in (doc.get("healed") or {}) if key == base or str(key).startswith(base + ":"))
+
+
+def will_heal(doc: Dict[str, Any], issue: int, cls: str, stamp: str = "") -> bool:
+    """
+    True when the supervisor will resume this stopped ticket by itself: once per class per stop, and at
+    most MAX_AUTO_RESUMES times per class per ticket. With no stamp, the ticket's current stop (its
+    last_activity) is used.
+    """
+    if cls not in AUTO_RESUME or heal_count(doc, issue, cls) >= MAX_AUTO_RESUMES:
+        return False
+    if not stamp:
+        stamp = _last_activity(doc, issue)
+    return _heal_key(issue, cls, stamp) not in (doc.get("healed") or {})
+
+
+def heal_pending(doc: Dict[str, Any]) -> bool:
+    """True when some stopped ticket is one the supervisor will resume by itself."""
+    return any(st == "stopped" and will_heal(doc, issue, _stop_cls(doc, issue), _last_activity(doc, issue))
+               for issue, st in classify(doc).items())
+
+
+def _auto_resume(doc: Dict[str, Any], room: int, launched: Dict[str, int],
+                 do_launch: Callable[[List[str], Path], int]) -> int:
+    """Resume stopped tickets whose stop class a second try usually clears, after the cool-off. Returns
+    how many were launched."""
+    started = 0
+    repo = str(doc["repo"])
+    for issue, st in classify(doc).items():
+        if started >= room:
+            break
+        flow = _flow_for(doc, issue)
+        if st != "stopped" or flow is None:
+            continue
+        cls = _stop_cls(doc, issue)
+        stamp = _last_activity(doc, issue)
+        if not will_heal(doc, issue, cls, stamp):
+            continue
+        try:
+            age = time.time() - (flow.path / "stop.json").stat().st_mtime
+        except OSError:
+            continue
+        if age < _secs("FLOW3_FLEET_COOLOFF", AUTO_RESUME[cls]):
+            continue
+        try:
+            pid = do_launch(["resume", repo, str(issue)],
+                            fleets_dir(repo) / ("%s-%d.log" % (doc["id"], issue)))
+        except OSError as exc:
+            # The heal is not recorded, so the next pass may try this stop again.
+            print("#%d resume after a %s stop did not start: %s" % (issue, cls, exc), flush=True)
+            continue
+        launched[str(issue)] = pid
+        doc.setdefault("healed", {})[_heal_key(issue, cls, stamp)] = datetime.now(timezone.utc).isoformat()
+        doc["launched"] = launched
+        _save_merged(doc, ["healed", "launched"])
+        print("#%d resumed after a %s stop (%d of at most %d for this ticket)"
+              % (issue, cls, heal_count(doc, issue, cls), MAX_AUTO_RESUMES), flush=True)
+        started += 1
+    return started
+
+
+def _send_on_answered(doc: Dict[str, Any], do_launch: Callable[[List[str], Path], int]) -> None:
+    """A parked ticket whose questions are all answered but that no driver picked up is sent on."""
+    repo = str(doc["repo"])
+    from scripts.flow3 import epic  # function-local: see start()
+    for flow in epic.stalled_answered(doc, _secs("FLOW3_FLEET_GRACE", ANSWERED_GRACE_SECS)):
+        issue = int(flow.get("issue") or 0)
+        try:
+            batch = questions.open_batch(flow) or {}
+            key = "%d:answered:%s" % (issue, batch.get("created") or "")
+            healed = doc.setdefault("healed", {})
+            count = int(healed.get(key) or 0)
+            if count >= MAX_ANSWERED_HEALS:
+                continue
+            do_launch(["drive", repo, str(issue), "answered"], flow.path / "driver.log")
+            healed[key] = count + 1  # recorded only once the launch works (D16)
+            _save_merged(doc, ["healed"])
+            os.utime(str(flow.path / "questions.json"))  # the grace period starts again
+            print("#%d every question was answered and nothing picked it up; sent on" % issue, flush=True)
+        except Exception as exc:  # one ticket's trouble is logged; the other tickets are still sent on (D17)
+            print("#%d answered-heal failed: %s: %s" % (issue, type(exc).__name__, exc), flush=True)
+
+
+def _epic_pass(doc: Dict[str, Any], build_ctx: Callable[[FlowDir], "Ctx"],
+               do_launch: Callable[[List[str], Path], int]) -> None:
+    """
+    The epic layer's work for one pass. A failure here is logged and never stops the supervisor. A message is
+    printed only the first time it is seen in a row; after a failure the epic pass is skipped for
+    EPIC_BACKOFF_PASSES passes; the first clean pass clears the recorded failure.
+    """
+    fid = str(doc["id"])
+    if _EPIC_SKIP.get(fid, 0) > 0:
+        _EPIC_SKIP[fid] -= 1
+        return
+    try:
+        from scripts.flow3 import epic  # function-local: see start()
+        for line in epic.sweep(doc, build_ctx, do_launch, max_calls=SWEEP_CALLS_PER_PASS):
+            print(line, flush=True)
+        _send_on_answered(doc, do_launch)
+    except Exception as exc:  # the launches below must still happen
+        message = "epic pass failed: %s: %s" % (type(exc).__name__, exc)
+        _EPIC_SKIP[fid] = EPIC_BACKOFF_PASSES
+        previous = doc.get("epic_error") or {}
+        if previous.get("message") == message:
+            count = int(previous.get("count") or 0) + 1
+        else:
+            count = 1
+            print(message, flush=True)
+        doc["epic_error"] = {"message": message, "count": count,
+                             "ts": datetime.now(timezone.utc).isoformat()}
+        try:
+            _save_merged(doc, ["healed", "epic_error"])
+        except (OSError, FleetError) as save_exc:  # the failure path must not stop the supervisor (D18)
+            print("epic error could not be saved: %s: %s" % (type(save_exc).__name__, save_exc), flush=True)
+        return
+    if "epic_error" in doc:
+        del doc["epic_error"]
+        _save_merged(doc, ["healed", "epic_error"])
+
+
 def supervise(fleet_id: str, launch: Optional[Callable[[List[str], Path], int]] = None,
-              sleep: Callable[[float], None] = time.sleep) -> int:
+              sleep: Callable[[float], None] = time.sleep,
+              build_ctx: Optional[Callable[[FlowDir], "Ctx"]] = None, linger: float = 0.0) -> int:
     """
     Run the fleet until every ticket has been launched and has finished its time as a running process,
     or nothing can move without the human. Returns 0. A second supervisor for the same fleet exits 0.
+    `linger` keeps it alive that many seconds whatever the states say: a human who has just resumed a
+    ticket by hand started this supervisor before the ticket took its run lock.
     """
     doc = load_fleet(fleet_id)
     repo = str(doc["repo"])
     do_launch = launch or launch_detached
-    try:
-        with nonblocking_flock(fleets_dir(repo) / ("%s.lock" % fleet_id)):
-            return _supervise_locked(doc, do_launch, sleep)
-    except LockHeld:
-        print("fleet %s already has a supervisor" % fleet_id)
-        return 0
+    lock = fleets_dir(repo) / ("%s.lock" % fleet_id)
+    for attempt in range(LOCK_RETRIES):
+        try:
+            with nonblocking_flock(lock):
+                atomic_write_text(pid_path(repo, fleet_id), "%d\n" % os.getpid())
+                try:
+                    return _supervise_locked(doc, do_launch, sleep, build_ctx or _default_ctx, linger)
+                finally:
+                    try:
+                        pid_path(repo, fleet_id).unlink()
+                    except OSError:
+                        pass
+        except LockHeld:
+            if attempt + 1 < LOCK_RETRIES:
+                sleep(LOCK_RETRY_SECS)
+    print("fleet %s already has a supervisor" % fleet_id)
+    return 0
 
 
 def _supervise_locked(doc: Dict[str, Any], do_launch: Callable[[List[str], Path], int],
-                      sleep: Callable[[float], None]) -> int:
+                      sleep: Callable[[float], None], build_ctx: Callable[[FlowDir], "Ctx"],
+                      linger: float = 0.0) -> int:
     repo = str(doc["repo"])
     root = str(doc["repo_root"])
     cap = int(doc["max"])
+    began = time.time()
     launched: Dict[str, int] = {str(k): int(v) for k, v in (doc.get("launched") or {}).items()}
     while True:
         doc["launched"] = launched
         states = classify(doc)
         active = [i for i, s in states.items() if s == "active"]
-        ready = [t for t in doc["tickets"] if states[int(t["issue"])] == "ready"]
         room = cap - len(active)
+        room -= _auto_resume(doc, max(0, room), launched, do_launch)
+        states = classify(doc)
+        ready = [t for t in doc["tickets"] if states[int(t["issue"])] == "ready"]
         for t in ready[:max(0, room)]:
             issue = int(t["issue"])
             flow = _flow_for(doc, issue)
@@ -270,10 +509,14 @@ def _supervise_locked(doc: Dict[str, Any], do_launch: Callable[[List[str], Path]
             launched[str(issue)] = do_launch(args, fleets_dir(repo) / ("%s-%d.log" % (doc["id"], issue)))
             doc["launched"] = launched
             _save(doc)
+        # The epic pass runs every pass, after this pass's launches, and before the exit decision below.
+        _epic_pass(doc, build_ctx, do_launch)
         states = classify(doc)
         # Stay while anything can still move: a process is driving, a ticket can launch, a ticket waits for
-        # the human (parked), or one waits on those. Stopped and blocked tickets need a human restart.
-        if any(s in ("active", "ready", "parked", "waiting") for s in states.values()):
+        # the human (parked), or one waits on those. Stopped and blocked tickets need a human restart,
+        # unless the stop is one this supervisor resumes by itself.
+        if (any(s in ("active", "ready", "parked", "waiting") for s in states.values()) or heal_pending(doc)
+                or time.time() - began < linger):
             sleep(_poll())
             continue
         return 0

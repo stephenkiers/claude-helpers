@@ -22,22 +22,24 @@ Every outcome is recorded: a decision file, a row in the repo's decision log, an
 """
 
 import dataclasses
+import fcntl
 import hashlib
 import importlib
 import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict, cast
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, TypedDict, cast
 
 from scripts.flow3 import gitops, plan_interfaces, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import SETTLED_FROM, Answer, CallResult, CallSpec, FlowStop, SettledFrom
-from scripts.workflow.fsutil import atomic_write_text, read_json_object
+from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
 MAX_PARALLEL = 4
 # A principle may never answer these (PLAN.md section 6).
@@ -106,6 +108,14 @@ def _call(ctx: Ctx, spec: CallSpec) -> CallResult:
         raise FlowStop("runner", "the %s call failed (%s)" % (spec.role, result.subtype or "no output"),
                        evidence=(result.result_text or result.stderr or "")[:500] or None)
     return result
+
+
+model_call = _call  # for the epic layer, which makes its one call the same way
+
+
+def _epic() -> Any:
+    """The epic layer, imported late: it imports this module."""
+    return importlib.import_module("scripts.flow3.epic")
 
 
 # -- small helpers ---------------------------------------------------------------------------
@@ -313,6 +323,10 @@ class _Outcome:
     no_proposal: str = ""
     # A draft made in this call: (cache key, {"proposal", "reason"}), stored once the pool finishes.
     new_proposal: Optional[Tuple[str, Dict[str, Any]]] = None
+    # In a fleet: an earlier answer that bears on this question, shown on the card (docs/v3/EPIC.md),
+    # and the version of the fleet's rulings ledger the question was checked against.
+    earlier: Optional[Dict[str, Any]] = None
+    epic_checked: int = 0
 
 
 def _assume(q: Dict[str, Any], reason: str) -> Optional[Answer]:
@@ -807,6 +821,17 @@ def _settle(ctx: Ctx, q: Dict[str, Any], driver_kind: str, why: str) -> Optional
 def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
             owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None,
             cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
+    """Who answers this question. Last of all, a question bound for the human is checked against the
+    answers they have already given in the same fleet (docs/v3/EPIC.md)."""
+    out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
+    if out.answer is None:
+        out.answer, out.earlier, out.epic_checked = _epic().consult(ctx, out.question)
+    return out
+
+
+def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
+                  owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None,
+                  cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
     out = _Outcome(question=q)
     cache = cache if cache is not None else {}
     kind = str(q.get("kind") or "")
@@ -869,6 +894,8 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
 
 def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> Dict[str, Any]:
     source = "principle:%s" % answer.principle_id if answer.source == "principle" else answer.source
+    if answer.source == "epic":
+        source = "epic:%s" % answer.ruling_id
     return {
         "ts": _now(), "flow": ctx.flow.name, "issue": ctx.issue, "stage": stage, "id": answer.question_id,
         "question": card.get("decision", ""), "kind": card.get("kind", ""), "themes": card.get("themes", []),
@@ -877,8 +904,8 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
     }
 
 
-def _record(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> None:
-    record.write_decision(ctx.flow, card, answer, stage)
+def _record(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, batch_id: str = "") -> None:
+    record.write_decision(ctx.flow, card, answer, stage, batch_id)
     principles.append_decision(ctx.repo, _decision_row(ctx, stage, card, answer))
 
 
@@ -887,6 +914,8 @@ def _by_who(answer: Answer) -> str:
         return "principle %s" % answer.principle_id
     if answer.source == "driver":
         return "the driver (not a question for a person)"
+    if answer.source == "epic":
+        return "your earlier answer in this fleet (ruling %s)" % answer.ruling_id
     return answer.source
 
 
@@ -901,6 +930,18 @@ def _batch_path(flow: FlowDir) -> Path:
     return flow.path / "questions.json"
 
 
+@contextmanager
+def _batch_lock(flow: FlowDir) -> Iterator[None]:
+    """Hold the flow's question batch for one read-change-write. Blocks: the holder is quick, or is
+    reading the human's reply. The reply and the fleet's sweep both change cards, from different processes."""
+    fd = os.open(str(flow.path / "questions.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _save_batch(flow: FlowDir, batch: Dict[str, Any]) -> None:
     atomic_write_text(_batch_path(flow), json.dumps(batch, indent=2, sort_keys=True) + "\n")
     atomic_write_text(flow.path / "questions.md", render_md(batch))
@@ -908,6 +949,11 @@ def _save_batch(flow: FlowDir, batch: Dict[str, Any]) -> None:
 
 def _load_batch(flow: FlowDir) -> Optional[Dict[str, Any]]:
     return read_json_object(_batch_path(flow))
+
+
+def _batch_id(batch: Mapping[str, Any]) -> str:
+    """A batch's identity, `stage:created`: question ids repeat from one batch to the next, this does not."""
+    return "%s:%s" % (batch.get("stage") or "", batch.get("created") or "")
 
 
 def open_batch(flow: FlowDir) -> Optional[Dict[str, Any]]:
@@ -946,6 +992,8 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
                           from_fact=o.from_fact, proposal=o.proposal, no_proposal=o.no_proposal)
         card["glossary"] = _glossary(card, owner)
         card["unit"] = str((owner or {}).get("unit") or "")
+        card["earlier"] = dict(o.earlier) if o.earlier else None
+        card["epic_checked"] = o.epic_checked
         return card
 
     waiting = [o for o in outcomes if o.answer is None]
@@ -957,6 +1005,8 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
             cid = str(o.question["id"])
             if cid in replacements and card_missing(cards[cid], owner):
                 o.question = replacements[cid]
+                o.earlier = None
+                o.epic_checked = 0
                 cards[cid] = card_of(o)
         incomplete = [{"id": cid, "missing": card_missing(c, owner)} for cid, c in cards.items() if card_missing(c, owner)]
     if incomplete:
@@ -1074,8 +1124,20 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         lines.append("Principle %s points to option `%s`: %s. Nothing is applied until you answer."
                      % (pick.get("principle_id"), pick.get("option_id"),
                         str(pick.get("reason") or "").strip().rstrip(".")))
+    earlier = card.get("earlier")
+    if earlier:
+        where = "your stated rule" if earlier.get("source") == "stated" else (
+            "your answer on #%s to \"%s\"" % (earlier.get("issue"), earlier.get("question")))
+        points = " It points to option `%s` here." % earlier["option_id"] if earlier.get("option_id") else ""
+        lines += ["", "**You answered something like this earlier in this fleet** (%s, %s): \"%s\".%s %s "
+                  "Nothing is applied until you answer."
+                  % (earlier.get("ruling_id"), where, earlier.get("answer_text"), points,
+                     str(earlier.get("reason") or "").strip())]
     lines.append("")
     return lines
+
+
+render_card = _render_card
 
 
 def render_md(batch: Dict[str, Any]) -> str:
@@ -1096,6 +1158,8 @@ def render_md(batch: Dict[str, Any]) -> str:
             who = a.get("source", "")
             if who == "principle":
                 who = "principle %s" % a.get("principle_id", "")
+            if who == "epic":
+                who = "your earlier answer in this fleet, ruling %s" % a.get("ruling_id", "")
             lines.append("- %s: %s (%s). %s" % (qid, a.get("text", ""), who, a.get("reason", "")))
         lines.append("")
     return "\n".join(lines)
@@ -1157,7 +1221,13 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     """
     Take the human's reply. It is saved verbatim first. Confident answers close their cards;
     anything unplaced or contradictory leaves its card open; directions bind every later step.
+    In a fleet, each answer also becomes a ruling the other tickets can reuse (docs/v3/EPIC.md).
     """
+    with _batch_lock(ctx.flow):
+        return _apply_reply(ctx, text)
+
+
+def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     flow = ctx.flow
     rel = record.save_human(flow, text)
     batch = open_batch(flow)
@@ -1189,17 +1259,22 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     answered: List[str] = []
     stage = str(batch.get("stage") or "")
     amend: List[Tuple[Dict[str, Any], Answer]] = []
+    batch_id = _batch_id(batch)
     for cid, p in placed.items():
         card = cards[cid]
         answer = Answer(cid, p["option_id"], p["text"], "human", reason=p["reason"], verbatim_path=rel,
                         shape=p.get("shape", ""))
         card["status"] = "answered"
         card["answer"] = dataclasses.asdict(answer)
-        _record(ctx, stage, card, answer)
+        _record(ctx, stage, card, answer, batch_id)
         record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
         if card.get("from_fact") and answer.option_id in _AMEND_OPTIONS:
             amend.append((card, answer))
         answered.append(cid)
+        try:
+            _epic().note_answer(ctx, card, answer, batch_id)
+        except Exception as exc:  # the answer itself is recorded; only its reuse by other tickets is lost (F16)
+            record.journal(flow, "Could not add the answer to %s to the fleet's rulings: %s" % (cid, exc))
     for d in directions:
         voice.say(flow, d, source="reply")
         record.journal(flow, "Direction from you: %s" % d)
@@ -1208,6 +1283,8 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     # same keyed addendum (amends are idempotent).
     for card, answer in amend:
         amend_plan_interfaces(ctx, stage, card, answer)
+    if placed and not any(c.get("status") == "open" for c in batch["cards"]):
+        batch["answered_at"] = _now()  # the batch's last open card was just closed
     _save_batch(flow, batch)
     for card, answer in amend:
         ctx.flow.event("proposal_answered", stage=stage, question=answer.question_id, option=answer.option_id)
@@ -1228,6 +1305,92 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         lines.append("Nothing in the reply could be placed.")
     return {"answered": answered, "still_open": still_open, "directions": directions,
             "summary": "\n".join(lines), "complete": not still_open}
+
+
+# -- the fleet's sweep (docs/v3/EPIC.md) ------------------------------------------------------
+
+def apply_epic(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
+               version: int, created: str = "", texts: Optional[Mapping[str, str]] = None,
+               active_ids: Optional[List[str]] = None, versions: Optional[Mapping[str, int]] = None,
+               tries: Optional[Mapping[str, Mapping[str, object]]] = None) -> Dict[str, Any]:
+    """
+    Give the open cards what the fleet's matcher concluded: an answer closes the card and is recorded
+    like any other; a note (or none) replaces the card's earlier note. Each card named is marked as checked
+    against ledger `version`. Cards the human answered in the meantime are left alone. When `created` is
+    given and the open batch has since changed, nothing is applied; when `texts` is given, a card whose
+    text has changed since is skipped. When `active_ids` is given, an open card's earlier note whose ruling
+    is no longer in force is dropped. If the batch lock is held by another process, nothing is applied and the
+    empty result is returned: the sweep retries on a later pass (the cards keep their epic_checked).
+    `versions` names, per card, a version lower than `version` to mark instead: the card was checked only
+    against the rulings up to it, and the rest are checked on a later pass. `tries` is, per card whose
+    check could not run, the record of failed tries to keep on the card (`epic_tries`).
+    """
+    try:
+        with nonblocking_flock(ctx.flow.path / "questions.lock"):
+            return _apply_epic_locked(ctx, results, version, created, texts, active_ids, versions or {},
+                                      tries or {})
+    except LockHeld:
+        return {"answered": [], "complete": False}
+
+
+def _apply_epic_locked(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
+                       version: int, created: str, texts: Optional[Mapping[str, str]],
+                       active_ids: Optional[List[str]], versions: Mapping[str, int],
+                       tries: Mapping[str, Mapping[str, object]]) -> Dict[str, Any]:
+    flow = ctx.flow
+    batch = open_batch(flow)
+    if batch is None or (created and created != str(batch.get("created") or "")):
+        return {"answered": [], "complete": False}
+    stage = str(batch.get("stage") or "")
+    answered: List[str] = []
+    for card in batch["cards"]:
+        cid = str(card.get("id") or "")
+        if card.get("status") != "open":
+            continue
+        if texts is not None and cid in texts and str(card.get("decision") or "") != texts[cid]:
+            continue
+        if cid in tries:
+            card["epic_tries"] = dict(tries[cid])
+        if cid in results:
+            answer, note = results[cid]
+            card["epic_checked"] = min(version, int(versions.get(cid) or version))
+            card.pop("epic_tries", None)
+            if answer is not None:
+                card["status"] = "answered"
+                card["answer"] = dataclasses.asdict(answer)
+                _record(ctx, stage, card, answer, _batch_id(batch))
+                _journal_auto(ctx, card, answer)
+                answered.append(cid)
+                continue
+            card["earlier"] = dict(note) if note is not None else None
+        earlier = card.get("earlier")
+        if active_ids is not None and isinstance(earlier, dict) \
+                and str(earlier.get("ruling_id") or "") not in active_ids:
+            card["earlier"] = None
+    if answered and not any(c.get("status") == "open" for c in batch["cards"]):
+        batch["answered_at"] = _now()  # the batch's last open card was just closed
+    _save_batch(flow, batch)
+    return {"answered": answered,
+            "complete": not any(c.get("status") == "open" for c in batch["cards"])}
+
+
+def mark_epic_checked(flow: FlowDir, version: int) -> None:
+    """
+    Mark every open card as checked against ledger `version`, when the check itself could not run. If
+    the batch lock is held by another process nothing is marked: the caller is the fleet's supervisor,
+    which must not wait on a human's reply, and the next pass comes back to these cards.
+    """
+    try:
+        with nonblocking_flock(flow.path / "questions.lock"):
+            batch = open_batch(flow)
+            if batch is None:
+                return
+            for card in batch["cards"]:
+                if card.get("status") == "open":
+                    card["epic_checked"] = version
+            _save_batch(flow, batch)
+    except LockHeld:
+        return
 
 
 # -- consuming -------------------------------------------------------------------------------

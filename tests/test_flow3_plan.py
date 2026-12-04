@@ -24,7 +24,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import comments as issue_comments  # noqa: E402
-from scripts.flow3 import context, heal, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3 import voice, context, heal, questions, repoconfig, runner  # noqa: E402
 from scripts.flow3.provider import IssueComment  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import plan, worktree  # noqa: E402
@@ -337,6 +337,55 @@ h.test_result("after the reply the plan finishes without re-running experts or t
               and len(syn) == 1 and "--resume" in syn[0]["argv"])
 h.test_result("the human's answer reached the synthesis", "Option B" in syn[0]["prompt"] or "Chosen option: b" in syn[0]["prompt"])
 h.test_result("the batch was consumed", questions.open_batch(ctx.flow) is None)
+
+# ---- a draft plan written beside the questions is kept when every answer is the recommended one ------
+def synth_asks_with_draft(*qs):
+    return {"role": "plan_synthesis", "output": {"status": "needs_answers", "questions": list(qs),
+                                                 "plan": good_plan()}}
+
+
+ctx = make_ctx()
+script([router()] + experts() + [synth_asks_with_draft(q("h1", "architecture")), verdict("h1")])
+res = plan.run(ctx)
+questions.apply_reply(ctx, "h1: a")
+script([AUDIT_PASS])
+res = plan.run(ctx)
+h.test_result("a recommended answer keeps the draft: the synthesis is not called a second time",
+              res.kind == "done" and invocations("plan_synthesis") == []
+              and ctx.flow.data("plan").get("draft_kept") is True, str(ctx.flow.data("plan").keys()))
+h.test_result("the kept draft is the plan of record", (ctx.flow.data("plan").get("plan") or {}).get("goal") == "Add the thing")
+
+ctx = make_ctx()
+script([router()] + experts() + [synth_asks_with_draft(q("h1", "architecture")), verdict("h1")])
+plan.run(ctx)
+questions.apply_reply(ctx, "h1: b")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+h.test_result("an answer other than the recommended one resumes the synthesis with the answer",
+              res.kind == "done" and len(syn) == 1 and "--resume" in syn[0]["argv"]
+              and not ctx.flow.data("plan").get("draft_kept"))
+
+ctx = make_ctx()
+script([router()] + experts() + [synth_asks_with_draft(q("h1", "architecture")), verdict("h1")])
+plan.run(ctx)
+voice.say(ctx.flow, "Keep the old module name as an alias.", source="say")
+questions.apply_reply(ctx, "h1: a")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+h.test_result("words the human added after the draft was written are never dropped: the synthesis is resumed",
+              res.kind == "done" and len(invocations("plan_synthesis")) == 1
+              and not ctx.flow.data("plan").get("draft_kept"),
+              "%s %s" % (res.kind, len(invocations("plan_synthesis"))))
+
+ctx = make_ctx()
+script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
+plan.run(ctx)
+questions.apply_reply(ctx, "h1: a")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+h.test_result("with no draft beside the questions the synthesis is resumed as before",
+              res.kind == "done" and len(invocations("plan_synthesis")) == 1)
 
 # ---- audit gaps go back to synthesis exactly once ---------------------------------------------------------
 ctx = make_ctx()

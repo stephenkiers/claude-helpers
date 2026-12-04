@@ -14,6 +14,8 @@ os.environ["FLOW3_HOME"] = str(TMP / "home")
 # merge gate holds): these tests assume no limit unless they set one themselves.
 for _key in [k for k in os.environ if k.startswith("CLAUDE_CHECK_")]:
     del os.environ[_key]
+# An unset limit now means 1 (#605); this suite wants no queueing, so say so.
+os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
 
 from _test_harness import Harness  # noqa: E402
 
@@ -160,7 +162,7 @@ yielded_at = []
 
 
 @contextmanager
-def fake_slot(cwd, label="", limit=None, on_wait=None):
+def fake_slot(cwd, label="", limit=None, on_wait=None, priority=check_queue.PRIORITY_NORMAL, **kwargs):
     calls.append(label)
     time.sleep(1.5)  # a wait longer than the timeout below
     yielded_at.append(time.monotonic())

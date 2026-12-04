@@ -44,8 +44,8 @@ QUESTION_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk
 # Kinds that always go to the human unless a principle may decide them (see questions.py).
 HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
-ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver")
-AnswerSource = Literal["human", "principle", "assumed", "fact", "driver"]
+ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic")
+AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic"]
 # Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
 # the source a fact scout may name.
 SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
@@ -276,7 +276,7 @@ class Answer:
     question_id: str
     option_id: str  # the chosen option's id, or "" when the answer is free text only
     text: str  # the answer in words (the option label, or what the human said)
-    source: AnswerSource  # who answered: human, principle, assumed, fact, or driver
+    source: AnswerSource  # who answered: human, principle, assumed, fact, driver, or epic (an earlier answer)
     principle_id: str = ""  # set when source == "principle"
     reason: str = ""  # why: the principle's statement, the fact found, the human's words (quoted)
     verbatim_path: str = ""  # human/<timestamp>.md when source == "human"
@@ -285,6 +285,7 @@ class Answer:
     # `text` is what the asking step receives and may include guess wording; `shape` is the verbatim
     # contract recorded in the plan's interfaces. "" means record `text`.
     shape: str = ""
+    ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
 
     def __post_init__(self) -> None:
         if self.source not in ANSWER_SOURCES:
@@ -293,3 +294,7 @@ class Answer:
             raise ValueError(f"unknown settled_from: {self.settled_from!r}")
         if self.settled_from and self.source != "fact":
             raise ValueError(f"settled_from {self.settled_from!r} is only valid for a fact, not {self.source!r}")
+        if self.source == "epic" and not self.ruling_id:
+            raise ValueError("an epic answer requires the ruling_id it reuses")
+        if self.ruling_id and self.source != "epic":
+            raise ValueError("only an epic answer may name a ruling_id")

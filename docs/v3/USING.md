@@ -35,6 +35,7 @@ check:
   tests: pytest {files}     # runs named test files; {files} becomes absolute, shell-quoted paths
 questions:
   trust: low                # low (default) | normal
+  epic_answers: suggest     # suggest (default) | apply | off: see Fleets
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -104,21 +105,84 @@ which tree it was keyed on. The one exception is a fresh red, which is run once 
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
 
+**Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
+sizes both to the change:
+
+- Make `check.fast` a lint and type check with no tests in it, when the repo has `check.tests`. The ticket's
+  own spec tests run alone after implement and again after every round of review fixes, by exit code, and the
+  whole suite runs once, in the full check before the merge gate. A fast check that also runs tests pays for
+  the same tests several times. A red in the spec tests after a fix gets one fixer round, then stops the flow.
+- A diff of 60 changed lines or fewer gets a smaller review: the lenses that always run, plus the three
+  lenses the scouts found most for. What the scouts found for the lenses left out still becomes findings, and
+  the verifier still checks every finding, so nothing a scout saw is dropped. The review record says what was
+  skipped and why.
+- A follow-up review round on a small diff (the fixes from the round before) runs the always-on lenses only,
+  with no new scout sweep.
+- When the plan synthesis asks questions, it also returns the plan it would write if every question got its
+  recommended option. If you choose the recommended option on every card, with no words of your own and no
+  new direction, that draft is the plan and the synthesis is not called a second time. Any other answer goes
+  back to the synthesis as before.
+
+A review finding against one of the flow's own spec tests is a question for you, because a fixer may not
+edit a spec test on its own. The card offers "fix" (recommended) and "leave". On "fix", that one fix unit may
+edit the named spec test files, and they are protected again as soon as it ends. A path listed under
+`protected_paths` in `flow.yaml` is never released this way.
+
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
-timing tests fail. With the key set, a check waits for a turn: the queue is per repo, shared by all of its
-worktrees, and first in first out. Time spent waiting does not count against `check.timeout_secs` or the
-reported duration. Installs and format runs are not queued. Leave the key out for no limit, which is the
-default. `doctor` prints a note when it is set. The same key limits the checks that `/shipit`, `checks
-validate` and the other `/expert-flow` tools run, because both layers read it from `flow.yaml`. The local merge
-queue's gate steps wait for a turn too. A check typed
-directly into a shell is not queued, unless the repo's own recipe calls
+timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and waiters are
+granted in grant order (priority, then first in first out). Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
+format runs are not queued. A repo that sets no limit anywhere runs one check at a time (limit 1). The same limit
+applies to the checks that `/shipit`, `checks validate` and the other `/expert-flow` tools run, and to the local
+merge queue's gate steps. A check typed directly into a shell is not queued, unless the repo's own recipe calls
 `python3 ~/.claude/scripts/check-queue.py run -- <command>`. `python3 ~/.claude/scripts/check-queue.py status`
-shows what is running and waiting (`--all` for every repo).
+shows what is running and waiting, with each repo's label (`--all` for every repo). A running check shows `running`
+in the first column; waiters show `waiting #N` in grant order; a gate step's label ends with `gate`.
+
+`check-queue.py run --priority gate -- <command>` queues a check with merge-gate priority, so it is granted ahead of
+ordinary (`normal`) waiters. Priority orders the waiting line only: a running check is never demoted, and a grant, once
+given, is never revoked. Among equal priority, the earlier arrival goes first.
+
+The limit is the first of these that is set:
+
+1. `CLAUDE_CHECK_MAX_CONCURRENT` in the environment.
+2. `check.max_concurrent` in the repo's `flow.yaml`.
+3. The per-repo file `<config home>/<owner>.<name>.repo.json`. Its content is `{"check": {"max_concurrent": 2}}`. The
+   config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` (that is, `$FLOW3_HOME/../claude-helpers`,
+   used when `FLOW3_HOME` is set), else `~/.claude/claude-helpers`.
+4. 1.
+
+The check-queue state directory (`check-queue/` under the config home, or `$CLAUDE_CHECK_QUEUE_DIR` when set) follows the
+same config home. So a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor,
+for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a different queue directory and a different per-repo file
+location from a shell that does not. Waiters already in the old directory at upgrade are not seen
+by the new one and fail open.
+
+If `flow.yaml` and the file both set a value and they disagree, `flow.yaml` wins, and `doctor` prints a note saying so.
+`doctor` also prints the effective limit and where it came from. An explicit `--max` or caller-supplied limit is recorded
+on the ticket as 'override'.
+
+`python3 ~/.claude/scripts/check-queue.py limit` with no N prints `limit <N> (from <source>)`. `limit N` writes the
+per-repo file and prints the path and the effective limit. `limit 0` writes the opt-out. A bad N, a repo with no
+`origin` remote, or an unparseable existing file exits 2 with one line on stderr. The file is keyed by the `origin`
+remote. A repo with no `origin` remote has no per-repo file, so `limit N` exits 2 there, and the limit comes from
+`CLAUDE_CHECK_MAX_CONCURRENT` or `flow.yaml`, else the default 1.
+
+Opt out with `CLAUDE_CHECK_MAX_CONCURRENT=0` or a 0 in the per-repo file: checks then run without a turn.
+
+A source that cannot be used (an environment value that is not a whole number, an unparseable `flow.yaml` or file, a
+bad value) prints one line to stderr, and the next source in the list applies. The check never fails because of it.
+
+The limit is read when a check joins the queue, and the ticket keeps that limit (recorded with its source in
+the state directory) until the check runs. A change to a setting applies to checks that start after it, not to
+checks already waiting.
+
 Environment overrides: `CLAUDE_CHECK_MAX_CONCURRENT` sets the limit, `CLAUDE_CHECK_QUEUE_MAX_WAIT` sets the ceiling
 (default 3600s; the merge gate uses its own 1800s), `CLAUDE_CHECK_QUEUE_DIR` sets the state directory. Waits print to
-stderr (`check queue: waiting, position N (limit M)`); an unreadable limit prints to stderr and runs unqueued. Waits fail
-open after the ceiling. The queue logs `wait` and `max-wait` events to `events.jsonl` in its state directory.
+stderr (`check queue: waiting, position N (limit M)`). When another check is ahead, the line ends with
+`, behind <label> in <worktree>`, naming that check. The merge gate's wait line reads
+`merge gate: waiting for a check-queue turn, position N (limit M)` and ends with the same `behind` clause. Waits fail open after the ceiling. The queue logs `wait` and
+`max-wait` events to `events.jsonl` in its state directory.
 
 If the repo has a commit hook that checks formatting, set `format: <command>` in `flow.yaml`: the driver
 runs it before each commit it makes. If the hook also validates code (typecheck, tests), set `commit_hooks: false`: spec
@@ -187,18 +251,49 @@ merge <issue> --stop [NOTES]      stop the flow
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
 
+`abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
+`_abandoned/` under the flow home, so it leaves `status` and the inbox and the issue can be run again from the
+start. Nothing is deleted, and the ticket's worktree and branch are left for you to remove. Only a stopped
+flow can be abandoned.
+
 ## Fleets
 
 ```
-fleet start 12,13>14 --max 2 --repo-root <project>
+fleet start 12,13>14 --max 2 --repo-root <project> [--rule TEXT ...]
 fleet status [id]
+fleet board [id] [--wait] [--timeout SECONDS] [--json] [--repo-root <project>]
+fleet rule <id> TEXT
+fleet rulings [id]
 ```
 
 `12,13>14` means 12 and 13 are independent and 14 waits for 13. A cycle or a non-number is an error. At most
 `--max` tickets run at once (default 3). A ticket that is waiting for you (a question or a merge gate) does not
 hold a slot. A dependant starts only once its prerequisite is merged and done; if the prerequisite stops, the
-dependant shows as blocked. The fleet supervisor never answers a question or merges: you still use `inbox`,
-`reply` and `merge`. It exits when nothing is left that it can start or advance.
+dependant shows as blocked. The fleet supervisor never merges: you still use `reply` and `merge`. It exits
+when nothing is left that it can start or advance, and `board`, `reply`, `answer`, `resume`, `merge` and
+`fleet rule` start it again when there is.
+
+A fleet is treated as one epic (`EPIC.md` has the design).
+
+- **The board.** `fleet board` prints everything the fleet needs from you in one list: open questions grouped
+  by theme, merge gates, stops, and the answers that were reused. `fleet board --wait` blocks until something
+  new arrives and then prints the whole list again. Its first line is `BOARD changed`, `BOARD finished`,
+  `BOARD blocked-on-you` (nothing is running; the fleet moves when you answer) or `BOARD unchanged` (the
+  timeout, 30 minutes by default, passed).
+- **An answer is given once.** When you answer a card in a fleet ticket, the answer becomes a ruling for the
+  fleet. One small model call per question judges whether a ruling already decides it. With
+  `questions.epic_answers: apply`, a confident match answers the question in the other tickets, and each
+  such answer is listed on the board and at the merge gate with its `overrule` command. With `suggest`, the
+  card is still shown, with your earlier answer on it. `off` turns the call off. A `risk` or `purpose`
+  question is never answered this way.
+- **Rules up front.** `fleet start --rule "Walls are wood"` or `fleet rule <id> "Nails, not screws"` records a
+  rule before any ticket asks. `fleet rulings` lists what is in force.
+- **Healing.** The supervisor resumes a ticket once after a `limit` or `merge-contended` stop (at most twice
+  per ticket for each of the two, then the stop is yours), sends on a ticket whose questions are all
+  answered, and is restarted by the commands above if it has died. Every other stop is shown on the board
+  for you.
+
+`/flow3 watch [fleet id]` runs the board in a loop in a Claude session and relays your answers.
 
 ## Exit codes
 

@@ -78,14 +78,18 @@ def _decision_path(flow: FlowDir, question_id: str) -> Path:
     return flow.path / "decisions" / f"{_safe(question_id)}.json"
 
 
-def write_decision(flow: FlowDir, card: Dict[str, Any], answer: Answer, stage: str) -> str:
-    """decisions/<question id>.json. Returns the path relative to the flow."""
+def write_decision(flow: FlowDir, card: Dict[str, Any], answer: Answer, stage: str, batch: str = "") -> str:
+    """
+    decisions/<question id>.json. Returns the path relative to the flow. `batch` is the question batch's
+    `stage:created` identity ('' when the answer was reached before a batch existed).
+    """
     path = _decision_path(flow, answer.question_id)
     doc: Dict[str, Any] = {
         "question_id": answer.question_id,
         "card": card,
         "answer": dataclasses.asdict(answer),
         "stage": stage,
+        "batch": batch,
         "ts": _now().isoformat(),
         "downstream": "",
     }
@@ -187,6 +191,8 @@ def _explain(doc: Dict[str, Any]) -> str:
     source = str(answer.get("source", ""))
     if source == "principle":
         source += f" ({answer.get('principle_id', '')})"
+    if source == "epic":
+        source = f"your earlier answer in this fleet (ruling {answer.get('ruling_id', '')})"
     lines.append(f"Decided by: {source}")
     lines.append(f"Reason: {answer.get('reason', '')}")
     if answer.get("verbatim_path"):

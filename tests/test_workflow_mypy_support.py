@@ -6,7 +6,7 @@ This test suite verifies that:
 1. .gitignore contains a .mypy_cache/ entry and git correctly ignores files inside it
 2. just typecheck's preflight check: when mypy is not importable, it prints an actionable
    error message and exits non-zero (not a raw "command not found")
-3. mypy.ini config sanity: python_version = 3.8, disallow_untyped_defs = True,
+3. mypy.ini config sanity: python_version = 3.10, disallow_untyped_defs = True,
    check_untyped_defs = True, files = scripts/workflow, cache_dir = .mypy_cache
 
 Run with: python3 tests/test_workflow_mypy_support.py
@@ -65,7 +65,7 @@ def test_mypy_ini_exists():
 
 
 def test_mypy_ini_python_version():
-    """Test that mypy.ini has python_version = 3.8."""
+    """Test that mypy.ini has python_version = 3.10."""
     mypy_ini_path = REPO_ROOT / "mypy.ini"
     config = ConfigParser()
     config.read(mypy_ini_path)
@@ -74,8 +74,8 @@ def test_mypy_ini_python_version():
         return False, "mypy.ini does not have python_version setting"
 
     version = config.get("mypy", "python_version")
-    if version != "3.8":
-        return False, f"python_version is {version}, expected 3.8"
+    if version != "3.10":
+        return False, f"python_version is {version}, expected 3.10"
 
     return True, ""
 
@@ -227,7 +227,7 @@ if __name__ == "__main__":
     test_result("mypy.ini exists", passed, msg)
 
     passed, msg = test_mypy_ini_python_version()
-    test_result("mypy.ini has python_version = 3.8", passed, msg)
+    test_result("mypy.ini has python_version = 3.10", passed, msg)
 
     passed, msg = test_mypy_ini_disallow_untyped_defs()
     test_result("mypy.ini has disallow_untyped_defs = True", passed, msg)
