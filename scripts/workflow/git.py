@@ -604,6 +604,7 @@ def pr_merge_squash(
     if match_head_commit is None:
         args = ["pr", "merge", "--squash", str(pr_number)]
     else:
+        match_head_commit = match_head_commit.lower()
         if not _FULL_SHA_RE.fullmatch(match_head_commit):
             return False, Unknown(f"match_head_commit must be 40 lowercase hex characters, got {match_head_commit!r}")
         args = ["pr", "merge", "--squash", "--match-head-commit", match_head_commit, str(pr_number)]

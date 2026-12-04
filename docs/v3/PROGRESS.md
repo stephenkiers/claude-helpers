@@ -76,7 +76,7 @@ If this session restarts: read this file first, then continue from the first uni
     a test goes to the human as a risk question.
 19. **A file the edit judge does not rule on counts as weakening** (fail closed).
 20. **Ship appends `Closes #N`** to the PR body; the merge lock is one file per repo with a small info
-    file beside it naming the holder.
+    file beside it naming the holder. (amended by 57)
 21. **The prompt is passed after `--`.** The real binary read a prompt that followed `--tools` as a
     value of that option (found by the first real sandbox run; the fake binary did not care).
 22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. A failing check whose output names a protected spec
@@ -411,7 +411,7 @@ If this session restarts: read this file first, then continue from the first uni
     rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` for
     both merge methods. It means flow3's full check passed on the branch tip that merged, and it trusts that nothing
     else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
-    repo. This concurrency PR gets spec-blind tests and an adversary pass before merge. ADR-0021's 2026-12-03
+    repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
     amendment has the details (re-entry env, D4 refusal, mixed-version window).
 
 ## Spend (notional USD, real model calls)

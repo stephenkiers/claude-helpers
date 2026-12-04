@@ -414,7 +414,7 @@ After approval, `mergegate.py`:
 5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
-force-push. The shared helper reaps a dead holder's ticket. After a merge, main is recorded as base-verified.
+force-push. The shared helper reaps a dead holder's ticket. After a merge this stage performed (not a resumed, already-merged PR), flow3 records the new main sha as base-verified, best effort: a failed write is journaled, not fatal.
 
 ## 8. The record, cost, and time
 
@@ -513,7 +513,7 @@ A flow is one process with its state on disk, so a fleet is thin:
 - The slash command `/flow3` is the comfortable front end to the inbox: it shows the cards, takes a
   typed or pasted spoken reply for one ticket or several at once, runs the interpretation, and hands
   the answers to the driver. It contains no flow logic.
-- Merges still happen one at a time under the per-repo lock, each tested on the tree that lands.
+- Merges still happen one at a time in the repo's shared merge line, each tested on the tree that lands.
 
 ## 11. Build order
 
