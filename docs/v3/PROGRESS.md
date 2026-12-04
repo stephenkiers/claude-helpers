@@ -441,12 +441,19 @@ If this session restarts: read this file first, then continue from the first uni
     - Proposer sourcing: a proposer part taken from the ticket or the plan must quote that source. A part
       whose quote does not match is downgraded to a guess.
     - Risk: every `spec_tests` card offering `leave_untested` is kind `risk`, including the degraded one.
-    - Degraded and stops: `_propose` re-raises budget, limit, permission and kill stops. Only runner
-      failures degrade to a labelled degraded card with a `proposal_failed` event. Failed proposals are not
-      cached.
+    - Degraded and stops: `_propose` re-raises every stop from the proposer other than a runner stop
+      (`if exc.cls != 'runner': raise`), and that stop still stops the flow. Only runner failures degrade to a
+      labelled degraded card with a `proposal_failed` event. Failed proposals are not cached.
     - Accepted shapes: go into the plan's interfaces as a marked addendum, each item ending
       "(added at <stage>, question <id>)". The addendum is rendered for the test author, the implementer,
-      the fixers, the reviewers and triage. Addendum keys are `stage:qid:digest:unit`.
+      the fixers, the reviewers and triage. Addendum keys are `stage:qid:digest:unit`, where `stage` is the
+      stage that asked, `qid` is the question id, `digest` is the first 10 hex characters of the sha1 of the
+      question text, and `unit` is the owning unit or empty for a card with no unit (the key then ends in
+      `:`, e.g. `stage:qid:digest:`). A re-run replaces or removes a card's addendum by this key. A reworded
+      question leaves its old addendum in place (a known limit).
+    - Shorthand: `settled_from` names where a scout found a fact: `repo` (the code), `ticket_body`, `comment`
+      or `plan`. The ticket (`ticket_body`, `comment`) and plan sources are
+      'outside' the repo. Only facts from those sources add an addendum, and only at first use.
     - Ticket shapes: any field name, flag name or message wording the ticket spells out is copied word
       for word into `interfaces`, citing the ticket or comment. The plan synthesis and auditor prompts
       require this. The auditor reports a missing one as a `plan_gap`. Reason: the test author sees only

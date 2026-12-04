@@ -183,8 +183,8 @@ The resolver handles each question in this order and records every outcome:
    at any trust level. At the plan and review stages a fact stays a plain card; proposals are not offered
    there (a non-goal of #613). A proposer's parts that come from the ticket or the plan must quote that
    source; a part without a matching quote is downgraded to a guess. A proposer failure caused by the
-   runner gives a labelled degraded card and a `proposal_failed` event, not a stop. Budget, limit,
-   permission and kill stops from the proposer are re-raised and still stop the flow. Failed proposals are
+   runner gives a labelled degraded card and a `proposal_failed` event, not a stop. Every stop from
+   the proposer other than a runner stop is re-raised and still stops the flow (`_propose` raises unless `exc.cls == 'runner'`). Failed proposals are
    not cached.
    A shape the ticket spells out (field names, flag names, message wording) is copied word for word into
    the plan's `interfaces`, citing the ticket or comment; the plan synthesis and auditor prompts require it.
