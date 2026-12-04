@@ -445,9 +445,10 @@ If this session restarts: read this file first, then continue from the first uni
     path. Skips: an expert who is not in the plan roster is a skip, not a failed call, so it is not charged
     (before this change it was charged as "not answered"). A skip is one of the codes in `types.ABSENT_SKIPS`
     (`roster`, `cap`, `prompt`), and it is uncharged. Only a `FlowStop` with `resumable=True` is retried on
-    resume, up to `MAX_RESUMABLE_ATTEMPTS` (2) counted attempts per expert per round. A stop counts only when
-    that expert's own call ran (it used turns) and is not about the run: a usage limit or the budget never
-    counts. After the cap, and for any other stop, the expert is recorded as `call` (its call failed). The card
+    resume, up to `MAX_RESUMABLE_ATTEMPTS` (2) counted attempts per expert per round. Every resumable stop of that
+    expert's call counts, whether or not the call used any turns (a zero-turn stop is counted too, so it cannot
+    repeat forever). Only a stop about the run is never counted: a usage limit or the budget (`RUN_LEVEL_CLASSES`).
+    After the cap, and for any other stop, the expert is recorded as `call` (its call failed). The card
     maps each code to plain words through `types.absent_text`. A saved round that holds the old `skipped:`
     text is normalised to these codes on load. Pattern: blind-first, two-pass (ADR 0002).
 

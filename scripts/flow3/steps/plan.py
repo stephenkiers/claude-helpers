@@ -25,8 +25,8 @@ from scripts.flow3 import comments as issue_comments, config, heal, principles, 
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
-                                 ABSENT_ROSTER, ABSENT_SKIPS, ABSENT_TEXT, AbsentCode, Answer, CallResult, CallSpec,
-                                 FlowStop, StageResult, absent_text)
+                                 ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode, Answer, CallResult, CallSpec, FlowStop,
+                                 StageResult, absent_code, absent_text)
 
 MIN_EXPERTS = 3
 MAX_EXPERTS = 5
@@ -477,7 +477,7 @@ def split_question(q: Dict[str, Any]) -> bool:
 
 
 def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
-                failed: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+                failed: Optional[Dict[str, AbsentCode]] = None) -> List[Dict[str, Any]]:
     """
     The question's views after the rebuttal round. `positions` and `failed` are keyed by
     questions.normalise_name(expert). A view with no position is kept, marked 'absent', with the reason it
@@ -619,9 +619,9 @@ def _absent_code(value: Any) -> AbsentCode:
     was a failed call and maps to ABSENT_CALL.
     """
     text = str(value)
-    for code in ABSENT_TEXT:
-        if text == code:
-            return code
+    known = absent_code(text)
+    if known is not None:
+        return known
     if text in LEGACY_SKIP_TEXT:
         return LEGACY_SKIP_TEXT[text]
     if text.startswith("skipped:"):

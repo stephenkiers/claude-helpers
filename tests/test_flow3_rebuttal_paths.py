@@ -29,7 +29,7 @@ from scripts.flow3 import heal as heal_mod  # noqa: E402
 from scripts.flow3.steps import common, plan  # noqa: E402
 from scripts.flow3 import prompts, voice  # noqa: E402
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS,  # noqa: E402
-                                 ABSENT_PROMPT, ABSENT_ROSTER, CallResult, CallSpec, FlowStop)
+                                 ABSENT_PROMPT, ABSENT_ROSTER, CallResult, CallSpec, FlowStop, absent_code, absent_text)
 
 h = Harness("Flow v3 plan rebuttal paths")
 
@@ -484,6 +484,16 @@ h.test_result("legacy: a skip text that only contains 'cap' as part of a word is
               plan._absent_code("skipped: capacity planning") == ABSENT_PROMPT)
 h.test_result("legacy: a text that does not start with 'skipped:' is a failed call",
               plan._absent_code("rebuttal call cap reached") == ABSENT_CALL)
+# The branch of _normalise_rounds that leaves a round alone: a round that is not a dict, or whose `failed` is not a dict.
+odd_rb = {"rounds": ["junk", {"split": ["q1"]}, {"failed": "not a dict"}]}
+h.test_result("legacy: a round that is not a dict, or has no failed dict, is left alone",
+              plan._normalise_rounds(odd_rb) is False and odd_rb["rounds"][2] == {"failed": "not a dict"},
+              repr(odd_rb))
+h.test_result("typed: absent_code accepts only the exact codes",
+              absent_code(ABSENT_CAP) == ABSENT_CAP and absent_code("cap ") is None
+              and absent_code("skipped: rebuttal call cap reached") is None)
+h.test_result("typed: absent_text of a code is its plain words",
+              absent_text(ABSENT_ROSTER) == "it was not on this plan's panel" and absent_text("") == "")
 
 # ---- run() normalises a saved round on load, before any other step reads it -------------------
 class _LoadStop(Exception):

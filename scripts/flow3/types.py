@@ -97,16 +97,25 @@ ABSENT_TEXT: Dict[AbsentCode, str] = {
     ABSENT_NO_POSITIONS: "its reply held no usable position",
     ABSENT_NO_OUTPUT: "its reply held no usable output",
 }
+ABSENT_CODES: FrozenSet[AbsentCode] = frozenset(ABSENT_TEXT)
 
 
-def absent_text(code: str) -> str:
+def absent_code(value: object) -> Optional[AbsentCode]:
+    """The absence code `value` is (exactly one of ABSENT_CODES), or None for anything else."""
+    for code in ABSENT_CODES:
+        if value == code:
+            return code
+    return None
+
+
+def absent_text(code: object) -> str:
     """The plain words for an absence code: "" for no code, and the reply wording for a code it does not know."""
     if not code:
         return ""
-    for known, text in ABSENT_TEXT.items():
-        if known == code:
-            return text
-    return ABSENT_UNKNOWN_TEXT
+    known = absent_code(code)
+    if known is None:
+        return ABSENT_UNKNOWN_TEXT
+    return ABSENT_TEXT[known]
 
 
 @dataclass(frozen=True)
