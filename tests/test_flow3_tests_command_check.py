@@ -106,4 +106,81 @@ h.test_result("a pattern that is there and passes is ok, and still leaves doctor
               good.ok and (doctor_json.read_bytes() if doctor_json.exists() else None) == before_bytes
               and not MARKER.exists(), str(good))
 
+# ---- T12 install step and error paths -----------------------------------------------------------------
+INST_MARK = TMP / "install-ran"
+
+
+def flow_yaml(install=None, base="main", timeout=None):
+    lines = ['provider: "local"', 'base: "%s"' % base]
+    if install is not None:
+        lines.append('install: "%s"' % install)
+    lines += ["check:", '  full: "touch %s"' % MARKER]
+    if timeout is not None:
+        lines.append("  timeout_secs: %d" % timeout)
+    return "\n".join(lines) + "\n"
+
+
+def add_spec(clone):
+    # One base file that matches *.sh, so the tests step has a sample to run on.
+    (clone / "spec.sh").write_text("#!/bin/sh\n")
+    sh(["git", "add", "spec.sh"], clone)
+    sh(["git", "commit", "-q", "-m", "spec"], clone)
+    sh(["git", "push", "-q", "origin", "main"], clone)
+
+
+def scenario(name, install=None, base="main", timeout=None, tests="true {files}"):
+    clone = make_repo(name)
+    add_spec(clone)
+    (clone / ".claude" / "flow.yaml").write_text(flow_yaml(install, base, timeout))
+    rc, out, err = call(["tests-command", "*.sh", tests, "--repo-root", str(clone)])
+    return rc, out + err, clone
+
+
+def line_index(text, prefix):
+    return next((i for i, line in enumerate(text.splitlines()) if line.startswith(prefix)), None)
+
+
+SAVED = (("*.sh", "true {files}"),)
+
+rc, text, clone = scenario("inst-fail", install="false")
+h.test_result("a failing install prints FAIL install, the tests step never runs, and the command stays saved",
+              rc == 1 and line_index(text, "FAIL install") is not None
+              and line_index(text, "ok   tests") is None and line_index(text, "FAIL tests") is None
+              and repoconfig.load(clone).check_tests_by_pattern == SAVED, text)
+
+INST_MARK.unlink(missing_ok=True)
+rc, text, clone = scenario("inst-order", install="touch %s" % INST_MARK,
+                           tests="test -f %s && true {files}" % INST_MARK)
+i_inst, i_tests = line_index(text, "ok   install"), line_index(text, "ok   tests")
+h.test_result("install runs before the tests command: both ok lines, install first, exit 0",
+              rc == 0 and INST_MARK.exists() and i_inst is not None and i_tests is not None and i_inst < i_tests,
+              text)
+
+rc, text, clone = scenario("inst-nobase", base="no-such-branch")
+h.test_result("a missing base branch prints FAIL base, exits 1, and keeps the command saved",
+              rc == 1 and line_index(text, "FAIL base") is not None
+              and repoconfig.load(clone).check_tests_by_pattern == SAVED, text)
+
+rc, text, clone = scenario("inst-timeout", install="sleep 5", timeout=1)
+h.test_result("an install that times out prints 'timed out' on its FAIL line and exits 1",
+              rc == 1 and "FAIL install" in text and "timed out after 1s" in text, text)
+
+real_check = repoconfig.check_tests_command
+
+
+def boom(root, pattern):
+    raise RuntimeError("boom")
+
+
+repoconfig.check_tests_command = boom
+try:
+    clone = make_repo("inst-raise")
+    rc, out, err = call(["tests-command", "*.sh", "true {files}", "--repo-root", str(clone)])
+    text = out + err
+finally:
+    repoconfig.check_tests_command = real_check
+h.test_result("a check that cannot run exits 1, says so, and keeps the command saved",
+              rc == 1 and "could not run" in text and "boom" in text
+              and repoconfig.load(clone).check_tests_by_pattern == SAVED, text)
+
 h.summarize_and_exit()
