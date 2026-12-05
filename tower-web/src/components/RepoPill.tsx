@@ -7,7 +7,7 @@ export function RepoPill(props: { repo: string; color?: string | null }) {
     <span
       data-testid={`repo-pill-${props.repo}`}
       data-color={c}
-      className="relative z-10 inline-block rounded px-1.5 text-xs font-medium"
+      className="inline-block rounded px-1.5 text-xs font-medium"
       style={{
         backgroundColor: `var(--repo-${c}-bg)`,
         color: `var(--repo-${c}-fg)`,

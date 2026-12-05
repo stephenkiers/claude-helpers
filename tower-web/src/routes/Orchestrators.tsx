@@ -196,7 +196,7 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
             }}
             type="button"
             role="radio"
-            aria-checked={shownValue === name}
+            aria-checked={current === name}
             aria-label={name}
             tabIndex={
               shownValue === name || (shownValue === null && i === 0) ? 0 : -1
@@ -232,7 +232,7 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
               }
             }}
           >
-            {shownValue === name ? "✓" : ""}
+            {current === name ? "✓" : ""}
           </button>
         ))}
       </div>

@@ -1,3 +1,5 @@
+import type { RepoColor } from "./components/repoColors";
+
 export type CommandKind =
   | "reply"
   | "answer_option"
@@ -83,6 +85,8 @@ export interface NeedsEntry {
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;
+  /** Merge-gate head SHA (unenriched entries may not have this) */
+  head?: string | null;
 }
 
 export type FlowStatus =
@@ -188,7 +192,7 @@ export type CommandInput = {
 export interface Snapshot {
   repos: string[];
   view: {
-    repos: Record<string, { shown?: boolean; color?: string | null }>;
+    repos: Record<string, { shown?: boolean; color?: RepoColor | null }>;
   };
   flows: Record<string, FlowRow[]>;
   needs: {
