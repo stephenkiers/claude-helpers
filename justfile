@@ -36,3 +36,17 @@ check-minimum:
 # Skips with a message when tower-web/node_modules is absent (run `cd tower-web && npm ci` first).
 web-check:
     @if [ ! -d tower-web/node_modules ]; then echo "web-check: tower-web/node_modules absent, skipped (cd tower-web && npm ci)"; else cd tower-web && npm run check; fi
+
+# Start Tower: install and build the web app when needed, then serve it. Extra args go to `tower up`
+# (e.g. `just tower --repo alpha --repo-root ~/src/alpha`, `just tower --live`).
+[positional-arguments]
+tower *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd tower-web
+    if [ ! -d node_modules ]; then npm ci; fi
+    if [ ! -f dist/index.html ] || [ -n "$(find src index.html package.json package-lock.json vite.config.ts -newer dist/index.html 2>/dev/null | head -1)" ]; then
+        npm run build
+    fi
+    cd ..
+    exec python3 -m scripts.tower up "$@"

@@ -16,6 +16,17 @@ the same issue under both a fleet and Tower.
 
 ## Start it
 
+One command, from the claude-helpers checkout:
+
+```sh
+just tower --repo alpha --repo-root ~/Repositories/alpha/worktrees/main   # first time
+just tower                                                               # later: same repos again
+```
+
+`just tower` runs `npm ci` if `tower-web/node_modules` is missing and rebuilds `tower-web/dist/` if any
+web source is newer than the last build, then runs `python3 -m scripts.tower up` with your arguments
+(`--live`, `--port N` and the rest pass through). The steps it automates:
+
 1. Build the web app once (and after every change to `tower-web/`):
 
    Node 24.19.0 or later is required (`engines` in `tower-web/package.json`).
