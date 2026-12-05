@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+/* Dark mode follows the OS setting. Components use light-theme palette utilities, so the
+   palette variables are remapped here instead of adding a dark: variant to every class. */
+:root {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* muted text and borders, tuned to read on #111 */
+    --color-slate-50: #1c1c1c;
+    --color-slate-100: #555;
+    --color-slate-200: #5c5c5c;
+    --color-slate-300: #777;
+    --color-slate-400: #888;
+    --color-slate-500: #ccc;
+    --color-slate-600: #d4d4d4;
+    --color-slate-700: #e0e0e0;
+    --color-red-500: var(--color-red-300);
+    --color-red-600: var(--color-red-300);
+    --color-red-700: var(--color-red-300);
+    --color-amber-600: var(--color-amber-300);
+    --color-amber-700: var(--color-amber-300);
+    --color-amber-800: var(--color-amber-200);
+    --color-green-50: var(--color-green-900);
+    --color-blue-50: var(--color-blue-900);
+  }
+
+  body {
+    background-color: #111;
+    color: #eee;
+  }
+
+  .bg-white {
+    background-color: #111;
+  }
+
+  .bg-amber-300 {
+    color: #111;
+  }
+}

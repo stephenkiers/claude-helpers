@@ -1,0 +1,449 @@
+"""Tower per-repo orchestrator: consume commands, admit and launch tickets, record the timeline.
+
+One orchestrator per repo, enforced by an flock on ``$TOWER_HOME/<repo>/orchestrator.lock`` (taken by
+``acquire``/``run_forever``, never by ``tick``). Every flow3 call goes through the injected gateway
+(``scripts.tower.flow3cli.Gateway``); the orchestrator never merges on its own, only a ``merge`` command
+does. flow3 state is only ever read.
+
+Command lifecycle (see ``commands``): each command is claimed (renamed into commands-running/) before
+it is acted on, then finished with a status (ok, error, dry_run; expired and rejected never run). A
+command left running by a crash is finished as an interrupted error on the next ``acquire``; it is
+never replayed. Commands that call flow3 get ``receipts/<command id>.json``.
+
+Liveness: while it holds the lock the orchestrator keeps ``<repo>/orchestrator.json``
+(``pid``, ``running``, ``last_tick``, ``last_error``). ``liveness(repo)`` reads it; the API refuses
+commands for a repo with no live orchestrator.
+
+Launches: a dry-run launch leaves the ticket queued. A failed launch is retried with backoff and the
+ticket becomes ``launch_failed`` after ``tickets.MAX_LAUNCH_ATTEMPTS``; a launched ticket that shows
+no flow within ``LAUNCH_GRACE_SECS`` counts as a failed attempt.
+
+Public API:
+  Orchestrator(repo, repo_root, gateway, cfg)
+    acquire() / release()            acquire raises store.LockBusy (one-line message) when held
+    tick(now) -> {"consumed", "errors", "expired", "rejected", "launched", "dry_run_launches",
+                  "done", "launch_errors"}
+    run_forever(poll_secs=5, max_ticks=None)
+  liveness(repo) -> {"alive", "last_tick", "last_error"}
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import subprocess
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional, Union
+
+from . import commands, precedents, reader, tickets, timeline
+from .paths import repo_dir
+from .store import LockBusy, atomic_write_json, locked, read_json
+from .util import exc_line, one_line, parse_iso
+
+DEFAULT_MAX_RUNNING = 2
+LAUNCH_GRACE_SECS = 300
+GATEWAY_KINDS = ("resume", "reply", "answer_option", "merge")
+log = logging.getLogger("tower")
+
+
+def _one_line(exc: BaseException) -> str:
+    return exc_line(exc)
+
+
+def _gateway_error(res: Any) -> Optional[str]:
+    """A one-line error for a gateway result with a non-zero, non-None exit, else None."""
+    if not isinstance(res, dict):
+        return None
+    code = res.get("exit")
+    if code is None or code == 0:
+        return None
+    detail = " ".join(str(res.get("stderr") or "").split())
+    if res.get("timed_out"):
+        return ("timeout: flow3 did not finish in time; it may still be working, so check the flow "
+                "before sending this again")
+    msg = "flow3 exited %s" % (code,)
+    return "%s: %s" % (msg, detail[:300]) if detail else msg
+
+
+def _answer_text(answer: Any) -> str:
+    """A display string for a card's answer (the receipt's ``answer`` is always a string)."""
+    if answer is None:
+        return ""
+    if isinstance(answer, str):
+        return answer
+    if isinstance(answer, dict):
+        for key in ("text", "option_id"):
+            value = answer.get(key)
+            if isinstance(value, str) and value:
+                return value
+        return ""
+    return str(answer)
+
+
+def _status_path(repo: str) -> Path:
+    return repo_dir(repo) / "orchestrator.json"
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, owned by someone else
+    except OSError:
+        return False
+    return True
+
+
+def liveness(repo: str) -> dict[str, Any]:
+    """{"alive", "last_tick", "last_error"} for ``repo``'s orchestrator, from orchestrator.json.
+
+    Alive means the file says running and its pid still exists. Never raises for a missing or
+    corrupt file (that reads as not alive).
+    """
+    try:
+        data = read_json(_status_path(repo), {})
+    except OSError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    last_tick = data.get("last_tick")
+    last_error = data.get("last_error")
+    return {"alive": bool(data.get("running")) and _pid_alive(data.get("pid")),
+            "last_tick": last_tick if isinstance(last_tick, str) else None,
+            "last_error": last_error if isinstance(last_error, str) else None}
+
+
+def _git_head(worktree: Optional[str]) -> Optional[str]:
+    if not worktree:
+        return None
+    try:
+        proc = subprocess.run(["git", "-C", worktree, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    head = proc.stdout.strip()
+    return head if proc.returncode == 0 and head else None
+
+
+class Orchestrator:
+    def __init__(self, repo: str, repo_root: Union[str, Path], gateway: Any,
+                 cfg: Optional[dict[str, Any]] = None) -> None:
+        self.dir = repo_dir(repo)  # validates the name; no I/O
+        self.repo = repo
+        self.repo_root = str(repo_root)
+        self.gateway = gateway
+        self.cfg: dict[str, Any] = dict(cfg or {})
+        self._lock: Optional[contextlib.ExitStack] = None
+        self._flows: list[dict[str, Any]] = []
+
+    # ---- the one-per-repo lock ----------------------------------------------------------------------
+    def acquire(self) -> None:
+        """Hold an exclusive non-blocking flock on <repo>/orchestrator.lock until release().
+
+        Raises ``LockBusy`` with a one-line message when another orchestrator holds it. On success,
+        commands left running by a crash are finished as interrupted and orchestrator.json says running.
+        """
+        if self._lock is not None:
+            return
+        stack = contextlib.ExitStack()
+        try:
+            stack.enter_context(locked(self.dir / "orchestrator.lock", blocking=False))
+        except LockBusy:
+            stack.close()
+            raise LockBusy("another orchestrator is already running for repo %s" % self.repo) from None
+        self._lock = stack
+        for cid in commands.recover_running(self.repo):
+            log.warning("tower: %s: command %s was interrupted by a restart; not retried", self.repo, cid)
+        self._write_status(running=True, pid=os.getpid(), last_error=None)
+
+    def release(self) -> None:
+        if self._lock is not None:
+            with contextlib.suppress(OSError):
+                self._write_status(running=False)
+            self._lock.close()
+            self._lock = None
+
+    def _write_status(self, **changes: Any) -> None:
+        try:
+            current = read_json(_status_path(self.repo), {})
+        except OSError:
+            current = {}
+        doc = dict(current) if isinstance(current, dict) else {}
+        doc.update(changes)
+        atomic_write_json(_status_path(self.repo), doc)
+
+    # ---- control.json -------------------------------------------------------------------------------
+    def _control(self) -> dict[str, Any]:
+        try:
+            data = read_json(self.dir / "control.json", {})
+        except OSError:
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def _write_control(self, paused: bool) -> None:
+        current = self._control()
+        want = dict(current)
+        want.update(paused=bool(paused), repo_root=self.repo_root)
+        if want != current or not (self.dir / "control.json").exists():
+            atomic_write_json(self.dir / "control.json", want)
+
+    # ---- flows --------------------------------------------------------------------------------------
+    def _flow_for(self, issue: int, refresh: bool = False) -> Optional[dict[str, Any]]:
+        """The newest readable flow row for ``issue``, from this tick's snapshot (or a fresh one)."""
+        flows = reader.snapshot(self.repo)["flows"] if refresh else self._flows
+        rows = [f for f in flows if f.get("issue") == issue and f.get("status") != "unreadable"]
+        if not rows:
+            return None if refresh else self._flow_for(issue, refresh=True)
+        return max(rows, key=lambda f: (str(f.get("created") or ""), str(f.get("name") or "")))
+
+    def _questions(self, issue: int, refresh: bool = False) -> list[dict[str, Any]]:
+        """The cards of the issue's questions.json (read-only); [] when there is none."""
+        flow = self._flow_for(issue, refresh=refresh)
+        if flow is None:
+            return []
+        name = str(flow.get("name") or "")
+        if not name or "/" in name or name in (".", ".."):
+            return []
+        try:
+            batch = read_json(reader._home() / self.repo / name / "questions.json", None)
+        except OSError:
+            return []
+        if not isinstance(batch, dict):
+            return []
+        return [c for c in batch.get("cards") or [] if isinstance(c, dict)]
+
+    # ---- commands -----------------------------------------------------------------------------------
+    def _gw(self, call: Callable[..., Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        res = call(*args, **kwargs)
+        err = _gateway_error(res)
+        return {"ok": err is None, "error": err, "gateway": _jsonable(res)}
+
+    def _receipt(self, cid: str, kind: str, issue: int, out: dict[str, Any],
+                 cards: Optional[list[dict[str, Any]]] = None) -> None:
+        raw = out.get("gateway")
+        gw: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        status, detail = commands.status_of_result(out)
+        atomic_write_json(self.dir / "receipts" / ("%s.json" % cid),
+                          {"command": cid, "kind": kind, "issue": issue, "status": status,
+                           "ok": bool(out.get("ok")), "error": detail if status == "error" else None,
+                           "dry_run": bool(gw.get("dry_run")), "cards": cards or []})
+        out["receipt"] = cid
+
+    def _reply(self, cid: str, issue: int, text: str, priority: str) -> dict[str, Any]:
+        before = [c for c in self._questions(issue) if c.get("status") == "open"]
+        try:
+            out = self._gw(self.gateway.reply, self.repo, issue, text, priority=priority)
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        after = {str(c.get("id")): c for c in self._questions(issue, refresh=True)}
+        cards = []
+        for c in before:
+            now = after.get(str(c.get("id")), {})
+            answered = now.get("status") == "answered"
+            question = c.get("decision") or c.get("question") or ""
+            cards.append({"card": c.get("id"), "question": question, "before": "open",
+                          "after": "answered" if answered else "open",
+                          "answer": _answer_text(now.get("answer")) if answered else ""})
+        self._receipt(cid, "reply", issue, out, cards)
+        return out
+
+    def _check_merge(self, p: dict[str, Any]) -> None:
+        """Refuse a merge decision that no longer matches the flow it was made for."""
+        issue = p["issue"]
+        flow = self._flow_for(issue, refresh=True)
+        if flow is None:
+            raise ValueError("no flow found for #%s" % issue)
+        want = p.get("flow")
+        if want and flow.get("name") != want:
+            raise ValueError("the flow for #%s is now %s, not %s; decide again" % (issue, flow.get("name"), want))
+        if flow.get("status") != "merge_gate":
+            raise ValueError("#%s is not at its merge gate (now %s/%s); decide again"
+                             % (issue, flow.get("stage"), flow.get("status")))
+        head = p.get("head")
+        if head:
+            actual = _git_head(reader.worktree_path(flow))
+            if actual is None:
+                raise ValueError("cannot read the head commit of #%s's worktree to check it" % issue)
+            if not actual.startswith(head):
+                raise ValueError("#%s's branch moved to %s since the decision (was %s); decide again"
+                                 % (issue, actual[:12], head[:12]))
+
+    def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
+        commands.validate(kind, p)
+        repo = self.repo
+        if kind == "add":
+            tickets.add(repo, p["issue"], p["title"], p.get("priority") or "normal",
+                        p.get("depends_on") or [], p.get("epic"))
+        elif kind == "set_priority":
+            tickets.set_priority(repo, p["issue"], p["priority"])
+        elif kind == "requeue":
+            tickets.requeue(repo, p["issue"])
+        elif kind == "pause":
+            self._write_control(bool(p["paused"]))
+        elif kind == "retire_precedent":
+            precedents.set_retired(repo, p["decision_key"], bool(p["retired"]))
+        elif kind in GATEWAY_KINDS:
+            issue = p["issue"]
+            prio = tickets.priority_of(repo, issue)
+            if kind == "reply":
+                return self._reply(cid, issue, p["text"], prio)
+            try:
+                if kind == "resume":
+                    out = self._gw(self.gateway.resume, repo, issue, priority=prio)
+                elif kind == "answer_option":
+                    out = self._gw(self.gateway.answer_option, repo, issue, p["card"], p["option"], priority=prio)
+                else:
+                    self._check_merge(p)
+                    out = self._gw(self.gateway.merge, repo, issue, p["action"], p.get("notes") or "",
+                                   priority=prio)
+            except Exception as exc:
+                out = {"ok": False, "error": _one_line(exc)}
+            self._receipt(cid, str(kind), issue, out)
+            return out
+        else:  # validate() refuses unknown kinds; kept for safety
+            raise ValueError("unknown command kind: %r" % (kind,))
+        return {"ok": True, "error": None}
+
+    def _consume(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {"consumed": [], "errors": [], "expired": [], "rejected": []}
+        while True:
+            cmd = commands.claim_one(self.repo)
+            if cmd is None:
+                return out
+            cid = str(cmd.get("id"))
+            if cmd.get("status") in ("expired", "rejected"):
+                out[str(cmd["status"])].append(cid)
+                log.warning("tower: %s: command %s %s: %s", self.repo, cid, cmd["status"], cmd.get("detail"))
+                continue
+            try:
+                result = self._handle(cmd)
+            except Exception as exc:
+                result = {"ok": False, "error": _one_line(exc)}
+            try:
+                commands.complete(self.repo, cid, result)
+            except Exception as exc:
+                log.error("tower: %s: could not finish command %s: %s", self.repo, cid, _one_line(exc))
+                continue
+            out["consumed"].append(cid)
+            if not result.get("ok"):
+                out["errors"].append(cid)
+
+    # ---- the loop -----------------------------------------------------------------------------------
+    def _max_running(self) -> int:
+        try:
+            return int(self.cfg.get("max_running", DEFAULT_MAX_RUNNING))
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_RUNNING
+
+    def tick(self, now: datetime) -> dict[str, Any]:
+        """One pass: timeline, commands, done tickets, launches. See the module docstring."""
+        snap = reader.snapshot(self.repo)
+        flows = [f for f in snap.get("flows") or [] if isinstance(f, dict)]
+        self._flows = flows
+        timeline.observe(self.repo, [f for f in flows if f.get("status") != "unreadable"], now)
+
+        self._write_control(bool(self._control().get("paused", False)))
+        consumed = self._consume()
+
+        # Commands may have changed nothing on disk in flow3, but re-read so done/launch see fresh state.
+        flows = [f for f in reader.snapshot(self.repo).get("flows") or []
+                 if isinstance(f, dict) and f.get("status") != "unreadable"]
+        self._flows = flows
+        by_issue: dict[int, list[dict[str, Any]]] = {}
+        for f in flows:
+            if isinstance(f.get("issue"), int):
+                by_issue.setdefault(f["issue"], []).append(f)
+
+        done: list[int] = []
+        launch_errors: list[dict[str, Any]] = []
+        for tk in tickets.load(self.repo):
+            if tk.get("state") in ("done", "removed"):
+                continue
+            if any(f.get("status") == "done" for f in by_issue.get(tk["issue"], [])):
+                tickets.set_state(self.repo, tk["issue"], "done")
+                done.append(tk["issue"])
+            elif tk.get("state") == "launched" and tk["issue"] not in by_issue:
+                at = parse_iso(tk.get("launched_at"))
+                if at is not None and (now - at).total_seconds() > LAUNCH_GRACE_SECS:
+                    late = "no flow appeared within %ds of the launch" % LAUNCH_GRACE_SECS
+                    tickets.launch_failed(self.repo, tk["issue"], late, now)
+                    launch_errors.append({"issue": tk["issue"], "error": late})
+
+        launched: list[int] = []
+        dry: list[int] = []
+        if not self._control().get("paused", False):
+            rows = tickets.load(self.repo)
+            unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tk["issue"] not in by_issue)
+            pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen), now=now)
+            for tk in pick["launch"]:
+                res: Any = None
+                err: Optional[str]
+                try:
+                    res = self.gateway.run_detached(self.repo_root, tk["issue"], tk.get("title") or "",
+                                                    tk.get("priority") or "normal", repo=self.repo)
+                    err = _gateway_error(res)
+                except Exception as exc:
+                    err = _one_line(exc)
+                if err is not None:  # retried with backoff, then launch_failed
+                    tickets.launch_failed(self.repo, tk["issue"], err, now)
+                    launch_errors.append({"issue": tk["issue"], "error": err})
+                    continue
+                if isinstance(res, dict) and res.get("dry_run"):
+                    dry.append(tk["issue"])  # nothing ran: the ticket stays queued
+                    continue
+                tickets.mark_launched(self.repo, tk["issue"], now)
+                launched.append(tk["issue"])
+
+        if self._lock is not None:
+            self._write_status(last_tick=now.astimezone(timezone.utc).isoformat())
+        return {"consumed": consumed["consumed"], "errors": consumed["errors"],
+                "expired": consumed["expired"], "rejected": consumed["rejected"], "launched": launched,
+                "dry_run_launches": dry, "done": done, "launch_errors": launch_errors}
+
+    def run_forever(self, poll_secs: float = 5, max_ticks: Optional[int] = None,
+                    stop: Optional[threading.Event] = None) -> None:
+        """acquire(), then tick repeatedly (sleeping poll_secs between); release on return.
+
+        A tick that raises is logged and recorded as ``last_error`` in orchestrator.json; the loop
+        goes on. ``KeyboardInterrupt`` and ``SystemExit`` still end it.
+        """
+        self.acquire()
+        try:
+            n = 0
+            while (max_ticks is None or n < max_ticks) and not (stop is not None and stop.is_set()):
+                try:
+                    self.tick(datetime.now(timezone.utc))
+                except Exception as exc:
+                    msg = _one_line(exc)
+                    log.exception("tower: %s: tick failed", self.repo)
+                    with contextlib.suppress(Exception):
+                        self._write_status(last_error=one_line(msg),
+                                           last_error_at=datetime.now(timezone.utc).isoformat())
+                n += 1
+                if max_ticks is not None and n >= max_ticks:
+                    break
+                if stop is not None:
+                    stop.wait(poll_secs)
+                else:
+                    time.sleep(poll_secs)
+        finally:
+            self.release()
+
+
+def _jsonable(res: Any) -> Any:
+    """A gateway result trimmed to JSON-safe fields for the command result."""
+    if not isinstance(res, dict):
+        return None
+    keep = ("argv", "exit", "stdout", "stderr", "dry_run", "timed_out")
+    return {k: res[k] for k in keep if k in res}
+
+
+__all__ = ["Orchestrator", "DEFAULT_MAX_RUNNING", "LAUNCH_GRACE_SECS", "liveness"]

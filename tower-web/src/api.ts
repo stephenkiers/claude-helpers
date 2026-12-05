@@ -1,0 +1,127 @@
+import type {
+  CommandKind,
+  CommandPayloads,
+  CommandRecord,
+  Decision,
+  DiskRow,
+  Receipt,
+  Snapshot,
+  TimelineRow,
+} from "./types";
+
+export const TOKEN_KEY = "tower-token";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function captureToken(): void {
+  // `tower up` prints "/#<token>"; "#token=<token>" is accepted too.
+  const match =
+    /(?:^#|&)token=([^&]+)/.exec(window.location.hash) ??
+    /^#([A-Za-z0-9_-]+)$/.exec(window.location.hash);
+  if (!match?.[1]) return;
+  sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
+  window.history.replaceState(
+    null,
+    "",
+    window.location.pathname + window.location.search,
+  );
+  if (window.location.hash !== "") window.location.hash = "";
+}
+
+async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Tower-Token", sessionStorage.getItem(TOKEN_KEY) ?? "");
+  if (init.method === "POST") headers.set("Content-Type", "application/json");
+  const res = await fetch(url, { ...init, headers });
+  if (!res.ok) {
+    let message = res.statusText || `HTTP ${res.status}`;
+    try {
+      const body: unknown = await res.json();
+      if (body && typeof body === "object" && "error" in body) {
+        message = String((body as { error: unknown }).error);
+      }
+    } catch {
+      // keep the status text
+    }
+    throw new ApiError(res.status, message);
+  }
+  return (await res.json()) as T;
+}
+
+function post<T>(url: string, body: unknown): Promise<T> {
+  return request<T>(url, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function getSnapshot(): Promise<Snapshot> {
+  return request<Snapshot>("/api/snapshot");
+}
+
+/** POST /api/command. The payload type follows the kind (CommandPayloads). */
+export function postCommand<K extends CommandKind>(
+  repo: string,
+  kind: K,
+  payload: CommandPayloads[K],
+): Promise<{ id: string }> {
+  return post<{ id: string }>("/api/command", { repo, kind, payload });
+}
+
+/** GET /api/command?repo=&id=. Resolves null while the server does not know the id (404). */
+export async function getCommand(
+  repo: string,
+  id: string,
+): Promise<CommandRecord | null> {
+  const q = new URLSearchParams({ repo, id });
+  try {
+    return await request<CommandRecord>(`/api/command?${q.toString()}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+export function getReceipt(repo: string, id: string): Promise<Receipt> {
+  const q = new URLSearchParams({ repo, id });
+  return request<Receipt>(`/api/receipt?${q.toString()}`);
+}
+
+export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
+  return post<unknown>("/api/view", { repo, shown });
+}
+
+/** Start or stop one repo's orchestrator. The first start of a repo needs its checkout path. */
+export function controlOrchestrator(
+  repo: string,
+  action: "start" | "stop",
+  repoRoot?: string,
+): Promise<unknown> {
+  return post<unknown>("/api/orchestrator", {
+    repo,
+    action,
+    ...(repoRoot ? { repo_root: repoRoot } : {}),
+  });
+}
+
+export function getTimeline(
+  repo: string,
+  flow: string,
+): Promise<TimelineRow[]> {
+  const q = new URLSearchParams({ repo, flow });
+  return request<TimelineRow[]>(`/api/timeline?${q.toString()}`);
+}
+
+export function getPrecedents(repo: string): Promise<Decision[]> {
+  const q = new URLSearchParams({ repo });
+  return request<Decision[]>(`/api/precedents?${q.toString()}`);
+}
+
+export function getDisk(repo: string): Promise<DiskRow[]> {
+  const q = new URLSearchParams({ repo });
+  return request<DiskRow[]>(`/api/disk?${q.toString()}`);
+}
