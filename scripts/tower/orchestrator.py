@@ -32,6 +32,7 @@ import contextlib
 import logging
 import os
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -407,7 +408,8 @@ class Orchestrator:
                 "expired": consumed["expired"], "rejected": consumed["rejected"], "launched": launched,
                 "dry_run_launches": dry, "done": done, "launch_errors": launch_errors}
 
-    def run_forever(self, poll_secs: float = 5, max_ticks: Optional[int] = None) -> None:
+    def run_forever(self, poll_secs: float = 5, max_ticks: Optional[int] = None,
+                    stop: Optional[threading.Event] = None) -> None:
         """acquire(), then tick repeatedly (sleeping poll_secs between); release on return.
 
         A tick that raises is logged and recorded as ``last_error`` in orchestrator.json; the loop
@@ -416,7 +418,7 @@ class Orchestrator:
         self.acquire()
         try:
             n = 0
-            while max_ticks is None or n < max_ticks:
+            while (max_ticks is None or n < max_ticks) and not (stop is not None and stop.is_set()):
                 try:
                     self.tick(datetime.now(timezone.utc))
                 except Exception as exc:
@@ -428,7 +430,10 @@ class Orchestrator:
                 n += 1
                 if max_ticks is not None and n >= max_ticks:
                     break
-                time.sleep(poll_secs)
+                if stop is not None:
+                    stop.wait(poll_secs)
+                else:
+                    time.sleep(poll_secs)
         finally:
             self.release()
 

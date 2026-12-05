@@ -95,6 +95,19 @@ export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
   return post<unknown>("/api/view", { repo, shown });
 }
 
+/** Start or stop one repo's orchestrator. The first start of a repo needs its checkout path. */
+export function controlOrchestrator(
+  repo: string,
+  action: "start" | "stop",
+  repoRoot?: string,
+): Promise<unknown> {
+  return post<unknown>("/api/orchestrator", {
+    repo,
+    action,
+    ...(repoRoot ? { repo_root: repoRoot } : {}),
+  });
+}
+
 export function getTimeline(
   repo: string,
   flow: string,

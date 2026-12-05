@@ -15,7 +15,12 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { getSnapshot, postCommand, setRepoShown } from "./api";
+import {
+  controlOrchestrator,
+  getSnapshot,
+  postCommand,
+  setRepoShown,
+} from "./api";
 import { RepoChips } from "./components/RepoChips";
 import {
   createNotifier,
@@ -58,6 +63,14 @@ function Layout() {
       postCommand(v.repo, "pause", { paused: v.paused }),
     onSuccess: refresh,
   });
+  const control = useMutation({
+    mutationFn: (v: {
+      repo: string;
+      action: "start" | "stop";
+      repoRoot?: string;
+    }) => controlOrchestrator(v.repo, v.action, v.repoRoot),
+    onSuccess: refresh,
+  });
   const data = snap.data;
   const onBoard = useRouterState({
     select: (s) => s.location.pathname === "/board",
@@ -98,11 +111,19 @@ function Layout() {
             orchestrators={data.orchestrators}
             onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
             onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
+            onControl={(repo, action, repoRoot) =>
+              control.mutate({ repo, action, repoRoot })
+            }
           />
         )}
         {shown.isError && (
           <p role="alert" className="text-sm text-red-700">
             Could not change what Needs you shows: {shown.error.message}
+          </p>
+        )}
+        {control.isError && (
+          <p role="alert" className="text-sm text-red-700">
+            Could not start or stop the orchestrator: {control.error.message}
           </p>
         )}
         {pause.isError && (

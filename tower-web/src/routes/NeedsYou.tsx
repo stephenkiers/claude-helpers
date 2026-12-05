@@ -5,11 +5,7 @@ import { Card } from "../components/Card";
 import { CommandState } from "../components/CommandState";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { Receipt } from "../components/Receipt";
-import type {
-  MergeAction,
-  NeedsEntry,
-  Snapshot,
-} from "../types";
+import type { MergeAction, NeedsEntry, Snapshot } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 
 function shellQuote(text: string): string {
@@ -235,10 +231,7 @@ function CopyCommand(props: { worktree: string | null }) {
   );
 }
 
-function Ticket(props: {
-  entry: NeedsEntry;
-  worktree: string | null;
-}) {
+function Ticket(props: { entry: NeedsEntry; worktree: string | null }) {
   const { entry, worktree } = props;
   const answer = useCommand(entry.repo);
   const reply = useReplyFlow(entry);

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { OrchestratorState } from "../types";
+import { OrchestratorControl } from "./OrchestratorControl";
 
 /** Orchestrator health for one repo as a short phrase, or null when it is healthy or unknown. */
 function orchestratorNote(state: OrchestratorState | undefined): string | null {
@@ -44,9 +45,22 @@ export function RepoChips(props: {
   orchestrators?: Record<string, OrchestratorState>;
   onToggleShown: (repo: string, shown: boolean) => void;
   onTogglePause: (repo: string, paused: boolean) => void;
+  /** Start or stop a repo's orchestrator; omitted when the page cannot. */
+  onControl?: (
+    repo: string,
+    action: "start" | "stop",
+    repoRoot?: string,
+  ) => void;
 }) {
-  const { repos, view, paused, orchestrators, onToggleShown, onTogglePause } =
-    props;
+  const {
+    repos,
+    view,
+    paused,
+    orchestrators,
+    onToggleShown,
+    onTogglePause,
+    onControl,
+  } = props;
   const root = useRef<HTMLDivElement>(null);
 
   // Clicking outside, or pressing Escape, folds any open repo menu.
@@ -77,58 +91,79 @@ export function RepoChips(props: {
         const isPaused = paused[repo] === true;
         const note = orchestratorNote(orchestrators?.[repo]);
         return (
-          <details key={repo} className="relative">
-            <summary
-              className={`flex cursor-pointer list-none items-center gap-2 rounded-full border border-slate-300 px-3 py-1 text-sm ${
-                shown ? "" : "text-slate-500"
-              }`}
-              title={note ?? undefined}
+          <div
+            key={repo}
+            className="relative flex items-center rounded-full border border-slate-300"
+          >
+            <button
+              type="button"
+              aria-label={shown ? `Hide ${repo}` : `Show ${repo}`}
+              aria-pressed={shown}
+              title={
+                shown ? `Hide ${repo} on all tabs` : `Show ${repo} on all tabs`
+              }
+              className={`rounded-l-full py-1 pl-3 pr-1 ${shown ? "" : "text-slate-500"}`}
+              onClick={() => onToggleShown(repo, !shown)}
             >
-              <span
-                aria-hidden="true"
-                className={`inline-block h-2 w-2 rounded-full ${
-                  note ? "bg-amber-500" : "bg-green-500"
-                }`}
-              />
-              <span>{repo}</span>
               <Eye shown={shown} />
-              {isPaused && (
-                <span className="text-xs text-slate-500 no-underline">
-                  paused
+            </button>
+            <details className="relative">
+              <summary
+                className={`flex cursor-pointer list-none items-center gap-2 rounded-r-full py-1 pl-1 pr-3 text-sm ${
+                  shown ? "" : "text-slate-500"
+                }`}
+                title={note ?? undefined}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-2 w-2 rounded-full ${
+                    note ? "bg-amber-500" : "bg-green-500"
+                  }`}
+                />
+                <span>{repo}</span>
+                {isPaused && (
+                  <span className="text-xs text-slate-500">paused</span>
+                )}
+                <span aria-hidden="true" className="text-xs text-slate-500">
+                  ▾
                 </span>
-              )}
-              <span aria-hidden="true" className="text-xs text-slate-500">
-                ▾
-              </span>
-            </summary>
-            <div className="absolute left-0 z-10 mt-1 w-72 space-y-2 rounded border border-slate-300 bg-white p-2 text-sm text-slate-700 shadow">
-              <button
-                type="button"
-                className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
-                title="Hidden repos are left off every tab (Needs you, Board, Precedents, Disk), except urgent items on Needs you"
-                onClick={() => onToggleShown(repo, !shown)}
-              >
-                {shown
-                  ? `Hide ${repo} on all tabs`
-                  : `Show ${repo} on all tabs`}
-              </button>
-              <button
-                type="button"
-                className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
-                title="Running flows continue; pausing only stops new launches"
-                onClick={() => onTogglePause(repo, !isPaused)}
-              >
-                {isPaused
-                  ? `Resume launches for ${repo}`
-                  : `Pause new launches for ${repo}`}
-              </button>
-              {note && (
-                <p className="px-2 text-xs text-slate-500">
-                  {note}. See the notice on Needs you for how to start it.
-                </p>
-              )}
-            </div>
-          </details>
+              </summary>
+              <div className="absolute left-0 z-10 mt-1 w-72 space-y-2 rounded border border-slate-300 bg-white p-2 text-sm text-slate-700 shadow">
+                <button
+                  type="button"
+                  className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                  title="Hidden repos are left off every tab (Needs you, Board, Precedents, Disk), except urgent items on Needs you"
+                  onClick={() => onToggleShown(repo, !shown)}
+                >
+                  {shown
+                    ? `Hide ${repo} on all tabs`
+                    : `Show ${repo} on all tabs`}
+                </button>
+                <button
+                  type="button"
+                  className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                  title="Running flows continue; pausing only stops new launches"
+                  onClick={() => onTogglePause(repo, !isPaused)}
+                >
+                  {isPaused
+                    ? `Resume launches for ${repo}`
+                    : `Pause new launches for ${repo}`}
+                </button>
+                {onControl && (
+                  <OrchestratorControl
+                    repo={repo}
+                    state={orchestrators?.[repo]}
+                    onControl={(action, root) => onControl(repo, action, root)}
+                  />
+                )}
+                {note && (
+                  <p className="px-2 text-xs text-slate-500">
+                    {note}. See the notice on Needs you for how to start it.
+                  </p>
+                )}
+              </div>
+            </details>
+          </div>
         );
       })}
     </div>

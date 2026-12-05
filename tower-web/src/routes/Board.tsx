@@ -211,9 +211,7 @@ export function Board() {
     order,
   );
   const open = all.find((i) => i.key === selected) ?? null;
-  const unreadable = unreadableRows(snap).filter(
-    (r) => !hiddenRepo(r.repo),
-  );
+  const unreadable = unreadableRows(snap).filter((r) => !hiddenRepo(r.repo));
   const isPending = (i: BoardItem) => {
     const c = chosen[i.key];
     return c !== undefined && c !== i.priority;

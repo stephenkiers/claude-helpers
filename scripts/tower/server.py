@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import commands, disk, needs, orchestrator, precedents, reader, tickets, timeline
 from .paths import repo_dir, tower_home
 from .store import atomic_write_json, read_json
+from .supervisor import SupervisorError
 from .util import exc_line, one_line
 
 log = logging.getLogger("tower")
@@ -153,6 +154,8 @@ class TowerApp:
         self._view_lock = threading.Lock()
         # Set by `up` (cli.py): True unless --live. The page shows a DRY RUN banner when true.
         self.dry_run = True
+        # Set by `up`: starts and stops orchestrators from the page. None means the page can only read.
+        self.supervisor: Any = None
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -174,7 +177,7 @@ class TowerApp:
         names = set(reader.repos())
         try:
             for child in self.home.iterdir():
-                if child.is_dir() and self._valid_name(child.name):
+                if child.is_dir() and self._valid_name(child.name) and (child / "control.json").is_file():
                     names.add(child.name)
         except OSError:
             pass
@@ -255,7 +258,8 @@ class TowerApp:
         gets: Dict[str, Callable[[Dict[str, List[str]]], Any]] = {
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
             "/api/receipt": self._receipt, "/api/disk": self._disk, "/api/command": self._command_status}
-        posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {"/api/command": self._command, "/api/view": self._view}
+        posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {"/api/command": self._command, "/api/view": self._view,
+                                                      "/api/orchestrator": self._orchestrator}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
         if method == "POST" and path in posts:
@@ -352,7 +356,10 @@ class TowerApp:
             except OSError:
                 control = {}
             paused[repo] = bool(control.get("paused")) if isinstance(control, dict) else False
-            orchestrators[repo] = orchestrator.liveness(repo)
+            orchestrators[repo] = dict(orchestrator.liveness(repo),
+                                       repo_root=control.get("repo_root") if isinstance(control, dict) else None,
+                                       suggested_root=self._suggest_root(repo),
+                                       controllable=self.supervisor is not None)
             try:
                 recent[repo] = commands.recent(repo, 20)
             except Exception as exc:
@@ -429,6 +436,42 @@ class TowerApp:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from None
         return {"id": cid}
+
+    @staticmethod
+    def _suggest_root(repo: str) -> Optional[str]:
+        """A checkout that probably belongs to ``repo``: ~/Repositories/<repo>/worktrees/main, else ~/Repositories/<repo>."""
+        base = Path.home() / "Repositories" / repo
+        for cand in (base / "worktrees" / "main", base):
+            if cand.is_dir():
+                return str(cand)
+        return None
+
+    def _orchestrator(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Start or stop one repo's orchestrator. A repo Tower has not seen needs ``repo_root`` once."""
+        if self.supervisor is None:
+            raise ApiError(409, "this Tower process cannot start or stop orchestrators")
+        repo = data.get("repo")
+        if not isinstance(repo, str) or not self._valid_name(repo):
+            raise ApiError(400, "invalid repo")
+        action = data.get("action")
+        if action not in ("start", "stop"):
+            raise ApiError(400, "action must be start or stop")
+        try:
+            if action == "stop":
+                self.supervisor.stop(repo)
+            else:
+                root = data.get("repo_root")
+                if root is not None and not isinstance(root, str):
+                    raise ApiError(400, "repo_root must be a string")
+                if not root:
+                    control = read_json(self.home / repo / "control.json", default={})
+                    root = control.get("repo_root") if isinstance(control, dict) else None
+                if not root:
+                    raise ApiError(400, "repo_root is needed the first time a repo is started")
+                self.supervisor.start(repo, root)
+        except SupervisorError as exc:
+            raise ApiError(409, str(exc)) from None
+        return {"ok": True}
 
     def _view(self, data: Dict[str, Any]) -> Dict[str, Any]:
         repo = self._repo(data.get("repo"))

@@ -16,6 +16,7 @@ from . import commands, tickets
 from .flow3cli import Gateway
 from .orchestrator import Orchestrator
 from .paths import repo_dir, tower_home
+from .supervisor import Supervisor
 from .server import ensure_token, make_server as _default_make_server
 from .store import LockBusy, read_json
 from .util import one_line
@@ -108,13 +109,22 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
             pass
         errors: list[str] = []
 
+        stops = {o.repo: threading.Event() for o in orchs}
+
         def work(o: Orchestrator) -> None:
             try:
-                o.run_forever(args.poll_secs, args.max_ticks)
+                o.run_forever(args.poll_secs, args.max_ticks, stops[o.repo])
             except BaseException as exc:  # keep one repo's failure from killing the others
                 errors.append("%s: %s" % (o.repo, one_line(exc)))
 
         threads = [threading.Thread(target=work, args=(o,), daemon=True) for o in orchs]
+        supervisor = Supervisor(gateway, args.poll_secs, errors.append)
+        for o, t in zip(orchs, threads):
+            supervisor.register(o, t, stops[o.repo])
+        try:
+            server.app.supervisor = supervisor
+        except (AttributeError, TypeError):
+            pass
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
         for t in threads:

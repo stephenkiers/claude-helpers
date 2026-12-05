@@ -89,7 +89,9 @@ test("a repo whose orchestrator is down or failing says so on its chip", () => {
       beta: { alive: true, last_tick: null, last_error: "tick blew up" },
     },
   });
-  expect(screen.getByText(/orchestrator not running\. See the notice/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/orchestrator not running\. See the notice/),
+  ).toBeInTheDocument();
   expect(
     screen.getByText(/orchestrator error: tick blew up/),
   ).toBeInTheDocument();
@@ -102,4 +104,98 @@ test("a healthy orchestrator adds no note", () => {
     },
   });
   expect(screen.queryByText(/orchestrator/)).toBeNull();
+});
+
+test("the eye button toggles a repo without opening the menu", async () => {
+  const { onToggleShown } = setup();
+  await userEvent.click(screen.getByRole("button", { name: "Hide alpha" }));
+  expect(onToggleShown).toHaveBeenCalledWith("alpha", false);
+  await userEvent.click(screen.getByRole("button", { name: "Show beta" }));
+  expect(onToggleShown).toHaveBeenCalledWith("beta", true);
+});
+
+test("a stopped orchestrator with a remembered checkout starts in one click", async () => {
+  const onControl = vi.fn();
+  setup({
+    onControl,
+    orchestrators: {
+      alpha: {
+        alive: false,
+        last_tick: null,
+        last_error: null,
+        repo_root: "/r/alpha",
+        controllable: true,
+      },
+    },
+  });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Start orchestrator for alpha" }),
+  );
+  expect(onControl).toHaveBeenCalledWith("alpha", "start", undefined);
+});
+
+test("a repo Tower has not run asks for its checkout path before starting", async () => {
+  const onControl = vi.fn();
+  setup({
+    onControl,
+    orchestrators: {
+      alpha: {
+        alive: false,
+        last_tick: null,
+        last_error: null,
+        repo_root: null,
+        suggested_root: "/guess/alpha",
+        controllable: true,
+      },
+    },
+  });
+  expect(screen.getByLabelText("Checkout path for alpha")).toHaveValue(
+    "/guess/alpha",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Start orchestrator for alpha" }),
+  );
+  expect(onControl).toHaveBeenCalledWith("alpha", "start", "/guess/alpha");
+});
+
+test("a running orchestrator offers Stop", async () => {
+  const onControl = vi.fn();
+  setup({
+    onControl,
+    orchestrators: {
+      alpha: {
+        alive: true,
+        last_tick: null,
+        last_error: null,
+        controllable: true,
+      },
+    },
+  });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Stop orchestrator for alpha" }),
+  );
+  expect(onControl).toHaveBeenCalledWith("alpha", "stop", undefined);
+});
+
+test("a Tower that cannot start repos says how to restart it", () => {
+  setup({
+    onControl: vi.fn(),
+    orchestrators: {
+      alpha: {
+        alive: false,
+        last_tick: null,
+        last_error: null,
+        suggested_root: "/guess/alpha",
+      },
+    },
+  });
+  expect(
+    screen.getByText(/started without start\/stop support/),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/--repo alpha --repo-root \/guess\/alpha/),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Start orchestrator for alpha" }),
+  ).toBeNull();
 });

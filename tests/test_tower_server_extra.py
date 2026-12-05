@@ -76,6 +76,8 @@ timeline.observe("alpha", reader.snapshot("alpha")["flows"], NOW - timedelta(min
 (TOWER / "alpha" / "receipts" / "r1.json").write_text(json.dumps({"id": "r1"}))
 (TOWER / "secret.json").write_text(json.dumps({"leak": True}))
 (TOWER / "gamma").mkdir()
+(TOWER / "gamma" / "control.json").write_text(json.dumps({"paused": False}))  # registered: counts as a repo
+(TOWER / "stale-backup").mkdir()  # a stray folder without control.json: not a repo
 
 DIST = TMP / "dist"
 (DIST / "assets" / "sub").mkdir(parents=True)
@@ -293,7 +295,7 @@ h.test_result("counts is a dict with flow total", isinstance(snap.get("counts"),
 orchs = snap.get("orchestrators") or {}
 h.test_result("snapshot orchestrators has liveness per repo",
               set(orchs) == {"alpha", "beta", "gamma"} and orchs["alpha"].get("alive") is True
-              and set(orchs["alpha"]) == {"alive", "last_tick", "last_error"}, repr(orchs))
+              and set(orchs["alpha"]) == {"alive", "last_tick", "last_error", "repo_root", "suggested_root", "controllable"}, repr(orchs))
 cmds = snap.get("commands") or {}
 h.test_result("snapshot commands lists recent records per repo, newest first",
               set(cmds) == {"alpha", "beta", "gamma"} and [r.get("id") for r in cmds.get("alpha", [])][:1] == [cid]

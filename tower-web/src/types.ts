@@ -132,6 +132,12 @@ export interface OrchestratorState {
   alive: boolean;
   last_tick: string | null;
   last_error: string | null;
+  /** The checkout Tower runs this repo from, once it has been told. */
+  repo_root?: string | null;
+  /** A likely checkout when none is known yet. */
+  suggested_root?: string | null;
+  /** True when this Tower process can start and stop the orchestrator from the page. */
+  controllable?: boolean;
 }
 
 /** Per-kind command payloads, mirroring scripts/tower/commands.py `validate`. */

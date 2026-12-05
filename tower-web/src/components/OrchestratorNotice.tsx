@@ -1,5 +1,8 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { controlOrchestrator } from "../api";
 import type { OrchestratorState } from "../types";
+import { OrchestratorControl } from "./OrchestratorControl";
 
 /** Run from the claude-helpers checkout; repos Tower has seen before are picked up automatically. */
 export const START_COMMAND = "python3 -m scripts.tower up --live";
@@ -37,6 +40,12 @@ export function OrchestratorNotice(props: {
   state: OrchestratorState | undefined;
 }) {
   const { repo, state } = props;
+  const qc = useQueryClient();
+  const control = useMutation({
+    mutationFn: (v: { action: "start" | "stop"; root?: string }) =>
+      controlOrchestrator(repo, v.action, v.root),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["snapshot"] }),
+  });
   if (!state) return null;
   if (state.alive && !state.last_error) return null;
   const down = !state.alive;
@@ -58,7 +67,18 @@ export function OrchestratorNotice(props: {
       <div className="space-y-2 py-2">
         {down && (
           <>
-            <p>In a terminal, from your claude-helpers checkout:</p>
+            <OrchestratorControl
+              repo={repo}
+              state={state}
+              busy={control.isPending}
+              onControl={(action, root) => control.mutate({ action, root })}
+            />
+            {control.isError && (
+              <p role="alert" className="text-xs text-red-700">
+                {control.error.message}
+              </p>
+            )}
+            <p>Or in a terminal, from your claude-helpers checkout:</p>
             <p className="flex flex-wrap items-center gap-2">
               <code className="rounded bg-white px-2 py-1">
                 {START_COMMAND}
