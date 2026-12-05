@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { getPrecedents } from "../api";
-import { useRepoPicker } from "../components/RepoPicker";
+import { useShownRepos } from "../components/useShownRepos";
 import type { Decision } from "../types";
 import { useCommand } from "../useCommand";
 
@@ -97,27 +97,39 @@ export function hitRates(
 }
 
 export function Precedents() {
-  const { repo, picker } = useRepoPicker();
+  const { repos } = useShownRepos();
   const [filter, setFilter] = useState("");
   // Decision key -> the `retired` value a sent command should produce.
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const anyPending = Object.keys(pending).length > 0;
-  const q = useQuery({
-    queryKey: ["precedents", repo],
-    queryFn: () => getPrecedents(repo ?? ""),
-    enabled: repo !== null,
-    refetchInterval: anyPending ? PENDING_POLL_MS : false,
+  const qs = useQueries({
+    queries: repos.map((repo) => ({
+      queryKey: ["precedents", repo],
+      queryFn: () => getPrecedents(repo),
+      refetchInterval: anyPending ? PENDING_POLL_MS : false,
+    })),
   });
+  // Decision keys are only unique within a repo, so rows carry their repo and pending is keyed by both.
+  const all = qs.flatMap((q, i) => {
+    const repo = repos[i] ?? "";
+    return (q.data ?? []).map((d) => ({
+      ...d,
+      repo,
+      pkey: `${repo}\n${d.key}`,
+    }));
+  });
+  const pendingLoad = qs.some((q) => q.isPending);
+  const error = qs.find((q) => q.isError)?.error;
   // A row that now shows its target value is no longer pending.
-  const data = q.data;
+  const data = all;
   useEffect(() => {
     if (!data) return;
     setPending((p) => {
       const next = { ...p };
       let changed = false;
       for (const d of data) {
-        if (next[d.key] !== undefined && next[d.key] === d.retired) {
-          delete next[d.key];
+        if (next[d.pkey] !== undefined && next[d.pkey] === d.retired) {
+          delete next[d.pkey];
           changed = true;
         }
       }
@@ -144,12 +156,11 @@ export function Precedents() {
     return f;
   };
   const needle = filter.trim().toLowerCase();
-  const rows = (q.data ?? []).filter((d) => matches(d, needle));
-  const rates = hitRates(q.data ?? []);
+  const rows = all.filter((d) => matches(d, needle));
+  const rates = hitRates(all);
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center gap-4">
-        {picker}
         <label className="flex items-center gap-2">
           Filter
           <input
@@ -160,7 +171,7 @@ export function Precedents() {
           />
         </label>
       </div>
-      {q.isError && <p className="text-red-700">{q.error.message}</p>}
+      {error && <p className="text-red-700">{error.message}</p>}
       {rates.length > 0 && (
         <ul aria-label="Recommendation hit rate by kind" className="text-sm">
           {rates.map((r) => (
@@ -175,6 +186,7 @@ export function Precedents() {
         <thead>
           <tr>
             {[
+              "Repo",
               "Date",
               "Issue",
               "Kind",
@@ -194,16 +206,16 @@ export function Precedents() {
           </tr>
         </thead>
         <tbody>
-          {q.isPending && repo !== null && (
+          {pendingLoad && (
             <tr>
-              <td colSpan={9} className="px-2 py-1 text-slate-500">
+              <td colSpan={10} className="px-2 py-1 text-slate-500">
                 Loading precedents...
               </td>
             </tr>
           )}
-          {q.isSuccess && rows.length === 0 && (
+          {!pendingLoad && rows.length === 0 && (
             <tr>
-              <td colSpan={9} className="px-2 py-1 text-slate-500">
+              <td colSpan={10} className="px-2 py-1 text-slate-500">
                 {needle === ""
                   ? "No precedents recorded yet."
                   : "No precedent matches the filter."}
@@ -212,9 +224,10 @@ export function Precedents() {
           )}
           {rows.map((d) => (
             <tr
-              key={d.key}
+              key={d.pkey}
               className={d.retired ? "text-slate-400 line-through" : ""}
             >
+              <td className="px-2 py-1">{d.repo}</td>
               <td className="px-2 py-1">{d.ts.slice(0, 10)}</td>
               <td className="px-2 py-1">{d.issue ?? ""}</td>
               <td className="px-2 py-1">{d.kind ?? ""}</td>
@@ -225,10 +238,10 @@ export function Precedents() {
               <td className="px-2 py-1">{tookLabel(d)}</td>
               <td className="px-2 py-1">
                 <RetireCell
-                  repo={repo ?? ""}
+                  repo={d.repo}
                   d={d}
-                  target={pending[d.key]}
-                  onPending={setterFor(d.key)}
+                  target={pending[d.pkey]}
+                  onPending={setterFor(d.pkey)}
                 />
               </td>
             </tr>

@@ -22,7 +22,6 @@
 //     a report; the "remove" suggestion is plain text.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import { Disk } from "./Disk";
 
@@ -109,7 +108,14 @@ async function bodyRows(): Promise<HTMLElement[]> {
 test("table has the report columns", async () => {
   render(ui());
   const table = await screen.findByRole("table");
-  for (const name of ["Flow", "Issue", "Size", "Status", "Suggestion"]) {
+  for (const name of [
+    "Repo",
+    "Flow",
+    "Issue",
+    "Size",
+    "Status",
+    "Suggestion",
+  ]) {
     expect(
       within(table).getByRole("columnheader", { name }),
     ).toBeInTheDocument();
@@ -123,10 +129,11 @@ test("rows are sorted by size, largest first, unknown size last", async () => {
     "12-huge",
     "14-medium",
     "11-small",
+    "21-beta-only",
     "15-vanished",
     "13-unknown",
   ];
-  expect(rows).toHaveLength(5);
+  expect(rows).toHaveLength(6);
   order.forEach((name, i) => {
     expect(rows[i]).toHaveTextContent(name);
   });
@@ -138,7 +145,7 @@ test("each row shows its suggestion", async () => {
   expect(rows[0]).toHaveTextContent("remove");
   expect(rows[1]).toHaveTextContent("drop build output");
   expect(rows[2]).toHaveTextContent("keep");
-  expect(rows[3]).toHaveTextContent("gone");
+  expect(rows[4]).toHaveTextContent("gone");
 });
 
 test("there is no delete control", async () => {
@@ -151,24 +158,36 @@ test("there is no delete control", async () => {
   for (const n of names) expect(n).not.toMatch(/delete|remove|clean|rm\b/i);
 });
 
-test("the first repo is fetched initially", async () => {
+test("every shown repo is fetched and its rows are labelled with the repo", async () => {
   render(ui());
-  await bodyRows();
-  expect(fetchMock.mock.calls.map((c) => String(c[0]))).toContain(
-    "/api/disk?repo=alpha",
+  const rows = await bodyRows();
+  expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual(
+    expect.arrayContaining(["/api/disk?repo=alpha", "/api/disk?repo=beta"]),
   );
+  expect(rows[0]).toHaveTextContent("alpha");
+  expect(rows[3]).toHaveTextContent("beta");
 });
 
-test("repo picker switches to another repo's report", async () => {
-  const user = userEvent.setup();
+test("a repo hidden in the top bar is left out", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/snapshot")) {
+      return json({
+        repos: ["alpha", "beta"],
+        view: { repos: { beta: { shown: false } } },
+        flows: {},
+        needs: { top: [], rest: {} },
+        counts: {},
+      });
+    }
+    if (u.startsWith("/api/disk")) return json(ALPHA);
+    return json({ error: `unexpected ${u}` }, 404);
+  });
   render(ui());
   await bodyRows();
-  await user.selectOptions(
-    await screen.findByRole("combobox", { name: /repo/i }),
-    "beta",
+  expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain(
+    "/api/disk?repo=beta",
   );
-  expect(await screen.findByText(/21-beta-only-ffff/)).toBeInTheDocument();
-  expect(screen.queryByText(/12-huge-bbbb/)).not.toBeInTheDocument();
 });
 
 test("a repo with no worktrees says so", async () => {
@@ -188,7 +207,7 @@ test("a repo with no worktrees says so", async () => {
   });
   render(ui());
   expect(
-    await screen.findByText("No worktrees found for this repo."),
+    await screen.findByText("No worktrees found for the repos shown."),
   ).toBeInTheDocument();
 });
 

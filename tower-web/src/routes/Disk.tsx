@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries } from "@tanstack/react-query";
 import { getDisk } from "../api";
-import { useRepoPicker } from "../components/RepoPicker";
+import { useShownRepos } from "../components/useShownRepos";
 import type { DiskRow } from "../types";
 
 function formatSize(kb: number | null): string {
@@ -17,44 +17,51 @@ function bySize(a: DiskRow, b: DiskRow): number {
 }
 
 export function Disk() {
-  const { repo, picker } = useRepoPicker();
-  const q = useQuery({
-    queryKey: ["disk", repo],
-    queryFn: () => getDisk(repo ?? ""),
-    enabled: repo !== null,
+  const { repos } = useShownRepos();
+  const qs = useQueries({
+    queries: repos.map((repo) => ({
+      queryKey: ["disk", repo],
+      queryFn: () => getDisk(repo),
+    })),
   });
-  const rows = [...(q.data ?? [])].sort(bySize);
+  const rows = qs
+    .flatMap((q, i) => (q.data ?? []).map((r) => ({ ...r, repo: repos[i] })))
+    .sort(bySize);
+  const pending = qs.some((q) => q.isPending);
+  const error = qs.find((q) => q.isError)?.error;
   return (
     <section className="space-y-3">
-      {picker}
-      {q.isError && <p className="text-red-700">{q.error.message}</p>}
+      {error && <p className="text-red-700">{error.message}</p>}
       <table className="w-full text-left text-sm">
         <thead>
           <tr>
-            {["Flow", "Issue", "Size", "Status", "Suggestion"].map((h) => (
-              <th key={h} className="px-2 py-1">
-                {h}
-              </th>
-            ))}
+            {["Repo", "Flow", "Issue", "Size", "Status", "Suggestion"].map(
+              (h) => (
+                <th key={h} className="px-2 py-1">
+                  {h}
+                </th>
+              ),
+            )}
           </tr>
         </thead>
         <tbody>
-          {q.isPending && repo !== null && (
+          {pending && (
             <tr>
-              <td colSpan={5} className="px-2 py-1 text-slate-500">
+              <td colSpan={6} className="px-2 py-1 text-slate-500">
                 Measuring worktrees...
               </td>
             </tr>
           )}
-          {q.isSuccess && rows.length === 0 && (
+          {!pending && rows.length === 0 && (
             <tr>
-              <td colSpan={5} className="px-2 py-1 text-slate-500">
-                No worktrees found for this repo.
+              <td colSpan={6} className="px-2 py-1 text-slate-500">
+                No worktrees found for the repos shown.
               </td>
             </tr>
           )}
           {rows.map((r) => (
-            <tr key={`${r.flow ?? r.issue}:${r.worktree}`}>
+            <tr key={`${r.repo}:${r.flow ?? r.issue}:${r.worktree}`}>
+              <td className="px-2 py-1">{r.repo}</td>
               <td className="px-2 py-1">
                 {r.flow ?? `#${r.issue}`}
                 <br />

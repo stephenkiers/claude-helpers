@@ -43,7 +43,7 @@ test("one chip per repo shows the repo name", () => {
 test("a shown repo offers Hide and hiding it reports shown=false", async () => {
   const { onToggleShown } = setup();
   await userEvent.click(
-    screen.getByRole("button", { name: "Hide alpha from Needs you" }),
+    screen.getByRole("button", { name: "Hide alpha on all tabs" }),
   );
   expect(onToggleShown).toHaveBeenCalledWith("alpha", false);
 });
@@ -51,10 +51,10 @@ test("a shown repo offers Hide and hiding it reports shown=false", async () => {
 test("a hidden repo offers Show and showing it reports shown=true", async () => {
   const { onToggleShown } = setup();
   expect(
-    screen.queryByRole("button", { name: "Hide beta from Needs you" }),
+    screen.queryByRole("button", { name: "Hide beta on all tabs" }),
   ).toBeNull();
   await userEvent.click(
-    screen.getByRole("button", { name: "Show beta in Needs you" }),
+    screen.getByRole("button", { name: "Show beta on all tabs" }),
   );
   expect(onToggleShown).toHaveBeenCalledWith("beta", true);
 });
@@ -62,7 +62,7 @@ test("a hidden repo offers Show and showing it reports shown=true", async () => 
 test("a repo with no view entry counts as shown", () => {
   setup({ view: { repos: {} } });
   expect(
-    screen.getByRole("button", { name: "Hide beta from Needs you" }),
+    screen.getByRole("button", { name: "Hide beta on all tabs" }),
   ).toBeInTheDocument();
 });
 

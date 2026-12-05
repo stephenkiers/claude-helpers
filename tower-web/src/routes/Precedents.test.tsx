@@ -98,7 +98,7 @@ beforeEach(() => {
     if (u.startsWith("/api/snapshot")) {
       return json({
         repos: ["alpha", "beta"],
-        view: { repos: {} },
+        view: { repos: { beta: { shown: false } } },
         flows: {},
         needs: { top: [], rest: {} },
         counts: {},
@@ -170,14 +170,33 @@ test("the first repo is fetched initially", async () => {
   );
 });
 
-test("repo picker switches to another repo's decisions", async () => {
-  const user = userEvent.setup();
+test("a repo shown in the top bar appears with a repo column; a hidden one does not", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/snapshot")) {
+      return json({
+        repos: ["alpha", "beta"],
+        view: { repos: {} },
+        flows: {},
+        needs: { top: [], rest: {} },
+        counts: {},
+      });
+    }
+    if (u.startsWith("/api/precedents")) {
+      const repo = new URL(u, "http://x").searchParams.get("repo");
+      return json(repo === "beta" ? BETA : ALPHA);
+    }
+    return json({ error: `unexpected ${u}` }, 404);
+  });
+  render(ui());
+  expect(await screen.findByText("Beta only question?")).toBeInTheDocument();
+  expect(screen.getByText("Which database engine?")).toBeInTheDocument();
+});
+
+test("a hidden repo's decisions are left out", async () => {
   render(ui());
   await bodyRows();
-  const picker = await screen.findByRole("combobox", { name: /repo/i });
-  await user.selectOptions(picker, "beta");
-  expect(await screen.findByText("Beta only question?")).toBeInTheDocument();
-  expect(screen.queryByText("Which database engine?")).not.toBeInTheDocument();
+  expect(screen.queryByText("Beta only question?")).not.toBeInTheDocument();
 });
 
 test("text filter narrows rows case-insensitively", async () => {

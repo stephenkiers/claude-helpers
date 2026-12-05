@@ -12,6 +12,26 @@ function orchestratorNote(state: OrchestratorState | undefined): string | null {
   return state.last_error ? `orchestrator error: ${state.last_error}` : null;
 }
 
+/** An eye when the repo is shown on every tab, the same eye crossed out when it is hidden. */
+function Eye(props: { shown: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-4 w-4 shrink-0"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+      {!props.shown && <path d="M3 3l18 18" />}
+    </svg>
+  );
+}
+
 /**
  * One compact row of repo chips. Each chip opens a small menu holding everything per repo:
  * whether it shows on Needs you and the Board, whether new launches are paused, and the
@@ -60,7 +80,7 @@ export function RepoChips(props: {
           <details key={repo} className="relative">
             <summary
               className={`flex cursor-pointer list-none items-center gap-2 rounded-full border border-slate-300 px-3 py-1 text-sm ${
-                shown ? "" : "text-slate-500 line-through"
+                shown ? "" : "text-slate-500"
               }`}
               title={note ?? undefined}
             >
@@ -71,6 +91,7 @@ export function RepoChips(props: {
                 }`}
               />
               <span>{repo}</span>
+              <Eye shown={shown} />
               {isPaused && (
                 <span className="text-xs text-slate-500 no-underline">
                   paused
@@ -84,12 +105,12 @@ export function RepoChips(props: {
               <button
                 type="button"
                 className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
-                title="Hidden repos are left off the Board and Needs you, except urgent items"
+                title="Hidden repos are left off every tab (Needs you, Board, Precedents, Disk), except urgent items on Needs you"
                 onClick={() => onToggleShown(repo, !shown)}
               >
                 {shown
-                  ? `Hide ${repo} from Needs you`
-                  : `Show ${repo} in Needs you`}
+                  ? `Hide ${repo} on all tabs`
+                  : `Show ${repo} on all tabs`}
               </button>
               <button
                 type="button"
