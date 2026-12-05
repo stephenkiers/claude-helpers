@@ -4,7 +4,10 @@ Public API:
   atomic_write_json(path, data)   temp file in the same directory + os.replace
   read_json(path, default=None)   parsed JSON, or default when the file is missing or corrupt
   append_jsonl(path, row)         one line appended under an flock
-  read_jsonl(path)                (rows, bad_line_numbers); skips blank and bad lines
+  append_jsonl_bounded(path, row, keep, high_water)
+                                  append under the same flock, then trim in place to the newest
+                                  ``keep`` lines once the file holds more than ``high_water``
+  read_jsonl(path)              (rows, bad_line_numbers); skips blank and bad lines
   locked(path, blocking=True)     context manager holding an exclusive flock on a lock file
   LockBusy                        raised by locked(..., blocking=False) when already held
 """
@@ -107,6 +110,51 @@ def append_jsonl(path: PathLike, row: Any) -> None:
             view = view[n:]
     finally:
         os.close(fd)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        view = view[n:]
+
+
+def append_jsonl_bounded(path: PathLike, row: Any, keep: int, high_water: int) -> None:
+    """Append ``row`` under the same flock as ``append_jsonl``, then bound the file.
+
+    If the file then holds more than ``high_water`` non-blank lines, it is trimmed to its newest
+    ``keep`` lines, in their original order. The trim is done in place on the same descriptor:
+    read from offset 0, ``os.ftruncate(fd, 0)``, write the kept lines back. It deliberately does
+    NOT use a temp file and ``os.replace``: appenders lock the inode, so after a replace a
+    concurrent appender would hold the lock on the old inode and its row would be lost. Because
+    the trim happens while the lock is held, no concurrent append can land in the middle of it.
+
+    Raises ``ValueError`` if ``keep < 1`` or ``high_water < keep``.
+    """
+    if keep < 1:
+        raise ValueError("keep must be >= 1, got %r" % (keep,))
+    if high_water < keep:
+        raise ValueError("high_water (%r) must be >= keep (%r)" % (high_water, keep))
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    line = (json.dumps(row) + "\n").encode("utf-8")
+    fd = os.open(str(p), os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _write_all(fd, line)
+        os.lseek(fd, 0, os.SEEK_SET)
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        lines = [ln for ln in b"".join(chunks).splitlines(keepends=True) if ln.strip()]
+        if len(lines) > high_water:
+            os.ftruncate(fd, 0)  # O_APPEND: the next write lands at the new end, offset 0
+            _write_all(fd, b"".join(lines[-keep:]))
+    finally:
+        os.close(fd)  # closing releases the flock
 
 
 def read_jsonl(path: PathLike) -> tuple[list[Any], list[int]]:
