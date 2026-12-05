@@ -7,7 +7,13 @@ function ms(value: number | null | undefined): string {
 }
 
 export function TimingsFooter({ timings }: { timings?: Timings }) {
-  if (!timings) return null;
+  if (!timings) {
+    return (
+      <footer className="mx-auto max-w-4xl space-y-1 text-xs text-slate-500">
+        <div>Snapshot: not yet measured</div>
+      </footer>
+    );
+  }
   const repos = Object.keys(timings.repos).sort();
   return (
     <footer className="mx-auto max-w-4xl space-y-1 text-xs text-slate-500">

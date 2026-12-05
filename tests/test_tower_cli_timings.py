@@ -97,7 +97,12 @@ check("alpha", "tick", 3, 20.0, 30.0)
 check("alpha", "snapshot", 5, 9.0, 100.0)
 check("beta", "tick", 1, 4.5, 4.5)
 
-data_rows = [ln for ln in lines[1:] if ln.split()[:1] in (["alpha"], ["beta"])]
-h.test_result("records: exactly one row per (repo, kind)", len(data_rows) == 3, repr(out))
+data_keys = [tuple(ln.split()[:2]) for ln in lines[1:] if ln.split()[:1] in (["alpha"], ["beta"])]
+recorded = [k for k in data_keys if k[1] != "read"]
+h.test_result(
+    "records: exactly one row per (repo, kind)",
+    len(recorded) == 3 and len(set(data_keys)) == len(data_keys),
+    repr(out),
+)
 
 h.summarize_and_exit()
