@@ -8,33 +8,34 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-slate-100: var(--color-slate-800);
-    --color-slate-200: var(--color-slate-700);
-    --color-slate-300: var(--color-slate-600);
-    --color-slate-400: var(--color-slate-500);
-    --color-slate-500: var(--color-slate-400);
-    --color-slate-600: var(--color-slate-300);
-    --color-slate-700: var(--color-slate-200);
-    --color-red-500: var(--color-red-400);
-    --color-red-600: var(--color-red-400);
-    --color-red-700: var(--color-red-400);
-    --color-amber-600: var(--color-amber-400);
-    --color-amber-700: var(--color-amber-400);
-    --color-amber-800: var(--color-amber-300);
-    --color-green-50: var(--color-green-950);
-    --color-blue-50: var(--color-blue-950);
+    /* muted text and borders, tuned to read on #444 */
+    --color-slate-100: #555;
+    --color-slate-200: #5c5c5c;
+    --color-slate-300: #777;
+    --color-slate-400: #888;
+    --color-slate-500: #ccc;
+    --color-slate-600: #d4d4d4;
+    --color-slate-700: #e0e0e0;
+    --color-red-500: var(--color-red-300);
+    --color-red-600: var(--color-red-300);
+    --color-red-700: var(--color-red-300);
+    --color-amber-600: var(--color-amber-300);
+    --color-amber-700: var(--color-amber-300);
+    --color-amber-800: var(--color-amber-200);
+    --color-green-50: var(--color-green-900);
+    --color-blue-50: var(--color-blue-900);
   }
 
   body {
-    background-color: var(--color-slate-900);
-    color: var(--color-slate-100);
+    background-color: #444;
+    color: #eee;
   }
 
   .bg-white {
-    background-color: var(--color-slate-900);
+    background-color: #444;
   }
 
   .bg-amber-300 {
-    color: var(--color-slate-900);
+    color: #111;
   }
 }
