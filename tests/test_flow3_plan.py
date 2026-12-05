@@ -43,7 +43,7 @@ def sh(args, cwd):
 _COUNTER = [200]
 
 
-def make_ctx(trust="normal", confirm=False):
+def make_ctx(trust="normal", confirm=False, stances=False):
     """A sandbox repo with principles, a local-provider issue, a flow, and a ready worktree."""
     _COUNTER[0] += 1
     issue = _COUNTER[0]
@@ -54,8 +54,8 @@ def make_ctx(trust="normal", confirm=False):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s}\n"
-                                                % (trust, "true" if confirm else "false"))
+    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s%s}\n"
+                                                % (trust, "true" if confirm else "false", ", panel_stances: true" if stances else ""))
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
@@ -721,6 +721,81 @@ h.test_result("a flow saved before the rename (seating.impact) still shows its s
               "Stakes (high): OLD-SUMMARY" in _old, repr(_old))
 h.test_result("the selector schema asks for `stakes`, not `impact`",
               "stakes" in schemas.PLAN_SELECTOR["required"] and "impact" not in schemas.PLAN_SELECTOR["properties"])
+
+# ---- the stance pass with Carl seated: one call per seat, Carl isolated, kill and resume (#684) ----------------
+def stance_entry(name, favs, **kw):
+    entry = {"role": "plan_stances", "label": "stances:" + name}
+    if "mode" in kw:
+        entry.update(kw)
+    else:
+        entry["output"] = {"stances": [{"question_id": qid, "favours": f, "why": "SWHY-%s-%s" % (qid, f), "criticisms": []}
+                                       for qid, f in favs.items()]}
+    return entry
+
+
+def stance_verdict(qid):
+    return {"role": "resolver", "label": qid, "output": {"results": [
+        {"question_id": qid, "outcome": "none", "principle_id": "", "option_id": "", "reason": "n/a"}]}}
+
+
+CARL_ADVICE = {"role": "plan_carl", "output": {"advice": ["ADVICE-CARL the others are too sure"]}}
+SEAT_NAMES = [NICK] + PICKED + [CARL]
+qs2 = [q("s1"), q("s2")]
+
+ctx = make_ctx(stances=True)
+script([router()] + experts() + [CARL_ADVICE, synth_asks(*qs2)]
+       + [stance_entry(n, {"s1": "a", "s2": "a"}) for n in SEAT_NAMES] + [stance_verdict("s1"), stance_verdict("s2")])
+res = plan.run(ctx)
+chosen = ctx.flow.data("plan")["chosen"]
+calls = invocations("plan_stances")
+h.test_result("stances with Carl seated: exactly one plan_stances call per seat, Carl's included",
+              CARL in chosen and len(calls) == len(chosen) == 5
+              and sorted(r["label"].split(":", 1)[1] for r in calls) == sorted(chosen), repr((chosen, [r["label"] for r in calls])))
+carl_p = [r["prompt"] for r in calls if r["label"] == "stances:" + CARL]
+other_p = [r["prompt"] for r in calls if r["label"] != "stances:" + CARL]
+h.test_result("stances with Carl seated: Carl's call is isolated, with every question and no other expert's advice",
+              len(carl_p) == 1 and "s1" in carl_p[0] and "s2" in carl_p[0]
+              and not any("ADVICE-" + n in carl_p[0] for n in PICKED + [NICK])
+              and not any("ADVICE-CARL" in p for p in other_p), "")
+views_final = ctx.flow.data("plan")["stances"]["final"]
+h.test_result("stances with Carl seated: each question has one view per seat and Carl's stance lands",
+              all(sorted(v["expert"] for v in views_final[qid]["views"]) == sorted(chosen) for qid in ("s1", "s2"))
+              and any(v["expert"] == CARL and v.get("favours") == "a" for v in views_final["s1"]["views"]),
+              repr(views_final.get("s1")))
+h.test_result("stances with Carl seated: a stance view of Carl's is marked as a stance, not a panel",
+              all(v.get("origin") == "stance" for v in views_final["s1"]["views"]))
+
+# kill after 2 of 5 stance calls returned, then resume: only the remaining calls are made
+ctx = make_ctx(stances=True)
+os.environ["FLOW3_LIMIT_CEILING_SECS"] = "0"
+try:
+    script([router()] + experts() + [CARL_ADVICE, synth_asks(*qs2)]
+           + [stance_entry(n, {"s1": "a", "s2": "a"}) for n in SEAT_NAMES[:2]]
+           + [stance_entry(n, {}, mode="limit", resets_at=4102444800) for n in SEAT_NAMES[2:]])
+    try:
+        plan.run(ctx)
+        killed = None
+    except FlowStop as exc:
+        killed = exc
+    first_calls = [r["label"] for r in invocations("plan_stances")]
+finally:
+    os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
+h.test_result("kill and resume: a resumable stop stops the stage after the first calls",
+              killed is not None and killed.resumable and len(first_calls) == 5, repr((killed, first_calls)))
+script([stance_entry(n, {"s1": "a", "s2": "a"}) for n in SEAT_NAMES[2:]] + [stance_verdict("s1"), stance_verdict("s2")])
+res = plan.run(ctx)
+second_calls = [r["label"] for r in invocations("plan_stances")]
+h.test_result("kill and resume: the resume calls only the experts that had not returned, so the total is one per seat",
+              res.kind == "needs_human" and sorted(second_calls) == sorted("stances:" + n for n in SEAT_NAMES[2:])
+              and len(first_calls) - len(SEAT_NAMES[2:]) + len(second_calls) == len(SEAT_NAMES), repr((res, second_calls)))
+h.test_result("kill and resume: every seat ends with a live view on both questions",
+              all(len([v for v in ctx.flow.data("plan")["stances"]["final"][qid]["views"] if v.get("stance") != "absent"]) == 5
+                  for qid in ("s1", "s2")))
+
+# a second run on the same saved state makes no stance call
+script([])
+res = plan.run(ctx)
+h.test_result("re-run: a second entry on the same questions makes 0 plan_stances calls", not invocations("plan_stances"), repr(res))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

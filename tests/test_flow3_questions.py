@@ -848,4 +848,91 @@ h.test_result("F10: strip_driver_fields also removes panel field if present",
               "panel" not in stripped_panel and "open_point" in stripped_panel,
               repr(stripped_panel))
 
+# ---- stance conversion: stance_views, live_views, panel_mismatch and the stance card block (#684) ----
+SQ = {"id": "q1", "question": "Which?", "context": "ctx", "recommended": "a",
+      "options": [{"id": "a", "label": "Option A", "consequence": "x"}, {"id": "b", "label": "Option B", "consequence": "y"}]}
+SEATS = ["Nick", "Tara", "Contrarian Carl"]
+sv = questions.stance_views(
+    SQ,
+    {"Nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "Nick says a",
+                           "criticisms": [{"option": "b", "problem": "NICK-CRIT b adds a file"}]}]},
+     "Contrarian Carl": {"stances": [{"question_id": "q2", "favours": "a", "why": "other question", "criticisms": []}]}},
+    {"Tara": "call"}, SEATS)
+h.test_result("stance_views: one view per seat, in seat order",
+              [v.get("expert") for v in sv] == SEATS, repr(sv))
+h.test_result("stance_views: an answering expert keeps favours, origin and criticisms",
+              sv[0].get("favours") == "a" and sv[0].get("origin") == "stance"
+              and "NICK-CRIT" in json.dumps(sv[0].get("criticisms")) and sv[0].get("stance") != "absent", repr(sv[0]))
+h.test_result("stance_views: a failed expert is absent with its code and no favours",
+              sv[1].get("stance") == "absent" and sv[1].get("absent_reason") == "call" and sv[1].get("favours") == ""
+              and sv[1].get("origin") == "stance", repr(sv[1]))
+h.test_result("stance_views: an expert who answered only another question is absent as no-positions",
+              sv[2].get("stance") == "absent" and sv[2].get("absent_reason") == "no-positions"
+              and sv[2].get("favours") == "", repr(sv[2]))
+h.test_result("stance_views: an absent view carries a non-empty driver-written why",
+              all(str(v.get("why") or "").strip() for v in sv), repr([v.get("why") for v in sv]))
+sv_bad = questions.stance_views(
+    SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "zzz", "why": "RAW-WHY", "criticisms": []}]}}, {}, ["Nick"])
+h.test_result("stance_views: a favours that names no option becomes absent no-positions, never kept as raw text",
+              len(sv_bad) == 1 and sv_bad[0].get("stance") == "absent" and sv_bad[0].get("absent_reason") == "no-positions"
+              and sv_bad[0].get("favours") == "" and "zzz" not in json.dumps(sv_bad), repr(sv_bad))
+sv_model = questions.stance_views(
+    SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "w", "criticisms": [],
+                               "stance": "absent", "panel": True}]}}, {}, ["Nick"])
+h.test_result("stance_views: a model-supplied stance or panel is never copied",
+              sv_model[0].get("stance") != "absent" and "panel" not in sv_model[0], repr(sv_model))
+sv_nh = questions.stance_views(
+    SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "b", "why": "w", "criticisms": [],
+                               "needs_human": {"reason": "budget call"}}]}}, {}, ["Nick"])
+h.test_result("stance_views: needs_human becomes the reason text on the view",
+              sv_nh[0].get("needs_human") == "budget call", repr(sv_nh))
+sv_name = questions.stance_views(
+    SQ, {"north star nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "w", "criticisms": []}]}},
+    {}, ["North Star Nick"])
+h.test_result("stance_views: names match through normalise_name", sv_name[0].get("favours") == "a", repr(sv_name))
+
+h.test_result("live_views drops every absent view",
+              [v["expert"] for v in questions.live_views({"expert_views": sv})] == ["Nick"])
+h.test_result("live_views of a question with no views is empty", questions.live_views({"expert_views": []}) == [])
+
+
+def mm(favs, rec="a"):
+    return questions.panel_mismatch({"recommended": rec, "expert_views": [
+        {"expert": "E%d" % i, "favours": f, "why": "w"} if f else
+        {"expert": "E%d" % i, "favours": "", "why": "w", "stance": "absent", "absent_reason": "call"}
+        for i, f in enumerate(favs)]})
+
+
+h.test_result("panel_mismatch names the live favoured ids once each",
+              mm(["b", "b"]) == "The panel favours `b`; the recommendation is `a`.", repr(mm(["b", "b"])))
+h.test_result("panel_mismatch lists several favoured ids in first-seen order",
+              mm(["c", "b", "c"]) == "The panel favours `c`, `b`; the recommendation is `a`.", repr(mm(["c", "b", "c"])))
+h.test_result("panel_mismatch is None when a live view favours the recommendation", mm(["a", "b"]) is None, repr(mm(["a", "b"])))
+h.test_result("panel_mismatch is None with one live view on the recommendation", mm(["a"]) is None)
+h.test_result("panel_mismatch is None with no live views", mm([None, None]) is None and mm([]) is None)
+h.test_result("panel_mismatch ignores absent views when judging", mm([None, "b"]) is not None)
+
+stance_q = q("q1", "architecture", expert_views=sv_card)
+stance_ctx = make_ctx()
+stance_card = questions.build_card(stance_ctx, "plan", stance_q)
+stance_md = questions.render_md({"stage": "plan", "cards": [stance_card], "auto": {}})
+h.test_result("stance card: a card carrying an absent stance view is complete, so no repair is paid for",
+              questions.card_missing(stance_card) == [], repr(questions.card_missing(stance_card)))
+h.test_result("stance card: the block opens with how many experts answered",
+              "**Stances:** 1 of 3 experts answered." in stance_md, stance_md)
+h.test_result("stance card: a failed expert gets its own no-stance line",
+              "- Tara gave no stance (its call failed, so no reply was received)." in stance_md, stance_md)
+h.test_result("stance card: needs_human shows as a line asking for a human decision",
+              "  - Asks for a human decision: budget call" in stance_md, stance_md)
+h.test_result("stance card: a panel against the recommendation is shown even though panel is not set",
+              "**Panel vs recommendation:** The panel favours `b`; the recommendation is `a`." in stance_md
+              and not stance_card.get("panel"), stance_md)
+plain_card = questions.build_card(stance_ctx, "plan", q("q2", "architecture", expert_views=[
+    {"expert": "Nick", "favours": "a", "why": "Nick plain"}]))
+plain_md = questions.render_md({"stage": "plan", "cards": [plain_card], "auto": {}})
+h.test_result("a card with no stance views shows no Stances line",
+              "**Stances:**" not in plain_md and "Panel vs recommendation" not in plain_md, plain_md)
+h.test_result("stance_views output never makes a card_missing-fail on an absent view's why",
+              all(str(v.get("why") or "").strip() for v in sv_card if v.get("stance") == "absent"))
+
 h.summarize_and_exit()

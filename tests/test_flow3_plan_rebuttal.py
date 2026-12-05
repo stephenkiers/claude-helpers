@@ -39,7 +39,7 @@ def sh(args, cwd):
 _COUNTER = [600]
 
 
-def make_ctx(trust="normal"):
+def make_ctx(trust="normal", stances=False):
     """A sandbox repo with principles, a local-provider issue, a flow, and a ready worktree."""
     _COUNTER[0] += 1
     issue = _COUNTER[0]
@@ -50,7 +50,8 @@ def make_ctx(trust="normal"):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: false}\n" % trust)
+    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: false%s}\n"
+        % (trust, ", panel_stances: true" if stances else ""))
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
@@ -510,4 +511,272 @@ finally:
     plan.CARL = original_carl
     plan.MIN_EXPERTS = 2
 
+# ======================================================================================================
+# The stance pass (#684): questions.panel_stances makes every seated expert give a stance on every open
+# question before split detection. Calls are scripted by role and by the label "stances:<name>".
+# ======================================================================================================
+from scripts.flow3.types import absent_text  # noqa: E402
+
+
+def sout(favs, crit=True, extra=None, needs_human=None):
+    """One expert's stance reply: {question id: favoured option}."""
+    rows = []
+    for qid, fav in favs.items():
+        row = {"question_id": qid, "favours": fav, "why": "SWHY-%s-%s" % (qid, fav),
+               "criticisms": [{"option": "b" if fav == "a" else "a", "problem": "SCRIT-%s" % qid}] if crit else []}
+        if needs_human:
+            row["needs_human"] = {"reason": needs_human}
+        rows.append(row)
+    rows.extend(extra or [])
+    return {"stances": rows}
+
+
+def sentry(name, favs=None, **kw):
+    entry = {"role": "plan_stances", "label": "stances:" + name}
+    if "mode" in kw:
+        entry.update(kw)
+    else:
+        entry["output"] = sout(favs or {}, **kw)
+    return entry
+
+
+def stance_calls():
+    return invocations("plan_stances")
+
+
+def state_of(ctx):
+    return ctx.flow.data("plan")
+
+
+def final_views(ctx, qid):
+    return (((state_of(ctx).get("stances") or {}).get("final") or {}).get(qid) or {}).get("views") or []
+
+
+def journal_of(ctx):
+    p = ctx.flow.path / "journal.md"
+    return p.read_text() if p.exists() else ""
+
+
+def stance_run(favs_by_name, qs, extra_calls=(), after=(), stances=True, **kw):
+    """Plan up to the stance pass: selector, three experts, a synthesis that asks `qs`, the stance replies."""
+    ctx = make_ctx(stances=stances, **kw)
+    names = [NICK, RACHEL, TARA]
+    calls = [router()] + experts() + [synth_asks(*qs)]
+    for n in names:
+        calls.append(favs_by_name[n] if isinstance(favs_by_name[n], dict) and "role" in favs_by_name[n]
+                     else sentry(n, favs_by_name[n]))
+    script(calls + list(extra_calls) + list(after))
+    res, exc = run_catching(ctx)
+    return ctx, res, exc
+
+
+# ---- config, schema and roles ---------------------------------------------------------------------------
+h.test_result("config: plan_stances and review_stances run on sonnet",
+              config.MODELS.get("plan_stances") == "sonnet" and config.MODELS.get("review_stances") == "sonnet",
+              repr((config.MODELS.get("plan_stances"), config.MODELS.get("review_stances"))))
+h.test_result("config: both stance roles have the plan_rebuttal limits (8, 600)",
+              config.LIMITS.get("plan_stances") == (8, 600) and config.LIMITS.get("review_stances") == (8, 600))
+h.test_result("schemas.BY_ROLE holds PANEL_STANCES for both stance roles",
+              schemas.BY_ROLE.get("plan_stances") is schemas.PANEL_STANCES
+              and schemas.BY_ROLE.get("review_stances") is schemas.PANEL_STANCES)
+GOOD_STANCE = {"question_id": "q1", "favours": "a", "why": "w", "criticisms": [{"option": "b", "problem": "p"}]}
+h.test_result("PANEL_STANCES accepts a stance with a criticism",
+              schemas.validate({"stances": [GOOD_STANCE]}, schemas.PANEL_STANCES) == [])
+h.test_result("PANEL_STANCES accepts needs_human with a reason",
+              schemas.validate({"stances": [dict(GOOD_STANCE, needs_human={"reason": "r"})]}, schemas.PANEL_STANCES) == [])
+h.test_result("PANEL_STANCES accepts a stance with no criticisms",
+              schemas.validate({"stances": [dict(GOOD_STANCE, criticisms=[])]}, schemas.PANEL_STANCES) == [])
+h.test_result("PANEL_STANCES rejects needs_human as a bare true",
+              schemas.validate({"stances": [dict(GOOD_STANCE, needs_human=True)]}, schemas.PANEL_STANCES) != [])
+h.test_result("PANEL_STANCES rejects needs_human without a reason",
+              schemas.validate({"stances": [dict(GOOD_STANCE, needs_human={})]}, schemas.PANEL_STANCES) != [])
+h.test_result("PANEL_STANCES rejects a model-written panel key",
+              schemas.validate({"stances": [dict(GOOD_STANCE, panel=True)]}, schemas.PANEL_STANCES) != [])
+h.test_result("PANEL_STANCES rejects an empty stances list", schemas.validate({"stances": []}, schemas.PANEL_STANCES) != [])
+
+# ---- flag off: today's calls, no state key, no journal line ----------------------------------------------
+if True:
+    ctx = make_ctx(stances=False)
+    script([router()] + experts() + [synth_asks(q("o1", expert_views=views("a", "a", "b")))] + split_round("o1")
+           + [panel(panel_q("o1")), verdict("o1")])
+    res, exc = run_catching(ctx)
+    seq = sorted((r["role"], r["label"]) for r in invocations())
+    want = sorted([("plan_selector", "selector")] + [("plan_expert", n) for n in SEATED]
+                  + [("plan_synthesis", "synthesis")] + [("plan_rebuttal", "rebuttal:" + n) for n in SEATED]
+                  + [("plan_synthesis", "synthesis-panel"), ("resolver", "o1")])
+    h.test_result("flag off: the call list is today's, with no plan_stances call",
+                  exc is None and seq == want and not stance_calls(), repr((exc, seq)))
+    h.test_result("flag off: no stances key in the saved plan data and no Stance pass journal line",
+                  "stances" not in state_of(ctx) and "Stance pass" not in journal_of(ctx), repr(list(state_of(ctx))))
+
+# ---- flag on: one call per seat, every question in every prompt, a view per seat ---------------------------
+MARK = "MARKER-ISOLATION-9"
+ctx, res, exc = stance_run({n: {"s1": "a", "s2": "a"} for n in SEATED},
+                           [q("s1", expert_views=[{"expert": NICK, "favours": "a", "why": MARK}]), q("s2")],
+                           after=[verdict("s1"), verdict("s2")])
+chosen = state_of(ctx).get("chosen") or []
+h.test_result("stances: the run parks without an exception", exc is None and res is not None and res.kind == "needs_human", repr((res, exc)))
+h.test_result("stances: exactly one plan_stances call per seated expert",
+              len(stance_calls()) == len(chosen) == 3 and sorted(r["label"].split(":", 1)[1] for r in stance_calls()) == sorted(chosen),
+              repr((chosen, [r["label"] for r in stance_calls()])))
+h.test_result("stances: every stance prompt names every open question",
+              all("s1" in r["prompt"] and "s2" in r["prompt"] for r in stance_calls()))
+h.test_result("stances: isolation, no synthesis expert view reaches a stance prompt",
+              not any(MARK in r["prompt"] for r in stance_calls()))
+h.test_result("stances: each question ends with exactly one view per seat",
+              all(sorted(v.get("expert") for v in final_views(ctx, qid)) == sorted(chosen) for qid in ("s1", "s2")),
+              repr(final_views(ctx, "s1")))
+card = card_of(ctx, "s1")
+h.test_result("stances: the card shows every seat, and no stance sets panel",
+              sorted(e.get("who") for e in card.get("experts") or []) == sorted(chosen) and not card.get("panel"),
+              repr(card.get("experts")))
+h.test_result("stances: the first synthesis view never survives into the card", MARK not in json.dumps(card))
+h.test_result("stances: the stance calls never count toward the rebuttal calls",
+              ((state_of(ctx).get("rebuttal") or {}).get("calls") or 0) == 0 and len(rebuttals()) == 0,
+              repr(state_of(ctx).get("rebuttal")))
+h.test_result("stances: the roster is the bound, so no view is absent for the cap",
+              not any(v.get("absent_reason") == "cap" for qid in ("s1", "s2") for v in final_views(ctx, qid)))
+h.test_result("stances: the pass is journaled with calls, turns and cost",
+              "Stance pass" in journal_of(ctx) and "turns" in journal_of(ctx), journal_of(ctx)[-800:])
+
+# ---- a failed expert is absent, never invented ---------------------------------------------------------------
+ctx, res, exc = stance_run({NICK: {"s1": "a", "s2": "a"}, RACHEL: sentry(RACHEL, mode="api_error", status=404),
+                            TARA: {"s1": "a", "s2": "a"}},
+                           [q("s1"), q("s2")], after=[verdict("s1"), verdict("s2")])
+rv = {v["expert"]: v for qid in ("s1", "s2") for v in final_views(ctx, qid) if v.get("expert") == RACHEL}
+h.test_result("failed expert: absent with code call on every question, favouring nothing",
+              exc is None and all(v.get("stance") == "absent" and v.get("absent_reason") == "call" and not v.get("favours")
+                                  for qid in ("s1", "s2") for v in final_views(ctx, qid) if v.get("expert") == RACHEL)
+              and len([1 for qid in ("s1", "s2") for v in final_views(ctx, qid) if v.get("expert") == RACHEL]) == 2,
+              repr(final_views(ctx, "s1")))
+h.test_result("failed expert: the others' views are live and the absent one does not split a question",
+              not rebuttals() and len(stance_calls()) == 3, repr(len(rebuttals())))
+h.test_result("failed expert: an absent stance view gives a card that is still complete",
+              questions.card_missing(card_of(ctx, "s1")) == [] and not any(c.get("role") == "plan_synthesis" and "repair" in str(c.get("label"))
+                                                                          for c in invocations()) and len(panel_calls()) == 0,
+              repr(questions.card_missing(card_of(ctx, "s1"))))
+h.test_result("failed expert: the absent view has a driver-written why",
+              all(str(v.get("why") or "").strip() for v in final_views(ctx, "s1")))
+
+# ---- a split feeds the rebuttal round, which goes only to experts with a live view ------------------------------
+ctx, res, exc = stance_run({NICK: {"s1": "a"}, RACHEL: {"s1": "a"}, TARA: {"s1": "b"}}, [q("s1")],
+                           extra_calls=split_round("s1"), after=[panel(panel_q("s1")), verdict("s1")])
+h.test_result("split: two stances favouring different options open one rebuttal round",
+              exc is None and len(rebuttals()) == 3 and len(panel_calls()) == 1 and card_of(ctx, "s1").get("panel") is True,
+              repr((exc, len(rebuttals()))))
+h.test_result("split: stance calls and rebuttal calls are counted separately",
+              len(stance_calls()) == 3 and (state_of(ctx).get("rebuttal") or {}).get("calls") == 3,
+              repr(state_of(ctx).get("rebuttal", {}).get("calls")))
+
+ctx, res, exc = stance_run({NICK: {"s1": "a"}, RACHEL: {"s1": "b"}, TARA: sentry(TARA, mode="api_error", status=404)}, [q("s1")],
+                           extra_calls=[rebut(NICK, "s1", "a"), rebut(RACHEL, "s1", "b")],
+                           after=[panel(panel_q("s1", relied=[{"expert": NICK, "part": "argument", "option": "a"},
+                                                              {"expert": RACHEL, "part": "criticism", "option": "a"}])),
+                                  verdict("s1")])
+labels = sorted(r["label"] for r in rebuttals())
+h.test_result("split: the rebuttal calls go only to experts with a live view on the question",
+              exc is None and labels == ["rebuttal:" + NICK, "rebuttal:" + RACHEL], repr((exc, labels)))
+
+# ---- unanimous, against the recommendation, absent and all absent ------------------------------------------------
+ctx, res, exc = stance_run({n: {"s2": "a"} for n in SEATED}, [q("s2", rec="a")], after=[verdict("s2")])
+h.test_result("unanimous: every live stance favouring the recommendation makes no rebuttal call",
+              exc is None and not rebuttals() and not panel_calls(), repr((exc, len(rebuttals()))))
+h.test_result("unanimous: the question still goes to the resolver, and the card is open",
+              len(invocations("resolver", "s2")) == 1 and card_of(ctx, "s2").get("status") == "open",
+              repr(card_of(ctx, "s2").get("status")))
+
+ctx, res, exc = stance_run({n: {"s1": "b"} for n in SEATED}, [q("s1", rec="a")],
+                           extra_calls=[rebut(n, "s1", "b") for n in SEATED],
+                           after=[panel(panel_q("s1", rec="a")), verdict("s1")])
+h.test_result("panel against the recommendation: classified split, so a rebuttal round runs",
+              exc is None and len(rebuttals()) == 3, repr((exc, len(rebuttals()))))
+
+STRAY = [{"question_id": "other", "favours": "a", "why": "STRAY-NOT-FOR-THIS-QUESTION", "criticisms": []}]
+ctx, res, exc = stance_run({NICK: {"s1": "a"}, RACHEL: sentry(RACHEL, {}, extra=STRAY), TARA: sentry(TARA, {}, extra=STRAY)},
+                           [q("s1", rec="a")], after=[verdict("s1")])
+vs = {v["expert"]: v for v in final_views(ctx, "s1")}
+h.test_result("absent views never split: one live view on the recommendation and two no-positions is unanimous",
+              exc is None and not rebuttals() and vs.get(RACHEL, {}).get("absent_reason") == "no-positions"
+              and vs.get(TARA, {}).get("absent_reason") == "no-positions", repr((exc, vs)))
+h.test_result("a stance for a question id not in the round is ignored", "STRAY-NOT-FOR-THIS-QUESTION" not in json.dumps(final_views(ctx, "s1")))
+
+fails = {n: sentry(n, mode="api_error", status=404) for n in SEATED}
+ctx, res, exc = stance_run(fails, [q("s1", rec="a")], after=[verdict("s1")])
+h.test_result("all absent: no rebuttal call, every view absent, and the question still goes to the resolver",
+              exc is None and not rebuttals() and len(final_views(ctx, "s1")) == 3
+              and all(v.get("stance") == "absent" for v in final_views(ctx, "s1"))
+              and len(invocations("resolver", "s1")) == 1, repr((exc, final_views(ctx, "s1"))))
+
+# ---- a second run makes no stance call ---------------------------------------------------------------------------
+script([])
+res2, exc2 = run_catching(ctx)
+h.test_result("re-entry: a run on the same saved state makes 0 plan_stances calls", exc2 is None and not stance_calls(), repr((exc2, len(stance_calls()))))
+
+# ---- dropped criticisms and ignored content -----------------------------------------------------------------------
+ctx2 = make_ctx(stances=True)
+bad = {"question_id": "s1", "favours": "a", "why": "SWHY-bad",
+       "criticisms": [{"option": "a", "problem": "AGAINST-OWN-CHOICE"}, {"option": "zzz", "problem": "AGAINST-NOTHING"}]}
+script([router()] + experts() + [synth_asks(q("s1"))]
+       + [{"role": "plan_stances", "label": "stances:" + NICK, "output": {"stances": [bad]}}, sentry(RACHEL, {"s1": "a"}), sentry(TARA, {"s1": "a"}),
+          verdict("s1")])
+res, exc = run_catching(ctx2)
+nick_view = next((v for v in final_views(ctx2, "s1") if v.get("expert") == NICK), {})
+h.test_result("dropped criticisms: a criticism of the favoured option or of no option is kept on neither side",
+              exc is None and nick_view.get("favours") == "a" and not nick_view.get("criticisms"), repr(nick_view))
+h.test_result("dropped criticisms: the dropped content is journaled",
+              "dropped" in journal_of(ctx2) and NICK in journal_of(ctx2),
+              journal_of(ctx2)[-800:])
+
+# ---- panel flag and needs_human --------------------------------------------------------------------------------------
+ctx, res, exc = stance_run({n: {"s1": "a"} for n in SEATED}, [q("s1", panel=True)], after=[verdict("s1")])
+h.test_result("panel flag: a synthesis question carrying panel true loses it, and stances never set it",
+              exc is None and not card_of(ctx, "s1").get("panel"), repr(card_of(ctx, "s1").get("panel")))
+
+ctx, res, exc = stance_run({NICK: sentry(NICK, {"s1": "a"}, needs_human="REASON-HUMAN-7"), RACHEL: {"s1": "a"}, TARA: {"s1": "a"}},
+                           [q("s1")], after=[verdict("s1")])
+jr = journal_of(ctx)
+h.test_result("needs_human: a journal line says who asks for a human decision, with the reason",
+              "asks for a human decision" in jr and "REASON-HUMAN-7" in jr, jr[-800:])
+h.test_result("needs_human: the reason shows on the card and never sets must_ask",
+              "REASON-HUMAN-7" in md_of(ctx) and not card_of(ctx, "s1").get("must_ask"), md_of(ctx)[-600:])
+
+# ---- the step record gets a Stance pass section --------------------------------------------------------------------------
+ctx, res, exc = stance_run({NICK: {"s1": "a"}, RACHEL: {"s1": "a"}, TARA: sentry(TARA, mode="api_error", status=404)}, [q("s1")],
+                           after=[verdict("s1")])
+parked = exc is None and res is not None and res.kind == "needs_human"
+if parked:
+    questions.apply_reply(ctx, "s1: a")
+script([synth_done(), AUDIT_PASS])
+res, exc = run_catching(ctx) if parked else (None, None)
+stance_section = section(record_text(ctx), "Stance pass") if parked else ""
+low = stance_section.lower()
+h.test_result("report: the step record has a Stance pass section with calls, turns, cost and the absent expert",
+              parked and exc is None and bool(stance_section) and "calls made" in low and "turns" in low and "cost_usd" in low
+              and TARA in stance_section and absent_text("call") in stance_section, stance_section or "(no section)")
+
+# ---- a resume after the rebuttal round returns the same card, absent expert included -------------------------------
+def split_with_absent(ctx_mode):
+    ctx_x = make_ctx(stances=True)
+    relied = [{"expert": NICK, "part": "argument", "option": "a"}, {"expert": RACHEL, "part": "criticism", "option": "a"}]
+    first = [router()] + experts() + [synth_asks(q("s1"))] + [sentry(NICK, {"s1": "a"}), sentry(RACHEL, {"s1": "b"}),
+                                                              sentry(TARA, mode="api_error", status=404)]
+    first += [rebut(NICK, "s1", "a"), rebut(RACHEL, "s1", "b")]
+    if ctx_mode == "killed":
+        script(first + [{"role": "plan_synthesis", "label": "synthesis-panel", "mode": "api_error", "status": 404}])
+        _, e1 = run_catching(ctx_x)
+        script([panel(panel_q("s1", relied=relied)), verdict("s1")])
+    else:
+        script(first + [panel(panel_q("s1", relied=relied)), verdict("s1")])
+    res_x, e2 = run_catching(ctx_x)
+    return ctx_x, e2
+
+
+ctx_a, err_a = split_with_absent("whole")
+ctx_b, err_b = split_with_absent("killed")
+ea, eb = card_of(ctx_a, "s1").get("experts"), card_of(ctx_b, "s1").get("experts")
+h.test_result("resume after rebuttal: the resumed card has the same expert views as an uninterrupted run, absent expert included",
+              err_a is None and err_b is None and ea and ea == eb and any(e.get("stance") == "absent" and e.get("who") == TARA for e in eb or []),
+              repr((err_a, err_b, ea, eb)))
+
 h.summarize_and_exit()
+
