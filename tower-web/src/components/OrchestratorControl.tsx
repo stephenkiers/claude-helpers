@@ -15,11 +15,50 @@ export function OrchestratorControl(props: {
   state: OrchestratorState | undefined;
   onControl: ControlAction;
   busy?: boolean;
+  /**
+   * Manage-page mode: the page owns the path editor and the not-controllable banner, so this
+   * renders only Start/Stop. Start stays disabled until a path is saved and while this Tower
+   * cannot start repos.
+   */
+  bare?: boolean;
 }) {
-  const { repo, state, onControl, busy } = props;
+  const { repo, state, onControl, busy, bare } = props;
   const known = state?.repo_root ?? null;
   const [root, setRoot] = useState(state?.suggested_root ?? "");
   if (!state) return null;
+  if (bare) {
+    const button =
+      "rounded border border-slate-300 px-2 py-1 disabled:opacity-50";
+    if (state.alive) {
+      return (
+        <button
+          type="button"
+          className={button}
+          disabled={busy || state.controllable !== true}
+          onClick={() => onControl("stop")}
+        >
+          Stop orchestrator for {repo}
+        </button>
+      );
+    }
+    const why =
+      state.controllable !== true
+        ? "This Tower cannot start repos; see the banner"
+        : known === null
+          ? "Save a checkout path first"
+          : undefined;
+    return (
+      <button
+        type="button"
+        className={button}
+        title={why}
+        disabled={busy || why !== undefined}
+        onClick={() => onControl("start")}
+      >
+        Start orchestrator for {repo}
+      </button>
+    );
+  }
   if (state.controllable !== true) {
     // An older Tower process (or one without a supervisor) cannot start anything from the page.
     const root = known ?? state.suggested_root ?? "<path to the repo checkout>";

@@ -13,6 +13,7 @@ app routes (no dot in the last segment) get index.html, so a reload on a client 
 """
 from __future__ import annotations
 
+import glob
 import hmac
 import json
 import os
@@ -152,6 +153,7 @@ class TowerApp:
         self.index: Optional[Path] = index if index.is_file() else None
         self.assets = list_assets(self.dist)
         self._view_lock = threading.Lock()
+        self._control_lock = threading.Lock()
         # Set by `up` (cli.py): True unless --live. The page shows a DRY RUN banner when true.
         self.dry_run = True
         # Set by `up`: starts and stops orchestrators from the page. None means the page can only read.
@@ -259,7 +261,8 @@ class TowerApp:
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk, "/api/command": self._command_status}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {"/api/command": self._command, "/api/view": self._view,
-                                                      "/api/orchestrator": self._orchestrator}
+                                                      "/api/orchestrator": self._orchestrator,
+                                                      "/api/repo": self._register_repo}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
         if method == "POST" and path in posts:
@@ -356,8 +359,10 @@ class TowerApp:
             except OSError:
                 control = {}
             paused[repo] = bool(control.get("paused")) if isinstance(control, dict) else False
+            root = control.get("repo_root") if isinstance(control, dict) else None
             orchestrators[repo] = dict(orchestrator.liveness(repo),
-                                       repo_root=control.get("repo_root") if isinstance(control, dict) else None,
+                                       repo_root=root,
+                                       root_exists=Path(root).is_dir() if isinstance(root, str) and root else None,
                                        suggested_root=self._suggest_root(repo),
                                        controllable=self.supervisor is not None)
             try:
@@ -462,12 +467,50 @@ class TowerApp:
 
     @staticmethod
     def _suggest_root(repo: str) -> Optional[str]:
-        """A checkout that probably belongs to ``repo``: ~/Repositories/<repo>/worktrees/main, else ~/Repositories/<repo>."""
-        base = Path.home() / "Repositories" / repo
-        for cand in (base / "worktrees" / "main", base):
+        """A checkout that probably belongs to ``repo``; the first directory found, in this order.
+
+        ~/Repositories/<repo>/worktrees/main, ~/Repositories/<repo>-co/<repo>/worktrees/main,
+        ~/Repositories/*/<repo>/worktrees/main (sorted, first match), then ~/Repositories/<repo>.
+        A worktrees/main checkout beats the bare directory, which is only the repo's container.
+        """
+        base = Path.home() / "Repositories"
+        cands: List[Path] = [base / repo / "worktrees" / "main", base / ("%s-co" % repo) / repo / "worktrees" / "main"]
+        try:
+            cands.extend(sorted(base.glob("*/%s/worktrees/main" % glob.escape(repo))))
+        except OSError:
+            pass
+        cands.append(base / repo)
+        for cand in cands:
             if cand.is_dir():
                 return str(cand)
         return None
+
+    def _register_repo(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Record a repo's checkout path in its control.json. Starts nothing; refused while it runs."""
+        repo = data.get("repo")
+        if not isinstance(repo, str) or not self._valid_name(repo):
+            raise ApiError(400, "invalid repo")
+        root = data.get("repo_root")
+        if not isinstance(root, str) or not root.strip():
+            raise ApiError(400, "repo_root must be a non-empty string")
+        root = os.path.expanduser(root.strip())
+        if not os.path.isabs(root):
+            raise ApiError(400, "repo_root must be an absolute path: %s" % _one_line(root))
+        if not os.path.isdir(root):
+            raise ApiError(400, "repo_root is not a directory: %s" % _one_line(root))
+        with self._control_lock:
+            if orchestrator.liveness(repo)["alive"]:
+                raise ApiError(409, "stop the orchestrator before changing its path")
+            path = self.home / repo / "control.json"
+            try:
+                current = read_json(path, default={})
+            except OSError:
+                current = {}
+            doc = dict(current) if isinstance(current, dict) else {}
+            doc["repo_root"] = root
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, doc)
+        return {"ok": True, "repo": repo, "repo_root": root}
 
     def _orchestrator(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Start or stop one repo's orchestrator. A repo Tower has not seen needs ``repo_root`` once."""

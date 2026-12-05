@@ -104,6 +104,7 @@ class FakeServer:
         self.served = threading.Event()
         self.stop = threading.Event()
         self.shut = False
+        self.shut_before_serving = False
         self.closed = False
 
     def serve_forever(self) -> None:
@@ -111,6 +112,8 @@ class FakeServer:
         self.stop.wait(10)  # bounded so a CLI that forgets shutdown() cannot hang the suite
 
     def shutdown(self) -> None:
+        # Like socketserver, shutdown() before serve_forever() ever ran would block forever.
+        self.shut_before_serving = not self.served.is_set()
         self.shut = True
         self.stop.set()
 
@@ -289,12 +292,16 @@ def lock_held() -> None:
     holder = Orchestrator("delta", root, Gateway(dry_run=True), {})
     holder.acquire()
     try:
+        maker = ServerMaker()
         code, out, err = run(up_args("--repo", "delta", "--repo-root", root),
-                             make_server=ServerMaker(), gateway_factory=GatewayMaker(Recorder()))
+                             make_server=maker, gateway_factory=GatewayMaker(Recorder()))
     finally:
         holder.release()
     h.test_result("up exits 1 with one line naming the repo when its orchestrator lock is held",
                   code == 1 and one_line(err) and "delta" in err, repr((code, err)))
+    srv = maker.servers[0]
+    h.test_result("a refused lock never calls shutdown() on a server that was not serving (it would hang)",
+                  not srv.shut and srv.closed, repr((srv.shut, srv.closed)))
 
 
 # ---- acceptance 2: add writes a command, not tickets.json ------------------------------------------

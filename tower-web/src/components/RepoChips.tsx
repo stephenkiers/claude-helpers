@@ -1,6 +1,6 @@
+import { Link } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import type { OrchestratorState } from "../types";
-import { OrchestratorControl } from "./OrchestratorControl";
 
 /** Orchestrator health for one repo as a short phrase, or null when it is healthy or unknown. */
 function orchestratorNote(state: OrchestratorState | undefined): string | null {
@@ -46,11 +46,7 @@ export function RepoChips(props: {
   onToggleShown: (repo: string, shown: boolean) => void;
   onTogglePause: (repo: string, paused: boolean) => void;
   /** Start or stop a repo's orchestrator; omitted when the page cannot. */
-  onControl?: (
-    repo: string,
-    action: "start" | "stop",
-    repoRoot?: string,
-  ) => void;
+  onControl?: (repo: string, action: "start" | "stop") => void;
 }) {
   const {
     repos,
@@ -89,7 +85,8 @@ export function RepoChips(props: {
       {repos.map((repo) => {
         const shown = view.repos[repo]?.shown !== false;
         const isPaused = paused[repo] === true;
-        const note = orchestratorNote(orchestrators?.[repo]);
+        const orch = orchestrators?.[repo];
+        const note = orchestratorNote(orch);
         return (
           <div
             key={repo}
@@ -149,18 +146,33 @@ export function RepoChips(props: {
                     ? `Resume launches for ${repo}`
                     : `Pause new launches for ${repo}`}
                 </button>
-                {onControl && (
-                  <OrchestratorControl
-                    repo={repo}
-                    state={orchestrators?.[repo]}
-                    onControl={(action, root) => onControl(repo, action, root)}
-                  />
+                {onControl && orch?.repo_root && orch.controllable === true && (
+                  <button
+                    type="button"
+                    className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                    onClick={() =>
+                      onControl(repo, orch.alive ? "stop" : "start")
+                    }
+                  >
+                    {orch.alive
+                      ? `Stop orchestrator for ${repo}`
+                      : `Start orchestrator for ${repo}`}
+                  </button>
                 )}
-                {note && (
-                  <p className="px-2 text-xs text-slate-500">
-                    {note}. See the notice on Needs you for how to start it.
-                  </p>
-                )}
+                <Link
+                  to="/orchestrators"
+                  hash={repo}
+                  className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                  onClick={() =>
+                    root.current
+                      ?.querySelectorAll("details[open]")
+                      .forEach((d) => {
+                        d.removeAttribute("open");
+                      })
+                  }
+                >
+                  Open {repo} orchestrator
+                </Link>
               </div>
             </details>
           </div>

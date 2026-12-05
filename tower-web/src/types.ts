@@ -136,6 +136,8 @@ export interface OrchestratorState {
   repo_root?: string | null;
   /** A likely checkout when none is known yet. */
   suggested_root?: string | null;
+  /** Whether repo_root is an existing directory; null when no root is recorded. */
+  root_exists?: boolean | null;
   /** True when this Tower process can start and stop the orchestrator from the page. */
   controllable?: boolean;
 }
