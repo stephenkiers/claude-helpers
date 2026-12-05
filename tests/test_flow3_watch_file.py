@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """The shared watch file: every flow event touches watch.json, and a broken file never stops a flow."""
+import contextlib
+import fcntl
+import io
 import os
 import sys
 import tempfile
@@ -73,5 +76,35 @@ bad.event("call")
 healed = watch.read_entry(REPO, bad.name)
 h.test_result("the next touch overwrites a corrupt watch.json",
               healed is not None and healed["kind"] == "call", str(healed))
+
+# ---- T3: a touch that cannot get the watch lock gives up without raising -----------------------------
+os.environ["FLOW3_HOME"] = str(TMP / "home3")
+held = FlowDir.create(REPO, 4, "Fourth", TMP)
+lock_file = watch_file().with_name("watch.json.lock")
+lock_file.parent.mkdir(parents=True, exist_ok=True)
+holder = open(lock_file, "a+")
+fcntl.flock(holder, fcntl.LOCK_EX)  # another writer holds the watch lock for the whole touch
+saved_wait = watch.LOCK_WAIT_SECS
+watch.LOCK_WAIT_SECS = 0.2  # keep the retry window short for the test
+err = io.StringIO()
+raised = None
+started = time.monotonic()
+try:
+    with contextlib.redirect_stderr(err):
+        watch.touch(REPO, held.name, 4, "call", "plan", "running")
+except Exception as exc:  # noqa: BLE001
+    raised = exc
+finally:
+    watch.LOCK_WAIT_SECS = saved_wait
+    fcntl.flock(holder, fcntl.LOCK_UN)
+    holder.close()
+elapsed = time.monotonic() - started
+h.test_result("touch does not raise when the watch lock stays held past LOCK_WAIT_SECS",
+              raised is None, repr(raised))
+h.test_result("touch gives up after about LOCK_WAIT_SECS instead of blocking",
+              elapsed < 5.0, "%.2fs" % elapsed)
+h.test_result("a dropped touch writes no entry", watch.read_entry(REPO, held.name) is None)
+h.test_result("a dropped touch prints one stderr line saying why",
+              err.getvalue().count("\n") == 1 and "watch lock held" in err.getvalue(), repr(err.getvalue()))
 
 h.summarize_and_exit()
