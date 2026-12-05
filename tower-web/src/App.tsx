@@ -13,7 +13,6 @@ import {
   Outlet,
   RouterProvider,
   useParams,
-  useRouterState,
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -32,6 +31,7 @@ import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
 import { NeedsYou } from "./routes/NeedsYou";
+import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
 
 const queryClient = new QueryClient();
@@ -74,9 +74,6 @@ function Layout() {
     onSuccess: refresh,
   });
   const data = snap.data;
-  const onBoard = useRouterState({
-    select: (s) => s.location.pathname === "/board",
-  });
   const [permission, setPermission] = useState(notificationPermission);
   const notifier = useRef(createNotifier());
   useEffect(() => {
@@ -84,20 +81,52 @@ function Layout() {
   }, [data]);
   return (
     <div className="space-y-4 p-6">
-      <div className="mx-auto max-w-4xl space-y-4">
-        {data?.dry_run === true && (
-          <div
-            role="status"
-            className="rounded bg-amber-300 px-3 py-2 text-center font-bold"
+      {data?.dry_run === true && (
+        <div
+          role="status"
+          className="rounded bg-amber-300 px-3 py-2 text-center font-bold"
+        >
+          DRY RUN: commands are recorded but nothing is executed
+        </div>
+      )}
+      <div data-testid="top-bar" className="flex items-start gap-3">
+        <Link
+          to="/orchestrators"
+          aria-label="Manage orchestrators"
+          title="Manage orchestrators"
+          className="shrink-0 rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            className="h-5 w-5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           >
-            DRY RUN: commands are recorded but nothing is executed
-          </div>
-        )}
-        <h1 className="text-xl font-semibold">Tower</h1>
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+          </svg>
+        </Link>
+        <div className="min-w-0 flex-1">
+          {data && (
+            <RepoChips
+              repos={data.repos}
+              view={data.view}
+              paused={data.paused ?? {}}
+              orchestrators={data.orchestrators}
+              onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
+              onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
+              onControl={(repo, action) => control.mutate({ repo, action })}
+            />
+          )}
+        </div>
         {permission === "default" && (
           <button
             type="button"
-            className="rounded border border-slate-400 px-3 py-1 text-sm"
+            className="shrink-0 rounded border border-slate-400 px-3 py-1 text-sm"
             onClick={async () =>
               setPermission(await requestNotificationPermission())
             }
@@ -105,19 +134,8 @@ function Layout() {
             Enable notifications
           </button>
         )}
-        {data && (
-          <RepoChips
-            repos={data.repos}
-            view={data.view}
-            paused={data.paused ?? {}}
-            orchestrators={data.orchestrators}
-            onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
-            onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
-            onControl={(repo, action, repoRoot) =>
-              control.mutate({ repo, action, repoRoot })
-            }
-          />
-        )}
+      </div>
+      <div className="space-y-4">
         {shown.isError && (
           <p role="alert" className="text-sm text-red-700">
             Could not change what Needs you shows: {shown.error.message}
@@ -149,7 +167,7 @@ function Layout() {
           ))}
         </nav>
       </div>
-      <div className={onBoard ? "w-full" : "mx-auto max-w-4xl"}>
+      <div>
         {snap.isError && <p className="text-red-700">{snap.error.message}</p>}
         <Outlet />
       </div>
@@ -195,6 +213,11 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: "/disk",
     component: Disk,
+  }),
+  createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/orchestrators",
+    component: Orchestrators,
   }),
 ]);
 

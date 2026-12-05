@@ -109,6 +109,20 @@ build. Its `deny` rules are advisory: they match command prefixes, and forms suc
 control is the sandbox (`allowUnsandboxedCommands: false`). Do not reuse the file without the
 sandbox, and do not read its deny list as a guarantee.
 
+## Manage orchestrators
+
+The gear at the start of the top bar opens `/orchestrators`, one card per repo side by side (the row
+scrolls sideways). Each card shows whether the orchestrator is running, stopped or errored, its last
+tick and last error, whether launches are paused, and how many live flows and open commands it has.
+From the card you start and stop it, pause and resume launches, show or hide the repo, and edit its
+checkout path (`POST /api/repo`, which writes `repo_root` into `control.json` and starts nothing). A
+path that no longer exists is flagged. The path can't be edited while the orchestrator runs, because
+the running orchestrator keeps the old path in memory: stop it first. **Add repo** registers a repo by
+name and path, even one flow3 has never run. When this Tower was started without start/stop support,
+the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
+actions (hide/show, pause/resume, start/stop once the path is known) and an **Open orchestrator** link
+to that repo's card. Hide is the only way to remove a repo for now.
+
 ## The tabs
 
 - **Needs you.** Every question card, merge gate and stop across the shown repos, ordered by

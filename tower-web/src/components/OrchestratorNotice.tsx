@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { controlOrchestrator } from "../api";
 import type { OrchestratorState } from "../types";
@@ -67,12 +68,20 @@ export function OrchestratorNotice(props: {
       <div className="space-y-2 py-2">
         {down && (
           <>
-            <OrchestratorControl
-              repo={repo}
-              state={state}
-              busy={control.isPending}
-              onControl={(action, root) => control.mutate({ action, root })}
-            />
+            {state.repo_root ? (
+              <OrchestratorControl
+                repo={repo}
+                state={state}
+                busy={control.isPending}
+                onControl={(action, root) => control.mutate({ action, root })}
+              />
+            ) : (
+              <p>
+                <Link to="/orchestrators" hash={repo} className="underline">
+                  Set up {repo} on the Orchestrators page
+                </Link>
+              </p>
+            )}
             {control.isError && (
               <p role="alert" className="text-xs text-red-700">
                 {control.error.message}

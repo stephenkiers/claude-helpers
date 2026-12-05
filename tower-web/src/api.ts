@@ -111,6 +111,17 @@ export function controlOrchestrator(
   });
 }
 
+/** Register a repo and its checkout path (POST /api/repo). Starts nothing; refused while it runs. */
+export function registerRepo(
+  repo: string,
+  repoRoot: string,
+): Promise<{ ok: boolean; repo: string; repo_root: string }> {
+  return post<{ ok: boolean; repo: string; repo_root: string }>("/api/repo", {
+    repo,
+    repo_root: repoRoot,
+  });
+}
+
 export function getTimeline(
   repo: string,
   flow: string,

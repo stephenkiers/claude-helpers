@@ -88,6 +88,7 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
         server = maker(args.port)
     except OSError as exc:
         raise _UsageError("cannot listen on port %d: %s" % (args.port, exc)) from None
+    serve_started = False
     try:
         gateway = factory(dry_run)
         orchs = [Orchestrator(name, root, gateway, {}) for name, root in pairs]
@@ -127,6 +128,7 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
             pass
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
+        serve_started = True
         for t in threads:
             t.start()
         port = server.server_address[1]
@@ -151,7 +153,9 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
         return 1 if errors else 0
     finally:
         try:
-            server.shutdown()
+            # shutdown() blocks forever unless serve_forever() was started.
+            if serve_started:
+                server.shutdown()
         finally:
             server.server_close()
 

@@ -50,6 +50,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TOKEN_KEY } from "../api";
+import { renderInRouter } from "../test-router";
 import type { NeedsEntry, QuestionCard, Snapshot } from "../types";
 import { NeedsYou } from "./NeedsYou";
 
@@ -358,8 +359,8 @@ test("a refused merge command shows the error and offers the buttons again", asy
   expect(t.getByRole("button", { name: "Stop" })).toBeEnabled();
 });
 
-test("a down orchestrator shows one folded notice with the start command", () => {
-  render(
+test("a down orchestrator shows one folded notice with the start command", async () => {
+  await renderInRouter(
     ui(
       snap([entry(), entry({ issue: 13 })], {
         orchestrators: {
@@ -374,6 +375,54 @@ test("a down orchestrator shows one folded notice with the start command", () =>
   expect(notice).toHaveTextContent("python3 -m scripts.tower up --live");
   expect(notice).toHaveTextContent(/lock held/);
   expect(notice).not.toHaveAttribute("open");
+});
+
+test("the notice links to the Orchestrators page when the path is unknown", async () => {
+  await renderInRouter(
+    ui(
+      snap([entry()], {
+        orchestrators: {
+          alpha: {
+            alive: false,
+            last_tick: null,
+            last_error: null,
+            repo_root: null,
+            controllable: true,
+          },
+        },
+      }),
+    ),
+  );
+  expect(
+    screen.getByRole("link", {
+      name: "Set up alpha on the Orchestrators page",
+    }),
+  ).toHaveAttribute("href", "/orchestrators#alpha");
+  expect(
+    screen.queryByRole("button", { name: "Start orchestrator for alpha" }),
+  ).toBeNull();
+});
+
+test("the notice keeps one-click Start when the path is known", async () => {
+  await renderInRouter(
+    ui(
+      snap([entry()], {
+        orchestrators: {
+          alpha: {
+            alive: false,
+            last_tick: null,
+            last_error: null,
+            repo_root: "/r/alpha",
+            controllable: true,
+          },
+        },
+      }),
+    ),
+  );
+  expect(
+    screen.getByRole("button", { name: "Start orchestrator for alpha" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /Set up alpha/ })).toBeNull();
 });
 
 test("cards the receipt reports as still open stay on screen", async () => {
