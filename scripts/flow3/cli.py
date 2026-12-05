@@ -9,7 +9,9 @@ directory (or `--repo-root`), else the only flow with that number.
 """
 
 import argparse
+import contextlib
 import json
+import os
 import re
 import shlex
 import sys
@@ -18,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
-from scripts.flow3 import principles, questions
+from scripts.flow3 import principles, questions, tickets
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
 from scripts.flow3.gitops import GitError
@@ -42,6 +44,42 @@ class CliError(Exception):
 def _default_ctx(flow: FlowDir) -> Any:
     from scripts.flow3 import context  # lazy: the context pulls in the provider and repo config
     return context.build(flow)
+
+
+@contextlib.contextmanager
+def _flow_priority(flow: FlowDir) -> Any:
+    """Set FLOW3_PRIORITY from the ticket registry row, or use the env value if set."""
+    before = os.environ.get("FLOW3_PRIORITY")
+    repo = str(flow.get("repo"))
+    issue = int(flow.get("issue"))
+
+    # Decide what priority to use
+    if before and before.strip():
+        # Env is set and non-blank: use it
+        priority_to_use = before
+    else:
+        # Env is not set or blank: look up priority from the registry
+        lookup_failed = False
+        try:
+            priority_to_use = tickets.priority_of(repo, issue)
+        except Exception:
+            lookup_failed = True
+
+        # If lookup failed, leave the environment untouched
+        if lookup_failed:
+            yield
+            return
+
+    # Set the priority
+    os.environ["FLOW3_PRIORITY"] = priority_to_use
+    try:
+        yield
+    finally:
+        # Restore
+        if before is None:
+            os.environ.pop("FLOW3_PRIORITY", None)
+        else:
+            os.environ["FLOW3_PRIORITY"] = before
 
 
 # -- parser ----------------------------------------------------------------------------------
@@ -248,12 +286,13 @@ def _detach(flow: FlowDir, args: List[str]) -> int:
 
 def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engine.StageFn],
            build_ctx: BuildCtx) -> int:
-    if detach:
-        extra = [event.kind]
-        if event.kind == "merge_decision":
-            extra += ["--decision", event.decision, "--notes", event.notes]
-        return _detach(flow, extra)
-    return _run(flow, event, stages, build_ctx)
+    with _flow_priority(flow):
+        if detach:
+            extra = [event.kind]
+            if event.kind == "merge_decision":
+                extra += ["--decision", event.decision, "--notes", event.notes]
+            return _detach(flow, extra)
+        return _run(flow, event, stages, build_ctx)
 
 
 # -- commands --------------------------------------------------------------------------------
@@ -793,7 +832,8 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         event = Event("merge_decision", decision=args.decision, notes=args.notes)
     else:
         event = Event(args.event)
-    return _run(flow, event, stages, build_ctx)
+    with _flow_priority(flow):
+        return _run(flow, event, stages, build_ctx)
 
 
 def main(argv: Optional[List[str]] = None,
