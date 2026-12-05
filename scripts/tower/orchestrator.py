@@ -11,8 +11,11 @@ command left running by a crash is finished as an interrupted error on the next 
 never replayed. Commands that call flow3 get ``receipts/<command id>.json``.
 
 Liveness: while it holds the lock the orchestrator keeps ``<repo>/orchestrator.json``
-(``pid``, ``running``, ``last_tick``, ``last_error``). ``liveness(repo)`` reads it; the API refuses
-commands for a repo with no live orchestrator.
+(``pid``, ``running``, ``last_tick``, ``last_error``, ``last_tick_ms``, ``last_read_ms``, ``poll_secs``).
+``liveness(repo)`` reads it; the API refuses commands for a repo with no live orchestrator.
+
+Timings: ``run_forever`` appends one ``tick`` record per tick (even a tick that raises) to
+``<repo>/timings.jsonl`` via ``timings.record``. A direct ``tick`` call writes no timing record.
 
 Launches: a dry-run launch leaves the ticket queued. A failed launch is retried with backoff and the
 ticket becomes ``launch_failed`` after ``tickets.MAX_LAUNCH_ATTEMPTS``; a launched ticket that shows
@@ -41,7 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from . import commands, precedents, reader, tickets, timeline
+from . import commands, precedents, reader, tickets, timeline, timings
 from .paths import repo_dir
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .util import exc_line, one_line, parse_iso
@@ -155,6 +158,8 @@ class Orchestrator:
         self.cfg: dict[str, Any] = dict(cfg or {})
         self._lock: Optional[contextlib.ExitStack] = None
         self._flows: list[dict[str, Any]] = []
+        self.last_read_ms: Optional[float] = None
+        self.last_flow_count: Optional[int] = None
 
     # ---- the one-per-repo lock ----------------------------------------------------------------------
     def acquire(self) -> None:
@@ -414,8 +419,15 @@ class Orchestrator:
 
     def tick(self, now: datetime) -> dict[str, Any]:
         """One pass: timeline, commands, done tickets, launches. See the module docstring."""
+        self.last_read_ms = None
+        self.last_flow_count = None
+        read_total = 0.0
+
+        t0 = timings.clock()
         snap = reader.snapshot(self.repo)
+        read_total += timings.clock() - t0
         flows = [f for f in snap.get("flows") or [] if isinstance(f, dict)]
+        self.last_flow_count = len(flows)
         self._flows = flows
         timeline.observe(self.repo, [f for f in flows if f.get("status") != "unreadable"], now)
 
@@ -423,7 +435,11 @@ class Orchestrator:
         consumed = self._consume()
 
         # Commands may have changed nothing on disk in flow3, but re-read so done/launch see fresh state.
-        flows = [f for f in reader.snapshot(self.repo).get("flows") or []
+        t1 = timings.clock()
+        second = reader.snapshot(self.repo).get("flows") or []
+        read_total += timings.clock() - t1
+        self.last_read_ms = timings.elapsed_ms(0.0, read_total)
+        flows = [f for f in second
                  if isinstance(f, dict) and f.get("status") != "unreadable"]
         self._flows = flows
         by_issue: dict[int, list[dict[str, Any]]] = {}
@@ -488,6 +504,7 @@ class Orchestrator:
         try:
             n = 0
             while (max_ticks is None or n < max_ticks) and not (stop is not None and stop.is_set()):
+                start = timings.clock()
                 try:
                     self.tick(datetime.now(timezone.utc))
                 except Exception as exc:
@@ -496,6 +513,13 @@ class Orchestrator:
                     with contextlib.suppress(Exception):
                         self._write_status(last_error=one_line(msg),
                                            last_error_at=datetime.now(timezone.utc).isoformat())
+                finally:
+                    ms = timings.elapsed_ms(start, timings.clock())
+                    timings.record(self.repo, timings.KIND_TICK, ms, self.last_flow_count,
+                                   read_ms=self.last_read_ms)
+                    with contextlib.suppress(Exception):
+                        self._write_status(last_tick_ms=ms, last_read_ms=self.last_read_ms,
+                                           poll_secs=poll_secs)
                 n += 1
                 if max_ticks is not None and n >= max_ticks:
                     break
