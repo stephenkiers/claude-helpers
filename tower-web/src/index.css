@@ -9,6 +9,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     /* muted text and borders, tuned to read on #111 */
+    --color-slate-50: #1c1c1c;
     --color-slate-100: #555;
     --color-slate-200: #5c5c5c;
     --color-slate-300: #777;

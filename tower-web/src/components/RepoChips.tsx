@@ -80,10 +80,10 @@ export function RepoChips(props: {
                 ▾
               </span>
             </summary>
-            <div className="absolute left-0 z-10 mt-1 w-72 space-y-2 rounded border border-slate-300 bg-white p-2 text-sm text-slate-900 shadow dark:bg-slate-900 dark:text-slate-100">
+            <div className="absolute left-0 z-10 mt-1 w-72 space-y-2 rounded border border-slate-300 bg-white p-2 text-sm text-slate-700 shadow">
               <button
                 type="button"
-                className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
                 title="Hidden repos are left off the Board and Needs you, except urgent items"
                 onClick={() => onToggleShown(repo, !shown)}
               >
@@ -93,7 +93,7 @@ export function RepoChips(props: {
               </button>
               <button
                 type="button"
-                className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
                 title="Running flows continue; pausing only stops new launches"
                 onClick={() => onTogglePause(repo, !isPaused)}
               >
