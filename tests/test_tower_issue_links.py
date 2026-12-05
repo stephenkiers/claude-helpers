@@ -15,8 +15,8 @@ import os
 import sys
 import tempfile
 import time
+import subprocess
 from pathlib import Path
-from subprocess import run
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -123,7 +123,6 @@ home9.mkdir()
 (home9 / "acme.widgets.flow.yaml").write_text("")
 
 # Monitor subprocess calls
-import subprocess
 original_run = subprocess.run
 call_count = [0]
 

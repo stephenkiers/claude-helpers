@@ -529,7 +529,7 @@ s, _, _ = call("POST", "/api/view", None, {"repo": "beta", "shown": False})
 s, _, _ = call("POST", "/api/view", None, {"repo": "beta", "color": "blue"})
 view_data = json.loads((TOWER / "view.json").read_text())
 h.test_result("color='blue' post leaves shown=False unchanged",
-              view_data.get("repos", {}).get("beta", {}).get("shown") == False)
+              view_data.get("repos", {}).get("beta", {}).get("shown") is False)
 
 s, _, _ = call("POST", "/api/view", None, {"repo": "alpha", "shown": True})
 view_data = json.loads((TOWER / "view.json").read_text())
