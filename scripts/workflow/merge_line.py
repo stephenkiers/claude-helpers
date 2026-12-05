@@ -31,8 +31,8 @@ from .git import abs_git_common_dir
 POLL_SLEEP_INTERVAL = 1.0  # Poll for lower tickets and PR convergence once per second
 HELD_ENV = "CLAUDE_MERGE_LINE_HELD"  # Set to the held state_dir while a process holds the line
 
-# Lowercase only. record_base_verified lowercases input before matching, so uppercase input is
-# accepted and marker files are always lowercase. (git.py has its own _FULL_SHA_RE for pr_merge_squash.)
+# record_base_verified lowercases input before matching, so uppercase input is accepted and marker
+# files are always lowercase. (git.py has its own _FULL_SHA_RE for pr_merge_squash.)
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -363,10 +363,9 @@ def wait_turn(
         return merge_lock_fd
 
     # Now block on merge.lock
-    # BaseException, not OSError: close the merge.lock fd on KeyboardInterrupt or any other raise
-    # too, then re-raise (see test 13e).
     try:
         fcntl.flock(merge_lock_fd, fcntl.LOCK_EX)
+    # BaseException, not OSError: close the merge.lock fd on KeyboardInterrupt or any other raise too, then re-raise (see test 13e).
     except BaseException:
         os.close(merge_lock_fd)
         raise
