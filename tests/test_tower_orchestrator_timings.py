@@ -35,7 +35,7 @@ NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 h = Harness("Tower orchestrator timings")
 
 try:
-    from scripts.tower import orchestrator, timings  # noqa: E402
+    from scripts.tower import timings  # noqa: E402
     from scripts.tower.orchestrator import Orchestrator  # noqa: E402
 except Exception as exc:  # expected before the implementation exists
     h.test_result("scripts.tower.timings imports", False, repr(exc))

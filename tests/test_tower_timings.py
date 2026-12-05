@@ -51,7 +51,7 @@ def log_file(repo: str) -> Path:
 def write_lines(repo: str, lines: list) -> None:
     p = log_file(repo)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("".join(l + "\n" for l in lines))
+    p.write_text("".join(ln + "\n" for ln in lines))
 
 
 def row(kind: str, ms: Any, read_ms: Any = None, flows: int = 3) -> str:
@@ -86,7 +86,7 @@ def t_record_appends_in_order() -> bool:
     repo = new_repo()
     timings.record(repo, "tick", 1.0, 1, read_ms=0.5)
     timings.record(repo, "snapshot", 2.0, 2)
-    rows = [json.loads(l) for l in log_file(repo).read_text().splitlines()]
+    rows = [json.loads(ln) for ln in log_file(repo).read_text().splitlines()]
     return [(r["kind"], r["ms"]) for r in rows] == [("tick", 1.0), ("snapshot", 2.0)]
 
 
