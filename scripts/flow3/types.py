@@ -7,7 +7,7 @@ the driver's own vocabulary: calls, checks, failures, stops, stage results, and 
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
 # The stages a flow moves through, in order. "merge_gate" is the human gate; "done" is terminal.
 STAGES: Tuple[str, ...] = (
@@ -58,10 +58,14 @@ class FlowStop(Exception):
     """
     A hard stop. It cannot be constructed without a known class and a non-empty reason, so a stop with
     no recorded reason cannot exist (PLAN.md section 5).
+
+    `resumable` is set by the code that raises the stop, never read from the text. It is True only when
+    the stop is about the run (a usage limit, the budget, a killed process, the environment), so a resume
+    can succeed without changing the call. Every other stop is about one call: a resume would repeat it.
     """
 
     def __init__(self, cls: str, reason: str, evidence: Optional[str] = None,
-                 tried: Optional[List[str]] = None) -> None:
+                 tried: Optional[List[str]] = None, resumable: bool = False) -> None:
         if cls not in STOP_CLASSES:
             raise ValueError(f"unknown stop class: {cls!r}")
         if not isinstance(reason, str) or not reason.strip():
@@ -71,6 +75,51 @@ class FlowStop(Exception):
         self.reason = reason.strip()
         self.evidence = evidence
         self.tried: List[str] = list(tried or [])
+        self.resumable = bool(resumable)
+        # Set by heal.call: what the stopped call used before it stopped.
+        self.turns = 0
+        self.cost_usd = 0.0
+
+
+# Why an expert did not answer a rebuttal round. plan.py stores one of these codes on the round; the card and
+# the plan report show the plain words in ABSENT_TEXT. The codes are the only contract between the two modules.
+AbsentCode = Literal["cap", "roster", "prompt", "call", "no-positions", "no-output"]
+ABSENT_CAP: AbsentCode = "cap"  # the rebuttal call cap was reached; no call was made (a skip)
+ABSENT_ROSTER: AbsentCode = "roster"  # the expert is not in the plan roster; no call was made (a skip)
+ABSENT_PROMPT: AbsentCode = "prompt"  # the request could not be built; no call was made (a skip)
+ABSENT_CALL: AbsentCode = "call"  # the call stopped or raised; no reply was received
+ABSENT_NO_POSITIONS: AbsentCode = "no-positions"  # a reply came back with no usable position
+ABSENT_NO_OUTPUT: AbsentCode = "no-output"  # a reply came back with no usable output
+# The codes for an expert that was never called. Only these are skips.
+ABSENT_SKIPS: FrozenSet[AbsentCode] = frozenset({ABSENT_CAP, ABSENT_ROSTER, ABSENT_PROMPT})
+ABSENT_UNKNOWN_TEXT = "its reply could not be used"
+ABSENT_TEXT: Dict[AbsentCode, str] = {
+    ABSENT_CAP: "the call limit was reached",
+    ABSENT_ROSTER: "it was not on this plan's panel",
+    ABSENT_PROMPT: "its request could not be prepared",
+    ABSENT_CALL: "its call failed, so no reply was received",
+    ABSENT_NO_POSITIONS: "its reply held no usable position",
+    ABSENT_NO_OUTPUT: "its reply held no usable output",
+}
+ABSENT_CODES: FrozenSet[AbsentCode] = frozenset(ABSENT_TEXT)
+
+
+def absent_code(value: object) -> Optional[AbsentCode]:
+    """The absence code `value` is (exactly one of ABSENT_CODES), or None for anything else."""
+    for code in ABSENT_CODES:
+        if value == code:
+            return code
+    return None
+
+
+def absent_text(code: object) -> str:
+    """The plain words for an absence code: "" for no code, and the reply wording for a code it does not know."""
+    if not code:
+        return ""
+    known = absent_code(code)
+    if known is None:
+        return ABSENT_UNKNOWN_TEXT
+    return ABSENT_TEXT[known]
 
 
 @dataclass(frozen=True)

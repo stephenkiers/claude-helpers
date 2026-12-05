@@ -724,5 +724,80 @@ h.test_result("F5: at trust low an incomplete worker detail question is repaired
               "err=%r repairs=%d" % (err_wl, len(seen_wl)))
 
 
+# ---- rebuttal-round cards: _panel_missing relied_on checks, _render_card, _round_summary ----
+
+def panel_card(**over):
+    c = {"panel": True, "outcome": "The helper is reused.", "open_point": "Whether the helper grows.",
+         "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
+         "reasoning": {"why_this": "Ada's argument decided it.", "would_change_if": "the helper grows",
+                       "dissent": "Bob still thinks B is safer.",
+                       "relied_on": [{"expert": "Ada", "part": "argument", "option": "a"},
+                                     {"expert": "Bob", "part": "criticism", "option": "a"}]},
+         "experts": [{"who": "Ada", "favours": "a", "why": "simpler", "stance": "hold",
+                      "criticisms": [{"option": "b", "problem": "adds a file"}], "reply": "B is not safer."},
+                     {"who": "Bob", "favours": "b", "why": "safer", "stance": "hold",
+                      "criticisms": [{"option": "a", "problem": "couples modules"}]}]}
+    c.update(over)
+    return c
+
+
+def panel_mut(mutate):
+    c = panel_card()
+    mutate(c)
+    return questions._panel_missing(c)
+
+
+h.test_result("a complete rebuttal card has nothing missing", questions._panel_missing(panel_card()) == [],
+              repr(questions._panel_missing(panel_card())))
+h.test_result("relied_on naming an option not on the card is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"]["relied_on"][0].update(option="zz")))
+h.test_result("relied_on naming an unknown expert is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"]["relied_on"][0].update(expert="Zed")))
+h.test_result("relied_on citing an argument with an empty why is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][0].update(why="")))
+h.test_result("relied_on citing a criticism the expert did not make is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][1].update(criticisms=[])))
+h.test_result("relied_on citing a criticism with an empty problem is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][1]["criticisms"][0].update(problem=" ")))
+
+
+def cite_reply(c, with_reply):
+    c["reasoning"]["relied_on"][0] = {"expert": "Ada", "part": "reply", "option": ""}
+    if not with_reply:
+        c["experts"][0].pop("reply")
+
+
+h.test_result("relied_on citing a reply that is not there is missing",
+              "relied_on" in panel_mut(lambda c: cite_reply(c, False)))
+h.test_result("relied_on citing a reply that is there is accepted",
+              "relied_on" not in panel_mut(lambda c: cite_reply(c, True)))
+h.test_result("relied_on with no citation at all is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"].update(relied_on=[])))
+
+# _render_card: an absent expert gets its own line, with or without a stated reason.
+TICKET = {"issue": 5, "title": "T", "purpose": "P", "stage": "plan"}
+absent_card = {"id": "p1", "kind": "architecture", "ticket": TICKET, "decision": "D?", "why": "W",
+               "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
+               "reversible": True, "panel": True, "before": {}, "recommended": "a", "while_waiting": "ww",
+               "experts": [{"who": "Ada", "favours": "a", "why": "simpler", "stance": "absent", "absent_reason": "call"},
+                           {"who": "Bob", "favours": "b", "why": "safer", "stance": "absent"}]}
+text = "\n".join(questions._render_card(absent_card))
+h.test_result("an absent expert with a reason gets the reason on its line",
+              "- Ada favours `a` (did not answer the rebuttal round): simpler" in text
+              and "Did not answer the rebuttal round (its call failed, so no reply was received), so no criticisms are recorded" in text
+              and "(call)" not in text, text)
+h.test_result("an absent expert with no reason gets the plain absent line",
+              "Did not answer the rebuttal round, so no criticisms are recorded; the earlier view stands." in text, text)
+h.test_result("a card where nobody answered says so in the summary line",
+              "No rebuttal answers were recorded for this question" in text, text)
+
+# _round_summary: the no-answers message, and the moved/held/absent ordering.
+h.test_result("_round_summary with only absent experts gives the no-answers message",
+              questions._round_summary([{"who": "Ada", "stance": "absent"}]).startswith("No rebuttal answers were recorded"))
+h.test_result("_round_summary lists moved, then held, then absent",
+              questions._round_summary([{"who": "Ada", "favours": "a", "stance": "hold"},
+                                        {"who": "Bob", "favours": "b", "was": "a", "stance": "moved"},
+                                        {"who": "Cy", "stance": "absent"}])
+              == "After one rebuttal round: Bob moved from `a` to `b`; Ada holds `a`; Cy did not answer the round.")
 
 h.summarize_and_exit()

@@ -1,0 +1,103 @@
+"""Tower flow3 gateway: the only place a flow3 command is run.
+
+Every method builds an argv list (never a shell string), runs it through an injectable
+runner, and returns a result dict. With dry_run (the default) nothing is run and the
+argv is returned with exit None. No method adds --wait, so flow3 never drives a flow
+inside a gateway call.
+
+``reply`` and ``answer_option`` may make a synchronous voice-model call inside flow3 before they
+detach (up to about 300 s), so they run with ``answer_timeout`` (default 900 s) instead of the
+general ``timeout``. A timed-out call returns exit 124 with ``timed_out`` True. Every call that
+drives a flow passes the ticket's priority as ``FLOW3_PRIORITY``. Option values are passed in the
+``--opt=value`` form so text that starts with ``-`` is never read as an option.
+"""
+import os
+import subprocess
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+PREFIX = ["python3", "-m", "scripts.flow3"]
+TIMEOUT_EXIT = 124
+ANSWER_TIMEOUT = 900.0
+# scripts/tower/flow3cli.py -> the claude-helpers root, where `-m scripts.flow3` resolves.
+HELPERS_ROOT = str(Path(__file__).resolve().parent.parent.parent)
+
+Runner = Callable[[List[str], Optional[bytes], Dict[str, str], float, Optional[str]], Tuple[int, str, str]]
+
+
+def default_runner(argv: List[str], stdin_bytes: Optional[bytes], env: Dict[str, str],
+                   timeout: float, cwd: Optional[str]) -> Tuple[int, str, str]:
+    """Run argv with no shell; stdin is passed as bytes and output decoded as utf-8."""
+    proc = subprocess.run(
+        argv, input=stdin_bytes if stdin_bytes is not None else b"", capture_output=True,
+        env=env, timeout=timeout, cwd=cwd, check=False)
+    return (proc.returncode, proc.stdout.decode("utf-8", errors="replace"),
+            proc.stderr.decode("utf-8", errors="replace"))
+
+
+class Gateway:
+    def __init__(self, dry_run: bool = True, runner: Optional[Runner] = None,
+                 timeout: float = 120.0, cwd: Optional[str] = HELPERS_ROOT,
+                 answer_timeout: float = ANSWER_TIMEOUT) -> None:
+        self.dry_run = dry_run
+        self.runner: Runner = runner if runner is not None else default_runner
+        self.timeout = timeout
+        self.answer_timeout = answer_timeout
+        self.cwd = cwd
+
+    def _go(self, args: List[str], stdin_bytes: Optional[bytes] = None,
+            env_extra: Optional[Dict[str, str]] = None, timeout: Optional[float] = None) -> Dict[str, Any]:
+        argv = PREFIX + args
+        limit = self.timeout if timeout is None else timeout
+        result: Dict[str, Any] = {"argv": argv, "exit": None, "stdout": "", "stderr": "",
+                                  "dry_run": self.dry_run, "stdin": stdin_bytes, "timed_out": False,
+                                  "env": dict(env_extra or {})}
+        if self.dry_run:
+            return result
+        env = dict(os.environ)
+        env.update(env_extra or {})
+        try:
+            code, out, err = self.runner(argv, stdin_bytes, env, limit, self.cwd)
+        except subprocess.TimeoutExpired:
+            code, out, err = TIMEOUT_EXIT, "", "timed out after %s seconds" % limit
+            result["timed_out"] = True
+        result.update(exit=code, stdout=out, stderr=err)
+        return result
+
+    @staticmethod
+    def _prio(priority: Optional[str]) -> Dict[str, str]:
+        return {"FLOW3_PRIORITY": str(priority)} if priority else {}
+
+    def run_detached(self, repo_root: str, issue: int, title: str, priority: str,
+                     repo: Optional[str] = None) -> Dict[str, Any]:
+        name = repo if repo is not None else Path(str(repo_root)).name
+        return self._go(["run", str(issue), "--repo", name, "--repo-root", str(repo_root),
+                         "--title=%s" % title, "--detach"], env_extra=self._prio(priority))
+
+    def resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+        return self._go(["resume", repo, str(issue), "--detach"], env_extra=self._prio(priority))
+
+    def reply(self, repo: str, issue: int, text: str, priority: Optional[str] = None) -> Dict[str, Any]:
+        stdin = ("#%d:\n" % issue).encode() + text.encode("utf-8")
+        return self._go(["reply", "--repo", repo], stdin_bytes=stdin, env_extra=self._prio(priority),
+                        timeout=self.answer_timeout)
+
+    def answer_option(self, repo: str, issue: int, card: str, option: str,
+                      priority: Optional[str] = None) -> Dict[str, Any]:
+        return self._go(["answer", str(issue), "--repo", repo],
+                        stdin_bytes=("%s: %s\n" % (card, option)).encode(), env_extra=self._prio(priority),
+                        timeout=self.answer_timeout)
+
+    def merge(self, repo: str, issue: int, action: str, notes: str,
+              priority: Optional[str] = None) -> Dict[str, Any]:
+        if action == "merge":
+            decision = ["--merge"]
+        elif action == "send_back":
+            if not notes.strip():
+                raise ValueError("send_back needs notes")
+            decision = ["--send-back=%s" % notes]
+        elif action == "stop":
+            decision = ["--stop=%s" % notes] if notes else ["--stop"]
+        else:
+            raise ValueError("unknown merge action: %r" % (action,))
+        return self._go(["merge", str(issue), "--repo", repo] + decision, env_extra=self._prio(priority))

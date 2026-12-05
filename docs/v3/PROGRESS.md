@@ -61,6 +61,7 @@ If this session restarts: read this file first, then continue from the first uni
     command's program exists; it never runs the merge command.
 12. **`heal.write_call`** wraps a writing call with the path rule, partial-work keeping, one escalation
     and the commit, so implement and fix share one code path. Stages never call `runner.run`.
+    *Amended by 60 (a turn-cap stop that makes progress continues on the same model; the one escalation is for a no-progress turn cap or a `partial` status).*
 13. **Risk and purpose questions never go to the principle resolver** (no model call at all): they
     always reach the human.
 14. **Stage data shapes and the shared `steps/work.py` helper** are fixed in `INTERFACES.md`
@@ -108,7 +109,7 @@ If this session restarts: read this file first, then continue from the first uni
     unfinished unit after the one escalation no longer stops the flow: the work that was done is
     checked and kept, the verifier rules per finding, and the rest shows as open at the gate. The
     implement stage still stops (for implement see decision 44). Found by the fleet run, where the
-    remaining work sat in protected tests.
+    remaining work sat in protected tests. *Amended by 60 (continuations come before this applies).*
 30. **A worker's question that names a protected path is a risk.** Whatever kind the step gave it, the
     driver sends it to the human and no principle or default answers it. Found by the fleet run: a
     fixer asked to lift protection for a test file, called it a detail, and its own recommendation
@@ -233,6 +234,7 @@ If this session restarts: read this file first, then continue from the first uni
     file from a missing dependency, so the supersession is of the routing, not of every match. That comparison failed on a third trial
     because the runner printed paths relative to a subfolder. `doctor` notes when the key is missing and, under `doctor --checks`, runs
     the command once with `{files}` blank (a missing program shows as exit 127).
+    *Amended by 53 (small ticket): spec tests also run alone after each fix round, not only once at the check.*
 47. **The judge goes before any fixer when spec tests are red (2026-11-29; amends decisions 18, 40
     and 44).** After the last unit the spec tests run alone. If red, the judge decides first.
     `code_wrong` gets one fixer call with the judge's reason; `test_wrong` with a non-weakening
@@ -254,6 +256,8 @@ If this session restarts: read this file first, then continue from the first uni
     a weakening edit, or a spec that looks wrong, goes to a risk card. Reason: a non-weakening edit is a
     correction toward the ticket and is recorded in `test_edits`. Caveat: this relies on the judge's own
     `edit_weakens` self-report.*
+    *Amended by 52 (tests_cannot_run): a fourth verdict, `tests_cannot_run`, stops before any fixer and spends no round.
+    Amended by 53 (small ticket): spec tests also run alone after each fix round (`work.check_spec_tests`).*
 48. **`questions.trust: low | normal`, default `low` (2026-11-29, from the human; amends decisions
     13, 41 and 42).** At `low`, a principle or a step's recommendation never answers a judgment
     question: it is a card, with the principle named and shown as the recommendation. Facts are still
@@ -338,8 +342,8 @@ If this session restarts: read this file first, then continue from the first uni
     a shell whose `FLOW3_HOME` has a parent other than `~/.claude` (and that sets neither `FLOW3_CONFIG_HOME` nor, for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a new queue directory: waiters already in the old directory at upgrade fail open.
     An explicit `--max` or caller-supplied limit is recorded on the ticket as 'override'.
     Why the file exists: `flow.yaml` is only read when the repo has one, and a valid `flow.yaml` must carry
-    `check.full` (`scripts/flow3/repoconfig.py` l187), so a repo that wants a limit and no flow3 config could not
-    have one. The file needs no `check.full`.
+    `check.full` (the `check.full: required` ConfigError raised when repoconfig loads flow.yaml), so a repo that
+    wants a limit and no flow3 config could not have one. The file needs no `check.full`.
     Precedence: `CLAUDE_CHECK_MAX_CONCURRENT` > `flow.yaml` `check.max_concurrent` > the per-repo file > 1.
     `flow.yaml` wins over the file when both are set and disagree; `doctor` prints the effective limit, its source,
     and a note of the disagreement.
@@ -356,7 +360,7 @@ If this session restarts: read this file first, then continue from the first uni
     Scope: this per-repo default does not deliver #448's machine-wide limit or its watchdog. Those stay open under
     #448. The per-repo part of #448 is what this decision makes the default.
 52. **`check.tests` may be a mapping from file pattern to command, and a missing or unusable command is
-    a `config` stop with the fix in it (2026-11-30, from the human).** Four parts. (a) Before the test
+    a `config` stop with the fix in it (2026-11-30, from the human; amends decision 47).** Four parts. (a) Before the test
     author is called, every planned spec test file is matched against the patterns; a file with no
     command stops the flow with nothing spent. (b) The mapping, with `{names}` for runners that select
     tests by name. (c) `flow3 tests-command PATTERN COMMAND` saves one entry, keeps comments and an
@@ -369,6 +373,7 @@ If this session restarts: read this file first, then continue from the first uni
     it. Known limits: the one-command form allows no fit check (doctor prints a note); a name filter
     that matches nothing exits green in cargo; a saved command is not run until `doctor --checks`.
 53. **Less waste on a small ticket (2026-12-02, from the fourth trial run; amends decisions 46 and 47).**
+    *Decisions 46 and 47 carry the matching "Amended by 53" notes.*
     The first run that went from issue to merge took 152 minutes for a 38-line change. Five changes, each
     sized to the diff or removing a repeat:
     - *Spec tests after fixes.* The fix stage runs the flow's spec tests alone beside its fast check
@@ -391,7 +396,9 @@ If this session restarts: read this file first, then continue from the first uni
 54. **`abandon <issue>` (2026-12-02).** A stopped flow nobody will resume stayed in `status` and the inbox
     for good. `abandon` moves its directory to `<flow home>/_abandoned/<repo>/`, under the flow's run lock.
     It moves and never deletes, takes only a stopped flow, and leaves the worktree and branch alone, since
-    removing those is the human's call.
+    removing those is the human's call. A new `run` for the issue reuses that worktree and branch, so
+    the output gives the `git worktree remove` and `git branch -D` commands for a fresh start.
+    Abandon re-checks "stopped" under the run lock, so a resume cannot change the flow between the check and the move.
 56. **Stored grants and merge-gate priority (2026-12-03, amends 50 and 55).** *Amends decisions 50 and 55 in
     the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
     and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,
@@ -465,6 +472,70 @@ If this session restarts: read this file first, then continue from the first uni
       require this. The auditor reports a missing one as a `plan_gap`. Reason: the test author sees only
       `interfaces` and `test_spec`, so a shape left out there is never tested.
     - Events: `fact_settled`, `proposal_shown`, `proposal_failed`, `proposal_answered`.
+
+60. **A turn-cap stop continues while it makes progress; a stronger model answers only a no-progress
+    turn cap or a `partial` status (2026-12-03, #612; amends decisions 12 and 29; cites ADR-0004).**
+    Decision 12 escalated once on any shortfall. ADR-0004's 2026-10-16 implementer amendment covers a
+    single-unit implement/fix shortfall, is never automatic for multi-unit runs, and rests on the rationale
+    that the task exceeds what Haiku can reliably do. It describes a dormant `/expert-flow` path: it would
+    re-run that single unit once on Sonnet if turn exhaustion did not cause the failure. Its automatic path
+    is dormant until a turns source exists. We read that rationale as meaning a stronger model answers a
+    capability shortfall, not a lack of turns; this is decision 60's reading, not ADR text. Decision 60
+    adopts that same cause-based logic for flow3's `heal.write_call`; it is decision 60's own extension,
+    and ADR-0004 does not mandate it. `heal.write_call`
+    now routes a shortfall by its cause:
+    - A turn-cap stop that committed new in-bounds work continues on the same model, up to
+      `SHORTFALL_CONTINUATIONS` (3), within `budget.hard_usd`.
+    - Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial`
+      status; continuations after an escalation stay on that model.
+    - If the continuations run out while each attempt is still making progress, the stage stops with
+      `unit-shortfall` and does not escalate.
+    - When every file in the unit is present (`heal.allowed_status`), the stage verifies instead of
+      continuing: by `check`, or for spec tests by the confirm call (`CONFIRM_TURNS`, 12). The caller
+      passes this as `done_when`, evaluated only after a turn cap and the commit, and it must not raise.
+      A directory or glob entry never counts as present.
+    - `blocked` is never retried (decision 40).
+
+    Decision 29 is amended in one place: the fixer also gets continuations before its unfinished unit
+    counts as done. Only after those are spent, and the one escalation where it applies (no progress or
+    `partial`), do its findings stay open for the merge gate. If the continuations run out while each
+    attempt still makes progress, the stage stops with `unit-shortfall` and does not escalate.
+
+    Spec tests (`steps/spec_tests.py`): the test author is called once per file, progress is kept per file
+    (`data.spec_tests.done`, each entry `confirmed`), and the confirm call checks each file is complete
+    before the stage moves on. A spec row with no test_file goes to the first per-file author call only, so
+    it is written once.
+
+    Not done here: plan-time unit sizing (planning units small enough to finish in one call) is deferred
+    to a follow-up issue. This decision changes only what happens when a unit runs out of turns.
+
+61. **Plan questions get a rebuttal round between synthesis and resolution (2026-12-02, from the human).**
+    Four answers to the design questions, then the human's direction on what a card shows. (a) Narrow:
+    the round runs only on split questions, not on every question. (b) All-synthesis: it runs on every
+    synthesis batch, not just the first. (c) Per-expert: each seated expert with a view on a split
+    question gets one `plan_rebuttal` call covering all its split questions, not one call per question.
+    (d) Before-resolve: the round runs before the resolver sees the question. The round itself: experts
+    stay isolated in pass 1; whether a question is split is decided mechanically from the `expert_views`
+    `favours` values (different option ids, or a value that matches no option); then one synthesis resume
+    (`synthesis-panel`) takes the replies. Agreement never settles a question, and the resolver order and
+    decision 48 are unchanged. Cost bound: at most `MAX_REBUTTAL_CALLS = MAX_EXPERTS * MAX_QUESTION_ROUNDS`
+    rebuttal calls per plan stage, and never on auditor questions. Visible: the plan step report has a
+    "Rebuttal rounds" section (questions split and unanimous, calls made and skipped, turns, cost, who
+    moved), and each round writes a journal line. Reuse: results are saved by question id and reused on
+    re-entry, so a resumed stage does not repeat paid calls. The human's direction, binding on the card:
+    each expert's own argument and its criticisms of the options it rejected are shown on the card, and the
+    recommendation cites which of them it relied on. The driver derives hold/moved from the expert's favoured
+    option before and after the round; the expert's own stance word is advisory. Auditor questions are
+    excluded because the round is called only from the synthesis path (`_deliberate`), never from the audit
+    path. Skips: an expert who is not in the plan roster is a skip, not a failed call, so it is not charged
+    (before this change it was charged as "not answered"). A skip is one of the codes in `types.ABSENT_SKIPS`
+    (`roster`, `cap`, `prompt`), and it is uncharged. Only a `FlowStop` with `resumable=True` is retried on
+    resume, up to `MAX_RESUMABLE_ATTEMPTS` (2) counted attempts per expert per round. Every resumable stop of that
+    expert's call counts, whether or not the call used any turns (a zero-turn stop is counted too, so it cannot
+    repeat forever). Only a stop about the run is never counted: a usage limit or the budget (`RUN_LEVEL_CLASSES`).
+    After the cap, and for any other stop, the expert is recorded as `call` (its call failed). The card
+    maps each code to plain words through `types.absent_text`. A saved round that holds the old `skipped:`
+    text is normalised to these codes on load. Pattern: blind-first, two-pass (ADR 0002).
 
 ## Spend (notional USD, real model calls)
 

@@ -13,6 +13,7 @@ MODELS: Dict[str, str] = {
     "plan_expert": "sonnet",
     "plan_synthesis": "opus",
     "plan_auditor": "sonnet",
+    "plan_rebuttal": "sonnet",
     "test_author": "sonnet",
     "implementer": "haiku",
     "fixer": "haiku",
@@ -41,6 +42,8 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "plan_expert": (30, 900),
     "plan_synthesis": (30, 1200),
     "plan_auditor": (25, 900),
+    # one expert, all of that expert's split questions, per call; a judgement call with no tool use expected.
+    "plan_rebuttal": (8, 600),
     "test_author": (40, 1200),
     "implementer": (60, 1800),
     "fixer": (40, 1200),
@@ -60,6 +63,11 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "pr_text": (6, 180),
 }
 DEFAULT_LIMITS: Tuple[int, int] = (20, 600)
+# Same-model retries after a turn-cap stop that committed new in-bounds work; together with hard_usd it
+# bounds a unit that keeps making a little progress.
+SHORTFALL_CONTINUATIONS = 3
+# The turn budget of spec_tests' confirm call for a file whose author call ran out of turns.
+CONFIRM_TURNS = 12
 
 # Shared cap on concurrent model calls across every flow on this machine (PLAN.md section 10).
 DEFAULT_SLOTS = 6

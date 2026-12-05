@@ -55,7 +55,7 @@ When the plan follows a comment, or sets one aside, say so in the plan and name 
 
 ## What to return
 
-Return `status` and either `questions` or `plan`.
+Return `status`. With `needs_answers`, return the `questions` and, usually, a draft `plan` (see item 1). Otherwise return the `plan`.
 
 1. If a decision a human must make blocks the plan, return `status: "needs_answers"` and the
    questions. Return a draft `plan` with them, written as if every question were answered with its
@@ -89,6 +89,9 @@ alone. Each question has:
 - `kind`: purpose, architecture, behaviour, risk, detail or fact.
 - `reversible`: true when the choice can be undone later.
 - `expert_views`: which expert favours which option and why, one entry each; keep dissent visible.
+  Keep each expert's own `why` and `criticisms` (`{option, problem}` for each option it rejected) as
+  the expert gave them; do not paraphrase them into one line. `favours` is exactly one option id.
+- `outcome`: a line or two on what the human gets under the recommended option.
 - `themes`: short tags for finding earlier decisions on the same theme.
 - `risk`: for kind risk, what would no longer be protected or proven.
 

@@ -66,8 +66,8 @@ green in cargo, so a Rust spec test file that is not wired into the crate with a
 saved command is not run by `doctor` until you run `doctor --checks`.
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing. The `tests` step runs the whole `check.tests` command once with
-`{files}` blank, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
+red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
+`{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
 put quotes around it, and do not place it inside any quoted span or next to a quote. Quotes around or inside the
@@ -233,6 +233,8 @@ Each line is `<card id>: <option id>`; free text is also accepted and is saved a
 does the same for one flow. Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
 
+The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session, but the front door does not watch it; check `status`, or use `/flow3 watch` for a fleet.
+
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
 
 ## The merge gate
@@ -252,9 +254,11 @@ Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the 
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
-`_abandoned/` under the flow home, so it leaves `status` and the inbox and the issue can be run again from the
-start. Nothing is deleted, and the ticket's worktree and branch are left for you to remove. Only a stopped
-flow can be abandoned.
+`_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
+and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
+For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
+(`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
+worktree still exists, and `git branch -D` only if a branch is recorded). Only a stopped flow can be abandoned.
 
 ## Fleets
 

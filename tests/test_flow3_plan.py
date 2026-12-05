@@ -30,6 +30,7 @@ from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import plan, worktree  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 
@@ -564,4 +565,5 @@ _blocks = [x[x.index("The text above is the ticket"):
 h.test_result("planning templates share a byte-identical comments block (D15)",
               len(set(_blocks)) == 1)
 
+heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()
