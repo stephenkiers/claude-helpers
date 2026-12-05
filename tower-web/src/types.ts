@@ -16,12 +16,22 @@ export interface CardOption {
   label: string;
   consequence: string;
   needs_text?: boolean;
+  /** Per-option impact, #639 */
+  impact?: string;
+  /** Issues affected by choosing this option, #679 */
+  affects?: { issue: number; how: string }[];
 }
 
 export interface Expert {
   who: string;
   favours: string;
   why: string;
+  /** Opposers of an option; lane A's questions.py */
+  criticisms?: { option: string; problem: string }[];
+  stance?: string;
+  reply?: string;
+  was?: string;
+  absent_reason?: string;
 }
 
 export interface Similar {
@@ -51,6 +61,11 @@ export interface QuestionCard {
   principle_pick?: { principle_id: string; option_id: string } | null;
   themes: string[];
   similar: Similar[];
+  /** Impact of this question, #676 */
+  impact?: string;
+  outcome?: string;
+  risk?: string;
+  reversible?: boolean;
 }
 
 export interface NeedsEntry {
@@ -65,6 +80,9 @@ export interface NeedsEntry {
   stage: string;
   since: string;
   reason: string | null;
+  epic?: string | null;
+  tags?: string[];
+  enriched?: boolean;
 }
 
 export type FlowStatus =
@@ -169,9 +187,15 @@ export type CommandInput = {
 
 export interface Snapshot {
   repos: string[];
-  view: { repos: Record<string, { shown?: boolean }> };
+  view: {
+    repos: Record<string, { shown?: boolean; color?: string | null }>;
+  };
   flows: Record<string, FlowRow[]>;
-  needs: { top: NeedsEntry[]; rest: Record<string, Record<string, number>> };
+  needs: {
+    top: NeedsEntry[];
+    rest: Record<string, Record<string, number>>;
+    entries?: NeedsEntry[];
+  };
   counts: Record<string, unknown>;
   /** Optional: true when the gateway only records commands instead of running flow3. */
   dry_run?: boolean;
@@ -183,6 +207,10 @@ export interface Snapshot {
   orchestrators?: Record<string, OrchestratorState>;
   /** Per repo: up to 20 most recent command records, newest first. */
   commands?: Record<string, CommandRecord[]>;
+  repo_meta?: Record<
+    string,
+    { color: string | null; issue_url_base: string | null }
+  >;
 }
 
 export interface TicketRow {

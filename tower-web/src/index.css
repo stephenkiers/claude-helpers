@@ -4,6 +4,24 @@
    palette variables are remapped here instead of adding a dark: variant to every class. */
 :root {
   color-scheme: light dark;
+  --repo-red-bg: #fee2e2;
+  --repo-red-fg: #991b1b;
+  --repo-orange-bg: #ffedd5;
+  --repo-orange-fg: #9a3412;
+  --repo-yellow-bg: #fef9c3;
+  --repo-yellow-fg: #854d0e;
+  --repo-green-bg: #dcfce7;
+  --repo-green-fg: #166534;
+  --repo-teal-bg: #ccfbf1;
+  --repo-teal-fg: #115e59;
+  --repo-blue-bg: #dbeafe;
+  --repo-blue-fg: #1e40af;
+  --repo-purple-bg: #f3e8ff;
+  --repo-purple-fg: #6b21a8;
+  --repo-pink-bg: #fce7f3;
+  --repo-pink-fg: #9d174d;
+  --repo-slate-bg: #f1f5f9;
+  --repo-slate-fg: #334155;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -25,6 +43,24 @@
     --color-amber-800: var(--color-amber-200);
     --color-green-50: var(--color-green-900);
     --color-blue-50: var(--color-blue-900);
+    --repo-red-bg: #7f1d1d;
+    --repo-red-fg: #fee2e2;
+    --repo-orange-bg: #7c2d12;
+    --repo-orange-fg: #ffedd5;
+    --repo-yellow-bg: #713f12;
+    --repo-yellow-fg: #fef9c3;
+    --repo-green-bg: #14532d;
+    --repo-green-fg: #dcfce7;
+    --repo-teal-bg: #134e4a;
+    --repo-teal-fg: #ccfbf1;
+    --repo-blue-bg: #1e3a8a;
+    --repo-blue-fg: #dbeafe;
+    --repo-purple-bg: #581c87;
+    --repo-purple-fg: #f3e8ff;
+    --repo-pink-bg: #831843;
+    --repo-pink-fg: #fce7f3;
+    --repo-slate-bg: #1e293b;
+    --repo-slate-fg: #e2e8f0;
   }
 
   body {

@@ -98,6 +98,16 @@ export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
   return post<unknown>("/api/view", { repo, shown });
 }
 
+export function setView(
+  repo: string,
+  change: { shown?: boolean; color?: string | null },
+): Promise<unknown> {
+  const body: Record<string, unknown> = { repo };
+  if ("shown" in change) body.shown = change.shown;
+  if ("color" in change) body.color = change.color;
+  return post<unknown>("/api/view", body);
+}
+
 /** Start or stop one repo's orchestrator. The first start of a repo needs its checkout path. */
 export function controlOrchestrator(
   repo: string,
