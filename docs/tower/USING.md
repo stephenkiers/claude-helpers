@@ -141,8 +141,9 @@ to that repo's card. Hide is the only way to remove a repo for now.
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
   Select this option) and similar decisions. Recommended is marked but never pre-selected; Select this option
-  answers in one click. A Re-sort button appears when the order changes. Answer a card by picking an option
-  or writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
+  answers in one click. A Re-sort button appears when the order changes. Re-sort orders by priority, then
+  merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
+  writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
   when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
   the top hide a repo's items, except urgent ones.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,

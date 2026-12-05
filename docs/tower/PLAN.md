@@ -115,9 +115,10 @@ Tower `add` on a row flow3 started is decided by the flow directory: a live flow
 ## Priority
 
 A ticket has one of `urgent`, `high`, `normal` (default), `low`. It decides, in order: which queued ticket the
-orchestrator launches next, which parked ticket it resumes next, where the ticket sits in the needs-you view,
-and (ticket T12) who gets the next free model slot inside flow3. An `urgent` ticket notifies even when its
-repo is hidden.
+orchestrator launches next, which parked ticket it resumes next, the server order of `needs.entries` (which
+the needs-you view adopts on first load and on Re-sort; between those, new arrivals, urgent ones included, are
+appended to the sticky order), and (ticket T12) who gets the next free model slot inside flow3. An `urgent`
+ticket notifies even when its repo is hidden.
 
 ## Timers
 
@@ -125,6 +126,12 @@ The orchestrator compares each flow's `(stage, status)` with what it saw last an
 `{ts, flow, issue, from, to}` when it differs. Time in state is now minus the last row for that flow; before
 any row exists it is the flow's `last_activity`. A ticket is stale when it has waited on the human longer than
 `stale.waiting_hours` (default 12), or shows as running with no live process.
+
+## Ticket row seam
+
+`TicketRow` (with `TicketHeader`) in `tower-web/src/components/` is the one ticket surface. The needs-you view
+renders it today. #673's shared ticket page should extend it rather than build a third ticket surface beside it
+and the Board card.
 
 ## Snapshot structure
 
