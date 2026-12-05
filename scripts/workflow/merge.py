@@ -930,6 +930,12 @@ def _fetch_base(target_worktree: Path, base: str) -> Optional[str]:
         )
     except Exception as e:
         detail = str(getattr(e, "stderr", None) or e)
+        # Mask URL userinfo (user:token@host) before truncating, so a credential in the remote URL
+        # never reaches the refusal text, the console, logs or the PR/merge result.
+        detail = re.sub(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@", r"\1***@", detail)
+        from .check_diagnostics import _redact
+
+        detail = _redact(detail)
         one_line = " ".join(detail.split())[:200]
         return one_line or "git fetch failed"
     return None
