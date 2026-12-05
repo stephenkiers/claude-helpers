@@ -16,7 +16,8 @@ commands for a repo with no live orchestrator.
 
 Launches: a dry-run launch leaves the ticket queued. A failed launch is retried with backoff and the
 ticket becomes ``launch_failed`` after ``tickets.MAX_LAUNCH_ATTEMPTS``; a launched ticket that shows
-no flow within ``LAUNCH_GRACE_SECS`` counts as a failed attempt.
+no flow within ``LAUNCH_GRACE_SECS`` counts as a failed attempt. The grace check, backoff and requeue
+apply only to Tower-sourced rows (source == "tower"). The tickets are stored at ``$FLOW3_HOME/<repo>/tickets.json``.
 
 Public API:
   Orchestrator(repo, repo_root, gateway, cfg)
@@ -29,6 +30,7 @@ Public API:
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import subprocess
@@ -161,7 +163,57 @@ class Orchestrator:
         self._lock = stack
         for cid in commands.recover_running(self.repo):
             log.warning("tower: %s: command %s was interrupted by a restart; not retried", self.repo, cid)
+        try:
+            self._migrate_registry()
+        except Exception as exc:
+            log.warning("tower: %s: ticket registry migration failed: %s", self.repo, _one_line(exc))
         self._write_status(running=True, pid=os.getpid(), last_error=None)
+
+    def _migrate_registry(self) -> None:
+        """One-time import of legacy tickets.json from $TOWER_HOME into $FLOW3_HOME."""
+        legacy = repo_dir(self.repo) / "tickets.json"
+        existed = False
+        rows: list[dict[str, Any]] = []
+
+        # Try to read the legacy file
+        try:
+            text = legacy.read_text(encoding="utf-8")
+            existed = True
+            data = json.loads(text)
+            if not isinstance(data, list):
+                log.warning("tower: %s: legacy tickets.json is not a JSON list; skipping migration", self.repo)
+                rows = []
+                existed = False
+            else:
+                rows = list(data)
+        except FileNotFoundError:
+            # No legacy file, nothing to migrate
+            return
+        except (OSError, ValueError) as exc:
+            log.warning("tower: %s: legacy tickets.json is unreadable: %s; skipping migration", self.repo,
+                       " ".join(str(exc).split())[:200])
+            existed = False
+            rows = []
+
+        if not existed:
+            return
+
+        # Call backfill
+        try:
+            result = tickets.backfill(self.repo, rows)
+        except Exception as exc:
+            raise ValueError(f"backfill failed: {exc}") from exc
+
+        # Only after backfill succeeds, rename the legacy file
+        try:
+            os.replace(legacy, legacy.with_name("tickets.json.migrated"))
+        except OSError as exc:
+            log.warning("tower: %s: could not rename legacy tickets.json: %s", self.repo, _one_line(exc))
+            return
+
+        # Log about skipped issues
+        for issue in result.get("skipped", []):
+            log.warning("tower: %s: issue %s was not imported (a row already existed)", self.repo, issue)
 
     def release(self) -> None:
         if self._lock is not None:
@@ -370,7 +422,7 @@ class Orchestrator:
             if any(f.get("status") == "done" for f in by_issue.get(tk["issue"], [])):
                 tickets.set_state(self.repo, tk["issue"], "done")
                 done.append(tk["issue"])
-            elif tk.get("state") == "launched" and tk["issue"] not in by_issue:
+            elif tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue:
                 at = parse_iso(tk.get("launched_at"))
                 if at is not None and (now - at).total_seconds() > LAUNCH_GRACE_SECS:
                     late = "no flow appeared within %ds of the launch" % LAUNCH_GRACE_SECS
@@ -381,7 +433,7 @@ class Orchestrator:
         dry: list[int] = []
         if not self._control().get("paused", False):
             rows = tickets.load(self.repo)
-            unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tk["issue"] not in by_issue)
+            unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue)
             pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen), now=now)
             for tk in pick["launch"]:
                 res: Any = None

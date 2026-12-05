@@ -76,13 +76,17 @@ merge first. `--epic` tags the ticket with an epic name: a label for filtering t
 more. It is not a flow3 epic (`docs/v3/EPIC.md`); it starts no fleet and shares no answers between
 tickets. The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
-`python3 -m scripts.tower status` lists each repo's tickets and pending commands.
+`python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
 
 A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
 `launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
 three failed attempts it stays `launch_failed` until a `requeue` command (`POST /api/command` with
 kind `requeue` and the issue) resets it to queued.
+
+## Upgrading
+
+The first orchestrator start imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` into `$FLOW3_HOME/<repo>/tickets.json` and renames the legacy file to `tickets.json.migrated`. A rollback means renaming it back. Rows are recorded under Tower's repo key; a `/flow3 run` from a terminal with a different repo name (the last part of the origin URL) writes to a different registry. That mismatch is known and not fixed here.
 
 ## Commands and their outcome
 
