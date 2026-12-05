@@ -259,6 +259,42 @@ h.test_result("T3: a re-run where the fact is not settled shows a proposal card 
               "Q1" not in auto and "Q1" in [c["id"] for c in human] and addenda(ctx, qid="Q1") == [],
               repr((auto, [c["id"] for c in human], interfaces(ctx))))
 
+# T3, proposal form: an accepted proposal card's addendum (killed before its batch save) is replaced
+# or removed by a resolve re-run, so exactly one addendum is left for the fact.
+PROP_PLAIN = dict(id="Q1", decision=fact_q()["question"], unit="")
+
+ctx = proposal_card_ctx("spec_tests")
+prop_key = questions._addendum_key("spec_tests", open_card(ctx))
+script([voice_accept_changes(A)])
+killed(lambda: questions.apply_reply(ctx, "Take the proposal but %s." % A))
+h.test_result("T3 (proposal form): the killed reply left a proposal-form addendum",
+              len(addenda(ctx, prop_key)) == 1, repr(interfaces(ctx)))
+script([scout(SHAPE1)])
+auto, human = questions.resolve(ctx, "spec_tests", qs(), propose=True)
+h.test_result("T3 (proposal form): a re-run that settles the fact leaves one addendum, under the plain key",
+              "Q1" in auto and len(addenda(ctx, qid="Q1")) == 1
+              and len(addenda(ctx, questions._addendum_key("spec_tests", PROP_PLAIN))) == 1
+              and addenda(ctx, prop_key) == [], repr(interfaces(ctx)))
+
+ctx = proposal_card_ctx("spec_tests")
+prop_key = questions._addendum_key("spec_tests", open_card(ctx))
+script([voice_accept_changes(A)])
+killed(lambda: questions.apply_reply(ctx, "Take the proposal but %s." % A))
+h.test_result("T3 (proposal form, unsettled): the killed reply left a proposal-form addendum",
+              len(addenda(ctx, prop_key)) == 1, repr(interfaces(ctx)))
+script([scout(found=False), proposer()])
+auto, human = questions.resolve(ctx, "spec_tests", qs(), propose=True)
+h.test_result("T3 (proposal form, unsettled): a re-run where the fact is unsettled removes the proposal-form addendum",
+              "Q1" not in auto and "Q1" in [c["id"] for c in human] and addenda(ctx, qid="Q1") == [],
+              repr((auto, [c["id"] for c in human], interfaces(ctx))))
+
+fact_cards = questions._fact_addendum_cards("spec_tests", fact_q(), {"unit": "u1"})
+fact_keys = {questions._addendum_key("spec_tests", c) for c in fact_cards}
+h.test_result("T3: _fact_addendum_cards returns the plain and the proposal form, each with the unit",
+              [c["decision"] for c in fact_cards] == [fact_q()["question"], "Proposed answer for: " + fact_q()["question"]]
+              and all(c["id"] == "Q1" and c["unit"] == "u1" for c in fact_cards) and len(fact_keys) == 2,
+              repr(fact_cards))
+
 # ---- T4: drop_plan_addendum ----------------------------------------------------------------------
 
 ctx = make_ctx()
