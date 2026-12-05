@@ -936,8 +936,9 @@ def _fetch_base(target_worktree: Path, base: str) -> Optional[str]:
         from .check_diagnostics import _redact
         from .deps import redact_output
 
-        detail = _redact(detail)
-        one_line = " ".join(" ".join(redact_output(detail)).split())[:200]
+        # redact_output first: it masks URL userinfo but keeps the host, which _redact would swallow.
+        detail = _redact(" ".join(redact_output(detail)))
+        one_line = " ".join(detail.split())[:200]
         return one_line or "git fetch failed"
     return None
 
