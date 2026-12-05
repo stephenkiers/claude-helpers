@@ -49,3 +49,16 @@ Written during the unattended overnight build. Newest entries at the bottom.
   - `--help` is disabled, so argparse errors stay to one line.
 - Orchestrator glue: `/api/snapshot` now also returns `dry_run` (`TowerApp.dry_run`, default True, set by `up`), `paused` (per repo, from `control.json`) and `tickets` (per repo, so the Board can show queued tickets that have no flow yet).
 - Wave 3a check: `npm run check` passes (lint, typecheck, tests, build). For `just check-minimum`, lint and typecheck pass. The same six environmental suites failed, plus `test_implement_ledger_render_bound`, which passes alone (0 failed) and touches nothing Tower changed. All Tower suites pass.
+
+## Wave 3b (T15, T16)
+
+- T15 (Board): the blind tests pass. Defaults:
+  - Live time is `in_state_secs` plus the whole seconds since the snapshot arrived, re-rendered every second with no new request.
+  - A pending priority clears when the snapshot agrees.
+  - A done flow collapses on the snapshot value.
+  - Queued tickets have no timeline.
+  - A timeline row shows `ts` and `to` only.
+- T15 gap: the plan says a board card shows cost. Flow rows carry no cost, so none is shown and none is tested.
+- T16 (Precedents, Disk, notifications): the blind tests pass. It added a shared `useRepoPicker` hook in `components/RepoPicker.tsx` and wired the notifier into `App.tsx` with a `useEffect` on each polled snapshot. Disk puts the flow name and worktree in one cell, because a blind-test text query would otherwise match twice. A rejected `requestPermission` is swallowed.
+- T15 and T16 both edited `types.ts` and `api.ts` at the same time and briefly produced a duplicate import. Each fixed its own part, and the final file is clean.
+- Wave 3b check: `npm run check` passes (83 tests across 10 files, plus the build). `just check-minimum` passes lint and typecheck; only the six known environmental suites fail.

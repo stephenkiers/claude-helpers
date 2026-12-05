@@ -1,0 +1,504 @@
+// Assumed interface (the implementer writes routes/Board.tsx, components/TicketCard.tsx,
+// components/Timeline.tsx, time.ts to match; types.ts gains the additions below):
+//
+//   export function Board(): JSX.Element            // props-less named export; App.tsx is unchanged
+//
+//   Board reads the snapshot itself with TanStack Query: queryKey ["snapshot"], queryFn api.getSnapshot,
+//   refetchInterval 5000. The tests provide a QueryClientProvider and mock global fetch (api.ts only).
+//
+//   types.ts additions:
+//     export interface TicketRow { issue: number; title: string; priority: Priority; depends_on: number[];
+//                                  epic: string | null; added: string; state: string }
+//     Snapshot gains   tickets?: Record<string, TicketRow[]>   (per repo, as scripts/tower/server.py sends)
+//     FlowRow may carry `created` (ISO string) and `cost` (number) through its index signature.
+//
+//   Columns, in document order, each data-testid="column-<id>":
+//     queued, worktree, plan, spec_tests, implement, review, fix, ship, merge_gate, done, then stopped (the lane).
+//   - A flow with status "stopped" goes ONLY in column-stopped (whatever its stage). Any other flow goes in the
+//     column of its stage.
+//   - A ticket (snapshot.tickets) with state "queued" and no flow row of the same repo and issue goes in
+//     column-queued.
+//   - A flow with stage "done" and in_state_secs > 86400 is not rendered as a card; instead one element
+//     data-testid="done-collapsed" (absent when there are none) whose text contains the count. Done flows
+//     within a day are cards.
+//
+//   Card: data-testid="card-<repo>-<issue>", shows repo, "#<issue>", title and epic as text, plus
+//     data-testid="priority-<repo>-<issue>"   text contains the priority shown
+//     data-testid="in-state-<repo>-<issue>"   text is formatDuration(live seconds) (see time.ts)
+//     data-testid="stale-<repo>-<issue>"      present only when the flow row has stale: true
+//     data-testid="priority-pending-<repo>-<issue>"  present from the moment a priority is chosen until the
+//                                             snapshot row's priority equals the chosen one
+//   Live seconds = row.in_state_secs plus whole seconds elapsed (client clock, Date.now) since the snapshot
+//   carrying that row arrived. No extra request is made to tick; a newer snapshot replaces the base value.
+//
+//   Clicking a card opens data-testid="ticket-detail" (one at a time) with:
+//     - the timeline: GET /api/timeline?repo=<repo>&flow=<flow name>, rows {ts, flow, issue, from, to};
+//       each row's `to` is shown as text.
+//     - a <select> labelled "Priority" (options urgent, high, normal, low). Choosing a value POSTs
+//       /api/command {repo, kind: "set_priority", payload: {issue, priority}} via api.postCommand.
+//
+//   Filters live in data-testid="filters": <select> labelled "Repo" (value "" = all, else the repo name),
+//     "Epic" (value "" = all, else the epic), "Priority" (value "" = all, else a priority), a checkbox labelled
+//     "Needs me only" (keeps status "waiting_human" or "stopped"), and a <select> labelled "Order" with values
+//     "priority" (default: urgent, high, normal, low, ties by arrival) and "arrival" (oldest first by the
+//     flow's `created`, a ticket's `added`).
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { TOKEN_KEY } from "../api";
+import type { FlowRow, Snapshot } from "../types";
+import { Board } from "./Board";
+
+function flow(over: Partial<FlowRow> = {}): FlowRow {
+  const issue = over.issue ?? 12;
+  return {
+    name: `${issue}-thing-aaaa`,
+    repo: "alpha",
+    issue,
+    title: `Ticket ${issue}`,
+    stage: "implement",
+    status: "running",
+    priority: "normal",
+    epic: null,
+    in_state_secs: 100,
+    stale: false,
+    worktree: null,
+    created: "2026-12-01T10:00:00+00:00",
+    ...over,
+  };
+}
+
+function snap(
+  flows: Record<string, FlowRow[]>,
+  tickets: Record<string, unknown[]> = {},
+): Snapshot {
+  return {
+    repos: ["alpha", "beta"],
+    view: { repos: {} },
+    flows,
+    needs: { top: [], rest: {} },
+    counts: {},
+    tickets,
+  } as unknown as Snapshot;
+}
+
+function reply(body: unknown) {
+  return { ok: true, status: 200, statusText: "OK", json: async () => body };
+}
+
+const fetchMock = vi.fn();
+let current: Snapshot;
+let timelineRows: unknown[] = [];
+
+function postedCommands(): {
+  repo: string;
+  kind: string;
+  payload: Record<string, unknown>;
+}[] {
+  return fetchMock.mock.calls
+    .filter((c) => String(c[0]) === "/api/command")
+    .map((c) => JSON.parse(String((c[1] as RequestInit).body)));
+}
+
+function snapshotCalls(): number {
+  return fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/snapshot")
+    .length;
+}
+
+async function flush(ms = 0) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+async function show(s: Snapshot) {
+  current = s;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <Board />
+    </QueryClientProvider>,
+  );
+  await flush(10);
+}
+
+function cardsIn(col: string): string[] {
+  return within(screen.getByTestId(`column-${col}`))
+    .queryAllByTestId(/^card-/)
+    .map((e) => e.getAttribute("data-testid") ?? "");
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-04T12:00:00Z"));
+  timelineRows = [];
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u === "/api/snapshot") return reply(current);
+    if (u === "/api/command") return reply({ id: "cmd1" });
+    if (u.startsWith("/api/timeline")) return reply(timelineRows);
+    return reply({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  sessionStorage.setItem(TOKEN_KEY, "tok");
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
+});
+
+// Acceptance: Time in state ticks without a new request
+test("time in state ticks without a new request", async () => {
+  await show(snap({ alpha: [flow({ issue: 12, in_state_secs: 100 })] }));
+  const el = screen.getByTestId("in-state-alpha-12");
+  expect(el).toHaveTextContent("1m 40s");
+  const calls = fetchMock.mock.calls.length;
+  expect(snapshotCalls()).toBe(1);
+
+  await flush(3000);
+  expect(el).toHaveTextContent("1m 43s");
+  expect(fetchMock.mock.calls.length).toBe(calls);
+
+  await flush(1000);
+  expect(screen.getByTestId("in-state-alpha-12")).toHaveTextContent("1m 44s");
+  expect(fetchMock.mock.calls.length).toBe(calls);
+});
+
+test("a polled snapshot replaces the base value of the ticking time", async () => {
+  await show(snap({ alpha: [flow({ issue: 12, in_state_secs: 100 })] }));
+  current = snap({ alpha: [flow({ issue: 12, in_state_secs: 400 })] });
+  await flush(5001);
+  expect(snapshotCalls()).toBe(2);
+  expect(screen.getByTestId("in-state-alpha-12")).toHaveTextContent("6m 40s");
+});
+
+test("the snapshot is polled every five seconds", async () => {
+  await show(snap({}));
+  expect(snapshotCalls()).toBe(1);
+  await flush(4000);
+  expect(snapshotCalls()).toBe(1);
+  await flush(1100);
+  expect(snapshotCalls()).toBe(2);
+});
+
+// Acceptance: Setting priority sends a set_priority command and the card shows pending until the snapshot agrees
+test("setting priority sends set_priority and shows pending until the snapshot agrees", async () => {
+  await show(snap({ alpha: [flow({ issue: 12, priority: "normal" })] }));
+  expect(screen.queryByTestId("priority-pending-alpha-12")).toBeNull();
+  expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("normal");
+
+  fireEvent.click(screen.getByTestId("card-alpha-12"));
+  const detail = within(screen.getByTestId("ticket-detail"));
+  fireEvent.change(detail.getByLabelText("Priority"), {
+    target: { value: "urgent" },
+  });
+  await flush(10);
+
+  expect(postedCommands()).toEqual([
+    {
+      repo: "alpha",
+      kind: "set_priority",
+      payload: { issue: 12, priority: "urgent" },
+    },
+  ]);
+  expect(screen.getByTestId("priority-pending-alpha-12")).toBeInTheDocument();
+
+  // A poll that still says normal does not clear pending.
+  await flush(5001);
+  expect(snapshotCalls()).toBeGreaterThanOrEqual(2);
+  expect(screen.getByTestId("priority-pending-alpha-12")).toBeInTheDocument();
+
+  // The snapshot now agrees.
+  current = snap({ alpha: [flow({ issue: 12, priority: "urgent" })] });
+  await flush(5001);
+  expect(screen.queryByTestId("priority-pending-alpha-12")).toBeNull();
+  expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("urgent");
+});
+
+test("a card shows repo, issue, title, epic, priority and a stale mark", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({
+          issue: 12,
+          title: "Fix the thing",
+          epic: "launch",
+          priority: "high",
+          stale: true,
+        }),
+        flow({ issue: 13, title: "Calm one" }),
+      ],
+    }),
+  );
+  const c = within(screen.getByTestId("card-alpha-12"));
+  expect(c.getByText(/alpha/)).toBeInTheDocument();
+  expect(c.getByText(/#12/)).toBeInTheDocument();
+  expect(c.getByText(/Fix the thing/)).toBeInTheDocument();
+  expect(c.getByText(/launch/)).toBeInTheDocument();
+  expect(c.getByTestId("priority-alpha-12")).toHaveTextContent("high");
+  expect(c.getByTestId("stale-alpha-12")).toBeInTheDocument();
+  expect(screen.queryByTestId("stale-alpha-13")).toBeNull();
+});
+
+test("columns appear in flow order with the stopped lane last", async () => {
+  await show(snap({}));
+  const ids = Array.from(
+    document.querySelectorAll('[data-testid^="column-"]'),
+  ).map((e) => e.getAttribute("data-testid"));
+  expect(ids).toEqual([
+    "column-queued",
+    "column-worktree",
+    "column-plan",
+    "column-spec_tests",
+    "column-implement",
+    "column-review",
+    "column-fix",
+    "column-ship",
+    "column-merge_gate",
+    "column-done",
+    "column-stopped",
+  ]);
+});
+
+test("flows land in the column of their stage and stopped flows in the lane", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1, stage: "plan" }),
+        flow({ issue: 2, stage: "review" }),
+        flow({ issue: 3, stage: "implement", status: "stopped" }),
+        flow({ issue: 4, stage: "done", status: "done", in_state_secs: 60 }),
+      ],
+    }),
+  );
+  expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
+  expect(cardsIn("review")).toEqual(["card-alpha-2"]);
+  expect(cardsIn("implement")).toEqual([]);
+  expect(cardsIn("stopped")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("done")).toEqual(["card-alpha-4"]);
+});
+
+test("queued tickets appear in the queued column unless they already have a flow", async () => {
+  await show(
+    snap(
+      { alpha: [flow({ issue: 5, stage: "plan" })] },
+      {
+        alpha: [
+          {
+            issue: 7,
+            title: "Waiting ticket",
+            priority: "low",
+            depends_on: [],
+            epic: null,
+            added: "2026-12-02T00:00:00+00:00",
+            state: "queued",
+          },
+          {
+            issue: 5,
+            title: "Already running",
+            priority: "normal",
+            depends_on: [],
+            epic: null,
+            added: "2026-12-02T00:00:00+00:00",
+            state: "queued",
+          },
+          {
+            issue: 8,
+            title: "Gone",
+            priority: "normal",
+            depends_on: [],
+            epic: null,
+            added: "2026-12-02T00:00:00+00:00",
+            state: "removed",
+          },
+        ],
+      },
+    ),
+  );
+  expect(cardsIn("queued")).toEqual(["card-alpha-7"]);
+  expect(
+    within(screen.getByTestId("card-alpha-7")).getByText(/Waiting ticket/),
+  ).toBeInTheDocument();
+  expect(cardsIn("plan")).toEqual(["card-alpha-5"]);
+});
+
+test("done cards older than a day collapse to a count", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1, stage: "done", status: "done", in_state_secs: 100 }),
+        flow({ issue: 2, stage: "done", status: "done", in_state_secs: 86401 }),
+        flow({
+          issue: 3,
+          stage: "done",
+          status: "done",
+          in_state_secs: 200000,
+        }),
+      ],
+    }),
+  );
+  expect(cardsIn("done")).toEqual(["card-alpha-1"]);
+  expect(screen.getByTestId("done-collapsed")).toHaveTextContent("2");
+});
+
+test("no collapsed count is shown when no done card is old", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1, stage: "done", status: "done", in_state_secs: 100 }),
+      ],
+    }),
+  );
+  expect(screen.queryByTestId("done-collapsed")).toBeNull();
+});
+
+test("filters narrow the board by repo, epic, priority and needs-me", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1, epic: "e1", priority: "urgent" }),
+        flow({
+          issue: 2,
+          epic: "e2",
+          priority: "low",
+          status: "waiting_human",
+        }),
+      ],
+      beta: [
+        flow({
+          repo: "beta",
+          issue: 3,
+          epic: "e1",
+          priority: "low",
+          status: "stopped",
+        }),
+      ],
+    }),
+  );
+  const all = () => screen.queryAllByTestId(/^card-/).length;
+  expect(all()).toBe(3);
+  const f = within(screen.getByTestId("filters"));
+
+  fireEvent.change(f.getByLabelText("Repo"), { target: { value: "beta" } });
+  expect(
+    screen.queryAllByTestId(/^card-/).map((e) => e.dataset.testid),
+  ).toEqual(["card-beta-3"]);
+  fireEvent.change(f.getByLabelText("Repo"), { target: { value: "" } });
+
+  fireEvent.change(f.getByLabelText("Epic"), { target: { value: "e1" } });
+  expect(
+    screen
+      .queryAllByTestId(/^card-/)
+      .map((e) => e.dataset.testid)
+      .sort(),
+  ).toEqual(["card-alpha-1", "card-beta-3"]);
+  fireEvent.change(f.getByLabelText("Epic"), { target: { value: "" } });
+
+  fireEvent.change(f.getByLabelText("Priority"), {
+    target: { value: "urgent" },
+  });
+  expect(
+    screen.queryAllByTestId(/^card-/).map((e) => e.dataset.testid),
+  ).toEqual(["card-alpha-1"]);
+  fireEvent.change(f.getByLabelText("Priority"), { target: { value: "" } });
+
+  fireEvent.click(f.getByLabelText("Needs me only"));
+  expect(
+    screen
+      .queryAllByTestId(/^card-/)
+      .map((e) => e.dataset.testid)
+      .sort(),
+  ).toEqual(["card-alpha-2", "card-beta-3"]);
+});
+
+test("cards order by priority by default and by arrival on request", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({
+          issue: 1,
+          priority: "low",
+          created: "2026-12-01T01:00:00+00:00",
+        }),
+        flow({
+          issue: 2,
+          priority: "urgent",
+          created: "2026-12-01T03:00:00+00:00",
+        }),
+        flow({
+          issue: 3,
+          priority: "normal",
+          created: "2026-12-01T02:00:00+00:00",
+        }),
+        flow({
+          issue: 4,
+          priority: "high",
+          created: "2026-12-01T04:00:00+00:00",
+        }),
+      ],
+    }),
+  );
+  expect(cardsIn("implement")).toEqual([
+    "card-alpha-2",
+    "card-alpha-4",
+    "card-alpha-3",
+    "card-alpha-1",
+  ]);
+  const f = within(screen.getByTestId("filters"));
+  fireEvent.change(f.getByLabelText("Order"), { target: { value: "arrival" } });
+  expect(cardsIn("implement")).toEqual([
+    "card-alpha-1",
+    "card-alpha-3",
+    "card-alpha-2",
+    "card-alpha-4",
+  ]);
+});
+
+test("clicking a card opens its timeline from /api/timeline", async () => {
+  timelineRows = [
+    {
+      ts: "2026-12-04T10:00:00+00:00",
+      flow: "12-thing-aaaa",
+      issue: 12,
+      from: null,
+      to: "plan/running",
+    },
+    {
+      ts: "2026-12-04T11:00:00+00:00",
+      flow: "12-thing-aaaa",
+      issue: 12,
+      from: "plan/running",
+      to: "implement/waiting_human",
+    },
+  ];
+  await show(snap({ alpha: [flow({ issue: 12 })] }));
+  expect(screen.queryByTestId("ticket-detail")).toBeNull();
+  fireEvent.click(screen.getByTestId("card-alpha-12"));
+  await flush(10);
+
+  const url = new URL(
+    String(
+      fetchMock.mock.calls.find((c) =>
+        String(c[0]).startsWith("/api/timeline"),
+      )?.[0],
+    ),
+    "http://127.0.0.1",
+  );
+  expect(url.searchParams.get("repo")).toBe("alpha");
+  expect(url.searchParams.get("flow")).toBe("12-thing-aaaa");
+  const detail = within(screen.getByTestId("ticket-detail"));
+  expect(detail.getByText(/plan\/running/)).toBeInTheDocument();
+  expect(detail.getByText(/implement\/waiting_human/)).toBeInTheDocument();
+});
+
+test("a title containing markup is shown as text", async () => {
+  const evil = "<script>window.__pwned = 1</script>";
+  await show(snap({ alpha: [flow({ issue: 12, title: evil })] }));
+  expect(document.querySelector("script")).toBeNull();
+  expect(screen.getByText(evil, { exact: false })).toBeInTheDocument();
+});

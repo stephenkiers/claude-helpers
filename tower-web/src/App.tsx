@@ -13,8 +13,10 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
 import { getSnapshot, postCommand, setRepoShown } from "./api";
 import { RepoChips } from "./components/RepoChips";
+import { createNotifier } from "./notify";
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { NeedsYou } from "./routes/NeedsYou";
@@ -52,6 +54,10 @@ function Layout() {
     onSuccess: refresh,
   });
   const data = snap.data;
+  const notifier = useRef(createNotifier());
+  useEffect(() => {
+    if (data) notifier.current.update(data);
+  }, [data]);
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-6">
       {data?.dry_run === true && (

@@ -1,4 +1,11 @@
-import type { CommandKind, Receipt, Snapshot } from "./types";
+import type {
+  CommandKind,
+  Decision,
+  DiskRow,
+  Receipt,
+  Snapshot,
+  TimelineRow,
+} from "./types";
 
 export const TOKEN_KEY = "tower-token";
 
@@ -66,4 +73,22 @@ export function getReceipt(repo: string, id: string): Promise<Receipt> {
 
 export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
   return post<unknown>("/api/view", { repo, shown });
+}
+
+export function getTimeline(
+  repo: string,
+  flow: string,
+): Promise<TimelineRow[]> {
+  const q = new URLSearchParams({ repo, flow });
+  return request<TimelineRow[]>(`/api/timeline?${q.toString()}`);
+}
+
+export function getPrecedents(repo: string): Promise<Decision[]> {
+  const q = new URLSearchParams({ repo });
+  return request<Decision[]>(`/api/precedents?${q.toString()}`);
+}
+
+export function getDisk(repo: string): Promise<DiskRow[]> {
+  const q = new URLSearchParams({ repo });
+  return request<DiskRow[]>(`/api/disk?${q.toString()}`);
 }

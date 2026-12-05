@@ -89,6 +89,26 @@ export interface Snapshot {
   dry_run?: boolean;
   /** Optional: repos whose orchestrator is paused. */
   paused?: Record<string, boolean>;
+  /** Optional: queued and tracked tickets per repo. */
+  tickets?: Record<string, TicketRow[]>;
+}
+
+export interface TicketRow {
+  issue: number;
+  title: string;
+  priority: Priority;
+  depends_on: number[];
+  epic: string | null;
+  added: string;
+  state: string;
+}
+
+export interface TimelineRow {
+  ts: string;
+  flow: string;
+  issue: number;
+  from: string | null;
+  to: string;
 }
 
 export interface Receipt {
@@ -101,4 +121,31 @@ export interface Receipt {
     after: string;
     answer: string | null;
   }[];
+}
+
+export interface Decision {
+  key: string;
+  ts: string;
+  issue?: number;
+  kind?: string;
+  themes?: string[];
+  question?: string;
+  answer_text?: string;
+  source?: string;
+  retired: boolean;
+  [k: string]: unknown;
+}
+
+export interface DiskRow {
+  flow: string | null;
+  issue: number | null;
+  worktree: string;
+  gone: boolean;
+  size_kb: number | null;
+  build_dirs: Record<string, number | null>;
+  status: string | null;
+  stage: string | null;
+  in_state_secs: number;
+  suggestion: string;
+  du_error?: string;
 }
