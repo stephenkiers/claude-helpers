@@ -12,6 +12,7 @@ import {
   Link,
   Outlet,
   RouterProvider,
+  useRouterState,
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { getSnapshot, postCommand, setRepoShown } from "./api";
@@ -58,13 +59,18 @@ function Layout() {
     onSuccess: refresh,
   });
   const data = snap.data;
+  const onBoard = useRouterState({
+    select: (s) => s.location.pathname === "/board",
+  });
   const [permission, setPermission] = useState(notificationPermission);
   const notifier = useRef(createNotifier());
   useEffect(() => {
     if (data) notifier.current.update(data);
   }, [data]);
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-6">
+    <div
+      className={`space-y-4 p-6 ${onBoard ? "w-full" : "mx-auto max-w-4xl"}`}
+    >
       {data?.dry_run === true && (
         <div
           role="status"
