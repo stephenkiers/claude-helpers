@@ -9,7 +9,7 @@ import {
   setView,
 } from "../api";
 import { OrchestratorControl } from "../components/OrchestratorControl";
-import { REPO_COLORS } from "../components/repoColors";
+import { REPO_COLORS, type RepoColor } from "../components/repoColors";
 import { formatDuration } from "../time";
 import {
   type CommandRecord,
@@ -56,7 +56,7 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
   const serverRoot = state?.repo_root ?? state?.suggested_root ?? "";
   const [path, setPath] = useState(serverRoot);
   const current = snap.repo_meta?.[repo]?.color ?? null;
-  const [picked, setPicked] = useState<string | null | undefined>(undefined);
+  const [picked, setPicked] = useState<RepoColor | null | undefined>(undefined);
   const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const control = useMutation({
@@ -76,10 +76,17 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
     onSuccess: refresh,
   });
   const colour = useMutation({
-    mutationFn: (c: string | null) => setView(repo, { color: c }),
+    mutationFn: (c: RepoColor | null) => setView(repo, { color: c }),
     onSuccess: refresh,
     onError: () => setPicked(undefined),
   });
+  // One colour POST at a time: overlapping POSTs could commit out of order on the threaded server,
+  // and an older request's error would clear a newer pick. A pick made while one is in flight is ignored.
+  function pickColour(c: RepoColor | null) {
+    if (colour.isPending) return;
+    setPicked(c);
+    colour.mutate(c);
+  }
 
   useEffect(() => {
     if (current === picked) {
@@ -196,7 +203,7 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
             }}
             type="button"
             role="radio"
-            aria-checked={current === name}
+            aria-checked={shownValue === name}
             aria-label={name}
             tabIndex={
               shownValue === name || (shownValue === null && i === 0) ? 0 : -1
@@ -207,10 +214,7 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
               color: `var(--repo-${name}-fg)`,
             }}
             className="h-6 w-6 rounded"
-            onClick={() => {
-              setPicked(name);
-              colour.mutate(name);
-            }}
+            onClick={() => pickColour(name)}
             onKeyDown={(e) => {
               let nextIndex = i;
               if (e.key === "ArrowRight" || e.key === "ArrowDown") {
@@ -220,18 +224,17 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
                 e.preventDefault();
                 nextIndex = (i - 1 + REPO_COLORS.length) % REPO_COLORS.length;
               }
-              if (nextIndex !== i) {
-                const nextColor = REPO_COLORS[
-                  nextIndex
-                ] as (typeof REPO_COLORS)[number];
-                setPicked(nextColor);
-                colour.mutate(nextColor);
+              const nextColor = REPO_COLORS[nextIndex];
+              if (nextIndex !== i && nextColor !== undefined) {
+                if (colour.isPending) return;
+                pickColour(nextColor);
                 setTimeout(() => {
                   colorRefs.current[nextIndex]?.focus();
                 });
               }
             }}
           >
+            {/* R6: the check mark reads the server's validated repo_meta colour. */}
             {current === name ? "✓" : ""}
           </button>
         ))}
@@ -240,10 +243,7 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
         type="button"
         className={btn}
         disabled={busy || shownValue === null}
-        onClick={() => {
-          setPicked(null);
-          colour.mutate(null);
-        }}
+        onClick={() => pickColour(null)}
       >
         No colour
       </button>

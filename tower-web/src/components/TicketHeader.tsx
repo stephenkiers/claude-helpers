@@ -19,6 +19,7 @@ export function TicketHeader(props: {
   issueUrlBase?: string | null;
   worktree: string | null;
   onToggle: () => void;
+  readOnly?: boolean;
 }) {
   const {
     entry,
@@ -29,6 +30,7 @@ export function TicketHeader(props: {
     issueUrlBase,
     worktree,
     onToggle,
+    readOnly,
   } = props;
 
   const tagText: string[] = [];
@@ -43,18 +45,22 @@ export function TicketHeader(props: {
     tagText.push(...entry.tags);
   }
 
+  // A vanished (read-only) row says so in the header, which shows even while the row is collapsed.
+  const waiting = readOnly
+    ? "no longer waiting"
+    : `waiting ${waited(entry.waiting_secs)}`;
   let summary = "";
   if (entry.kind === "question") {
     const n = entry.cards.length;
-    summary = `${n} question${n === 1 ? "" : "s"} · waiting ${waited(entry.waiting_secs)}`;
+    summary = `${n} question${n === 1 ? "" : "s"} · ${waiting}`;
   } else if (entry.kind === "merge_gate") {
-    summary = `merge gate · waiting ${waited(entry.waiting_secs)}`;
+    summary = `merge gate · ${waiting}`;
   } else if (entry.kind === "stop") {
-    summary = `stopped · waiting ${waited(entry.waiting_secs)}`;
+    summary = `stopped · ${waiting}`;
   }
 
   return (
-    <div className="relative grid grid-cols-[1fr_auto] items-center gap-2">
+    <div className="relative grid grid-cols-[1fr_auto] items-center gap-2 rounded hover:bg-slate-50">
       <button
         type="button"
         id={titleId}
@@ -63,8 +69,20 @@ export function TicketHeader(props: {
         onClick={onToggle}
         className="text-left after:absolute after:inset-0 after:content-['']"
       >
-        <span className="block truncate font-semibold" title={entry.title}>
-          {entry.title}
+        <span className="flex items-center gap-1">
+          <span
+            aria-hidden="true"
+            data-testid="ticket-chevron"
+            className={`inline-block text-slate-500 transition-transform ${expanded ? "rotate-90" : ""}`}
+          >
+            ▸
+          </span>
+          <span
+            className="block min-w-0 truncate font-semibold"
+            title={entry.title}
+          >
+            {entry.title}
+          </span>
         </span>
         <span className="block text-sm text-slate-500">
           {tagText.join(" · ")} · {summary}
@@ -77,6 +95,7 @@ export function TicketHeader(props: {
           issue={entry.issue}
           value={entry.priority}
           compact
+          disabled={readOnly}
         />
         <IssueLink issue={entry.issue} base={issueUrlBase} />
         <CopyFlowCommand worktree={worktree} />

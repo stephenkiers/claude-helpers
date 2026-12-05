@@ -143,7 +143,7 @@ test("clicking an option calls onAnswer with that option's id", async () => {
   await userEvent.click(
     within(screen.getByRole("group", { name: "Option Alpha" })).getByRole(
       "button",
-      { name: "Select this option" },
+      { name: /^Select this option: / },
     ),
   );
   expect(onAnswer).toHaveBeenCalledTimes(1);
@@ -155,10 +155,10 @@ test("disabled disables every option button", async () => {
   render(<Card card={base} disabled onAnswer={onAnswer} />);
   const a = within(
     screen.getByRole("group", { name: "Option Alpha" }),
-  ).getByRole("button", { name: "Select this option" });
+  ).getByRole("button", { name: /^Select this option: / });
   const b = within(
     screen.getByRole("group", { name: "Option Beta" }),
-  ).getByRole("button", { name: "Select this option" });
+  ).getByRole("button", { name: /^Select this option: / });
   expect(a).toBeDisabled();
   expect(b).toBeDisabled();
   await userEvent.click(a);
@@ -279,6 +279,22 @@ test("unenriched card shows muted line Similar past decisions are loaded for the
   ).toBeInTheDocument();
 });
 
+test("an enriched card with no similar decisions shows no muted line", () => {
+  render(
+    <Card
+      card={{ ...base, similar: [] }}
+      enriched={true}
+      onAnswer={() => {}}
+    />,
+  );
+  expect(screen.queryByText(/Similar past decisions load/)).toBeNull();
+});
+
+test("Hard to undo uses the amber warning colour, which has a dark-mode remap", () => {
+  render(<Card card={{ ...base, reversible: false }} onAnswer={() => {}} />);
+  expect(screen.getByText("Hard to undo")).toHaveClass("text-amber-800");
+});
+
 test("a needs_text option asks for text and sends it with the option", async () => {
   const onAnswer = vi.fn();
   const onAnswerText = vi.fn();
@@ -303,7 +319,7 @@ test("a needs_text option asks for text and sends it with the option", async () 
   await userEvent.click(
     within(screen.getByRole("group", { name: "Provide it" })).getByRole(
       "button",
-      { name: "Select this option" },
+      { name: /^Select this option: / },
     ),
   );
   expect(onAnswer).not.toHaveBeenCalled();

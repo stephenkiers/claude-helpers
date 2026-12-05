@@ -20,17 +20,24 @@ export interface CardOption {
   needs_text?: boolean;
   /** Per-option impact, #639 */
   impact?: string;
-  /** Issues affected by choosing this option, #679 */
-  affects?: { issue: number; how: string }[];
+  /** Issues affected by choosing this option, #679. `how` is optional (docs/tower/PLAN.md). */
+  affects?: { issue: number; how?: string }[];
 }
+
+/** The stances `stanceLabel` names; any other non-empty string is shown as-is (plan Q6). */
+export type Stance = "hold" | "moved" | "absent";
 
 export interface Expert {
   who: string;
   favours: string;
   why: string;
-  /** Opposers of an option; lane A's questions.py */
-  criticisms?: { option: string; problem: string }[];
-  stance?: string;
+  /** Opposers of an option; lane A's questions.py. `problem` is optional (docs/tower/PLAN.md). */
+  criticisms?: { option: string; problem?: string }[];
+  stance?: Stance | (string & {});
+  /**
+   * `reply`, `was` and `absent_reason` are produced by flow3's questions.py and rendered by its CLI
+   * card text. Tower does not render them yet; they stay typed so a reader can adopt them.
+   */
   reply?: string;
   was?: string;
   absent_reason?: string;
@@ -192,7 +199,8 @@ export type CommandInput = {
 export interface Snapshot {
   repos: string[];
   view: {
-    repos: Record<string, { shown?: boolean; color?: RepoColor | null }>;
+    /** The server strips a colour outside the palette (R6). Read colours from `repo_meta`. */
+    repos: Record<string, { shown?: boolean; color?: RepoColor }>;
   };
   flows: Record<string, FlowRow[]>;
   needs: {
@@ -213,7 +221,7 @@ export interface Snapshot {
   commands?: Record<string, CommandRecord[]>;
   repo_meta?: Record<
     string,
-    { color: string | null; issue_url_base: string | null }
+    { color: RepoColor | null; issue_url_base: string | null }
   >;
 }
 

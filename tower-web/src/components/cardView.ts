@@ -3,6 +3,7 @@ import type { CardOption, Expert, QuestionCard } from "../types";
 /**
  * Pick the first non-empty impact/risk/outcome text from a card.
  * Returns an object with the source, text, and label, or null if none exist.
+ * `source` has no renderer yet (Card shows `label`); it names the field for a later reader and for tests.
  */
 export function pickImpact(card: QuestionCard): {
   source: "impact" | "risk" | "outcome";
@@ -61,8 +62,14 @@ export function partition(
       const criticism = expert.criticisms.find(
         (c) => c && typeof c === "object" && c.option === option.id,
       );
-      if (criticism && typeof criticism === "object" && criticism.problem) {
-        opposers.push({ expert, problem: criticism.problem });
+      const problem =
+        criticism &&
+        typeof criticism === "object" &&
+        typeof criticism.problem === "string"
+          ? criticism.problem.trim()
+          : "";
+      if (problem !== "") {
+        opposers.push({ expert, problem });
       } else {
         others.push(expert);
       }
@@ -77,7 +84,7 @@ export function partition(
 /**
  * Convert a stance value to a display label.
  */
-export function stanceLabel(stance: string | undefined): string | null {
+export function stanceLabel(stance: Expert["stance"]): string | null {
   if (typeof stance !== "string") {
     return null;
   }

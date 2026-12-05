@@ -308,7 +308,12 @@ export function Board() {
             onChosen={(p) => {
               setChosen((c) => ({ ...c, [open.key]: p }));
             }}
-            onFailed={() => forget(open.key)}
+            // The failed command may be for a ticket opened earlier: forget that ticket's choice.
+            onFailed={(repo, issue) => {
+              for (const i of all) {
+                if (i.repo === repo && i.issue === issue) forget(i.key);
+              }
+            }}
           />
           {open.flow ? (
             <>

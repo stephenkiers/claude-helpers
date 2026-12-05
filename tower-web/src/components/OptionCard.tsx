@@ -63,10 +63,7 @@ export function OptionCard(props: {
                   a.issue > 0,
               )
               .map((a, i) => {
-                const how =
-                  typeof (a as { how?: unknown }).how === "string"
-                    ? (a as { how: string }).how
-                    : undefined;
+                const how = typeof a.how === "string" ? a.how : undefined;
                 return (
                   <span key={`${a.issue}-${i}`} className="text-xs">
                     <IssueLink
@@ -134,6 +131,8 @@ export function OptionCard(props: {
       <div className="flex items-start">
         <button
           type="button"
+          // Distinct accessible name per option (L11); starts with the visible text (WCAG 2.5.3).
+          aria-label={`Select this option: ${option.label}`}
           aria-describedby={labelId}
           disabled={disabled}
           aria-expanded={

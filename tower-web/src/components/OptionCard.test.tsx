@@ -84,14 +84,16 @@ test("non-recommended option does not show Recommended", () => {
 
 test("Select this option button does not have aria-pressed", () => {
   show(baseCard, ALPHA);
-  const button = screen.getByRole("button", { name: "Select this option" });
+  const button = screen.getByRole("button", { name: /^Select this option: / });
   expect(button).not.toHaveAttribute("aria-pressed");
 });
 
 test("Select this option button is not focused on render", () => {
   show(baseCard, ALPHA);
-  const button = screen.getByRole("button", { name: "Select this option" });
+  const button = screen.getByRole("button", { name: /^Select this option: / });
   expect(document.activeElement).not.toBe(button);
+  // Nothing in the card takes focus on render (an autoFocus anywhere would move it off the body).
+  expect(document.activeElement).toBe(document.body);
 });
 
 // Test 22: one click selects, no confirm step; disabled while busy (Card owns the answer_option send)
@@ -100,7 +102,7 @@ test("clicking Select this option in the Beta group calls onSelect once with no 
   show(baseCard, BETA, { onSelect });
   const group = screen.getByRole("group", { name: "Beta" });
   await userEvent.click(
-    within(group).getByRole("button", { name: "Select this option" }),
+    within(group).getByRole("button", { name: /^Select this option: / }),
   );
   expect(onSelect).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -109,7 +111,7 @@ test("clicking Select this option in the Beta group calls onSelect once with no 
 test("Select button is disabled while busy", async () => {
   const onSelect = vi.fn();
   show(baseCard, ALPHA, { disabled: true, onSelect });
-  const button = screen.getByRole("button", { name: "Select this option" });
+  const button = screen.getByRole("button", { name: /^Select this option: / });
   expect(button).toBeDisabled();
   await userEvent.click(button);
   expect(onSelect).not.toHaveBeenCalled();
@@ -195,8 +197,10 @@ test("affects chips only render for valid integer issues", () => {
   };
   show(card, card.options[0] ?? ALPHA);
   expect(screen.getByText("#12")).toBeInTheDocument();
+  expect(screen.queryByText("#x")).toBeNull();
   expect(screen.queryByText("#-1")).toBeNull();
   expect(screen.queryByText("#0")).toBeNull();
+  expect(screen.getAllByText(/^#/)).toHaveLength(1);
 });
 
 test("affects absent or undefined renders no chips", () => {
@@ -236,6 +240,8 @@ test("empty option impact renders nothing", () => {
   const group = screen.getByRole("group", { name: "Alpha" });
   // Should have consequence but not any impact text
   expect(within(group).getByText("does alpha")).toBeInTheDocument();
+  // The consequence is the card's only paragraph: no empty impact paragraph is rendered.
+  expect(group.querySelectorAll("p")).toHaveLength(1);
 });
 
 // Test 26: Expert stance chip
@@ -295,4 +301,53 @@ test("absent stance renders no chip", () => {
   // Should have the expert name and reason, but no stance text
   const group = screen.getByRole("group", { name: "Alpha" });
   expect(within(group).getByText(/Nick/)).toBeInTheDocument();
+  expect(within(group).queryByText(/^(held|moved|absent)$/)).toBeNull();
+  expect(within(group).getByText(/✓ Nick — keeps scope/).textContent).toBe(
+    "✓ Nick — keeps scope",
+  );
+});
+
+test("an affects entry without how renders the chip with no title", () => {
+  const card = {
+    ...baseCard,
+    options: [
+      {
+        id: "a",
+        label: "Alpha",
+        consequence: "does alpha",
+        affects: [{ issue: 12 }],
+      },
+    ],
+  };
+  show(card, card.options[0] ?? ALPHA);
+  expect(screen.getByText("#12")).not.toHaveAttribute("title");
+});
+
+test("a whitespace-only criticism problem does not make the expert an opposer", () => {
+  const card = {
+    ...baseCard,
+    experts: [
+      {
+        who: "Carl",
+        favours: "b",
+        why: "is flexible",
+        criticisms: [{ option: "a", problem: "   " }],
+      },
+    ],
+  };
+  show(card, ALPHA);
+  const group = screen.getByRole("group", { name: "Alpha" });
+  expect(within(group).queryByText(/✗/)).toBeNull();
+  expect(
+    within(group).getByText("Carl prefers another option"),
+  ).toBeInTheDocument();
+});
+
+// L11: each option's select button has its own accessible name, keeping the visible text
+test("Select this option button is named after its option and keeps the visible text", () => {
+  show(baseCard, BETA);
+  const button = screen.getByRole("button", {
+    name: "Select this option: Beta",
+  });
+  expect(button).toHaveTextContent("Select this option");
 });

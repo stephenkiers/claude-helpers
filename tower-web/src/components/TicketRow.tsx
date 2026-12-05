@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getReceipt } from "../api";
-import type { MergeAction, NeedsEntry } from "../types";
+import type { MergeAction, NeedsEntry, Similar } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
@@ -42,7 +42,7 @@ function ReplyBox(props: {
 }) {
   const { entry, busy, done, disabled, onSubmit } = props;
   const [text, setText] = useState("");
-  const fieldId = `reply-${entry.repo}-${entry.issue}`;
+  const fieldId = `reply-${sanitizeId(entry.repo)}-${entry.issue}`;
 
   useEffect(() => {
     if (done) setText("");
@@ -80,8 +80,8 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
   const [notes, setNotes] = useState("");
   const [confirming, setConfirming] = useState(false);
   const cmd = useCommand(entry.repo);
-  const fieldId = `notes-${entry.repo}-${entry.issue}`;
-  const hintId = `notes-hint-${entry.repo}-${entry.issue}`;
+  const fieldId = `notes-${sanitizeId(entry.repo)}-${entry.issue}`;
+  const hintId = `notes-hint-${sanitizeId(entry.repo)}-${entry.issue}`;
   // Once a decision is accepted it is not offered again; a failure offers it again.
   const locked = disabled || cmd.busy || cmd.sent;
   const act = (action: MergeAction) => {
@@ -205,10 +205,9 @@ export function TicketRow(props: {
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const lastCard = useRef<string | null>(null);
   const seen = useRef<Set<string>>(new Set());
-  // Keep a ref of the last non-empty similar list per card id
-  const similarRef = useRef<Map<string, (typeof entry.cards)[0]["similar"]>>(
-    new Map(),
-  );
+  // R3: the last non-empty similar list per card id from an enriched entry, so precedents in an open row
+  // do not vanish when the ticket leaves the server's top 3 (an unenriched entry sends `similar: []`).
+  const similarRef = useRef<Map<string, Similar[]>>(new Map());
 
   useEffect(() => {
     if (answer.phase === "failed" && lastCard.current) {
@@ -246,12 +245,16 @@ export function TicketRow(props: {
   );
   const cards = entry.cards.filter((c) => !settled.has(c.id));
 
-  // Update similarRef for each card
-  for (const c of entry.cards) {
-    if (c.similar.length > 0) {
-      similarRef.current.set(c.id, c.similar);
+  // Only an enriched entry's list is current, and an empty one there means "nothing found": clear it.
+  const enriched = entry.enriched !== false;
+  const cardsSeen = entry.cards;
+  useEffect(() => {
+    if (!enriched) return;
+    for (const c of cardsSeen) {
+      if (c.similar.length > 0) similarRef.current.set(c.id, c.similar);
+      else similarRef.current.delete(c.id);
     }
-  }
+  }, [enriched, cardsSeen]);
 
   const bodyId = `ticket-body-${sanitizeId(entry.repo)}-${entry.issue}`;
   const titleId = `ticket-title-${sanitizeId(entry.repo)}-${entry.issue}`;
@@ -259,7 +262,7 @@ export function TicketRow(props: {
   return (
     <article
       data-testid={`ticket-${entry.repo}-${entry.issue}`}
-      className="space-y-3 rounded-lg border border-slate-300 p-4"
+      className={`space-y-3 rounded-lg border border-slate-300 p-4 ${readOnly ? "opacity-60" : ""}`}
     >
       <TicketHeader
         entry={entry}
@@ -270,6 +273,7 @@ export function TicketRow(props: {
         issueUrlBase={issueUrlBase}
         worktree={worktree}
         onToggle={onToggle}
+        readOnly={readOnly}
       />
       <section
         id={bodyId}
@@ -285,7 +289,10 @@ export function TicketRow(props: {
         {entry.kind === "question" && (
           <>
             {cards.map((c) => {
-              const similar = similarRef.current.get(c.id) || c.similar;
+              // The retained list stands in only while the entry is unenriched.
+              const similar = enriched
+                ? c.similar
+                : (similarRef.current.get(c.id) ?? c.similar);
               return (
                 <Card
                   key={c.id}

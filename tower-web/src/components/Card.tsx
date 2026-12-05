@@ -51,7 +51,7 @@ export function Card(props: {
 
       {/* Hard to undo */}
       {card.reversible === false && (
-        <p className="text-sm font-medium text-orange-600">Hard to undo</p>
+        <p className="text-sm font-medium text-amber-800">Hard to undo</p>
       )}
 
       {/* Decision */}

@@ -362,3 +362,66 @@ test("400 response shows inline error on color picker", async () => {
     expect(within(repoCard).getByRole("alert")).toHaveTextContent(/bad color/);
   });
 });
+
+test("No colour posts color null with no shown key", async () => {
+  await show(
+    snap({ repo_meta: { alpha: { color: "blue", issue_url_base: null } } }),
+  );
+  const repoCard = screen.getByTestId("orchestrator-card-alpha");
+  fireEvent.click(within(repoCard).getByRole("button", { name: "No colour" }));
+  await waitFor(() => {
+    expect(posts("/api/view")).toEqual([{ repo: "alpha", color: null }]);
+  });
+});
+
+test("an arrow key picks and focuses the next swatch, and aria-checked follows the pick", async () => {
+  await show(
+    snap({ repo_meta: { alpha: { color: "red", issue_url_base: null } } }),
+  );
+  const alphaPicker = screen.getByRole("radiogroup", {
+    name: /Colour for alpha/i,
+  });
+  const red = within(alphaPicker).getByRole("radio", { name: "red" });
+  const orange = within(alphaPicker).getByRole("radio", { name: "orange" });
+  expect(red).toHaveAttribute("aria-checked", "true");
+  fireEvent.keyDown(red, { key: "ArrowRight" });
+  await waitFor(() => {
+    expect(posts("/api/view")).toEqual([{ repo: "alpha", color: "orange" }]);
+  });
+  await waitFor(() => {
+    expect(orange).toHaveFocus();
+  });
+  expect(orange).toHaveAttribute("aria-checked", "true");
+  expect(red).toHaveAttribute("aria-checked", "false");
+  // R6: the check mark stays on the server's colour until the snapshot changes.
+  expect(red).toHaveTextContent("✓");
+  expect(orange).not.toHaveTextContent("✓");
+});
+
+test("a second pick while a colour POST is in flight sends nothing", async () => {
+  let release: (v: unknown) => void = () => {};
+  await show(snap());
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (String(url) === "/api/snapshot") return reply(current);
+    if (init?.method === "POST")
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    return reply({});
+  });
+  const alphaPicker = screen.getByRole("radiogroup", {
+    name: /Colour for alpha/i,
+  });
+  fireEvent.click(within(alphaPicker).getByRole("radio", { name: "green" }));
+  await waitFor(() => {
+    expect(posts("/api/view")).toHaveLength(1);
+  });
+  fireEvent.click(within(alphaPicker).getByRole("radio", { name: "blue" }));
+  fireEvent.keyDown(within(alphaPicker).getByRole("radio", { name: "green" }), {
+    key: "ArrowRight",
+  });
+  // Give an ignored pick's fetch time to start before asserting it never did.
+  await new Promise((r) => setTimeout(r, 20));
+  expect(posts("/api/view")).toEqual([{ repo: "alpha", color: "green" }]);
+  release(reply({}));
+});

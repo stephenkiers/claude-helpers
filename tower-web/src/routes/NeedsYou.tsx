@@ -21,45 +21,51 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const { snapshot } = props;
 
   // Every waiting ticket is a row: the full list when the server sends it, else the top tickets.
+  // "Left the snapshot" (read-only until Re-sort) is judged against this unfiltered list; the repo filter
+  // (visible) is applied only when building `displayed`, so hiding a repo hides its rows instead of
+  // turning them into false "No longer waiting here" rows.
   const serverList = snapshot.needs.entries ?? snapshot.needs.top;
+  const serverKeys = serverList.map(keyOf);
+  const serverSet = new Set(serverKeys);
   const serverShown = serverList.filter((e) => visible(snapshot, e));
-  const serverKeys = serverShown.map(keyOf);
-  const serverKey = serverKeys.join("\n");
+  const serverShownKeys = serverShown.map(keyOf);
 
   // Sticky order: rows on screen keep their place; new rows append in server order. Re-sort adopts the server order.
-  const [order, setOrder] = useState<string[]>(() => serverKeys);
+  // New keys are appended during render (adjust-state-while-rendering), not in an effect, so a refetch never
+  // paints a frame with the stale order.
+  const [storedOrder, setStoredOrder] = useState<string[]>(() => serverKeys);
+  const fresh = serverKeys.filter((k) => !storedOrder.includes(k));
+  const order = fresh.length > 0 ? [...storedOrder, ...fresh] : storedOrder;
+  if (fresh.length > 0) setStoredOrder(order);
   // The last entry seen per key, so a row that left the snapshot stays in place (read-only) until Re-sort.
+  // Written during render on purpose: each write stores the current props' entry under its own key, so it is
+  // idempotent and a StrictMode double render writes the same values. Keep any write added here idempotent.
   const lastSeen = useRef<Map<string, NeedsEntry>>(new Map());
-  for (const entry of serverShown) lastSeen.current.set(keyOf(entry), entry);
+  for (const entry of serverList) lastSeen.current.set(keyOf(entry), entry);
   // Keys that already got the expanded default; a key gets it once, the first time it is the displayed top.
   const defaulted = useRef<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
-  useEffect(() => {
-    const keys = serverKey === "" ? [] : serverKey.split("\n");
-    setOrder((prev) => {
-      const fresh = keys.filter((k) => !prev.includes(k));
-      return fresh.length > 0 ? [...prev, ...fresh] : prev;
-    });
-  }, [serverKey]);
+  const displayed = order.flatMap((key) => {
+    const entry = lastSeen.current.get(key);
+    if (!entry || !visible(snapshot, entry)) return [];
+    return [{ key, entry, readOnly: !serverSet.has(key) }];
+  });
 
-  const top = order[0];
+  const top = displayed[0]?.key;
   useEffect(() => {
     if (top === undefined || defaulted.current.has(top)) return;
     defaulted.current.add(top);
     setExpanded((prev) => new Set(prev).add(top));
   }, [top]);
 
-  const serverSet = new Set(serverKeys);
-  const displayed = order.flatMap((key) => {
-    const entry = lastSeen.current.get(key);
-    return entry ? [{ key, entry, readOnly: !serverSet.has(key) }] : [];
-  });
-
-  // Changed rows: every row that left the snapshot, plus every present row whose place differs from the server order.
-  const present = order.filter((k) => serverSet.has(k));
-  const moved = present.filter((k, i) => serverKeys[i] !== k).length;
-  const vanished = order.length - present.length;
+  // Changed rows: every displayed row that left the snapshot, plus every displayed live row whose index differs
+  // from its index in the server's (filtered) order. The count is positional (the plan's "keys whose position
+  // differs"), so one new ticket the server ranks first, which appends at the bottom, shifts and counts every row.
+  // Rows hidden by the repo filter are not counted.
+  const present = displayed.filter((d) => !d.readOnly).map((d) => d.key);
+  const moved = present.filter((k, i) => serverShownKeys[i] !== k).length;
+  const vanished = displayed.length - present.length;
   const changed = moved + vanished;
   const hasChanges = changed > 0;
 
@@ -86,7 +92,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
             for (const k of order) {
               if (!serverSet.has(k)) lastSeen.current.delete(k);
             }
-            setOrder(serverKeys);
+            setStoredOrder(serverKeys);
           }}
         >
           Re-sort ({changed} changed)

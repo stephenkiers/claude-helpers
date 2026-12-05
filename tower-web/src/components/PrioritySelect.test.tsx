@@ -17,6 +17,7 @@ function setup(props: {
   issue: number;
   value: Priority;
   onChosen?: (p: Priority) => void;
+  disabled?: boolean;
 }) {
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -65,4 +66,56 @@ test("sending set_priority with chosen value", async () => {
       payload: { issue: 13, priority: "high" },
     });
   });
+});
+
+test("disabled turns the select off", () => {
+  setup({ repo: "alpha", issue: 13, value: "normal", disabled: true });
+  expect(screen.getByRole("combobox")).toBeDisabled();
+});
+
+test("reused for another ticket, it shows that ticket's value and reports a failure for the ticket it sent", async () => {
+  let fail = false;
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = String(url);
+    if (u === "/api/command" && init?.method === "POST") {
+      return new Response(JSON.stringify({ id: "cmd1" }), { status: 200 });
+    }
+    if (u.startsWith("/api/command?")) {
+      return new Response(
+        JSON.stringify({ id: "cmd1", status: fail ? "error" : "pending" }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const onFailed = vi.fn();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const ui = (issue: number) => (
+    <QueryClientProvider client={client}>
+      <PrioritySelect
+        repo="alpha"
+        issue={issue}
+        value="normal"
+        onFailed={onFailed}
+      />
+    </QueryClientProvider>
+  );
+  const { rerender } = render(ui(13));
+  await userEvent.selectOptions(screen.getByRole("combobox"), "high");
+  expect(screen.getByRole("combobox")).toHaveValue("high");
+
+  // The panel now shows #14: #13's optimistic choice does not carry over.
+  rerender(ui(14));
+  expect(screen.getByRole("combobox", { name: /#14/ })).toHaveValue("normal");
+
+  fail = true;
+  await waitFor(() => expect(onFailed).toHaveBeenCalledWith("alpha", 13), {
+    timeout: 3000,
+  });
+  expect(onFailed).not.toHaveBeenCalledWith("alpha", 14);
+  expect(screen.getByRole("combobox", { name: /#14/ })).toHaveValue("normal");
 });
