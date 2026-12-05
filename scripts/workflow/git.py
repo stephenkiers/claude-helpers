@@ -592,7 +592,7 @@ def pr_merge_squash(
     Args:
         pr_number: PR number to merge.
         cwd: Working directory for the gh command.
-        match_head_commit: When given, a 40-char lowercase hex SHA; gh refuses the merge unless the PR
+        match_head_commit: When given, a 40-char hex SHA; case-insensitive, normalized to lowercase. gh refuses the merge unless the PR
             head is exactly this commit (--match-head-commit).
 
     Returns:
@@ -604,10 +604,11 @@ def pr_merge_squash(
     if match_head_commit is None:
         args = ["pr", "merge", "--squash", str(pr_number)]
     else:
-        match_head_commit = match_head_commit.lower()
-        if not _FULL_SHA_RE.fullmatch(match_head_commit):
-            return False, Unknown(f"match_head_commit must be 40 lowercase hex characters, got {match_head_commit!r}")
-        args = ["pr", "merge", "--squash", "--match-head-commit", match_head_commit, str(pr_number)]
+        original = match_head_commit
+        sha = match_head_commit.lower()
+        if not _FULL_SHA_RE.fullmatch(sha):
+            return False, Unknown(f"match_head_commit must be 40 hex characters, got {original!r}")
+        args = ["pr", "merge", "--squash", "--match-head-commit", sha, str(pr_number)]
 
     allowed, reason = check_mutation_allowed(args)
     if not allowed:
