@@ -170,3 +170,42 @@ test("repo picker switches to another repo's report", async () => {
   expect(await screen.findByText(/21-beta-only-ffff/)).toBeInTheDocument();
   expect(screen.queryByText(/12-huge-bbbb/)).not.toBeInTheDocument();
 });
+
+test("a repo with no worktrees says so", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/snapshot")) {
+      return json({
+        repos: ["alpha"],
+        view: { repos: {} },
+        flows: {},
+        needs: { top: [], rest: {} },
+        counts: {},
+      });
+    }
+    if (u.startsWith("/api/disk")) return json([]);
+    return json({ error: `unexpected ${u}` }, 404);
+  });
+  render(ui());
+  expect(
+    await screen.findByText("No worktrees found for this repo."),
+  ).toBeInTheDocument();
+});
+
+test("a slow report shows a loading row", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/snapshot")) {
+      return json({
+        repos: ["alpha"],
+        view: { repos: {} },
+        flows: {},
+        needs: { top: [], rest: {} },
+        counts: {},
+      });
+    }
+    return new Promise<Response>(() => {});
+  });
+  render(ui());
+  expect(await screen.findByText("Measuring worktrees...")).toBeInTheDocument();
+});

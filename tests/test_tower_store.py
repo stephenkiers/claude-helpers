@@ -246,6 +246,15 @@ def t_read_json_existing_ignores_default() -> bool:
     return store.read_json(target, default="nope") == {"v": 1}
 
 
+def t_read_json_corrupt_returns_default() -> bool:
+    d = fresh("rj3")
+    bad, binary = d / "bad.json", d / "bin.json"
+    bad.write_text("{not json")
+    binary.write_bytes(b"\xff\xfe\x00garbage")
+    return (store.read_json(bad, {"d": 1}) == {"d": 1} and store.read_json(binary) is None
+            and bad.read_text() == "{not json")
+
+
 # ---- scope: append_jsonl / read_jsonl ----------------------------------------
 
 def t_append_and_read_in_order() -> bool:
@@ -357,6 +366,7 @@ TESTS = [
     ("atomic_write_json accepts a str path", t_write_accepts_str_path),
     ("read_json returns the default for a missing file", t_read_json_missing_returns_default),
     ("read_json ignores the default for an existing file", t_read_json_existing_ignores_default),
+    ("read_json gives the default for corrupt JSON or bad UTF-8 and leaves the file", t_read_json_corrupt_returns_default),
     ("append_jsonl rows come back from read_jsonl in order", t_append_and_read_in_order),
     ("append_jsonl writes exactly one line per row", t_append_writes_one_line_per_row),
     ("append_jsonl creates parent directories", t_append_creates_parent_dirs),

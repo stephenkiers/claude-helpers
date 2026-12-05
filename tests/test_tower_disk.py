@@ -242,4 +242,54 @@ h.test_result("every worktree file is still present and unchanged after reports"
               snapshot_tree(wt1) == before1 and snapshot_tree(wt2) == before2, "worktree contents changed")
 h.test_result("a done flow's worktree still exists after a 'remove' suggestion", wt2.is_dir())
 
+# --- F60: one du walk per worktree; concurrent reports share one measurement
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+wt_f = make_wt("f60", {"a.txt": 10 * KB, "node_modules/m": 30 * KB, "target/t": 20 * KB})
+f_f60 = flow("60-f60", 60, "implement", "running", hours_ago(1), worktree=wt_f)
+du_calls = []
+_real_run = subprocess.run
+
+
+def _spy_run(argv, *a, **k):
+    du_calls.append(list(argv))
+    time.sleep(0.2)  # long enough that a second, concurrent report would overlap
+    return _real_run(argv, *a, **k)
+
+
+disk.subprocess.run = _spy_run
+try:
+    results = []
+    later = NOW + timedelta(days=3)
+    workers = [threading.Thread(target=lambda: results.append(disk.report("alpha", [f_f60], later))) for _ in range(3)]
+    for t in workers:
+        t.start()
+    for t in workers:
+        t.join()
+finally:
+    disk.subprocess.run = _real_run
+h.test_result("three concurrent cold reports run exactly one du walk (F60)", len(du_calls) == 1, repr(du_calls))
+h.test_result("the walk is a single du -k -d 1 over the worktree",
+              du_calls[:1] == [["du", "-k", "-d", "1", str(wt_f)]], repr(du_calls))
+sizes = [(r[0]["size_kb"], r[0]["build_dirs"]) for r in results]
+h.test_result("every concurrent report got the same sizes, build dirs included",
+              len(results) == 3 and len(set(repr(x) for x in sizes)) == 1
+              and 30 <= sizes[0][1].get("node_modules", 0) < 50 and 20 <= sizes[0][1].get("target", 0) < 40, repr(sizes))
+
+
+def _fail_run(argv, *a, **k):
+    return subprocess.CompletedProcess(argv, 1, stdout="", stderr="du: permission denied")
+
+
+disk.subprocess.run = _fail_run
+try:
+    bad = disk.report("alpha", [f_f60], NOW + timedelta(days=4))[0]
+finally:
+    disk.subprocess.run = _real_run
+h.test_result("a du that prints no total reports None sizes and a du_error",
+              bad["size_kb"] is None and set(bad["build_dirs"].values()) == {None} and "permission denied" in bad.get("du_error", ""),
+              repr(bad))
+
 h.summarize_and_exit()

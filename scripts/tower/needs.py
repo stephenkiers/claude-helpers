@@ -6,22 +6,17 @@ then fewer open cards first, then longer waiting first.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any, Optional
+from datetime import datetime
+from typing import Any
+
+from .util import parse_iso
 
 PRIORITY_RANK = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 # Within one ticket the most actionable item wins.
 _KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"))
 
 
-def _parse(ts: Any) -> Optional[datetime]:
-    if not ts:
-        return None
-    try:
-        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+_parse = parse_iso
 
 
 def _waiting(since: Any, now: datetime) -> float:

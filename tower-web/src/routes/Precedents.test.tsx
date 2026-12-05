@@ -250,11 +250,102 @@ test("Retire refetches the precedents afterwards", async () => {
   await user.click(
     within(rows[0] as HTMLElement).getByRole("button", { name: "Retire" }),
   );
-  await waitFor(() =>
-    expect(
-      fetchMock.mock.calls.filter((c) =>
-        String(c[0]).startsWith("/api/precedents"),
-      ).length,
-    ).toBeGreaterThan(before),
+  await waitFor(
+    () =>
+      expect(
+        fetchMock.mock.calls.filter((c) =>
+          String(c[0]).startsWith("/api/precedents"),
+        ).length,
+      ).toBeGreaterThan(before),
+    { timeout: 3000 },
   );
+});
+
+test("a retired row shows pending until the refetched row says retired", async () => {
+  let retired = false;
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/snapshot")) {
+      return json({
+        repos: ["alpha"],
+        view: { repos: {} },
+        flows: {},
+        needs: { top: [], rest: {} },
+        counts: {},
+      });
+    }
+    if (u.startsWith("/api/precedents")) {
+      return json([ALPHA[0], { ...ALPHA[1], retired }, ALPHA[2]]);
+    }
+    if (u === "/api/command") return json({ id: "cmd1" });
+    return json({ error: `unexpected ${u}` }, 404);
+  });
+  const user = userEvent.setup();
+  render(ui());
+  const rows = await bodyRows();
+  const target = rows[1] as HTMLElement;
+  await user.click(within(target).getByRole("button", { name: "Retire" }));
+  expect(await within(target).findByText("pending")).toBeInTheDocument();
+  expect(within(target).getByRole("button", { name: "Retire" })).toBeDisabled();
+
+  retired = true;
+  await waitFor(
+    () =>
+      expect(
+        within(target).getByRole("button", { name: "Restore" }),
+      ).toBeEnabled(),
+    { timeout: 3000 },
+  );
+  expect(within(target).queryByText("pending")).toBeNull();
+});
+
+test("a refused retire shows the error and clears pending", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/snapshot")) {
+      return json({
+        repos: ["alpha"],
+        view: { repos: {} },
+        flows: {},
+        needs: { top: [], rest: {} },
+        counts: {},
+      });
+    }
+    if (u.startsWith("/api/precedents")) return json(ALPHA);
+    if (u === "/api/command") {
+      return json({ error: "no orchestrator is running for alpha" }, 409);
+    }
+    return json({ error: `unexpected ${u}` }, 404);
+  });
+  const user = userEvent.setup();
+  render(ui());
+  const rows = await bodyRows();
+  const target = rows[1] as HTMLElement;
+  await user.click(within(target).getByRole("button", { name: "Retire" }));
+  expect(await within(target).findByRole("alert")).toHaveTextContent(
+    /orchestrator/,
+  );
+  expect(within(target).queryByText("pending")).toBeNull();
+  expect(within(target).getByRole("button", { name: "Retire" })).toBeEnabled();
+});
+
+test("an empty list says so", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/snapshot")) {
+      return json({
+        repos: ["alpha"],
+        view: { repos: {} },
+        flows: {},
+        needs: { top: [], rest: {} },
+        counts: {},
+      });
+    }
+    if (u.startsWith("/api/precedents")) return json([]);
+    return json({ error: `unexpected ${u}` }, 404);
+  });
+  render(ui());
+  expect(
+    await screen.findByText("No precedents recorded yet."),
+  ).toBeInTheDocument();
 });

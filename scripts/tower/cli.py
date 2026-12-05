@@ -1,11 +1,13 @@
 """Tower command line: ``up``, ``add``, ``status``, ``token``.
 
 ``main`` returns the exit code and never raises for a user-facing failure. Every failure is exactly one
-stderr line. ``up`` is a dry run (no flow3 command is ever run) unless ``--live`` is given.
+stderr line. ``up`` is a dry run (no flow3 command is ever run) unless ``--live`` is given. ``-h``/``--help``
+prints usage to stdout and exits 0.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import threading
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
@@ -15,7 +17,8 @@ from .flow3cli import Gateway
 from .orchestrator import Orchestrator
 from .paths import repo_dir, tower_home
 from .server import ensure_token, make_server as _default_make_server
-from .store import read_json
+from .store import LockBusy, read_json
+from .util import one_line
 
 DEFAULT_PORT = 8787
 
@@ -29,29 +32,25 @@ class _Parser(argparse.ArgumentParser):
         raise _UsageError(message)
 
 
-def _one_line(text: object) -> str:
-    return " ".join(str(text).split())
-
-
 def _build_parser() -> argparse.ArgumentParser:
-    p = _Parser(prog="tower", add_help=False)
-    sub = p.add_subparsers(dest="cmd", parser_class=_Parser)
-    up = sub.add_parser("up", add_help=False)
-    up.add_argument("--port", type=int, default=DEFAULT_PORT)
-    up.add_argument("--live", action="store_true")
-    up.add_argument("--repo", action="append", default=[])
-    up.add_argument("--repo-root", action="append", default=[])
-    up.add_argument("--max-ticks", type=int, default=None)
-    up.add_argument("--poll-secs", type=float, default=5.0)
-    add = sub.add_parser("add", add_help=False)
+    p = _Parser(prog="tower", description="Tower: a local control surface over flow3 orchestrators.")
+    sub = p.add_subparsers(dest="cmd", parser_class=_Parser, metavar="{up,add,status,token}")
+    up = sub.add_parser("up", help="serve the web UI and run one orchestrator per repo (dry run unless --live)")
+    up.add_argument("--port", type=int, default=DEFAULT_PORT, help="port on 127.0.0.1 (default %(default)s)")
+    up.add_argument("--live", action="store_true", help="really run flow3 commands")
+    up.add_argument("--repo", action="append", default=[], help="repo name (repeat; pairs with --repo-root)")
+    up.add_argument("--repo-root", action="append", default=[], help="repo checkout path (repeat)")
+    up.add_argument("--max-ticks", type=int, default=None, help="stop after this many ticks (testing)")
+    up.add_argument("--poll-secs", type=float, default=5.0, help="seconds between ticks")
+    add = sub.add_parser("add", help="queue an issue for a repo (picked up by its orchestrator)")
     add.add_argument("issue", type=int)
-    add.add_argument("--repo", default=None)
-    add.add_argument("--priority", default=None)
-    add.add_argument("--after", default=None)
+    add.add_argument("--repo", default=None, help="repo name (required)")
+    add.add_argument("--priority", default=None, help="urgent, high, normal or low")
+    add.add_argument("--after", default=None, help="comma-separated issue numbers this one waits for")
     add.add_argument("--epic", default=None)
     add.add_argument("--title", default=None)
-    sub.add_parser("status", add_help=False)
-    sub.add_parser("token", add_help=False)
+    sub.add_parser("status", help="list each repo's pending commands and tickets")
+    sub.add_parser("token", help="print the API token")
     return p
 
 
@@ -96,8 +95,8 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
             for o in orchs:
                 try:
                     o.acquire()
-                except SystemExit as exc:
-                    raise _UsageError(str(exc.code) if exc.code else "tower: orchestrator lock held for repo %s" % o.repo) from None
+                except LockBusy as exc:
+                    raise _UsageError(str(exc) or "orchestrator lock held for repo %s" % o.repo) from None
                 acquired.append(o)
         except _UsageError:
             for o in acquired:
@@ -113,7 +112,7 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
             try:
                 o.run_forever(args.poll_secs, args.max_ticks)
             except BaseException as exc:  # keep one repo's failure from killing the others
-                errors.append("%s: %s" % (o.repo, _one_line(exc)))
+                errors.append("%s: %s" % (o.repo, one_line(exc)))
 
         threads = [threading.Thread(target=work, args=(o,), daemon=True) for o in orchs]
         serving = threading.Thread(target=server.serve_forever, daemon=True)
@@ -136,7 +135,10 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
         finally:
             for o in orchs:
                 o.release()
-        return 0
+        # F3: a repo's orchestrator thread that died is reported, not swallowed.
+        for line in errors:
+            out.write("orchestrator stopped: %s\n" % line)
+        return 1 if errors else 0
     finally:
         try:
             server.shutdown()
@@ -159,7 +161,8 @@ def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
     payload["depends_on"] = deps
     if args.epic is not None:
         payload["epic"] = args.epic
-    out.write("%s\n" % commands.submit(args.repo, "add", payload))
+    # No TTL: a CLI add is meant to wait until the repo's orchestrator next runs.
+    out.write("%s\n" % commands.submit(args.repo, "add", payload, ttl_secs=None))
     return 0
 
 
@@ -189,7 +192,13 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
     try:
-        args = _build_parser().parse_args(list(argv) if argv is not None else sys.argv[1:])
+        try:
+            with contextlib.redirect_stdout(out):
+                args = _build_parser().parse_args(list(argv) if argv is not None else sys.argv[1:])
+        except SystemExit as exc:  # only --help exits here; usage errors raise _UsageError
+            if not exc.code:
+                return 0
+            raise
         if args.cmd is None:
             raise _UsageError("usage: tower up|add|status|token")
         if args.cmd == "up":
@@ -201,8 +210,8 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
         out.write("%s\n" % ensure_token(Path(tower_home())))
         return 0
     except (_UsageError, ValueError, OSError) as exc:
-        err.write("tower: %s\n" % _one_line(exc))
+        err.write("tower: %s\n" % one_line(exc))
         return 1
     except SystemExit as exc:
-        err.write("tower: %s\n" % _one_line(exc.code if exc.code else "exit"))
+        err.write("tower: %s\n" % one_line(exc.code if exc.code else "exit"))
         return 1

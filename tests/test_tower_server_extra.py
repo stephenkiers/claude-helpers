@@ -155,7 +155,7 @@ h.test_result("command with foreign Origin -> 403, writes nothing", s == 403 and
 
 # ---- traversal and static ----------------------------------------------------------------------
 for path in ("/../../etc/passwd", "/%2e%2e/%2e%2e/etc/passwd", "/%2E%2E/%2E%2E/etc/passwd",
-             "/..%2f..%2fetc%2fpasswd", "/etc/passwd", "//etc/passwd", "/token", "/index.html",
+             "/..%2f..%2fetc%2fpasswd", "//etc/passwd", "/index.html", "/.token", "/a/../token",
              "/assets/../../token", "/assets/%2e%2e/%2e%2e/token", "/assets/..%2f..%2ftoken",
              "/assets/%252e%252e/token", "/assets/..\\..\\token", "/assets/sub/deep.js", "/assets/sub",
              "/assets/.hidden.js", "/assets/", "/assets/link.js", "/assets/app-1.js/", "/assets/%61pp-1.js",
@@ -164,6 +164,12 @@ for path in ("/../../etc/passwd", "/%2e%2e/%2e%2e/etc/passwd", "/%2E%2E/%2E%2E/e
     h.test_result("GET %s -> 404, no leak" % path, s == 404 and TOKEN.encode() not in d, "%s %r" % (s, d[:80]))
 s, _, _ = call("GET", "/../../etc/passwd")
 h.test_result("traversal -> 404 even with the token", s == 404, str(s))
+# F23: client routes (no dot in the last segment) get index.html, never a file from disk.
+for path in ("/board", "/needs-you", "/precedents/alpha", "/etc/passwd", "/token", "/board/"):
+    s, hd, d = call("GET", path, {"Host": "127.0.0.1:%d" % PORT})
+    h.test_result("GET %s -> index.html (client route), no leak" % path,
+                  s == 200 and d == b"<!doctype html><p>tower</p>" and hd["content-type"].startswith("text/html")
+                  and TOKEN.encode() not in d, "%s %r" % (s, d[:80]))
 s, _, d = call("GET", "/api/../token")
 h.test_result("/api/../token with the token -> 404, no leak", s == 404 and TOKEN.encode() not in d, str(s))
 s, hd, d = call("GET", "/", {"Host": "127.0.0.1:%d" % PORT})
@@ -205,10 +211,37 @@ for label, body in (("bad priority", {"repo": "alpha", "kind": "set_priority", "
     s, hd, d = call("POST", "/api/command", None, body)
     h.test_result("invalid command (%s) -> 400 JSON error, writes nothing" % label,
                   s == 400 and is_err(hd, d) and tree() == before, "%s %r" % (s, d))
-s, _, _ = call("GET", "/api/command")
-h.test_result("GET /api/command -> 405", s == 405, str(s))
+s, _, _ = call("PUT", "/api/command", None, CMD)
+h.test_result("PUT /api/command -> 405", s == 405, str(s))
+s, hd, d = call("GET", "/api/command")
+h.test_result("GET /api/command without repo and id -> 400", s == 400 and is_err(hd, d), str(s))
 s, hd, d = call("GET", "/api/nope")
 h.test_result("unknown /api path -> 404 JSON error", s == 404 and is_err(hd, d), str(s))
+
+# ---- F4: no orchestrator -> 409 ----------------------------------------------------------------
+before = tree()
+s, hd, d = call("POST", "/api/command", None, {"repo": "alpha", "kind": "set_priority",
+                                               "payload": {"issue": 2, "priority": "urgent"}})
+h.test_result("valid command with no live orchestrator -> 409, writes nothing",
+              s == 409 and is_err(hd, d) and (js(d) or {}).get("error") == "no orchestrator running for alpha"
+              and tree() == before, "%s %r" % (s, d))
+
+
+def live(repo: str, pid: int = os.getpid(), running: bool = True) -> None:
+    """Mark the repo's orchestrator as alive the way Orchestrator.acquire does (orchestrator.json)."""
+    (TOWER / repo).mkdir(parents=True, exist_ok=True)
+    (TOWER / repo / "orchestrator.json").write_text(json.dumps(
+        {"pid": pid, "running": running, "last_tick": None, "last_error": None}))
+
+
+live("alpha", running=False)
+s, _, _ = call("POST", "/api/command", None, CMD)
+h.test_result("an orchestrator.json that says not running -> 409", s == 409, str(s))
+live("alpha", pid=2 ** 22 + 12345)
+s, _, _ = call("POST", "/api/command", None, CMD)
+h.test_result("an orchestrator.json whose pid is gone -> 409", s == 409, str(s))
+for repo_name in ("alpha", "beta", "gamma"):
+    live(repo_name)
 
 # ---- valid command -----------------------------------------------------------------------------
 s, _, d = call("POST", "/api/command", None, {"repo": "alpha", "kind": "set_priority",
@@ -220,6 +253,20 @@ h.test_result("valid command -> 200 {id} and one command file",
               s == 200 and len(files) == 1 and row.get("kind") == "set_priority", "%s %r" % (s, d))
 s, _, _ = call("POST", "/api/command", None, {"repo": "gamma", "kind": "pause", "payload": {"paused": True}})
 h.test_result("repo with only a Tower directory is known", s == 200 and len(list((TOWER / "gamma" / "commands").glob("*.json"))) == 1)
+
+# ---- GET /api/command (lifecycle status) -------------------------------------------------------
+s, _, d = call("GET", "/api/command?repo=alpha&id=%s" % cid)
+rec = js(d) or {}
+h.test_result("GET /api/command returns the pending record in the contract shape",
+              s == 200 and rec.get("id") == cid and rec.get("kind") == "set_priority" and rec.get("status") == "pending"
+              and set(rec) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id"},
+              "%s %r" % (s, d))
+s, hd, d = call("GET", "/api/command?repo=alpha&id=deadbeef")
+h.test_result("GET /api/command for an unknown id -> 404", s == 404 and is_err(hd, d), str(s))
+s, _, _ = call("GET", "/api/command?repo=alpha&id=..%2Fsecret")
+h.test_result("GET /api/command with a bad id -> 400", s == 400, str(s))
+s, _, _ = call("GET", "/api/command?repo=zeta&id=%s" % cid)
+h.test_result("GET /api/command for an unknown repo -> 400", s == 400, str(s))
 
 # ---- snapshot ----------------------------------------------------------------------------------
 s, hd, d = call("GET", "/api/snapshot")
@@ -243,6 +290,37 @@ h.test_result("alpha card similar holds only alpha rows", [x.get("question") for
               repr(cards.get(("alpha", "q1"))))
 h.test_result("beta card similar holds only beta rows", [x.get("question") for x in cards.get(("beta", "bq1"), {}).get("similar", [])] == ["beta: auth?"])
 h.test_result("counts is a dict with flow total", isinstance(snap.get("counts"), dict) and snap["counts"].get("flows") == 3)
+orchs = snap.get("orchestrators") or {}
+h.test_result("snapshot orchestrators has liveness per repo",
+              set(orchs) == {"alpha", "beta", "gamma"} and orchs["alpha"].get("alive") is True
+              and set(orchs["alpha"]) == {"alive", "last_tick", "last_error"}, repr(orchs))
+cmds = snap.get("commands") or {}
+h.test_result("snapshot commands lists recent records per repo, newest first",
+              set(cmds) == {"alpha", "beta", "gamma"} and [r.get("id") for r in cmds.get("alpha", [])][:1] == [cid]
+              and cmds["alpha"][0].get("status") == "pending", repr(cmds.get("alpha"))[:300])
+gate = [e for e in top if e.get("kind") == "merge_gate"]
+h.test_result("merge-gate entries carry flow and head keys",
+              bool(gate) and all("flow" in e and "head" in e for e in gate), repr(gate)[:300])
+h.test_result("snapshot has an empty repo_errors map when every repo reads", snap.get("repo_errors") == {},
+              repr(snap.get("repo_errors")))
+_orig_load = tickets.load
+
+
+def _broken_load(repo: str) -> Any:
+    if repo == "beta":
+        raise RuntimeError("beta tickets are broken")
+    return _orig_load(repo)
+
+
+tickets.load = _broken_load  # type: ignore[assignment]
+try:
+    s, _, d = call("GET", "/api/snapshot")
+finally:
+    tickets.load = _orig_load  # type: ignore[assignment]
+bad_snap = js(d) or {}
+h.test_result("one repo failing does not take the snapshot down (F13)",
+              s == 200 and "beta" in (bad_snap.get("repo_errors") or {}) and bad_snap["flows"].get("beta") == []
+              and len(bad_snap["flows"].get("alpha") or []) == 2, "%s %r" % (s, (bad_snap.get("repo_errors"))))
 
 # ---- view --------------------------------------------------------------------------------------
 s, _, _ = call("POST", "/api/view", None, {"repo": "beta", "shown": False})
@@ -339,6 +417,46 @@ h.test_result("adapter: valid command body is read and submitted", st == 200 and
               "%s %r" % (st, bd[:80]))
 st, bd = raw_http(b"GET / HTTP/1.1\r\n" + host_line + b"Connection: close\r\n\r\n")
 h.test_result("adapter: page served", st == 200 and b"tower" in bd, str(st))
+bad_len = (b"POST /api/command HTTP/1.1\r\n" + host_line + b"X-Tower-Token: " + TOKEN.encode()
+           + b"\r\nContent-Length: nope\r\n\r\n{}")
+conn = FakeConn(bad_len)
+tower_server._Handler(conn, ("127.0.0.1", 50000), FakeServer())  # type: ignore[arg-type]
+head_raw = bytes(conn.out).partition(b"\r\n\r\n")[0].lower()
+h.test_result("adapter: a bad Content-Length -> 400 and the connection is closed (F32)",
+              head_raw.startswith(b"http/1.1 400") and b"connection: close" in head_raw, repr(head_raw[:200]))
+
+# ---- token race (F56) and TOWER_HOME restore (F52) ---------------------------------------------
+race_home = TMP / "race"
+race_home.mkdir()
+(race_home / "token").write_text("winner-token\n")
+h.test_result("ensure_token keeps an existing token", tower_server.ensure_token(race_home) == "winner-token")
+_real_link = os.link
+
+
+def _late_link(src: Any, dst: Any, *a: Any, **k: Any) -> None:
+    Path(dst).write_text("other-process-token\n")  # another process won the race just before us
+    _real_link(src, dst, *a, **k)
+
+
+fresh_home = TMP / "race2"
+os.link = _late_link  # type: ignore[assignment]
+try:
+    got_tok = tower_server.ensure_token(fresh_home)
+finally:
+    os.link = _real_link  # type: ignore[assignment]
+h.test_result("ensure_token losing the race returns the winner's token",
+              got_tok == "other-process-token" and (fresh_home / "token").read_text().strip() == got_tok, got_tok)
+h.test_result("ensure_token leaves no temp file", [p.name for p in fresh_home.iterdir()] == ["token"],
+              repr([p.name for p in fresh_home.iterdir()]))
+before_home = os.environ.get("TOWER_HOME")
+try:
+    srv = tower_server.make_server(0, dist_dir=DIST, home=TMP / "other-home")
+    h.test_result("make_server exports TOWER_HOME while serving", os.environ.get("TOWER_HOME") == str(TMP / "other-home"))
+    srv.server_close()
+except OSError:
+    pass  # no socket here; the restore on a failed bind is still checked below
+h.test_result("make_server's TOWER_HOME is restored afterwards (F52)", os.environ.get("TOWER_HOME") == before_home,
+              repr(os.environ.get("TOWER_HOME")))
 h.test_result("make_server is exported", callable(getattr(tower_server, "make_server", None)))
 h.test_result("server class is a ThreadingHTTPServer",
               issubclass(tower_server.TowerServer, tower_server.ThreadingHTTPServer))

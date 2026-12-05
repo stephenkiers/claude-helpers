@@ -47,8 +47,16 @@ def _flow_dirs(repo: str) -> List[FlowDir]:
     return [FlowDir(c) for c in children if c.is_dir() and (c / "state.json").exists()]
 
 
-def _alive(flow: FlowDir) -> bool:
-    """True when a live process holds the run lock. Opens the lock read-only and never creates it."""
+def _alive(flow: FlowDir, status: str = "running") -> bool:
+    """True when a live process holds the run lock. Opens the lock read-only and never creates it.
+
+    Only a ``running`` flow is probed (F25): the probe takes a brief shared flock, and flow3 maps any
+    contention on its exclusive non-blocking lock to FlowBusy with no retry. A parked flow
+    (``waiting_human``, ``merge_gate``, ``stopped``, ...) is exactly when reply, answer and merge take that
+    lock, so it is never probed and reads as not alive; nothing downstream reads ``alive`` for those states.
+    """
+    if status != "running":
+        return False
     try:
         fd = os.open(str(flow.path / ".run.lock"), os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
@@ -86,7 +94,7 @@ def _row(flow: FlowDir, events: List[Dict[str, Any]]) -> Dict[str, Any]:
         "review_round": st.review_round, "sendbacks": st.sendbacks,
         "cost_usd": round(cost, 4), "elapsed_secs": round(elapsed, 1),
         "created": str(doc.get("created") or ""), "last_activity": str(events[-1].get("ts")) if events else "",
-        "alive": _alive(flow),
+        "alive": _alive(flow, st.status),
         "over_soft_budget": bool(doc.get("budget_soft_noted")) or soft is not None,
         "soft_usd": soft.get("soft_usd") if soft else None,
     }

@@ -314,16 +314,22 @@ try:
 
     # ---- acceptance: traversal -----------------------------------------------------------------
     for path in ("/../../etc/passwd", "/%2e%2e/%2e%2e/etc/passwd", "/%2E%2E/%2E%2E/etc/passwd",
-                 "/..%2f..%2fetc%2fpasswd", "/..%2F..%2Fetc%2Fpasswd", "/etc/passwd", "//etc/passwd",
+                 "/..%2f..%2fetc%2fpasswd", "/..%2F..%2Fetc%2Fpasswd", "//etc/passwd",
                  "/assets/../../token", "/assets/%2e%2e/%2e%2e/token", "/assets/..%2f..%2ftoken",
                  "/assets/../index.html/../../token", "/assets/%252e%252e/%252e%252e/token",
-                 "/assets/..\\..\\token", "/token", "/assets/sub/deep.js", "/assets/.hidden.js",
+                 "/assets/..\\..\\token", "/.token", "/assets/sub/deep.js", "/assets/.hidden.js",
                  "/assets/", "/assets/missing-000.js"):
         s, _, d = request(P, "GET", path)
         leak = (TOKEN.encode() in d) or (b"root:" in d)
         h.test_result("GET %s gets 404" % path, s == 404 and not leak, "%s %r" % (s, d[:120]))
     s, _, d = request(P, "GET", "/../../etc/passwd", token=TOKEN)
     h.test_result("GET /../../etc/passwd gets 404 even with the token", s == 404, str(s))
+    # F23: a path with no dot in its last segment is a client route and gets index.html, never a file.
+    for path in ("/etc/passwd", "/token", "/board"):
+        s, _, d = request(P, "GET", path)
+        h.test_result("GET %s serves index.html and leaks nothing" % path,
+                      s == 200 and (DIST / "index.html").read_bytes() == d and TOKEN.encode() not in d
+                      and b"root:" not in d, "%s %r" % (s, d[:120]))
 
     # ---- acceptance: unknown repo --------------------------------------------------------------
     before = tree(TOWER)
@@ -430,6 +436,14 @@ try:
                   repr([(e.get("repo"), e.get("issue")) for e in top2]))
 
     # ---- scope: commands -----------------------------------------------------------------------
+    before = tree(TOWER)
+    s, hd, d = request(P, "POST", "/api/command", token=TOKEN, body=json.dumps(
+        {"repo": "alpha", "kind": "set_priority", "payload": {"issue": 2, "priority": "urgent"}}).encode())
+    h.test_result("a valid command for a repo with no live orchestrator gets 409 and writes nothing (F4)",
+                  s == 409 and is_json_error(hd, d) and tree(TOWER) == before, "%s %r" % (s, d[:200]))
+    for live_repo in ("alpha", "gamma"):  # mark the orchestrators alive, as Orchestrator.acquire does
+        (TOWER / live_repo).mkdir(parents=True, exist_ok=True)
+        (TOWER / live_repo / "orchestrator.json").write_text(json.dumps({"pid": os.getpid(), "running": True}))
     n0 = len(command_files("alpha"))
     s, hd, d = request(P, "POST", "/api/command", token=TOKEN, body=json.dumps(
         {"repo": "alpha", "kind": "set_priority", "payload": {"issue": 2, "priority": "urgent"}}).encode())

@@ -5,9 +5,10 @@ is kept in ``timeline-seen.json``. Only rows with a "flow" key belong to the tim
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Optional
 
+from .util import parse_iso
 from .paths import repo_dir
 from .store import append_jsonl, atomic_write_json, locked, read_json, read_jsonl
 
@@ -18,16 +19,7 @@ def _state(flow: dict[str, Any]) -> str:
     return "%s/%s" % (flow.get("stage"), flow.get("status"))
 
 
-def _parse(ts: Any) -> Optional[datetime]:
-    if not ts:
-        return None
-    try:
-        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
+_parse = parse_iso
 
 
 def observe(repo: str, flows: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:

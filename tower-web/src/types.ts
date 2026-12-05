@@ -45,7 +45,10 @@ export interface QuestionCard {
   why: string;
   options: CardOption[];
   experts: Expert[];
-  recommended: string;
+  /** flow3 treats the recommendation as optional: an empty or missing value means none. */
+  recommended?: string | null;
+  /** The option a deciding principle points to, shown on a low-trust card and never applied. */
+  principle_pick?: { principle_id: string; option_id: string } | null;
   themes: string[];
   similar: Similar[];
 }
@@ -64,20 +67,97 @@ export interface NeedsEntry {
   reason: string | null;
 }
 
-export interface FlowRow {
+export type FlowStatus =
+  | "running"
+  | "waiting_human"
+  | "merge_gate"
+  | "stopped"
+  | "done";
+
+/** A flow row as scripts/tower/reader.py `_row` sends it (plus server-side additions). */
+export interface ReadableFlowRow {
   name: string;
   repo: string;
   issue: number;
   title: string;
   stage: string;
-  status: string;
+  status: FlowStatus;
   priority?: Priority;
   epic?: string | null;
   in_state_secs?: number;
   stale?: boolean;
   worktree?: string | null;
-  [key: string]: unknown;
+  created?: string;
+  last_activity?: string;
+  alive?: boolean;
+  cost_usd?: number;
 }
+
+/** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
+export interface UnreadableFlowRow {
+  name: string;
+  repo: string;
+  status: "unreadable";
+  error: string;
+  worktree?: string | null;
+}
+
+export type FlowRow = ReadableFlowRow | UnreadableFlowRow;
+
+export function isReadable(row: FlowRow): row is ReadableFlowRow {
+  return row.status !== "unreadable";
+}
+
+/** Command lifecycle status (GET /api/command). */
+export type CommandStatus =
+  | "pending"
+  | "running"
+  | "ok"
+  | "error"
+  | "dry_run"
+  | "expired"
+  | "rejected";
+
+export interface CommandRecord {
+  id: string;
+  kind: CommandKind;
+  status: CommandStatus;
+  detail: string | null;
+  submitted_at: string;
+  finished_at: string | null;
+  receipt_id: string | null;
+}
+
+export interface OrchestratorState {
+  alive: boolean;
+  last_tick: string | null;
+  last_error: string | null;
+}
+
+/** Per-kind command payloads, mirroring scripts/tower/commands.py `validate`. */
+export interface CommandPayloads {
+  reply: { issue: number; text: string };
+  answer_option: { issue: number; card: string; option: string };
+  merge: { issue: number; action: MergeAction; notes?: string };
+  resume: { issue: number };
+  add: {
+    issue: number;
+    title: string;
+    priority?: Priority;
+    depends_on?: number[];
+    epic?: string | null;
+  };
+  set_priority: { issue: number; priority: Priority };
+  pause: { paused: boolean };
+  retire_precedent: { decision_key: string; retired: boolean };
+}
+
+export type MergeAction = "merge" | "send_back" | "stop";
+
+/** One command as a discriminated union on `kind`. */
+export type CommandInput = {
+  [K in CommandKind]: { kind: K; payload: CommandPayloads[K] };
+}[CommandKind];
 
 export interface Snapshot {
   repos: string[];
@@ -91,6 +171,10 @@ export interface Snapshot {
   paused?: Record<string, boolean>;
   /** Optional: queued and tracked tickets per repo. */
   tickets?: Record<string, TicketRow[]>;
+  /** Per repo: whether an orchestrator holds the repo lock, and its last tick error. */
+  orchestrators?: Record<string, OrchestratorState>;
+  /** Per repo: up to 20 most recent command records, newest first. */
+  commands?: Record<string, CommandRecord[]>;
 }
 
 export interface TicketRow {
@@ -100,7 +184,10 @@ export interface TicketRow {
   depends_on: number[];
   epic: string | null;
   added: string;
+  /** "queued", "launched", "launch_failed", ... */
   state: string;
+  attempts?: number;
+  last_error?: string;
 }
 
 export interface TimelineRow {
@@ -119,6 +206,7 @@ export interface Receipt {
     question: string;
     before: string;
     after: string;
+    /** Always a display string (the server projects a structured answer to text). */
     answer: string | null;
   }[];
 }

@@ -64,11 +64,11 @@ class FakeGateway:
         self.calls.append(("run_detached", repo, issue, priority))
         return self._ok("run")
 
-    def resume(self, repo: str, issue: int) -> Dict[str, Any]:
+    def resume(self, repo: str, issue: int, priority: Any = None) -> Dict[str, Any]:
         self.calls.append(("resume", repo, issue))
         return self._ok("resume")
 
-    def reply(self, repo: str, issue: int, text: str) -> Dict[str, Any]:
+    def reply(self, repo: str, issue: int, text: str, priority: Any = None) -> Dict[str, Any]:
         self.calls.append(("reply", repo, issue, text))
         flow = FlowDir.find(repo, issue)
         assert flow is not None
@@ -79,7 +79,8 @@ class FakeGateway:
         path.write_text(json.dumps(batch))
         return self._ok("reply")
 
-    def answer_option(self, repo: str, issue: int, card: str, option: str) -> Dict[str, Any]:
+    def answer_option(self, repo: str, issue: int, card: str, option: str,
+                      priority: Any = None) -> Dict[str, Any]:
         self.calls.append(("answer_option", repo, issue, card, option))
         return self._ok("answer_option")
 

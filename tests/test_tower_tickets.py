@@ -242,4 +242,51 @@ res = tickets.next_to_launch(tickets.load("e2e"), [], 3)
 h.test_result("stored tickets feed next_to_launch (urgent first, dependant waits)",
               ids(res["launch"]) == [3, 1], str(res))
 
+# --- launch failures, backoff, requeue (F1) ----------------------------------------------------------
+import datetime as _dt  # noqa: E402
+
+N0 = _dt.datetime(2026, 12, 4, 12, 0, tzinfo=_dt.timezone.utc)
+tickets.add("lf", 1, title="One", now=t(1))
+r1 = tickets.launch_failed("lf", 1, "boom", N0)
+h.test_result("a first failed launch keeps the ticket queued, with attempts, error and a 30 s backoff",
+              r1["state"] == "queued" and r1["attempts"] == 1 and r1["last_error"] == "boom"
+              and r1["next_attempt_at"] == (N0 + _dt.timedelta(seconds=30)).isoformat(), repr(r1))
+rows = tickets.load("lf")
+h.test_result("next_to_launch skips a ticket still in backoff",
+              ids(tickets.next_to_launch(rows, [], 5, now=N0 + _dt.timedelta(seconds=10))["launch"]) == [])
+h.test_result("next_to_launch offers it again once the backoff has passed",
+              ids(tickets.next_to_launch(rows, [], 5, now=N0 + _dt.timedelta(seconds=31))["launch"]) == [1])
+r2 = tickets.launch_failed("lf", 1, "boom2", N0)
+h.test_result("the backoff doubles", r2["next_attempt_at"] == (N0 + _dt.timedelta(seconds=60)).isoformat(),
+              repr(r2))
+r3 = tickets.launch_failed("lf", 1, "boom3", N0)
+h.test_result("after MAX_LAUNCH_ATTEMPTS failures the ticket is launch_failed",
+              r3["state"] == "launch_failed" and r3["attempts"] == tickets.MAX_LAUNCH_ATTEMPTS, repr(r3))
+h.test_result("a launch_failed ticket is never picked",
+              ids(tickets.next_to_launch(tickets.load("lf"), [], 5, now=N0 + _dt.timedelta(days=1))["launch"]) == [])
+rq = tickets.requeue("lf", 1)
+h.test_result("requeue resets attempts, error and backoff",
+              rq["state"] == "queued" and rq["attempts"] == 0 and rq["last_error"] is None
+              and rq["next_attempt_at"] is None, repr(rq))
+ml = tickets.mark_launched("lf", 1, N0)
+h.test_result("mark_launched records launched_at", ml["state"] == "launched" and ml["launched_at"] == N0.isoformat(),
+              repr(ml))
+tickets.set_state("lf", 1, "done")
+h.test_result("requeue refuses a done ticket", isinstance(raises(lambda: tickets.requeue("lf", 1), ValueError),
+                                                          ValueError))
+h.test_result("requeue of an unknown issue is a KeyError",
+              isinstance(raises(lambda: tickets.requeue("lf", 404), KeyError), KeyError))
+h.test_result("backoff is capped at BACKOFF_MAX_SECS",
+              min(tickets.BACKOFF_BASE_SECS * 2 ** 10, tickets.BACKOFF_MAX_SECS) == 600)
+
+# --- F24: a queued ticket that already has a live flow is never launched again ------------------------
+tickets.add("hf", 1, title="One", now=t(1))
+tickets.add("hf", 2, title="Two", now=t(2))
+picked = tickets.next_to_launch(tickets.load("hf"), [flow(1, "waiting_human")], 5)
+h.test_result("a queued ticket whose issue already has a flow is not launched again",
+              ids(picked["launch"]) == [2], repr(picked))
+picked = tickets.next_to_launch(tickets.load("hf"), [flow(1, "done", stage="done")], 5)
+h.test_result("a done flow does not block a new launch of a queued ticket",
+              1 in ids(picked["launch"]), repr(picked))
+
 h.summarize_and_exit()

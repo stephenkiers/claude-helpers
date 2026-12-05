@@ -11,10 +11,11 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       Positional construction is guaranteed. The constructor does no I/O beyond validating the repo name;
       it never calls the gateway. `gateway` is any object with the methods of scripts.tower.flow3cli.Gateway:
           run_detached(repo_root, issue, title, priority, repo=None) -> dict
-          resume(repo, issue) -> dict
-          reply(repo, issue, text) -> dict
-          answer_option(repo, issue, card, option) -> dict
-          merge(repo, issue, action, notes) -> dict
+          resume(repo, issue, priority=None) -> dict
+          reply(repo, issue, text, priority=None) -> dict
+          answer_option(repo, issue, card, option, priority=None) -> dict
+          merge(repo, issue, action, notes, priority=None) -> dict
+      The driving calls get priority=<the ticket's priority> (tickets.priority_of).
       Each returns a dict with at least "exit" (int, or None in dry run), "stdout", "stderr".
 
   cfg shape (every key optional):
@@ -24,8 +25,9 @@ Assumed interface (the scope leaves these open; the implementation must conform 
   acquire() -> None
       Takes an exclusive, non-blocking flock on $TOWER_HOME/<repo>/orchestrator.lock and holds it until
       release() (or process exit). If another holder has it (another process, or another Orchestrator
-      instance in this process, i.e. a second fd), raises SystemExit whose .code is a ONE-LINE str naming
-      the repo (so an uncaught refusal prints that line to stderr and exits 1).
+      instance in this process, i.e. a second fd), raises store.LockBusy whose message is ONE line naming
+      the repo (the CLI prints it and exits 1). On success, commands left in commands-running/ by a crash
+      are finished as interrupted errors (never replayed) and <repo>/orchestrator.json says running.
   release() -> None
       Drops the orchestrator lock; afterwards another instance can acquire().
 
@@ -33,13 +35,14 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       One pass. Does NOT itself take orchestrator.lock (acquire/run_forever do); it may take short-lived
       locks of its own. In order:
         1. read reader.snapshot(repo); timeline.observe(repo, snapshot["flows"], now)
-        2. consume commands.pending(repo) in submit order; every command is completed (commands.complete)
-           with a result, success or failure; an exception in one command never stops the next and
-           never escapes tick()
+        2. claim commands (commands.claim_one) in submit order; every claimed command is completed
+           (commands.complete) with a result, success or failure; an exception in one command never stops
+           the next and never escapes tick(). Expired and rejected commands are never run.
         3. mark a ticket done when the flow for its issue has status "done"
         4. unless paused: launch tickets.next_to_launch(...)["launch"] through
            gateway.run_detached(repo_root, issue, title, priority, repo=repo) (priority is the ticket's
-           priority string), then tickets.set_state(repo, issue, "launched").
+           priority string), then tickets.mark_launched. A dry-run launch leaves the ticket queued; a
+           failed one goes through tickets.launch_failed (backoff, then launch_failed).
            Counting against max_running: flows with status "running", plus tickets in state "launched"
            whose issue has no flow row yet. A flow waiting on the human holds no place.
       The orchestrator never calls gateway.merge on its own; only a "merge" command does.
@@ -58,7 +61,9 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       resume           -> gateway.resume(repo, issue)
       reply            -> gateway.reply(repo, issue, text), plus a receipt (below)
       answer_option    -> gateway.answer_option(repo, issue, card, option)
-      merge            -> gateway.merge(repo, issue, action, notes) (notes "" when absent)
+      merge            -> gateway.merge(repo, issue, action, notes) (notes "" when absent), only while the
+                          issue's flow is at its merge gate (and matches the payload's flow/head if given)
+      requeue          -> tickets.requeue(repo, issue)
 
   Completed command result (the "result" key of commands-done/<ts>-<id>.json):
       {"ok": bool, "error": str | None, ...}
@@ -69,19 +74,23 @@ Assumed interface (the scope leaves these open; the implementation must conform 
   Receipt for a reply: $TOWER_HOME/<repo>/receipts/<command id>.json
       {"command": <command id>, "issue": int,
        "cards": [{"card": <card id>, "question": <card "decision" text, else "question", else "">,
-                  "before": "open", "after": "answered" | "open", "answer": <value>}]}
+                  "before": "open", "after": "answered" | "open", "answer": <str>}]}
       "cards" lists exactly the cards of that issue that were open before the gateway call, in their batch
       order. After the gateway returns, the orchestrator re-reads the flow's questions.json (read-only);
-      "after" is "answered" when that card's status is now "answered", else "open". "answer" is the card's
-      "answer" value from the re-read questions.json when answered, and None when still open.
+      "after" is "answered" when that card's status is now "answered", else "open". "answer" is always a
+      string: the answer's text (else option id) when answered, "" when still open. Every gateway command
+      (resume, reply, answer_option, merge) gets a receipt with at least command, kind, issue, status.
 
   control.json: $TOWER_HOME/<repo>/control.json, {"paused": bool, "repo_root": str}, written only by the
       orchestrator; present after the first tick with repo_root == str(repo_root) and paused False unless
       a pause command said otherwise. A new Orchestrator for the same repo honours the stored "paused".
 
   run_forever(poll_secs: float = 5, max_ticks: int | None = None) -> None
-      acquire() (SystemExit if refused), then tick(datetime.now(timezone.utc)) repeatedly, sleeping
+      acquire() (LockBusy if refused), then tick(datetime.now(timezone.utc)) repeatedly, sleeping
       poll_secs between ticks; returns after max_ticks ticks when given (None = forever), releasing the lock.
+      A tick that raises is logged and recorded as last_error in orchestrator.json; the loop goes on.
+
+  liveness(repo) -> {"alive", "last_tick", "last_error"}
 """
 import json
 import os
@@ -116,6 +125,7 @@ NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 h = Harness("Tower orchestrator")
 
 try:
+    from scripts.tower import orchestrator  # noqa: E402
     from scripts.tower.orchestrator import Orchestrator  # noqa: E402
 except Exception as exc:  # expected before the implementation exists
     h.test_result("scripts.tower.orchestrator imports", False, repr(exc))
@@ -155,11 +165,16 @@ class FakeGateway:
         self.calls: List[tuple] = []
         self.raise_on: Dict[str, Exception] = {}
         self.exit_on: Dict[str, int] = {}
+        self.dry_on: set = set()
+        self.prios: List[tuple] = []
 
     def _ret(self, name: str) -> Dict[str, Any]:
         if name in self.raise_on:
             raise self.raise_on[name]
         code = self.exit_on.get(name, 0)
+        if name in self.dry_on:
+            return {"argv": ["python3", "-m", "scripts.flow3", name], "exit": None, "stdout": "",
+                    "stderr": "", "dry_run": True}
         return {"argv": ["python3", "-m", "scripts.flow3", name], "exit": code, "stdout": "",
                 "stderr": "boom from %s" % name if code else "", "dry_run": False}
 
@@ -168,14 +183,16 @@ class FakeGateway:
         self.calls.append(("run_detached", str(repo_root), issue, title, priority, repo))
         return self._ret("run_detached")
 
-    def resume(self, repo: str, issue: int) -> Dict[str, Any]:
+    def resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
         self.calls.append(("resume", repo, issue))
+        self.prios.append(("resume", issue, priority))
         if issue == 99 and "resume99" in self.raise_on:
             raise self.raise_on["resume99"]
         return self._ret("resume")
 
-    def reply(self, repo: str, issue: int, text: str) -> Dict[str, Any]:
+    def reply(self, repo: str, issue: int, text: str, priority: Optional[str] = None) -> Dict[str, Any]:
         self.calls.append(("reply", repo, issue, text))
+        self.prios.append(("reply", issue, priority))
         flow = FlowDir.find(repo, issue)
         assert flow is not None
         path = flow.path / "questions.json"
@@ -187,12 +204,16 @@ class FakeGateway:
         path.write_text(json.dumps(batch))
         return self._ret("reply")
 
-    def answer_option(self, repo: str, issue: int, card: str, option: str) -> Dict[str, Any]:
+    def answer_option(self, repo: str, issue: int, card: str, option: str,
+                      priority: Optional[str] = None) -> Dict[str, Any]:
         self.calls.append(("answer_option", repo, issue, card, option))
+        self.prios.append(("answer_option", issue, priority))
         return self._ret("answer_option")
 
-    def merge(self, repo: str, issue: int, action: str, notes: str) -> Dict[str, Any]:
+    def merge(self, repo: str, issue: int, action: str, notes: str,
+              priority: Optional[str] = None) -> Dict[str, Any]:
         self.calls.append(("merge", repo, issue, action, notes))
+        self.prios.append(("merge", issue, priority))
         return self._ret("merge")
 
     def named(self, name: str) -> List[tuple]:
@@ -390,10 +411,10 @@ def beta() -> None:
     h.test_result("receipt: every listed card was open before",
                   all(c.get("before") == "open" for c in cards), repr(cards))
     h.test_result("receipt: the answered card is answered, with what",
-                  by.get("q1", {}).get("after") == "answered" and by.get("q1", {}).get("answer") == ANSWER_Q1,
+                  by.get("q1", {}).get("after") == "answered" and by.get("q1", {}).get("answer") == "Option A",
                   repr(by.get("q1")))
     h.test_result("receipt leaves an unanswered card as open with no answer",
-                  by.get("q2", {}).get("after") == "open" and by.get("q2", {}).get("answer") is None,
+                  by.get("q2", {}).get("after") == "open" and by.get("q2", {}).get("answer") == "",
                   repr(by.get("q2")))
     h.test_result("receipt never mentions another ticket's card", "x1" not in json.dumps(rec))
     res = result_of(repo, cid)
@@ -408,11 +429,13 @@ def gamma() -> None:
     gw.raise_on["resume99"] = RuntimeError("flow3 exploded for 99")
     gw.exit_on["merge"] = 2
     orch = Orchestrator(repo, root, gw, {"max_running": 1})
+    make_flow(repo, 21, "Gamma gate", "merge_gate", "merge_gate")
     c_bad = commands.submit(repo, "resume", {"issue": 99})
     c_unknown = commands.submit(repo, "set_priority", {"issue": 404, "priority": "high"})
     c_add = commands.submit(repo, "add", {"issue": 20, "title": "Twenty"})
     c_dup = commands.submit(repo, "add", {"issue": 20, "title": "Twenty again"})
-    c_merge = commands.submit(repo, "merge", {"issue": 20, "action": "stop", "notes": "no"})
+    c_merge = commands.submit(repo, "merge", {"issue": 21, "action": "stop", "notes": "no"})
+    c_nogate = commands.submit(repo, "merge", {"issue": 20, "action": "merge"})
     c_pause = commands.submit(repo, "pause", {"paused": True})
     try:
         summary = orch.tick(NOW)
@@ -421,7 +444,7 @@ def gamma() -> None:
         summary, raised = {}, repr(exc)
     h.test_result("a failing command does not make tick raise", not raised, raised)
     h.test_result("a failing command does not stop later commands (all consumed in order)",
-                  summary.get("consumed") == [c_bad, c_unknown, c_add, c_dup, c_merge, c_pause], repr(summary))
+                  summary.get("consumed") == [c_bad, c_unknown, c_add, c_dup, c_merge, c_nogate, c_pause], repr(summary))
     h.test_result("later commands still take effect after a failure",
                   ticket(repo, 20).get("title") == "Twenty" and control(repo).get("paused") is True,
                   repr((tickets.load(repo), control(repo))))
@@ -437,10 +460,14 @@ def gamma() -> None:
     h.test_result("a gateway call with a non-zero exit is completed with an error",
                   result_of(repo, c_merge).get("ok") is False and bool(result_of(repo, c_merge).get("error")),
                   repr(result_of(repo, c_merge)))
+    h.test_result("a merge for an issue with no flow at its merge gate is refused without calling flow3",
+                  result_of(repo, c_nogate).get("ok") is False and
+                  "no flow" in str(result_of(repo, c_nogate).get("error")) and
+                  [c for c in gw.named("merge") if c[2] == 20] == [], repr(result_of(repo, c_nogate)))
     h.test_result("the successful commands complete ok",
                   result_of(repo, c_add).get("ok") is True and result_of(repo, c_pause).get("ok") is True)
     h.test_result("summary lists the failed command ids",
-                  summary.get("errors") == [c_bad, c_unknown, c_dup, c_merge], repr(summary))
+                  summary.get("errors") == [c_bad, c_unknown, c_dup, c_merge, c_nogate], repr(summary))
     h.test_result("no command is left pending after the tick", commands.pending(repo) == [])
 
 
@@ -456,15 +483,19 @@ def delta() -> None:
     try:
         second.acquire()
         code: Any = "no exception"
-    except SystemExit as exc:
-        code = exc.code
-    h.test_result("a second orchestrator in the same process is refused with SystemExit and a one-line message",
+    except store.LockBusy as exc:
+        code = str(exc)
+    h.test_result("a second orchestrator in the same process is refused with LockBusy and a one-line message",
                   isinstance(code, str) and code.strip() != "" and "\n" not in code.strip() and repo in code,
                   repr(code))
 
     child = ("import sys; sys.path.insert(0, %r)\n"
              "from scripts.tower.orchestrator import Orchestrator\n"
-             "Orchestrator(%r, %r, None, {}).acquire()\n"
+             "from scripts.tower.store import LockBusy\n"
+             "try:\n"
+             "    Orchestrator(%r, %r, None, {}).acquire()\n"
+             "except LockBusy as exc:\n"
+             "    sys.exit(str(exc))\n"
              "print('acquired')\n") % (str(ROOT), repo, root)
     proc = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=30,
                           env=dict(os.environ))
@@ -480,13 +511,13 @@ def delta() -> None:
     try:
         third.acquire()
         ok = True
-    except SystemExit:
+    except store.LockBusy:
         ok = False
     h.test_result("after release another orchestrator can acquire", ok)
     try:
         first.run_forever(poll_secs=0, max_ticks=1)
         refused = False
-    except SystemExit:
+    except store.LockBusy:
         refused = True
     h.test_result("run_forever refuses to start while another orchestrator holds the repo", refused)
     third.release()
@@ -507,9 +538,176 @@ def epsilon() -> None:
         after.acquire()
         released = True
         after.release()
-    except SystemExit:
+    except store.LockBusy:
         released = False
     h.test_result("run_forever releases the orchestrator lock when it returns", released)
+
+
+# ---- scenario 6 (zeta): command lifecycle, receipts, priority ------------------------------------
+def zeta() -> None:
+    repo, root = "zeta", str(TMP / "repos" / "zeta")
+    gw = FakeGateway()
+    orch = Orchestrator(repo, root, gw, {"max_running": 0})
+    make_flow(repo, 60, "Zeta gate", "merge_gate", "merge_gate")
+    tickets.add(repo, 60, "Zeta gate", "urgent", [], None)
+    # A command left running by a crash is finished as interrupted on acquire, never replayed.
+    c_stuck = commands.submit(repo, "resume", {"issue": 60})
+    claimed = commands.claim_one(repo)
+    h.test_result("claim_one marks a command running", bool(claimed) and claimed.get("status") == "running",
+                  repr(claimed))
+    h.test_result("a claimed command reads as running", (commands.status(repo, c_stuck) or {}).get("status")
+                  == "running", repr(commands.status(repo, c_stuck)))
+    orch.acquire()
+    try:
+        st = commands.status(repo, c_stuck) or {}
+        h.test_result("acquire finishes a left-over running command as an interrupted error",
+                      st.get("status") == "error" and "interrupted" in str(st.get("detail")), repr(st))
+        h.test_result("the interrupted command is never replayed", gw.named("resume") == [], repr(gw.calls))
+        # An expired command is never run; a malformed one is rejected.
+        c_old = commands.submit(repo, "resume", {"issue": 60}, ttl_secs=1e-6)
+        bad_dir = TOWER / repo / "commands"
+        (bad_dir / "00000000000000000001-abcdef.json").write_text(json.dumps(
+            {"id": "abcdef", "kind": "nonsense", "payload": {}, "ts": 1}))
+        c_res = commands.submit(repo, "resume", {"issue": 60})
+        summary = orch.tick(NOW)
+        h.test_result("an expired command is reported expired and not run",
+                      c_old in (summary.get("expired") or []) and
+                      (commands.status(repo, c_old) or {}).get("status") == "expired", repr(summary))
+        h.test_result("a malformed command is reported rejected and not run",
+                      "abcdef" in (summary.get("rejected") or []) and
+                      (commands.status(repo, "abcdef") or {}).get("status") == "rejected", repr(summary))
+        h.test_result("only the valid command reached flow3", gw.named("resume") == [("resume", repo, 60)],
+                      repr(gw.calls))
+        st = commands.status(repo, c_res) or {}
+        h.test_result("a finished gateway command is ok with a receipt id and a finish time",
+                      st.get("status") == "ok" and st.get("receipt_id") == c_res and bool(st.get("finished_at")),
+                      repr(st))
+        rec = store.read_json(TOWER / repo / "receipts" / ("%s.json" % c_res), {})
+        h.test_result("a resume gets a receipt with kind, issue and status",
+                      rec.get("kind") == "resume" and rec.get("issue") == 60 and rec.get("status") == "ok",
+                      repr(rec))
+        h.test_result("driving calls carry the ticket's priority", ("resume", 60, "urgent") in gw.prios,
+                      repr(gw.prios))
+        # A dry-run gateway result finishes as dry_run.
+        gw.dry_on.add("answer_option")
+        c_dry = commands.submit(repo, "answer_option", {"issue": 60, "card": "q1", "option": "a"})
+        orch.tick(NOW)
+        h.test_result("a dry-run gateway call finishes as dry_run",
+                      (commands.status(repo, c_dry) or {}).get("status") == "dry_run",
+                      repr(commands.status(repo, c_dry)))
+        # A timed-out gateway call says flow3 may still be working.
+        orig = gw.resume
+
+        def slow(repo_: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+            return {"argv": [], "exit": -9, "stdout": "", "stderr": "", "dry_run": False, "timed_out": True}
+        gw.resume = slow  # type: ignore[method-assign]
+        c_slow = commands.submit(repo, "resume", {"issue": 60})
+        orch.tick(NOW)
+        gw.resume = orig  # type: ignore[method-assign]
+        st = commands.status(repo, c_slow) or {}
+        h.test_result("a timed-out gateway call is an error saying flow3 may still be working",
+                      st.get("status") == "error" and "timeout" in str(st.get("detail")) and
+                      "still" in str(st.get("detail")), repr(st))
+        live = orchestrator.liveness(repo)
+        h.test_result("liveness: alive with a last tick while the orchestrator holds the repo",
+                      live.get("alive") is True and bool(live.get("last_tick")), repr(live))
+    finally:
+        orch.release()
+    h.test_result("liveness: not alive after release", orchestrator.liveness(repo).get("alive") is False,
+                  repr(orchestrator.liveness(repo)))
+    h.test_result("liveness: an unknown repo is not alive",
+                  orchestrator.liveness("never-seen") == {"alive": False, "last_tick": None, "last_error": None})
+
+
+# ---- scenario 7 (eta): launch failures, backoff, dry-run launches, requeue ------------------------
+def eta() -> None:
+    repo, root = "eta", str(TMP / "repos" / "eta")
+    gw = FakeGateway()
+    orch = Orchestrator(repo, root, gw, {"max_running": 2})
+    commands.submit(repo, "add", {"issue": 70, "title": "Seventy"})
+    gw.dry_on.add("run_detached")
+    s1 = orch.tick(NOW)
+    h.test_result("a dry-run launch leaves the ticket queued",
+                  ticket(repo, 70).get("state") == "queued" and s1.get("dry_run_launches") == [70]
+                  and s1.get("launched") == [], repr((s1, ticket(repo, 70))))
+    gw.dry_on.discard("run_detached")
+    gw.exit_on["run_detached"] = 3
+    s2 = orch.tick(NOW)
+    tk = ticket(repo, 70)
+    h.test_result("a failed launch keeps the ticket queued with an attempt count and a backoff",
+                  tk.get("state") == "queued" and tk.get("attempts") == 1 and bool(tk.get("next_attempt_at"))
+                  and "boom" in str(tk.get("last_error")) and s2.get("launch_errors"), repr((s2, tk)))
+    n = len(gw.named("run_detached"))
+    orch.tick(NOW + timedelta(seconds=5))
+    h.test_result("a ticket in backoff is not launched again yet", len(gw.named("run_detached")) == n)
+    orch.tick(NOW + timedelta(seconds=31))
+    orch.tick(NOW + timedelta(seconds=200))
+    tk = ticket(repo, 70)
+    h.test_result("after the last attempt the ticket is launch_failed",
+                  tk.get("state") == "launch_failed" and tk.get("attempts") == tickets.MAX_LAUNCH_ATTEMPTS, repr(tk))
+    n = len(gw.named("run_detached"))
+    orch.tick(NOW + timedelta(hours=2))
+    h.test_result("a launch_failed ticket is never launched again by itself", len(gw.named("run_detached")) == n)
+    gw.exit_on.pop("run_detached")
+    c_rq = commands.submit(repo, "requeue", {"issue": 70})
+    s3 = orch.tick(NOW + timedelta(hours=3))
+    h.test_result("requeue puts the ticket back and it launches",
+                  result_of(repo, c_rq).get("ok") is True and s3.get("launched") == [70] and
+                  ticket(repo, 70).get("state") == "launched" and ticket(repo, 70).get("attempts") == 0,
+                  repr((s3, ticket(repo, 70))))
+    # Launched but no flow ever appears: after the grace period it counts as a failed attempt.
+    s4 = orch.tick(NOW + timedelta(hours=3, seconds=orchestrator.LAUNCH_GRACE_SECS + 1))
+    tk = ticket(repo, 70)
+    h.test_result("a launched ticket with no flow after the grace period counts as a failed launch",
+                  tk.get("attempts") == 1 and "no flow appeared" in str(tk.get("last_error")) and
+                  any(e.get("issue") == 70 for e in s4.get("launch_errors") or []), repr((s4, tk)))
+
+
+# ---- scenario 8 (theta): the merge guard ---------------------------------------------------------
+def theta() -> None:
+    repo, root = "theta", str(TMP / "repos" / "theta")
+    gw = FakeGateway()
+    orch = Orchestrator(repo, root, gw, {"max_running": 0})
+    gate = make_flow(repo, 80, "Theta gate", "merge_gate", "merge_gate")
+    make_flow(repo, 81, "Theta running", "implement", "running")
+    c_other = commands.submit(repo, "merge", {"issue": 80, "action": "merge", "flow": "not-this-flow"})
+    c_running = commands.submit(repo, "merge", {"issue": 81, "action": "merge"})
+    c_ok = commands.submit(repo, "merge", {"issue": 80, "action": "merge", "flow": gate.name})
+    orch.tick(NOW)
+    h.test_result("a merge for a different flow than the one decided on is refused",
+                  result_of(repo, c_other).get("ok") is False and "decide again" in
+                  str(result_of(repo, c_other).get("error")), repr(result_of(repo, c_other)))
+    h.test_result("a merge for a flow that is not at its merge gate is refused",
+                  result_of(repo, c_running).get("ok") is False and "merge gate" in
+                  str(result_of(repo, c_running).get("error")), repr(result_of(repo, c_running)))
+    h.test_result("a merge for the matching flow at its merge gate reaches flow3",
+                  result_of(repo, c_ok).get("ok") is True and gw.named("merge") == [("merge", repo, 80, "merge", "")],
+                  repr((result_of(repo, c_ok), gw.named("merge"))))
+    rec = store.read_json(TOWER / repo / "receipts" / ("%s.json" % c_other), {})
+    h.test_result("a refused merge still gets a receipt with status error",
+                  rec.get("status") == "error" and rec.get("kind") == "merge", repr(rec))
+
+
+# ---- scenario 9 (iota): run_forever survives a failing tick ---------------------------------------
+def iota() -> None:
+    repo, root = "iota", str(TMP / "repos" / "iota")
+    orch = Orchestrator(repo, root, FakeGateway(), {})
+    calls = {"n": 0}
+
+    def bad_tick(now: datetime) -> Dict[str, Any]:
+        calls["n"] += 1
+        raise RuntimeError("tick blew up %d" % calls["n"])
+    orch.tick = bad_tick  # type: ignore[method-assign]
+    try:
+        orch.run_forever(poll_secs=0, max_ticks=3)
+        raised = ""
+    except Exception as exc:
+        raised = repr(exc)
+    h.test_result("run_forever keeps going after a tick raises", not raised and calls["n"] == 3,
+                  raised or repr(calls))
+    live = orchestrator.liveness(repo)
+    h.test_result("a failed tick is recorded as last_error", "tick blew up 3" in str(live.get("last_error")),
+                  repr(live))
 
 
 scenario("alpha", alpha)
@@ -517,5 +715,9 @@ scenario("beta", beta)
 scenario("gamma", gamma)
 scenario("delta", delta)
 scenario("epsilon", epsilon)
+scenario("zeta", zeta)
+scenario("eta", eta)
+scenario("theta", theta)
+scenario("iota", iota)
 
 h.summarize_and_exit()

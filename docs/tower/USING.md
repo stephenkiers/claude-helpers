@@ -9,9 +9,16 @@ Tower never writes flow3's state itself. It reads `$FLOW3_HOME` (default `~/.cla
 changes things only by running `python3 -m scripts.flow3 ...` commands. Its own state lives in
 `$TOWER_HOME` (default `~/.claude/tower`).
 
+Tower sits beside flow3's fleet and global inbox; it does not replace them. It launches each ticket
+with `flow3 run --detach`, not `fleet start`, so a Tower ticket gets no fleet supervisor retry (a
+`limit` or `merge-contended` stop waits for you) and no epic answer reuse between tickets. Do not run
+the same issue under both a fleet and Tower.
+
 ## Start it
 
 1. Build the web app once (and after every change to `tower-web/`):
+
+   Node 24.19.0 or later is required (`engines` in `tower-web/package.json`).
 
    ```sh
    cd tower-web
@@ -54,9 +61,42 @@ python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority
 ```
 
 `--priority` is `urgent`, `high`, `normal` (default) or `low`. `--after` lists issues that must
-merge first. `--epic` tags the ticket with an epic name. The command is queued in
+merge first. `--epic` tags the ticket with an epic name: a label for filtering the board, nothing
+more. It is not a flow3 epic (`docs/v3/EPIC.md`); it starts no fleet and shares no answers between
+tickets. The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
 `python3 -m scripts.tower status` lists each repo's tickets and pending commands.
+`python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
+
+A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
+`launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
+three failed attempts it stays `launch_failed` until a `requeue` command (`POST /api/command` with
+kind `requeue` and the issue) resets it to queued.
+
+## Commands and their outcome
+
+Every button in the page, and `tower add`, queues a command for one repo's orchestrator. The page
+refuses a command (HTTP 409) when no orchestrator is running for that repo, so nothing waits on a repo
+nobody is driving. `tower add` is the exception: it queues with no time limit and waits for the next
+`up`.
+
+The orchestrator claims each command before acting on it (`commands-running/`), so a crash
+mid-command is finished as an error on the next start, never replayed. Each command ends in one
+status: `ok`, `error`, `dry_run`, `expired` (no orchestrator claimed it within ten minutes) or
+`rejected` (unreadable or invalid; moved to `commands-rejected/`, never acted on). The page shows
+each command's status, and `GET /api/command?repo=&id=` returns it. A flow3 call that times out is
+reported as an error that says flow3 may still be working, so check the flow before retrying.
+
+The snapshot carries each repo's orchestrator liveness and its last tick error. A tick that raises
+is logged and recorded, and the orchestrator keeps going.
+
+## Running it unattended
+
+`docs/tower/overnight-settings.json` is the Claude Code settings file used for the unattended
+build. Its `deny` rules are advisory: they match command prefixes, and forms such as
+`git -C . push`, `env python3 ...` or a script written and then run get around them. The real
+control is the sandbox (`allowUnsandboxedCommands: false`). Do not reuse the file without the
+sandbox, and do not read its deny list as a guarantee.
 
 ## The tabs
 
@@ -92,8 +132,10 @@ the Host and Origin headers so the server's loopback checks pass. The token chec
 it is what protects the API in dev mode. If you run the server on another port, change the proxy target in
 `tower-web/vite.config.ts`.
 
-Checks: `npm run check` in `tower-web/` (lint, typecheck, tests, build); `just check-minimum` at the
-repo root for the Python side.
+Checks: `just web-check` at the repo root runs `npm run check` in `tower-web/` (lint, typecheck,
+tests, build), and skips with a message when `tower-web/node_modules` is absent. `just check-minimum`
+runs the Python side and also runs `web-check` when `tower-web/` differs from the merge base with
+`origin/main`. `just check` (the full gate) does not run the web check.
 
 ## Where things live
 
@@ -103,7 +145,8 @@ repo root for the Python side.
 | `$TOWER_HOME/view.json` | which repos are shown |
 | `$TOWER_HOME/<repo>/tickets.json` | Tower's tickets and priorities |
 | `$TOWER_HOME/<repo>/events.jsonl` | the timeline |
-| `$TOWER_HOME/<repo>/commands/`, `commands-done/` | queued and finished commands |
-| `$TOWER_HOME/<repo>/receipts/` | what each reply did |
+| `$TOWER_HOME/<repo>/commands/`, `commands-running/`, `commands-done/`, `commands-rejected/` | queued, claimed, finished and refused commands |
+| `$TOWER_HOME/<repo>/receipts/` | what each reply, answer, resume and merge did |
 | `$TOWER_HOME/<repo>/control.json` | paused flag and repo root |
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
+| `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error |

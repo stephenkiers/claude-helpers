@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from scripts.tower import paths, store
 from scripts.tower.reader import _home
+from scripts.tower.util import parse_iso
 
 NEVER_SUGGESTED = ("risk", "purpose")
 HALF_LIFE_DAYS = 30.0
@@ -36,15 +37,7 @@ def _retired_keys(repo: str) -> List[str]:
     return [k for k in data if isinstance(k, str)] if isinstance(data, list) else []
 
 
-def _parse_ts(value: Any) -> Optional[datetime]:
-    if not isinstance(value, str):
-        return None
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
+_parse_ts = parse_iso
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 

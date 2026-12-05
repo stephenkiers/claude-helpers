@@ -9,8 +9,10 @@
 //   }): JSX.Element
 //
 // Per repo, one chip showing the repo name with two buttons. Accessible button names:
-//   show/hide: "Hide <repo>" when shown, "Show <repo>" when hidden
-//   pause:     "Pause <repo>" when running, "Resume <repo>" when paused
+//   show/hide: "Hide <repo> from Needs you" when shown, "Show <repo> in Needs you" when hidden
+//   pause:     "Pause new launches for <repo>" when running, "Resume launches for <repo>" when paused
+// Optional `orchestrators` (snapshot.orchestrators): a repo whose orchestrator is not alive, or reported an
+// error, shows that on its chip.
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
@@ -40,30 +42,64 @@ test("one chip per repo shows the repo name", () => {
 
 test("a shown repo offers Hide and hiding it reports shown=false", async () => {
   const { onToggleShown } = setup();
-  await userEvent.click(screen.getByRole("button", { name: "Hide alpha" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Hide alpha from Needs you" }),
+  );
   expect(onToggleShown).toHaveBeenCalledWith("alpha", false);
 });
 
 test("a hidden repo offers Show and showing it reports shown=true", async () => {
   const { onToggleShown } = setup();
-  expect(screen.queryByRole("button", { name: "Hide beta" })).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Show beta" }));
+  expect(
+    screen.queryByRole("button", { name: "Hide beta from Needs you" }),
+  ).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Show beta in Needs you" }),
+  );
   expect(onToggleShown).toHaveBeenCalledWith("beta", true);
 });
 
 test("a repo with no view entry counts as shown", () => {
   setup({ view: { repos: {} } });
-  expect(screen.getByRole("button", { name: "Hide beta" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Hide beta from Needs you" }),
+  ).toBeInTheDocument();
 });
 
 test("pause reports paused=true for a running repo", async () => {
   const { onTogglePause } = setup();
-  await userEvent.click(screen.getByRole("button", { name: "Pause beta" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Pause new launches for beta" }),
+  );
   expect(onTogglePause).toHaveBeenCalledWith("beta", true);
 });
 
 test("a paused repo offers Resume and reports paused=false", async () => {
   const { onTogglePause } = setup();
-  await userEvent.click(screen.getByRole("button", { name: "Resume alpha" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Resume launches for alpha" }),
+  );
   expect(onTogglePause).toHaveBeenCalledWith("alpha", false);
+});
+
+test("a repo whose orchestrator is down or failing says so on its chip", () => {
+  setup({
+    orchestrators: {
+      alpha: { alive: false, last_tick: null, last_error: null },
+      beta: { alive: true, last_tick: null, last_error: "tick blew up" },
+    },
+  });
+  expect(screen.getByText("orchestrator not running")).toBeInTheDocument();
+  expect(
+    screen.getByText(/orchestrator error: tick blew up/),
+  ).toBeInTheDocument();
+});
+
+test("a healthy orchestrator adds no note", () => {
+  setup({
+    orchestrators: {
+      alpha: { alive: true, last_tick: null, last_error: null },
+    },
+  });
+  expect(screen.queryByText(/orchestrator/)).toBeNull();
 });

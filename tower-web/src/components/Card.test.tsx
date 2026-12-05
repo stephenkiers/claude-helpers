@@ -4,6 +4,7 @@
 //     card: QuestionCard;
 //     disabled?: boolean;                       // true disables every option button
 //     onAnswer: (optionId: string) => void;     // called with the clicked option's id
+//     onAnswerText?: (optionId: string, text: string) => void; // a needs_text option, with its text
 //   }): JSX.Element
 //
 //   // types.ts. QuestionCard is a flow3 question card (scripts/flow3/questions.py) as served in
@@ -21,9 +22,10 @@
 //                question?: string; answer_text?: string; reason?: string }[];
 //   }
 //
-// Display order (top to bottom): ticket, context (why), question (decision), the consequence of each option,
-// the experts' recommendation, the precedent (similar decisions, each with its date as YYYY-MM-DD), options as
-// buttons named by their label. All card text is rendered as text, never as HTML.
+// Display order (top to bottom): ticket, context (why), question (decision), the experts' recommendation, the
+// precedent (similar decisions, each with its date as YYYY-MM-DD), then one row per option: its button (named
+// by its label, plus "(recommended)" in text for the recommended option) followed by its consequence.
+// All card text is rendered as text, never as HTML.
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
@@ -88,16 +90,28 @@ test("a card whose text contains <script> shows it as text", () => {
   expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
 });
 
-test("a card shows ticket, context, question, impacts, recommendation, precedent, options in that order", () => {
+test("a card shows ticket, context, question, recommendation, precedent, then each option with its impact", () => {
   render(<Card card={base} onAnswer={() => {}} />);
   const ticket = screen.getByText(/Ticket title Zed/);
   const context = screen.getByText(/Context text Zed/);
   const question = screen.getByText(/Question text Zed\?/);
-  const impact = screen.getByText(/Consequence Alpha/);
   const expert = screen.getByText(/Because Zed/);
   const precedent = screen.getByText(/Earlier answer Zed/);
-  const options = screen.getByRole("button", { name: /Option Alpha/ });
-  const chain = [ticket, context, question, impact, expert, precedent, options];
+  const alpha = screen.getByRole("button", { name: /Option Alpha/ });
+  const alphaImpact = screen.getByText(/Consequence Alpha/);
+  const beta = screen.getByRole("button", { name: /Option Beta/ });
+  const betaImpact = screen.getByText(/Consequence Beta/);
+  const chain = [
+    ticket,
+    context,
+    question,
+    expert,
+    precedent,
+    alpha,
+    alphaImpact,
+    beta,
+    betaImpact,
+  ];
   for (let i = 0; i < chain.length - 1; i++) {
     const a = chain[i] as HTMLElement;
     const b = chain[i + 1] as HTMLElement;
@@ -139,5 +153,54 @@ test("disabled disables every option button", async () => {
   expect(a).toBeDisabled();
   expect(b).toBeDisabled();
   await userEvent.click(a);
+  expect(onAnswer).not.toHaveBeenCalled();
+});
+
+test("the recommended option says so in text, not only by colour", () => {
+  render(<Card card={base} onAnswer={() => {}} />);
+  expect(
+    screen.getByRole("button", { name: "Option Beta (recommended)" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Option Alpha" }),
+  ).toBeInTheDocument();
+});
+
+test("no option is marked recommended when the card has no recommendation", () => {
+  render(<Card card={{ ...base, recommended: null }} onAnswer={() => {}} />);
+  expect(screen.queryByText(/\(recommended\)/)).toBeNull();
+});
+
+test("a needs_text option asks for text and sends it with the option", async () => {
+  const onAnswer = vi.fn();
+  const onAnswerText = vi.fn();
+  render(
+    <Card
+      card={{
+        ...base,
+        options: [
+          ...base.options,
+          {
+            id: "c",
+            label: "Provide it",
+            consequence: "Uses your text",
+            needs_text: true,
+          },
+        ],
+      }}
+      onAnswer={onAnswer}
+      onAnswerText={onAnswerText}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Provide it" }));
+  expect(onAnswer).not.toHaveBeenCalled();
+  const send = screen.getByRole("button", { name: "Send Provide it" });
+  expect(send).toBeDisabled();
+  await userEvent.type(
+    screen.getByRole("textbox", { name: /Provide it: details/ }),
+    "use port 8080",
+  );
+  await userEvent.click(send);
+  expect(onAnswerText).toHaveBeenCalledWith("c", "use port 8080");
   expect(onAnswer).not.toHaveBeenCalled();
 });

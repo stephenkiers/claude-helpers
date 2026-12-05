@@ -1,37 +1,29 @@
-// Assumed interface (the implementer writes notify.ts):
+// notify.ts: pure core plus a side-effecting shell.
 //
-//   Pure core (no DOM, no globals):
-//     export function needsKeys(snapshot: Snapshot): Set<string>
-//       One key per entry of snapshot.needs.top, regardless of repo visibility: `${repo}#${issue}:${kind}`.
-//     export function isNotifiable(snapshot: Snapshot, entry: NeedsEntry): boolean
-//       true when the entry's repo is shown (snapshot.view.repos[repo]?.shown !== false) OR entry.priority is
-//       "urgent". Hidden, non-urgent entries are false.
-//     export function newNeedsKeys(prev: Set<string> | null, snapshot: Snapshot): string[]
-//       prev === null means first load: returns []. Otherwise the keys of notifiable entries whose key is not
-//       in prev (each once, in needs.top order).
-//     export function needsCount(snapshot: Snapshot): number
-//       The number of notifiable entries in snapshot.needs.top.
+//   allNeeds(snapshot): the full needs set, hidden repos included: needs.top plus every readable flow whose
+//     status is waiting_human / merge_gate / stopped (kind question / merge_gate / stop), one per repo#issue,
+//     preferring merge_gate > question > stop. Priority from tickets, then the flow row, else "normal".
+//   needsKeys(snapshot): `${repo}#${issue}:${kind}` for every item of allNeeds.
+//   isNotifiable(snapshot, item): repo shown, or priority "urgent".
+//   newNeedsKeys(prev, snapshot): [] on first load (prev null); else notifiable keys not in prev.
+//   needsCount(snapshot): max(notifiable allNeeds, notifiable needs.top + every needs.rest count).
+//   requestNotificationPermission(): asks; meant for a button, never called by the notifier itself.
+//   createNotifier().update(snapshot): sets document.title, notifies new keys when permission is "granted",
+//     stores needsKeys as prev. Never requests permission.
 //
-//   Side-effecting shell (uses the global Notification and document.title, both mockable):
-//     export function createNotifier(): { update(snapshot: Snapshot): void }
-//       Holds the previous key set (starts null). Each update(snapshot):
-//         1. sets document.title to "Tower" when needsCount is 0, otherwise `(${count}) Tower`;
-//         2. if Notification.permission === "default" and this notifier has not asked yet, calls
-//            Notification.requestPermission() once (never again from this notifier, whatever the answer);
-//         3. if Notification.permission === "granted", constructs one `new Notification(title, options)` per
-//            key from newNeedsKeys(prev, snapshot): title is a string containing the entry's title,
-//            options.tag is the key;
-//         4. stores needsKeys(snapshot) as the new prev (so the first update never notifies).
-//       When Notification is undefined, update still sets the title and never throws.
+// Production shape (scripts/tower/needs.py): a hidden repo's non-urgent item is NOT in needs.top; it only
+// shows up as a flow row. Fixtures below follow that shape.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  allNeeds,
   createNotifier,
   isNotifiable,
   needsCount,
   needsKeys,
   newNeedsKeys,
+  requestNotificationPermission,
 } from "./notify";
-import type { NeedsEntry, Snapshot } from "./types";
+import type { FlowRow, NeedsEntry, Snapshot } from "./types";
 
 function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
@@ -50,13 +42,33 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   };
 }
 
-function snap(top: NeedsEntry[], hidden: string[] = []): Snapshot {
+function flow(
+  over: Partial<FlowRow> & { repo: string; issue: number },
+): FlowRow {
+  return {
+    name: `${over.issue}-flow`,
+    title: `Flow ${over.issue}`,
+    stage: "plan",
+    status: "waiting_human",
+    ...over,
+  } as FlowRow;
+}
+
+function snap(
+  top: NeedsEntry[],
+  hidden: string[] = [],
+  flows: FlowRow[] = [],
+): Snapshot {
   const repos: Record<string, { shown?: boolean }> = {};
   for (const r of hidden) repos[r] = { shown: false };
+  const byRepo: Record<string, FlowRow[]> = {};
+  for (const f of flows) {
+    byRepo[f.repo] = [...(byRepo[f.repo] ?? []), f];
+  }
   return {
     repos: ["alpha", "beta"],
     view: { repos },
-    flows: {},
+    flows: byRepo,
     needs: { top, rest: {} },
     counts: {},
   };
@@ -85,12 +97,62 @@ test("a key not in prev is new; known keys are not", () => {
 
 test("A new item in a hidden repo notifies only when urgent", () => {
   const prev = new Set<string>();
-  const hiddenNormal = entry({ repo: "beta", issue: 7 });
+  // The server leaves a hidden non-urgent item out of needs.top; it is only a flow row.
+  const hiddenNormal = flow({ repo: "beta", issue: 7 });
   const hiddenUrgent = entry({ repo: "beta", issue: 8, priority: "urgent" });
-  expect(newNeedsKeys(prev, snap([hiddenNormal], ["beta"]))).toEqual([]);
+  expect(newNeedsKeys(prev, snap([], ["beta"], [hiddenNormal]))).toEqual([]);
   expect(
-    newNeedsKeys(prev, snap([hiddenNormal, hiddenUrgent], ["beta"])),
+    newNeedsKeys(prev, snap([hiddenUrgent], ["beta"], [hiddenNormal])),
   ).toEqual(["beta#8:question"]);
+});
+
+test("allNeeds covers flows beyond the top, one per issue, merge gate first", () => {
+  const items = allNeeds(
+    snap(
+      [entry({ issue: 1, kind: "stop" })],
+      [],
+      [
+        flow({ repo: "alpha", issue: 1, status: "merge_gate" }),
+        flow({ repo: "alpha", issue: 4, status: "stopped" }),
+        flow({ repo: "alpha", issue: 5, status: "running" }),
+        { name: "bad", repo: "alpha", status: "unreadable", error: "boom" },
+      ],
+    ),
+  );
+  expect(items.map((i) => `${i.repo}#${i.issue}:${i.kind}`).sort()).toEqual([
+    "alpha#1:merge_gate",
+    "alpha#4:stop",
+  ]);
+});
+
+test("allNeeds takes priority from the ticket, then the flow row", () => {
+  const s = snap([], [], [flow({ repo: "beta", issue: 9 })]);
+  s.tickets = {
+    beta: [
+      {
+        issue: 9,
+        title: "t",
+        priority: "urgent",
+        depends_on: [],
+        epic: null,
+        added: "",
+        state: "launched",
+      },
+    ],
+  };
+  expect(allNeeds(s)[0]?.priority).toBe("urgent");
+  expect(
+    allNeeds(snap([], [], [flow({ repo: "beta", issue: 9 })]))[0]?.priority,
+  ).toBe("normal");
+});
+
+test("a fourth waiting item beyond the top 3 notifies", () => {
+  const top = [1, 2, 3].map((issue) => entry({ issue }));
+  const flows = [1, 2, 3, 4].map((issue) => flow({ repo: "alpha", issue }));
+  const prev = needsKeys(snap(top, [], flows.slice(0, 3)));
+  expect(newNeedsKeys(prev, snap(top, [], flows))).toEqual([
+    "alpha#4:question",
+  ]);
 });
 
 test("a shown repo notifies for any priority", () => {
@@ -109,9 +171,13 @@ test("isNotifiable: shown, hidden, hidden-urgent", () => {
 });
 
 test("a hidden item that later becomes shown does not notify as new", () => {
+  // Hidden: absent from needs.top, present as a waiting flow.
+  const f = flow({ repo: "beta", issue: 3 });
+  const prev = needsKeys(snap([], ["beta"], [f]));
+  expect(prev.has("beta#3:question")).toBe(true);
+  // Shown again: the server now lists it in needs.top.
   const e = entry({ repo: "beta", issue: 3 });
-  const prev = needsKeys(snap([e], ["beta"]));
-  expect(newNeedsKeys(prev, snap([e], []))).toEqual([]);
+  expect(newNeedsKeys(prev, snap([e], [], [f]))).toEqual([]);
 });
 
 test("needsCount counts notifiable entries only", () => {
@@ -125,6 +191,12 @@ test("needsCount counts notifiable entries only", () => {
     ["beta"],
   );
   expect(needsCount(s)).toBe(3);
+});
+
+test("needsCount includes the counts beyond the top", () => {
+  const s = snap([entry()]);
+  s.needs.rest = { alpha: { question: 2, stop: 1 } };
+  expect(needsCount(s)).toBe(4);
 });
 
 // ---- side-effecting shell ----
@@ -188,16 +260,15 @@ test("notifier: the same key is not notified twice", () => {
 test("notifier: hidden-repo item notifies only when urgent", () => {
   stubNotification("granted");
   const n = createNotifier();
+  const hidden = flow({ repo: "beta", issue: 5 });
   n.update(snap([], ["beta"]));
-  n.update(snap([entry({ repo: "beta", issue: 5 })], ["beta"]));
+  n.update(snap([], ["beta"], [hidden]));
   expect(ctor).not.toHaveBeenCalled();
   n.update(
     snap(
-      [
-        entry({ repo: "beta", issue: 5 }),
-        entry({ repo: "beta", issue: 6, priority: "urgent" }),
-      ],
+      [entry({ repo: "beta", issue: 6, priority: "urgent" })],
       ["beta"],
+      [hidden],
     ),
   );
   expect(ctor).toHaveBeenCalledTimes(1);
@@ -206,14 +277,25 @@ test("notifier: hidden-repo item notifies only when urgent", () => {
   );
 });
 
-test("permission is asked once, not on every update", () => {
+test("the notifier never asks for permission itself (only a button may)", () => {
   stubNotification("default");
   const n = createNotifier();
   n.update(snap([]));
   n.update(snap([entry()]));
-  n.update(snap([entry(), entry({ issue: 2 })]));
-  expect(requestPermission).toHaveBeenCalledTimes(1);
+  expect(requestPermission).not.toHaveBeenCalled();
   expect(ctor).not.toHaveBeenCalled();
+});
+
+test("requestNotificationPermission asks and returns the answer", async () => {
+  stubNotification("default");
+  requestPermission.mockResolvedValue("granted");
+  await expect(requestNotificationPermission()).resolves.toBe("granted");
+  expect(requestPermission).toHaveBeenCalledTimes(1);
+});
+
+test("requestNotificationPermission without the API is unsupported", async () => {
+  vi.stubGlobal("Notification", undefined);
+  await expect(requestNotificationPermission()).resolves.toBe("unsupported");
 });
 
 test("permission is not asked when already granted or denied", () => {

@@ -1,5 +1,7 @@
 import type {
   CommandKind,
+  CommandPayloads,
+  CommandRecord,
   Decision,
   DiskRow,
   Receipt,
@@ -61,12 +63,27 @@ export function getSnapshot(): Promise<Snapshot> {
   return request<Snapshot>("/api/snapshot");
 }
 
-export function postCommand(
+/** POST /api/command. The payload type follows the kind (CommandPayloads). */
+export function postCommand<K extends CommandKind>(
   repo: string,
-  kind: CommandKind,
-  payload: Record<string, unknown>,
+  kind: K,
+  payload: CommandPayloads[K],
 ): Promise<{ id: string }> {
   return post<{ id: string }>("/api/command", { repo, kind, payload });
+}
+
+/** GET /api/command?repo=&id=. Resolves null while the server does not know the id (404). */
+export async function getCommand(
+  repo: string,
+  id: string,
+): Promise<CommandRecord | null> {
+  const q = new URLSearchParams({ repo, id });
+  try {
+    return await request<CommandRecord>(`/api/command?${q.toString()}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 export function getReceipt(repo: string, id: string): Promise<Receipt> {

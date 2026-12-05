@@ -13,10 +13,14 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getSnapshot, postCommand, setRepoShown } from "./api";
 import { RepoChips } from "./components/RepoChips";
-import { createNotifier } from "./notify";
+import {
+  createNotifier,
+  notificationPermission,
+  requestNotificationPermission,
+} from "./notify";
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { NeedsYou } from "./routes/NeedsYou";
@@ -54,6 +58,7 @@ function Layout() {
     onSuccess: refresh,
   });
   const data = snap.data;
+  const [permission, setPermission] = useState(notificationPermission);
   const notifier = useRef(createNotifier());
   useEffect(() => {
     if (data) notifier.current.update(data);
@@ -69,14 +74,36 @@ function Layout() {
         </div>
       )}
       <h1 className="text-xl font-semibold">Tower</h1>
+      {permission === "default" && (
+        <button
+          type="button"
+          className="rounded border border-slate-400 px-3 py-1 text-sm"
+          onClick={async () =>
+            setPermission(await requestNotificationPermission())
+          }
+        >
+          Enable notifications
+        </button>
+      )}
       {data && (
         <RepoChips
           repos={data.repos}
           view={data.view}
           paused={data.paused ?? {}}
+          orchestrators={data.orchestrators}
           onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
           onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
         />
+      )}
+      {shown.isError && (
+        <p role="alert" className="text-sm text-red-700">
+          Could not change what Needs you shows: {shown.error.message}
+        </p>
+      )}
+      {pause.isError && (
+        <p role="alert" className="text-sm text-red-700">
+          Could not pause or resume launches: {pause.error.message}
+        </p>
       )}
       <nav className="flex gap-4 border-b border-slate-300">
         {tabs.map((t) => (

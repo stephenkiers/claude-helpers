@@ -24,7 +24,9 @@ Module: scripts/tower/flow3cli.py
       runner(argv: list[str], stdin_bytes: bytes | None, env: dict[str, str], timeout: float,
              cwd: str | None) -> tuple[int, str, str]          # (exit, stdout, stderr)
   `env` is the full child environment (os.environ copy plus overrides). `timeout` is the
-  gateway's timeout, passed on every call. In dry_run the runner is never called.
+  gateway's timeout, passed on every call, except reply and answer_option, which get the longer
+  `answer_timeout` (default 900 s: flow3 may make a synchronous model call first). A timeout
+  becomes exit 124 with "timed_out": True. In dry_run the runner is never called.
   If the runner raises subprocess.TimeoutExpired the gateway returns a result (not an
   exception) with exit == 124 and dry_run False. Other runner exceptions propagate.
 
@@ -36,10 +38,13 @@ Module: scripts/tower/flow3cli.py
 
   run_detached(repo_root, issue, title, priority, repo=None)
       argv = [python3, -m, scripts.flow3, "run", str(issue), "--repo", repo, "--repo-root",
-              str(repo_root), "--title", title, "--detach"]
+              str(repo_root), "--title=" + title, "--detach"]
       repo defaults to the final path component of repo_root. Env gets FLOW3_PRIORITY=str(priority).
       stdin_bytes is None (or b""); cwd is the repo root (str) or None. `title` is a single argv
-      element, never split or shell-quoted.
+      element in the --title=<title> form, never split or shell-quoted (a title starting with '-'
+      is never read as an option).
+  resume / reply / answer_option / merge take an optional keyword priority; when given, the child
+  env gets FLOW3_PRIORITY=str(priority) (the ticket's priority reaches the running flow).
 
   resume(repo, issue)
       The real `resume` takes positional targets and has no --repo flag:
@@ -59,8 +64,8 @@ Module: scripts/tower/flow3cli.py
   merge(repo, issue, action, notes)
       argv = [python3, -m, scripts.flow3, "merge", str(issue), "--repo", repo, <decision>]
       action "merge"      -> decision "--merge"             (notes ignored)
-      action "send_back"  -> "--send-back", notes            (two elements; notes one argv element)
-      action "stop"       -> "--stop" and, only when notes is non-empty, notes as the next element
+      action "send_back"  -> "--send-back=<notes>"          (one element; empty notes raise ValueError)
+      action "stop"       -> "--stop=<notes>", or plain "--stop" when notes is empty
       any other action raises ValueError and runs nothing.
       Nothing is written to stdin.
 
@@ -286,7 +291,7 @@ def t_run_detached_argv_and_priority_env() -> bool:
     res = g.run_detached(root, 12, "Fix the thing", 4)
     argv, _stdin, env, _timeout, _cwd = fake.calls[0]
     assert argv == PREFIX + ["run", "12", "--repo", "alpha", "--repo-root", root,
-                             "--title", "Fix the thing", "--detach"], argv
+                             "--title=Fix the thing", "--detach"], argv
     assert env["FLOW3_PRIORITY"] == "4", env.get("FLOW3_PRIORITY")
     assert res["argv"] == argv
     return True
@@ -312,7 +317,9 @@ def t_run_detached_title_is_one_argv_element() -> bool:
     g, fake = live()
     g.run_detached(str(TMP / "alpha"), 1, title, 1)
     argv = fake.calls[0][0]
-    assert argv[argv.index("--title") + 1] == title
+    assert "--title=" + title in argv
+    g.run_detached(str(TMP / "alpha"), 1, "--merge", 1)
+    assert "--title=--merge" in fake.calls[1][0], fake.calls[1][0]
     return True
 
 
@@ -350,14 +357,24 @@ def t_merge_action_send_back_carries_notes_verbatim() -> bool:
     notes = 'Please "fix" $x\nand more'
     g, _fake = live()
     argv = g.merge("alpha", 12, "send_back", notes)["argv"]
-    assert argv == PREFIX + ["merge", "12", "--repo", "alpha", "--send-back", notes], argv
+    assert argv == PREFIX + ["merge", "12", "--repo", "alpha", "--send-back=" + notes], argv
+    dash = g.merge("alpha", 12, "send_back", "--merge")["argv"]
+    assert dash[-1] == "--send-back=--merge", dash
+    for empty in ("", "   "):
+        try:
+            g.merge("alpha", 12, "send_back", empty)
+        except ValueError:
+            continue
+        raise AssertionError("empty send_back notes accepted")
     return True
 
 
 def t_merge_action_stop_with_and_without_notes() -> bool:
     g, _fake = live()
     with_notes = g.merge("alpha", 12, "stop", "too risky")["argv"]
-    assert with_notes == PREFIX + ["merge", "12", "--repo", "alpha", "--stop", "too risky"], with_notes
+    assert with_notes == PREFIX + ["merge", "12", "--repo", "alpha", "--stop=too risky"], with_notes
+    dash = g.merge("alpha", 12, "stop", "-x")["argv"]
+    assert dash[-1] == "--stop=-x", dash
     bare = g.merge("alpha", 12, "stop", "")["argv"]
     assert bare == PREFIX + ["merge", "12", "--repo", "alpha", "--stop"], bare
     return True
@@ -409,7 +426,23 @@ def t_timeout_is_passed_to_runner() -> bool:
     g, fake = live(timeout=7.5)
     for _name, fn in all_calls():
         fn(g)
-    assert [c[3] for c in fake.calls] == [7.5] * len(fake.calls), [c[3] for c in fake.calls]
+    assert [c[3] for c in fake.calls] == [7.5, 7.5, 900.0, 900.0, 7.5], [c[3] for c in fake.calls]
+    g2 = flow3cli.Gateway(dry_run=False, runner=fake, timeout=7.5, answer_timeout=33.0)
+    g2.reply("alpha", 1, "x")
+    assert fake.calls[-1][3] == 33.0
+    return True
+
+
+def t_priority_reaches_every_driving_call() -> bool:
+    g, fake = live()
+    g.resume("alpha", 12, priority="urgent")
+    g.reply("alpha", 12, "text", priority="high")
+    g.answer_option("alpha", 12, "q1", "a", priority="low")
+    g.merge("alpha", 12, "merge", "", priority="normal")
+    assert [c[2].get("FLOW3_PRIORITY") for c in fake.calls] == ["urgent", "high", "low", "normal"], fake.calls
+    os.environ.pop("FLOW3_PRIORITY", None)
+    g.resume("alpha", 12)
+    assert "FLOW3_PRIORITY" not in fake.calls[-1][2]
     return True
 
 
@@ -419,7 +452,7 @@ def t_runner_timeout_becomes_exit_124() -> bool:
 
     g = flow3cli.Gateway(dry_run=False, runner=boom, timeout=1)
     res = g.resume("alpha", 3)
-    assert res["exit"] == 124 and res["dry_run"] is False, res
+    assert res["exit"] == 124 and res["dry_run"] is False and res["timed_out"] is True, res
     assert res["argv"][:3] == PREFIX
     return True
 
@@ -489,6 +522,7 @@ TESTS = [
     ("The runner receives a list argv, never a shell string", t_runner_gets_list_argv_not_string),
     ("The timeout is passed to the runner on every call", t_timeout_is_passed_to_runner),
     ("A runner timeout becomes an exit 124 result", t_runner_timeout_becomes_exit_124),
+    ("Every driving call passes the given priority as FLOW3_PRIORITY", t_priority_reaches_every_driving_call),
     ("A non-zero exit is returned, not raised", t_nonzero_exit_is_returned_not_raised),
     ("default_runner passes stdin bytes exactly", t_default_runner_passes_stdin_bytes_exactly),
     ("default_runner reports exit code and stderr", t_default_runner_reports_exit_and_stderr),

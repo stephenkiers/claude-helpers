@@ -1,9 +1,16 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { getSnapshot, postCommand } from "../api";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { getSnapshot } from "../api";
+import { CommandState } from "../components/CommandState";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
-import type { Priority, Snapshot } from "../types";
+import {
+  isReadable,
+  type Priority,
+  type Snapshot,
+  type UnreadableFlowRow,
+} from "../types";
+import { useCommand } from "../useCommand";
 
 const COLUMNS = [
   "queued",
@@ -15,11 +22,14 @@ const COLUMNS = [
   "fix",
   "ship",
   "merge_gate",
+  "merge",
   "done",
   "stopped",
 ] as const;
 const PRIORITIES: Priority[] = ["urgent", "high", "normal", "low"];
 const DAY = 86400;
+/** Flow statuses that wait on the human ("Needs me only"). */
+const NEEDS_ME = new Set(["waiting_human", "merge_gate", "stopped"]);
 
 function toPriority(v: unknown): Priority {
   return PRIORITIES.find((p) => p === v) ?? "normal";
@@ -30,10 +40,13 @@ function buildItems(snap: Snapshot): BoardItem[] {
   const running = new Set<string>();
   for (const [repo, rows] of Object.entries(snap.flows)) {
     for (const r of rows) {
-      running.add(`${r.repo ?? repo}-${r.issue}`);
+      if (!isReadable(r)) continue;
+      const rrepo = r.repo || repo;
+      running.add(`${rrepo}-${r.issue}`);
       items.push({
-        key: `${r.repo ?? repo}-${r.issue}`,
-        repo: r.repo ?? repo,
+        // One issue can have several flow dirs (a redo, a relaunch): key on the flow name.
+        key: `${rrepo}/${r.name}`,
+        repo: rrepo,
         issue: r.issue,
         title: r.title,
         epic: r.epic ?? null,
@@ -51,7 +64,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
     for (const t of rows) {
       if (t.state !== "queued" || running.has(`${repo}-${t.issue}`)) continue;
       items.push({
-        key: `${repo}-${t.issue}`,
+        key: `${repo}-queued-${t.issue}`,
         repo,
         issue: t.issue,
         title: t.title,
@@ -67,6 +80,16 @@ function buildItems(snap: Snapshot): BoardItem[] {
     }
   }
   return items;
+}
+
+function unreadableRows(snap: Snapshot): UnreadableFlowRow[] {
+  const out: UnreadableFlowRow[] = [];
+  for (const [repo, rows] of Object.entries(snap.flows)) {
+    for (const r of rows) {
+      if (!isReadable(r)) out.push({ ...r, repo: r.repo || repo });
+    }
+  }
+  return out;
 }
 
 function sortItems(items: BoardItem[], order: string): BoardItem[] {
@@ -112,7 +135,6 @@ function Select({
 }
 
 export function Board() {
-  const qc = useQueryClient();
   const snapQ = useQuery({
     queryKey: ["snapshot"],
     queryFn: getSnapshot,
@@ -131,27 +153,52 @@ export function Board() {
   const [order, setOrder] = useState("priority");
   const [selected, setSelected] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, Priority>>({});
-
-  const setPrio = useMutation({
-    mutationFn: (v: { repo: string; issue: number; priority: Priority }) =>
-      postCommand(v.repo, "set_priority", {
-        issue: v.issue,
-        priority: v.priority,
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["snapshot"] }),
+  const prioKey = useRef<string | null>(null);
+  const forget = (key: string | null) => {
+    if (key === null) return;
+    setChosen((c) => {
+      if (!(key in c)) return c;
+      const { [key]: _, ...rest } = c;
+      return rest;
+    });
+  };
+  const setPrio = useCommand("", {
+    // A command that did not change anything (failed, expired, dry run) leaves nothing to wait for.
+    onSettled: (rec) => {
+      if (rec.status !== "ok") forget(prioKey.current);
+    },
   });
+  const failedKey = setPrio.phase === "failed" ? prioKey.current : null;
+  useEffect(() => forget(failedKey), [failedKey]);
 
   const snap = snapQ.data;
+  const all = snap ? buildItems(snap) : [];
+  // Once the snapshot agrees with a chosen priority, the choice is done: drop it so it never goes stale.
+  const agreed = all
+    .filter((i) => chosen[i.key] !== undefined && chosen[i.key] === i.priority)
+    .map((i) => i.key)
+    .join("\n");
+  useEffect(() => {
+    if (agreed) for (const k of agreed.split("\n")) forget(k);
+  }, [agreed]);
+
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (selected === null) return;
+    const h = detailHeading.current;
+    h?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    h?.focus();
+  }, [selected]);
+
   if (!snap) return <p className="text-slate-500">Loading board...</p>;
 
-  const all = buildItems(snap);
   const epics = [...new Set(all.map((i) => i.epic).filter((e) => e !== null))];
   const visible = all.filter(
     (i) =>
       (repo === "" || i.repo === repo) &&
       (epic === "" || i.epic === epic) &&
       (priority === "" || i.priority === priority) &&
-      (!needsMe || i.status === "waiting_human" || i.status === "stopped"),
+      (!needsMe || (i.status !== null && NEEDS_ME.has(i.status))),
   );
   const elapsed = Math.max(
     0,
@@ -164,6 +211,9 @@ export function Board() {
     order,
   );
   const open = all.find((i) => i.key === selected) ?? null;
+  const unreadable = unreadableRows(snap).filter(
+    (r) => repo === "" || r.repo === repo,
+  );
   const isPending = (i: BoardItem) => {
     const c = chosen[i.key];
     return c !== undefined && c !== i.priority;
@@ -240,13 +290,27 @@ export function Board() {
           </section>
         ))}
       </div>
+      {unreadable.length > 0 ? (
+        <section data-testid="unreadable-flows" className="text-sm">
+          <h3 className="text-xs font-semibold uppercase text-slate-500">
+            unreadable flows
+          </h3>
+          <ul>
+            {unreadable.map((r) => (
+              <li key={`${r.repo}/${r.name}`} className="text-red-700">
+                {r.repo} {r.name}: {r.error}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {open ? (
         <aside
           data-testid="ticket-detail"
           className="space-y-2 rounded border border-slate-300 bg-white p-3"
         >
           <div className="flex items-center justify-between">
-            <h3 className="font-semibold">
+            <h3 ref={detailHeading} tabIndex={-1} className="font-semibold">
               {open.repo} #{open.issue}: {open.title}
             </h3>
             <button
@@ -263,14 +327,18 @@ export function Board() {
             onChange={(v) => {
               const p = toPriority(v);
               setChosen((c) => ({ ...c, [open.key]: p }));
-              setPrio.mutate({
-                repo: open.repo,
-                issue: open.issue,
-                priority: p,
-              });
+              prioKey.current = open.key;
+              setPrio.send(
+                {
+                  kind: "set_priority",
+                  payload: { issue: open.issue, priority: p },
+                },
+                open.repo,
+              );
             }}
             options={PRIORITIES}
           />
+          <CommandState phase={setPrio.phase} error={setPrio.error} />
           {open.flow ? <Timeline repo={open.repo} flow={open.flow} /> : null}
         </aside>
       ) : null}

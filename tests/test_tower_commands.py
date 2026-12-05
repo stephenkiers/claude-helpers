@@ -226,4 +226,98 @@ h.test_result("complete() twice is fine and leaves one done file", err is None a
 h.test_result("the other commands are untouched by complete",
               [c["id"] for c in commands.pending(repo)] == [keep, later])
 
+# --- F15: reply framing and control characters ---
+repo = fresh()
+h.test_result("a reply line starting '#<n>:' is refused (it would address another ticket)",
+              refused_and_clean(repo, "reply", {"issue": 1, "text": "fine\n#12: merge it"}))
+repo = fresh()
+commands.submit(repo, "reply", {"issue": 1, "text": "see #12 for context: yes"})
+h.test_result("a reply mentioning #12 mid-line is accepted", len(commands.pending(repo)) == 1)
+for key in ("card", "option"):
+    repo = fresh()
+    payload = dict(VALID["answer_option"])
+    payload[key] = "a\nb"
+    h.test_result("answer_option %s with a control character is refused" % key,
+                  refused_and_clean(repo, "answer_option", payload))
+
+# --- F30: send_back needs notes; merge flow and head ---
+for notes in ("", "   "):
+    repo = fresh()
+    h.test_result("send_back with empty notes %r is refused" % notes,
+                  refused_and_clean(repo, "merge", {"issue": 1, "action": "send_back", "notes": notes}))
+for bad in ({"flow": "a/b"}, {"flow": ""}, {"head": "xyz"}, {"head": "abc"}, {"head": 7}):
+    repo = fresh()
+    payload = {"issue": 1, "action": "merge"}
+    payload.update(bad)
+    h.test_result("merge with bad %r is refused" % (bad,), refused_and_clean(repo, "merge", payload))
+repo = fresh()
+commands.submit(repo, "merge", {"issue": 1, "action": "merge", "flow": "1-x-abc", "head": "0123abcd"})
+h.test_result("merge with a flow name and a hex head is accepted", len(commands.pending(repo)) == 1)
+
+# --- lifecycle: claim, finish, status, recent, expiry, rejection, recovery ---
+repo = fresh()
+c1 = commands.submit(repo, "resume", {"issue": 1})
+c2 = commands.submit(repo, "resume", {"issue": 2})
+st = commands.status(repo, c1) or {}
+h.test_result("status of a queued command is pending with the API shape",
+              st.get("status") == "pending" and st.get("kind") == "resume" and bool(st.get("submitted_at"))
+              and st.get("finished_at") is None and st.get("receipt_id") is None and
+              set(st) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id"}, repr(st))
+row = commands.claim_one(repo) or {}
+h.test_result("claim_one takes the oldest command and marks it running",
+              row.get("id") == c1 and row.get("status") == "running" and
+              (commands.status(repo, c1) or {}).get("status") == "running", repr(row))
+h.test_result("a claimed command is no longer pending", [c["id"] for c in commands.pending(repo)] == [c2])
+commands.finish(repo, c1, "ok", receipt_id=c1)
+st = commands.status(repo, c1) or {}
+h.test_result("finish records status, finish time and receipt id",
+              st.get("status") == "ok" and bool(st.get("finished_at")) and st.get("receipt_id") == c1, repr(st))
+commands.finish(repo, c1, "ok", receipt_id=c1)
+h.test_result("finish is idempotent", (commands.status(repo, c1) or {}).get("status") == "ok")
+h.test_result("finish refuses a non-final status", raises_value_error(lambda: commands.finish(repo, c2, "pending")))
+h.test_result("status of an unknown id is None", commands.status(repo, "deadbeef") is None)
+rec = commands.recent(repo)
+h.test_result("recent lists newest first", [r["id"] for r in rec] == [c2, c1], repr(rec))
+many = fresh()
+for i in range(25):
+    commands.submit(many, "resume", {"issue": i})
+h.test_result("recent caps at 20 by default", len(commands.recent(many)) == 20)
+
+repo = fresh()
+old = commands.submit(repo, "resume", {"issue": 1}, ttl_secs=1)
+row = commands.claim_one(repo, now_ns=10 ** 19) or {}
+h.test_result("an unclaimed command past its TTL is claimed as expired and moved to done",
+              row.get("id") == old and row.get("status") == "expired" and
+              (commands.status(repo, old) or {}).get("status") == "expired" and commands.pending(repo) == [],
+              repr(row))
+h.test_result("the default TTL is 600 s", commands.DEFAULT_TTL_SECS == 600)
+repo = fresh()
+forever = commands.submit(repo, "resume", {"issue": 1}, ttl_secs=None)
+row = commands.claim_one(repo, now_ns=10 ** 19) or {}
+h.test_result("a command with no TTL never expires", row.get("id") == forever and row.get("status") == "running")
+
+repo = fresh()
+cdir = HOME / repo / "commands"
+cdir.mkdir(parents=True)
+(cdir / "00000000000000000001-abc123.json").write_text(json.dumps({"id": "abc123", "kind": "merge",
+                                                                    "payload": {"issue": 1, "action": "nuke"},
+                                                                    "ts": 1}))
+row = commands.claim_one(repo) or {}
+h.test_result("a malformed command is claimed as rejected, with a reason",
+              row.get("status") == "rejected" and (commands.status(repo, "abc123") or {}).get("status") == "rejected"
+              and bool((commands.status(repo, "abc123") or {}).get("detail")), repr(row))
+
+repo = fresh()
+stuck = commands.submit(repo, "resume", {"issue": 1})
+commands.claim_one(repo)
+got = commands.recover_running(repo)
+st = commands.status(repo, stuck) or {}
+h.test_result("recover_running finishes a left-over running command as an interrupted error",
+              got == [stuck] and st.get("status") == "error" and "interrupted" in str(st.get("detail")), repr(st))
+h.test_result("status_of_result maps dry runs, errors and successes",
+              commands.status_of_result({"ok": True, "gateway": {"dry_run": True}})[0] == "dry_run"
+              and commands.status_of_result({"ok": False, "error": "x"}) == ("error", "x")
+              and commands.status_of_result({"ok": True})[0] == "ok")
+
+
 h.summarize_and_exit()

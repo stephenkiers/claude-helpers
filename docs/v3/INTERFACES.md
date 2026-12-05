@@ -139,6 +139,30 @@ with `schemas.validate`, writes `calls/<nnn>-<role>/` (`prompt.md`, `argv.json`,
 (`role`, `label`, `model`, `cost_usd`, `duration_ms`, `num_turns`, `ok`, `subtype`, `session_id`,
 `call_dir`). The child gets `FLOW3_ROLE` and `FLOW3_LABEL` in its environment.
 
+**Slot order (every model call, every flow3 process on the machine).** Who tries a free slot next is
+ordered across processes:
+
+- `$FLOW3_PRIORITY` is read at call time: `urgent`, `high`, `normal` or `low`. Unset, empty or unknown
+  means `normal`, so with nobody setting it the order is arrival order. Tower sets it from a ticket's
+  priority; a terminal-launched run can set it too.
+- While a call waits for a slot, its process is listed in `flow_home()/slots/waiters/<pid>.json`
+  (`{"priority", "arrival", "slots"}`; `slots` is that process's `$FLOW3_SLOTS`). Threads of one process
+  share one record and are not ordered among themselves; they still respect the slot cap.
+- A waiter tries only the slots that no live waiter outranking it could use: it is outranked by a more
+  urgent waiter, or an equally urgent one that arrived earlier. An outranking waiter reserves slots
+  `0..slots-1` (all of them if its record has no `slots`), so a process limited to one slot does not hold
+  back other processes from the slots it cannot use.
+- Aging: a waiter's rank improves by one for every 120 s it has waited (`runner._AGING_SECS`), never past
+  `urgent`, so lower priorities are delayed, never starved.
+- Stale rule: a waiter refreshes its record's mtime on every poll. A record untouched for 30 s
+  (`runner._WAITER_STALE_SECS`), or whose pid is not alive, is ignored and removed. An unreadable record
+  blocks no one.
+- Fail open: if the record cannot be written (full disk, unwritable directory), the call waits unordered,
+  as before priorities existed; it never raises. A running call's slot lock is never broken or signalled.
+- This is separate from the check queue (`scripts/workflow/check_queue.py`, "waiters" in the check-queue
+  docs): that queue admits a repo's check runs by ticket files; this one only orders who tries a
+  machine-wide model-slot lock next.
+
 ## heal.py
 
 ```python

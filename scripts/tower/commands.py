@@ -1,11 +1,30 @@
-"""Command queue between the Tower API and the per-repo orchestrator.
+"""Command queue between the Tower API and the per-repo orchestrator, with a full lifecycle.
+
+A command file moves through these directories under ``$TOWER_HOME/<repo>/``, keeping its
+``<ts>-<id>.json`` name:
+
+  commands/            pending: submitted, not yet claimed
+  commands-running/    claimed by the orchestrator (renamed in before anything is acted on)
+  commands-done/       finished, with ``status`` ok | error | dry_run | expired and ``result``
+  commands-rejected/   unreadable or invalid on claim (``status`` rejected); never acted on
+
+The claim is a rename, so a command is acted on at most once: a crash after the claim leaves the file
+in commands-running/, and ``recover_running`` finishes it as an error ("interrupted") instead of
+replaying it. A pending command older than its ``ttl_secs`` (default 600 s, None = never) is finished
+as ``expired`` when claimed, and reported as expired by ``status``/``recent`` before that.
 
 Public API:
-  KINDS, PRIORITIES, MERGE_ACTIONS   the accepted command kinds, priorities and merge actions
-  validate(kind, payload)            raise ValueError for an unknown kind or a bad payload
-  submit(repo, kind, payload) -> id  validate, then write commands/<ts>-<id>.json (temp + rename)
-  pending(repo) -> list[dict]        final command files in submit order
-  complete(repo, id, result)         move a command to commands-done/ with its result (idempotent)
+  KINDS, PRIORITIES, MERGE_ACTIONS, STATUSES, DEFAULT_TTL_SECS
+  validate(kind, payload)                 raise ValueError for an unknown kind or a bad payload
+  submit(repo, kind, payload, ttl_secs=DEFAULT_TTL_SECS) -> id
+  pending(repo) -> list[dict]             readable queued commands, in submit order
+  claim_one(repo, now_ns=None) -> dict | None
+                                          claim the oldest queued command; see its docstring
+  finish(repo, id, status, detail=None, receipt_id=None, result=None)
+  recover_running(repo) -> list[id]       finish every left-over running command as interrupted
+  complete(repo, id, result)              finish a pending or running command from a result dict
+  status(repo, id) -> record | None       the API record (see ``record``)
+  recent(repo, n=20) -> list[record]      newest first, across every directory
 """
 from __future__ import annotations
 
@@ -16,13 +35,16 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from .paths import repo_dir
 from .store import atomic_write_json, read_json
+from .util import iso_from_ns, one_line
 
 PRIORITIES = ("urgent", "high", "normal", "low")
 MERGE_ACTIONS = ("merge", "send_back", "stop")
+STATUSES = ("pending", "running", "ok", "error", "dry_run", "expired", "rejected")
+DEFAULT_TTL_SECS = 600
 
 # kind -> required payload keys
 KINDS: dict[str, tuple[str, ...]] = {
@@ -34,19 +56,34 @@ KINDS: dict[str, tuple[str, ...]] = {
     "set_priority": ("issue", "priority"),
     "pause": ("paused",),
     "retire_precedent": ("decision_key", "retired"),
+    "requeue": ("issue",),
 }
 
 _ID_RE = re.compile(r"^[0-9a-f]{1,32}$")
+_NAME_RE = re.compile(r"^(\d{1,20})-([0-9a-f]{1,32})\.json$")
+# flow3's reply splitter treats a line starting with `#<n>:` as the start of another ticket's answer.
+_FRAME_RE = re.compile(r"^#\d+:")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _last_ts = [0]
 _ts_lock = threading.Lock()
+
+PENDING, RUNNING, DONE, REJECTED = "commands", "commands-running", "commands-done", "commands-rejected"
 
 
 def _is_int(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _plain_string(kind: str, key: str, value: Any) -> None:
+    if not isinstance(value, str) or not value:
+        raise ValueError("%s: %s must be a non-empty string" % (kind, key))
+    if _CONTROL_RE.search(value):
+        raise ValueError("%s: %s must not contain newlines or control characters" % (kind, key))
+
+
 def validate(kind: Any, payload: Any) -> None:
-    """Raise ValueError unless ``kind`` is known and ``payload`` has its required fields."""
+    """Raise ValueError unless ``kind`` is known and ``payload`` has its required, well-formed fields."""
     if not isinstance(kind, str) or kind not in KINDS:
         raise ValueError("unknown command kind: %r" % (kind,))
     if not isinstance(payload, dict):
@@ -56,17 +93,30 @@ def validate(kind: Any, payload: Any) -> None:
             raise ValueError("%s: missing field %r" % (kind, key))
     if "issue" in KINDS[kind] and not _is_int(payload["issue"]):
         raise ValueError("%s: issue must be an integer" % kind)
-    if kind == "reply" and not isinstance(payload["text"], str):
-        raise ValueError("reply: text must be a string")
+    if kind == "reply":
+        text = payload["text"]
+        if not isinstance(text, str):
+            raise ValueError("reply: text must be a string")
+        if any(_FRAME_RE.match(line) for line in text.splitlines()):
+            raise ValueError("reply: a line may not start with '#<number>:' (that would address another ticket)")
     if kind == "answer_option":
         for key in ("card", "option"):
-            if not isinstance(payload[key], str) or not payload[key]:
-                raise ValueError("answer_option: %s must be a non-empty string" % key)
+            _plain_string("answer_option", key, payload[key])
     if kind == "merge":
-        if payload["action"] not in MERGE_ACTIONS:
+        action = payload["action"]
+        if action not in MERGE_ACTIONS:
             raise ValueError("merge: action must be one of %s" % ", ".join(MERGE_ACTIONS))
-        if not isinstance(payload.get("notes", ""), str):
+        notes = payload.get("notes", "")
+        if not isinstance(notes, str):
             raise ValueError("merge: notes must be a string")
+        if action == "send_back" and not notes.strip():
+            raise ValueError("merge: send_back needs notes saying what to change")
+        flow = payload.get("flow")
+        if flow is not None and (not isinstance(flow, str) or not flow or "/" in flow):
+            raise ValueError("merge: flow must be a flow directory name")
+        head = payload.get("head")
+        if head is not None and (not isinstance(head, str) or not _HEAD_RE.match(head)):
+            raise ValueError("merge: head must be a hex commit sha")
     if kind == "add":
         if not isinstance(payload["title"], str) or not payload["title"]:
             raise ValueError("add: title must be a non-empty string")
@@ -97,37 +147,33 @@ def _next_ts() -> int:
         return ts
 
 
-def _stamp(ts: int) -> str:
-    return "%020d" % ts
+def _dir(repo: str, which: str) -> Path:
+    return repo_dir(repo) / which
 
 
 def _commands_dir(repo: str) -> Path:
-    return repo_dir(repo) / "commands"
+    return _dir(repo, PENDING)
 
 
 def _done_dir(repo: str) -> Path:
-    return repo_dir(repo) / "commands-done"
+    return _dir(repo, DONE)
 
 
-def submit(repo: str, kind: str, payload: dict[str, Any]) -> str:
-    """Validate and queue a command; return its id. Raises ValueError and writes nothing if refused."""
+def submit(repo: str, kind: str, payload: dict[str, Any], ttl_secs: Optional[float] = DEFAULT_TTL_SECS) -> str:
+    """Validate and queue a command; return its id. Raises ValueError and writes nothing if refused.
+
+    ``ttl_secs`` is how long the command may wait unclaimed before it expires (None: never).
+    The file is written with ``atomic_write_json`` (a dot-named temp file, then a rename).
+    """
     repo_dir(repo)  # refuse a bad repo name before anything else
     validate(kind, payload)
+    if ttl_secs is not None and (not isinstance(ttl_secs, (int, float)) or isinstance(ttl_secs, bool)
+                                 or ttl_secs <= 0):
+        raise ValueError("ttl_secs must be a positive number or None")
     cid = uuid.uuid4().hex[:16]
     ts = _next_ts()
-    name = "%s-%s.json" % (_stamp(ts), cid)
-    cdir = _commands_dir(repo)
-    cdir.mkdir(parents=True, exist_ok=True)
-    final = cdir / name
-    tmp = cdir / (".%s.tmp" % name)
-    row = {"id": cid, "kind": kind, "payload": payload, "ts": ts}
-    try:
-        atomic_write_json(tmp, row)  # its own temp is a dot-name too; the rename below is the commit
-        os.replace(tmp, final)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    row = {"id": cid, "kind": kind, "payload": payload, "ts": ts, "ttl_secs": ttl_secs}
+    atomic_write_json(_commands_dir(repo) / ("%020d-%s.json" % (ts, cid)), row)
     return cid
 
 
@@ -139,35 +185,206 @@ def _final_files(directory: Path) -> list[Path]:
     return [directory / n for n in sorted(names) if n.endswith(".json") and not n.startswith(".")]
 
 
+def _read_row(path: Path) -> Optional[dict[str, Any]]:
+    try:
+        row = read_json(path)
+    except OSError:
+        return None
+    return row if isinstance(row, dict) else None
+
+
 def pending(repo: str) -> list[dict[str, Any]]:
-    """Return queued commands in submit order; temp and non-final files are ignored."""
+    """Return readable queued commands in submit order; temp, non-final and unreadable files are skipped."""
     out: list[dict[str, Any]] = []
     for path in _final_files(_commands_dir(repo)):
-        try:
-            row = read_json(path)
-        except (OSError, ValueError):
-            continue
-        if isinstance(row, dict) and "id" in row and "kind" in row:
+        row = _read_row(path)
+        if row is not None and "id" in row and "kind" in row:
             out.append(row)
     return out
 
 
-def complete(repo: str, id: str, result: dict[str, Any]) -> None:
-    """Move command ``id`` to commands-done/ with ``result`` and ``done_ts``. Safe to repeat."""
-    if not _ID_RE.match(id):
-        raise ValueError("invalid command id: %r" % (id,))
-    suffix = "-%s.json" % id
-    cdir, ddir = _commands_dir(repo), _done_dir(repo)
-    src = next((p for p in _final_files(cdir) if p.name.endswith(suffix)), None)
-    if src is None:
-        if any(p.name.endswith(suffix) for p in _final_files(ddir)):
-            return  # already completed
-        raise ValueError("no such command: %s" % id)
-    row = read_json(src)
-    if not isinstance(row, dict):
-        raise ValueError("corrupt command file: %s" % src.name)
-    row["result"] = result
-    row["done_ts"] = time.time_ns()
-    atomic_write_json(ddir / src.name, row)
+def _expired(row: dict[str, Any], now_ns: int) -> bool:
+    ttl = row.get("ttl_secs", DEFAULT_TTL_SECS)
+    ts = row.get("ts")
+    if not isinstance(ts, int) or isinstance(ts, bool) or not isinstance(ttl, (int, float)):
+        return False
+    return now_ns - ts > ttl * 1e9
+
+
+def _move(src: Path, dest_dir: Path, row: dict[str, Any]) -> None:
+    atomic_write_json(dest_dir / src.name, row)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(src)
+
+
+def _id_from_name(name: str) -> str:
+    m = _NAME_RE.match(name)
+    return m.group(2) if m else ""
+
+
+def claim_one(repo: str, now_ns: Optional[int] = None) -> Optional[dict[str, Any]]:
+    """Claim the oldest queued command and return it, or None when the queue is empty.
+
+    The file is renamed into commands-running/ first. The returned row carries ``status``:
+      "running"   the caller must act on it, then call ``finish`` (or ``complete``)
+      "rejected"  unreadable, a bad id or an invalid payload: moved to commands-rejected/, never acted on
+      "expired"   older than its ttl: finished as expired in commands-done/, never acted on
+    A file another process claimed first is skipped.
+    """
+    now = time.time_ns() if now_ns is None else now_ns
+    rdir = _dir(repo, RUNNING)
+    for src in _final_files(_commands_dir(repo)):
+        rdir.mkdir(parents=True, exist_ok=True)
+        claimed = rdir / src.name
+        try:
+            os.rename(src, claimed)
+        except FileNotFoundError:
+            continue  # someone else claimed it
+        row = _read_row(claimed)
+        problem = ""
+        if row is None:
+            problem = "unreadable command file"
+        elif not isinstance(row.get("id"), str) or not _ID_RE.match(row["id"]) or row["id"] != _id_from_name(src.name):
+            problem = "command id does not match its file name"
+        else:
+            try:
+                validate(row.get("kind"), row.get("payload"))
+            except ValueError as exc:
+                problem = one_line(exc)
+        if problem:
+            rec = dict(row or {}, id=_id_from_name(src.name) or (row or {}).get("id"), status="rejected",
+                       detail=problem, done_ts=time.time_ns(), receipt_id=None,
+                       result={"ok": False, "error": problem})
+            _move(claimed, _dir(repo, REJECTED), rec)
+            return rec
+        assert row is not None
+        if _expired(row, now):
+            detail = "expired: no orchestrator claimed it within %ss" % row.get("ttl_secs", DEFAULT_TTL_SECS)
+            rec = dict(row, status="expired", detail=detail, done_ts=time.time_ns(), receipt_id=None,
+                       result={"ok": False, "error": detail})
+            _move(claimed, _done_dir(repo), rec)
+            return rec
+        return dict(row, status="running")
+    return None
+
+
+def finish(repo: str, id: str, status: str, detail: Optional[str] = None, receipt_id: Optional[str] = None,
+           result: Optional[dict[str, Any]] = None) -> None:
+    """Finish command ``id`` (running or still pending) into commands-done/. Safe to repeat.
+
+    ValueError for a bad id, a status that is not a finished status, or an unknown command.
+    """
+    if not _ID_RE.match(id):
+        raise ValueError("invalid command id: %r" % (id,))
+    if status not in ("ok", "error", "dry_run", "expired"):
+        raise ValueError("invalid finished status: %r" % (status,))
+    suffix = "-%s.json" % id
+    src = None
+    for which in (RUNNING, PENDING):
+        src = next((p for p in _final_files(_dir(repo, which)) if p.name.endswith(suffix)), None)
+        if src is not None:
+            break
+    if src is None:
+        if any(p.name.endswith(suffix) for p in _final_files(_done_dir(repo))):
+            return  # already finished
+        raise ValueError("no such command: %s" % id)
+    row = _read_row(src)
+    if row is None:
+        raise ValueError("corrupt command file: %s" % src.name)
+    row.pop("status", None)
+    row.update(status=status, detail=detail, receipt_id=receipt_id, done_ts=time.time_ns(),
+               result=result if result is not None else {"ok": status in ("ok", "dry_run"), "error": detail})
+    _move(src, _done_dir(repo), row)
+
+
+def status_of_result(result: dict[str, Any]) -> tuple[str, Optional[str]]:
+    """(status, detail) for an orchestrator result dict: dry_run, ok or error."""
+    if result.get("ok"):
+        gw = result.get("gateway")
+        if isinstance(gw, dict) and gw.get("dry_run"):
+            return "dry_run", "dry run: flow3 was not called"
+        return "ok", None
+    err = result.get("error")
+    return "error", one_line(err) if err else "error"
+
+
+def complete(repo: str, id: str, result: dict[str, Any]) -> None:
+    """Finish command ``id`` from an orchestrator result dict (status from ``status_of_result``)."""
+    status, detail = status_of_result(result)
+    receipt = result.get("receipt")
+    finish(repo, id, status, detail, receipt if isinstance(receipt, str) else None, result)
+
+
+def recover_running(repo: str) -> list[str]:
+    """Finish every command left in commands-running/ (a crash mid-command) as an error. Never replays."""
+    out: list[str] = []
+    for path in _final_files(_dir(repo, RUNNING)):
+        cid = _id_from_name(path.name)
+        row = _read_row(path)
+        if not cid or row is None:
+            rec = dict(row or {}, id=cid, status="rejected", detail="unreadable command file",
+                       done_ts=time.time_ns(), receipt_id=None, result={"ok": False, "error": "unreadable"})
+            _move(path, _dir(repo, REJECTED), rec)
+            continue
+        finish(repo, cid, "error", "interrupted: the orchestrator stopped while this command ran; not retried")
+        out.append(cid)
+    return out
+
+
+def record(row: dict[str, Any], where: str, now_ns: Optional[int] = None) -> dict[str, Any]:
+    """The API shape of one command: id, kind, status, detail, submitted_at, finished_at, receipt_id."""
+    now = time.time_ns() if now_ns is None else now_ns
+    detail = row.get("detail")
+    status = row.get("status")
+    receipt = row.get("receipt_id")
+    if where == PENDING:
+        status, detail = "pending", None
+        if _expired(row, now):
+            status, detail = "expired", "expired: no orchestrator claimed it in time"
+    elif where == RUNNING:
+        status, detail = "running", None
+    elif status not in STATUSES:  # a done row written before the lifecycle existed
+        raw = row.get("result")
+        res: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        status = "ok" if res.get("ok") else "error"
+        detail = None if res.get("ok") else res.get("error")
+        receipt = res.get("receipt")
+    return {
+        "id": str(row.get("id") or ""),
+        "kind": str(row.get("kind") or "unknown"),
+        "status": status,
+        "detail": one_line(detail) if detail else None,
+        "submitted_at": iso_from_ns(row.get("ts")),
+        "finished_at": iso_from_ns(row.get("done_ts")) if where in (DONE, REJECTED) else None,
+        "receipt_id": receipt if isinstance(receipt, str) and receipt else None,
+    }
+
+
+def _named(repo: str, path: Path, where: str) -> dict[str, Any]:
+    row = _read_row(path) or {}
+    if not row.get("id"):
+        row["id"] = _id_from_name(path.name)
+    if where == REJECTED:
+        row["status"] = "rejected"
+    return record(row, where)
+
+
+def status(repo: str, id: str) -> Optional[dict[str, Any]]:
+    """The record for command ``id``, or None when it is unknown (or the id is malformed)."""
+    if not isinstance(id, str) or not _ID_RE.match(id):
+        return None
+    suffix = "-%s.json" % id
+    for where in (DONE, REJECTED, RUNNING, PENDING):
+        for path in _final_files(_dir(repo, where)):
+            if path.name.endswith(suffix):
+                return _named(repo, path, where)
+    return None
+
+
+def recent(repo: str, n: int = 20) -> list[dict[str, Any]]:
+    """Up to ``n`` command records, newest submitted first, from every directory."""
+    paths: list[tuple[str, Path, str]] = []
+    for where in (PENDING, RUNNING, DONE, REJECTED):
+        paths.extend((p.name, p, where) for p in _final_files(_dir(repo, where)))
+    paths.sort(key=lambda t: t[0], reverse=True)
+    return [_named(repo, p, where) for _name, p, where in paths[:max(0, n)]]

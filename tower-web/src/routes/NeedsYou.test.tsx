@@ -27,12 +27,26 @@
 //     text and its answer (or "open" when after === "open").
 //   - An option button on a card POSTs kind "answer_option", payload {issue, card: card.id, option: option.id}.
 //   - Merge gate entry: buttons "Merge", "Send back" and "Stop" and a textbox with name /notes/i. They POST
-//     kind "merge", payload {issue, action: "merge" | "send_back" | "stop", notes: <notes text>}.
-//   - Stop entry: shows entry.reason and a button "Resume" that POSTs kind "resume", payload {issue}.
+//     kind "merge", payload {issue, action: "merge" | "send_back" | "stop", notes?: <trimmed notes>}.
+//     "Merge" first turns into "Confirm merge" / "Cancel"; only "Confirm merge" posts. "Send back" is disabled
+//     until the notes are non-empty. Once a decision is accepted every decision button is disabled; a refused
+//     POST shows the error (role=alert) and offers the buttons again.
+//   - Stop entry: shows entry.reason and a button "Resume" that POSTs kind "resume", payload {issue}; disabled
+//     once sent.
+//   - snapshot.orchestrators[repo] not alive, or with last_error, shows a role=alert warning on its tickets.
+//   - After a receipt, cards the receipt reports as still "open" stay on screen.
+//   - An option with needs_text sends a reply "<card>: <option> — <text>" (flow3's fast path needs an exact
+//     "card: option" line, so text goes through the reply path).
 //   - Counts for everything else: an element data-testid="needs-rest" whose text contains each repo name in
 //     needs.rest and the number of waiting items of each kind.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TOKEN_KEY } from "../api";
@@ -276,26 +290,198 @@ test("a repo that is shown keeps all its tickets", () => {
   expect(screen.getByTestId("ticket-alpha-2")).toBeInTheDocument();
 });
 
-test("a merge gate offers merge, send back with notes, and stop", async () => {
+function mergeGate() {
   render(ui(snap([entry({ kind: "merge_gate", cards: [], issue: 20 })])));
-  const t = within(screen.getByTestId("ticket-alpha-20"));
+  return within(screen.getByTestId("ticket-alpha-20"));
+}
+
+test("merge asks for confirmation before anything is posted", async () => {
+  const t = mergeGate();
   await userEvent.click(t.getByRole("button", { name: "Merge" }));
+  expect(commandsPosted()).toHaveLength(0);
+  await userEvent.click(t.getByRole("button", { name: "Cancel" }));
+  expect(commandsPosted()).toHaveLength(0);
+  await userEvent.click(t.getByRole("button", { name: "Merge" }));
+  await userEvent.click(t.getByRole("button", { name: "Confirm merge" }));
+  await waitFor(() => expect(commandsPosted()).toHaveLength(1));
+  expect(commandsPosted()[0]).toEqual({
+    repo: "alpha",
+    kind: "merge",
+    payload: { issue: 20, action: "merge" },
+  });
+});
+
+test("send back needs notes and sends them trimmed", async () => {
+  const t = mergeGate();
+  const back = t.getByRole("button", { name: "Send back" });
+  expect(back).toBeDisabled();
+  await userEvent.type(t.getByRole("textbox", { name: /notes/i }), "   ");
+  expect(back).toBeDisabled();
   await userEvent.type(
     t.getByRole("textbox", { name: /notes/i }),
-    "fix the naming",
+    "fix the naming  ",
   );
-  await userEvent.click(t.getByRole("button", { name: "Send back" }));
-  await userEvent.click(t.getByRole("button", { name: "Stop" }));
-  await waitFor(() => expect(commandsPosted()).toHaveLength(3));
-  const posted = commandsPosted();
-  expect(posted[0]?.kind).toBe("merge");
-  expect(posted[0]?.payload).toMatchObject({ issue: 20, action: "merge" });
-  expect(posted[1]?.payload).toMatchObject({
+  expect(back).toBeEnabled();
+  await userEvent.click(back);
+  await waitFor(() => expect(commandsPosted()).toHaveLength(1));
+  expect(commandsPosted()[0]?.payload).toEqual({
     issue: 20,
     action: "send_back",
     notes: "fix the naming",
   });
-  expect(posted[2]?.payload).toMatchObject({ issue: 20, action: "stop" });
+});
+
+test("stop sends, then every decision button is disabled", async () => {
+  const t = mergeGate();
+  await userEvent.click(t.getByRole("button", { name: "Stop" }));
+  await waitFor(() => expect(commandsPosted()).toHaveLength(1));
+  expect(commandsPosted()[0]?.payload).toEqual({ issue: 20, action: "stop" });
+  await waitFor(() =>
+    expect(t.getByRole("button", { name: "Stop" })).toBeDisabled(),
+  );
+  expect(t.getByRole("button", { name: "Merge" })).toBeDisabled();
+  expect(t.getByRole("status")).toHaveTextContent(
+    /waiting for the orchestrator/,
+  );
+});
+
+test("a refused merge command shows the error and offers the buttons again", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    if (String(url) === "/api/command") {
+      return json({ error: "no orchestrator is running for alpha" }, 409);
+    }
+    return json({});
+  });
+  const t = mergeGate();
+  await userEvent.click(t.getByRole("button", { name: "Stop" }));
+  expect(await t.findByRole("alert")).toHaveTextContent(/orchestrator/);
+  expect(t.getByRole("button", { name: "Stop" })).toBeEnabled();
+});
+
+test("an orchestrator that is not running is shown on its tickets", () => {
+  render(
+    ui(
+      snap([entry()], {
+        orchestrators: {
+          alpha: { alive: false, last_tick: null, last_error: "lock held" },
+        },
+      }),
+    ),
+  );
+  const alert = within(screen.getByTestId("ticket-alpha-12")).getByRole(
+    "alert",
+  );
+  expect(alert).toHaveTextContent(/No orchestrator is running for alpha/);
+  expect(alert).toHaveTextContent(/lock held/);
+});
+
+test("cards the receipt reports as still open stay on screen", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u === "/api/command") return json({ id: "cmd1" });
+    if (u.startsWith("/api/receipt")) {
+      return json({
+        command: "cmd1",
+        issue: 12,
+        cards: [
+          {
+            card: "q1",
+            question: "Question q1?",
+            before: "open",
+            after: "answered",
+            answer: "a",
+          },
+          {
+            card: "q2",
+            question: "Question q2?",
+            before: "open",
+            after: "open",
+            answer: "",
+          },
+        ],
+      });
+    }
+    return json({});
+  });
+  render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
+  const t = within(screen.getByTestId("ticket-alpha-12"));
+  await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "q1 a");
+  await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+  await waitFor(() =>
+    expect(t.queryByRole("button", { name: /Alpha q1/ })).toBeNull(),
+  );
+  expect(t.getByRole("button", { name: /Alpha q2/ })).toBeEnabled();
+});
+
+test("an option that needs text is sent as a reply naming the card and option", async () => {
+  render(
+    ui(
+      snap([
+        entry({
+          cards: [
+            card("q1", {
+              options: [
+                { id: "a", label: "Alpha q1", consequence: "does a" },
+                {
+                  id: "other",
+                  label: "Something else",
+                  consequence: "you say",
+                  needs_text: true,
+                },
+              ],
+            }),
+          ],
+        }),
+      ]),
+    ),
+  );
+  const t = within(screen.getByTestId("ticket-alpha-12"));
+  await userEvent.click(t.getByRole("button", { name: "Something else" }));
+  await userEvent.type(
+    t.getByRole("textbox", { name: /Something else: details/ }),
+    "use a queue",
+  );
+  await userEvent.click(t.getByRole("button", { name: "Send Something else" }));
+  await waitFor(() => expect(commandsPosted()).toHaveLength(1));
+  expect(commandsPosted()[0]).toEqual({
+    repo: "alpha",
+    kind: "reply",
+    payload: { issue: 12, text: "q1: other — use a queue" },
+  });
+});
+
+test("the copy button reports success and failure", async () => {
+  const flows = {
+    alpha: [
+      {
+        name: "12-ticket-aaaa",
+        repo: "alpha",
+        issue: 12,
+        title: "Ticket twelve",
+        stage: "plan",
+        status: "waiting_human",
+        priority: "normal",
+        epic: null,
+        in_state_secs: 1,
+        stale: false,
+        worktree: "/tmp/wt",
+        created: "2026-12-01T10:00:00+00:00",
+      },
+    ],
+  } as unknown as Snapshot["flows"];
+  const writeText = vi.fn().mockResolvedValueOnce(undefined);
+  writeText.mockRejectedValueOnce(new Error("denied"));
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  });
+  render(ui(snap([entry()], { flows })));
+  // fireEvent, not userEvent: userEvent installs its own clipboard stub.
+  fireEvent.click(screen.getByRole("button", { name: "Copy Claude command" }));
+  expect(writeText).toHaveBeenCalledWith("cd '/tmp/wt' && claude");
+  expect(await screen.findByText("Copied")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Copied" }));
+  expect(await screen.findByText("Copy failed")).toBeInTheDocument();
 });
 
 test("a stop shows its reason and a Resume button that sends resume", async () => {

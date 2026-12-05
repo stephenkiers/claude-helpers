@@ -221,15 +221,18 @@ def main() -> None:
 
         # --- decision function ----------------------------------------------------------------------
         def t_decide() -> None:
+            # Arrivals are relative to now: ranks age with time waited (runner._AGING_SECS), so an arrival far
+            # in the past would rank as urgent.
+            base = time.time()
             clear_waiters()
             h.test_result("no waiters directory: any waiter may take a free slot",
                           runner.may_take_slot("low", time.time(), me) is True)
 
-            write_waiter(live.pid, "urgent", 200.0)
+            write_waiter(live.pid, "urgent", base - 1.0)
             h.test_result("a live urgent waiter outranks a normal one that arrived earlier",
-                          runner.may_take_slot("normal", 100.0, me) is False)
+                          runner.may_take_slot("normal", base - 2.0, me) is False)
             h.test_result("an urgent waiter is not blocked by another urgent that arrived later",
-                          runner.may_take_slot("urgent", 100.0, me) is True)
+                          runner.may_take_slot("urgent", base - 2.0, me) is True)
             clear_waiters()
 
             order = ["urgent", "high", "normal", "low"]
@@ -238,8 +241,8 @@ def main() -> None:
             for i, other in enumerate(order):
                 for j, mine in enumerate(order):
                     clear_waiters()
-                    write_waiter(live.pid, other, 500.0)  # other arrived LATER than me
-                    got = runner.may_take_slot(mine, 100.0, me)
+                    write_waiter(live.pid, other, base - 1.0)  # other arrived LATER than me
+                    got = runner.may_take_slot(mine, base - 2.0, me)
                     want = not (i < j)  # blocked only by a strictly more urgent waiter
                     if got is not want:
                         ok = False
@@ -247,11 +250,11 @@ def main() -> None:
             clear_waiters()
             h.test_result("priority order is urgent > high > normal > low", ok, "; ".join(detail))
 
-            write_waiter(live.pid, "normal", 50.0)
-            earlier = runner.may_take_slot("normal", 100.0, me)
+            write_waiter(live.pid, "normal", base - 3.0)
+            earlier = runner.may_take_slot("normal", base - 2.0, me)
             clear_waiters()
-            write_waiter(live.pid, "normal", 150.0)
-            later = runner.may_take_slot("normal", 100.0, me)
+            write_waiter(live.pid, "normal", base - 1.0)
+            later = runner.may_take_slot("normal", base - 2.0, me)
             clear_waiters()
             h.test_result("equal priority: the earlier arrival goes first", earlier is False and later is True,
                           "earlier=%r later=%r" % (earlier, later))

@@ -39,6 +39,20 @@ export function Disk() {
           </tr>
         </thead>
         <tbody>
+          {q.isPending && repo !== null && (
+            <tr>
+              <td colSpan={5} className="px-2 py-1 text-slate-500">
+                Measuring worktrees...
+              </td>
+            </tr>
+          )}
+          {q.isSuccess && rows.length === 0 && (
+            <tr>
+              <td colSpan={5} className="px-2 py-1 text-slate-500">
+                No worktrees found for this repo.
+              </td>
+            </tr>
+          )}
           {rows.map((r) => (
             <tr key={`${r.flow ?? r.issue}:${r.worktree}`}>
               <td className="px-2 py-1">

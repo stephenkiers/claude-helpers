@@ -376,6 +376,39 @@ def dispatch_errors() -> None:
         h.test_result("%s: exit 1 with one stderr line" % label, code == 1 and one_line(err), repr((code, err)))
 
 
+def help_cmd() -> None:
+    for argv in (["--help"], ["-h"], ["up", "--help"], ["add", "-h"]):
+        code, out, err = run(argv, make_server=ServerMaker(), gateway_factory=GatewayMaker(Recorder()))
+        h.test_result("%s prints usage to stdout and exits 0 (F43)" % " ".join(argv),
+                      code == 0 and err == "" and "usage: tower" in out, repr((code, out[:120], err)))
+    code, out, _ = run(["--help"])
+    h.test_result("top-level help lists every subcommand", all(w in out for w in ("up", "add", "status", "token")), out)
+
+
+def add_no_ttl() -> None:
+    code, _, _ = run(["add", "77", "--repo", "ttlrepo"])
+    pend = commands.pending("ttlrepo")
+    h.test_result("add submits with no TTL so it waits for the orchestrator",
+                  code == 0 and len(pend) == 1 and pend[0].get("ttl_secs") is None, repr(pend))
+
+
+def thread_error_reported() -> None:
+    root = mkroot("kappa")
+    real = cli.Orchestrator.run_forever
+
+    def boom(self: Any, *a: Any, **k: Any) -> None:
+        raise RuntimeError("kappa\nexploded")
+
+    cli.Orchestrator.run_forever = boom  # type: ignore[method-assign]
+    try:
+        code, out, err = run(up_args("--repo", "kappa", "--repo-root", root),
+                             make_server=ServerMaker(), gateway_factory=GatewayMaker(Recorder()))
+    finally:
+        cli.Orchestrator.run_forever = real  # type: ignore[method-assign]
+    h.test_result("a dead orchestrator thread is printed on one line and up exits 1 (F3)",
+                  code == 1 and "orchestrator stopped: kappa: kappa exploded" in out, repr((code, out, err)))
+
+
 def module_entry() -> None:
     env = dict(os.environ)
     p = subprocess.run([sys.executable, "-m", "scripts.tower", "token"], cwd=str(ROOT), env=env,
@@ -416,6 +449,9 @@ scenario("add_errors", add_errors)
 scenario("status_cmd", status_cmd)
 scenario("token_cmd", token_cmd)
 scenario("dispatch_errors", dispatch_errors)
+scenario("help_cmd", help_cmd)
+scenario("add_no_ttl", add_no_ttl)
+scenario("thread_error_reported", thread_error_reported)
 scenario("module_entry", module_entry)
 scenario("real_socket", real_socket)
 

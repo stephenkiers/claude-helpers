@@ -244,4 +244,42 @@ h.test_result("reading a corrupt flow changes no file under FLOW3_HOME",
               before == after, repr(sorted(set(before) ^ set(after)) or
                                     [p for p in before if before[p] != after.get(p)]))
 
+# ---- F25: only a running flow is probed --------------------------------------------------------
+import fcntl  # noqa: E402
+
+(a_wait.path / ".run.lock").write_text("")
+probed: List[str] = []
+_real_flock = fcntl.flock
+
+
+def _spy_flock(fd: Any, op: int) -> None:
+    probed.append(str(op))
+    _real_flock(fd, op)
+
+
+reader.fcntl.flock = _spy_flock  # type: ignore[attr-defined]
+try:
+    reader.snapshot("alpha")
+    wait_probe = len(probed)
+    probed.clear()
+    alive_running = reader._alive(a_run, "running")
+    run_probe = len(probed)
+finally:
+    reader.fcntl.flock = _real_flock  # type: ignore[attr-defined]
+h.test_result("a snapshot flock-probes only the one running flow, not the waiting one that has a lock (F25)",
+              wait_probe == 1 and reader._alive(a_wait, "waiting_human") is False, str(wait_probe))
+h.test_result("a running flow is probed and reads not alive when nobody holds the lock",
+              run_probe == 1 and alive_running is False, "%d %r" % (run_probe, alive_running))
+held = os.open(str(a_run.path / ".run.lock"), os.O_RDWR)
+try:
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    h.test_result("a running flow whose lock is held reads alive", reader._alive(a_run, "running") is True)
+    h.test_result("a non-running flow reads not alive even while its lock is held",
+                  reader._alive(a_run, "merge_gate") is False)
+finally:
+    os.close(held)
+rows_by_issue = {r.get("issue"): r for r in reader.snapshot("alpha")["flows"] if r.get("status") != "unreadable"}
+h.test_result("flows() reports alive False for parked flows",
+              all(rows_by_issue[i].get("alive") is False for i in (1, 2, 3)), repr({i: rows_by_issue[i].get("alive") for i in rows_by_issue}))
+
 h.summarize_and_exit()

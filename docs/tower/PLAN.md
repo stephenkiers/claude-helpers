@@ -1,7 +1,20 @@
 # Tower: one place to run and answer every flow (proof of concept)
 
-Status: proof of concept, built on the `tower-poc` branch. Not wired into `/setup-local`, not validated on
-real tickets. The ticket list is `issues.json` beside this file; this page is the design they share.
+Status: proof of concept, built on the `tower-poc` branch, not validated on real tickets. `/setup-local`
+(`install.sh`) links every file under `scripts/`, so `scripts/tower/` is linked into `~/.claude/scripts/tower/`
+like everything else there; nothing else (no command, hook or ADR) is wired up. The ticket list is `issues.json`
+beside this file; this page is the design they share.
+
+## Beside flow3's fleet and inbox, not instead of them
+
+Tower sits beside flow3's own fleet (`fleet start`, `fleet board`, the supervisor) and global inbox; it does
+not replace them, and both keep working. A Tower ticket is launched with `flow3 run --detach`, not through
+`fleet start`, so it gets none of the fleet's behaviour: no supervisor retry of a `limit` or
+`merge-contended` stop, and no epic answer reuse (`questions.epic_answers`). A stopped Tower ticket waits for
+the human. Do not run the same issue under both a fleet and Tower.
+
+Tower's **epic** is a label only: a free-text tag on a Tower ticket, used to filter the board. It is not a
+flow3 epic (`docs/v3/EPIC.md`): it starts no fleet, shares no rulings between tickets, and flow3 never sees it.
 
 ## The problem
 
@@ -13,7 +26,7 @@ and many open Claude sessions, with no priority, no timers and no single view.
 
 1. Tickets are planned and created elsewhere. Once started, they are run by a per-repo **orchestrator**, a
    plain Python process. There is no fleet to start: you add tickets, with dependencies, a priority and an
-   optional epic label, and the orchestrator runs them.
+   optional epic label (a board filter only; see above), and the orchestrator runs them.
 2. One local **web app** shows every repo's flows: what needs you first, a board of every ticket by stage with
    timers, and the precedents in force. Repos can be shown, hidden or paused.
 3. The app never talks to a model. It calls a local **API**, the API writes a **command** to the repo's queue,
@@ -122,8 +135,15 @@ The machine this is built on has real flows in flight.
 - While building: no `git push`, no merge, no GitHub issue or comment, no flow3 `run`, `resume`, `reply`,
   `answer` or `merge` against the live home. The gateway takes a `dry_run` flag, on by default until the
   human turns it off with `up --live`.
-- Changes to `scripts/flow3/` (tickets T11 and T12) are small, covered by tests, and do not change behaviour
-  when their new input is absent.
+- Changes to `scripts/flow3/` (tickets T11 and T12) are small and covered by tests. T11 only adds fields to
+  decision records. T12 does change shared flow3 behaviour: the slot waiter protocol (a waiter file per
+  waiting process, ordering by priority with aging, heartbeat and stale cleanup) runs on every flow3 model
+  call, Tower-launched or not, whether or not `FLOW3_PRIORITY` is set. With it unset everywhere the order is
+  arrival order, as before, but the mechanism is new (documented in `docs/v3/INTERFACES.md`, runner.py).
+  Skipping the protocol when `FLOW3_PRIORITY` is unset was rejected: it would let terminal-launched runs jump
+  ahead of prioritised ones.
+- Recommended before this goes toward main: split T11 and T12 into a separate flow3 change, reviewed on the
+  flow3 track, so shared scheduler changes do not land under a Tower proof-of-concept label.
 
 ## Not in the proof of concept
 

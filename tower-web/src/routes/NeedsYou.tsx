@@ -1,9 +1,16 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { ApiError, getReceipt, postCommand } from "../api";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { getReceipt } from "../api";
 import { Card } from "../components/Card";
+import { CommandState } from "../components/CommandState";
 import { Receipt } from "../components/Receipt";
-import type { CommandKind, NeedsEntry, Snapshot } from "../types";
+import type {
+  MergeAction,
+  NeedsEntry,
+  OrchestratorState,
+  Snapshot,
+} from "../types";
+import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 
 function shellQuote(text: string): string {
   return `'${text.replace(/'/g, "'\\''")}'`;
@@ -25,44 +32,32 @@ function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
   return rows.find((r) => r.name === e.flow)?.worktree ?? null;
 }
 
-function useSend(repo: string) {
-  return useMutation({
-    mutationFn: (v: { kind: CommandKind; payload: Record<string, unknown> }) =>
-      postCommand(repo, v.kind, v.payload),
-  });
-}
-
-function errorText(err: unknown): string {
-  return err instanceof ApiError || err instanceof Error
-    ? err.message
-    : "request failed";
-}
-
+/**
+ * A reply: send it, then follow both the command (GET /api/command) and its receipt (GET /api/receipt).
+ * Done once the receipt exists or the command has settled; a failed command is shown as an error.
+ */
 function useReplyFlow(entry: NeedsEntry) {
-  const [pendingId, setPendingId] = useState<string | null>(null);
-  const send = useSend(entry.repo);
+  const cmd = useCommand(entry.repo);
+  const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
   const receipt = useQuery({
-    queryKey: ["receipt", entry.repo, pendingId],
-    queryFn: () => getReceipt(entry.repo, pendingId ?? ""),
-    enabled: pendingId !== null,
+    queryKey: ["receipt", entry.repo, receiptId],
+    queryFn: () => getReceipt(entry.repo, receiptId ?? ""),
+    enabled: receiptId !== null && cmd.phase !== "failed",
     retry: false,
-    refetchInterval: (q) => (q.state.data ? false : 1000),
+    refetchInterval: (q) => (q.state.data ? false : COMMAND_POLL_MS),
   });
-  const done = pendingId !== null && receipt.data !== undefined;
-  const busy = send.isPending || (pendingId !== null && !done);
-  function submit(text: string) {
-    setPendingId(null);
-    send.mutate(
-      { kind: "reply", payload: { issue: entry.issue, text } },
-      { onSuccess: (r) => setPendingId(r.id) },
-    );
-  }
+  const hasReceipt = receiptId !== null && receipt.data !== undefined;
+  const done = hasReceipt || isTerminal(cmd.record) || cmd.phase === "failed";
   return {
-    busy,
+    busy: !done && (cmd.phase === "sending" || cmd.id !== null),
     done,
-    receipt: done ? receipt.data : undefined,
-    error: send.isError ? errorText(send.error) : null,
-    submit,
+    receipt: hasReceipt ? receipt.data : undefined,
+    phase: cmd.phase,
+    error: cmd.error,
+    submit(text: string) {
+      cmd.send({ kind: "reply", payload: { issue: entry.issue, text } });
+    },
+    reset: cmd.reset,
   };
 }
 
@@ -70,10 +65,9 @@ function ReplyBox(props: {
   entry: NeedsEntry;
   busy: boolean;
   done: boolean;
-  error: string | null;
   onSubmit: (text: string) => void;
 }) {
-  const { entry, busy, done, error, onSubmit } = props;
+  const { entry, busy, done, onSubmit } = props;
   const [text, setText] = useState("");
   const fieldId = `reply-${entry.repo}-${entry.issue}`;
 
@@ -102,7 +96,6 @@ function ReplyBox(props: {
       >
         Send reply
       </button>
-      {error && <p className="text-sm text-red-700">{error}</p>}
     </div>
   );
 }
@@ -110,13 +103,22 @@ function ReplyBox(props: {
 function MergeGate(props: { entry: NeedsEntry }) {
   const { entry } = props;
   const [notes, setNotes] = useState("");
-  const send = useSend(entry.repo);
+  const [confirming, setConfirming] = useState(false);
+  const cmd = useCommand(entry.repo);
   const fieldId = `notes-${entry.repo}-${entry.issue}`;
-  const act = (action: "merge" | "send_back" | "stop") =>
-    send.mutate({
+  const hintId = `notes-hint-${entry.repo}-${entry.issue}`;
+  // Once a decision is accepted it is not offered again; a failure offers it again.
+  const locked = cmd.busy || cmd.sent;
+  const act = (action: MergeAction) => {
+    setConfirming(false);
+    const trimmed = notes.trim();
+    cmd.send({
       kind: "merge",
-      payload: { issue: entry.issue, action, notes },
+      payload: trimmed
+        ? { issue: entry.issue, action, notes: trimmed }
+        : { issue: entry.issue, action },
     });
+  };
   return (
     <div className="space-y-2">
       <label htmlFor={fieldId} className="block text-sm font-medium">
@@ -127,82 +129,186 @@ function MergeGate(props: { entry: NeedsEntry }) {
         className="w-full rounded border border-slate-300 p-2"
         rows={2}
         value={notes}
+        disabled={locked}
+        aria-describedby={hintId}
         onChange={(ev) => setNotes(ev.target.value)}
       />
-      <div className="flex gap-2">
+      <p id={hintId} className="text-xs text-slate-500">
+        Send back needs notes saying what to change.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {confirming ? (
+          <>
+            <button
+              type="button"
+              className="rounded bg-green-700 px-3 py-1 text-white disabled:opacity-50"
+              disabled={locked}
+              onClick={() => act("merge")}
+            >
+              Confirm merge
+            </button>
+            <button
+              type="button"
+              className="rounded border border-slate-400 px-3 py-1"
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="rounded bg-green-600 px-3 py-1 text-white disabled:opacity-50"
+            disabled={locked}
+            onClick={() => setConfirming(true)}
+          >
+            Merge
+          </button>
+        )}
         <button
           type="button"
-          className="rounded bg-green-600 px-3 py-1 text-white"
-          onClick={() => act("merge")}
-        >
-          Merge
-        </button>
-        <button
-          type="button"
-          className="rounded border border-slate-400 px-3 py-1"
+          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+          disabled={locked || notes.trim() === ""}
           onClick={() => act("send_back")}
         >
           Send back
         </button>
         <button
           type="button"
-          className="rounded border border-red-500 px-3 py-1 text-red-700"
+          className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
+          disabled={locked}
           onClick={() => act("stop")}
         >
           Stop
         </button>
       </div>
-      {send.isError && (
-        <p className="text-sm text-red-700">{errorText(send.error)}</p>
-      )}
+      <CommandState phase={cmd.phase} error={cmd.error} />
     </div>
   );
 }
 
 function StopBox(props: { entry: NeedsEntry }) {
   const { entry } = props;
-  const send = useSend(entry.repo);
+  const cmd = useCommand(entry.repo);
   return (
     <div className="space-y-2">
       <p className="text-sm text-red-700">{entry.reason ?? "stopped"}</p>
       <button
         type="button"
-        className="rounded border border-slate-400 px-3 py-1"
+        className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+        disabled={cmd.busy || cmd.sent}
         onClick={() =>
-          send.mutate({ kind: "resume", payload: { issue: entry.issue } })
+          cmd.send({ kind: "resume", payload: { issue: entry.issue } })
         }
       >
         Resume
       </button>
-      {send.isError && (
-        <p className="text-sm text-red-700">{errorText(send.error)}</p>
-      )}
+      <CommandState phase={cmd.phase} error={cmd.error} />
     </div>
   );
 }
 
 function CopyCommand(props: { worktree: string | null }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   if (!props.worktree) return null;
   const command = `cd ${shellQuote(props.worktree)} && claude`;
   return (
     <button
       type="button"
       className="rounded border border-slate-300 px-2 py-1 text-xs"
-      onClick={() => {
-        void navigator.clipboard?.writeText(command);
-        setCopied(true);
+      onClick={async () => {
+        try {
+          if (!navigator.clipboard) throw new Error("no clipboard");
+          await navigator.clipboard.writeText(command);
+          setState("copied");
+        } catch {
+          setState("failed");
+        }
       }}
     >
-      {copied ? "Copied" : "Copy Claude command"}
+      {state === "copied"
+        ? "Copied"
+        : state === "failed"
+          ? "Copy failed"
+          : "Copy Claude command"}
     </button>
   );
 }
 
-function Ticket(props: { entry: NeedsEntry; worktree: string | null }) {
-  const { entry, worktree } = props;
-  const send = useSend(entry.repo);
+function OrchestratorWarning(props: {
+  repo: string;
+  state: OrchestratorState | undefined;
+}) {
+  const { repo, state } = props;
+  if (!state) return null;
+  if (!state.alive) {
+    return (
+      <p role="alert" className="text-sm text-amber-800">
+        No orchestrator is running for {repo}: commands are refused until one
+        starts.
+        {state.last_error ? ` Last error: ${state.last_error}` : ""}
+      </p>
+    );
+  }
+  if (state.last_error) {
+    return (
+      <p role="alert" className="text-sm text-amber-800">
+        Orchestrator for {repo} reported an error: {state.last_error}
+      </p>
+    );
+  }
+  return null;
+}
+
+function Ticket(props: {
+  entry: NeedsEntry;
+  worktree: string | null;
+  orchestrator: OrchestratorState | undefined;
+}) {
+  const { entry, worktree, orchestrator } = props;
+  const answer = useCommand(entry.repo);
   const reply = useReplyFlow(entry);
+  // Cards whose answer was accepted: kept disabled until a new batch of cards arrives.
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
+  const lastCard = useRef<string | null>(null);
+  const seen = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (answer.phase === "failed" && lastCard.current) {
+      const failed = lastCard.current;
+      lastCard.current = null;
+      setAnswered((s) => {
+        const next = new Set(s);
+        next.delete(failed);
+        return next;
+      });
+    }
+  }, [answer.phase]);
+
+  // A card id never seen before means a new batch: forget the old receipt and answered marks.
+  const ids = entry.cards.map((c) => c.id);
+  const idsKey = ids.join("\n");
+  const resetReply = reply.reset;
+  useEffect(() => {
+    const fresh = idsKey
+      .split("\n")
+      .filter((id) => id && !seen.current.has(id));
+    if (fresh.length === 0) return;
+    const firstBatch = seen.current.size === 0;
+    for (const id of fresh) seen.current.add(id);
+    if (firstBatch) return;
+    setAnswered(new Set());
+    resetReply();
+  }, [idsKey, resetReply]);
+
+  // Hide only the cards the receipt reports as settled; cards still open stay answerable.
+  const settled = new Set(
+    (reply.receipt?.cards ?? [])
+      .filter((c) => c.after !== "open")
+      .map((c) => c.card),
+  );
+  const cards = entry.cards.filter((c) => !settled.has(c.id));
+
   return (
     <article
       data-testid={`ticket-${entry.repo}-${entry.issue}`}
@@ -219,31 +325,40 @@ function Ticket(props: { entry: NeedsEntry; worktree: string | null }) {
         </span>
         <CopyCommand worktree={worktree} />
       </header>
+      <OrchestratorWarning repo={entry.repo} state={orchestrator} />
       {entry.kind === "question" && (
         <>
-          {(reply.receipt ? [] : entry.cards).map((c) => (
+          {cards.map((c) => (
             <Card
               key={c.id}
               card={c}
-              disabled={send.isPending}
-              onAnswer={(option) =>
-                send.mutate({
+              disabled={answer.busy || reply.busy || answered.has(c.id)}
+              onAnswer={(option) => {
+                lastCard.current = c.id;
+                setAnswered((s) => new Set(s).add(c.id));
+                answer.send({
                   kind: "answer_option",
                   payload: { issue: entry.issue, card: c.id, option },
-                })
+                });
+              }}
+              onAnswerText={(option, text) =>
+                // flow3's fast path takes only an exact "card: option" line, so an option that needs text
+                // goes as a reply the voice model places on the card.
+                reply.submit(`${c.id}: ${option} — ${text}`)
               }
             />
           ))}
-          {send.isError && (
-            <p className="text-sm text-red-700">{errorText(send.error)}</p>
-          )}
+          <CommandState phase={answer.phase} error={answer.error} />
           {reply.receipt && <Receipt receipt={reply.receipt} />}
           <ReplyBox
             entry={entry}
             busy={reply.busy}
             done={reply.done}
-            error={reply.error}
             onSubmit={reply.submit}
+          />
+          <CommandState
+            phase={reply.receipt ? "idle" : reply.phase}
+            error={reply.error}
           />
         </>
       )}
@@ -267,6 +382,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
           key={`${e.repo}-${e.issue}`}
           entry={e}
           worktree={worktreeOf(snapshot, e)}
+          orchestrator={snapshot.orchestrators?.[e.repo]}
         />
       ))}
       {rest.length > 0 && (

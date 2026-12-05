@@ -2,7 +2,7 @@
 
 Public API:
   atomic_write_json(path, data)   temp file in the same directory + os.replace
-  read_json(path, default=None)   parsed JSON, or default when the file is missing
+  read_json(path, default=None)   parsed JSON, or default when the file is missing or corrupt
   append_jsonl(path, row)         one line appended under an flock
   read_jsonl(path)                (rows, bad_line_numbers); skips blank and bad lines
   locked(path, blocking=True)     context manager holding an exclusive flock on a lock file
@@ -13,10 +13,13 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import logging
 import os
 import tempfile
 from pathlib import Path
 from typing import Any, Iterator, Union
+
+log = logging.getLogger("tower")
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -71,11 +74,19 @@ def atomic_write_json(path: PathLike, data: Any) -> None:
 
 
 def read_json(path: PathLike, default: Any = None) -> Any:
-    """Return the parsed JSON in ``path``, or ``default`` if the file does not exist."""
+    """Return the parsed JSON in ``path``, or ``default`` if the file does not exist.
+
+    A file that is not valid JSON (or not UTF-8) also gives ``default``, with one warning logged on
+    the ``tower`` logger, so one corrupt file never breaks a whole snapshot. Other OS errors (for
+    example a permission error) still raise.
+    """
     try:
         with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     except FileNotFoundError:
+        return default
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError are both ValueErrors
+        log.warning("tower: unreadable JSON in %s: %s", path, " ".join(str(exc).split())[:200])
         return default
 
 

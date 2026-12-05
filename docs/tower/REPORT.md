@@ -114,3 +114,41 @@ All 18 tickets. Python: `scripts/tower/` (paths, store, reader, timeline, ticket
 2. Build the web app (`cd tower-web && npm run build`), then run `python3 -m scripts.tower up --repo <name> --repo-root <path>` **without `--live`**. Check that Needs you and Board match `python3 -m scripts.flow3` inbox output for the same repo, and that a command shows as recorded but not run.
 3. Watch `$TOWER_HOME/<repo>/events.jsonl` for an hour to see the timeline track real stage changes.
 4. Only then use `--live` with one low-stakes ticket. Add it with `tower add`, and watch it launch, park, take a reply from the page, and stop at the merge gate.
+
+## Review round (/expert-review, effort 4)
+
+Run against 3b21f078 after the build. The review directory is `.review-tmp/tower-poc-3b21f078-20261204T200311-13807/` in this worktree (gitignored). The human-facing file is `claude-action-plan.md` there.
+
+### Outcome
+
+- Amalgamator: 0 critical, 7 high, 21 medium, 33 low.
+- Triage: 54 doing it, 3 needs you, 0 needs measurement, 5 deferred (F36, F50, F51, F54, F55). Two clusters, one escalated.
+
+### Needs-you items, ruled on the human's behalf (revisit these)
+
+The human was away, so each was ruled by default and recorded as decided in the action plan.
+
+1. **Command lifecycle cluster: option A.** Commands now move pending → running → ok / error / dry_run / expired / rejected, each with a receipt, and the page shows that state. This was the review's main high-severity cluster: commands could be lost or shown as done when they had not run.
+2. **F8, Tower changes to shared flow3 scheduling: provisional.** T11 and T12 stay on this branch. The PLAN.md invariant and INTERFACES.md are corrected to say Tower changes flow3's slot ordering. **Recommended before anything goes toward main:** split the flow3 changes (T11, T12, and the F9/F10 follow-ups below) into their own flow3 change (option A). That split is left for the human.
+3. **F11, Tower beside or replacing the fleet: option A, beside.** PLAN.md gains a "Beside flow3's fleet and inbox" section, and USING.md says the same.
+
+### Fixes applied (60 of 62 items; the deferred five excepted, F61 partial)
+
+- **Command lifecycle (Python):** `claim_one` moves a command into `commands-running/`, then into `commands-done/` or `commands-rejected/`. `recover_running` handles a crash mid-command. Commands expire after 600 s. A new `requeue` kind. Every command kind writes a receipt, and a receipt's `answer` is always a string. New `GET /api/command`. The snapshot gains `orchestrators`, `commands` and `repo_errors`. `POST /api/command` returns 409 when no live orchestrator is running.
+- **Orchestrator and tickets:** each tick runs inside try/except, and its state is kept in `<repo>/orchestrator.json`, so a crash shows up as not live instead of being swallowed. A ticket that does not appear within 300 s of launch becomes `launch_failed`, then retries with a backoff of 30 s doubling to 600 s, at most 3 attempts. A dry run no longer marks a ticket launched (F1).
+- **Other Python fixes:** F4, F5, F7 (reply and answer time out at 900 s), F13 (bad JSON warns and falls back, and the snapshot is isolated per repo), F15, F21 (`FLOW3_PRIORITY` is now passed on every gateway call, which supersedes "Slot priority after launch" above), F23 (client routes fall back to index.html), F25, F29, F30, F32, F43, F47, F49 (new `scripts/tower/util.py`), F52, F56, F57, F60.
+- **Web:** command state on every action (`useCommand`, `CommandState`), and F5, F6, F12, F16–F20, F22, F26, F28, F38–F42, F44–F46, F48, F58. F39 adds `@testing-library/dom`, which was already in the lockfile's tree, so no network was needed. F38 sets `engines` to Node 24.19.0 or later.
+- **flow3 and docs:** F9 (waiter records carry `slots`, so a waiter is outranked only when the free slots could serve the higher one), F10 (aging: one rank per 120 s waited, so low priority cannot starve), F59 (an OSError falls back to an unordered poll), F31, F35 and F37. F27 adds the slot-priority and Tower end-to-end suites to `SERIAL_ONLY`. F26 adds a `just web-check` recipe, which skips when `tower-web/node_modules` is absent. `check-minimum` runs it when `tower-web/` differs from the merge base.
+- **Test edit:** `tests/test_flow3_slot_priority.py` now uses arrival times relative to now, because F10's aging made the old absolute times rank as hours old.
+
+### Gate after the fixes
+
+Run through the check queue: `just lint` passed, `just typecheck` passed, and `just web-check` passed (116 tests in 13 files, plus the build). Every `tests/test_tower_*.py` suite, both slot-priority suites and `test_workflow_mypy_support` passed. `test_tower_server.py` still skips because no port can be bound.
+
+`just check-minimum` failed 6 suites, all outside this branch's files: `test_cleanup_command_shell_syntax`, `test_expert_review_status`, `test_fleet`, `test_merge_queue_stop_paths`, `test_search_claude` and `test_test_change_check`. They fail on sandbox limits: writes to `/tmp` and to git's cache under `/var/folders` are denied, processes outside the sandbox are hidden, and transcripts cannot be read. `test_merge_queue_stop_paths` fails the same way on main (PermissionError on `/tmp/merge-and-cleanup.pr-*`), and `test_test_change_check` passes when run directly on both main and this branch.
+
+### Review process deviations
+
+- **Review directory moved.** Writes under `~/.claude/reviews` were denied, so the run lived in `.review-tmp/` in this worktree. As a side effect, reviewer-yield logged under the repo key `.review-tmp` (`~/.claude/reviews/.review-tmp/reviewer-yield.jsonl`).
+- **Rulings written by hand.** `scripts/review-ruling.py` refuses a review directory outside `~/.claude/reviews`, so the rulings were written into `claude-action-plan.md` directly, the documented fallback.
+- **North Star Nick ran blind.** `gh` was unavailable in the sandbox, so there was no in-flight snapshot of open issues and PRs. The report carries `NORTH STAR BLIND: gh-auth, snapshot-unavailable`. Nick judged against the ADRs and docs only.

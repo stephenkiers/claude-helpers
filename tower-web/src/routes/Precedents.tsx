@@ -1,8 +1,63 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { getPrecedents, postCommand } from "../api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { getPrecedents } from "../api";
 import { useRepoPicker } from "../components/RepoPicker";
 import type { Decision } from "../types";
+import { useCommand } from "../useCommand";
+
+/** While a retire/restore waits for the orchestrator, the precedents are polled this often (ms). */
+export const PENDING_POLL_MS = 1000;
+
+/**
+ * The Retire/Restore button of one row. From the click until the precedents show the new value the row is
+ * pending (button disabled); a failed command clears pending and shows why.
+ */
+function RetireCell(props: {
+  repo: string;
+  d: Decision;
+  target: boolean | undefined;
+  onPending: (target: boolean | null) => void;
+}) {
+  const { repo, d, target, onPending } = props;
+  const qc = useQueryClient();
+  const cmd = useCommand(repo, {
+    onSettled: () =>
+      void qc.invalidateQueries({ queryKey: ["precedents", repo] }),
+  });
+  const failed = cmd.phase === "failed";
+  useEffect(() => {
+    if (failed) onPending(null);
+  }, [failed, onPending]);
+  const pending = target !== undefined;
+  return (
+    <>
+      <button
+        type="button"
+        className="rounded border border-slate-300 px-2 py-0.5 disabled:opacity-50"
+        disabled={pending || cmd.phase === "sending"}
+        onClick={() => {
+          onPending(!d.retired);
+          cmd.send({
+            kind: "retire_precedent",
+            payload: { decision_key: d.key, retired: !d.retired },
+          });
+        }}
+      >
+        {d.retired ? "Restore" : "Retire"}
+      </button>
+      {pending && (
+        <span role="status" className="ml-1 text-xs text-amber-700">
+          pending
+        </span>
+      )}
+      {failed && cmd.error && (
+        <span role="alert" className="ml-1 text-xs text-red-700">
+          {cmd.error}
+        </span>
+      )}
+    </>
+  );
+}
 
 function matches(d: Decision, needle: string): boolean {
   if (needle === "") return true;
@@ -44,19 +99,50 @@ export function hitRates(
 export function Precedents() {
   const { repo, picker } = useRepoPicker();
   const [filter, setFilter] = useState("");
+  // Decision key -> the `retired` value a sent command should produce.
+  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const anyPending = Object.keys(pending).length > 0;
   const q = useQuery({
     queryKey: ["precedents", repo],
     queryFn: () => getPrecedents(repo ?? ""),
     enabled: repo !== null,
+    refetchInterval: anyPending ? PENDING_POLL_MS : false,
   });
-  const retire = useMutation({
-    mutationFn: (v: { key: string; retired: boolean }) =>
-      postCommand(repo ?? "", "retire_precedent", {
-        decision_key: v.key,
-        retired: v.retired,
-      }),
-    onSuccess: () => q.refetch(),
-  });
+  // A row that now shows its target value is no longer pending.
+  const data = q.data;
+  useEffect(() => {
+    if (!data) return;
+    setPending((p) => {
+      const next = { ...p };
+      let changed = false;
+      for (const d of data) {
+        if (next[d.key] !== undefined && next[d.key] === d.retired) {
+          delete next[d.key];
+          changed = true;
+        }
+      }
+      return changed ? next : p;
+    });
+  }, [data]);
+  const [pendingSetters] = useState(
+    () => new Map<string, (t: boolean | null) => void>(),
+  );
+  const setterFor = (key: string) => {
+    let f = pendingSetters.get(key);
+    if (!f) {
+      f = (t: boolean | null) =>
+        setPending((p) => {
+          if (t === null) {
+            if (!(key in p)) return p;
+            const { [key]: _, ...rest } = p;
+            return rest;
+          }
+          return { ...p, [key]: t };
+        });
+      pendingSetters.set(key, f);
+    }
+    return f;
+  };
   const needle = filter.trim().toLowerCase();
   const rows = (q.data ?? []).filter((d) => matches(d, needle));
   const rates = hitRates(q.data ?? []);
@@ -75,7 +161,6 @@ export function Precedents() {
         </label>
       </div>
       {q.isError && <p className="text-red-700">{q.error.message}</p>}
-      {retire.isError && <p className="text-red-700">{retire.error.message}</p>}
       {rates.length > 0 && (
         <ul aria-label="Recommendation hit rate by kind" className="text-sm">
           {rates.map((r) => (
@@ -109,6 +194,22 @@ export function Precedents() {
           </tr>
         </thead>
         <tbody>
+          {q.isPending && repo !== null && (
+            <tr>
+              <td colSpan={9} className="px-2 py-1 text-slate-500">
+                Loading precedents...
+              </td>
+            </tr>
+          )}
+          {q.isSuccess && rows.length === 0 && (
+            <tr>
+              <td colSpan={9} className="px-2 py-1 text-slate-500">
+                {needle === ""
+                  ? "No precedents recorded yet."
+                  : "No precedent matches the filter."}
+              </td>
+            </tr>
+          )}
           {rows.map((d) => (
             <tr
               key={d.key}
@@ -123,16 +224,12 @@ export function Precedents() {
               <td className="px-2 py-1">{d.source ?? ""}</td>
               <td className="px-2 py-1">{tookLabel(d)}</td>
               <td className="px-2 py-1">
-                <button
-                  type="button"
-                  className="rounded border border-slate-300 px-2 py-0.5"
-                  disabled={retire.isPending}
-                  onClick={() =>
-                    retire.mutate({ key: d.key, retired: !d.retired })
-                  }
-                >
-                  {d.retired ? "Restore" : "Retire"}
-                </button>
+                <RetireCell
+                  repo={repo ?? ""}
+                  d={d}
+                  target={pending[d.key]}
+                  onPending={setterFor(d.key)}
+                />
               </td>
             </tr>
           ))}
