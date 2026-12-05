@@ -94,13 +94,17 @@ Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the tick
 
 ## Ticket registry structure
 
-Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow3` or `backfill`; a missing value means `tower`). The grace check, backoff, requeue, `unseen` count and `next_to_launch` apply to Tower-sourced rows only. The `state` field is authoritative only for `tower` queue handling; every other reader takes status from the flow dir. The `depends_on` field is stored but fleet ordering from it is deferred to #637. At orchestrator start, a one-time backfill imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` and auto-discovers any flow directories not yet recorded.
+Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow3` or `backfill`; a missing value means `tower`). The grace check, backoff, requeue, `unseen` count and `next_to_launch` apply to Tower-sourced rows only. The `state` field is authoritative only for `tower` queue handling; every other reader takes status from the flow dir. The `depends_on` field is stored but fleet ordering from it is deferred to #637. At a live (`--live`) orchestrator start, a one-time backfill imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` and auto-discovers any flow directories not yet recorded; a dry-run start skips it. A legacy row that collides with a flow3 or backfill row is merged (Tower's priority, epic and `depends_on` are copied and the row becomes a Tower row, keeping its state); a malformed legacy row is skipped and reported by its position; an unreadable flow directory is reported and the rest are still backfilled. The legacy file is renamed to the first free `tickets.json.migrated[.N]` name, and is left alone when it is the live registry itself.
+
+Tower `add` on a row flow3 started is decided by the flow directory: a live flow is adopted, a done flow is refused, and no flow directory (an abandoned start) means the row is replaced by a fresh Tower queued row. Rows are never pruned; once a repo passes about 1,000 rows, old done and removed rows should be compacted.
 
 ## Rules that hold everywhere
 
 - **Repos are sandboxed.** An orchestrator touches one repo's directory. Nothing reads another repo's
   decisions. The app shows all repos, but each request names its repo.
-- **One writer per file.** The API writes commands. The orchestrator writes everything else.
+- **One writer per file under `$TOWER_HOME`.** The API writes commands. The orchestrator writes everything
+  else. The one shared file is the ticket registry under `$FLOW3_HOME`: Tower and flow3 both write it, always
+  through `scripts.flow3.tickets` under its flock.
 - **No model in Tower.** Similar-decision lookup is by kind, themes and recency, not a model call.
 - **Nothing merges without a human click.** A merge is a command the human sent; the orchestrator never
   creates one.
@@ -141,7 +145,9 @@ any row exists it is the flow's `last_activity`. A ticket is stale when it has w
 
 The machine this is built on has real flows in flight.
 
-- Tower code reads the live `$FLOW3_HOME` only through `reader.py` and `scripts.flow3.tickets.load`, and only in read mode.
+- Tower reads the live `$FLOW3_HOME` only through `reader.py` and `scripts.flow3.tickets`, and reads create
+  nothing there. Tower writes `$FLOW3_HOME` only to the ticket registry, through `scripts.flow3.tickets`
+  under its lock; the start-up migration runs only with `--live`.
 - Every test sets `TOWER_HOME` and `FLOW3_HOME` to temporary directories and uses fake flow data.
 - While building: no `git push`, no merge, no GitHub issue or comment, no flow3 `run`, `resume`, `reply`,
   `answer` or `merge` against the live home. The gateway takes a `dry_run` flag, on by default until the
