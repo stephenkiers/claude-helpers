@@ -5,8 +5,8 @@ Covers registry creation, flow3/Tower/backfill sourcing, priority handling, lock
 and legacy migration. All tests set FLOW3_HOME and TOWER_HOME to temp directories and restore env.
 """
 
-import contextlib
 import fcntl
+import io
 import json
 import os
 import sys
@@ -133,7 +133,7 @@ try:
     requeue_raised = False
 except ValueError as e:
     requeue_raised = "not queued by Tower" in str(e)
-except Exception as e:  # noqa: BLE001
+except Exception:  # noqa: BLE001
     requeue_raised = False
 
 h.test_result(
@@ -186,7 +186,7 @@ try:
     missing_raised = False
 except KeyError:
     missing_raised = True
-except Exception as e:  # noqa: BLE001
+except Exception:  # noqa: BLE001
     missing_raised = False
 
 h.test_result(
@@ -249,6 +249,7 @@ root8 = TMP / "root8"
 root8.mkdir()
 flow8 = FlowDir.create("repo8", 15, "T", root8)  # flow3 source by default
 # add on a flow3 row should adopt it (keep launched, flow3 source, but update priority/epic)
+add8_error = ""
 try:
     tk_add_flow3 = tickets.add("repo8", 15, "T", priority="high", depends_on=[], epic="E", now=t(1))
     add_flow3_ok = (
@@ -259,11 +260,12 @@ try:
     )
 except Exception as e:  # noqa: BLE001
     add_flow3_ok = False
+    add8_error = repr(e)
 
 h.test_result(
     "Test 8a: add adopts a non-removed flow3 row",
     add_flow3_ok and len(tickets.load("repo8")) == 1,  # still one row
-    str(tk_add_flow3) if 'tk_add_flow3' in locals() else str(e)  # noqa: F405
+    add8_error or str(tk_add_flow3)
 )
 
 # add on a tower row (not removed) should raise
@@ -275,7 +277,7 @@ try:
     add_tower_raised = False
 except ValueError as e:
     add_tower_raised = "already recorded" in str(e)
-except Exception as e:  # noqa: BLE001
+except Exception:  # noqa: BLE001
     add_tower_raised = False
 
 h.test_result(
@@ -349,7 +351,7 @@ try:
     corrupt_refused = False
 except tickets.RegistryCorrupt:
     corrupt_refused = True
-except Exception as e:  # noqa: BLE001
+except Exception:  # noqa: BLE001
     corrupt_refused = False
 
 h.test_result(
@@ -391,9 +393,6 @@ locker.start()
 lock_held.wait(timeout=5)
 
 # Capture stderr while creating flow
-import io
-import contextlib
-
 old_stderr = sys.stderr
 err_capture = io.StringIO()
 
