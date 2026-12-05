@@ -44,6 +44,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+from scripts.workflow import check_queue
+
 from . import commands, precedents, reader, tickets, timeline, timings
 from .paths import repo_dir
 from .store import LockBusy, atomic_write_json, locked, read_json
@@ -353,6 +355,39 @@ class Orchestrator:
                 raise ValueError("#%s's branch moved to %s since the decision (was %s); decide again"
                                  % (issue, actual[:12], head[:12]))
 
+    def _dry(self) -> bool:
+        return bool(getattr(self.gateway, "dry_run", False))
+
+    def _check_move(self, p: dict[str, Any]) -> dict[str, Any]:
+        """Move one waiting check through ``check_queue.move`` (the queue owns the edit). A dry run records only."""
+        if self._dry():
+            return {"ok": True, "error": None, "gateway": {"dry_run": True}}
+        root = Path(self.repo_root)
+        if check_queue.queue_key(root) != p["key"]:
+            return {"ok": False, "error": "that check is not in this repo's queue"}
+        try:
+            res = check_queue.move(p["key"], p["ticket"], p["enqueued"], p["to"],
+                                   fallback_limit=check_queue.resolve_limit(root).value)
+        except ValueError as exc:
+            return {"ok": False, "error": _one_line(exc)}
+        if not res.ok:
+            return {"ok": False, "error": check_queue.MOVE_REASONS.get(res.reason, res.reason)}
+        return {"ok": True, "error": None, "position": res.position, "crossed_band": res.crossed_band}
+
+    def _check_limit(self, p: dict[str, Any]) -> dict[str, Any]:
+        """Set the per-repo check limit when nothing above it would shadow the file. A dry run records only."""
+        if self._dry():
+            return {"ok": True, "error": None, "gateway": {"dry_run": True}}
+        root = Path(self.repo_root)
+        state = check_queue.limit_state(root)
+        if not state.editable:
+            return {"ok": False, "error": "the limit is read-only here: %s" % state.reason}
+        try:
+            check_queue.write_repo_limit(root, p["value"])
+        except ValueError as exc:
+            return {"ok": False, "error": _one_line(exc)}
+        return {"ok": True, "error": None, "value": p["value"]}
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
@@ -368,6 +403,10 @@ class Orchestrator:
             self._write_control(bool(p["paused"]))
         elif kind == "retire_precedent":
             precedents.set_retired(repo, p["decision_key"], bool(p["retired"]))
+        elif kind == "check_move":
+            return self._check_move(p)
+        elif kind == "check_limit":
+            return self._check_limit(p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)
