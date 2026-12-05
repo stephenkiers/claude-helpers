@@ -90,7 +90,7 @@ tickets.json                    written by flow3 (FlowDir.create) and by Tower o
 tickets.lock                    write lock for the registry
 ```
 
-Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the ticket registry, which Tower writes only through `scripts.flow3.tickets`. It changes only through flow3 commands.
+Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the ticket registry, which Tower writes only through `scripts.flow3.tickets`. Everything else there changes only through flow3 commands.
 
 ## Ticket registry structure
 

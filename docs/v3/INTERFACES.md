@@ -59,8 +59,8 @@ as a dict or null), `data` (stage name to dict), `directions` (list of `{text, s
 ```python
 def home_dir() -> Path
 def load(repo: str) -> List[Ticket]
-def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, epic: Optional[str] = None, depends_on: Optional[List[int]] = None, now: Optional[datetime] = None, lock_retries: Optional[int] = None) -> Ticket
-def add(repo: str, issue: int, title: str, priority: str = "normal", depends_on: Optional[List[int]] = None, epic: Optional[str] = None) -> Ticket
+def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, epic: Optional[str] = None, depends_on: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
+def add(repo: str, issue: int, title: str = "", priority: str = "normal", depends_on: Iterable[int] = (), epic: Optional[str] = None, now: Optional[str] = None) -> Ticket
 def set_priority(repo: str, issue: int, priority: str) -> Ticket
 def set_epic(repo: str, issue: int, epic: Optional[str]) -> Ticket
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
@@ -76,7 +76,7 @@ class RegistryBusy(Exception)
 class RegistryCorrupt(ValueError)
 ```
 
-The per-repo ticket registry at `$FLOW3_HOME/<repo>/tickets.json` (default `~/.claude/flow3/<repo>/tickets.json`), owned by flow3 and flow3-sourced launcher (Tower). Reads never create directories.
+The per-repo ticket registry at `$FLOW3_HOME/<repo>/tickets.json` (default `~/.claude/flow3/<repo>/tickets.json`), owned by flow3; Tower writes it only through this module. Reads never create directories.
 
 ## driver.py
 
