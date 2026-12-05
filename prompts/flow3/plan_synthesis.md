@@ -117,7 +117,7 @@ alone. Each question has:
 - `affects` (optional, per option): the other tickets this option would change, as `{issue, how}`.
   `issue` is a number taken only from the list under "Other tickets this work may touch", never this
   ticket; `how` is one short line on what changes for that ticket. At most 5 entries. Leave it out when
-  the option changes no other ticket. The driver drops any number that is not in the list.
+  the option changes no other ticket. The driver drops any number that is not in its saved set of these tickets.
 - `recommended`: the id of one option.
 - `kind`: purpose, architecture, behaviour, risk, detail or fact.
 - `reversible`: true when the choice can be undone later.

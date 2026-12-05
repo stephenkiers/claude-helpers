@@ -549,6 +549,9 @@ def card_impact(card: Mapping[str, Any]) -> CardImpact:
 
 
 AFFECTS_MAX: Final = 5
+# The longest `how` line a card keeps, and the most drop reasons one journal line lists.
+AFFECTS_HOW_MAX: Final = 200
+AFFECTS_JOURNAL_MAX: Final = 10
 SIBLINGS_KEY: Final = "siblings"  # the flow-data key for the sibling set; siblings.py imports it from here
 
 
@@ -591,8 +594,10 @@ def filter_affects(raw: object, allowed: AbstractSet[int], self_issue: int) -> T
         if isinstance(issue, bool) or not isinstance(issue, int):
             reasons.append("entry %d: issue is not a whole number" % i)
             continue
-        how = e.get("how")
-        if not isinstance(how, str) or not how.strip():
+        raw_how = e.get("how")
+        # One line, bounded: a `how` is model text and must not add lines to the human's card.
+        how = " ".join(raw_how.split())[:AFFECTS_HOW_MAX] if isinstance(raw_how, str) else ""
+        if not how:
             reasons.append("#%d: no how line" % issue)
         elif issue == self_issue:
             reasons.append("#%d: this ticket" % issue)
@@ -604,7 +609,7 @@ def filter_affects(raw: object, allowed: AbstractSet[int], self_issue: int) -> T
             reasons.append("#%d: over the limit of %d" % (issue, AFFECTS_MAX))
         else:
             seen.add(issue)
-            kept.append({"issue": issue, "how": how.strip()})
+            kept.append({"issue": issue, "how": how})
     return kept, reasons
 
 
@@ -615,8 +620,10 @@ def _journal_affects(ctx: Ctx, stage: str, question: Dict[str, Any]) -> None:
         _, dropped = filter_affects(o.get("affects"), allowed, ctx.issue)
         reasons += ["option %s: %s" % (o.get("id"), r) for r in dropped]
     if reasons:
-        record.journal(ctx.flow, "Question %s at %s: dropped affected tickets: %s."
-                       % (question.get("id"), stage, "; ".join(reasons)))
+        shown = "; ".join(reasons[:AFFECTS_JOURNAL_MAX])
+        if len(reasons) > AFFECTS_JOURNAL_MAX:
+            shown += " (and %d more)" % (len(reasons) - AFFECTS_JOURNAL_MAX)
+        record.journal(ctx.flow, "Question %s at %s: dropped affected tickets: %s." % (question.get("id"), stage, shown))
 
 
 def _card_option(o: Dict[str, Any], allowed: AbstractSet[int], self_issue: int) -> Dict[str, Any]:

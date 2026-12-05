@@ -20,6 +20,8 @@ OPEN_LIMIT: Final = 100
 # The most entry lines the plan prompt shows.
 BLOCK_MAX: Final = 60
 UNLOADED_TITLE: Final = "(closed or not loaded)"
+# The longest degraded reason the prompt shows; reasons quote gh output, which is untrusted.
+REASON_MAX: Final = 160
 
 _ORDER = {"fleet": 0, "depends_on": 1, "issue": 2, "pr": 3}
 _LABEL = {"fleet": "same fleet", "depends_on": "this ticket depends on it", "issue": "open issue",
@@ -127,7 +129,7 @@ def render_block(sset: Mapping[str, Any], token: Optional[Callable[[], str]] = N
     tag = draw()
     while any(("s-" + tag) in t for t in titles):
         tag = draw()
-    degraded = [str(r) for r in sset.get("degraded") or []]
+    degraded = [" ".join(str(r).split())[:REASON_MAX] for r in sset.get("degraded") or []]
     if not entries:
         if degraded:
             return ("(No sibling tickets could be read: %s. Leave `affects` out.)" % "; ".join(degraded), tag)

@@ -698,8 +698,8 @@ If this session restarts: read this file first, then continue from the first uni
     is not this one, not that it is relevant. A malformed `affects` entry is a schema mismatch, so it is resumed
     once and then stops the step. `_prompt_question` is left unchanged because it feeds only the scout, proposer
     and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
-    unchanged, so merged review cards carry only the first member's `affects`, filtered; close that gap when review
-    gets a sibling block. Tower rendering is left to lane B.
+    unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
+    needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
 
 ## Spend (notional USD, real model calls)
 
