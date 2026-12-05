@@ -206,6 +206,12 @@ class LocalProvider(Provider):
 
     # -- pull requests -----------------------------------------------------------------------
     def list_open(self, limit: int) -> List[OpenItem]:
+        """Up to `limit` open issues, then up to `limit` open pull requests, newest first.
+
+        An issue file that cannot be read is skipped. `limit <= 0` returns an empty list.
+        """
+        if limit <= 0:
+            return []
         out: List[OpenItem] = []
         issues_dir = self.data / "issues"
         nums = sorted((int(p.stem) for p in issues_dir.glob("*.md") if p.stem.isdigit()), reverse=True)
@@ -471,6 +477,15 @@ class GithubProvider(Provider):
             raise
 
     def list_open(self, limit: int) -> List[OpenItem]:
+        """Up to `limit` open issues, then up to `limit` open pull requests, from `gh ... list`.
+
+        A row that is not an object or has no positive integer `number` is skipped silently. The two
+        lists are read in turn and returned together: if either `gh` call fails, the whole call raises
+        ProviderError and nothing is returned, so the caller records one degraded reason. `limit <= 0`
+        returns an empty list without calling gh.
+        """
+        if limit <= 0:
+            return []
         out: List[OpenItem] = []
         for noun, kind in (("issue", "issue"), ("pr", "pr")):
             rows = self._json([noun, "list", "--state", "open", "--limit", str(limit), "--json",
@@ -483,6 +498,8 @@ class GithubProvider(Provider):
                 try:
                     number = int(row.get("number"))  # type: ignore[arg-type]
                 except (TypeError, ValueError):
+                    continue
+                if number <= 0:
                     continue
                 out.append(OpenItem(number=number, title=str(row.get("title") or ""),
                                     kind="issue" if kind == "issue" else "pr"))

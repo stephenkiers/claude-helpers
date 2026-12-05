@@ -76,7 +76,7 @@ def build(ctx: Ctx, depends_on: Sequence[int]) -> SiblingSet:
         record.journal(ctx.flow, "Sibling set: could not list open issues and pull requests (%s); the plan "
                                  "prompt says so." % reason)
     for item in items:
-        if item.number == me:
+        if item.number <= 0 or item.number == me:
             continue
         if item.number in found:
             found[item.number]["title"] = item.title

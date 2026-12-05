@@ -252,6 +252,17 @@ capped = lp.list_open(2)
 h.test_result("P1: each kind is capped at the limit", sum(1 for i in capped if i.kind == "issue") == 2
               and sum(1 for i in capped if i.kind == "pr") == 2, repr(capped))
 
+# Review item 1: a non-positive limit returns nothing (it used to return one issue and one PR).
+h.test_result("P1: limit 0 returns an empty list", lp.list_open(0) == [], repr(lp.list_open(0)))
+h.test_result("P1: a negative limit returns an empty list", lp.list_open(-3) == [])
+
+# Review item 2: an open item numbered 0 never reaches the saved set.
+ctx = make_ctx()
+ctx.provider = Fake([OpenItem(0, "zero", "issue"), OpenItem(-4, "negative", "pr"), OpenItem(902, "real", "issue")])
+with FleetPatch(None):
+    built = siblings.build(ctx, ())
+h.test_result("R2: open items numbered 0 or below are dropped", set(built["issues"]) == {"902"}, repr(built["issues"]))
+
 # ---- P2: GithubProvider.list_open through a fake gh --------------------------------------------
 GH = TMP / "fake-gh"
 GHLOG = TMP / "gh-log.jsonl"
@@ -263,7 +274,7 @@ mode = open(%r).read().strip() if __import__("os").path.exists(%r) else "ok"
 if mode == "bad":
     print(json.dumps({"not": "a list"}))
 elif sys.argv[1] == "issue":
-    print(json.dumps([{"number": 5, "title": "gh issue five"}, "junk", {"title": "no number"}, {"number": 3, "title": "gh issue three"}]))
+    print(json.dumps([{"number": 5, "title": "gh issue five"}, "junk", {"title": "no number"}, {"number": 0, "title": "zero"}, {"number": 3, "title": "gh issue three"}]))
 else:
     print(json.dumps([{"number": 9, "title": "gh pr nine"}]))
 """ % (str(GHLOG), str(GHMODE), str(GHMODE)))
@@ -279,6 +290,9 @@ h.test_result("P2: each call has -R slug, --json number,title and the limit",
 h.test_result("P2: issues first in gh order, junk rows skipped, then PRs",
               [(i.kind, i.number, i.title) for i in items] == [("issue", 5, "gh issue five"), ("issue", 3, "gh issue three"),
                                                                ("pr", 9, "gh pr nine")], repr(items))
+n_before = len(GHLOG.read_text().splitlines())
+h.test_result("P2: limit 0 returns an empty list without calling gh",
+              gp.list_open(0) == [] and len(GHLOG.read_text().splitlines()) == n_before)
 GHMODE.write_text("bad")
 err = None
 try:
