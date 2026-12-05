@@ -994,7 +994,11 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
     source = "principle:%s" % answer.principle_id if answer.source == "principle" else answer.source
     if answer.source == "epic":
         source = "epic:%s" % answer.ruling_id
+    pick = card.get("principle_pick")
     return {
+        "recommended": str(card.get("recommended") or "") or None,
+        "principle_pick": (answer.option_id or None) if answer.source == "principle"
+        else (str(pick.get("option_id") or "") or None if isinstance(pick, dict) else None),
         "ts": _now(), "flow": ctx.flow.name, "issue": ctx.issue, "stage": stage, "id": answer.question_id,
         "question": card.get("decision", ""), "kind": card.get("kind", ""), "themes": card.get("themes", []),
         "options": card.get("options", []), "answer": answer.option_id, "answer_text": answer.text,

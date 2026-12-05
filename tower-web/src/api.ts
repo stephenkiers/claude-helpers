@@ -19,7 +19,10 @@ export class ApiError extends Error {
 }
 
 export function captureToken(): void {
-  const match = /(?:^#|&)token=([^&]+)/.exec(window.location.hash);
+  // `tower up` prints "/#<token>"; "#token=<token>" is accepted too.
+  const match =
+    /(?:^#|&)token=([^&]+)/.exec(window.location.hash) ??
+    /^#([A-Za-z0-9_-]+)$/.exec(window.location.hash);
   if (!match?.[1]) return;
   sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
   window.history.replaceState(

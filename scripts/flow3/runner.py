@@ -11,9 +11,10 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
-from typing import IO, Any, Dict, List, Mapping, Optional, Protocol
+from typing import IO, Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from scripts.flow3 import config, schemas
 from scripts.flow3.paths import flow_home
@@ -24,6 +25,9 @@ _sleep = time.sleep
 
 _KILL_GRACE_SECS = 3.0
 _SLOT_POLL_SECS = 0.05
+# A waiter refreshes its record's mtime on every poll; a record untouched this long is ignored and removed,
+# whatever its pid (guards against a dead waiter's pid being reused by a long-lived process).
+_WAITER_STALE_SECS = 30.0
 _OK_LIMIT_STATUSES = ("allowed", "allowed_warning")
 
 
@@ -125,20 +129,170 @@ def _slot_count() -> int:
     return n if n > 0 else config.DEFAULT_SLOTS
 
 
+# Most to least urgent. FLOW3_PRIORITY picks one; unset, empty or unknown means "normal".
+_PRIORITIES = ("urgent", "high", "normal", "low")
+_DEFAULT_PRIORITY = "normal"
+
+# This process's own waiting threads: token -> (rank, arrival). Threads of one process share one waiter
+# file (<pid>.json) holding the most urgent rank and earliest arrival among them.
+_waiting_lock = threading.Lock()
+_waiting: Dict[int, Tuple[int, float]] = {}
+_next_token = [0]
+
+
+def current_priority() -> str:
+    """FLOW3_PRIORITY read now: one of urgent, high, normal, low. Anything else means normal."""
+    value = os.environ.get("FLOW3_PRIORITY", "").strip().lower()
+    return value if value in _PRIORITIES else _DEFAULT_PRIORITY
+
+
+def _rank(priority: Any) -> int:
+    """0 is most urgent. An unknown name ranks as normal."""
+    return _PRIORITIES.index(priority) if priority in _PRIORITIES else _PRIORITIES.index(_DEFAULT_PRIORITY)
+
+
+def _waiters_dir() -> Path:
+    return flow_home() / "slots" / "waiters"
+
+
+def _pid_alive(pid: int) -> bool:
+    """Signal 0 succeeds, or is refused with a permission error: the process exists."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def may_take_slot(priority: str, arrival: float, pid: int) -> bool:
+    """
+    False only when another live waiter outranks (priority, arrival): more urgent, or as urgent and
+    earlier. The record for `pid` itself never blocks. Dead waiters' files are removed; unreadable
+    records are ignored.
+    """
+    mine = (_rank(priority), float(arrival))
+    try:
+        paths = list(_waiters_dir().glob("*.json"))
+    except OSError:
+        return True
+    allowed = True
+    for path in paths:
+        try:
+            other = int(path.stem)
+        except ValueError:
+            continue
+        if other == pid:
+            continue
+        try:
+            stale = time.time() - path.stat().st_mtime > _WAITER_STALE_SECS
+        except OSError:
+            continue
+        if stale or not _pid_alive(other):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        try:
+            data = json.loads(path.read_text())
+            theirs = (_rank(data["priority"]), float(data["arrival"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if theirs < mine:
+            allowed = False
+    return allowed
+
+
+def _write_own_waiter() -> None:
+    """Rewrite (or remove) this process's waiter file from `_waiting`. Caller holds `_waiting_lock`."""
+    directory = _waiters_dir()
+    path = directory / ("%d.json" % os.getpid())
+    if not _waiting:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    rank, arrival = min(_waiting.values())
+    directory.mkdir(parents=True, exist_ok=True)
+    tmp = directory / (".%d.tmp" % os.getpid())
+    tmp.write_text(json.dumps({"priority": _PRIORITIES[rank], "arrival": arrival}))
+    os.replace(str(tmp), str(path))
+
+
+def _heartbeat_waiter() -> None:
+    """Refresh this process's waiter record mtime; rewrite it if someone removed it as stale."""
+    path = _waiters_dir() / ("%d.json" % os.getpid())
+    try:
+        os.utime(str(path))
+        return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    with _waiting_lock:
+        try:
+            _write_own_waiter()
+        except OSError:
+            pass
+
+
+def _register_waiter(priority: str, arrival: float) -> int:
+    with _waiting_lock:
+        _next_token[0] += 1
+        token = _next_token[0]
+        _waiting[token] = (_rank(priority), arrival)
+        try:
+            _write_own_waiter()
+        except BaseException:
+            del _waiting[token]
+            raise
+    return token
+
+
+def _unregister_waiter(token: int) -> None:
+    """Never raises an OSError: it runs on the way out of `_take_slot`, possibly holding a slot."""
+    with _waiting_lock:
+        _waiting.pop(token, None)
+        try:
+            _write_own_waiter()
+        except OSError:
+            pass
+
+
 def _take_slot() -> IO[str]:
-    """Block until one of the shared slots is free; return the open, locked file."""
+    """
+    Block until one of the shared slots is free; return the open, locked file.
+
+    While waiting, this process is listed in slots/waiters/<pid>.json with its FLOW3_PRIORITY and
+    arrival time, and tries a slot only when no other live waiter outranks it (`may_take_slot`), so
+    the next free slot goes to the most urgent, then earliest, waiter. A held slot is never touched.
+    """
     slots = flow_home() / "slots"
     slots.mkdir(parents=True, exist_ok=True)
     count = _slot_count()
-    while True:
-        for i in range(count):
-            fh = open(slots / ("slot-%d.lock" % i), "a+")
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fh
-            except OSError:
-                fh.close()
-        _sleep(_SLOT_POLL_SECS)
+    priority = current_priority()
+    arrival = time.time()
+    pid = os.getpid()
+    token = _register_waiter(priority, arrival)
+    try:
+        while True:
+            _heartbeat_waiter()
+            if may_take_slot(priority, arrival, pid):
+                for i in range(count):
+                    fh = open(slots / ("slot-%d.lock" % i), "a+")
+                    try:
+                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        return fh
+                    except OSError:
+                        fh.close()
+            _sleep(_SLOT_POLL_SECS)
+    finally:
+        _unregister_waiter(token)
 
 
 def _release_slot(fh: IO[str]) -> None:

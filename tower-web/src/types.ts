@@ -132,6 +132,9 @@ export interface Decision {
   question?: string;
   answer_text?: string;
   source?: string;
+  recommended?: string | null;
+  principle_pick?: string | null;
+  took_recommendation?: boolean | null;
   retired: boolean;
   [k: string]: unknown;
 }

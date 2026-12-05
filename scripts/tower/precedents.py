@@ -76,6 +76,11 @@ def load(repo: str) -> List[Dict[str, Any]]:
         item = dict(r)
         item["key"] = "%s:%s:%s" % (r.get("issue"), r.get("id"), r.get("ts"))
         item["retired"] = item["key"] in retired
+        rec = r.get("recommended")
+        item["recommended"] = rec if isinstance(rec, str) and rec else None
+        pick = r.get("principle_pick")
+        item["principle_pick"] = pick if isinstance(pick, str) and pick else None
+        item["took_recommendation"] = (item["recommended"] == r.get("answer")) if item["recommended"] else None
         out.append(item)
     out.sort(key=lambda r: _parse_ts(r.get("ts")) or _EPOCH, reverse=True)
     return out

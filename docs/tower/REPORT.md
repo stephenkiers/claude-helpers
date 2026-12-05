@@ -62,3 +62,55 @@ Written during the unattended overnight build. Newest entries at the bottom.
 - T16 (Precedents, Disk, notifications): the blind tests pass. It added a shared `useRepoPicker` hook in `components/RepoPicker.tsx` and wired the notifier into `App.tsx` with a `useEffect` on each polled snapshot. Disk puts the flow name and worktree in one cell, because a blind-test text query would otherwise match twice. A rejected `requestPermission` is swallowed.
 - T15 and T16 both edited `types.ts` and `api.ts` at the same time and briefly produced a duplicate import. Each fixed its own part, and the final file is clean.
 - Wave 3b check: `npm run check` passes (83 tests across 10 files, plus the build). `just check-minimum` passes lint and typecheck; only the six known environmental suites fail.
+
+## Wave 4 (T11, T12, T18)
+
+- T11 (flow3 decision rows): the blind tests pass (10 of 10), and the six existing decision-log suites pass unedited (`test_flow3_principles`, `questions`, `record`, `epic`, `cli`, `test_tower_precedents`). `questions._decision_row` writes `recommended` (the card's recommendation, or null) and `principle_pick` (the answer when a principle auto-answered; otherwise the card's advisory pick, or null). `principles.read_decisions` fills both with null for old rows and does not rewrite the file. Nothing in flow3 reads the new fields. Defaults: a recommendation of `""` counts as none.
+- T11, Tower side: `precedents.load` passes both fields through and adds `took_recommendation` (true or false when there was a recommendation, null otherwise), tested in `tests/test_tower_precedents_extra.py`. The Precedents tab shows "Took the recommendation" or "Chose differently" per row, and a hit rate per kind, tested in `Precedents.extra.test.tsx`.
+- T12 (slot priority): the blind tests pass (31 of 31, about 2 to 4 s). `test_flow3_runner` (44 of 44) and every other flow3 suite that goes through `runner.run` pass unedited. `runner.current_priority()` reads `FLOW3_PRIORITY`. Each waiting process writes `slots/waiters/<pid>.json`, and `may_take_slot` gives way only to a live, more urgent or equally urgent but earlier waiter. The waiter file is removed in a `finally`. Defaults: threads in one process share one record holding their most urgent priority and earliest arrival; an unknown value means normal; matching ignores case and spaces.
+- T12, orchestrator change: the implementer listed pid reuse as an accepted gap. A waiter killed with SIGKILL leaves its file, and if its pid is reused by a long-lived process, the record looks alive forever. Even with `FLOW3_PRIORITY` unset, that would block every later normal waiter and stall all slots, which is a behaviour change. The orchestrator had a heartbeat added: a waiting process refreshes its record's mtime on every poll, and a record older than 30 s (`_WAITER_STALE_SECS`) is ignored and deleted whatever its pid. Tested in `tests/test_flow3_slot_priority_extra.py` (7 of 7).
+- T12 behaviour note: with `FLOW3_PRIORITY` unset, waiters now get slots strictly in arrival order. Before, the polling loop gave no order guarantee. The blind tests treat that as "behaves as before"; the orchestrator agrees it changes no outcome anyone relied on, but it is not byte-for-byte the old behaviour.
+- T18: `tests/test_tower_end_to_end.py` passes 29 of 29 in about 0.15 s, with no network and no model call. Because no port can be bound here, it drives the HTTP layer through the socket-free `TowerApp.handle` and the orchestrators through `tick`, with an injected gateway. It does not go through `cli.main` or a real socket. `GET /api/snapshot` has no per-repo filter, so isolation is checked on each repo's slice of the snapshot and on the per-repo endpoints.
+- T18: `scripts/tower` added to `mypy.ini` (and to the typecheck list in `CLAUDE.md`); it typechecks clean.
+- Bug found and fixed while writing USING.md: `tower up` prints `http://127.0.0.1:<port>/#<token>` (fixed by T17's blind tests), but T14's `captureToken` only read `#token=<token>`, so the printed link never logged in. `captureToken` now accepts both; tested in `tower-web/src/api.extra.test.ts`. The two blind suites each passed on their own, which is why no test caught it.
+- Bug found and fixed: the scaffold's Vite dev proxy forwarded `Host: 127.0.0.1:5173` and the dev page's Origin, which the server refuses with 403, so `npm run dev` could not reach the API. The proxy now sets `changeOrigin` and an `origin` header of the server's own address. The token, sent in a header from sessionStorage, is what protects the API in dev. Not exercised, since no port can be bound here.
+- `tests/test_workflow_mypy_support.py` pins the exact `files =` line of `mypy.ini`. Adding `scripts/tower` (which T18 requires) broke it, so the orchestrator updated the pinned line. It passes 10 of 10.
+- Wave 4 check: `npm run check` passes (86 tests in 12 files, plus the build). `just check-minimum`: lint passes, and typecheck passes (132 files, now including `scripts/tower`). The full-suite fallback failed 9 of 411 suites: the six known environmental ones, `test_workflow_mypy_support` (fixed as above), and `test_flow3_heal` and `test_flow3_implement`, which hit the runner's 900 s cap under load. Run alone they pass (107 of 107 and 130 of 130). `test_flow3_heal` takes 41 s alone both with and without the T12 runner change, so T12 does not slow it.
+
+## Final summary
+
+### What was built
+
+All 18 tickets. Python: `scripts/tower/` (paths, store, reader, timeline, tickets, commands, flow3 gateway, orchestrator, needs, precedents, disk, server, cli), standard library only. Web: `tower-web/src`, with the four tabs, repo chips, dry-run banner and notifications. flow3: decision rows carry `recommended` and `principle_pick` (T11), and model slots honour `FLOW3_PRIORITY` (T12). Docs: `docs/tower/USING.md` and this report. Each ticket had blind tests written before the code; every blind suite passes.
+
+### What was not built, or differs from PLAN.md
+
+- **Board cost:** PLAN shows cost on a board card. flow3's flow rows carry no cost, so none is shown (T15).
+- **Resume order:** PLAN says priority decides "which parked ticket it resumes next". The orchestrator never resumes on its own; a parked ticket resumes only when you answer or press resume, so there is no resume order.
+- **Slot priority after launch:** the gateway passes `FLOW3_PRIORITY` only when it launches a ticket (`run_detached`). `resume`, `reply`, `answer` and `merge` run without it, so a ticket's later model calls wait at normal priority. Raising a ticket's priority after launch affects Tower's ordering but not flow3's slots.
+- **Reader:** `reader.py` copies flow3's inbox row logic instead of calling `inbox.collect()`, because `collect()` is not read-only (wave 1). It must follow any change to `inbox.flow_row`.
+- **Snapshot:** `/api/snapshot` returns every repo at once; each repo is a separate slice, and the per-repo endpoints name their repo. PLAN's "each request names its repo" holds for commands, timeline, precedents, receipts and disk, but not the snapshot.
+- **Small defaults:** each ticket's defaults are listed in its wave above.
+
+### Acceptance lines not met or not proven
+
+- **T18 "just check-minimum passes": not met.** Lint and typecheck pass. The full suite fails the six environmental suites (sandbox write denials and wall-clock bounds), and two flow3 suites time out under load but pass alone. No Tower suite fails.
+- **T10, all five lines: met only without a socket.** They pass through `TowerApp.handle` in `tests/test_tower_server_extra.py`. The real-socket `tests/test_tower_server.py` skips here, because this sandbox cannot bind a port, and **has never run.**
+- **T17 "A second up on the same port exits 1 with one line": proven only with an injected server** that raises `OSError`. A real second bind has never been tried.
+- **T12 "Unset FLOW3_PRIORITY behaves as before":** met, except that waiters are now served strictly in arrival order, where before the order was unspecified.
+- Everything else is met by its blind tests.
+
+### Unproven
+
+- **Nothing has run against real flow3 state**, a real browser, a real socket, or `--live`. Every test uses fake flows under a temporary `FLOW3_HOME`.
+- **`npm run dev` through the proxy** has never run.
+- **Notifications:** shown only with a mocked `Notification`.
+- **Copy-command button:** untested.
+- **Orchestrator threads:** if one crashes, `tower up` swallows the exception and prints nothing (T17).
+
+### What to try first on real flows
+
+1. Run `python3 tests/test_tower_server.py` outside the sandbox.
+2. Build the web app (`cd tower-web && npm run build`), then run `python3 -m scripts.tower up --repo <name> --repo-root <path>` **without `--live`**. Check that Needs you and Board match `python3 -m scripts.flow3` inbox output for the same repo, and that a command shows as recorded but not run.
+3. Watch `$TOWER_HOME/<repo>/events.jsonl` for an hour to see the timeline track real stage changes.
+4. Only then use `--live` with one low-stakes ticket. Add it with `tower add`, and watch it launch, park, take a reply from the page, and stop at the merge gate.
