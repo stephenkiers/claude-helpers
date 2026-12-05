@@ -324,7 +324,7 @@ def _merge_once(ctx: Ctx, pr: int, branch: str, head: str, title: str) -> bool:
         run = _run_command(ctx, command, ctx.worktree, "merge", env=env)
         if not run.ok:
             raise FlowStop("merge", "the repo's merge command failed (exit %d): %s" % (run.exit_code, command),
-                           evidence=run.output_path, tried=["ran the merge command under the merge lock"])
+                           evidence=run.output_path, tried=["ran the merge command in the merge line"])
         return True
     try:
         ctx.provider.merge_pr(pr, head, title)
