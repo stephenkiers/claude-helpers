@@ -12,6 +12,7 @@ import {
   Link,
   Outlet,
   RouterProvider,
+  useParams,
   useRouterState,
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
@@ -29,6 +30,7 @@ import {
 } from "./notify";
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
+import { FlowPage } from "./routes/FlowPage";
 import { NeedsYou } from "./routes/NeedsYou";
 import { Precedents } from "./routes/Precedents";
 
@@ -161,6 +163,12 @@ function NeedsYouRoute() {
   return <NeedsYou snapshot={snap.data} />;
 }
 
+function FlowRoute() {
+  const { repo, flow } = useParams({ strict: false });
+  if (!repo || !flow) return <p className="text-slate-500">No such flow.</p>;
+  return <FlowPage repo={repo} flow={flow} />;
+}
+
 const rootRoute = createRootRoute({ component: Layout });
 const routeTree = rootRoute.addChildren([
   createRoute({
@@ -172,6 +180,11 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: "/board",
     component: Board,
+  }),
+  createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/flow/$repo/$flow",
+    component: FlowRoute,
   }),
   createRoute({
     getParentRoute: () => rootRoute,

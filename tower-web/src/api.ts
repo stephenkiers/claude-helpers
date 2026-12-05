@@ -1,9 +1,11 @@
 import type {
+  CheckLog,
   CommandKind,
   CommandPayloads,
   CommandRecord,
   Decision,
   DiskRow,
+  FlowDetail,
   Receipt,
   Snapshot,
   TimelineRow,
@@ -119,6 +121,20 @@ export function getTimeline(
 export function getPrecedents(repo: string): Promise<Decision[]> {
   const q = new URLSearchParams({ repo });
   return request<Decision[]>(`/api/precedents?${q.toString()}`);
+}
+
+export function getFlow(repo: string, flow: string): Promise<FlowDetail> {
+  const q = new URLSearchParams({ repo, flow });
+  return request<FlowDetail>(`/api/flow?${q.toString()}`);
+}
+
+export function getFlowLog(
+  repo: string,
+  flow: string,
+  name: string,
+): Promise<CheckLog> {
+  const q = new URLSearchParams({ repo, flow, name });
+  return request<CheckLog>(`/api/flow-log?${q.toString()}`);
 }
 
 export function getDisk(repo: string): Promise<DiskRow[]> {

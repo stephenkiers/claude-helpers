@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getSnapshot } from "../api";
 import { CommandState } from "../components/CommandState";
+import { FlowDetail } from "../components/FlowDetail";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import {
@@ -298,7 +299,7 @@ export function Board() {
       {open ? (
         <aside
           data-testid="ticket-detail"
-          className="space-y-2 rounded border border-slate-300 bg-white p-3"
+          className="fixed inset-y-0 right-0 z-10 w-full max-w-lg space-y-2 overflow-y-auto border-l border-slate-300 bg-white p-3 shadow-xl"
         >
           <div className="flex items-center justify-between">
             <h3 ref={detailHeading} tabIndex={-1} className="font-semibold">
@@ -330,7 +331,23 @@ export function Board() {
             options={PRIORITIES}
           />
           <CommandState phase={setPrio.phase} error={setPrio.error} />
-          {open.flow ? <Timeline repo={open.repo} flow={open.flow} /> : null}
+          {open.flow ? (
+            <>
+              <a
+                className="text-sm text-blue-700 underline"
+                href={`/flow/${encodeURIComponent(open.repo)}/${encodeURIComponent(open.flow)}`}
+              >
+                Open as a page
+              </a>
+              <FlowDetail repo={open.repo} flow={open.flow} hideTitle />
+              <details>
+                <summary className="cursor-pointer text-xs font-semibold uppercase text-slate-500">
+                  State changes
+                </summary>
+                <Timeline repo={open.repo} flow={open.flow} />
+              </details>
+            </>
+          ) : null}
         </aside>
       ) : null}
     </div>
