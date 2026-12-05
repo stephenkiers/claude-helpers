@@ -1,0 +1,86 @@
+import type { NeedsEntry } from "../types";
+import { CopyFlowCommand } from "./CopyFlowCommand";
+import { IssueLink } from "./IssueLink";
+import { PrioritySelect } from "./PrioritySelect";
+import { RepoPill } from "./RepoPill";
+
+function waited(secs: number): string {
+  if (secs < 90) return `${Math.round(secs)}s`;
+  if (secs < 5400) return `${Math.round(secs / 60)}m`;
+  return `${(secs / 3600).toFixed(1)}h`;
+}
+
+export function TicketHeader(props: {
+  entry: NeedsEntry;
+  expanded: boolean;
+  bodyId: string;
+  titleId: string;
+  color?: string | null;
+  issueUrlBase?: string | null;
+  worktree: string | null;
+  onToggle: () => void;
+}) {
+  const {
+    entry,
+    expanded,
+    bodyId,
+    titleId,
+    color,
+    issueUrlBase,
+    worktree,
+    onToggle,
+  } = props;
+
+  const tagText: string[] = [];
+  if (entry.priority === "urgent") {
+    tagText.push("Urgent");
+  }
+  tagText.push(entry.stage);
+  if (entry.epic) {
+    tagText.push(entry.epic);
+  }
+  if (entry.tags && entry.tags.length > 0) {
+    tagText.push(...entry.tags);
+  }
+
+  let summary = "";
+  if (entry.kind === "question") {
+    const n = entry.cards.length;
+    summary = `${n} question${n === 1 ? "" : "s"} · waiting ${waited(entry.waiting_secs)}`;
+  } else if (entry.kind === "merge_gate") {
+    summary = `merge gate · waiting ${waited(entry.waiting_secs)}`;
+  } else if (entry.kind === "stop") {
+    summary = `stopped · waiting ${waited(entry.waiting_secs)}`;
+  }
+
+  return (
+    <div className="relative grid grid-cols-[1fr_auto] items-center gap-2">
+      <button
+        type="button"
+        id={titleId}
+        aria-expanded={expanded}
+        aria-controls={bodyId}
+        onClick={onToggle}
+        className="text-left after:absolute after:inset-0 after:content-['']"
+      >
+        <span className="block truncate font-semibold" title={entry.title}>
+          {entry.title}
+        </span>
+        <span className="block text-sm text-slate-500">
+          {tagText.join(" · ")} · {summary}
+        </span>
+      </button>
+      <div className="relative z-10 flex items-center gap-2">
+        <RepoPill repo={entry.repo} color={color} />
+        <PrioritySelect
+          repo={entry.repo}
+          issue={entry.issue}
+          value={entry.priority}
+          compact
+        />
+        <IssueLink issue={entry.issue} base={issueUrlBase} />
+        <CopyFlowCommand worktree={worktree} />
+      </div>
+    </div>
+  );
+}
