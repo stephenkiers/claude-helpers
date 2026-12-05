@@ -84,13 +84,9 @@ export function OptionCard(props: {
         {supporters.length > 0 && (
           <div className="text-sm text-slate-700">
             {supporters.map((s, i) => (
-              <div
-                key={`${s.expert.who}-supporter-${i}`}
-                className="flex gap-1"
-              >
-                <span>✓</span>
+              <div key={`${s.expert.who}-supporter-${i}`}>
                 <span>
-                  {s.expert.who}
+                  ✓ {s.expert.who}
                   {stanceLabel(s.expert.stance) && (
                     <span className="ml-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-xs">
                       {stanceLabel(s.expert.stance)}
@@ -108,10 +104,9 @@ export function OptionCard(props: {
         {opposers.length > 0 && (
           <div className="text-sm text-slate-700">
             {opposers.map((o, i) => (
-              <div key={`${o.expert.who}-opposer-${i}`} className="flex gap-1">
-                <span>✗</span>
+              <div key={`${o.expert.who}-opposer-${i}`}>
                 <span>
-                  {o.expert.who}
+                  ✗ {o.expert.who}
                   {stanceLabel(o.expert.stance) && (
                     <span className="ml-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-xs">
                       {stanceLabel(o.expert.stance)}

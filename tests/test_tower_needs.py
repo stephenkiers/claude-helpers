@@ -212,39 +212,34 @@ before = json.dumps([snaps, tickets_in], sort_keys=True)
 run(snaps, tickets_in)
 h.test_result("queue does not mutate its inputs", json.dumps([snaps, tickets_in], sort_keys=True) == before)
 
-# entries, enriched and epic
-res = run({
-    "alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)]),
-}, top=3)
+# entries and epic (enriched is set by server.snapshot, covered in test_tower_server_extra.py)
+def run_entries(snaps, tickets=None, top=3):
+    return needs.queue(snaps, tickets or {}, {}, NOW, top=top, with_entries=True)
+
+
+res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)])})
 h.test_result("entries list in result contains all waiting tickets",
               "entries" in res and len(res["entries"]) == 5, str(res))
 h.test_result("entries list is in _sort_key order",
               [e["issue"] for e in res.get("entries", [])] == [1, 2, 3, 4, 5], str(res))
 h.test_result("top list has 3 items and entries has 5 items", len(res["top"]) == 3 and len(res.get("entries", [])) == 5)
+h.test_result("top entries are the first entries items",
+              res["top"] == res.get("entries", [])[:3]
+              and all(a is b for a, b in zip(res["top"], res.get("entries", []))))
+h.test_result("without with_entries the result keeps only top and rest", set(run(
+    {"alpha": snap("alpha", questions=[question("alpha", 1, 1)])})) == {"top", "rest"})
 
-# enriched field
-res = run({
-    "alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)]),
-}, top=3)
-entries = res.get("entries", [])
-top_entries = res["top"]
-h.test_result("first 3 entries have enriched=true",
-              all(e.get("enriched") == True for e in entries[:3]), str([e.get("enriched") for e in entries]))
-h.test_result("entries past the top 3 have enriched=false",
-              all(e.get("enriched") == False for e in entries[3:]), str([e.get("enriched") for e in entries[3:]]))
-h.test_result("top entries match first entries items",
-              top_entries == entries[:3], "top=" + str(len(top_entries)) + " entries=" + str(len(entries)))
+# hidden repos stay filtered out of entries
+res = needs.queue({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
+                   "beta": snap("beta", questions=[question("beta", 2, 1)])},
+                  {}, {"repos": {"beta": {"shown": False}}}, NOW, with_entries=True)
+h.test_result("a hidden repo's entries are filtered out", [e["repo"] for e in res["entries"]] == ["alpha"], str(res))
 
 # epic field
-tickets_with_epic = {
-    "alpha": [tk(1, "normal"), tk(2, "normal"), tk(3, "normal")],
-}
-# Note: the registry row is loaded from flow3 state; here we just ensure the field exists
-res = run({
-    "alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 4)]),
-}, tickets_with_epic, top=3)
-entries = res.get("entries", res.get("top", []))
-h.test_result("entries carry epic field (or None when not in registry)",
-              all("epic" in e or e["issue"] not in [1, 2, 3] for e in entries), str(entries[0] if entries else {}))
+res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 3)])},
+                  {"alpha": [dict(tk(1, "normal"), epic="E7")]})
+by_issue = {e["issue"]: e for e in res["entries"]}
+h.test_result("an entry carries its ticket row's epic", by_issue[1]["epic"] == "E7", str(by_issue))
+h.test_result("an entry without a ticket row has epic None", by_issue[2]["epic"] is None, str(by_issue))
 
 h.summarize_and_exit()

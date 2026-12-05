@@ -35,7 +35,7 @@ function getContrastRatio(rgb1: string, rgb2: string): number {
     const b = parseInt(rgb.slice(5, 7), 16) / 255;
 
     const toLinear = (c: number) =>
-      c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+      c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
     const lum =
       0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
     return lum;
@@ -75,10 +75,7 @@ test("light mode contrast ratios are >= 4.5", () => {
 test("dark mode contrast ratios are >= 4.5", () => {
   REPO_COLORS.forEach((color) => {
     const colorPalette = PALETTE[color as keyof typeof PALETTE];
-    const ratio = getContrastRatio(
-      colorPalette.dark.bg,
-      colorPalette.dark.fg,
-    );
+    const ratio = getContrastRatio(colorPalette.dark.bg, colorPalette.dark.fg);
     expect(ratio).toBeGreaterThanOrEqual(4.5);
   });
 });

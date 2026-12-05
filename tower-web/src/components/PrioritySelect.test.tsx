@@ -3,7 +3,8 @@
 // Props: {repo, issue, value: Priority, onChosen?(p)}
 // Sends set_priority command and handles optimistic updates.
 // Accessible label is "Priority for #N".
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import type { Priority } from "../types";
@@ -26,7 +27,14 @@ function setup(props: {
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  render(<PrioritySelect {...props} />);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <PrioritySelect {...props} />
+    </QueryClientProvider>,
+  );
 }
 
 test("PrioritySelect is labeled Priority for #N", () => {

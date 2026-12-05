@@ -262,10 +262,9 @@ test("a reply box belongs to one ticket: replying on one leaves the other enable
 test("clicking an option button sends an answer_option command", async () => {
   render(ui(snap([entry()])));
   await userEvent.click(
-    within(screen.getByRole("group", { name: /Beta q1/ })).getByRole(
-      "button",
-      { name: "Select this option" },
-    ),
+    within(screen.getByRole("group", { name: /Beta q1/ })).getByRole("button", {
+      name: "Select this option",
+    }),
   );
   await waitFor(() => expect(commandsPosted()).toHaveLength(1));
   expect(commandsPosted()[0]).toEqual({
@@ -594,10 +593,21 @@ test("every entry is a row, beyond the top tickets, and there is no counts block
     ),
   );
   for (const e of all) {
-    expect(screen.getByTestId(`ticket-${e.repo}-${e.issue}`)).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`ticket-${e.repo}-${e.issue}`),
+    ).toBeInTheDocument();
   }
   expect(screen.queryByTestId("needs-rest")).toBeNull();
 });
+
+// The row's header toggle: the one button with aria-expanded and aria-controls.
+function rowToggle(row: HTMLElement): HTMLElement {
+  const t = row.querySelector<HTMLElement>(
+    "button[aria-expanded][aria-controls]",
+  );
+  if (!t) throw new Error("row has no header toggle");
+  return t;
+}
 
 // Test 29: First row starts expanded, others collapsed
 test("only the first row toggle has aria-expanded true, others are false", () => {
@@ -615,8 +625,8 @@ test("only the first row toggle has aria-expanded true, others are false", () =>
   );
   const row1 = screen.getByTestId("ticket-alpha-1");
   const row2 = screen.getByTestId("ticket-alpha-2");
-  const toggle1 = within(row1).getByRole("button", { name: /aria-expanded/ });
-  const toggle2 = within(row2).getByRole("button", { name: /aria-expanded/ });
+  const toggle1 = rowToggle(row1);
+  const toggle2 = rowToggle(row2);
   expect(toggle1).toHaveAttribute("aria-expanded", "true");
   expect(toggle2).toHaveAttribute("aria-expanded", "false");
 });
@@ -632,8 +642,9 @@ test("pressing Enter on a collapsed row toggle expands it", async () => {
     ),
   );
   const row2 = screen.getByTestId("ticket-alpha-2");
-  const toggle = within(row2).getByRole("button");
-  await userEvent.type(toggle, "{Enter}");
+  const toggle = rowToggle(row2);
+  toggle.focus();
+  await userEvent.keyboard("{Enter}");
   expect(toggle).toHaveAttribute("aria-expanded", "true");
 });
 
@@ -647,8 +658,9 @@ test("pressing Space on an expanded row toggle collapses it", async () => {
     ),
   );
   const row = screen.getByTestId("ticket-alpha-1");
-  const toggle = within(row).getByRole("button");
-  await userEvent.type(toggle, "{Space}");
+  const toggle = rowToggle(row);
+  toggle.focus();
+  await userEvent.keyboard(" ");
   expect(toggle).toHaveAttribute("aria-expanded", "false");
 });
 
@@ -663,7 +675,7 @@ test("clicking PrioritySelect does not toggle the row", async () => {
     ),
   );
   const row2 = screen.getByTestId("ticket-alpha-2");
-  const toggle = within(row2).getByRole("button");
+  const toggle = rowToggle(row2);
   expect(toggle).toHaveAttribute("aria-expanded", "false");
   const prioritySelect = within(row2).getByRole("combobox", {
     name: /Priority/i,
@@ -682,9 +694,12 @@ test("the repo pill is not in the tab order", () => {
     ),
   );
   const row = screen.getByTestId("ticket-alpha-1");
-  const pill = within(row).getByText("alpha");
-  expect(pill).toHaveAttribute("role", "img");
+  const pill = within(row).getByTestId("repo-pill-alpha");
+  expect(pill).toHaveTextContent("alpha");
   expect(pill.tagName).not.toBe("BUTTON");
+  expect(pill.tagName).not.toBe("A");
+  expect(pill).not.toHaveAttribute("tabindex");
+  expect(within(pill).queryByRole("button")).toBeNull();
 });
 
 // Test 32: Copy button label
@@ -707,13 +722,11 @@ test("copy button is named Copy command to open this flow in Claude", () => {
       },
     ],
   } as unknown as Snapshot["flows"];
-  render(
-    ui(
-      snap([entry()], { flows }),
-    ),
-  );
+  render(ui(snap([entry()], { flows })));
   expect(
-    screen.getByRole("button", { name: /Copy command to open this flow in Claude/ }),
+    screen.getByRole("button", {
+      name: /Copy command to open this flow in Claude/,
+    }),
   ).toBeInTheDocument();
 });
 
@@ -757,7 +770,7 @@ test("when repo_meta has no issue_url_base, header shows plain text #N", () => {
 // Test 34: Draft survival on collapse
 test("collapsing a row with a typed reply draft and expanding it keeps the draft text", async () => {
   const entries = [entry({ issue: 1 })];
-  const { rerender } = render(
+  render(
     ui(
       snap(entries, {
         needs: { top: entries, rest: {}, entries },
@@ -767,7 +780,7 @@ test("collapsing a row with a typed reply draft and expanding it keeps the draft
   const row = screen.getByTestId("ticket-alpha-1");
   const textbox = within(row).getByRole("textbox", { name: /reply/i });
   await userEvent.type(textbox, "my draft text");
-  const toggle = within(row).getByRole("button");
+  const toggle = rowToggle(row);
   await userEvent.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "false");
   await userEvent.click(toggle);
@@ -778,29 +791,23 @@ test("collapsing a row with a typed reply draft and expanding it keeps the draft
 
 // Test 35: Sticky order and Re-sort button
 test("when server order differs from sticky order, Re-sort button appears", async () => {
-  const snap1 = snap(
-    [entry({ issue: 1 }), entry({ issue: 2 })],
-    {
-      needs: {
-        top: [entry({ issue: 1 }), entry({ issue: 2 })],
-        rest: {},
-        entries: [entry({ issue: 1 }), entry({ issue: 2 })],
-      },
-    } as Partial<Snapshot>,
-  );
+  const snap1 = snap([entry({ issue: 1 }), entry({ issue: 2 })], {
+    needs: {
+      top: [entry({ issue: 1 }), entry({ issue: 2 })],
+      rest: {},
+      entries: [entry({ issue: 1 }), entry({ issue: 2 })],
+    },
+  } as Partial<Snapshot>);
   const { rerender } = render(ui(snap1));
   expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
   // Swap server order
-  const snap2 = snap(
-    [entry({ issue: 2 }), entry({ issue: 1 })],
-    {
-      needs: {
-        top: [entry({ issue: 2 }), entry({ issue: 1 })],
-        rest: {},
-        entries: [entry({ issue: 2 }), entry({ issue: 1 })],
-      },
-    } as Partial<Snapshot>,
-  );
+  const snap2 = snap([entry({ issue: 2 }), entry({ issue: 1 })], {
+    needs: {
+      top: [entry({ issue: 2 }), entry({ issue: 1 })],
+      rest: {},
+      entries: [entry({ issue: 2 }), entry({ issue: 1 })],
+    },
+  } as Partial<Snapshot>);
   rerender(ui(snap2));
   const resortBtn = screen.getByRole("button", { name: /Re-sort/ });
   expect(resortBtn).toBeInTheDocument();
@@ -809,50 +816,41 @@ test("when server order differs from sticky order, Re-sort button appears", asyn
 
 // Test 36: New tickets append and don't auto-expand
 test("a new ticket in a later snapshot appears last and is not expanded", async () => {
-  const snap1 = snap(
-    [entry({ issue: 1 })],
-    {
-      needs: {
-        top: [entry({ issue: 1 })],
-        rest: {},
-        entries: [entry({ issue: 1 })],
-      },
-    } as Partial<Snapshot>,
-  );
+  const snap1 = snap([entry({ issue: 1 })], {
+    needs: {
+      top: [entry({ issue: 1 })],
+      rest: {},
+      entries: [entry({ issue: 1 })],
+    },
+  } as Partial<Snapshot>);
   const { rerender } = render(ui(snap1));
   expect(screen.getByTestId("ticket-alpha-1")).toBeInTheDocument();
   expect(screen.queryByTestId("ticket-alpha-2")).toBeNull();
   // Add new ticket
-  const snap2 = snap(
-    [entry({ issue: 1 }), entry({ issue: 2 })],
-    {
-      needs: {
-        top: [entry({ issue: 1 }), entry({ issue: 2 })],
-        rest: {},
-        entries: [entry({ issue: 1 }), entry({ issue: 2 })],
-      },
-    } as Partial<Snapshot>,
-  );
+  const snap2 = snap([entry({ issue: 1 }), entry({ issue: 2 })], {
+    needs: {
+      top: [entry({ issue: 1 }), entry({ issue: 2 })],
+      rest: {},
+      entries: [entry({ issue: 1 }), entry({ issue: 2 })],
+    },
+  } as Partial<Snapshot>);
   rerender(ui(snap2));
   const rows = screen.getAllByTestId(/ticket-alpha/);
   expect(rows).toHaveLength(2);
   expect(rows[1]).toHaveAttribute("data-testid", "ticket-alpha-2");
-  const toggle = within(rows[1]).getByRole("button");
+  const toggle = rowToggle(rows[1] as HTMLElement);
   expect(toggle).toHaveAttribute("aria-expanded", "false");
 });
 
 // Test 37: Vanished row stays read-only until Re-sort (R5)
 test("a ticket missing from a later snapshot stays visible read-only with No longer waiting message", async () => {
-  const snap1 = snap(
-    [entry({ issue: 1 }), entry({ issue: 2 })],
-    {
-      needs: {
-        top: [entry({ issue: 1 }), entry({ issue: 2 })],
-        rest: {},
-        entries: [entry({ issue: 1 }), entry({ issue: 2 })],
-      },
-    } as Partial<Snapshot>,
-  );
+  const snap1 = snap([entry({ issue: 1 }), entry({ issue: 2 })], {
+    needs: {
+      top: [entry({ issue: 1 }), entry({ issue: 2 })],
+      rest: {},
+      entries: [entry({ issue: 1 }), entry({ issue: 2 })],
+    },
+  } as Partial<Snapshot>);
   const { rerender } = render(ui(snap1));
   const snap2 = snap([entry({ issue: 1 })], {
     needs: {
@@ -865,10 +863,13 @@ test("a ticket missing from a later snapshot stays visible read-only with No lon
   const row2 = screen.getByTestId("ticket-alpha-2");
   expect(row2).toBeInTheDocument();
   expect(within(row2).getByText(/No longer waiting here/)).toBeInTheDocument();
-  const selectBtn = within(row2).getByRole("button", {
+  // Row 2 is collapsed; its body stays mounted, so query hidden elements too.
+  const selectBtns = within(row2).getAllByRole("button", {
     name: "Select this option",
+    hidden: true,
   });
-  expect(selectBtn).toBeDisabled();
+  expect(selectBtns.length).toBeGreaterThan(0);
+  for (const b of selectBtns) expect(b).toBeDisabled();
 });
 
 test("Re-sort button shows count of changed items including vanished rows", async () => {
@@ -876,11 +877,7 @@ test("Re-sort button shows count of changed items including vanished rows", asyn
     [entry({ issue: 1 }), entry({ issue: 2 }), entry({ issue: 3 })],
     {
       needs: {
-        top: [
-          entry({ issue: 1 }),
-          entry({ issue: 2 }),
-          entry({ issue: 3 }),
-        ],
+        top: [entry({ issue: 1 }), entry({ issue: 2 }), entry({ issue: 3 })],
         rest: {},
         entries: [
           entry({ issue: 1 }),
@@ -921,7 +918,7 @@ test("a collapsed question row with 2 open cards shows 2 questions in tag row", 
     ),
   );
   const row1 = screen.getByTestId("ticket-alpha-1");
-  const toggle = within(row1).getByRole("button");
+  const toggle = rowToggle(row1);
   fireEvent.click(toggle);
   expect(within(row1).getByText(/2 questions/)).toBeInTheDocument();
 });
@@ -942,7 +939,7 @@ test("a merge-gate row's tag row shows merge gate", () => {
     ),
   );
   const row = screen.getByTestId("ticket-alpha-1");
-  const toggle = within(row).getByRole("button");
+  const toggle = rowToggle(row);
   fireEvent.click(toggle);
   expect(within(row).getByText(/merge gate/)).toBeInTheDocument();
 });

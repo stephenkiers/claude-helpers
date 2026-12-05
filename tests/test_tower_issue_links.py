@@ -138,4 +138,4 @@ h.test_result("issue_url_base makes no subprocess calls", call_count[0] == 0, ca
 
 subprocess.run = original_run
 
-h.print_report()
+h.summarize_and_exit()

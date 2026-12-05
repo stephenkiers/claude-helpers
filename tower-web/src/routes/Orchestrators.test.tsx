@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Snapshot } from "../types";
 import { Orchestrators } from "./Orchestrators";
@@ -317,7 +323,10 @@ test("repo card has radiogroup with 8 color radios and no colour option", async 
   });
   expect(alphaPicker).toBeInTheDocument();
   const radios = within(alphaPicker).getAllByRole("radio");
-  expect(radios).toHaveLength(9); // 8 colors + "No colour"
+  expect(radios).toHaveLength(8); // the plan's 8 swatches; "No colour" is a separate control
+  expect(
+    screen.getAllByRole("button", { name: "No colour" }).length,
+  ).toBeGreaterThan(0);
 });
 
 test("choosing yellow posts color parameter", async () => {
@@ -326,7 +335,9 @@ test("choosing yellow posts color parameter", async () => {
   const alphaPicker = screen.getByRole("radiogroup", {
     name: /Colour for alpha/i,
   });
-  const yellowRadio = within(alphaPicker).getByRole("radio", { name: /yellow/ });
+  const yellowRadio = within(alphaPicker).getByRole("radio", {
+    name: /yellow/,
+  });
   fireEvent.click(yellowRadio);
   await waitFor(() => {
     expect(posts("/api/view")).toContainEqual({
@@ -345,7 +356,9 @@ test("400 response shows inline error on color picker", async () => {
   });
   const redRadio = within(alphaPicker).getByRole("radio", { name: /red/ });
   fireEvent.click(redRadio);
+  // The error renders inline in the same repo card, just below the picker.
+  const repoCard = alphaPicker.closest("section") as HTMLElement;
   await waitFor(() => {
-    expect(within(alphaPicker).getByText(/bad color/)).toBeInTheDocument();
+    expect(within(repoCard).getByRole("alert")).toHaveTextContent(/bad color/);
   });
 });

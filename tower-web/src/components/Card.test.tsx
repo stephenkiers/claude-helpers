@@ -208,6 +208,10 @@ test("card shows context, then impact line headed Why it matters, then decision,
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(
+    impactText.compareDocumentPosition(decision) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
     decision.compareDocumentPosition(alpha) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
 });
@@ -247,21 +251,13 @@ test("impact line with only outcome shows from what you get label", () => {
 });
 
 test("Hard to undo shows only when reversible is false", () => {
-  render(
-    <Card
-      card={{ ...base, reversible: false }}
-      onAnswer={() => {}}
-    />,
-  );
+  render(<Card card={{ ...base, reversible: false }} onAnswer={() => {}} />);
   expect(screen.getByText(/Hard to undo/)).toBeInTheDocument();
 });
 
 test("reversible true or absent shows no Hard to undo", () => {
   const { rerender } = render(
-    <Card
-      card={{ ...base, reversible: true }}
-      onAnswer={() => {}}
-    />,
+    <Card card={{ ...base, reversible: true }} onAnswer={() => {}} />,
   );
   expect(screen.queryByText(/Hard to undo/)).toBeNull();
   rerender(<Card card={base} onAnswer={() => {}} />);
@@ -271,7 +267,8 @@ test("reversible true or absent shows no Hard to undo", () => {
 test("unenriched card shows muted line Similar past decisions are loaded for the first 3 tickets only", () => {
   render(
     <Card
-      card={{ ...base, enriched: false, similar: [] }}
+      card={{ ...base, similar: [] }}
+      enriched={false}
       onAnswer={() => {}}
     />,
   );

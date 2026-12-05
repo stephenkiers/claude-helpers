@@ -573,4 +573,52 @@ view_in_snapshot = snap_data.get("view", {}).get("repos", {}).get("gamma", {})
 h.test_result("unknown color is stripped from Snapshot.view as well",
               "color" not in view_in_snapshot or view_in_snapshot.get("color") is None)
 
+# ---- needs.entries enrichment cap (plan tests 7 and 8) ----------------------------------------
+(TOWER / "view.json").write_text(json.dumps({"repos": {}}))
+for n in range(1, 5):
+    f = make_flow("delta", n, "Delta waiting %d" % n, "plan", "waiting_human")
+    add_open_batch(f, ["d%d" % n])
+    tickets.add("delta", n, title="Delta waiting %d" % n, priority="urgent")
+make_flow("delta", 5, "Delta gate", "merge_gate", "merge_gate")
+similar_calls: List[str] = []
+head_calls: List[Any] = []
+real_similar = tower_server.precedents.similar
+real_head_of = app._head_of
+
+
+def spy_similar(repo: str, card: Dict[str, Any], **kw: Any) -> Any:
+    similar_calls.append(str(card.get("id")))
+    return real_similar(repo, card, **kw)
+
+
+def spy_head_of(repo: str, flow: Any, *a: Any) -> Any:
+    head_calls.append((repo, flow))
+    return real_head_of(repo, flow, *a)
+
+
+tower_server.precedents.similar = spy_similar  # type: ignore[assignment]
+app._head_of = spy_head_of  # type: ignore[method-assign]
+try:
+    snap_data = js(call("GET", "/api/snapshot")[2]) or {}
+finally:
+    tower_server.precedents.similar = real_similar  # type: ignore[assignment]
+    app._head_of = real_head_of  # type: ignore[method-assign]
+entries = (snap_data.get("needs") or {}).get("entries") or []
+top = (snap_data.get("needs") or {}).get("top") or []
+h.test_result("needs.entries carries every waiting ticket, top keeps 3",
+              sum(1 for e in entries if e.get("repo") == "delta") == 5 and len(entries) > 5 and len(top) == 3,
+              "entries=%d top=%d" % (len(entries), len(top)))
+h.test_result("the first 3 entries are enriched and the rest are not",
+              [e.get("enriched") for e in entries] == [True] * 3 + [False] * (len(entries) - 3),
+              str([e.get("enriched") for e in entries]))
+h.test_result("unenriched entries' cards carry similar == []",
+              all(c.get("similar") == [] for e in entries[3:] for c in e.get("cards") or []))
+h.test_result("top and the first 3 entries agree", top == entries[:3])
+h.test_result("precedents.similar runs only for cards of the first 3 entries",
+              sorted(similar_calls) == ["d1", "d2", "d3"], str(similar_calls))
+gate_positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge_gate"]
+h.test_result("merge gates sit at position 4 or later in this fixture",
+              bool(gate_positions) and min(gate_positions) >= 3, str(gate_positions))
+h.test_result("_head_of is never called for a merge gate past the top 3", head_calls == [], str(head_calls))
+
 h.summarize_and_exit()

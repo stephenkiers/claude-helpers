@@ -10,7 +10,7 @@
 //   Others are everyone else.
 //   Unknown or malformed shapes are ignored and never throw.
 import { expect, test } from "vitest";
-import type { QuestionCard } from "../types";
+import type { Expert, QuestionCard } from "../types";
 import { partition, pickImpact } from "./cardView";
 
 const baseCard: QuestionCard = {
@@ -71,7 +71,14 @@ test("partition identifies supporters and opposers correctly", () => {
   const card = {
     ...baseCard,
     experts: [
-      { who: "A", favours: "a", why: "", reply: undefined, was: undefined, absent_reason: undefined },
+      {
+        who: "A",
+        favours: "a",
+        why: "",
+        reply: undefined,
+        was: undefined,
+        absent_reason: undefined,
+      },
       {
         who: "B",
         favours: "b",
@@ -93,14 +100,12 @@ test("partition identifies supporters and opposers correctly", () => {
   };
   const result = partition(card, { id: "a", label: "A", consequence: "" });
   expect(result.supporters).toHaveLength(1);
-  expect(result.supporters[0].who).toBe("A");
+  expect(result.supporters[0]?.expert.who).toBe("A");
   expect(result.opposers).toHaveLength(1);
-  expect(result.opposers[0]).toEqual({
-    who: "B",
-    reason: "too slow",
-  });
+  expect(result.opposers[0]?.expert.who).toBe("B");
+  expect(result.opposers[0]?.problem).toBe("too slow");
   expect(result.others).toHaveLength(1);
-  expect(result.others[0].who).toBe("C");
+  expect(result.others[0]?.who).toBe("C");
 });
 
 // Test 20: Defensive parsing
@@ -108,7 +113,14 @@ test("partition handles missing criticisms gracefully", () => {
   const card = {
     ...baseCard,
     experts: [
-      { who: "A", favours: "a", why: "", reply: undefined, was: undefined, absent_reason: undefined },
+      {
+        who: "A",
+        favours: "a",
+        why: "",
+        reply: undefined,
+        was: undefined,
+        absent_reason: undefined,
+      },
     ],
   };
   const result = partition(card, { id: "b", label: "B", consequence: "" });
@@ -125,14 +137,16 @@ test("partition handles criticisms as non-array without throwing", () => {
         who: "A",
         favours: "a",
         why: "",
-        criticisms: "not-an-array" as unknown,
+        criticisms: "not-an-array" as unknown as Expert["criticisms"],
         reply: undefined,
         was: undefined,
         absent_reason: undefined,
       },
     ],
   };
-  expect(() => partition(card, { id: "b", label: "B", consequence: "" })).not.toThrow();
+  expect(() =>
+    partition(card, { id: "b", label: "B", consequence: "" }),
+  ).not.toThrow();
 });
 
 test("partition handles entries missing option field without throwing", () => {
@@ -143,14 +157,18 @@ test("partition handles entries missing option field without throwing", () => {
         who: "A",
         favours: "a",
         why: "",
-        criticisms: [{ problem: "too slow" }] as unknown,
+        criticisms: [
+          { problem: "too slow" },
+        ] as unknown as Expert["criticisms"],
         reply: undefined,
         was: undefined,
         absent_reason: undefined,
       },
     ],
   };
-  expect(() => partition(card, { id: "b", label: "B", consequence: "" })).not.toThrow();
+  expect(() =>
+    partition(card, { id: "b", label: "B", consequence: "" }),
+  ).not.toThrow();
   const result = partition(card, { id: "b", label: "B", consequence: "" });
   expect(result.opposers).toHaveLength(0);
 });

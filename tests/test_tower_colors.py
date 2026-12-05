@@ -50,4 +50,4 @@ h.test_result("valid_color('Red') returns None (case-sensitive)", valid_color("R
 h.test_result("every name in VIEW_COLORS is a string", all(isinstance(c, str) for c in VIEW_COLORS))
 h.test_result("VIEW_COLORS names are unique", len(VIEW_COLORS) == len(set(VIEW_COLORS)))
 
-h.print_report()
+h.summarize_and_exit()
