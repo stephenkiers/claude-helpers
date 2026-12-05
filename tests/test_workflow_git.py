@@ -366,7 +366,9 @@ if __name__ == "__main__":
         )
         h.test_result(
             "record_base_verified uppercase sha writes no uppercase marker file",
-            not (state_dir / "base-verified" / upper_sha).exists()
+            # Compare directory entry names: macOS file systems are usually case-insensitive,
+            # so a path check for the uppercase name would find the lowercase file.
+            sorted(p.name for p in (state_dir / "base-verified").iterdir()) == [lower_sha]
         )
 
     with mock.patch("workflow.mutations.check_mutation_allowed", return_value=(True, None)), \
