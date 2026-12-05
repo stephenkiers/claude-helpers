@@ -14,6 +14,7 @@ Nothing here writes a record under .claude/check-records (#596 W5).
 import argparse
 import ast
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -289,6 +290,19 @@ def _is_clean(worktree: Path) -> bool:
     return proc.returncode == 0 and proc.stdout == ""
 
 
+def run_digest(worktree: Path, plan: checks.CheckRunPlan) -> Optional[str]:
+    """
+    The digest an optimistic run is bound to: tree, resolved command and source, timeout and toolchain.
+    Unlike plan.digest it does not need a resolvable base (origin default branch), which a changed-file
+    hash requires; the tree already pins the content. None when the tree or the toolchain is unavailable.
+    """
+    toolchain = checks.toolchain_digest(worktree)
+    if not plan.tree or toolchain is None:
+        return None
+    canonical = json.dumps([plan.tree, plan.command, plan.source, plan.timeout_secs, toolchain])
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def _verdict_for(state: Optional[OptimisticState], result: Optional[OptimisticResult]) -> Verdict:
     if state is None:
         return decide_accept(None, result, False, None, None, False)
@@ -296,7 +310,7 @@ def _verdict_for(state: Optional[OptimisticState], result: Optional[OptimisticRe
     pinned = Path(state["pinned_worktree"])
     current_tree = checks.worktree_tree(ticket)
     plan = checks.plan_check_run(ticket, "minimum", Path(state["main_worktree"]))
-    current_digest = plan.digest if isinstance(plan, checks.CheckRunPlan) else None
+    current_digest = run_digest(ticket, plan) if isinstance(plan, checks.CheckRunPlan) else None
     clean = _is_clean(ticket) and _is_clean(pinned)
     live = is_alive(state["pgid"], state["pid_start"])
     return decide_accept(state, result, live, current_tree, current_digest, clean)
@@ -429,7 +443,7 @@ def _start_refusal(ticket: Path, main_worktree: Path) -> Tuple[Optional[str], Op
     plan = checks.plan_check_run(ticket, "minimum", main_worktree)
     if not isinstance(plan, checks.CheckRunPlan) or not plan.command or plan.source == checks.OPT_OUT_SOURCE:
         return "no-command", None
-    if plan.digest is None:
+    if run_digest(ticket, plan) is None:
         return "no-key", None
     head_tree = _git(ticket, ["rev-parse", "HEAD^{tree}"])
     if head_tree is None or checks.worktree_tree(ticket) != head_tree:
@@ -475,7 +489,7 @@ def start(scratch: Path, ticket: Path, main_worktree: Path) -> int:
             state: OptimisticState = {
                 "version": STATE_VERSION, "status": "running", "ticket_worktree": str(ticket),
                 "main_worktree": str(main_worktree), "pinned_worktree": str(pinned), "head": head,
-                "tree": checks.worktree_tree(ticket) or "", "digest": plan.digest or "",
+                "tree": checks.worktree_tree(ticket) or "", "digest": run_digest(ticket, plan) or "",
                 "command": plan.command, "timeout_secs": plan.timeout_secs, "pgid": proc.pid,
                 "pid_start": pid_start, "started_at": time.time(),
             }
@@ -562,7 +576,10 @@ def _run(state_dir: Path) -> int:
             if install_exit not in INSTALL_OK_CODES:
                 return 0
             plan = checks.plan_check_run(pinned, "minimum", main_worktree)
-            if not isinstance(plan, checks.CheckRunPlan) or plan.digest != state["digest"]:
+            # The pinned worktree has its own deps stamp, so the toolchain part of the digest is not
+            # compared here; accept compares the full digest against the ticket worktree.
+            if (not isinstance(plan, checks.CheckRunPlan) or plan.tree != state["tree"]
+                    or plan.command != state["command"]):
                 return 0
             env = checks.check_env(plan.base, plan.changed, _child_env(held))
             changed_file = env.get("CHECK_CHANGED_FILES")
