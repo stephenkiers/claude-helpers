@@ -1973,10 +1973,11 @@ and the plan. Record the classification for the final summary, and record it in 
 
 First, resolve the pre-warm against the post-gate HEAD, in its own Bash call:
 ```bash
+rm -f "<SCRATCH_PATH>/prewarm-resolved.json"  # a payload left by a resumed run must never be read
 POST_GATE_SHA=$(git rev-parse HEAD)
-python3 "$HOME/.claude/scripts/implement-prewarm.py" resolve --repo "<TICKET_WT_PATH>" --scratch "<SCRATCH_PATH>" --run-key "<RUN_KEY>" --start-sha "<START_SHA>" --plan "<PLAN_PATH>" --units-json "<RECORD_DIR>/units.json" --post-gate-sha "$POST_GATE_SHA" > "<SCRATCH_PATH>/prewarm-resolved.json"
+python3 "$HOME/.claude/scripts/implement-prewarm.py" resolve --repo "<TICKET_WT_PATH>" --scratch "<SCRATCH_PATH>" --run-key "<RUN_KEY>" --start-sha "<START_SHA>" --plan "<PLAN_PATH>" --units-json "<RECORD_DIR>/units.json" --post-gate-sha "$POST_GATE_SHA" > "<SCRATCH_PATH>/prewarm-resolved.json" || rm -f "<SCRATCH_PATH>/prewarm-resolved.json"
 ```
-The resolver prints `PREWARM: <hit|miss-sha|miss-key|miss-invalid|miss-absent>` on stderr; a `PREWARM: miss-*` line is normal and not an error. When `round_sizing.forced_class` in `prewarm-resolved.json` is non-null, use it as the class. Otherwise classify mechanical / test-only / full from `round_sizing.changed_paths`, `test_paths` and `non_test_paths` instead of re-running the diff. On exit 2 (invalid post-gate SHA or failed recompute), fall back to today's manual classification from the diff and the plan.
+The resolver prints `PREWARM: <hit|miss-sha|miss-key|miss-invalid|miss-absent>` on stderr; a `PREWARM: miss-*` line is normal and not an error. When `round_sizing.forced_class` in `prewarm-resolved.json` is non-null, use it as the class. Otherwise classify mechanical / test-only / full from `round_sizing.changed_paths`, `test_paths` and `non_test_paths` instead of re-running the diff. On any non-zero exit (exit 2: invalid post-gate SHA or failed recompute), the resolver's file has been deleted; fall back to today's manual classification from the diff and the plan.
 
 Then record the classification:
 ```bash
@@ -2045,7 +2046,7 @@ git rev-parse HEAD  # store as ROUND2_START_SHA
 git rev-parse HEAD > "<SCRATCH_PATH>/round2-start-sha.txt"  # resume reads the same value back
 IMPL_FILES=$(git diff --name-only "$START_SHA"..HEAD)  # round-1 implementation files; in a zero-unit run see the note below
 ```
-When `planned_paths` in `<SCRATCH_PATH>/prewarm-resolved.json` is non-null, `IMPL_FILES` comes from that list instead of the diff above; otherwise it is computed as shown.
+Use `planned_paths` from `<SCRATCH_PATH>/prewarm-resolved.json` as `IMPL_FILES` only when that file exists, parses as JSON, and has a non-null `planned_paths` list. In every other case (file missing, empty, unparsable, or `planned_paths` null), derive `IMPL_FILES` from the diff as computed above.
 
 In a zero-unit run the diff range is empty, so `IMPL_FILES` is not the diff: it is the target list instead (implement: the plan's Targets line; fix: the non-test anchor paths of the new-test items). The same list feeds every consumer below: the spec-blind author's "DO NOT read" list; the Part C spec-blind overlap check, reference check and mutation-smoke file choice; the Round 3 adversary and the duplication/doc-drift sweeps; and `python3 "$HOME/.claude/scripts/test-cleanup-check.py" --impl-files`.
 
