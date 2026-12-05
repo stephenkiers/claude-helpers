@@ -182,7 +182,7 @@ def _refused_by_behind_base(repo: Path, fetch_err: Any, is_ancestor: Any) -> Tup
     return result, gate, gh
 
 
-@case("T19 a failed base fetch is refused with the could-not-fetch message and no check runs")
+@case("T19c a failed base fetch is refused with the could-not-fetch message and no check runs")
 def _t19c() -> None:
     repo = make_repo()
     result, gate, gh = _refused_by_behind_base(repo, "network down", {"return_value": True})
@@ -193,7 +193,7 @@ def _t19c() -> None:
     assert line_is_free(merge_line.state_dir_for(repo))
 
 
-@case("T19 an ancestry compare error is refused with the could-not-compare message and no check runs")
+@case("T19d an ancestry compare error is refused with the could-not-compare message and no check runs")
 def _t19d() -> None:
     repo = make_repo()
     result, gate, gh = _refused_by_behind_base(repo, None, {"side_effect": RuntimeError("boom")})
@@ -204,7 +204,7 @@ def _t19d() -> None:
     assert line_is_free(merge_line.state_dir_for(repo))
 
 
-@case("T19 a branch that is not based on origin/<base> is refused with the behind message and no check runs")
+@case("T19e a branch that is not based on origin/<base> is refused with the behind message and no check runs")
 def _t19e() -> None:
     repo = make_repo()
     result, gate, gh = _refused_by_behind_base(repo, None, {"return_value": False})
