@@ -235,14 +235,17 @@ resumed once to supply it):
   without one is still shown. A reader that needs one line (`questions.card_impact`) falls back to the
   card's `risk`, then its `outcome`, and labels which one it used.
 - **What you get under the recommendation:** the short summary a reader needs first, before the options.
-- **What changes under each option:** what changes in the app or codebase under each option, what it costs, and whether it
-  can be undone later.
+- **What changes under each option:** each option may carry `impact`, one line in business terms on what the human
+  gets or risks under that option, shown before what changes. What changes in the app or codebase under each option,
+  what it costs, and whether it can be undone later. `consequence` stays literal about what the driver will do.
 - **What the experts think:** opens with a post-round summary (who moved, who still dissents, and the
   open point). Then each expert's argument for the option it favours, its criticisms of each option it
   rejected (what goes wrong under that option), and, after the rebuttal round, its reply to the strongest
   opposing point and whether it held or moved. Dissent stays visible rather than averaged away.
 - **What we decided before:** principles that bear on it and earlier human answers on the same theme,
-  each with its date, ticket, and the reason given then. Shown as context; never pre-selected.
+  each with its date, ticket, and the reason given then. Shown as context; never pre-selected. Identical earlier
+  answers show as one line with a count. Duplicates are collapsed before the five-row cap, so the cap shows
+  distinct reasons.
 - **Recommendation**, and what happens to the rest of the flow while this waits. It carries `why_this`
   (the reason for the choice), `relied_on` (which expert arguments and criticisms decided it), the
   accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
@@ -254,6 +257,18 @@ rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert vie
 (section 7.2, step 4a): a view with its own argument and criticisms, or a typed `no_stance` view that says why the
 expert gave no stance. The card says how many experts answered, shows a `needs_human` reason as a line, and, where
 no live stance favours the recommendation, says so.
+
+Review cards also carry `recommendation_reason`, the reason for the recommendation, including the strongest
+dissent. If the model gives none, the driver fills one in. Review cards always show a dissent line. When no
+expert disagreed, it reads "No expert disagreed with this."
+
+**Merged cards.** Review cards that raise the same gap become one card. The card has `covers`, the list of
+findings it covers, each with its id, lens and title. One answer applies to all of them. Replying `split` (free
+text, or `<card id>: split`) re-asks each covered finding as its own card. A merged card is never auto-answered,
+not by a principle, an epic ruling or a driver default. Each covered finding still has its own row in the
+decision ledger, but `overrule` acts on the card's row only, a documented limit. A risk paragraph shared by two
+or more cards in one batch is shown once at the top of the batch file, and each of those cards says so in a
+line.
 
 Questions are batched per stage: one batch after planning, one after review, and more only if fixing
 raises something new.
@@ -505,6 +520,10 @@ relies on the judge's own `edit_weakens` self-report.
    view; a card on which no expert gave a usable stance keeps the views it would have with the flag off, and
    the fallback is journaled. A panel against the recommendation is flagged on the card and in the journal.
    There is no rebuttal round in review.
+4c. **Merge cards.** After triage, overlapping *needs you* cards are merged. A small matcher call proposes
+   groups of finding ids. The driver accepts a group only when every member has the same kind, option ids,
+   recommended option and file set. CRITICAL and security findings are never merged. The round records
+   `cards_before_merge` and `cards_after_merge`. See "Merged cards" in section 6.
 
 ### 7.6 Fix
 

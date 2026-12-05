@@ -47,6 +47,12 @@ MAX_PARALLEL = 4
 NEVER_BY_PRINCIPLE = ("risk", "purpose")
 # Keys only the driver sets on a question (never taken from model output); see strip_driver_fields.
 DRIVER_OWNED_FIELDS = ("must_ask", "panel")
+# The review step adds this option to a merged card (one covering several findings). Choosing it re-asks the
+# covered findings one by one; it is not a decision and is never written to the principles ledger.
+SPLIT_OPTION = "split"
+# "What we decided before": fetch this many rows, collapse identical ones with a count, then show this many.
+PRIOR_SHOWN = 5
+PRIOR_FETCH = 50
 FACT_TOOLS = ("Read", "Grep", "Glob")
 
 Repair = Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
@@ -431,6 +437,31 @@ def _reasoning(question: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "accepted_costs": [str(c) for c in rr.get("accepted_costs") or []],
             "dissent": str(rr.get("dissent") or ""), "would_change_if": str(rr.get("would_change_if") or "")}
 
+def is_merged(card: Mapping[str, Any]) -> bool:
+    """True for a question or card that covers more than one finding (set by the review step)."""
+    covers = card.get("covers")
+    return isinstance(covers, list) and sum(1 for c in covers if isinstance(c, dict)) > 1
+
+
+def _collapse_prior(rows: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """Rows (newest first) with the same issue, answer, reason and source become one row with a `count` and the
+    oldest date as `first_date`. The result keeps first-seen order and is cut to `limit` after collapsing."""
+    out: List[Dict[str, Any]] = []
+    index: Dict[Tuple[Any, str, str, str], int] = {}
+    for row in rows:
+        key = (row.get("issue"), " ".join(str(row.get("answer_text") or "").split()).lower(),
+               " ".join(str(row.get("reason") or "").split()).lower(), str(row.get("source") or ""))
+        at = index.get(key)
+        if at is None:
+            index[key] = len(out)
+            out.append(dict(row))
+        else:
+            # A row seen once keeps today's shape; `count` and `first_date` appear only on a collapsed row.
+            out[at]["count"] = int(out[at].get("count") or 1) + 1
+            out[at]["first_date"] = row.get("date")
+    return out[:limit]
+
+
 def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
                bearing: Optional[List[Dict[str, str]]] = None,
                revisit: Optional[Dict[str, str]] = None,
@@ -450,12 +481,12 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
             experts.append(entry)
     if not experts:
         experts = [{"who": "%s step" % stage, "favours": recommended, "why": context}]
-    prior = [
+    prior = _collapse_prior([
         {"date": str(row.get("ts") or "")[:10], "issue": row.get("issue"),
          "answer_text": str(row.get("answer_text") or ""), "reason": str(row.get("reason") or ""),
          "source": str(row.get("source") or "")}
-        for row in principles.prior_decisions(ctx.repo, themes, 5)
-    ]
+        for row in principles.prior_decisions(ctx.repo, themes, PRIOR_FETCH)
+    ], PRIOR_SHOWN)
     return {
         "id": str(question.get("id") or ""),
         "stage": stage,
@@ -473,6 +504,8 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "risk": str(question.get("risk") or ""),
         "outcome": str(question.get("outcome") or ""),
         "impact": str(question.get("impact") or ""),
+        "covers": [{"finding_id": str(c.get("finding_id") or ""), "title": str(c.get("title") or ""),
+                    "lens": str(c.get("lens") or "")} for c in _dicts(question.get("covers"))],
         "open_point": str(question.get("open_point") or ""),
         "panel": bool(question.get("panel")),
         "reasoning": _reasoning(question),
@@ -519,6 +552,8 @@ def _card_option(o: Dict[str, Any]) -> Dict[str, Any]:
                            "consequence": str(o.get("consequence") or "")}
     if o.get("needs_text"):
         opt["needs_text"] = True
+    if _filled(o.get("impact")):
+        opt["impact"] = str(o["impact"]).strip()
     return opt
 
 
@@ -1245,7 +1280,7 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
     """Who answers this question. Last of all, a question bound for the human is checked against the
     answers they have already given in the same fleet (docs/v3/EPIC.md)."""
     out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
-    if out.answer is None:
+    if out.answer is None and not is_merged(out.question):
         out.answer, out.earlier, out.epic_checked = _epic().consult(ctx, out.question)
     return out
 
@@ -1265,6 +1300,9 @@ def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Princ
         q["kind"] = kind
         if not str(q.get("risk") or "").strip():
             q["risk"] = "This question is about a protected path (%s); only you can allow a change there." % ", ".join(named)
+    if is_merged(q):
+        # One answer for several findings is never given for the human, by a principle, a settle or _assume.
+        return out
     if kind == "fact":
         # Never a principle's or _assume's: a fact the scout cannot find is a proposal card at every trust level.
         return _fact_or_propose(ctx, stage, q, sources, cache, propose)
@@ -1349,7 +1387,8 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
 
 def _record(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, batch_id: str = "") -> None:
     record.write_decision(ctx.flow, card, answer, stage, batch_id)
-    principles.append_decision(ctx.repo, _decision_row(ctx, stage, card, answer))
+    if not (answer.option_id == SPLIT_OPTION and is_merged(card)):
+        principles.append_decision(ctx.repo, _decision_row(ctx, stage, card, answer))
 
 
 def _by_who(answer: Answer) -> str:
@@ -1620,14 +1659,24 @@ def _absent_plain(code: str) -> str:
     return absent_text(str(code or "").strip())
 
 
-def _render_card(card: Dict[str, Any]) -> List[str]:
+def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) -> List[str]:
     lines: List[str] = []
     ticket = card.get("ticket") or {}
     kind = str(card.get("kind") or "")
     if kind == "risk":
-        lines += ["## [%s] RISK" % card["id"], "", "**Risk:** %s" % card.get("risk", ""), ""]
+        risk_text = str(card.get("risk", ""))
+        if shared_risks and risk_text.strip() in shared_risks:
+            risk_text = "same as the shared risk at the top of this page."
+        lines += ["## [%s] RISK" % card["id"], "", "**Risk:** %s" % risk_text, ""]
     else:
         lines += ["## [%s] %s" % (card["id"], kind), ""]
+    if is_merged(card):
+        covers = [c for c in _dicts(card.get("covers"))]
+        lines += ["**Covers %d findings:**" % len(covers)]
+        for c in covers:
+            lines.append("- %s (%s): %s" % (c.get("finding_id"), c.get("lens"), c.get("title")))
+        lines += ["", "Your answer applies to all %d findings. Answer `split` to be asked about each one separately."
+                  % len(covers), ""]
     lines += ["**Ticket:** #%s %s. %s (stage: %s)" % (ticket.get("issue"), ticket.get("title", ""),
                                                      ticket.get("purpose", ""), ticket.get("stage", "")), ""]
     lines += ["**Decision:** %s" % card.get("decision", ""), ""]
@@ -1666,7 +1715,12 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         lines += ["%s: %s" % (marker_text, option_label), ""]
     lines += ["**What changes under each option:**"]
     for opt in card.get("options") or []:
-        lines.append("- `%s` %s: %s" % (opt.get("id"), opt.get("label"), opt.get("consequence")))
+        if _filled(opt.get("impact")):
+            lines += ["- `%s` %s" % (opt.get("id"), opt.get("label")),
+                      "  - What you get or risk: %s" % opt["impact"],
+                      "  - What changes: %s" % opt.get("consequence")]
+        else:
+            lines.append("- `%s` %s: %s" % (opt.get("id"), opt.get("label"), opt.get("consequence")))
     lines.append("- Reversible later: %s" % ("yes" if card.get("reversible") else "no"))
     lines += ["", "**What the experts think:**"]
     experts = [e for e in card.get("experts") or [] if isinstance(e, dict)]
@@ -1707,8 +1761,11 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
     for p in items:
         lines.append("- Principle %s (%s): %s" % (p.get("id"), p.get("title"), p.get("statement")))
     for d in prior:
-        lines.append("- %s, #%s: \"%s\" (%s). %s" % (d.get("date"), d.get("issue"), d.get("answer_text"),
-                                                    source_label(str(d.get("source") or "")), d.get("reason")))
+        times = ""
+        if int(d.get("count") or 1) > 1:
+            times = " (decided this way %d times, latest %s)" % (int(d["count"]), d.get("date"))
+        lines.append("- %s, #%s: \"%s\" (%s). %s%s" % (d.get("date"), d.get("issue"), d.get("answer_text"),
+                                                      source_label(str(d.get("source") or "")), d.get("reason"), times))
     if not items and not prior:
         lines.append("- Nothing relevant on record.")
     revisit = card.get("revisit")
@@ -1729,6 +1786,8 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
             lines.append("- Accepted cost: %s" % cost)
         if _filled(reasoning.get("dissent")):
             lines.append("- Remaining dissent and why it does not win: %s" % reasoning["dissent"])
+        elif card.get("stage") == "review":
+            lines.append("- Remaining dissent: No expert disagreed with this.")
         lines.append("- Would change if: %s" % reasoning.get("would_change_if", ""))
     else:
         lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), card.get("while_waiting", ""))]
@@ -1767,12 +1826,22 @@ def render_md(batch: Dict[str, Any]) -> str:
              "Reply in your own words, or one line per card as `<card id>: <option id>`.", ""]
     if str(batch.get("preface") or "").strip():
         lines += [str(batch["preface"]).rstrip(), "", "# The questions", ""]
+    risk_ids: Dict[str, List[str]] = {}
+    for card in cards:
+        if card.get("status") == "open" and card.get("kind") == "risk" and str(card.get("risk") or "").strip():
+            risk_ids.setdefault(str(card["risk"]).strip(), []).append(str(card.get("id") or ""))
+    shared = {text for text, ids in risk_ids.items() if len(ids) >= 2}
+    if shared:
+        lines += ["## Shared risk", ""]
+        for text, ids in risk_ids.items():
+            if text in shared:
+                lines += ["**Risk for %s:** %s" % (", ".join(ids), text), ""]
     for card in cards:
         if card.get("status") == "answered":
             ans = card.get("answer") or {}
             lines += ["## [%s] answered" % card["id"], "", "%s: %s" % (card.get("decision", ""), ans.get("text", "")), ""]
         else:
-            lines += _render_card(card)
+            lines += _render_card(card, shared)
     auto = batch.get("auto") or {}
     if auto:
         lines += ["## Settled without you", ""]
@@ -1895,6 +1964,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         if card.get("from_fact") and answer.option_id in _AMEND_OPTIONS:
             amend.append((card, answer))
         answered.append(cid)
+        if answer.option_id == SPLIT_OPTION and is_merged(card):
+            continue  # a split is not a decision, so it is not a ruling for the fleet
         try:
             _epic().note_answer(ctx, card, answer, batch_id)
         except Exception as exc:  # the answer itself is recorded; only its reuse by other tickets is lost (F16)
@@ -1987,14 +2058,16 @@ def _apply_epic_locked(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], O
             answer, note = results[cid]
             card["epic_checked"] = min(version, int(versions.get(cid) or version))
             card.pop("epic_tries", None)
-            if answer is not None:
+            if answer is not None and not is_merged(card):
                 card["status"] = "answered"
                 card["answer"] = dataclasses.asdict(answer)
                 _record(ctx, stage, card, answer, _batch_id(batch))
                 _journal_auto(ctx, card, answer)
                 answered.append(cid)
                 continue
-            card["earlier"] = dict(note) if note is not None else None
+            if answer is None:
+                card["earlier"] = dict(note) if note is not None else None
+            # A merged card is never answered by a ruling: it stays open and keeps its earlier note.
         earlier = card.get("earlier")
         if active_ids is not None and isinstance(earlier, dict) \
                 and str(earlier.get("ruling_id") or "") not in active_ids:

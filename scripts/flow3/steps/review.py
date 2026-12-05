@@ -9,7 +9,9 @@ a stop or a crash) never redoes a finished phase:
     data.review = {"rounds": [<finished round>...], "phase": <last saved phase>, "current": {...} or absent}
 
 `current` is the round in progress: {"round", "from", "to", then, as phases finish, "sweep", "findings",
-"verified", "triage", "answers_in" (answers taken), "measurements"}.
+"verified", "triage", "answers_in" (answers taken), "measurements"}. When cards were asked, `current` also holds
+"groups" (card id -> the finding ids its answer covers; a missing map means one card per finding),
+"cards_before_merge" and "cards_after_merge" (counts of cards), and "split" (merged card ids the human split).
 """
 
 import json
@@ -22,7 +24,7 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, cast
 from scripts.flow3 import config, gitops, heal, plan_interfaces, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
-from scripts.flow3.steps import common
+from scripts.flow3.steps import common, review_merge
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_PROMPT, ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode,
                                  Answer, CallSpec, FlowStop, StageResult, absent_code)
@@ -481,15 +483,27 @@ def _spec_test_items(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> None:
             "options": [
                 {"id": "fix", "label": "Let a fixer edit the test",
                  "consequence": "One fixer may edit %s for this finding only: %s A checker then reads the "
-                                "change. It can be undone by reverting the commit." % (where, _fix_text(f))},
+                                "change. It can be undone by reverting the commit." % (where, _fix_text(f)),
+                 "impact": ("You get this finding fixed in this ticket, but the test that proves the ticket "
+                            "works on its own may end up proving less.")},
                 {"id": "leave", "label": "Leave as-is",
-                 "consequence": "The test stays as written; the finding is deferred and listed at the merge gate."},
+                 "consequence": "The test stays as written; the finding is deferred and listed at the merge gate.",
+                 "impact": ("You keep that independent proof as it is, and the ticket ships with this finding "
+                            "open.")},
             ],
             "recommended": "fix", "kind": "risk", "reversible": True,
             "risk": ("The test was written before the code so that it proves the code independently. A fixer "
                      "that edits it could also make it prove less."),
             "impact": ("Yes gets the finding fixed now but loosens the independent proof that the ticket works; "
                        "no keeps that proof and ships with the finding open."),
+            "expert_views": [{"expert": str(f.get("lens")), "favours": "fix", "why": str(f.get("title"))}],
+            "recommendation_reason": {
+                "why_this": ("The finding is about the spec test itself, and only a fixer you allow can change "
+                             "it; a checker reads the edit afterwards."),
+                "relied_on": [{"expert": str(f.get("lens")), "part": "argument", "option": "fix"}],
+                "accepted_costs": ["The spec test may prove less after the edit."],
+                "dissent": "",
+                "would_change_if": "The fix would remove or loosen an assertion instead of correcting it."},
             "themes": ["review", "spec-tests"]}})
 
 
@@ -624,7 +638,11 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
     q["question"] = str(q.get("question") or "").strip() or "Fix this finding: %s?" % f.get("title")
     q["context"] = str(q.get("context") or "").strip() or (
         "A reviewer (%s) reported this in %s: %s" % (f.get("lens"), f.get("file"), f.get("detail")))
-    options = [dict(o) for o in q.get("options") or [] if isinstance(o, dict) and o.get("id")]
+    q.pop("covers", None)
+    # `split` is reserved for merged cards (#639); a model-supplied one on a single finding is dropped.
+    options = [{k: o[k] for k in ("id", "label", "consequence", "impact", "needs_text") if k in o}
+               for o in q.get("options") or []
+               if isinstance(o, dict) and o.get("id") and o.get("id") != questions.SPLIT_OPTION]
     have = {str(o["id"]) for o in options}
     if "fix" not in have:
         options.insert(0, {"id": "fix", "label": "Fix it",
@@ -635,6 +653,8 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
     for o in options:
         o["label"] = str(o.get("label") or o["id"])
         o["consequence"] = str(o.get("consequence") or "(no consequence given)")
+        if not str(o.get("impact") or "").strip():
+            o["impact"] = _fallback_impact(str(o["id"]), f)
     q["options"] = options
     ids = [str(o["id"]) for o in options]
     q["recommended"] = q.get("recommended") if q.get("recommended") in ids else "fix"
@@ -654,20 +674,57 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
     if q["kind"] == "risk" and not str(q.get("risk") or "").strip():
         q["risk"] = str(f.get("detail"))
     q.setdefault("themes", ["review"])
+    q["recommendation_reason"] = _reason(q.get("recommendation_reason"), q)
     return q
 
 
-def _ask(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc],
-         views: Optional[Dict[str, List[Doc]]] = None) -> Tuple[Dict[str, Answer], bool]:
+def _fallback_impact(option_id: str, f: Doc) -> str:
+    if option_id == "fix":
+        return "You get this finding fixed in this ticket: %s." % f.get("title")
+    if option_id == "leave":
+        return "You ship with this finding open; it is listed at the merge gate."
+    return "No business impact was given for this option; see what changes below."
+
+
+def _reason(given: Any, q: Doc) -> Doc:
+    """The model's recommendation reasoning when complete, else one built from the expert views."""
+    r = given if isinstance(given, dict) else {}
+    relied = r.get("relied_on")
+    if (str(r.get("why_this") or "").strip() and str(r.get("would_change_if") or "").strip()
+            and isinstance(relied, list) and relied):
+        return dict(r)
+    views = q["expert_views"]
+    first = views[0]
+    rec = str(q["recommended"])
+    other = next((v for v in views if v["favours"] != rec), None)
+    dissent = str(r["dissent"]) if isinstance(r.get("dissent"), str) else (
+        "%s favours %s: %s" % (other["expert"], other["favours"], other["why"]) if other else "")
+    return {"why_this": "The reviewer (%s) recommends this: %s" % (first["expert"], first["why"]),
+            "relied_on": [{"expert": first["expert"], "part": "argument", "option": rec}],
+            "accepted_costs": [], "dissent": dissent,
+            "would_change_if": "A reviewer shows the finding is wrong, or that fixing it costs more than leaving it."}
+
+
+def _repair_item(item: Doc, f: Doc) -> Doc:
+    """The triage item a repaired card is rebuilt from: a deferral card keeps its deferral, others start clean."""
+    return {"deferral": item["deferral"], "question": _deferral_question(item["deferral"], f)} \
+        if item.get("deferral") else {}
+
+
+def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[Dict[str, List[Doc]]] = None,
+         merge: bool = True) -> Tuple[Dict[str, Answer], bool, Dict[str, List[str]]]:
     """
-    Resolve the needs_you questions. (answers reached, whether cards now wait for the human). `views` is the stance
-    views by finding id (None when the stance pass did not run); both the first build and the repair get them.
+    Resolve the needs_you questions. (answers reached, whether cards now wait for the human, card id ->
+    the finding ids that card covers). Compatible findings share one card when `merge` is true. `views` is the
+    stance views by finding id (None when the stance pass did not run); both the first build and the repair get them.
     """
+    items = {str(item["finding_id"]): item for item in triage["needs_you"]}
     dropped: List[str] = []
-    qs = [_build_question(item, by_id[str(item["finding_id"])], views, dropped) for item in triage["needs_you"]]
+    built = [(_build_question(item, by_id[fid], views, dropped), by_id[fid], _named_files(item, by_id[fid]))
+             for fid, item in items.items()]
     _journal_dropped(ctx, dropped)
     if views:
-        for q in qs:
+        for q, _, _ in built:
             supplied = views.get(str(q["id"]))
             if supplied and not questions.live_views({"expert_views": supplied}):
                 record.journal(ctx.flow, "Review stance pass fell back on `%s`: no expert gave a usable stance, so "
@@ -676,21 +733,29 @@ def _ask(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc],
             mismatch = questions.panel_mismatch(q) if supplied else None
             if mismatch:
                 record.journal(ctx.flow, "Review question %s: %s" % (q["id"], mismatch))
+    if merge:
+        qs, groups = review_merge.group(ctx, n, built)
+    else:
+        qs, groups = [q for q, _, _ in built], review_merge.identity(list(items))
 
     def repair(incomplete: List[Doc]) -> List[Doc]:
-        wanted = {str(i["id"]) for i in incomplete}
-        out = []
+        wanted = [str(i["id"]) for i in incomplete]
+        out: List[Doc] = []
         lost: List[str] = []
-        for item in triage["needs_you"]:
-            fid = str(item["finding_id"])
-            if fid in wanted:
-                out.append(_build_question({"deferral": item["deferral"], "question": _deferral_question(
-                    item["deferral"], by_id[fid])} if item.get("deferral") else {}, by_id[fid], views, lost))
+        for cid in dict.fromkeys(wanted):
+            members = groups.get(cid) or ([cid] if cid in by_id else [])
+            if len(members) >= 2:
+                out.append(review_merge.merge_question(
+                    [(_build_question(_repair_item(items.get(m, {}), by_id[m]), by_id[m], views, lost), by_id[m],
+                      _named_files(items.get(m, {}), by_id[m]))
+                     for m in members if m in by_id]))
+            elif cid in by_id:
+                out.append(_build_question(_repair_item(items.get(cid, {}), by_id[cid]), by_id[cid], views, lost))
         _journal_dropped(ctx, lost)
         return out
 
     auto, cards = questions.resolve(ctx, STAGE, qs, repair=repair)
-    return auto, bool(cards)
+    return auto, bool(cards), groups
 
 
 def _journal_dropped(ctx: Ctx, dropped: List[str]) -> None:
@@ -848,41 +913,52 @@ def _stance_view_map(cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> Dict[str, 
     return out
 
 
-def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc]) -> Doc:
+def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc],
+                   groups: Optional[Dict[str, List[str]]] = None) -> Tuple[Doc, List[str]]:
     """
     Move each needs_you item by its answer: `fix` to doing_it, anything else to deferred. `file_it` on a
-    deferral card files the issue first, and the deferred reason carries its number. Each answer is stored
-    before the item is moved, and deferred items are added before removing from needs_you, so a crash does
-    not lose an item.
+    deferral card files the issue first, and the deferred reason carries its number. One answer covers
+    every finding in its card's group (a card with no group covers itself). `split` decides nothing: the
+    card's findings stay in needs_you. Only a card that covers more than one finding can be split. Each answer
+    is stored before the item is moved, and deferred items are added before removing from needs_you, so a crash
+    does not lose an item. Returns (answers stored per finding, split card ids).
     """
+    if groups is None:
+        groups = review_merge.identity([str(i["finding_id"]) for i in triage["needs_you"]])
     stored: Doc = {}
-    for item in list(triage["needs_you"]):
-        fid = str(item["finding_id"])
-        a = answers.get(fid)
-        if a is None:
+    split: List[str] = []
+    for cid, a in answers.items():
+        if a.option_id == questions.SPLIT_OPTION and len(groups.get(cid, [cid])) > 1:
+            split.append(cid)
             continue
-        f = by_id[fid]
-        stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source}
-        if any(str(x.get("finding_id")) == fid for x in triage["doing_it"] + triage["deferred"]):
-            # A crash after the item reached its bucket but before it left needs_you: do not add it (or file its
-            # issue) a second time, only finish the move.
+        for fid in groups.get(cid, [cid]):
+            item = next((i for i in triage["needs_you"] if str(i["finding_id"]) == fid), None)
+            if item is None:
+                continue
+            f = by_id[fid]
+            stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source, "card": cid}
+            if any(str(x.get("finding_id")) == fid for x in triage["doing_it"] + triage["deferred"]):
+                # A crash after the item reached its bucket but before it left needs_you: do not add it (or file
+                # its issue) a second time, only finish the move.
+                triage["needs_you"].remove(item)
+                continue
+            if a.option_id == "fix":
+                note = _fix_text(f)
+                if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
+                    note += " Human note: %s" % a.text.strip()
+                triage["doing_it"].append({"finding_id": fid, "fix": note,
+                                           "files": _named_files(item, f) or [str(f.get("file") or "")]})
+            elif a.option_id == "file_it" and item.get("deferral"):
+                triage["deferred"].append({"finding_id": fid, "reason": _file_deferral(ctx, cur, item, f),
+                                           "kind": (item["deferral"] or {}).get("kind") or "beyond_ticket"})
+            else:
+                triage["deferred"].append({"finding_id": fid,
+                                           "reason": "you answered: %s" % (a.text or a.option_id)})
+            # Save the item in its destination bucket durably before removing from needs_you, so a crash does not
+            # lose it
+            _save(ctx.flow, cur, "filing")
             triage["needs_you"].remove(item)
-            continue
-        if a.option_id == "fix":
-            note = _fix_text(f)
-            if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
-                note += " Human note: %s" % a.text.strip()
-            triage["doing_it"].append({"finding_id": fid, "fix": note,
-                                       "files": _named_files(item, f) or [str(f.get("file") or "")]})
-        elif a.option_id == "file_it" and item.get("deferral"):
-            triage["deferred"].append({"finding_id": fid, "reason": _file_deferral(ctx, cur, item, f),
-                                       "kind": (item["deferral"] or {}).get("kind") or "beyond_ticket"})
-        else:
-            triage["deferred"].append({"finding_id": fid, "reason": "you answered: %s" % (a.text or a.option_id)})
-        # Save the item in its destination bucket durably before removing from needs_you, so a crash does not lose it
-        _save(ctx.flow, cur, "filing")
-        triage["needs_you"].remove(item)
-    return stored
+    return stored, split
 
 
 # ---------------------------------------------------------------------------------------------
@@ -944,6 +1020,16 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
     ans = rnd["answers"]
     out.append(("Round %d: questions and answers" % rnd["round"], "\n".join(
         "- %s: %s (%s)" % (k, v["text"], v["source"]) for k, v in ans.items()) or "none"))
+    before = int(rnd.get("cards_before_merge") or 0)
+    if before:
+        lines = ["%d findings needed you; they were asked as %d cards." % (before, int(rnd.get("cards_after_merge") or 0))]
+        lines += ["- %s covers %s" % (cid, ", ".join(ids)) for cid, ids in (rnd.get("groups") or {}).items()
+                  if len(ids) >= 2]
+        lines += ["- %s was split at your request" % cid for cid in rnd.get("split") or []]
+        text = "\n".join(lines)
+    else:
+        text = "none"
+    out.append(("Round %d: cards asked" % rnd["round"], text))
     return out
 
 
@@ -961,7 +1047,9 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "triage": triage, "measurements": cur.get("measurements", []),
                 "gut_check": triage.get("gut_check", ""), "answers": cur.get("answers", {}),
                 "sweep": cur.get("sweep", {}), "promoted": list(cur.get("promoted") or []), "last_round": last,
-                "size": dict(cur.get("size") or {})}
+                "size": dict(cur.get("size") or {}), "groups": dict(cur.get("groups") or {}),
+                "cards_before_merge": int(cur.get("cards_before_merge") or 0),
+                "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or [])}
     if "stances" in cur:
         rnd["stances"] = cur["stances"]
     data = dict(flow.data(STAGE))
@@ -976,7 +1064,9 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                              rnd["round"], len(findings), len([f for f in findings if f.get("status") != "refuted"]),
                              doing, len(triage.get("needs_you") or []), len(triage.get("needs_measurement") or []),
                              len(triage.get("deferred") or []),
-                             "; last round allowed, so only the fixes you asked for are run" if last and doing else ""))
+                             "; last round allowed, so only the fixes you asked for are run" if last and doing else "")
+                   + ((" You were asked %d cards for %d findings." % (rnd["cards_after_merge"], rnd["cards_before_merge"]))
+                      if rnd["cards_before_merge"] > 0 else ""))
     info: Doc = {"fix_needed": bool((doing and not last) or _unhandled_sendback(flow))}
     if last and human_fix_ids(rnd):
         info["human_fix"] = True
@@ -1070,16 +1160,50 @@ def run(ctx: Ctx) -> StageResult:
             if not (isinstance(st, dict) and st.get("complete")):
                 _stances(ctx, cur, triage, by_id)
             views = _stance_view_map(cur, triage, by_id)
-        auto, waiting = _ask(ctx, triage, by_id, views)
+        auto, waiting, groups = _ask(ctx, n, triage, by_id, views)
         cur["asked"] = True
+        cur["groups"] = groups
+        cur["cards_before_merge"] = len(triage["needs_you"])
+        cur["cards_after_merge"] = len(groups)
         if waiting:
             _save(flow, cur, "waiting_answers")
             return StageResult("needs_human")
-        cur["answers"] = _apply_answers(ctx, cur, triage, auto, by_id)
+        cur["answers"] = _apply_answers(ctx, cur, triage, auto, by_id, groups)[0]
         _save(flow, cur, "answered")
     elif triage["needs_you"] and cur.get("asked"):
-        taken = questions.take_answers(ctx, STAGE)
-        cur["answers"] = _apply_answers(ctx, cur, triage, taken, by_id)
+        pending = [str(i["finding_id"]) for i in triage["needs_you"]]
+        groups = cur.get("groups") or review_merge.identity(pending)
+        if "cards_before_merge" not in cur:
+            cur["cards_before_merge"] = cur["cards_after_merge"] = len(pending)
+        if not cur.get("split_pending"):
+            taken = questions.take_answers(ctx, STAGE)
+            stored, split = _apply_answers(ctx, cur, triage, taken, by_id, groups)
+            cur["answers"] = {**cur.get("answers", {}), **stored}
+            if split:
+                regrouped: Dict[str, List[str]] = {}
+                for cid, members in groups.items():
+                    if cid in split:
+                        regrouped.update({m: [m] for m in members})
+                        cur["cards_after_merge"] = int(cur["cards_after_merge"]) + len(members) - 1
+                    else:
+                        regrouped[cid] = members
+                cur["groups"] = regrouped
+                cur["split"] = list(cur.get("split") or []) + split
+                # Saved before the re-ask: the batch is already consumed, so a stop during the re-ask
+                # must not lose the answers just applied or the findings waiting to be asked again.
+                cur["split_pending"] = True
+                _save(flow, cur, "split")
+        if cur.get("split_pending"):
+            st = cur.get("stances")
+            views = _stance_view_map(cur, triage, by_id) if isinstance(st, dict) and st.get("complete") \
+                else None
+            auto, waiting, _ = _ask(ctx, n, triage, by_id, views, merge=False)
+            cur.pop("split_pending", None)
+            if waiting:
+                _save(flow, cur, "waiting_answers")
+                return StageResult("needs_human")
+            cur["answers"] = {**cur["answers"],
+                              **_apply_answers(ctx, cur, triage, auto, by_id, cur.get("groups") or groups)[0]}
         _save(flow, cur, "answered")
 
     if "measurements" not in cur:

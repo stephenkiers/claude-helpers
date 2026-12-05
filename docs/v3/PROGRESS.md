@@ -676,6 +676,18 @@ If this session restarts: read this file first, then continue from the first uni
     labels the source; the markdown card shows only a real `impact`, since it already shows risk and outcome.
     Per-option business impact and merging overlapping cards are #639, not this decision.
 
+63. **Review cards merge overlaps and explain the recommendation (2026-12-05; unattended; #639).** At review, cards
+    that raise the same gap become one card with a `covers` list, and one answer applies to all of them. A
+    matcher call proposes the groups. The driver accepts a group only when the findings share kind, options,
+    recommended option and files, and never merges CRITICAL or security findings. A reply of `split` re-asks
+    each finding. Merged cards are never auto-answered and get one ledger row per card. Each option may carry
+    an `impact` line. Review cards carry `recommendation_reason` with the strongest dissent, or "No expert
+    disagreed with this." Identical "What we decided before" rows collapse to one line with a count, and a
+    risk shared by several cards in a batch is shown once. The round records `cards_before_merge` and
+    `cards_after_merge`. The claim "never merges a distinct decision" is mitigated, not proven: the structural
+    check, the per-finding titles on the card, `split`, and the no-auto-answer rule are the guards. The
+    finding-level "same thing" key is not built here; #667 is where a shared helper should go.
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |
