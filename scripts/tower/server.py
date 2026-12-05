@@ -434,8 +434,8 @@ class TowerApp:
                   "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
                   "repo_meta": repo_meta, "timings": timing_doc}
         self._last_snapshot_ms = timings.elapsed_ms(start, timings.clock())
-        for repo, ms, flow_count in measured:
-            timings.record(repo, timings.KIND_SNAPSHOT, ms, flow_count)
+        for repo, _repo_ms, flow_count in measured:
+            timings.record(repo, timings.KIND_SNAPSHOT, self._last_snapshot_ms, flow_count)
         return result
 
     @staticmethod
