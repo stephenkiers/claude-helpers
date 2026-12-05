@@ -200,6 +200,33 @@ tests, build), and skips with a message when `tower-web/node_modules` is absent.
 runs the Python side and also runs `web-check` when `tower-web/` differs from the merge base with
 `origin/main`. `just check` (the full gate) does not run the web check.
 
+## Timings
+
+Each orchestrator times its ticks and the reads inside them, and the server times each snapshot
+build. Records go to `$TOWER_HOME/<repo>/timings.jsonl`, one JSON line each, with `kind` `tick` or
+`snapshot`, the repo, the duration in milliseconds and the flow count. Tick records also carry
+`read_ms`, the time spent reading flows.
+
+**Footer.** The page footer shows `Snapshot: {n} ms` for the last snapshot build (or `Snapshot: not
+yet measured`), and for each repo `{repo}: tick {n} ms, reads {n} ms`, with `not yet measured` for
+any value not yet recorded.
+
+**Slow-read notice.** A repo's reads are slow when a read takes longer than 10% of `--poll-secs`
+(default 5, so 500 ms). A slow repo shows a status notice: `Reading flows for {repo} took {read_ms}
+ms (limit {threshold_ms} ms, 10% of the {poll_secs} s poll). Run `tower timings` to see recent
+reads.` The comparison is strict: a read exactly at the limit is not slow.
+
+**`tower timings`.** Prints the last 100 records per repo and kind, and exits 0:
+
+```sh
+python3 -m scripts.tower timings
+```
+
+The first line says `recent = last 100 records per repo and kind`. Then one row per repo and kind
+with the columns `repo`, `kind`, `n` (records in the window), `median_ms` and `max_ms`. The `kind`
+column is `tick`, `read` or `snapshot`. When nothing has been recorded yet, it prints `no timings
+recorded yet` instead of rows.
+
 ## Where things live
 
 | Path | What |
@@ -213,4 +240,5 @@ runs the Python side and also runs `web-check` when `tower-web/` differs from th
 | `$TOWER_HOME/<repo>/receipts/` | what each reply, answer, resume and merge did |
 | `$TOWER_HOME/<repo>/control.json` | paused flag and repo root |
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
-| `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error |
+| `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
+| `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
