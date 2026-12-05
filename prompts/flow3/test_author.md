@@ -47,4 +47,5 @@ small and readable.
 
 Set `status` to `done` when every behaviour has a test, `partial` if you ran out of room (list what is
 left in `remaining`), or `needs_answers` if a behaviour is too unclear to test (put each question in
-`questions`). Put a short plain-words account of what you wrote in `summary`.
+`questions`, each with options, a recommendation, and `impact`: one sentence on what changes for the
+human depending on the answer). Put a short plain-words account of what you wrote in `summary`.

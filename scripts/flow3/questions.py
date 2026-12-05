@@ -472,6 +472,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "while_waiting": "This ticket is parked at %s; other tickets continue." % stage,
         "risk": str(question.get("risk") or ""),
         "outcome": str(question.get("outcome") or ""),
+        "impact": str(question.get("impact") or ""),
         "open_point": str(question.get("open_point") or ""),
         "panel": bool(question.get("panel")),
         "reasoning": _reasoning(question),
@@ -484,6 +485,23 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "status": "open",
         "answer": None,
     }
+
+
+# Where card_impact found the text, and the label a reader shows beside it.
+IMPACT_SOURCES = {"impact": "", "risk": "from the risk", "outcome": "from what you get under the recommendation"}
+
+
+def card_impact(card: Mapping[str, Any]) -> Dict[str, str]:
+    """
+    Why the card matters, for a reader: {"text", "source", "label"}. `impact` when the card has one; a card written
+    before the field existed falls back to its `risk`, then its `outcome`, and `label` names that source so the
+    reader can tell the fallback from a real impact line. All three are "" when the card has none of them.
+    """
+    for source in ("impact", "risk", "outcome"):
+        text = card.get(source)
+        if _filled(text):
+            return {"text": str(text).strip(), "source": source, "label": IMPACT_SOURCES[source]}
+    return {"text": "", "source": "", "label": ""}
 
 
 def _card_option(o: Dict[str, Any]) -> Dict[str, Any]:
@@ -507,7 +525,8 @@ def unhonourable(card: Dict[str, Any], owner: Optional[Owner] = None) -> List[st
 
 def _glossary(card: Dict[str, Any], owner: Optional[Owner]) -> str:
     """Plain words for any driver vocabulary the card uses, or "" when it uses none."""
-    parts = [str(card.get("decision") or ""), str(card.get("why") or ""), str(card.get("risk") or "")]
+    parts = [str(card.get("decision") or ""), str(card.get("why") or ""), str(card.get("risk") or ""),
+             str(card.get("impact") or "")]
     for opt in card.get("options") or []:
         if isinstance(opt, dict):
             parts += [str(opt.get("label") or ""), str(opt.get("consequence") or "")]
@@ -1599,6 +1618,8 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
                                                      ticket.get("purpose", ""), ticket.get("stage", "")), ""]
     lines += ["**Decision:** %s" % card.get("decision", ""), ""]
     lines += ["**Why it has come up:** %s" % card.get("why", ""), ""]
+    if _filled(card.get("impact")):
+        lines += ["**Why it matters:** %s" % card["impact"], ""]
     if card.get("glossary"):
         lines += ["**Terms:** %s" % card["glossary"], ""]
     if _filled(card.get("outcome")):

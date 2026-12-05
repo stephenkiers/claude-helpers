@@ -488,6 +488,8 @@ def _spec_test_items(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> None:
             "recommended": "fix", "kind": "risk", "reversible": True,
             "risk": ("The test was written before the code so that it proves the code independently. A fixer "
                      "that edits it could also make it prove less."),
+            "impact": ("Yes gets the finding fixed now but loosens the independent proof that the ticket works; "
+                       "no keeps that proof and ships with the finding open."),
             "themes": ["review", "spec-tests"]}})
 
 

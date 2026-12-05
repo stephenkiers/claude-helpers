@@ -17,7 +17,8 @@ and you must respect them).
   is a list nobody reads. Use it only when the right answer depends on something only the human can
   decide: product behaviour, a trade-off between goals, weakening or deleting a test, security
   posture, or reach beyond this ticket. Give a complete `question` (id = the finding id, the decision
-  in one sentence, why it came up, options with consequences, your recommendation, kind). One option
+  in one sentence, why it came up, options with consequences, your recommendation, kind, and `impact`: one sentence, in business terms, on
+  what the human gains or risks depending on the answer). One option
   must have the id `fix` (do what the reviewer suggests) and one must have the id `leave` (leave it
   as it is, with what that costs); leaving as-is must always be a real option. Other options are fine.
 - **needs_measurement** is for a finding nobody can rule on without running something and reading the

@@ -295,6 +295,38 @@ nr = copy.deepcopy(card)
 nr["risk"] = ""
 h.test_result("only a risk card needs the risk", questions.card_missing(nr) == [])
 
+# impact: copied by build_card, rendered, never required; older cards fall back to risk, then outcome.
+icard = questions.build_card(ctx, "plan", q("c4", impact="IMPACT-TEXT customers see the new price a day sooner"))
+h.test_result("build_card copies impact", icard["impact"] == "IMPACT-TEXT customers see the new price a day sooner")
+h.test_result("a card without impact is still complete (impact is not required yet)",
+              card["impact"] == "" and questions.card_missing(card) == [], repr(questions.card_missing(card)))
+h.test_result("card_impact: impact wins, with no label",
+              questions.card_impact(icard) == {"text": "IMPACT-TEXT customers see the new price a day sooner",
+                                               "source": "impact", "label": ""})
+old = copy.deepcopy(rcard)
+old.pop("impact", None)
+old["outcome"] = "OUTCOME-TEXT"
+h.test_result("card_impact: an old card without impact falls back to risk, labelled",
+              questions.card_impact(old) == {"text": "Retries would be unproven.", "source": "risk",
+                                             "label": "from the risk"}, repr(questions.card_impact(old)))
+old["risk"] = " "
+h.test_result("card_impact: then to outcome, labelled",
+              questions.card_impact(old)["source"] == "outcome" and questions.card_impact(old)["text"] == "OUTCOME-TEXT"
+              and questions.card_impact(old)["label"])
+old["outcome"] = ""
+h.test_result("card_impact: nothing to show gives empty strings",
+              questions.card_impact(old) == {"text": "", "source": "", "label": ""})
+imd = questions.render_md({"stage": "plan", "status": "open", "cards": [icard]})
+h.test_result("render: 'Why it matters' sits after 'Why it has come up' and before the options",
+              "**Why it matters:** IMPACT-TEXT" in imd
+              and imd.index("Why it has come up") < imd.index("Why it matters") < imd.index("What changes under each option"),
+              imd)
+h.test_result("render: a card without impact has no 'Why it matters' line",
+              "Why it matters" not in questions.render_md({"stage": "plan", "status": "open", "cards": [card]}))
+h.test_result("schema: QUESTION accepts a string impact and rejects a non-string one",
+              schemas.validate(q("s1", impact="x"), schemas.QUESTION) == []
+              and schemas.validate(q("s2", impact=3), schemas.QUESTION) != [])
+
 # repair: called once, fixes the card.
 ctx = make_ctx()
 bad = q("w1", "behaviour", context="")
