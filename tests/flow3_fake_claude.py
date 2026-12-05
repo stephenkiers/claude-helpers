@@ -96,6 +96,10 @@ def take_entry(script: Path, role: str, label: str) -> Optional[Dict[str, Any]]:
             fh.truncate()
             fh.write(json.dumps(sorted(used)))
             break
+        # Flush while still holding the lock: the write is buffered until close, and close comes after
+        # the unlock, so without this a parallel invocation reads an empty file, and the two appends
+        # land as "[0][1]", which crashes the next reader with JSONDecodeError.
+        fh.flush()
         fcntl.flock(fh, fcntl.LOCK_UN)
     if chosen is not None:
         return chosen

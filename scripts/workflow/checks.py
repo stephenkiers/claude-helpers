@@ -683,6 +683,28 @@ def _resolve_key(
     return None
 
 
+def resolve_named_command(worktree: Path, main_worktree: Optional[Path], key: str) -> Optional[str]:
+    """
+    Return the command configured for a named repo command, or None.
+
+    Public, non-raising entry point for callers such as the check-route guard. Lookup uses the same
+    sources and order as the check resolver: worktree repo-cache.json, main repo-cache.json, worktree
+    project.yaml, then main project.yaml. For key "check" the justfile fallback is also consulted, via
+    resolve_check_detail. Any exception is swallowed and reported as None.
+    """
+    try:
+        if key == "check":
+            return resolve_check_detail(worktree, main_worktree).command
+        worktree_yaml = _read_project_yaml_source(worktree / ".claude" / "project.yaml", "worktree")
+        main_yaml: Optional[_ProjectYaml] = None
+        if main_worktree:
+            main_yaml = _read_project_yaml_source(main_worktree / ".claude" / "project.yaml", "main")
+        resolution = _resolve_key(worktree, main_worktree, key, worktree_yaml, main_yaml, [])
+        return resolution.command if resolution is not None else None
+    except Exception:
+        return None
+
+
 def resolve_check_detail(worktree: Path, main_worktree: Optional[Path] = None, mode: Mode = "full") -> CheckResolution:
     """
     Resolve the check command with fallback logic, reporting the supplying file.

@@ -11,3 +11,7 @@ tests/.forbidden-terms
 .claude/check-receipt.json
 .ruff_cache/
 .cleanup-removal.lock
+
+# Tower web app
+tower-web/node_modules/
+tower-web/dist/

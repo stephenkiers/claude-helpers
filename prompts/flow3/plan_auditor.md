@@ -70,6 +70,10 @@ Check that the plan took account of them: a comment from a project member that c
    question? If none of those, the plan chose for the human. That is an `unasked_question` gap, even when
    the plan took the recommended option and the choice is reversible. The same holds when the plan delivers
    less than the ticket's own acceptance criteria or moves part of the ticket to a non-goal or follow-up.
+6. Does `interfaces` carry every concrete name or shape the ticket states (field names, types, CLI flag
+   names, a message's wording), including any a project member's comment states? Each must appear there
+   verbatim, citing "from the ticket" or "from comment N". A missing one is a `plan_gap`, because the
+   spec-blind test author sees only `interfaces` and `test_spec`.
 
 ## What to return
 

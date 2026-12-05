@@ -17,7 +17,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -27,15 +27,19 @@ from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 CONFIG_RELPATH = ".claude/flow.yaml"
+# How the user runs this driver; the name every next-step hint shows. Not `flow3`, which is not installed.
+DRIVER = "python3 -m scripts.flow3"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
-_QUESTION_KEYS = ("trust",)
+_QUESTION_KEYS = ("trust", "epic_answers")
+_EPIC_ANSWERS = ("apply", "suggest", "off")
 _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
+EpicAnswers = Literal["apply", "suggest", "off"]
 TESTS_PLACEHOLDER = "{files}"
 # For runners that select tests by name and not by path (cargo, go): the files' names without the extension.
 NAMES_PLACEHOLDER = "{names}"
@@ -118,6 +122,8 @@ class RepoConfig:
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
+    # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
+    questions_epic_answers: EpicAnswers = "suggest"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -241,6 +247,13 @@ def _number(value: Any, where: str) -> float:
     return float(value)
 
 
+def check_epic_answers(value: Any) -> str:
+    """The one validation of `questions.epic_answers` (apply, suggest or off); used by parse and by init."""
+    if value not in _EPIC_ANSWERS:
+        raise ConfigError("questions.epic_answers: must be apply, suggest or off, got %r" % (value,))
+    return str(value)
+
+
 def parse(text: str) -> RepoConfig:
     """Parse flow.yaml text. Raises ConfigError naming the bad key."""
     try:
@@ -296,6 +309,7 @@ def parse(text: str) -> RepoConfig:
     trust = qst.get("trust", "low")
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
+    epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -341,6 +355,7 @@ def parse(text: str) -> RepoConfig:
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern,
                       questions_trust="normal" if trust == "normal" else "low",
+                      questions_epic_answers=cast(EpicAnswers, epic_answers),
                       comments_trust_org_members=comments_trust)
 
 
@@ -366,8 +381,8 @@ def load(repo_root: Path) -> RepoConfig:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        raise ConfigError("no flow.yaml at %s or %s (run `flow3 init`)"
-                          % (external_config_file(repo_root), CONFIG_RELPATH))
+        raise ConfigError("no flow.yaml at %s or %s (run `%s init`)"
+                          % (external_config_file(repo_root), CONFIG_RELPATH, DRIVER))
     return parse(text)
 
 
@@ -392,8 +407,9 @@ def repo_name(repo_root: Path) -> str:
     The repo's name for state directories: the last path component of the origin URL without `.git`,
     else the directory name. Always a safe single path component.
     """
-    name = repo_identity.repo_name(repo_root)
-    assert name is not None
+    name = repo_identity.repo_name(repo_root, strict=False)
+    if name is None:
+        raise ConfigError("could not determine repo identity")
     return name
 
 
@@ -402,8 +418,9 @@ def repo_key(repo_root: Path) -> str:
     The repo's name for config kept outside the repo: `<owner>.<name>` from the origin URL, so two
     repos with the same name under different owners do not share a file. Falls back to repo_name.
     """
-    key = repo_identity.repo_key(repo_root)
-    assert key is not None
+    key = repo_identity.repo_key(repo_root, strict=False)
+    if key is None:
+        raise ConfigError("could not determine repo identity")
     return key
 
 
@@ -489,6 +506,7 @@ def render(values: Dict[str, Any]) -> str:
     trust_value = str((values.get("questions") or {}).get("trust") or "low")
     if trust_value not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % trust_value)
+    epic_value = check_epic_answers((values.get("questions") or {}).get("epic_answers") or "suggest")
     full = chk.get("full")
     fast = chk.get("fast") or full
     lines = [
@@ -562,6 +580,9 @@ def render(values: Dict[str, Any]) -> str:
               "# as advice only; normal lets a principle settle a question it directly decides.",
               "questions:",
               "  trust: %s" % _q(trust_value),
+              "  # In a fleet, an answer you gave to one ticket is reused for the same question in another:",
+              "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
+              "  epic_answers: %s" % _q(epic_value),
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
@@ -610,7 +631,8 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
     Doctor notes on the check limit, built from the resolved source so they never contradict it.
     The flow.yaml and file notes appear only when flow.yaml is the source; the per-repo file is read at
     most once, and only on that path (resolve_limit did not reach it there). Never raises from the
-    check_queue lookups; a failed lookup just yields no notes.
+    check_queue lookups. If a lookup fails (OSError or ValueError), the result is a single note saying the
+    check limit could not be determined, so the caller can tell the notes are missing rather than absent.
     """
     notes: List[str] = []
     cfg_limit = cfg.check_max_concurrent
@@ -621,8 +643,8 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
         repo_limit = None
         if limit.source == "flow.yaml" and cfg_limit is not None:
             repo_limit = check_queue.read_repo_limit(repo_root)
-    except Exception:  # noqa: BLE001 - a broken limit lookup must not fail the doctor
-        return notes
+    except (OSError, ValueError) as exc:
+        return ["note check limit could not be determined (%s)" % exc]
     if cfg_limit is not None:
         if limit.source == "flow.yaml":
             notes.append("note check.max_concurrent is %d: at most %s of this repo runs at a time on this "
@@ -747,6 +769,8 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     if ok:
         lines.append("note questions.trust is %s" % ("normal" if cfg.questions_trust == "normal"
                                                        else "low (default)"))
+        if cfg.questions_epic_answers != "suggest":
+            lines.append("note questions.epic_answers is %s" % cfg.questions_epic_answers)
     if ok and cfg.comments_trust_org_members:
         lines.append("note comments.trust_org_members is on: comments by GitHub organisation members count as "
                      "project members when planning")
@@ -768,8 +792,11 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                      "ticket in the other language is not measured with the wrong runner.")
     # Check for catch-all patterns in check.tests_by_pattern
     if ok and cfg.check_tests_by_pattern:
+        # Several probe paths, with and without directories: a catch-all such as `**/*` or `*` must match
+        # every one, and a pattern that only fits one shape (`*.zzz`, `x*`) must not be flagged.
+        probes = ("a/b/x.zzz", "a/x.qqq")
         for pattern in [p for p, _ in cfg.check_tests_by_pattern]:
-            if gitops.match_any("x.zzz", [pattern]):
+            if all(gitops.match_any(probe, [pattern]) for probe in probes):
                 lines.append("note the pattern %r in check.tests matches every file, so the fit check never stops "
                              "a spec test of another kind. Replace it with real patterns such as `*.ts`." % pattern)
     if ok and not has_tests(cfg):
@@ -909,8 +936,20 @@ def _splice_tests(text: str, rules: Dict[str, str], old_at: int, old_stop: int,
     m = _KEY_LINE.match(old_line)
     if m:
         rest = m.group(3)  # What's after the colon
-        if " #" in rest:
-            old_comment = " #" + rest.split(" #", 1)[1]
+        # A ' #' only starts a comment outside a quoted value: `"pytest {files} # slow"` is part of the command.
+        # Only a quote at the value's first non-space character opens one, as in YAML; an apostrophe in a
+        # plain value (`bun test don't`) is just text.
+        value_start = len(rest) - len(rest.lstrip())
+        quote = ""
+        for i, ch in enumerate(rest):
+            if quote:
+                if ch == quote:
+                    quote = ""
+            elif i == value_start and ch in ("'", '"'):
+                quote = ch
+            elif ch == "#" and i > 0 and rest[i - 1] in (" ", "\t"):
+                old_comment = " " + rest[i:]
+                break
 
     # Build new block lines
     new_block = _tests_lines(rules, indent)
@@ -940,9 +979,20 @@ def carry_doctor_pass(repo_root: Path, new_hash: str) -> None:
 
 
 def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
+    """Save the command as `save_tests_command` does, and return only the file's path."""
+    return save_tests_command(repo_root, pattern, command)[0]
+
+
+TestsSaveOutcome = Literal["added", "replaced", "migrated"]
+
+
+def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Path, TestsSaveOutcome]:
     """
-    Save `command` as the `check.tests` command for files matching `pattern`, in the flow.yaml in force,
-    and return that file's path. The rest of the file, comments included, is left as it is.
+    Save `command` as the `check.tests` command for files matching `pattern`, in the flow.yaml in force.
+    Returns (that file's path, outcome): "added" for a new pattern, "replaced" when the pattern was already
+    there (including saving `*` over a one-command check.tests), or "migrated" when a one-command
+    check.tests was kept under `*` to make room for a real pattern. The rest of the file, comments included,
+    is left as it is.
 
     The new pattern goes first, so it wins over a broader one already there. A one-command
     `check.tests` is kept as the last entry under the pattern `*`, so every other file runs as before.
@@ -961,11 +1011,18 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        raise ConfigError("no flow.yaml at %s (run `flow3 init`)" % path)
+        raise ConfigError("no flow.yaml at %s (run `%s init`)" % (path, DRIVER))
     cfg = parse(text)
     passed_before = doctor_passed(repo_root)
 
     rules = _merged_tests_rules(cfg, pattern, command)
+    outcome: TestsSaveOutcome
+    if any(p == pattern for p, _ in cfg.check_tests_by_pattern) or (pattern == "*" and cfg.check_tests):
+        outcome = "replaced"
+    elif cfg.check_tests and not cfg.check_tests_by_pattern:
+        outcome = "migrated"
+    else:
+        outcome = "added"
 
     lines = text.splitlines()
     start = next((i for i, line in enumerate(lines) if re.match(r"^check\s*:\s*(#.*)?$", line)), None)
@@ -1028,8 +1085,8 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
         raise _by_hand(path, rules, "the `check:` block would hold %d `tests:` keys" % tests_keys)
 
 
-    new_hash = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
     atomic_write_text(path, new_text)
+    # Hash the bytes actually on disk, the same way config_hash() will later check them.
     if passed_before:
-        carry_doctor_pass(repo_root, new_hash)
-    return path
+        carry_doctor_pass(repo_root, config_hash(repo_root))
+    return path, outcome

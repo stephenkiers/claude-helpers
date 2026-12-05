@@ -30,6 +30,7 @@ from scripts.workflow import merge_line  # noqa: E402
 from scripts.workflow.merge_line import DuplicateTicket  # noqa: E402
 
 h = Harness("flow3 mergegate")
+_REAL_SLEEPS = (heal._sleep, runner._sleep, mergegate._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 mergegate._sleep = lambda s: None  # type: ignore[assignment]
@@ -530,4 +531,5 @@ h.test_result("failed metadata write leaves no ticket file", not ticket_files(b.
 h.test_result("failed metadata write closes the ticket fd", open_fds() == fds_before,
               "before %d after %d" % (fds_before, open_fds()))
 
+heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

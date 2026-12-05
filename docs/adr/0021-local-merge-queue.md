@@ -582,7 +582,9 @@ Gate steps now take priority over ordinary checks, and the queue stores its gran
   "same FIFO queue" wording.
 - **Own limit only.** A waiter grants only itself, and only against the limit it recorded when it joined. A
   waiter never grants another ticket, so a change to a setting still applies to later arrivals only.
-- **Legacy tickets.** A ticket without `granted` counts as running if it is among the first N by file name. This
+- **Legacy tickets.** A ticket with neither `granted` nor `priority` counts as running if it is among the first N by
+  file name, N being its recorded limit, or the repo's resolved limit when it has none. A ticket with `priority` but
+  no `granted` is waiting. This
   first-N fallback is temporary, and its removal is tracked in https://github.com/stephenkiers/claude-helpers/issues/626.
   The fallback is removed once no ticket without a `granted` or `priority` field can exist, because tickets written
   before grants have drained. Old-code processes may still over-start during the rollout, because they do not read grants.
@@ -602,9 +604,11 @@ and `max-wait` events in `events.jsonl` under its state directory. The wait time
 count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` amends the shared setting and its
 resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.
 
+The per-repo check queue also has a convenience PreToolUse hook (`scripts/check-route-guard.py`) that routes raw heavy check commands through it for all sessions. It is not a guardrail and fails open; see ADR-0008 Amendment 2026-12-03 (#607).
+
 ## Amendment (#608 PR4, 2026-12-03): one merge line
 
-**Status:** Accepted (2026-12-03). Amends Decision 1 (serialization) and Decision 2 (tickets), and the flow3 lock of PROGRESS decision 20. Restates the lock order of PROGRESS decision 56. Recorded as PROGRESS decision 57. The labels D4 and D5 below refer to the numbered points of this amendment.
+**Status:** Accepted (2026-12-03). Amends Decision 1 (serialization) and Decision 2 (tickets), and the flow3 lock of PROGRESS decision 20. Restates the lock order of PROGRESS decision 56. Recorded as PROGRESS decision 62. The labels D4 and D5 below refer to the numbered points of this amendment.
 
 1. **One line, one lock.** The merge queue, flow3 and the direct route take the same ticketed line: `tickets/` and `merge.lock` under `<git-common-dir>/merge-queue`. Decision 1's flock and Decision 2's tickets remain the only lock. The line is implemented once, in `scripts/workflow/merge_line.py`, and every caller uses it.
 2. **flow3's private lock is removed.** `~/.claude/flow3/<repo>/merge.lock` no longer exists. flow3's merge stage takes the shared line.
@@ -617,4 +621,4 @@ resolution (per-repo default, per-repo file, fall-through); decision 50 is other
 9. **Mixed-version window.** An old flow3 process keeps using its private lock until it is restarted. Until then it does not use the shared line, so its merges are not serialized with queue or direct-route merges. Restart running flow3 processes after upgrading.
 10. **Evidence.** The change is evidenced in one private repo. No wider claim is made.
 
-Cross-reference: PROGRESS decision 57 (`docs/v3/PROGRESS.md`).
+Cross-reference: PROGRESS decision 62 (`docs/v3/PROGRESS.md`).

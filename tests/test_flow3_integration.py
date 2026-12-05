@@ -49,6 +49,7 @@ from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import cli, heal, provider, repoconfig, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 
@@ -292,7 +293,7 @@ qs = [q("f1", "fact"), q("p1", "architecture"), q("d1", "detail"),
       q("r1", "risk", risk="b rewrites a shared module", rec="a")]
 extra = [
     {"role": "fact_scout", "label": "f1", "output": {"answers": [
-        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1"}]}},
+        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "quote": "calculator", "evidence": "README.md line 1", "source": "repo"}]}},
     {"role": "resolver", "label": "p1", "output": {"results": [
         {"question_id": "p1", "outcome": "decides", "principle_id": "P-x", "option_id": "a", "reason": "reuse the helper"}]}},
     {"role": "resolver", "label": "d1", "output": {"results": [
@@ -461,4 +462,5 @@ h.test_result("F: the supervisor exits once nothing is left to move",
               wait_for(lambda: subprocess.run(["pgrep", "-f", "fleet supervise " + fid], stdout=subprocess.PIPE).stdout == b"",
                        30) if fid else False, "supervisor still running")
 
+heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

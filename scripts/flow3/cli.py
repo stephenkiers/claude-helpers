@@ -11,12 +11,13 @@ directory (or `--repo-root`), else the only flow with that number.
 import argparse
 import json
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from scripts.flow3 import engine, fleet as fleet_mod, inbox, record, repoconfig, voice
+from scripts.flow3 import engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -28,8 +29,10 @@ from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 from scripts.flow3.types import Event
 
-DRIVER = "python3 -m scripts.flow3"
+DRIVER = repoconfig.DRIVER
 BuildCtx = Callable[[FlowDir], Any]
+# A supervisor started by a human resume or merge stays at least this long, so the ticket has taken its run lock.
+KICK_LINGER_SECS = 30.0
 
 
 class CliError(Exception):
@@ -150,12 +153,28 @@ def _parser() -> argparse.ArgumentParser:
     p = fsub.add_parser("start", help="start a fleet, e.g. `fleet start 12,13>14 --max 2`")
     p.add_argument("spec")
     p.add_argument("--max", type=int, default=3)
+    p.add_argument("--rule", dest="rules", action="append", default=[], metavar="TEXT",
+                   help="a decision that holds for every ticket in the fleet (repeatable)")
     _common(p)
     p = fsub.add_parser("status", help="each ticket's fleet state")
     p.add_argument("fleet_id", nargs="?")
     _common(p, root=False)
+    p = fsub.add_parser("board", help="everything a fleet needs from you, grouped by theme")
+    p.add_argument("fleet_id", nargs="?", help="default: the newest fleet with unfinished tickets")
+    p.add_argument("--wait", action="store_true", help="block until the board has something new")
+    p.add_argument("--timeout", type=float, default=epic.WAIT_TIMEOUT_SECS, help="seconds to wait (default 1800)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--repo-root", default=None, help="a checkout of the repo whose fleet to show")
+    _common(p, root=False)
+    p = fsub.add_parser("rule", help="state a decision that holds for every ticket in the fleet")
+    p.add_argument("fleet_id")
+    p.add_argument("text", nargs="*", help="the rule (default: read stdin)")
+    p = fsub.add_parser("rulings", help="the answers and rules in force for a fleet")
+    p.add_argument("fleet_id", nargs="?")
+    _common(p, root=False)
     p = fsub.add_parser("supervise", help="(re)start a fleet's supervisor in this process")
     p.add_argument("fleet_id")
+    p.add_argument("--kick", action="store_true", help=argparse.SUPPRESS)  # started by a human resume or merge
 
     p = sub.add_parser("drive", help=argparse.SUPPRESS)  # internal: what detached children run
     p.add_argument("repo")
@@ -243,7 +262,7 @@ _LIST_KEYS = ("protected_paths", "merge.pre_merge", "merge.post_merge")
 _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
-             "merge.command", "check.tests", "questions.trust")
+             "merge.command", "check.tests", "questions.trust", "questions.epic_answers")
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:
@@ -318,22 +337,19 @@ def cmd_doctor(args: Any) -> int:
 
 def cmd_tests_command(args: Any) -> int:
     root = _root(args)
-    old_cfg = repoconfig.load(root)
-    path = repoconfig.set_tests_command(root, args.pattern, args.test_command)
+    path, outcome = repoconfig.save_tests_command(root, args.pattern, args.test_command)
     cfg = repoconfig.load(root)
     print("Saved in %s. check.tests now runs:" % path)
     for pattern, command in cfg.check_tests_by_pattern:
         print("  %s  ->  %s" % (pattern, command))
     print("The first pattern that matches a test file is used.")
-    # Check if this was a replacement or a new entry
-    old_had_pattern = any(p == args.pattern for p, _ in old_cfg.check_tests_by_pattern)
-    if old_had_pattern:
+    if outcome == "replaced":
         print("Replaced the command for %s." % args.pattern)
-    # Check for migration case: old one-command check.tests
-    if old_cfg.check_tests and not old_cfg.check_tests_by_pattern:
+    elif outcome == "migrated":
         print("NOTE: the one command was kept under `*` (catch-all). It matches every file, so the fit check "
-              "never stops a spec test of another kind. Replace it with real patterns, e.g. `flow3 tests-command '*.ts' ...`.")
-    print("The command has not been run yet. Try `flow3 doctor --checks` to validate it, then resume the flow.")
+              "never stops a spec test of another kind. Replace it with real patterns, e.g. `%s tests-command '*.ts' ...`."
+              % DRIVER)
+    print("The command has not been run yet. Try `%s doctor --checks` to validate it, then resume the flow." % DRIVER)
     return 0
 
 
@@ -422,6 +438,7 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     if not raw.isdigit():
         raise CliError("%r is not an issue number" % raw)
     flow = _find(args, int(raw))
+    _kick(flow, force=True)  # before an in-process run: its fleet should watch for what this unblocks
     return _drive(flow, Event("resume"), args.detach, stages, build_ctx)
 
 
@@ -464,6 +481,7 @@ def cmd_answer(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     text = _read_stdin("your answer")
     message, send = _apply(flow, text, build_ctx)
     print(message)
+    _kick(flow)
     return _drive(flow, Event("answered"), not args.wait, stages, build_ctx) if send else 0
 
 
@@ -515,6 +533,7 @@ def cmd_reply(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
             continue
         message, send = _apply(flow, body, build_ctx)
         print(message)
+        _kick(flow)
         if send:
             worst = max(worst, _drive(flow, Event("answered"), not args.wait, stages, build_ctx))
     return worst
@@ -555,6 +574,7 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         event = Event("merge_decision", decision="send_back", notes=notes)
     else:
         event = Event("merge_decision", decision="stop", notes=(args.stop or ""))
+    _kick(flow, force=True)
     return _drive(flow, event, not args.wait, stages, build_ctx)
 
 
@@ -564,32 +584,102 @@ ABANDONED_DIR = "_abandoned"
 def cmd_abandon(args: Any) -> int:
     """
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
-    leaves `status` and the inbox and the issue can be run again from the start. Nothing is deleted:
-    the record stays readable there, and the ticket's worktree and branch are left as they are.
+    leaves `status` and the inbox. Nothing is deleted: the record stays readable there, and the ticket's
+    worktree and branch are left as they are. A new `run` for the issue reuses that worktree and branch,
+    so the output says how to remove them for a fresh start.
     Only a stopped flow can be abandoned; one that is waiting, running or at the merge gate still has a
-    decision open.
+    decision open. The status is checked again under the run lock, so a resume cannot slip in between.
     """
     flow = _find(args, args.issue)
-    status = flow.flow_state().status
-    if status != "stopped":
-        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+    try:
+        _refuse_unless_stopped(flow)
+    except FileNotFoundError:
+        # Another abandon moved the directory between the lookup and this first read.
+        raise CliError("no flow for issue %d" % args.issue) from None
     name = flow.name
     worktree = flow.get("worktree")
-    left = [("worktree", worktree if worktree and Path(str(worktree)).exists() else None),
-            ("branch", flow.get("branch"))]
+    worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
+    branch = flow.get("branch")
     dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
+    # The timestamp keeps abandoned records of the same issue apart and sortable.
     dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
+            # The lock file moves with the directory: flock follows the open file, so the held lock
+            # stays valid through the rename. The status is read again here, under the lock, because a
+            # resume may have started between the first check and taking the lock.
+            _refuse_unless_stopped(flow)
+            dest = _free_path(dest)
             dest_dir.mkdir(parents=True, exist_ok=True)
             flow.path.rename(dest)
     except LockHeld:
-        raise FlowBusy("another process is already running %s" % name)
+        raise FlowBusy("another process is already running %s" % name) from None
+    except FileNotFoundError:
+        # Another abandon moved the directory after this process looked it up.
+        raise CliError("no flow for issue %d" % args.issue) from None
+    except OSError as e:
+        raise CliError("could not move %s to %s: %s; the flow was not moved and is still at %s"
+                       % (flow.path, dest, e, flow.path)) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
-    kept = ["%s %s" % (k, v) for k, v in left if v]
-    if kept:
-        print("Left in place, for you to remove when you are sure: %s." % ", ".join(kept))
+    print("To undo: mv %s %s" % (shlex.quote(str(dest)), shlex.quote(str(flow.path))))
+    if worktree_path or branch:
+        print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
+              "abandoned work. For a fresh start from the base, first run:" % (DRIVER, args.issue))
+        if worktree_path:
+            print("  git worktree remove %s" % shlex.quote(worktree_path))
+        if branch:
+            print("  git branch -D %s" % shlex.quote(str(branch)))
     return 0
+
+
+def _refuse_unless_stopped(flow: Any) -> None:
+    status = flow.flow_state().status
+    if status != "stopped":
+        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+
+
+def _free_path(path: Path) -> Path:
+    """`path`, or the first `path-1`, `path-2`, ... that does not exist yet."""
+    candidate, n = path, 0
+    while candidate.exists():
+        n += 1
+        candidate = path.with_name("%s-%d" % (path.name, n))
+    return candidate
+
+
+def _overruled_answer(flow: FlowDir, question_id: str) -> Tuple[bool, Optional[str]]:
+    """
+    The answer an overrule replaces is the ticket's current decision for that question. Returns whether
+    the human gave it (only then is there a fleet ruling of the ticket's own to replace), and the batch
+    it was given in (`stage:created`; None for a decision recorded before batches were kept, which matches
+    any batch). Question ids repeat across batches, so without the batch an overrule of a later answer
+    could replace an earlier batch's ruling.
+    """
+    current = next((d for d in record.read_decisions(flow) if d.get("question_id") == question_id), None)
+    if current is None:
+        return True, None  # nothing on file to say otherwise: the ledger's own row decides
+    answer = current.get("answer")
+    source = str(answer.get("source") or "") if isinstance(answer, dict) else ""
+    batch = current.get("batch")
+    return source == "human", str(batch) if isinstance(batch, str) and batch else None
+
+
+def _warn_superseded_reuse(flow: FlowDir, rid: str) -> None:
+    """
+    Warn only: list the tickets already answered from the ruling this overrule replaced, with the
+    `overrule` command for each. Nothing in those tickets is changed.
+    """
+    repo = str(flow.get("repo"))
+    doc = epic.fleet_of(repo, int(flow.get("issue") or 0))
+    row = next((r for r in epic.read_rulings(repo, str(doc["id"])) if r.get("id") == rid), None) if doc else None
+    old_id = str(row.get("supersedes") or "") if row else ""
+    if doc is None or not old_id:
+        return
+    for r in epic.reusers(doc, old_id):
+        print("  #%d [%s] was answered from the superseded ruling %s and is unchanged. To change it: "
+              "%s overrule %d %s <%s> --repo %s --reason WHY"
+              % (r["issue"], r["question_id"], old_id, DRIVER, r["issue"], r["question_id"],
+                 "|".join(r["options"]) or "option", repo))
 
 
 def cmd_overrule(args: Any) -> int:
@@ -597,6 +687,14 @@ def cmd_overrule(args: Any) -> int:
     if not args.reason.strip():
         raise CliError("--reason is required: say why you are overruling it")
     principles.mark_overruled(str(flow.get("repo")), flow.name, args.question, args.option, args.reason.strip())
+    rid = None
+    human, batch_id = _overruled_answer(flow, args.question)
+    if human:
+        rid = epic.note_overrule(flow, args.question, args.option, args.reason.strip(), batch_id)
+    if rid:
+        print("%s: your fleet ruling for this question is now %s; later questions are checked against it."
+              % (flow.name, rid))
+        _warn_superseded_reuse(flow, rid)
     voice.say(flow, "Overruled question %s: the answer is now %s. Reason: %s"
               % (args.question, args.option, args.reason.strip()), source="overrule")
     print("%s: recorded. Send the flow back from the gate so the change is made: `%s merge %s --send-back NOTES`."
@@ -604,7 +702,44 @@ def cmd_overrule(args: Any) -> int:
     return 0
 
 
-def cmd_fleet(args: Any) -> int:
+def _kick(flow: FlowDir, force: bool = False) -> None:
+    """After the human acts on a ticket, make sure its fleet's supervisor is running."""
+    epic.kick(str(flow.get("repo") or ""), int(flow.get("issue") or 0), force=force)
+
+
+def _fleet_doc(args: Any) -> Dict[str, Any]:
+    if getattr(args, "fleet_id", None):
+        return fleet_mod.load_fleet(args.fleet_id)
+    repo = getattr(args, "repo", None)
+    if not repo and getattr(args, "repo_root", None):
+        repo = repoconfig.repo_name(Path(args.repo_root).resolve())
+    doc = epic.default_fleet(repo)
+    if doc is None:
+        raise CliError("no fleets%s" % (" in %s" % repo if repo else ""))
+    return doc
+
+
+def cmd_board(args: Any) -> int:
+    doc = _fleet_doc(args)
+    if args.wait:
+        what, data = epic.wait(str(doc["id"]), timeout=args.timeout)
+    else:
+        epic.ensure_supervisor(doc)
+        data = epic.board(doc)
+        what = ""
+    if args.json:
+        out = dict(data)
+        out["verdict"] = what
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        if args.wait:
+            print("BOARD %s" % what)
+        print(epic.render(data).rstrip("\n"))
+    epic.mark_shown(doc, data["keys"])
+    return 0
+
+
+def cmd_fleet(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     try:
         if args.fcommand == "start":
             root = _root(args)
@@ -612,10 +747,28 @@ def cmd_fleet(args: Any) -> int:
                 raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first"
                                % DRIVER)
             tickets = fleet_mod.parse_specs(args.spec)
-            fid = fleet_mod.start(_repo_of(args), root, tickets, args.max)
-            print("Fleet %s started: %d ticket(s), at most %d running at once.\nWatch: `%s fleet status %s` and "
-                  "`%s inbox`. Questions wait in the inbox; nothing is answered or merged for you."
-                  % (fid, len(tickets), args.max, DRIVER, fid, DRIVER))
+            fid = fleet_mod.start(_repo_of(args), root, tickets, args.max, rules=list(args.rules))
+            print("Fleet %s started: %d ticket(s), at most %d running at once%s.\nWatch: `%s fleet board %s --wait` "
+                  "prints everything that needs you each time something new arrives. An answer you give is reused "
+                  "for the same question in the fleet's other tickets; nothing is merged for you."
+                  % (fid, len(tickets), args.max, ", %d rule(s) recorded" % len(args.rules) if args.rules else "",
+                     DRIVER, fid))
+            return 0
+        if args.fcommand == "board":
+            return cmd_board(args)
+        if args.fcommand == "rule":
+            doc = fleet_mod.load_fleet(args.fleet_id)
+            text = " ".join(args.text).strip() or _read_stdin("the rule")
+            rid = epic.state_rule(doc, text)
+            epic.ensure_supervisor(doc)
+            print("Fleet %s: rule %s recorded. Open questions in the fleet are checked against it." % (doc["id"], rid))
+            return 0
+        if args.fcommand == "rulings":
+            doc = _fleet_doc(args)
+            rows = epic.active_rulings(epic.read_rulings(str(doc["repo"]), str(doc["id"])))
+            print("Fleet %s: %d ruling(s) in force." % (doc["id"], len(rows)))
+            for row in rows:
+                print("  %s" % epic.ruling_line(row))
             return 0
         if args.fcommand == "status":
             docs = [fleet_mod.load_fleet(args.fleet_id)] if args.fleet_id else fleet_mod.list_fleets(args.repo)
@@ -625,10 +778,11 @@ def cmd_fleet(args: Any) -> int:
                 print(fleet_mod.status_text(doc), end="")
             return 0
         if args.fcommand == "supervise":
-            return fleet_mod.supervise(args.fleet_id)
+            return fleet_mod.supervise(args.fleet_id, build_ctx=build_ctx,
+                                       linger=KICK_LINGER_SECS if args.kick else 0.0)
     except fleet_mod.FleetError as exc:
         raise CliError(str(exc))
-    raise CliError("fleet needs a subcommand: start, status or supervise")
+    raise CliError("fleet needs a subcommand: start, status, board, rule, rulings or supervise")
 
 
 def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
@@ -689,13 +843,13 @@ def main(argv: Optional[List[str]] = None,
             print(record.why(_find(args, args.issue), args.query))
             return 0
         if cmd == "fleet":
-            return cmd_fleet(args)
+            return cmd_fleet(args, ctx_fn)
         if cmd == "drive":
             return cmd_drive(args, stage_map, ctx_fn)
         raise CliError("unknown command %r" % cmd)
     except SystemExit as exc:  # --help
         return int(exc.code or 0) if isinstance(exc.code, int) else 0
-    except CliError as exc:
+    except (CliError, engine.FlowGone) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except (FlowBusy, ConfigError, ProviderError, FileExistsError, GitError, ValueError, RuntimeError) as exc:

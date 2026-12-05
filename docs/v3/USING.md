@@ -35,6 +35,7 @@ check:
   tests: pytest {files}     # runs named test files; {files} becomes absolute, shell-quoted paths
 questions:
   trust: low                # low (default) | normal
+  epic_answers: suggest     # suggest (default) | apply | off: see Fleets
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -65,8 +66,8 @@ green in cargo, so a Rust spec test file that is not wired into the crate with a
 saved command is not run by `doctor` until you run `doctor --checks`.
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing. The `tests` step runs the whole `check.tests` command once with
-`{files}` blank, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
+red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
+`{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
 put quotes around it, and do not place it inside any quoted span or next to a quote. Quotes around or inside the
@@ -75,8 +76,10 @@ reports it. A pipe, `;` or `&&` in the
 template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
 falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle
-named and shown as the recommendation. Expect more cards than before. Facts are still checked for you and
-the driver's own bookkeeping is still never shown. Set `normal` once you trust the answers it would have
+named and shown as the recommendation. Expect more cards than before. Facts are still settled for you, in this
+order: the repo, then the ticket and its comments, then the plan. A fact none of those settle becomes a
+proposal card, which is always shown, at any trust level. Its options are accept, accept with changes, and
+leave untested (at spec tests) or revisit plan (at implement and fix). The driver's own bookkeeping is still never shown. Set `normal` once you trust the answers it would have
 taken. When a spec test turned out to be wrong and the judge corrected it, the journal carries a judge note
 with the verdict and the edit; a correction that would weaken the test is a card instead. That judge edit is
 exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
@@ -213,8 +216,11 @@ Comments are read when the plan is made, so a later comment does not reach a run
 ## Answering
 
 Questions arrive as cards with options. Only a question a person alone can answer becomes a card: one about
-the driver's own bookkeeping (which unit edits a file, the order of units, a command a worker cannot run, a
-fact that can be looked up) is settled by the driver and written to the journal. Every option on a card is
+the driver's own bookkeeping (which unit edits a file, the order of units, a command a worker cannot run) is
+settled by the driver and written to the journal. A fact is settled from the repo, then the ticket and its
+comments, then the plan; a design decision none of those settle is a proposal card, with accept, accept with
+changes, and leave untested (spec tests) or revisit plan (implement and fix). An accepted shape is written into
+the plan's interfaces and reaches the test author, implementer, fixers and reviewers. Every option on a card is
 one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin:
 
 ```
@@ -226,6 +232,8 @@ EOF
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
 does the same for one flow. Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
+
+The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session, but the front door does not watch it; check `status`, or use `/flow3 watch` for a fleet.
 
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
 
@@ -255,22 +263,50 @@ Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the 
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
-`_abandoned/` under the flow home, so it leaves `status` and the inbox and the issue can be run again from the
-start. Nothing is deleted, and the ticket's worktree and branch are left for you to remove. Only a stopped
-flow can be abandoned.
+`_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
+and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
+For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
+(`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
+worktree still exists, and `git branch -D` only if a branch is recorded). Only a stopped flow can be abandoned.
 
 ## Fleets
 
 ```
-fleet start 12,13>14 --max 2 --repo-root <project>
+fleet start 12,13>14 --max 2 --repo-root <project> [--rule TEXT ...]
 fleet status [id]
+fleet board [id] [--wait] [--timeout SECONDS] [--json] [--repo-root <project>]
+fleet rule <id> TEXT
+fleet rulings [id]
 ```
 
 `12,13>14` means 12 and 13 are independent and 14 waits for 13. A cycle or a non-number is an error. At most
 `--max` tickets run at once (default 3). A ticket that is waiting for you (a question or a merge gate) does not
 hold a slot. A dependant starts only once its prerequisite is merged and done; if the prerequisite stops, the
-dependant shows as blocked. The fleet supervisor never answers a question or merges: you still use `inbox`,
-`reply` and `merge`. It exits when nothing is left that it can start or advance.
+dependant shows as blocked. The fleet supervisor never merges: you still use `reply` and `merge`. It exits
+when nothing is left that it can start or advance, and `board`, `reply`, `answer`, `resume`, `merge` and
+`fleet rule` start it again when there is.
+
+A fleet is treated as one epic (`EPIC.md` has the design).
+
+- **The board.** `fleet board` prints everything the fleet needs from you in one list: open questions grouped
+  by theme, merge gates, stops, and the answers that were reused. `fleet board --wait` blocks until something
+  new arrives and then prints the whole list again. Its first line is `BOARD changed`, `BOARD finished`,
+  `BOARD blocked-on-you` (nothing is running; the fleet moves when you answer) or `BOARD unchanged` (the
+  timeout, 30 minutes by default, passed).
+- **An answer is given once.** When you answer a card in a fleet ticket, the answer becomes a ruling for the
+  fleet. One small model call per question judges whether a ruling already decides it. With
+  `questions.epic_answers: apply`, a confident match answers the question in the other tickets, and each
+  such answer is listed on the board and at the merge gate with its `overrule` command. With `suggest`, the
+  card is still shown, with your earlier answer on it. `off` turns the call off. A `risk` or `purpose`
+  question is never answered this way.
+- **Rules up front.** `fleet start --rule "Walls are wood"` or `fleet rule <id> "Nails, not screws"` records a
+  rule before any ticket asks. `fleet rulings` lists what is in force.
+- **Healing.** The supervisor resumes a ticket once after a `limit` or `merge-contended` stop (at most twice
+  per ticket for each of the two, then the stop is yours), sends on a ticket whose questions are all
+  answered, and is restarted by the commands above if it has died. Every other stop is shown on the board
+  for you.
+
+`/flow3 watch [fleet id]` runs the board in a loop in a Claude session and relays your answers.
 
 ## Exit codes
 

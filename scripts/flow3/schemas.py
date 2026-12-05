@@ -36,6 +36,24 @@ _TEXT: Schema = {"type": "string", "minLength": 1}
 _BOOL: Schema = {"type": "boolean"}
 _INT: Schema = {"type": "integer"}
 
+# An option an expert rejects, and what goes wrong under it.
+_CRITICISM: Schema = _obj({"option": _TEXT, "problem": _TEXT})
+
+# One expert's view on a question. The extra keys are optional: criticisms of rejected options, its reply
+# after the rebuttal round, whether it held or moved, and what it was before it moved.
+_VIEW: Schema = _obj(
+    {
+        "expert": _TEXT,
+        "favours": _TEXT,
+        "why": _TEXT,
+        "criticisms": _arr(_CRITICISM),
+        "reply": _STR,
+        "stance": {"type": "string", "enum": ["hold", "moved", "absent", ""]},
+        "was": _STR,
+    },
+    required=["expert", "favours", "why"],
+)
+
 # A question a step returns instead of asking the human (PLAN.md section 6). The resolver decides who
 # answers it. Every part of the card the human will read must be here.
 QUESTION: Schema = _obj(
@@ -47,9 +65,30 @@ QUESTION: Schema = _obj(
         "recommended": _TEXT,  # an option id
         "kind": {"type": "string", "enum": _KINDS},
         "reversible": _BOOL,  # can the choice be undone later
-        "expert_views": _arr(_obj({"expert": _TEXT, "favours": _TEXT, "why": _TEXT})),
+        "expert_views": _arr(_VIEW),
         "themes": _arr(_STR),  # short tags used to find earlier decisions on the same theme
         "risk": _STR,  # for kind "risk": what would no longer be protected or proven
+        "outcome": _STR,  # what the human gets under the recommended option
+        "open_point": _STR,  # what is still unsettled after the rebuttal round
+        # Why the recommendation was made: which expert arguments, criticisms or replies decided it.
+        "recommendation_reason": _obj(
+            {
+                "why_this": _TEXT,
+                "relied_on": _arr(
+                    _obj(
+                        {"expert": _TEXT, "part": {"type": "string", "enum": ["argument", "criticism", "reply"]},
+                         "option": _STR},
+                        required=["expert", "part"],
+                    ),
+                    1,
+                ),
+                "accepted_costs": _arr(_STR),
+                "dissent": _STR,
+                "would_change_if": _TEXT,
+            },
+            required=["why_this", "relied_on", "would_change_if"],
+        ),
+        "panel": _BOOL,  # set by the driver; stripped from model output (plan._deliberate, plan._run_round)
     },
     required=["id", "question", "context", "options", "recommended", "kind", "reversible"],
 )
@@ -114,6 +153,30 @@ PLAN_SYNTHESIS: Schema = _obj(
         "plan": _PLAN,
     },
     required=["status"],
+)
+
+# The rebuttal round: each expert's position after reading the others' views on one question.
+# The model's `stance` is advisory. The driver derives the stored hold/moved from the favoured option
+# (plan.panel_views), so the model's word is not read for the card.
+PLAN_REBUTTAL: Schema = _obj(
+    {
+        "positions": _arr(
+            _obj(
+                {
+                    "question_id": _TEXT,
+                    "stance": _STR,  # advisory only: any word is accepted, the driver derives hold/moved
+                    "favours": _TEXT,
+                    "argument": _TEXT,
+                    "criticisms": _arr(_CRITICISM, 1),
+                    "reply_to_strongest": _TEXT,
+                    "open_point": _STR,
+                },
+                required=["question_id", "stance", "favours", "argument", "criticisms", "reply_to_strongest"],
+            ),
+            1,
+        )
+    },
+    required=["positions"],
 )
 
 PLAN_AUDIT: Schema = _obj(
@@ -232,6 +295,11 @@ FACT_SCOUT: Schema = _obj(
                     "option_id": _STR,
                     "answer": _STR,
                     "evidence": _STR,
+                    # Where an answer came from. Required whenever found is true: a found answer with no
+                    # source, or an unknown one, is treated as unverified and is not settled (questions.py).
+                    "source": {"type": "string", "enum": ["repo", "ticket_body", "comment", "plan"],
+                               "description": "Required when found is true."},
+                    "quote": _STR,
                 },
                 required=["question_id", "found"],
             )
@@ -239,10 +307,46 @@ FACT_SCOUT: Schema = _obj(
     }
 )
 
+# A draft for a fact question nobody has answered: one entry per part the question asks for (PLAN.md section 6).
+PROPOSER: Schema = _obj(
+    {
+        "question_id": _TEXT,
+        "parts": _arr(
+            _obj(
+                {
+                    "name": _TEXT,
+                    "value": _TEXT,
+                    "source": {"type": "string", "enum": ["ticket", "plan", "repo_convention", "invented"]},
+                    "where": _STR,  # file:line for repo_convention
+                    "is_guess": _BOOL,
+                    # The exact passage for a ticket or plan part. Checked against the source; unverified
+                    # parts are downgraded to invented.
+                    "quote": _STR,
+                },
+                required=["name", "value", "source"],
+            )
+        ),
+        "guesses": _arr(_STR),
+    },
+    required=["question_id", "parts"],
+)
+
 # One entry per question. "decides" answers it; "revisit" means a principle applies but this case looks
 # like its "Revisit if"; "none" means no principle decides it.
 # What a question the driver settles itself is about (questions.py, "bookkeeping").
 DRIVER_KINDS = ("ownership", "ordering", "tooling", "fact")
+
+# Does an earlier ruling in this fleet already decide a question (docs/v3/EPIC.md)?
+EPIC_MATCHER: Schema = _obj(
+    {
+        "ruling_id": _STR,  # the ruling that decides it, or "" when none does
+        "option_id": _STR,  # the option of THIS question that the ruling selects
+        "confidence": {"type": "string", "enum": ["high", "low", "none"]},
+        "reason": _STR,
+    },
+    # ruling_id and option_id are both required; both are empty strings when confidence is "none".
+    required=["ruling_id", "option_id", "confidence"],
+)
 
 PRINCIPLE_RESOLVER: Schema = _obj(
     {
@@ -304,6 +408,7 @@ BY_ROLE: Dict[str, Schema] = {
     "plan_expert": PLAN_EXPERT,
     "plan_synthesis": PLAN_SYNTHESIS,
     "plan_auditor": PLAN_AUDIT,
+    "plan_rebuttal": PLAN_REBUTTAL,
     "test_author": TEST_AUTHOR,
     "implementer": IMPLEMENTER,
     "fixer": FIXER,
@@ -316,7 +421,9 @@ BY_ROLE: Dict[str, Schema] = {
     "triage": TRIAGE,
     "fix_verify": FIX_VERIFY,
     "fact_scout": FACT_SCOUT,
+    "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
+    "epic_matcher": EPIC_MATCHER,
     "voice": VOICE,
     "pr_text": PR_TEXT,
 }
