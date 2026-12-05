@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
-from . import commands, disk, needs, orchestrator, precedents, reader, tickets, timeline
+from . import commands, disk, lineup, needs, orchestrator, precedents, reader, tickets, timeline
 from .paths import repo_dir, tower_home
 from .store import atomic_write_json, read_json
 from .supervisor import SupervisorError
@@ -156,6 +156,7 @@ class TowerApp:
         self.dry_run = True
         # Set by `up`: starts and stops orchestrators from the page. None means the page can only read.
         self.supervisor: Any = None
+        self._lineup = lineup.Lineup()
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -257,7 +258,8 @@ class TowerApp:
     def _api(self, method: str, path: str, query: Dict[str, List[str]], body: bytes) -> Response:
         gets: Dict[str, Callable[[Dict[str, List[str]]], Any]] = {
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
-            "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk, "/api/command": self._command_status}
+            "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
+            "/api/check-queue": self._check_queue, "/api/command": self._command_status}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {"/api/command": self._command, "/api/view": self._view,
                                                       "/api/orchestrator": self._orchestrator}
         if method == "GET" and path in gets:
@@ -389,6 +391,10 @@ class TowerApp:
                 head = None
         cache[(repo, name)] = head
         return head
+
+    def _check_queue(self, _query: Dict[str, List[str]]) -> Any:
+        """The live check queue as a list of tickets (running first, then waiting), joined to flows. Read-only."""
+        return self._lineup.get(self.known_repos())
 
     def _precedents(self, query: Dict[str, List[str]]) -> Any:
         return precedents.load(self._repo(self._param(query, "repo")))
