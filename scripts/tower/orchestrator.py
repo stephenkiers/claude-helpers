@@ -56,6 +56,16 @@ def _one_line(exc: BaseException) -> str:
     return exc_line(exc)
 
 
+def _free_name(path: Path) -> Path:
+    """``path`` if nothing exists there, else the first ``<path>.N`` (N from 1) that is free."""
+    if not path.exists():
+        return path
+    n = 1
+    while path.with_name("%s.%d" % (path.name, n)).exists():
+        n += 1
+    return path.with_name("%s.%d" % (path.name, n))
+
+
 def _gateway_error(res: Any) -> Optional[str]:
     """A one-line error for a gateway result with a non-zero, non-None exit, else None."""
     if not isinstance(res, dict):
@@ -164,40 +174,63 @@ class Orchestrator:
         self._lock = stack
         for cid in commands.recover_running(self.repo):
             log.warning("tower: %s: command %s was interrupted by a restart; not retried", self.repo, cid)
-        try:
-            self._migrate_registry()
-        except Exception as exc:
-            log.warning("tower: %s: ticket registry migration failed: %s", self.repo, _one_line(exc))
+        if getattr(self.gateway, "dry_run", False) is True:
+            log.info("tower: %s: dry run, ticket registry migration skipped until a --live start", self.repo)
+        else:
+            try:
+                self._migrate_registry()
+            except Exception as exc:
+                log.warning("tower: %s: ticket registry migration failed: %s", self.repo, _one_line(exc))
         self._write_status(running=True, pid=os.getpid(), last_error=None)
 
     def _migrate_registry(self) -> None:
         """Import the pre-#675 ``$TOWER_HOME/<repo>/tickets.json`` and any unrecorded flows.
 
-        Runs at every start; ``tickets.backfill`` is idempotent. The legacy file is renamed to
-        ``tickets.json.migrated`` only after a successful import of a readable list, so a corrupt
-        legacy file is never renamed (flows are still backfilled).
+        Runs at every live start (``acquire`` skips it in dry run, so a dry run writes nothing under
+        ``$FLOW3_HOME``); ``tickets.backfill`` is idempotent. When the legacy path and the registry
+        are the same file (``TOWER_HOME`` and ``FLOW3_HOME`` point at one directory) nothing is
+        imported or renamed. The legacy file is renamed only after a successful import of a readable
+        list, so a corrupt legacy file is never renamed (flows are still backfilled). The rename never
+        overwrites an earlier ``tickets.json.migrated``: it takes the first free ``.migrated.N`` name.
         """
         legacy = repo_dir(self.repo) / "tickets.json"
-        existed = False
-        rows: list[dict[str, Any]] = []
         try:
-            data = json.loads(legacy.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as exc:
-            log.warning("tower: %s: legacy tickets.json is unreadable, not imported: %s", self.repo, _one_line(exc))
+            same = legacy.resolve() == tickets.registry_path(self.repo).resolve()
+        except OSError:
+            same = False
+        existed = False
+        rows: list[Any] = []
+        if same:
+            log.warning("tower: %s: legacy tickets.json is the live registry; nothing to import", self.repo)
         else:
-            if isinstance(data, list):
-                rows, existed = list(data), True
+            try:
+                data = json.loads(legacy.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as exc:
+                log.warning("tower: %s: legacy tickets.json is unreadable, not imported: %s", self.repo,
+                            _one_line(exc))
             else:
-                log.warning("tower: %s: legacy tickets.json is not a JSON list, not imported", self.repo)
+                if isinstance(data, list):
+                    rows, existed = list(data), True
+                else:
+                    log.warning("tower: %s: legacy tickets.json is not a JSON list, not imported", self.repo)
         result = tickets.backfill(self.repo, rows)
         if existed:
-            os.replace(legacy, legacy.with_name("tickets.json.migrated"))
-        skipped = result.get("skipped", [])
-        if skipped:
-            log.warning("tower: %s: legacy tickets not imported (a registry row already existed): %s",
-                        self.repo, ", ".join("#%s" % i for i in skipped))
+            target = _free_name(legacy.with_name("tickets.json.migrated"))
+            try:
+                os.rename(legacy, target)
+            except OSError as exc:
+                log.warning("tower: %s: legacy tickets.json was imported but not renamed to %s: %s",
+                            self.repo, target.name, _one_line(exc))
+        for key, what in (("skipped", "legacy tickets not imported (a Tower row already existed)"),
+                          ("merged", "legacy tickets merged onto rows flow3 had recorded"),
+                          ("invalid", "legacy rows with a bad shape skipped, at positions"),
+                          ("failed", "unreadable flow dirs not backfilled")):
+            items = result.get(key) or []
+            if items:
+                shown = ", ".join("#%s" % i if key in ("skipped", "merged") else str(i) for i in items)
+                log.warning("tower: %s: %s: %s", self.repo, what, shown)
 
     def release(self) -> None:
         if self._lock is not None:
