@@ -1386,9 +1386,12 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
 
 
 def _record(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, batch_id: str = "") -> None:
+    if answer.option_id == SPLIT_OPTION and is_merged(card):
+        # A split decides nothing. The per-finding card that reuses this id later records the real
+        # answer; the step keeps which findings the merged card covered (review: `split_groups`).
+        return
     record.write_decision(ctx.flow, card, answer, stage, batch_id)
-    if not (answer.option_id == SPLIT_OPTION and is_merged(card)):
-        principles.append_decision(ctx.repo, _decision_row(ctx, stage, card, answer))
+    principles.append_decision(ctx.repo, _decision_row(ctx, stage, card, answer))
 
 
 def _by_who(answer: Answer) -> str:

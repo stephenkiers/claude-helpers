@@ -152,8 +152,11 @@ def merge_question(members: List[Item]) -> Doc:
                     if kind == "risk" else "")
             o["consequence"] = ("%s may be changed to fix these %d findings: %s. %s"
                                 % (", ".join(files), count, fixes, tail)).strip()
+            o["impact"] = "You get all %d fixed in this ticket: %s." % (count, "; ".join(titles))
         else:
             o["consequence"] = "%s This applies to all %d findings." % (o.get("consequence") or "", count)
+            if str(o.get("impact") or "").strip():
+                o["impact"] = "%s This applies to all %d findings." % (str(o["impact"]).strip(), count)
         options.append(o)
     options.append({
         "id": questions.SPLIT_OPTION, "label": "Ask me about each finding separately",
@@ -161,6 +164,14 @@ def merge_question(members: List[Item]) -> Doc:
                         "and a standing rule may settle some of them without asking you." % count),
         "impact": "You spend a little more time now to answer each finding on its own."})
     merged["options"] = options
+    for field in ("risk", "impact"):
+        # Every member's own text, so a merged card never hides a second finding's risk or stakes.
+        rows = _dedupe([{"id": str(q["id"]), "text": str(q.get(field) or "").strip()}
+                        for q, _, _ in members if str(q.get(field) or "").strip()], ("text",))
+        if len(rows) > 1:
+            merged[field] = " ".join("%s: %s" % (r["id"], r["text"]) for r in rows)
+        elif rows:
+            merged[field] = rows[0]["text"]
     merged["reversible"] = all(bool(q.get("reversible", True)) for q, _, _ in members)
     merged["expert_views"] = _dedupe([v for q, _, _ in members for v in q.get("expert_views") or []],
                                      ("expert", "favours", "why"))

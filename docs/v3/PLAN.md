@@ -265,8 +265,11 @@ expert disagreed, it reads "No expert disagreed with this."
 **Merged cards.** Review cards that raise the same gap become one card. The card has `covers`, the list of
 findings it covers, each with its id, lens and title. One answer applies to all of them. Replying `split` (free
 text, or `<card id>: split`) re-asks each covered finding as its own card. A merged card is never auto-answered,
-not by a principle, an epic ruling or a driver default. Each covered finding still has its own row in the
-decision ledger, but `overrule` acts on the card's row only, a documented limit. A risk paragraph shared by two
+not by a principle, an epic ruling or a driver default. The decision ledger gets one row per merged card,
+so a repeated question is not over-counted. Each covered finding's outcome lives in the review round's
+`answers`, and `overrule` acts on the card's row only, a documented limit. A `split` reply writes no ledger
+row; the round keeps the covered ids in `split_groups`. The risk and the stakes of a merged card list every
+member's own text, and each option's business impact is restated for all of the findings. A risk paragraph shared by two
 or more cards in one batch is shown once at the top of the batch file, and each of those cards says so in a
 line.
 

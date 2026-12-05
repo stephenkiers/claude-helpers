@@ -686,13 +686,23 @@ def _fallback_impact(option_id: str, f: Doc) -> str:
     return "No business impact was given for this option; see what changes below."
 
 
+def _dissent(q: Doc) -> str:
+    """The first expert view that favours another option than the recommended one, or empty."""
+    rec = str(q.get("recommended"))
+    other = next((v for v in q.get("expert_views") or [] if v.get("favours") != rec), None)
+    return "%s favours %s: %s" % (other["expert"], other["favours"], other["why"]) if other else ""
+
+
 def _reason(given: Any, q: Doc) -> Doc:
     """The model's recommendation reasoning when complete, else one built from the expert views."""
     r = given if isinstance(given, dict) else {}
     relied = r.get("relied_on")
     if (str(r.get("why_this") or "").strip() and str(r.get("would_change_if") or "").strip()
             and isinstance(relied, list) and relied):
-        return dict(r)
+        out = dict(r)
+        if not str(out.get("dissent") or "").strip():
+            out["dissent"] = _dissent(q)
+        return out
     views = q["expert_views"]
     first = views[0]
     rec = str(q["recommended"])
@@ -1049,7 +1059,8 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "sweep": cur.get("sweep", {}), "promoted": list(cur.get("promoted") or []), "last_round": last,
                 "size": dict(cur.get("size") or {}), "groups": dict(cur.get("groups") or {}),
                 "cards_before_merge": int(cur.get("cards_before_merge") or 0),
-                "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or [])}
+                "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or []),
+                "split_groups": dict(cur.get("split_groups") or {})}
     if "stances" in cur:
         rnd["stances"] = cur["stances"]
     data = dict(flow.data(STAGE))
@@ -1189,6 +1200,8 @@ def run(ctx: Ctx) -> StageResult:
                         regrouped[cid] = members
                 cur["groups"] = regrouped
                 cur["split"] = list(cur.get("split") or []) + split
+                cur["split_groups"] = {**(cur.get("split_groups") or {}),
+                                       **{cid: list(groups[cid]) for cid in split if cid in groups}}
                 # Saved before the re-ask: the batch is already consumed, so a stop during the re-ask
                 # must not lose the answers just applied or the findings waiting to be asked again.
                 cur["split_pending"] = True

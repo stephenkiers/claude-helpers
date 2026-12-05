@@ -654,5 +654,114 @@ h.test_result("T24: a matcher KeyError leaves every finding on its own card",
               res.kind == "needs_human" and sorted(cards) == sorted(IDS), "%s %s" % (res.kind, sorted(cards)))
 h.test_result("T24: the journal says the cards could not be grouped", "Could not group the review cards" in box.journal)
 
+# ---- T25: a merged card shows every member's risk and stakes (review fix 1) ------------------------------
+
+from scripts.flow3.steps import review_merge  # noqa: E402
+
+
+def risk_q(fid: str, risk: str, impact: str) -> Dict[str, Any]:
+    return {"id": fid, "question": "Fix %s?" % fid, "context": "ctx", "kind": "risk", "reversible": True,
+            "recommended": "fix", "risk": risk, "impact": impact, "themes": [],
+            "options": [{"id": "fix", "label": "Fix it", "consequence": "C", "impact": "fixed " + fid},
+                        {"id": "leave", "label": "Leave", "consequence": "L", "impact": "open " + fid}],
+            "expert_views": [{"expert": "Uncle Bob", "favours": "fix", "why": "w"}]}
+
+
+m = review_merge.merge_question([(risk_q("r1-1", "risk one", "stakes one"), finding("r1-1"), [SPEC_FILE]),
+                                 (risk_q("r1-4", "risk two", "stakes two"), finding("r1-4"), [SPEC_FILE])])
+h.test_result("T25: the merged risk names both members' risks",
+              "r1-1: risk one" in str(m.get("risk")) and "r1-4: risk two" in str(m.get("risk")), str(m.get("risk")))
+h.test_result("T25: the merged stakes name both members' stakes",
+              "stakes one" in str(m.get("impact")) and "stakes two" in str(m.get("impact")), str(m.get("impact")))
+same = review_merge.merge_question([(risk_q("r1-1", "same risk", "same"), finding("r1-1"), [SPEC_FILE]),
+                                    (risk_q("r1-4", "same risk", "same"), finding("r1-4"), [SPEC_FILE])])
+h.test_result("T25: an identical risk is shown once, unprefixed", same.get("risk") == "same risk", str(same.get("risk")))
+
+# ---- T26: each option's impact is restated for the whole group (review fix 3) ----------------------------
+
+opts = {o["id"]: o for o in m["options"]}
+h.test_result("T26: the fix option's impact names the count and every covered title",
+              "2" in str(opts["fix"].get("impact")) and TITLES["r1-1"] in str(opts["fix"].get("impact"))
+              and TITLES["r1-4"] in str(opts["fix"].get("impact")), str(opts["fix"].get("impact")))
+h.test_result("T26: another option's impact says it applies to all the findings",
+              str(opts["leave"].get("impact")).endswith("This applies to all 2 findings."), str(opts["leave"].get("impact")))
+
+# ---- T27: a complete reason with no dissent gets one from a disagreeing view (review fix 6) --------------
+
+q27 = {"recommended": "fix", "expert_views": [{"expert": "Uncle Bob", "favours": "fix", "why": "do it"},
+                                              {"expert": "Penny", "favours": "leave", "why": "too costly"}]}
+r27 = review._reason(reasoned(""), q27)
+h.test_result("T27: an empty dissent is filled from the disagreeing expert",
+              r27.get("dissent") == "Penny favours leave: too costly" and r27.get("why_this") == "because", str(r27))
+h.test_result("T27: a given dissent is kept", review._reason(reasoned("mine"), q27).get("dissent") == "mine")
+
+# ---- T28: an epic ruling never answers a merged card (D10, review fix 2a) --------------------------------
+
+box = fixture(reply=SAME)
+go(box)
+ledger_before = len(principles.read_decisions(box.ctx.repo))
+ruling = Answer(question_id="r1-1", option_id="fix", text="Fix it", source="epic", ruling_id="R1")
+questions._apply_epic_locked(box.ctx, {"r1-1": (ruling, None)}, 1, "", None, None, {}, {})
+merged = cards_of(box, only_open=False).get("r1-1") or {}
+h.test_result("T28: the merged card stays open after a matching ruling", merged.get("status") == "open", str(merged.get("status")))
+h.test_result("T28: no ledger row and no decision file for it",
+              len(principles.read_decisions(box.ctx.repo)) == ledger_before
+              and not (box.flow.path / "decisions" / "r1-1.json").exists())
+
+# ---- T29: resolve never consults the fleet for a merged card (D10, review fix 2b) ------------------------
+
+consulted: List[str] = []
+
+
+class _AnsweringEpic:
+    @staticmethod
+    def consult(ctx: Any, q: Dict[str, Any]) -> Any:
+        consulted.append(str(q.get("id")))
+        return Answer(str(q["id"]), "a", "Name A", "epic", ruling_id="R9"), None, 1
+
+
+_real_epic = questions._epic
+questions._epic = lambda: _AnsweringEpic  # type: ignore[assignment]
+try:
+    box = Box()
+    script([])
+    auto, human = questions.resolve(box.ctx, "review", [dict(merged_q, kind="behaviour")])
+finally:
+    questions._epic = _real_epic  # type: ignore[assignment]
+h.test_result("T29: an answering fleet still leaves the merged card for the human",
+              auto == {} and len(human) == 1 and "d1" not in consulted, repr((auto, human, consulted)))
+
+# ---- T30: a split reply is no fleet ruling and no ledger row (D10, review fixes 2c and 7) ----------------
+
+noted: List[str] = []
+
+
+class _NotingEpic:
+    @staticmethod
+    def note_answer(ctx: Any, card: Dict[str, Any], answer: Any, batch_id: str) -> None:
+        noted.append(str(card.get("id")))
+
+    @staticmethod
+    def consult(ctx: Any, q: Dict[str, Any]) -> Any:
+        return None, None, 0
+
+
+box = fixture(reply=SAME)
+go(box)
+ledger_before = len(principles.read_decisions(box.ctx.repo))
+questions._epic = lambda: _NotingEpic  # type: ignore[assignment]
+try:
+    questions.apply_reply(box.ctx, "r1-1: split\nr1-2: leave")
+finally:
+    questions._epic = _real_epic  # type: ignore[assignment]
+h.test_result("T30: only the real answer is noted for the fleet", noted == ["r1-2"], str(noted))
+h.test_result("T30: the split writes no decision file", not (box.flow.path / "decisions" / "r1-1.json").exists())
+h.test_result("T30: only the real answer adds a ledger row",
+              len(principles.read_decisions(box.ctx.repo)) == ledger_before + 1)
+go(box)
+cur = box.flow.data("review").get("current") or {}
+h.test_result("T30: the round keeps the split card's covered ids",
+              (cur.get("split_groups") or {}).get("r1-1") == FOUR, str(cur.get("split_groups")))
+
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()
