@@ -57,7 +57,14 @@ as a dict or null), `data` (stage name to dict), `directions` (list of `{text, s
 ## tickets.py
 
 ```python
+Priority = Literal["urgent", "high", "normal", "low"]
+State = Literal["queued", "launched", "launch_failed", "done", "removed"]
+Source = Literal["tower", "flow3", "backfill"]
+SOURCE_STATES: dict[str, tuple[str, ...]]   # states each source may write; ensure rejects other pairs
+@dataclass(frozen=True)
+class FlowInfo: issue: int; status: str; title: str; created: Optional[str]
 def home_dir() -> Path
+def registry_path(repo: str) -> Path
 def load(repo: str) -> List[Ticket]
 def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, epic: Optional[str] = None, depends_on: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
 def add(repo: str, issue: int, title: str = "", priority: str = "normal", depends_on: Iterable[int] = (), epic: Optional[str] = None, now: Optional[str] = None) -> Ticket
@@ -70,8 +77,8 @@ def requeue(repo: str, issue: int) -> Ticket
 def remove(repo: str, issue: int) -> Ticket
 def priority_of(repo: str, issue: int) -> str
 def next_to_launch(tickets: List[Ticket], flows: List[dict], max_running: int, now: Optional[datetime] = None) -> dict
-def backfill(repo: str, legacy_rows: Iterable[Ticket] = ()) -> dict[str, List[int]]
-def source_of(row: Ticket) -> str
+def backfill(repo: str, legacy_rows: Iterable[Any] = (), flows: Optional[Iterable[FlowInfo]] = None) -> dict[str, List[Any]]  # keys: imported, skipped, merged, invalid, backfilled, failed
+def source_of(row: Ticket) -> Source
 class RegistryBusy(Exception)
 class RegistryCorrupt(ValueError)
 ```
