@@ -17,7 +17,7 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions, tickets
@@ -47,35 +47,29 @@ def _default_ctx(flow: FlowDir) -> Any:
 
 
 @contextlib.contextmanager
-def _flow_priority(flow: FlowDir) -> Any:
-    """Set FLOW3_PRIORITY from the ticket registry row, or use the env value if set."""
+def _flow_priority(flow: FlowDir) -> Iterator[None]:
+    """Set FLOW3_PRIORITY for the body, from the environment or the ticket registry.
+
+    Env wins when non-blank; else the registry priority (normal when absent). The prior value is
+    restored, or removed, on exit. Any failure reading the flow or the registry yields with the
+    environment unchanged. A non-blank env value is passed through without checking it.
+    """
     before = os.environ.get("FLOW3_PRIORITY")
-    repo = str(flow.get("repo"))
-    issue = int(flow.get("issue"))
-
-    # Decide what priority to use
     if before and before.strip():
-        # Env is set and non-blank: use it
-        priority_to_use = before
+        priority = before
     else:
-        # Env is not set or blank: look up priority from the registry
-        lookup_failed = False
         try:
-            priority_to_use = tickets.priority_of(repo, issue)
+            repo, issue = flow.get("repo"), int(flow.get("issue"))
+            if not isinstance(repo, str) or not repo:
+                raise ValueError("the flow records no repo")
+            priority = tickets.priority_of(repo, issue)
         except Exception:
-            lookup_failed = True
-
-        # If lookup failed, leave the environment untouched
-        if lookup_failed:
             yield
             return
-
-    # Set the priority
-    os.environ["FLOW3_PRIORITY"] = priority_to_use
+    os.environ["FLOW3_PRIORITY"] = priority
     try:
         yield
     finally:
-        # Restore
         if before is None:
             os.environ.pop("FLOW3_PRIORITY", None)
         else:
