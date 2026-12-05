@@ -68,64 +68,68 @@ function Layout() {
     if (data) notifier.current.update(data);
   }, [data]);
   return (
-    <div
-      className={`space-y-4 p-6 ${onBoard ? "w-full" : "mx-auto max-w-4xl"}`}
-    >
-      {data?.dry_run === true && (
-        <div
-          role="status"
-          className="rounded bg-amber-300 px-3 py-2 text-center font-bold"
-        >
-          DRY RUN: commands are recorded but nothing is executed
-        </div>
-      )}
-      <h1 className="text-xl font-semibold">Tower</h1>
-      {permission === "default" && (
-        <button
-          type="button"
-          className="rounded border border-slate-400 px-3 py-1 text-sm"
-          onClick={async () =>
-            setPermission(await requestNotificationPermission())
-          }
-        >
-          Enable notifications
-        </button>
-      )}
-      {data && (
-        <RepoChips
-          repos={data.repos}
-          view={data.view}
-          paused={data.paused ?? {}}
-          orchestrators={data.orchestrators}
-          onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
-          onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
-        />
-      )}
-      {shown.isError && (
-        <p role="alert" className="text-sm text-red-700">
-          Could not change what Needs you shows: {shown.error.message}
-        </p>
-      )}
-      {pause.isError && (
-        <p role="alert" className="text-sm text-red-700">
-          Could not pause or resume launches: {pause.error.message}
-        </p>
-      )}
-      <nav className="flex gap-4 border-b border-slate-300">
-        {tabs.map((t) => (
-          <Link
-            key={t.to}
-            to={t.to}
-            className="px-1 py-2"
-            activeProps={{ className: "px-1 py-2 border-b-2 border-blue-600" }}
-            activeOptions={{ exact: true }}
+    <div className="space-y-4 p-6">
+      <div className="mx-auto max-w-4xl space-y-4">
+        {data?.dry_run === true && (
+          <div
+            role="status"
+            className="rounded bg-amber-300 px-3 py-2 text-center font-bold"
           >
-            {t.label}
-          </Link>
-        ))}
-      </nav>
-      {snap.isError && <p className="text-red-700">{snap.error.message}</p>}
-      <Outlet />
+            DRY RUN: commands are recorded but nothing is executed
+          </div>
+        )}
+        <h1 className="text-xl font-semibold">Tower</h1>
+        {permission === "default" && (
+          <button
+            type="button"
+            className="rounded border border-slate-400 px-3 py-1 text-sm"
+            onClick={async () =>
+              setPermission(await requestNotificationPermission())
+            }
+          >
+            Enable notifications
+          </button>
+        )}
+        {data && (
+          <RepoChips
+            repos={data.repos}
+            view={data.view}
+            paused={data.paused ?? {}}
+            orchestrators={data.orchestrators}
+            onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
+            onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
+          />
+        )}
+        {shown.isError && (
+          <p role="alert" className="text-sm text-red-700">
+            Could not change what Needs you shows: {shown.error.message}
+          </p>
+        )}
+        {pause.isError && (
+          <p role="alert" className="text-sm text-red-700">
+            Could not pause or resume launches: {pause.error.message}
+          </p>
+        )}
+        <nav className="flex gap-4 border-b border-slate-300">
+          {tabs.map((t) => (
+            <Link
+              key={t.to}
+              to={t.to}
+              className="px-1 py-2"
+              activeProps={{
+                className: "px-1 py-2 border-b-2 border-blue-600",
+              }}
+              activeOptions={{ exact: true }}
+            >
+              {t.label}
+            </Link>
+          ))}
+        </nav>
+      </div>
+      <div className={onBoard ? "w-full" : "mx-auto max-w-4xl"}>
+        {snap.isError && <p className="text-red-700">{snap.error.message}</p>}
+        <Outlet />
+      </div>
     </div>
   );
 }
