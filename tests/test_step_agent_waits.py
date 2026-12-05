@@ -125,6 +125,8 @@ BACKGROUND_WAIT_PROXIMITY = 40
 BACKGROUND_ALLOWLIST: dict = {
     ("commands/expert-review.md", "every call with `run_in_background: true`, with a `Receipt file:` line"):
         "the orchestrator rule that states the launch convention, not a launch site",
+    ("commands/implement-with-haiku.md", "launch the pre-warm in its own Bash call with `run_in_background: true`"):
+        "evidence-only pre-warm, never waited on; it only writes prewarm.json and its exit code is never a stop",
 }
 
 
