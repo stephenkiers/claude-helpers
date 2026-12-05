@@ -337,6 +337,14 @@ class Answer:
     ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
 
     def __post_init__(self) -> None:
+        """Validate the answer. Each rule below raises ValueError when broken:
+
+        1. source must be in ANSWER_SOURCES.
+        2. settled_from must be in SETTLED_FROM.
+        3. a non-empty settled_from is only allowed when source == 'fact'.
+        4. source == 'epic' requires a non-empty ruling_id.
+        5. a non-empty ruling_id is only allowed when source == 'epic'.
+        """
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
         if self.settled_from not in SETTLED_FROM:
