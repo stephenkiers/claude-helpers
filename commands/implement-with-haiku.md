@@ -2748,7 +2748,7 @@ test run, run contend with that run's test paths: the 4.0a fix-loop test runs, a
 (4.6, in `~/.claude/prompts/test-cleanup-reference.md`, which this doc does not repeat):
 
 ```bash
-python3 "$HOME/.claude/scripts/optimistic-check.py" contend --scratch "<SCRATCH_PATH>" --worktree "<WORKTREE>" -- <test paths>
+python3 "$HOME/.claude/scripts/optimistic-check.py" contend --scratch "<SCRATCH_PATH>" --worktree "<WORKTREE>" -- "<TEST_PATH>" ["<TEST_PATH>" ...]
 ```
 
 It prints `ok` or `cancelled`. A live optimistic run never makes Round 4 skip a suite. Contend cancels the run
