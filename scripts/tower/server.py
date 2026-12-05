@@ -122,6 +122,8 @@ class TowerApp:
         self.index: Optional[Path] = index if index.is_file() else None
         self.assets = list_assets(self.dist)
         self._view_lock = threading.Lock()
+        # Set by `up` (cli.py): True unless --live. The page shows a DRY RUN banner when true.
+        self.dry_run = True
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -263,6 +265,7 @@ class TowerApp:
             out_rows = []
             for flow in snap.get("flows") or []:
                 row = dict(flow)
+                row["worktree"] = reader.worktree_path(row)
                 ticket = by_issue.get(row.get("issue")) or {}
                 row["priority"] = ticket.get("priority") or "normal"
                 row["epic"] = ticket.get("epic")
@@ -285,7 +288,12 @@ class TowerApp:
             "needs_rest": sum(n for kinds in rest.values() for n in kinds.values()),
             "stale": sum(1 for rs in flows.values() for r in rs if r.get("stale")),
         }
-        return {"repos": repos, "view": view, "flows": flows, "needs": queue, "counts": counts}
+        paused: Dict[str, bool] = {}
+        for repo in repos:
+            control = read_json(self.home / repo / "control.json", default={})
+            paused[repo] = bool(control.get("paused")) if isinstance(control, dict) else False
+        return {"repos": repos, "view": view, "flows": flows, "needs": queue, "counts": counts,
+                "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run)}
 
     def _precedents(self, query: Dict[str, List[str]]) -> Any:
         return precedents.load(self._repo(self._param(query, "repo")))

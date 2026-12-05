@@ -30,3 +30,22 @@ Written during the unattended overnight build. Newest entries at the bottom.
 - T10: the socket-free suite `tests/test_tower_server_extra.py` passes (120/120). The check queue can't bind a port either, which I probed. So the orchestrator added a guard to the blind `tests/test_tower_server.py`: where `bind()` raises `PermissionError`, the test prints `SKIP` and exits 0. It is the only change to that file. **The blind server test has never run end to end.** Run `python3 tests/test_tower_server.py` outside the sandbox to verify it.
 - T10 defaults: the Host check applies to every request; on `/api/`, the Host and Origin check (403) runs before the token check (401). A wrong method gets 405, an unexpected error 500. Bodies are capped at 1 MiB. Receipt ids must match `[A-Za-z0-9_-]{1,128}`. When dist is missing, `/` returns 503. `make_server(home=...)` sets `TOWER_HOME` for the whole process. `GET /api/disk` writes `disk-cache.json` through `disk.report`.
 - Wave 2 check: lint and typecheck pass (117 source files). The full-suite fallback failed the same six environmental suites as wave 1, plus `test_flow3_fleet`, which passes alone (0 failed). Wave 2 changes no flow3 code, so the orchestrator puts it down to load. All Tower suites pass.
+
+## Wave 3a (T14, T17)
+
+- T14: 33 web tests pass across 5 files, and tsc, biome and vite build are clean. Deviations:
+  - It rewrote the scaffold `App.test.tsx` to await the async router render.
+  - It created placeholder `Board`, `Precedents` and `Disk` routes for T15 and T16 to replace.
+  - It added `worktree` to each snapshot flow row, for the copy-command button.
+  - A reply receipt replaces the ticket's cards when it arrives.
+  - Option, merge, stop and resume commands don't wait for a receipt; only the reply box does.
+  - The copy-command button is untested.
+  - Snapshot polling and tab routing have only a smoke test.
+- T17: 49 of 49 tests pass, and the real-socket test skips in the sandbox. Defaults:
+  - `up` binds the server before taking any orchestrator lock.
+  - Repo locks are taken in the main thread.
+  - An exception in an orchestrator thread is swallowed so the other repos keep running. Nothing prints it, which is a known gap.
+  - `add` defaults the title to `Issue N`.
+  - `--help` is disabled, so argparse errors stay to one line.
+- Orchestrator glue: `/api/snapshot` now also returns `dry_run` (`TowerApp.dry_run`, default True, set by `up`), `paused` (per repo, from `control.json`) and `tickets` (per repo, so the Board can show queued tickets that have no flow yet).
+- Wave 3a check: `npm run check` passes (lint, typecheck, tests, build). For `just check-minimum`, lint and typecheck pass. The same six environmental suites failed, plus `test_implement_ledger_render_bound`, which passes alone (0 failed) and touches nothing Tower changed. All Tower suites pass.

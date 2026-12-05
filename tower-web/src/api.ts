@@ -1,0 +1,69 @@
+import type { CommandKind, Receipt, Snapshot } from "./types";
+
+export const TOKEN_KEY = "tower-token";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function captureToken(): void {
+  const match = /(?:^#|&)token=([^&]+)/.exec(window.location.hash);
+  if (!match?.[1]) return;
+  sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
+  window.history.replaceState(
+    null,
+    "",
+    window.location.pathname + window.location.search,
+  );
+  if (window.location.hash !== "") window.location.hash = "";
+}
+
+async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Tower-Token", sessionStorage.getItem(TOKEN_KEY) ?? "");
+  if (init.method === "POST") headers.set("Content-Type", "application/json");
+  const res = await fetch(url, { ...init, headers });
+  if (!res.ok) {
+    let message = res.statusText || `HTTP ${res.status}`;
+    try {
+      const body: unknown = await res.json();
+      if (body && typeof body === "object" && "error" in body) {
+        message = String((body as { error: unknown }).error);
+      }
+    } catch {
+      // keep the status text
+    }
+    throw new ApiError(res.status, message);
+  }
+  return (await res.json()) as T;
+}
+
+function post<T>(url: string, body: unknown): Promise<T> {
+  return request<T>(url, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function getSnapshot(): Promise<Snapshot> {
+  return request<Snapshot>("/api/snapshot");
+}
+
+export function postCommand(
+  repo: string,
+  kind: CommandKind,
+  payload: Record<string, unknown>,
+): Promise<{ id: string }> {
+  return post<{ id: string }>("/api/command", { repo, kind, payload });
+}
+
+export function getReceipt(repo: string, id: string): Promise<Receipt> {
+  const q = new URLSearchParams({ repo, id });
+  return request<Receipt>(`/api/receipt?${q.toString()}`);
+}
+
+export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
+  return post<unknown>("/api/view", { repo, shown });
+}
