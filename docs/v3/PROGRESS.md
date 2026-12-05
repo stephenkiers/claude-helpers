@@ -537,6 +537,28 @@ If this session restarts: read this file first, then continue from the first uni
     maps each code to plain words through `types.absent_text`. A saved round that holds the old `skipped:`
     text is normalised to these codes on load. Pattern: blind-first, two-pass (ADR 0002).
 
+62. **An opt-in stance pass puts every seated expert's view on every open question (2026-12-05, #684).**
+    Behind `questions.panel_stances` (default `false`, one bool for plan and review). With it off nothing
+    changes: no call, no state key, no journal line. With it on, after synthesis (plan) or triage (review),
+    each seated expert and Contrarian Carl is asked once per batch for a stance on every open question:
+    `favours`, `why`, one criticism per rejected option, and an optional `needs_human` reason. The calls are
+    isolated: the prompt holds no other expert's view, Carl included. Plan runs it as a "stances" mode of the
+    rebuttal engine, saved in `d["stances"]`; review makes a thin resumable call saved in the round's own
+    `current.stances`. One shared converter in `questions.py` (`stance_views`) turns the replies into views.
+    One fingerprint (`_fingerprint`, which ignores `expert_views`) keys the saved stances. An expert that
+    failed, or omitted a question, or named no option, is a typed absent view (`absent_reason`), never
+    agreement and never an invented `favours`. On plan, `recommended` counts as one more party in split
+    detection, so a panel that agrees against the recommendation opens a rebuttal round, which then sees only
+    the live views (the absent ones are put back on the card afterwards); on review, a panel against
+    `recommended` is flagged on the card and in the journal and nothing else changes. Decision 61 stands:
+    agreement among stances never settles a question, and unanimous and unchecked questions still go to
+    `questions.resolve`. `needs_human` is display only (the card line and a journal line each time it fires);
+    it never sets `must_ask`. Review gets stances only, with no rebuttal round (a follow-up). Cost: one call
+    per seat and Carl per batch, bounded by the roster, counted apart from `MAX_REBUTTAL_CALLS`; turns and
+    cost are journaled and shown in the "Stance pass" report section. Second-order cost: with stances on, more
+    questions split, and a split calls every answering seat in the rebuttal round, so that round is larger
+    than before.
+
 56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
     audits found one pattern: experts raised the right things and the plan buried them (questions settled
     silently, advice turned into a non-goal, findings deferred and never filed). What changed in the plan

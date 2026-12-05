@@ -37,6 +37,7 @@ questions:
   trust: low                # low (default) | normal
   epic_answers: suggest     # suggest (default) | apply | off: see Fleets
   confirm_plan: true        # true (default) | false
+  panel_stances: false      # false (default) | true: see Questions
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -100,6 +101,15 @@ the step's recommendation answers a judgment question, as PLAN.md section 6 desc
 `questions.confirm_plan` takes `true` (the default) or `false`. At `true` a plan that needed no answer from you
 still stops once and asks whether the work should start; answer `plan-confirm: continue`, or say what to change
 in your own words and the plan is revised and shown again. Set it with `init --set questions.confirm_plan=false`.
+
+`questions.panel_stances` takes `false` (the default) or `true`. At `true`, after the plan is written and after the
+review is triaged, each seated expert and Contrarian Carl gives its own stance on every open question, so a card
+shows one view per expert (an expert that gave none is shown as absent, with the reason). On a plan, a question
+where the stances differ, or none favours the recommendation, goes to the rebuttal round as before; agreement
+among the stances still never settles a question. A `needs_human` reason an expert gives is shown on the card and
+written to the journal. It costs one call per seated expert plus Carl per batch, and the rebuttal round gets larger
+because a split now calls every expert that gave a stance. Turns and cost are in the plan report's "Stance pass"
+section and the journal. Set it with `init --set questions.panel_stances=true`.
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to

@@ -237,7 +237,11 @@ resumed once to supply it):
 
 The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
 accepted costs, dissent and what would change it) are required only on cards that went through the
-rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before.
+rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before. With
+`questions.panel_stances` on, every card carries one view per seated expert and Carl from the stance pass
+(section 7.2, step 4a): a view with its own argument and criticisms, or a typed absent view that says why the
+expert gave no stance. The card says how many experts answered, shows a `needs_human` reason as a line, and, where
+no live stance favours the recommendation, says so.
 
 Questions are batched per stage: one batch after planning, one after review, and more only if fixing
 raises something new.
@@ -373,6 +377,13 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
    option before and after the round; the expert's own stance word is advisory. Auditor questions are
    excluded because the round is called only from the synthesis path, never from the audit path.
+   **Stance pass (opt-in, `questions.panel_stances`, decision 62).** With it on, a stance pass feeds
+   `expert_views` before classification: each seated expert and Carl gives one isolated stance on every fresh
+   question, then split detection runs on the live views with `recommended` as one more party, and the round
+   stays narrow (it calls only experts with a live view on a split question). Agreement still never settles a
+   question. The visibility rule extends to stance calls: the plan report has a "Stance pass" section (calls
+   made and skipped, who did not answer, turns, cost), and each round writes a journal line. Review runs the
+   same pass after triage, with no rebuttal round.
 5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
 6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
