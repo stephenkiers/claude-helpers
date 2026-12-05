@@ -31,6 +31,8 @@ from .git import abs_git_common_dir
 POLL_SLEEP_INTERVAL = 1.0  # Poll for lower tickets and PR convergence once per second
 HELD_ENV = "CLAUDE_MERGE_LINE_HELD"  # Set to the held state_dir while a process holds the line
 
+# Lowercase only. Callers (record_base_verified, pr_merge_squash) lowercase input before matching,
+# so uppercase input is accepted and marker files are always lowercase.
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -363,7 +365,7 @@ def wait_turn(
     # Now block on merge.lock
     try:
         fcntl.flock(merge_lock_fd, fcntl.LOCK_EX)
-    except OSError:
+    except BaseException:
         os.close(merge_lock_fd)
         raise
     return merge_lock_fd
@@ -510,7 +512,7 @@ def record_base_verified(state_dir: Path, sha: str, info: Dict[str, Any]) -> Non
     Record that base sha was verified, as state_dir/base-verified/<sha>.
 
     The file is written atomically. The queue only checks that the file exists
-    (merge_queue near l1110 and l1901), so the content is free-form: the JSON of info plus 'by'.
+    (scan_base and _phase_verify_base in merge_queue.py), so the content is free-form: the JSON of info plus 'by'.
     sha is lowercased first, so marker files are always lowercase.
     Raises ValueError unless sha is 40 hex characters.
     """
