@@ -226,6 +226,28 @@ PLAN_REBUTTAL: Schema = _obj(
     required=["positions"],
 )
 
+# The stance pass: one expert's stance on every open question, given in isolation. No `stance`,
+# `reply_to_strongest` or `panel`: the driver derives those. `needs_human` is optional and, when present,
+# carries a non-empty reason.
+PANEL_STANCES: Schema = _obj(
+    {
+        "stances": _arr(
+            _obj(
+                {
+                    "question_id": _TEXT,
+                    "favours": _TEXT,
+                    "why": _TEXT,
+                    "criticisms": _arr(_CRITICISM),
+                    "needs_human": _obj({"reason": _TEXT}, required=["reason"]),
+                },
+                required=["question_id", "favours", "why", "criticisms"],
+            ),
+            1,
+        )
+    },
+    required=["stances"],
+)
+
 PLAN_AUDIT: Schema = _obj(
     {
         "verdict": {"type": "string", "enum": ["pass", "gaps"]},
@@ -475,6 +497,8 @@ BY_ROLE: Dict[str, Schema] = {
     "plan_synthesis": PLAN_SYNTHESIS,
     "plan_auditor": PLAN_AUDIT,
     "plan_rebuttal": PLAN_REBUTTAL,
+    "plan_stances": PANEL_STANCES,
+    "review_stances": PANEL_STANCES,
     "test_author": TEST_AUTHOR,
     "implementer": IMPLEMENTER,
     "fixer": FIXER,

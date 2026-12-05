@@ -34,7 +34,7 @@ _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
-_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan")
+_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
@@ -127,6 +127,9 @@ class RepoConfig:
     # A plan that needed no answer from the human still stops once and asks whether to continue, with the
     # decisions the plan made on its own shown beside it. False: such a plan goes straight on.
     questions_confirm_plan: bool = True
+    # Every seated expert and Carl give a stance on every open question (plan and review). Costs one call per
+    # expert per batch.
+    questions_panel_stances: bool = False
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -316,6 +319,9 @@ def parse(text: str) -> RepoConfig:
     confirm_plan: Any = qst.get("confirm_plan", True)
     if not isinstance(confirm_plan, bool):
         raise ConfigError("questions.confirm_plan: expected true or false")
+    panel_stances: Any = qst.get("panel_stances", False)
+    if not isinstance(panel_stances, bool):
+        raise ConfigError("questions.panel_stances: expected true or false")
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -363,6 +369,7 @@ def parse(text: str) -> RepoConfig:
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
                       questions_confirm_plan=confirm_plan,
+                      questions_panel_stances=panel_stances,
                       comments_trust_org_members=comments_trust)
 
 
@@ -592,6 +599,8 @@ def render(values: Dict[str, Any]) -> str:
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
               "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
+              "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch.",
+              "  panel_stances: %s" % ("true" if (values.get("questions") or {}).get("panel_stances", False) is True else "false"),
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
