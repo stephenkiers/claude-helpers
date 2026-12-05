@@ -19,7 +19,7 @@ line and strengths:
 
 ## What to return
 
-First `impact`, before you look at who to seat:
+First `stakes`, before you look at who to seat:
 
 - `summary`: one sentence on what this ticket puts at stake.
 - `what_breaks`: what goes wrong, and for whom, if the change is wrong.
@@ -34,7 +34,7 @@ stretched to fit. Check the ticket against these before you finish: user-visible
 and data assumptions, contracts and types, trust and side effects, integration with the rest of the
 system, and failure behaviour. Seat whoever covers each one the ticket touches.
 
-Let the impact set the size. There is no formula: a low-impact ticket may still need four voices,
-and a high-impact one needs everyone who could catch what would hurt. Seat at least {{min_more}} and
+Let the stakes set the size. There is no formula: a low-stakes ticket may still need four voices,
+and a high-stakes one needs everyone who could catch what would hurt. Seat at least {{min_more}} and
 at most {{max_more}}. If more than {{max_more}} have a strong voice, keep the ones whose absence
 would cost the most. Do not leave someone out to keep the panel small.

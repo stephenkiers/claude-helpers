@@ -103,7 +103,7 @@ TAG = {NICK: "NICK", RACHEL: "RACHEL", TARA: "TARA"}
 
 
 def router():
-    return {"role": "plan_selector", "output": {"impact": {"summary": "IMPACT-SUMMARY a small change.", "level": "low"},
+    return {"role": "plan_selector", "output": {"stakes": {"summary": "IMPACT-SUMMARY a small change.", "level": "low"},
                                                "experts": [{"name": n, "why": "WHY-" + n} for n in [RACHEL, TARA]]}}
 
 

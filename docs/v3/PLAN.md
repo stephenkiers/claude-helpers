@@ -327,7 +327,7 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    to the experts, the synthesis and the auditor as comments, apart from the body (decision 51); the driver picks and
    quotes them (scripts/flow3/comments.py).
 2. One selector call (`plan_selector`) reads the ticket and every reviewer whose `contexts.plan` is set
-   in `reviewers/index.yaml`. It first states the ticket's impact (what breaks if it is wrong, who
+   in `reviewers/index.yaml`. It first states what the ticket puts at stake, as `stakes` (what breaks if it is wrong, who
    would notice, how hard it is to undo), then seats every expert with a strong voice on it. It is
    never told to prefer fewer. The driver enforces a floor of three and a ceiling of seven domain
    experts. North Star Nick and Contrarian Carl are always seated and sit outside that count. The

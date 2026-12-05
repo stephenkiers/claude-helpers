@@ -166,16 +166,17 @@ _BEYOND: Schema = _obj(
     required=["id", "finding", "same_bug_sibling", "recommended"],
 )
 
-# The selector states what the ticket puts at stake before it seats anyone, so the panel's size follows the impact.
+# The selector states what the ticket puts at stake before it seats anyone, so the panel's size follows the stakes.
+# Named `stakes`, not `impact`: a question card's `impact` is a different field (why the decision matters).
 PLAN_SELECTOR: Schema = _obj(
     {
-        "impact": _obj(
+        "stakes": _obj(
             {"summary": _TEXT, "what_breaks": _STR, "who_sees": _STR, "reversibility": _STR,
              "level": {"type": "string", "enum": ["low", "medium", "high"]}},
             required=["summary", "level"]),
         "experts": _arr(_obj({"name": _TEXT, "why": _STR}, required=["name"]), 1),
     },
-    required=["impact", "experts"],
+    required=["stakes", "experts"],
 )
 
 PLAN_EXPERT: Schema = _obj(

@@ -24,7 +24,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import comments as issue_comments  # noqa: E402
-from scripts.flow3 import voice, context, heal, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3 import voice, context, heal, questions, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.provider import IssueComment  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import plan, worktree  # noqa: E402
@@ -96,7 +96,7 @@ PICKED = ["Rachel", "Tara TypeSafe", "Uncle Bob"]
 
 
 def router(names=None):
-    return {"role": "plan_selector", "output": {"impact": {"summary": "IMPACT-SUMMARY a small change.", "level": "low"},
+    return {"role": "plan_selector", "output": {"stakes": {"summary": "IMPACT-SUMMARY a small change.", "level": "low"},
                                                "experts": [{"name": n, "why": "WHY-" + n} for n in (names if names is not None else PICKED)]}}
 
 
@@ -542,7 +542,7 @@ h.test_result("_raised_text renders '?' for missing label",
 h.test_result("_raised_text renders '?' for missing consequence",
               "Option B (?)" in raised)
 
-# ---- the panel: impact, seating, Carl after the others ------------------------------------------------
+# ---- the panel: stakes, seating, Carl after the others ------------------------------------------------
 ctx = make_ctx()
 script([router()] + experts() + [{"role": "plan_carl", "output": {"advice": ["ADVICE-CARL the others are too sure"]}},
                                  synth_done(), AUDIT_PASS])
@@ -558,8 +558,8 @@ h.test_result("Carl reads every other expert's advice",
 h.test_result("the synthesis reads Carl's advice too",
               "ADVICE-CARL" in invocations("plan_synthesis")[0]["prompt"])
 rec = next((ctx.flow.path / "steps").glob("*-plan.md")).read_text()
-h.test_result("the record states the impact and why each expert was seated",
-              "Impact, and who advised" in rec and "IMPACT-SUMMARY" in rec and "WHY-Rachel" in rec
+h.test_result("the record states the stakes and why each expert was seated",
+              "What is at stake, and who advised" in rec and "IMPACT-SUMMARY" in rec and "WHY-Rachel" in rec
               and "Contrarian Carl (seated by rule)" in rec, rec[:1500])
 h.test_result("the record always has the Decided and Worth-a-look lists, even when empty",
               "Decisions made for you" in rec and "Worth a look" in rec and "Found beyond the ticket" in rec)
@@ -710,6 +710,17 @@ h.test_result("a question settled by a principle the file does not hold is shown
               any("names no principle" in x for x in plan._worth_lines(_settled_by("P-made-up"))))
 h.test_result("a question settled by a real principle is not flagged",
               not any("names no principle" in x for x in plan._worth_lines(_settled_by("per P-reuse"))))
+
+# ---- the selector's stakes: renamed from `impact`, an older saved record still renders ----------------
+_old = plan._seating_lines({"seating": {"impact": {"summary": "OLD-SUMMARY", "level": "high"}, "seats": []}})
+_new = plan._seating_lines({"seating": {"stakes": {"summary": "NEW-SUMMARY", "level": "low",
+                                                    "what_breaks": "BREAKS"}, "seats": []}})
+h.test_result("the seating record reads `stakes`", "Stakes (low): NEW-SUMMARY" in _new and "If it is wrong: BREAKS" in _new,
+              repr(_new))
+h.test_result("a flow saved before the rename (seating.impact) still shows its stakes",
+              "Stakes (high): OLD-SUMMARY" in _old, repr(_old))
+h.test_result("the selector schema asks for `stakes`, not `impact`",
+              "stakes" in schemas.PLAN_SELECTOR["required"] and "impact" not in schemas.PLAN_SELECTOR["properties"])
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

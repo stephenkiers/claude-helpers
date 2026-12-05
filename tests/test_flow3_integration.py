@@ -196,7 +196,7 @@ def good_plan():
 def plan_calls(questions=None, extra=None):
     """Router, the experts, synthesis (asking `questions` first when given), and an auditor pass."""
     picked = ["Rachel", "Tara TypeSafe", "Uncle Bob"]
-    calls = [{"role": "plan_selector", "output": {"impact": {"summary": "A small change.", "level": "low"},
+    calls = [{"role": "plan_selector", "output": {"stakes": {"summary": "A small change.", "level": "low"},
                                                   "experts": [{"name": n, "why": "fits"} for n in picked]}}]
     calls += [{"role": "plan_expert", "label": n, "output": {"advice": ["ADVICE-" + n]}} for n in [NICK] + picked]
     calls.append({"role": "plan_carl", "output": {"advice": ["ADVICE-Carl"]}})

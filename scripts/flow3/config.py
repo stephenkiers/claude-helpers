@@ -9,7 +9,7 @@ from typing import Dict, Mapping, Tuple
 
 # role -> default model alias
 MODELS: Dict[str, str] = {
-    # Reads the ticket and the whole expert index, states the ticket's impact, and seats the experts.
+    # Reads the ticket and the whole expert index, states what the ticket puts at stake, and seats the experts.
     "plan_selector": "sonnet",
     "plan_expert": "sonnet",
     # Contrarian Carl, after the others: he reads every expert's advice before he writes his own.

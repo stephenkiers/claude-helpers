@@ -1,7 +1,7 @@
 """
 The plan stage (PLAN.md section 7.2).
 
-A selector states the ticket's impact and seats every expert with a strong voice on it (three to seven),
+A selector states what the ticket puts at stake and seats every expert with a strong voice on it (three to seven),
 North Star Nick always sits, and the experts advise in isolation. Contrarian Carl then reads all of their
 advice and challenges it. One synthesis call writes the plan (or the questions that must be answered
 first), one independent auditor checks it, and the driver validates it mechanically. What an expert found
@@ -222,7 +222,7 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
 def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> Tuple[List[str], Dict[str, Any]]:
     """
     Names of the experts who advise in isolation: North Star Nick, then the selector's picks. The selector
-    states the ticket's impact first and seats everyone with a strong voice; the driver only enforces the
+    states what the ticket puts at stake first and seats everyone with a strong voice; the driver only enforces the
     floor and the ceiling. Returns (chosen, seating), where seating includes each reason and who chose the seat.
     Contrarian Carl is seated too, but he advises after the others (`_run_carl`), so he is not returned here.
     """
@@ -234,7 +234,7 @@ def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> Tuple[List[str]
         {"name": n, "why": "Always seated: checks the plan against the project's direction.", "by": "driver"}
         for n in fixed]
     rest = [e for e in candidates if str(e["name"]).lower() not in (ALWAYS_SEATED, CARL)]
-    impact: Dict[str, Any] = {}
+    stakes: Dict[str, Any] = {}
     domain: List[str] = []
     if rest:
         listing = "\n".join("- %s: %s" % (e["name"], e.get("useWhen", "")) for e in rest)
@@ -243,8 +243,8 @@ def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> Tuple[List[str]
             "plan_selector", title=inp["title"], body=inp["body"], fixed=always, candidates=listing,
             min_more=str(min(MIN_EXPERTS, len(rest))), max_more=str(min(MAX_EXPERTS, len(rest))))
         out = _output(_call(ctx, _spec(ctx, "plan_selector", prompt, "selector", tools=())), "expert selector")
-        if isinstance(out.get("impact"), dict):
-            impact = {k: str(v) for k, v in out["impact"].items() if isinstance(v, str)}
+        if isinstance(out.get("stakes"), dict):
+            stakes = {k: str(v) for k, v in out["stakes"].items() if isinstance(v, str)}
         allowed = {str(e["name"]) for e in rest}
         for item in out.get("experts") or []:
             name = item.get("name") if isinstance(item, dict) else item
@@ -265,7 +265,7 @@ def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> Tuple[List[str]
     if CARL in by_lower:
         seats.append({"name": by_lower[CARL], "by": "driver",
                       "why": "Always seated, last: reads the others' advice and challenges it."})
-    seating = {"impact": impact, "seats": seats}
+    seating = {"stakes": stakes, "seats": seats}
     return (fixed + domain, seating)
 
 
@@ -1267,14 +1267,15 @@ def _worth_lines(d: Dict[str, Any]) -> List[str]:
 
 def _seating_lines(d: Dict[str, Any]) -> List[str]:
     seating = d.get("seating") or {}
-    impact = seating.get("impact") or {}
+    # `impact` is the key a flow saved before the rename; read it so a resumed flow keeps its record.
+    stakes = seating.get("stakes") or seating.get("impact") or {}
     lines: List[str] = []
-    if impact.get("summary"):
-        lines.append("Impact (%s): %s" % (impact.get("level") or "not rated", impact["summary"]))
+    if stakes.get("summary"):
+        lines.append("Stakes (%s): %s" % (stakes.get("level") or "not rated", stakes["summary"]))
         for label, key in (("If it is wrong", "what_breaks"), ("Who would notice", "who_sees"),
                            ("Undoing it", "reversibility")):
-            if impact.get(key):
-                lines.append("%s: %s" % (label, impact[key]))
+            if stakes.get(key):
+                lines.append("%s: %s" % (label, stakes[key]))
     by = {"selector": "chosen for this ticket", "driver": "seated by rule"}
     for seat in seating.get("seats") or []:
         lines.append("- %s (%s): %s" % (seat.get("name"), by.get(str(seat.get("by")), str(seat.get("by"))), seat.get("why")))
@@ -1419,7 +1420,7 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     d.update(phase="done", plan=plan)
     _save(ctx, d)
     sections = _render_plan(plan)
-    sections.append(("Impact, and who advised", "\n".join(_seating_lines(d)) or "(not recorded)"))
+    sections.append(("What is at stake, and who advised", "\n".join(_seating_lines(d)) or "(not recorded)"))
     sections.append(("Decisions made for you", "\n".join(_decided_lines(d)) or "- Nothing was decided without you."))
     sections.append(("Worth a look", "\n".join(_worth_lines(d)) or "- Nothing."))
     beyond_lines: List[str] = []
