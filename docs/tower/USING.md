@@ -79,6 +79,10 @@ tickets. The command is queued in
 `python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
 
+Adding an issue that a `/flow3 run` already started does not queue a second launch: Tower adopts the
+row, records its priority, epic and `--after` list, and leaves the running flow alone. Adding an issue
+Tower already queued is refused.
+
 A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
 `launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
 three failed attempts it stays `launch_failed` until a `requeue` command (`POST /api/command` with
@@ -195,7 +199,8 @@ runs the Python side and also runs `web-check` when `tower-web/` differs from th
 |---|---|
 | `$TOWER_HOME/token` | the API token (mode 0600) |
 | `$TOWER_HOME/view.json` | which repos are shown |
-| `$TOWER_HOME/<repo>/tickets.json` | Tower's tickets and priorities |
+| `$FLOW3_HOME/<repo>/tickets.json` | the shared ticket registry (Tower and flow3 rows, priorities); flow3 owns it |
+| `$TOWER_HOME/<repo>/tickets.json.migrated` | the pre-#675 Tower ticket file, renamed after import |
 | `$TOWER_HOME/<repo>/events.jsonl` | the timeline |
 | `$TOWER_HOME/<repo>/commands/`, `commands-running/`, `commands-done/`, `commands-rejected/` | queued, claimed, finished and refused commands |
 | `$TOWER_HOME/<repo>/receipts/` | what each reply, answer, resume and merge did |

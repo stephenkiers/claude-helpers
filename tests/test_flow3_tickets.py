@@ -51,6 +51,21 @@ def ticket_at(repo: str, issue: int):
     return next((tk for tk in tickets.load(repo) if tk["issue"] == issue), None)
 
 
+class TickGateway:
+    """The smallest gateway an Orchestrator tick needs: records every launch, fails nothing."""
+
+    def __init__(self) -> None:
+        self.launched: list = []
+
+    def run_detached(self, repo_root, issue, title, priority, repo=None):
+        self.launched.append(issue)
+        return {"argv": ["python3", "-m", "scripts.flow3", "run"], "exit": 0, "stdout": "",
+                "stderr": "", "dry_run": False}
+
+
+TICK_NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+
+
 # --- Test 1: /flow3 run creates a row ---
 root = TMP / "root1"
 root.mkdir()
@@ -125,6 +140,20 @@ h.test_result(
     "Test 5: abandoned flow3 flow cannot be requeued",
     requeue_raised and row5 and row5["state"] == "launched" and "attempts" not in row5,
     f"requeue_raised={requeue_raised}, row={row5}"
+)
+
+# The orchestrator never treats it as a failed launch either: no grace, no retry, no relaunch.
+gw5 = TickGateway()
+orch5 = tower_orch.Orchestrator("repo5", str(root5), gw5, {"max_running": 2})
+orch5.tick(TICK_NOW)
+orch5.tick(TICK_NOW + timedelta(seconds=tower_orch.LAUNCH_GRACE_SECS + 60))
+orch5.tick(TICK_NOW + timedelta(hours=2))
+row5_after = ticket_at("repo5", 11)
+h.test_result(
+    "Test 5b: ticks past the launch grace leave an abandoned flow3 row launched and unlaunched",
+    gw5.launched == [] and row5_after is not None and row5_after["state"] == "launched"
+    and "attempts" not in row5_after and "last_error" not in row5_after,
+    f"launched={gw5.launched}, row={row5_after}"
 )
 
 # --- Test 6: The upsert creates a row from a flow dir ---
@@ -485,38 +514,89 @@ tower_repo_home.mkdir(parents=True)
 legacy_file = tower_repo_home / "tickets.json"
 legacy_file.write_text(json.dumps([{"issue": 50, "priority": "low", "state": "queued"}]))
 
-# Create orchestrator and call acquire
+make_flow13 = FlowDir.create("repo13", 51, "Running", root13)
+make_flow13.set_flow_state(FlowState(stage="implement", status="running"))
+orch13 = tower_orch.Orchestrator("repo13", str(root13), TickGateway(), {})
+orch13.acquire()
 try:
-    # We can't easily test Orchestrator without a lot of setup, so just test the internal _migrate_registry
-    # For now, verify the legacy file exists and would be migrated
+    row50 = ticket_at("repo13", 50)
+    row51 = ticket_at("repo13", 51)
     h.test_result(
-        "Test 13a: Legacy tickets.json exists before migration",
-        legacy_file.exists(),
-        "legacy file missing"
+        "Test 13a: acquire imports the legacy Tower row into the flow3 registry",
+        row50 is not None and row50["source"] == "tower" and row50["priority"] == "low"
+        and row50["state"] == "queued",
+        str(row50)
     )
-except Exception as e:  # noqa: BLE001
     h.test_result(
-        "Test 13 setup",
-        False,
-        str(e)
+        "Test 13b: acquire renames the legacy file to tickets.json.migrated",
+        not legacy_file.exists() and (tower_repo_home / "tickets.json.migrated").exists(),
+        str(sorted(p.name for p in tower_repo_home.iterdir()))
     )
+    h.test_result(
+        "Test 13c: the flow3-started flow keeps its flow3 row through the migration",
+        row51 is not None and row51["source"] == "flow3" and row51["state"] == "launched",
+        str(row51)
+    )
+finally:
+    orch13.release()
 
-# --- Test 14: unseen is Tower-only (Q7) ---
-# This test is more of an integration test with the orchestrator tick
-# For now, just verify that next_to_launch skips non-tower sources
-row_flow3_launched = {
-    "issue": 30, "state": "launched", "source": "flow3", "added": t(1),
-    "title": "", "priority": "normal", "depends_on": [], "epic": None
-}
-row_tower_queued = {
-    "issue": 31, "state": "queued", "source": "tower", "added": t(2),
-    "title": "", "priority": "normal", "depends_on": [], "epic": None
-}
-result14 = tickets.next_to_launch([row_flow3_launched, row_tower_queued], [], 1)
+# A second acquire is a no-op on the registry.
+before13 = tickets.load("repo13")
+orch13b = tower_orch.Orchestrator("repo13", str(root13), TickGateway(), {})
+orch13b.acquire()
+orch13b.release()
 h.test_result(
-    "Test 14: Tower-only queued ticket launches before flow3 launched",
-    31 in [r["issue"] for r in result14["launch"]] and 30 not in [r["issue"] for r in result14["launch"]],
-    str(result14)
+    "Test 13d: a second acquire leaves the registry unchanged",
+    tickets.load("repo13") == before13,
+    str(tickets.load("repo13"))
+)
+
+# A corrupt legacy file is not imported and not renamed; flows are still backfilled.
+root13c = TMP / "root13c"
+root13c.mkdir()
+corrupt_home = tower_home / "repo13c"
+corrupt_home.mkdir(parents=True)
+corrupt_file = corrupt_home / "tickets.json"
+corrupt_file.write_text("{not json")
+flow13c = FlowDir.create("repo13c", 52, "Running", root13c)
+flow13c.set_flow_state(FlowState(stage="implement", status="running"))
+reg13c = Path(os.environ["FLOW3_HOME"]) / "repo13c" / "tickets.json"
+reg13c.write_text("[]")
+orch13c = tower_orch.Orchestrator("repo13c", str(root13c), TickGateway(), {})
+orch13c.acquire()
+orch13c.release()
+row52 = ticket_at("repo13c", 52)
+h.test_result(
+    "Test 13e: a corrupt legacy file stays in place and flows are still backfilled",
+    corrupt_file.exists() and not (corrupt_home / "tickets.json.migrated").exists()
+    and row52 is not None and row52["source"] == "backfill" and row52["state"] == "launched",
+    f"row52={row52}, files={sorted(p.name for p in corrupt_home.iterdir())}"
+)
+
+# --- Test 14: unseen is Tower-only (Q7): a backfilled launched row is never picked ---
+root14 = TMP / "root14"
+root14.mkdir()
+reg14 = Path(os.environ["FLOW3_HOME"]) / "repo14"
+reg14.mkdir(parents=True)
+(reg14 / "tickets.json").write_text(json.dumps([
+    {"issue": 30, "state": "launched", "source": "backfill", "added": t(1),
+     "title": "", "priority": "urgent", "depends_on": [], "epic": None},
+    {"issue": 32, "state": "launched", "source": "flow3", "added": t(2),
+     "title": "", "priority": "urgent", "depends_on": [], "epic": None},
+    {"issue": 31, "state": "queued", "source": "tower", "added": t(3),
+     "title": "", "priority": "normal", "depends_on": [], "epic": None},
+]))
+gw14 = TickGateway()
+orch14 = tower_orch.Orchestrator("repo14", str(root14), gw14, {"max_running": 3})
+orch14.tick(TICK_NOW)
+orch14.tick(TICK_NOW + timedelta(seconds=tower_orch.LAUNCH_GRACE_SECS + 60))
+row30, row32 = ticket_at("repo14", 30), ticket_at("repo14", 32)
+h.test_result(
+    "Test 14: tick launches the Tower-queued ticket and never picks backfill or flow3 rows",
+    gw14.launched == [31]
+    and row30 is not None and row30["state"] == "launched" and "attempts" not in row30
+    and row32 is not None and row32["state"] == "launched" and "attempts" not in row32,
+    f"launched={gw14.launched}, row30={row30}, row32={row32}"
 )
 
 # --- Test 15: Concurrent writers leave one row ---
@@ -572,6 +652,103 @@ h.test_result(
     "Test 16a: priority_of reads from registry",
     prio50 == "high" and prio51 == "low",
     f"prio50={prio50}, prio51={prio51}"
+)
+
+from scripts.flow3 import cli as flow3_cli  # noqa: E402
+
+os.environ.pop("FLOW3_PRIORITY", None)
+with flow3_cli._flow_priority(flow16a):
+    inside16 = os.environ.get("FLOW3_PRIORITY")
+after16 = os.environ.get("FLOW3_PRIORITY")
+h.test_result(
+    "Test 16b: _flow_priority sets the row's priority for the run and removes it after",
+    inside16 == "high" and after16 is None,
+    f"inside={inside16}, after={after16}"
+)
+
+os.environ["FLOW3_PRIORITY"] = "urgent"
+with flow3_cli._flow_priority(flow16b):
+    inside16c = os.environ.get("FLOW3_PRIORITY")
+after16c = os.environ.get("FLOW3_PRIORITY")
+os.environ.pop("FLOW3_PRIORITY", None)
+h.test_result(
+    "Test 16c: an explicit FLOW3_PRIORITY wins over the row and is left as it was",
+    inside16c == "urgent" and after16c == "urgent",
+    f"inside={inside16c}, after={after16c}"
+)
+
+# The detached child inherits the row priority through the environment.
+seen16: list = []
+real_detach = flow3_cli._detach
+flow3_cli._detach = lambda flow, extra: seen16.append(os.environ.get("FLOW3_PRIORITY")) or 0  # type: ignore[assignment]
+try:
+    from scripts.flow3.types import Event  # noqa: E402
+    rc16 = flow3_cli._drive(flow16b, Event(kind="resume"), True, {}, lambda f: None)
+finally:
+    flow3_cli._detach = real_detach  # type: ignore[assignment]
+h.test_result(
+    "Test 16d: a detached drive launches with the row's priority in the environment",
+    rc16 == 0 and seen16 == ["low"] and os.environ.get("FLOW3_PRIORITY") is None,
+    f"rc={rc16}, seen={seen16}"
+)
+
+# A registry that cannot be read leaves the environment untouched.
+real_prio_of = tickets.priority_of
+tickets.priority_of = lambda repo, issue: (_ for _ in ()).throw(RuntimeError("unreadable"))  # type: ignore[assignment]
+try:
+    with flow3_cli._flow_priority(flow16a):
+        inside16e = os.environ.get("FLOW3_PRIORITY")
+finally:
+    tickets.priority_of = real_prio_of  # type: ignore[assignment]
+h.test_result(
+    "Test 16e: a failed registry lookup leaves FLOW3_PRIORITY unset",
+    inside16e is None and os.environ.get("FLOW3_PRIORITY") is None,
+    f"inside={inside16e}"
+)
+
+# --- Test 18: Tower add adopts a flow3-started row; a live Tower row is refused ---
+root18 = TMP / "root18"
+root18.mkdir()
+FlowDir.create("repo18", 60, "Started from a terminal", root18)
+adopted = tickets.add("repo18", 60, "Tower title", "high", [59], "E18", now=t(5))
+rows18 = [r for r in tickets.load("repo18") if r["issue"] == 60]
+h.test_result(
+    "Test 18a: tower add on a flow3-started issue adopts the row (one row, flow3, launched, Tower's fields)",
+    len(rows18) == 1 and rows18[0]["source"] == "flow3" and rows18[0]["state"] == "launched"
+    and rows18[0]["priority"] == "high" and rows18[0]["epic"] == "E18" and rows18[0]["depends_on"] == [59]
+    and rows18[0]["title"] == "Started from a terminal" and adopted["issue"] == 60,
+    str(rows18)
+)
+tickets.add("repo18", 61, "Queued", now=t(6))
+try:
+    tickets.add("repo18", 61, "Queued again", now=t(7))
+    refused18 = False
+except ValueError as e:
+    refused18 = "already recorded" in str(e)
+h.test_result(
+    "Test 18b: tower add on a live Tower row is refused",
+    refused18 and len([r for r in tickets.load("repo18") if r["issue"] == 61]) == 1,
+    str(tickets.load("repo18"))
+)
+
+# --- Test 19: an error raised inside the non-blocking lock is not retried and frees the lock ---
+try:
+    with tickets._locked("repo19", 2):
+        raise OSError("body failed")
+    body19 = "no error"
+except OSError as e:
+    body19 = str(e)
+except Exception as e:  # noqa: BLE001
+    body19 = repr(e)
+try:
+    with tickets._locked("repo19", 0):
+        relock19 = True
+except Exception:  # noqa: BLE001
+    relock19 = False
+h.test_result(
+    "Test 19: a body OSError propagates as itself and the lock is released",
+    body19 == "body failed" and relock19,
+    f"body={body19}, relock={relock19}"
 )
 
 # --- Test 17: The re-export is the same module surface ---

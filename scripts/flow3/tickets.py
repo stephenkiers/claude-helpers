@@ -94,25 +94,33 @@ def _locked(repo: str, retries: Optional[int]) -> Iterator[None]:
         finally:
             os.close(fd)
     else:
-        # Non-blocking acquire with retries
+        # Non-blocking acquire with retries. The fd is closed on every failed attempt, and the
+        # body runs outside the retry loop's exception handlers, so an error raised by the caller
+        # is never mistaken for a lock failure and retried.
         import time
+        acquired_fd: Optional[int] = None
         for attempt in range(retries + 1):
             try:
                 fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+            except OSError:
+                fd = None
+            if fd is not None:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    try:
-                        yield
-                    finally:
-                        os.close(fd)
-                    return
-                except BlockingIOError:
+                    acquired_fd = fd
+                except OSError:
                     os.close(fd)
-                    if attempt < retries:
-                        time.sleep(CREATE_LOCK_RETRY_SECS)
-            except OSError:
-                if attempt < retries:
-                    time.sleep(CREATE_LOCK_RETRY_SECS)
+            if acquired_fd is not None:
+                break
+            if attempt < retries:
+                time.sleep(CREATE_LOCK_RETRY_SECS)
+
+        if acquired_fd is not None:
+            try:
+                yield
+            finally:
+                os.close(acquired_fd)
+            return
 
         raise RegistryBusy(lock_path)
 
@@ -366,7 +374,9 @@ def add(
     """Record a new queued ticket and return it.
 
     Raises ValueError (one line) for a bad priority, a dependency cycle (including self-dependency)
-    or an issue that is already recorded and not removed. Re-adding a removed issue replaces it.
+    or an issue already recorded by Tower and not removed. Re-adding a removed issue replaces it.
+    A live row that flow3 or backfill recorded is adopted instead: Tower's priority, epic and
+    depends_on are written onto it, its state and source are kept, and it is returned.
     """
     return ensure(
         repo,
@@ -671,17 +681,14 @@ def backfill(repo: str, legacy_rows: Iterable[Ticket] = ()) -> dict[str, list[in
                         st = fd.flow_state()
                         stamp = doc.get("created") or datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-                        flow_row: Ticket = {
-                            "issue": flow_issue,
-                            "title": str(doc.get("title") or ""),
-                            "priority": "normal",
-                            "depends_on": [],
-                            "epic": None,
-                            "added": stamp,
-                            "state": "done" if st.status == "done" else "launched",
-                            "source": "backfill",
-                        }
-                        rows.append(flow_row)
+                        _ensure_locked(
+                            rows,
+                            flow_issue,
+                            str(doc.get("title") or ""),
+                            state="done" if st.status == "done" else "launched",
+                            source="backfill",
+                            stamp=str(stamp),
+                        )
                         result["backfilled"].append(flow_issue)
                         any_changed = True
                 except Exception:
