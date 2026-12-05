@@ -395,8 +395,11 @@ h.test_result("data.merge keeps the warnings and merged is true",
               b.flow.data("merge").get("merged") is True and b.flow.data("merge").get("warnings") == warns)
 h.test_result("the merge itself landed", "x.txt" in b.main_files())
 
-# -- 13. merge line: duplicate refusal, on_reap outside alloc.lock, fd cleanup on failure
-# (Written here, not in tests/test_merge_line.py, because that file is protected for this step.)
+# -- 13. merge line invariants, exercised through merge_line directly:
+#   - merge_line does not leak fds on failure
+#   - on_reap runs after alloc.lock is released
+#   - a duplicate PR is refused (DuplicateTicket / "already in the merge line")
+# TODO: move these tests to tests/test_merge_line.py; they live here for now.
 def open_fds() -> int:
     return len(os.listdir("/dev/fd"))
 
@@ -451,9 +454,11 @@ live.enter_context(nonblocking_flock(make_ticket_file(st, 1, 42)))
 real_guard = merge_mod.queue_guard
 merge_mod.queue_guard = lambda pr, wt: _AllowGuard()  # type: ignore[assignment]
 plan = json.dumps({"pr_number": 42, "head_ref": "b42", "target_worktree": str(b.clone)})
-_, unk = merge_mod.apply_merge(plan)
-merge_mod.queue_guard = real_guard  # type: ignore[assignment]
-live.close()
+try:
+    _, unk = merge_mod.apply_merge(plan)
+finally:
+    merge_mod.queue_guard = real_guard  # type: ignore[assignment]
+    live.close()
 h.test_result("apply_merge refuses a duplicate PR with 'already in the merge line'", unk is not None
               and "already in the merge line" in unk.reason, str(unk))
 
