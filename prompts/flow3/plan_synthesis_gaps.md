@@ -21,8 +21,7 @@ least one file; two units may list the same file only if one is `after` the othe
 and form no cycle; every acceptance criterion is satisfied by at least one unit and every unit's
 `acceptance` ids exist; `test_spec` is not empty unless `untestable_reason` says why. Return
 `status: "needs_answers"` with complete questions only if a point cannot be fixed without a human
-decision. A complete question includes `impact`: one sentence, in business terms, on what changes for
-the human depending on the answer.
+decision. A complete question includes `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does.
 
 **Important:** When a gap is labelled "Decision nobody made", it must be answered with
 `status: "needs_answers"` and a complete question for the human to decide — never silently resolve it

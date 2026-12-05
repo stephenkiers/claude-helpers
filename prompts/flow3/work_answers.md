@@ -14,6 +14,6 @@ that override your original rules.
 ## What to return
 
 Set `status` to `done` when everything you can do in your own files is finished, `partial` if you ran
-out of room on work in your own files (list what is left in `remaining`), or `needs_answers` only if a new decision blocks you. Put a short plain-words account of
+out of room on work in your own files (list what is left in `remaining`), or `needs_answers` only if a new decision blocks you (put each question in `questions`, with options, a recommendation, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). Put a short plain-words account of
 what you changed in `summary`. A change that belongs in a file outside your list is not yours and does
 not make the work `partial`: describe it in `elsewhere` and return `done`.

@@ -300,9 +300,10 @@ icard = questions.build_card(ctx, "plan", q("c4", impact="IMPACT-TEXT customers 
 h.test_result("build_card copies impact", icard["impact"] == "IMPACT-TEXT customers see the new price a day sooner")
 h.test_result("a card without impact is still complete (impact is not required yet)",
               card["impact"] == "" and questions.card_missing(card) == [], repr(questions.card_missing(card)))
-h.test_result("card_impact: impact wins, with no label",
-              questions.card_impact(icard) == {"text": "IMPACT-TEXT customers see the new price a day sooner",
-                                               "source": "impact", "label": ""})
+both = dict(icard, risk="RISK-TEXT retries would be unproven", outcome="OUTCOME-TEXT the price ships")
+h.test_result("card_impact: impact wins over a filled risk and outcome, with no label",
+              questions.card_impact(both) == {"text": "IMPACT-TEXT customers see the new price a day sooner",
+                                              "source": "impact", "label": ""}, repr(questions.card_impact(both)))
 old = copy.deepcopy(rcard)
 old.pop("impact", None)
 old["outcome"] = "OUTCOME-TEXT"
@@ -343,6 +344,16 @@ auto, human = questions.resolve(ctx, "plan", [bad], repair=fix)
 h.test_result("repair is called once with the missing parts and fixes the card",
               len(seen) == 1 and seen[0] == [{"id": "w1", "missing": ["why", "experts"]}] and len(human) == 1
               and questions.card_missing(human[0]) == [] and human[0]["why"].startswith("While editing"))
+
+# repair keeps an impact the original had when the restated question leaves it out.
+ctx = make_ctx()
+script([{"role": "resolver", "output": verdict("w1", "none")}], default={"output": verdict("w1", "none")})
+auto, human = questions.resolve(ctx, "plan", [q("w1", "behaviour", context="", impact="IMPACT-KEPT buyers wait a day")],
+                                repair=lambda items: [q("w1", "behaviour")])
+h.test_result("repair: a restated question without impact keeps the original's impact, and it renders",
+              len(human) == 1 and human[0]["impact"] == "IMPACT-KEPT buyers wait a day"
+              and "IMPACT-KEPT" in questions.render_md({"stage": "plan", "status": "open", "cards": human}),
+              repr(human[0].get("impact") if human else None))
 
 # still missing after repair, or no repair: a stop, and nothing half-recorded.
 ctx = make_ctx()

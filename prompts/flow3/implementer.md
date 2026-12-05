@@ -46,8 +46,7 @@ other unit lands. The same goes for a step that needs a tool you do not have: sa
 
 Set `status` to `done` when everything you can do in your own files is complete, `partial` if you ran out
 of room on work in your own files (list what is left in `remaining`; your edits so far are kept), or `needs_answers` if you cannot continue without a decision
-(put each question in `questions`, with options, a recommendation, and `impact`: one sentence on what
-changes for the human depending on the answer). Put a short plain-words account
+(put each question in `questions`, with options, a recommendation, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). Put a short plain-words account
 of what you changed in `summary`. Do not run the project's check; the driver runs it.
 
 Use `blocked` only when the whole unit cannot be done from where you are and more effort would not
