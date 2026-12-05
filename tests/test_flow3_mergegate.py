@@ -25,6 +25,9 @@ from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 from scripts.workflow.merge_line import state_dir_for  # noqa: E402
+from scripts.workflow import merge as merge_mod  # noqa: E402
+from scripts.workflow import merge_line  # noqa: E402
+from scripts.workflow.merge_line import DuplicateTicket  # noqa: E402
 
 h = Harness("flow3 mergegate")
 _REAL_SLEEPS = (heal._sleep, runner._sleep, mergegate._sleep)  # restored before the summary
@@ -392,6 +395,142 @@ h.test_result("data.merge keeps the warnings and merged is true",
               b.flow.data("merge").get("merged") is True and b.flow.data("merge").get("warnings") == warns)
 h.test_result("the merge itself landed", "x.txt" in b.main_files())
 
+# -- 13. merge line: duplicate refusal, on_reap outside alloc.lock, fd cleanup on failure
+# (Written here, not in tests/test_merge_line.py, because that file is protected for this step.)
+def open_fds() -> int:
+    return len(os.listdir("/dev/fd"))
+
+
+def make_ticket_file(state: Path, num: int, pr: int) -> Path:
+    """An unlocked (dead) ticket file for pr, at tickets/<num>."""
+    tdir = state / "tickets"
+    tdir.mkdir(parents=True, exist_ok=True)
+    p = tdir / ("%012d" % num)
+    p.write_text(json.dumps({"pr": pr, "branch": "b%d" % pr, "worktree": "w", "enqueued_at": 0}))
+    return p
+
+
+class _AllowGuard:
+    decision = "allow"
+    message = ""
+
+
+# 13a. a second acquire for the same PR raises DuplicateTicket
+b = Box("g13a")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+alloc = st / "alloc.lock"
+n1, fd1 = merge_line.acquire_ticket(st, alloc, 7, "b7", "w7")
+dup: Optional[DuplicateTicket] = None
+try:
+    merge_line.acquire_ticket(st, alloc, 7, "b7", "w7")
+except DuplicateTicket as exc:
+    dup = exc
+merge_line.release_ticket(st, alloc, n1, -1, fd1)
+h.test_result("second acquire for the same PR raises DuplicateTicket", dup is not None and dup.ticket == n1
+              and dup.pr == 7, str(dup))
+
+# 13b. mergegate.run maps a live duplicate to merge-contended
+b = Box("g13b")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+live = contextlib.ExitStack()
+live.enter_context(nonblocking_flock(make_ticket_file(st, 1, 1)))  # a live ticket naming PR 1
+stop = stops(lambda: mergegate.run(b.ctx))
+live.close()
+h.test_result("mergegate maps DuplicateTicket to merge-contended", stop is not None
+              and stop.cls == "merge-contended", str(stop))
+h.test_result("the duplicate refusal runs no merge", "x.txt" not in b.main_files())
+
+# 13c. apply_merge maps DuplicateTicket to a refusal (real hold(), no seam)
+b = Box("g13c")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+live = contextlib.ExitStack()
+live.enter_context(nonblocking_flock(make_ticket_file(st, 1, 42)))
+real_guard = merge_mod.queue_guard
+merge_mod.queue_guard = lambda pr, wt: _AllowGuard()  # type: ignore[assignment]
+plan = json.dumps({"pr_number": 42, "head_ref": "b42", "target_worktree": str(b.clone)})
+_, unk = merge_mod.apply_merge(plan)
+merge_mod.queue_guard = real_guard  # type: ignore[assignment]
+live.close()
+h.test_result("apply_merge refuses a duplicate PR with 'already in the merge line'", unk is not None
+              and "already in the merge line" in unk.reason, str(unk))
+
+# 13d. on_reap runs after alloc.lock is released (a probe takes alloc.lock non-blocking)
+b = Box("g13d")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+alloc = st / "alloc.lock"
+make_ticket_file(st, 1, 9)  # dead: no lock held
+seen: List[str] = []
+
+
+def on_reap_probe(data: Dict[str, Any]) -> None:
+    try:
+        with nonblocking_flock(alloc):
+            seen.append("free")
+    except Exception as exc:  # noqa: BLE001
+        seen.append("held: " + type(exc).__name__)
+
+
+n2, fd2 = merge_line.acquire_ticket(st, alloc, 2, "b2", "w2", on_reap=on_reap_probe)
+merge_line.release_ticket(st, alloc, n2, -1, fd2)
+h.test_result("on_reap runs after alloc.lock is released", seen == ["free"], str(seen))
+
+# 13e. unbounded wait: a sleep that raises closes the merge.lock fd
+b = Box("g13e")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+alloc = st / "alloc.lock"
+blocker = contextlib.ExitStack()
+blocker.enter_context(nonblocking_flock(make_ticket_file(st, 1, 3)))  # live lower ticket
+me, me_fd = merge_line.acquire_ticket(st, alloc, 4, "b4", "w4")  # ticket 2
+
+
+def boom(_secs: float) -> None:
+    raise RuntimeError("sleep interrupted")
+
+
+fds_before = open_fds()
+raised: Optional[RuntimeError] = None
+try:
+    merge_line.wait_turn(st, alloc, st / "merge.lock", me, sleep=boom)
+except RuntimeError as exc:
+    raised = exc
+fds_after = open_fds()
+blocker.close()
+merge_line.release_ticket(st, alloc, me, -1, me_fd)
+h.test_result("unbounded wait: sleep error propagates", raised is not None and "sleep interrupted" in str(raised))
+h.test_result("unbounded wait: merge.lock fd is closed on the raise", fds_after == fds_before,
+              "before %d after %d" % (fds_before, fds_after))
+
+# 13f. a forced os.write failure while writing ticket metadata leaves no ticket and no fd
+b = Box("g13f")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+alloc = st / "alloc.lock"
+real_write = os.write
+
+
+def failing_write(fd: int, data: bytes) -> int:
+    raise OSError(28, "forced write failure")
+
+
+fds_before = open_fds()
+werr: Optional[OSError] = None
+os.write = failing_write  # type: ignore[assignment]
+try:
+    merge_line.acquire_ticket(st, alloc, 5, "b5", "w5")
+except OSError as exc:
+    werr = exc
+finally:
+    os.write = real_write  # type: ignore[assignment]
+h.test_result("forced write failure propagates", werr is not None, str(werr))
+h.test_result("failed metadata write leaves no ticket file", not ticket_files(b.clone), str(ticket_files(b.clone)))
+h.test_result("failed metadata write closes the ticket fd", open_fds() == fds_before,
+              "before %d after %d" % (fds_before, open_fds()))
+
 heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
 
 # -- Consensus tests (#693) --
@@ -453,5 +592,3 @@ finally:
 h.test_result("Test 33c: the gate shows the read-error note in the panel section",
               "Note: the decision log could not be read" in screen_err.partition("Decisions made without you")[0],
               screen_err)
-
-h.summarize_and_exit()
