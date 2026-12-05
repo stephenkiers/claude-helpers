@@ -247,25 +247,15 @@ h.test_result(
 # --- Test 8: add adopts a non-Tower row (amended: flow3 row adopts, tower row raises) ---
 root8 = TMP / "root8"
 root8.mkdir()
-flow8 = FlowDir.create("repo8", 15, "T", root8)  # flow3 source by default
-# add on a flow3 row should adopt it (keep launched, flow3 source, but update priority/epic)
-add8_error = ""
-try:
-    tk_add_flow3 = tickets.add("repo8", 15, "T", priority="high", depends_on=[], epic="E", now=t(1))
-    add_flow3_ok = (
-        tk_add_flow3["source"] == "flow3" and
-        tk_add_flow3["state"] == "launched" and  # stays launched
-        tk_add_flow3["priority"] == "high" and  # updated
-        tk_add_flow3["epic"] == "E"  # updated
-    )
-except Exception as e:  # noqa: BLE001
-    add_flow3_ok = False
-    add8_error = repr(e)
-
+FlowDir.create("repo8", 15, "Started from a terminal", root8)  # flow3 source by default
+adopted8 = tickets.add("repo8", 15, "Tower title", "high", [14], "E", now=t(1))
+rows8 = [r for r in tickets.load("repo8") if r["issue"] == 15]
 h.test_result(
-    "Test 8a: add adopts a non-removed flow3 row",
-    add_flow3_ok and len(tickets.load("repo8")) == 1,  # still one row
-    add8_error or str(tk_add_flow3)
+    "Test 8a: tower add on a flow3-started issue adopts the row (one row, flow3, launched, Tower's fields)",
+    len(rows8) == 1 and rows8[0]["source"] == "flow3" and rows8[0]["state"] == "launched"
+    and rows8[0]["priority"] == "high" and rows8[0]["epic"] == "E" and rows8[0]["depends_on"] == [14]
+    and rows8[0]["title"] == "Started from a terminal" and adopted8["issue"] == 15,
+    str(rows8)
 )
 
 # add on a tower row (not removed) should raise
@@ -281,9 +271,9 @@ except Exception:  # noqa: BLE001
     add_tower_raised = False
 
 h.test_result(
-    "Test 8b: add on a tower row (not removed) raises ValueError",
-    add_tower_raised,
-    "ValueError not raised"
+    "Test 8b: add on a tower row (not removed) raises ValueError and keeps one row",
+    add_tower_raised and [r["title"] for r in tickets.load("repo8b") if r["issue"] == 16] == ["T"],
+    str(tickets.load("repo8b"))
 )
 
 # add on a removed row should replace it
@@ -300,12 +290,6 @@ h.test_result(
 root9 = TMP / "root9"
 root9.mkdir()
 nonexist_home = TMP / "nonexist_ghost"
-h.test_result(
-    "Test 9a: nonexistent repo doesn't exist yet",
-    not (nonexist_home / "ghost").exists(),
-    "ghost dir exists"
-)
-
 # load a repo that doesn't exist
 loaded_ghost = tickets.load("ghost")
 h.test_result(
@@ -705,32 +689,7 @@ h.test_result(
     f"inside={inside16e}"
 )
 
-# --- Test 18: Tower add adopts a flow3-started row; a live Tower row is refused ---
-root18 = TMP / "root18"
-root18.mkdir()
-FlowDir.create("repo18", 60, "Started from a terminal", root18)
-adopted = tickets.add("repo18", 60, "Tower title", "high", [59], "E18", now=t(5))
-rows18 = [r for r in tickets.load("repo18") if r["issue"] == 60]
-h.test_result(
-    "Test 18a: tower add on a flow3-started issue adopts the row (one row, flow3, launched, Tower's fields)",
-    len(rows18) == 1 and rows18[0]["source"] == "flow3" and rows18[0]["state"] == "launched"
-    and rows18[0]["priority"] == "high" and rows18[0]["epic"] == "E18" and rows18[0]["depends_on"] == [59]
-    and rows18[0]["title"] == "Started from a terminal" and adopted["issue"] == 60,
-    str(rows18)
-)
-tickets.add("repo18", 61, "Queued", now=t(6))
-try:
-    tickets.add("repo18", 61, "Queued again", now=t(7))
-    refused18 = False
-except ValueError as e:
-    refused18 = "already recorded" in str(e)
-h.test_result(
-    "Test 18b: tower add on a live Tower row is refused",
-    refused18 and len([r for r in tickets.load("repo18") if r["issue"] == 61]) == 1,
-    str(tickets.load("repo18"))
-)
-
-# --- Test 19: an error raised inside the non-blocking lock is not retried and frees the lock ---
+# --- Test 18: an error raised inside the non-blocking lock is not retried and frees the lock ---
 try:
     with tickets._locked("repo19", 2):
         raise OSError("body failed")
@@ -745,7 +704,7 @@ try:
 except Exception:  # noqa: BLE001
     relock19 = False
 h.test_result(
-    "Test 19: a body OSError propagates as itself and the lock is released",
+    "Test 18: a body OSError propagates as itself and the lock is released",
     body19 == "body failed" and relock19,
     f"body={body19}, relock={relock19}"
 )
