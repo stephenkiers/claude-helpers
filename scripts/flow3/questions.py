@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Final, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
+from typing import AbstractSet, Any, Callable, Dict, Final, FrozenSet, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
 
 from scripts.flow3 import consensus, gitops, panel_decided, plan_interfaces, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
@@ -487,6 +487,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
          "source": str(row.get("source") or "")}
         for row in principles.prior_decisions(ctx.repo, themes, PRIOR_FETCH)
     ], PRIOR_SHOWN)
+    allowed = allowed_issues(ctx.flow)
     return {
         "id": str(question.get("id") or ""),
         "stage": stage,
@@ -496,7 +497,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
                    "purpose": purpose if purpose is not None else _purpose(ctx), "stage": stage},
         "decision": str(question.get("question") or ""),
         "why": context,
-        "options": [_card_option(o) for o in _options(question)],
+        "options": [_card_option(o, allowed, ctx.issue) for o in _options(question)],
         "experts": experts,
         "before": {"principles": list(bearing or []), "decisions": prior},
         "recommended": recommended,
@@ -547,13 +548,87 @@ def card_impact(card: Mapping[str, Any]) -> CardImpact:
     return {"text": "", "source": "", "label": ""}
 
 
-def _card_option(o: Dict[str, Any]) -> Dict[str, Any]:
+AFFECTS_MAX: Final = 5
+SIBLINGS_KEY: Final = "siblings"  # the flow-data key for the sibling set; siblings.py imports it from here
+
+
+class Affect(TypedDict):
+    issue: int
+    how: str
+
+
+def allowed_issues(flow: FlowDir) -> FrozenSet[int]:
+    """The issue numbers an option may name in `affects`: the keys of the saved sibling set, or none."""
+    issues = flow.data(SIBLINGS_KEY).get("issues")
+    if not isinstance(issues, dict):
+        return frozenset()
+    out: Set[int] = set()
+    for k in issues:
+        if isinstance(k, bool):
+            continue
+        try:
+            out.add(int(str(k)))
+        except ValueError:
+            continue
+    return frozenset(out)
+
+
+def filter_affects(raw: object, allowed: AbstractSet[int], self_issue: int) -> Tuple[List[Affect], List[str]]:
+    """Keep the `affects` entries that name a ticket in `allowed` (never this ticket, no repeats, at most
+    AFFECTS_MAX). Returns (kept, reasons for each drop). Pure: no I/O."""
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["affects is not a list"]
+    kept: List[Affect] = []
+    reasons: List[str] = []
+    seen: Set[int] = set()
+    for i, e in enumerate(raw, 1):
+        if not isinstance(e, dict):
+            reasons.append("entry %d: not an object" % i)
+            continue
+        issue = e.get("issue")
+        if isinstance(issue, bool) or not isinstance(issue, int):
+            reasons.append("entry %d: issue is not a whole number" % i)
+            continue
+        how = e.get("how")
+        if not isinstance(how, str) or not how.strip():
+            reasons.append("#%d: no how line" % issue)
+        elif issue == self_issue:
+            reasons.append("#%d: this ticket" % issue)
+        elif issue not in allowed:
+            reasons.append("#%d: not in the sibling set" % issue)
+        elif issue in seen:
+            reasons.append("#%d: named twice" % issue)
+        elif len(kept) >= AFFECTS_MAX:
+            reasons.append("#%d: over the limit of %d" % (issue, AFFECTS_MAX))
+        else:
+            seen.add(issue)
+            kept.append({"issue": issue, "how": how.strip()})
+    return kept, reasons
+
+
+def _journal_affects(ctx: Ctx, stage: str, question: Dict[str, Any]) -> None:
+    allowed = allowed_issues(ctx.flow)
+    reasons: List[str] = []
+    for o in _options(question):
+        _, dropped = filter_affects(o.get("affects"), allowed, ctx.issue)
+        reasons += ["option %s: %s" % (o.get("id"), r) for r in dropped]
+    if reasons:
+        record.journal(ctx.flow, "Question %s at %s: dropped affected tickets: %s."
+                       % (question.get("id"), stage, "; ".join(reasons)))
+
+
+def _card_option(o: Dict[str, Any], allowed: AbstractSet[int], self_issue: int) -> Dict[str, Any]:
     opt: Dict[str, Any] = {"id": str(o.get("id") or ""), "label": str(o.get("label") or ""),
                            "consequence": str(o.get("consequence") or "")}
     if o.get("needs_text"):
         opt["needs_text"] = True
     if _filled(o.get("impact")):
         opt["impact"] = str(o["impact"]).strip()
+    kept, _ = filter_affects(o.get("affects"), allowed, self_issue)
+    if kept:
+        opt["affects"] = [dict(a) for a in kept]
     return opt
 
 
@@ -1520,6 +1595,8 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         first = incomplete[0]
         raise FlowStop("runner", "question card %s is missing: %s" % (first["id"], ", ".join(first["missing"])),
                        evidence="; ".join("%s: %s" % (i["id"], ", ".join(i["missing"])) for i in incomplete))
+    for o in waiting:
+        _journal_affects(ctx, stage, o.question)
 
     # Consensus pass: evaluate panel agreement on questions with stance views
     consensus_cards: Dict[str, Dict[str, Any]] = {}
@@ -1582,6 +1659,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
             card = card_of(o)
         _record(ctx, stage, card, o.answer)
         _journal_auto(ctx, card, o.answer)
+        _journal_affects(ctx, stage, o.question)
         auto[o.answer.question_id] = o.answer
         src = o.answer.settled_from if propose and o.answer.source == "fact" else ""
         if src in _OUTSIDE:
@@ -1724,6 +1802,9 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
                       "  - What changes: %s" % opt.get("consequence")]
         else:
             lines.append("- `%s` %s: %s" % (opt.get("id"), opt.get("label"), opt.get("consequence")))
+        for a in opt.get("affects") or []:
+            if isinstance(a, dict):
+                lines.append("  - Affects #%s: %s" % (a.get("issue"), a.get("how")))
     lines.append("- Reversible later: %s" % ("yes" if card.get("reversible") else "no"))
     lines += ["", "**What the experts think:**"]
     experts = [e for e in card.get("experts") or [] if isinstance(e, dict)]

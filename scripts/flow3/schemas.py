@@ -71,6 +71,8 @@ QUESTION: Schema = _obj(
                     # impact: what the human gets or risks under this option, in business terms; optional, so
                     # older cards validate
                     "impact": _STR,
+                    # affects: other tickets this option changes, {issue, how}; optional; the driver keeps only issues in the flow's sibling set (questions.filter_affects)
+                    "affects": _arr(_obj({"issue": _INT, "how": _TEXT})),
                 },
                 required=["id", "label", "consequence"],
             ),

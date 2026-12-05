@@ -238,6 +238,13 @@ resumed once to supply it):
 - **What changes under each option:** each option may carry `impact`, one line in business terms on what the human
   gets or risks under that option, shown before what changes. What changes in the app or codebase under each option,
   what it costs, and whether it can be undone later. `consequence` stays literal about what the driver will do.
+  An option may also carry `affects`, `[{issue: int, how: str}]` (the shape Tower's ticket reads), shown as
+  `Affects #N: how`: the other tickets that option would change. Only the first plan synthesis is given the sibling
+  block. The driver keeps an entry only when its issue is in the flow's saved sibling set (fleet, depends-on, and the
+  open issues and PRs, read once per flow) and is not this ticket, at most 5; it drops the rest and journals them
+  once per card. This guarantees the named ticket exists in that set, not that it is relevant. A card is not
+  re-filtered after it is built. A malformed `affects` entry is a schema mismatch like any other field: the reply is
+  resumed once, then the step stops.
 - **What the experts think:** opens with a post-round summary (who moved, who still dissents, and the
   open point). Then each expert's argument for the option it favours, its criticisms of each option it
   rejected (what goes wrong under that option), and, after the rebuttal round, its reply to the strongest
