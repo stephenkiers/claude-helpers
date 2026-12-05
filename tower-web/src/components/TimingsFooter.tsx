@@ -24,6 +24,7 @@ export function TimingsFooter({ timings }: { timings?: Timings }) {
       </div>
       {repos.map((repo) => {
         const r = timings.repos[repo];
+        if (!r) return null;
         return (
           <div key={repo}>
             {`${repo}: tick ${ms(r.tick_ms)}, reads ${ms(r.read_ms)}`}
