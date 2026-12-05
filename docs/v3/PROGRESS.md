@@ -77,7 +77,7 @@ If this session restarts: read this file first, then continue from the first uni
     a test goes to the human as a risk question.
 19. **A file the edit judge does not rule on counts as weakening** (fail closed).
 20. **Ship appends `Closes #N`** to the PR body; the merge lock is one file per repo with a small info
-    file beside it naming the holder.
+    file beside it naming the holder. (amended by 62)
 21. **The prompt is passed after `--`.** The real binary read a prompt that followed `--tools` as a
     value of that option (found by the first real sandbox run; the fake binary did not care).
 22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. A failing check whose output names a protected spec
@@ -409,6 +409,18 @@ If this session restarts: read this file first, then continue from the first uni
     and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
+62. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
+    The merge queue, flow3 and the direct route (`/merge-and-cleanup`) take one ticketed line per repo, under
+    `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`), implemented once in `scripts/workflow/merge_line.py`.
+    flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed. This amends decision 20. Lock order is merge
+    line, then check slot, as decision 56 states; checks run inside the line use gate priority. Two human decisions,
+    recorded as given: (a) **no holder limit.** The 30 min deadline covers waiting for the line only; the check, gh
+    and command timeouts and the 1800 s check-slot fail-open bound the holder. (b) **base-verified under the literal
+    rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` for
+    both merge methods. It means flow3's full check passed on the branch tip that merged, and it trusts that nothing
+    else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
+    repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
+    amendment has the details (re-entry env, D4 refusal, mixed-version window).
 57. **Auto-resume and the answered heal are bounded, named cases in the stop table (2026-12-03).** A
     fleet is run as one epic (`docs/v3/EPIC.md`). Answers given in a fleet are rulings, and one matcher
     call may reuse a ruling for the same question in another ticket. `questions.epic_answers` sets this:

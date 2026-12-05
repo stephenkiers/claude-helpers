@@ -454,18 +454,18 @@ any of them here), cost and time. Options: merge, send back with notes (returns 
 
 After approval, `mergegate.py`:
 
-1. Takes a per-repo lock (`flock`). Merges happen one at a time. A second flow waits its turn.
+1. Takes the repo's shared merge line, the same one the merge queue and /merge-and-cleanup use, keyed by the git common dir; waits in arrival order, at most 30 min, then merge-contended.
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
 4. Pushes (a normal push; the branch only moved forward) and merges the way the repo declares: by
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
-   repo's own merge command (section 9), run under the same lock. If base moved during the check, repeat from 2, at most
+   repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most
    three times, then stop `merge-contended`.
-5. Confirms the provider reports the PR merged, removes the worktree, releases the lock.
+5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
-force-push. A stale lock (holder process dead) is detected by pid and taken over.
+force-push. The shared helper reaps a dead holder's ticket. After a merge this stage performed (not a resumed, already-merged PR), flow3 records the new main sha as base-verified, best effort: a failed write is journaled, not fatal.
 
 ## 8. The record, cost, and time
 
@@ -564,7 +564,7 @@ A flow is one process with its state on disk, so a fleet is thin:
 - The slash command `/flow3` is the comfortable front end to the inbox: it shows the cards, takes a
   typed or pasted spoken reply for one ticket or several at once, runs the interpretation, and hands
   the answers to the driver. It contains no flow logic.
-- Merges still happen one at a time under the per-repo lock, each tested on the tree that lands.
+- Merges still happen one at a time in the repo's shared merge line, each tested on the tree that lands.
 - The supervisor has two bounded auto-resume classes: a `limit` stop is resumed once after 15 minutes, and a
   `merge-contended` stop once after 2 minutes, each at most twice per ticket. It also sends `answered` to a parked ticket whose questions
   are all answered and that no driver picked up, after a 60 second grace period. See `EPIC.md`,
