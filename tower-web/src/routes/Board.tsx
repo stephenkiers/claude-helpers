@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getSnapshot } from "../api";
+import { CheckLineup } from "../components/CheckLineup";
 import { CommandState } from "../components/CommandState";
 import { FlowDetail } from "../components/FlowDetail";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
@@ -250,6 +251,7 @@ export function Board() {
           options={["priority", "arrival"]}
         />
       </div>
+      <CheckLineup hidden={hiddenRepo} repos={snap.repos} />
       <div className="flex gap-3 overflow-x-auto">
         {COLUMNS.map((col) => (
           <section

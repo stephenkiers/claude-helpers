@@ -132,6 +132,18 @@ sandbox, and do not read its deny list as a guarantee.
   flow's own `checks/` directory (last 256 KB; any other name is refused). Limits: events carry
   no check duration, so it is estimated from the previous event and shown with a `~`; the issue
   link is derived from the PR URL, so a flow with no PR yet shows no link.
+- **Test lineup.** A strip above the Board columns showing the per-repo check queue: running checks
+  first, then waiting checks in the order they will be granted (a merge-gate check, badged `gate`,
+  goes ahead of older normal ones). Each row gives the position, the flow it belongs to (`#issue title`,
+  linking to the flow page) or else the check label and worktree folder, and how long it has waited
+  or run. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
+  or `Tests: waiting, 2nd in line (behind #670)`. It reads `GET /api/check-queue` every 5 seconds,
+  which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
+  when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
+  The answer is cached for about 2 seconds, is separate from `/api/snapshot`, and never includes a
+  pid. Tower writes nothing to the queue; `status` itself removes tickets of dead processes, which is
+  the queue's own housekeeping. Hiding a repo chip hides its checks too; a check with no matching
+  flow is hidden when its `<owner>.<name>` key ends in a hidden repo's name.
 - **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
   rate per kind of question.
 - **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Each visit
