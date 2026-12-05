@@ -11,11 +11,13 @@ compute writes <scratch>/prewarm.json atomically (temp file in the same director
 os.replace). resolve reuses that file only when every key field matches and its key_sha
 equals --post-gate-sha exactly; any other state recomputes from --post-gate-sha. Both
 paths go through compute_payload, so a recomputed payload equals the one compute writes.
-Only the evidence files prewarm.json and prewarm-outcome.txt are written.
+Only the evidence files prewarm.json and prewarm-outcome.txt are written. A cached payload
+that does not match the schema is treated as miss-invalid and recomputed.
 
 Exit codes:
   compute: 0 written; 1 failed (no prewarm.json or temp file left behind).
-  resolve: 0 on hit or any miss; 2 on an invalid --post-gate-sha or a failed recompute.
+  resolve: 0 on hit or any miss; 2 on an invalid --start-sha or --post-gate-sha, a failed
+  recompute, or a failed outcome-file write (in that case nothing is printed to stdout).
 """
 
 import argparse
@@ -30,7 +32,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 SCHEMA_VERSION = 1
 PREWARM_FILE = "prewarm.json"
@@ -47,6 +49,45 @@ _REQUIRED_FIELDS = (
     "computed_at",
 )
 _KEY_FIELDS = ("run_key", "start_sha", "plan_sha256", "units_sha256")
+
+
+class RoundSizing(TypedDict):
+    """The round_sizing object of the payload."""
+
+    changed_paths: List[str]
+    test_paths: List[str]
+    non_test_paths: List[str]
+    round2_tests_required: bool
+    forced_class: Optional[str]
+
+
+class Payload(TypedDict):
+    """The payload object of prewarm.json."""
+
+    round_sizing: RoundSizing
+    planned_paths: Optional[List[str]]
+
+
+def _is_str_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _valid_payload(obj: object) -> bool:
+    """True when obj has the agreed payload shape (see Payload and RoundSizing)."""
+    if not isinstance(obj, dict) or "round_sizing" not in obj or "planned_paths" not in obj:
+        return False
+    sizing = obj["round_sizing"]
+    if not isinstance(sizing, dict):
+        return False
+    for field in ("changed_paths", "test_paths", "non_test_paths"):
+        if field not in sizing or not _is_str_list(sizing[field]):
+            return False
+    if not isinstance(sizing.get("round2_tests_required"), bool):
+        return False
+    if "forced_class" not in sizing or sizing["forced_class"] not in ("full", None):
+        return False
+    planned = obj["planned_paths"]
+    return planned is None or _is_str_list(planned)
 
 
 def _load_module(module_name: str, filename: str) -> ModuleType:
@@ -94,10 +135,12 @@ def _git(repo: Path, *args: str) -> str:
 
 def compute_payload(
     repo: Path, start_sha: str, key_sha: str, plan_path: Path
-) -> Dict[str, Any]:
+) -> Payload:
     """Compute the round-sizing payload for the diff start_sha..key_sha and the plan."""
-    diff = _git(repo, "diff", "--name-only", start_sha, key_sha)
-    changed_paths = sorted({line for line in diff.splitlines() if line})
+    if not is_full_sha(start_sha):
+        raise ValueError("--start-sha is not a full 40-hex SHA")
+    diff = _git(repo, "diff", "--name-only", "-z", "--end-of-options", start_sha, key_sha)
+    changed_paths = sorted({entry for entry in diff.split("\0") if entry})
     test_paths = [p for p in changed_paths if is_test_path(p)]
     non_test_paths = [p for p in changed_paths if not is_test_path(p)]
 
@@ -114,16 +157,16 @@ def compute_payload(
     else:
         planned_paths = None
 
-    return {
-        "round_sizing": {
-            "changed_paths": changed_paths,
-            "test_paths": test_paths,
-            "non_test_paths": non_test_paths,
-            "round2_tests_required": round2_tests_required,
-            "forced_class": forced_class,
-        },
-        "planned_paths": planned_paths,
-    }
+    return Payload(
+        round_sizing=RoundSizing(
+            changed_paths=changed_paths,
+            test_paths=test_paths,
+            non_test_paths=non_test_paths,
+            round2_tests_required=round2_tests_required,
+            forced_class=forced_class,
+        ),
+        planned_paths=planned_paths,
+    )
 
 
 def _sha256_file(path: Path) -> str:
@@ -163,7 +206,13 @@ def _cached_record(raw: str) -> Optional[Dict[str, Any]]:
         return None
     if any(field not in doc for field in _REQUIRED_FIELDS):
         return None
-    if not is_full_sha(doc["key_sha"]) or not isinstance(doc["payload"], dict):
+    if not is_full_sha(doc["key_sha"]):
+        return None
+    if not all(isinstance(doc[f], str) for f in ("run_key", "start_sha", "plan_sha256")):
+        return None
+    if doc["units_sha256"] is not None and not isinstance(doc["units_sha256"], str):
+        return None
+    if not _valid_payload(doc["payload"]):
         return None
     return doc
 
@@ -251,10 +300,39 @@ def cmd_compute(args: argparse.Namespace) -> int:
         return 1
 
 
+def _write_outcome(scratch: Path, line: str) -> None:
+    """Write the outcome line to <scratch>/prewarm-outcome.txt atomically."""
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=scratch,
+            prefix=".prewarm-outcome-",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(line + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, scratch / OUTCOME_FILE)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def cmd_resolve(args: argparse.Namespace) -> int:
-    """Print the payload to stdout and the outcome to stderr and the outcome file."""
+    """Write the outcome file, then print the payload to stdout and the outcome to stderr."""
     if not is_full_sha(args.post_gate_sha):
         print("PREWARM: invalid --post-gate-sha (not a full 40-hex SHA)", file=sys.stderr)
+        return 2
+    if not is_full_sha(args.start_sha):
+        print("PREWARM: failed invalid --start-sha", file=sys.stderr)
         return 2
     scratch = Path(args.scratch)
     units = Path(args.units_json) if args.units_json else None
@@ -273,9 +351,13 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         return 2
 
     line = f"PREWARM: {outcome}"
+    try:
+        _write_outcome(scratch, line)
+    except OSError as e:
+        print(f"PREWARM: failed outcome-write {e}", file=sys.stderr)
+        return 2
     print(json.dumps(payload, indent=2, sort_keys=True))
     print(line, file=sys.stderr)
-    (scratch / OUTCOME_FILE).write_text(line + "\n", encoding="utf-8")
     return 0
 
 
