@@ -13,7 +13,7 @@ import statistics
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, TypeGuard
 
 from . import store
 from .paths import repo_dir
@@ -66,7 +66,7 @@ def record(
         log.warning("tower: could not record timing for %s: %s", repo, exc)
 
 
-def _is_number(value: Any) -> bool:
+def _is_number(value: Any) -> TypeGuard[float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
