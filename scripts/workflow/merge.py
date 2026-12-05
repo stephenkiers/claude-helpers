@@ -518,15 +518,17 @@ def _behind_base(target_worktree: Path) -> Optional[str]:
     A failed fetch and a branch behind the base get different advice. See ADR-0021, 2026-12-03 amendment.
     """
     base, err = git.get_default_branch(cwd=target_worktree)
-    base_name = base or "base"
-    if err or not base or not _fetch_base(target_worktree, base):
-        return f"could not fetch origin/{base_name}; check network/remote access and re-run"
+    if err or not base:
+        return f"could not determine the base branch: {err or 'no default branch found'}"
+    fetch_err = _fetch_base(target_worktree, base)
+    if fetch_err is not None:
+        return f"could not fetch origin/{base}: {fetch_err}; check network/remote access and re-run"
     try:
         if git.is_ancestor(f"origin/{base}", "HEAD", cwd=target_worktree):
             return None
     except Exception as e:
-        return f"could not compare HEAD with origin/{base_name} ({e}); check the git state and re-run"
-    return f"branch is behind origin/{base_name}; merge the base in, push, and run the merge again"
+        return f"could not compare HEAD with origin/{base} ({e}); check the git state and re-run"
+    return f"branch is behind origin/{base}; merge the base in, push, and run the merge again"
 
 
 def _head_sha(target_worktree: Path) -> str:
@@ -549,14 +551,14 @@ def apply_merge(plan_json: str, cwd: Optional[Path] = None) -> Tuple[MergeResult
     Apply a merge plan (mutating).
 
     Direct route, in order:
-    0. Refuse cheaply if the per-worktree merge lock (already merged) exists (see merge_lock_path).
-    1. Take the shared merge line (merge_line.hold, kind 'direct', keyed by the repo path). A line
+    1. Refuse cheaply if the per-worktree merge lock (already merged) exists (see merge_lock_path).
+    2. Take the shared merge line (merge_line.hold, kind 'direct', keyed by the repo path). A line
        timeout or a duplicate-PR refusal returns an error and runs no fetch and no check.
-    2. Fetch and refuse if origin/<base> is not an ancestor of HEAD, or the fetch fails (see ADR-0021, 2026-12-03 amendment).
-    3. Run the full check once at gate priority (_run_merge_gate_checks with base_fresh=True).
-    4. Create the per-worktree merge lock file.
-    5. Path 1: 'just merge' (if recipe exists).
-    6. Path 2/3: gh pr merge --squash --match-head-commit <checked HEAD>, when no 'just merge' ran. Path 2
+    3. Fetch the base branch. Refuse if the fetch fails (see ADR-0021, 2026-12-03 amendment).
+    4. Refuse if origin/<base> is not an ancestor of HEAD, or the ancestry compare fails.
+    5. Run the full check once at gate priority (_run_merge_gate_checks with base_fresh=True).
+    6. Create the per-worktree merge lock file, then merge. Path 1: 'just merge' (if recipe exists).
+       Path 2/3: gh pr merge --squash --match-head-commit <checked HEAD>, when no 'just merge' ran. Path 2
        when the full check resolved and passed; Path 3 (no gate, with warning marker) when none resolves.
     The line is released on every exit of the with block, KeyboardInterrupt included.
     Raises (inside the function, handled): DuplicateTicket from merge_line.hold is returned as a refusal; a
@@ -911,7 +913,7 @@ def _base_ancestor_fresh(target_worktree: Path) -> bool:
     base, err = git.get_default_branch(cwd=target_worktree)
     if err or not base:
         return False
-    if not _fetch_base(target_worktree, base):
+    if _fetch_base(target_worktree, base) is not None:
         return False
     try:
         return git.is_ancestor(f"origin/{base}", "HEAD", cwd=target_worktree)
@@ -919,16 +921,18 @@ def _base_ancestor_fresh(target_worktree: Path) -> bool:
         return False
 
 
-def _fetch_base(target_worktree: Path, base: str) -> bool:
-    """True when the fetch of origin/<base> succeeds."""
+def _fetch_base(target_worktree: Path, base: str) -> Optional[str]:
+    """None when the fetch of origin/<base> succeeds; otherwise the git error text, trimmed to one line."""
     try:
         git.run_git_command(
             ["fetch", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}"],
             cwd=target_worktree,
         )
-    except Exception:
-        return False
-    return True
+    except Exception as e:
+        detail = str(getattr(e, "stderr", None) or e)
+        one_line = " ".join(detail.split())[:200]
+        return one_line or "git fetch failed"
+    return None
 
 
 def _resolved_check_label(target_worktree: Path) -> str:
