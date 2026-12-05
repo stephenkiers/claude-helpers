@@ -265,7 +265,16 @@ def _ensure_locked(
         return new_row, True
 
     # Existing row: apply rules
-    # Rule 1: Caller is tower/queued and existing is not removed -> error
+    # Rule 1a: Tower add on a row flow3 (or backfill) recorded -> adopt it. Tower's priority, epic and
+    # dependencies are recorded; state, source, title and added are kept, so it never enters the queue.
+    if (source == "tower" and state == "queued" and existing_row.get("state") != "removed"
+            and source_of(existing_row) != "tower"):
+        existing_row.update(priority=priority or "normal", epic=epic, depends_on=depends_on)
+        if not existing_row.get("title") and title:
+            existing_row["title"] = title
+        return existing_row, True
+
+    # Rule 1: Caller is tower/queued and existing Tower row is not removed -> error
     if source == "tower" and state == "queued" and existing_row.get("state") != "removed":
         raise ValueError(f"issue {issue} is already recorded")
 
