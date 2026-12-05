@@ -6,7 +6,7 @@
 //   fetch directly. Snapshot is the /api/snapshot JSON from scripts/tower/server.py:
 //     { repos: string[]; view: { repos: Record<string, { shown?: boolean }> };
 //       flows: Record<string, unknown[]>;
-//       needs: { top: NeedsEntry[]; rest: Record<repo, Record<kind, number>> };
+//       needs: { top: NeedsEntry[]; rest: Record<repo, Record<kind, number>>; entries?: NeedsEntry[] };
 //       counts: Record<string, unknown> }
 //     NeedsEntry = { repo: string; issue: number; kind: "question" | "merge_gate" | "stop";
 //                    priority: "urgent" | "high" | "normal" | "low"; cards: QuestionCard[];
@@ -15,8 +15,10 @@
 //     (QuestionCard: see components/Card.test.tsx.)
 //
 // Rendering contract:
-//   - Each entry is a container with data-testid="ticket-<repo>-<issue>" holding its title and its cards
-//     (via Card).
+//   - Each entry (needs.entries, else needs.top) is a collapsible row with data-testid="ticket-<repo>-<issue>"
+//     holding its title and its cards (via Card). Only the top row starts expanded; a row's header toggle is a
+//     button with aria-expanded whose name contains the title (#681). A collapsed row's body stays mounted
+//     but hidden.
 //   - Entries of a repo that the view hides (view.repos[repo].shown === false) are NOT rendered unless the
 //     entry's priority is "urgent". The component filters itself; it does not rely on the server having done it.
 //   - Question entry: one textbox with accessible name /reply/i and a button named "Send reply". Sending POSTs
@@ -25,7 +27,8 @@
 //     api.getReceipt(repo, id), polled at an interval of 1 second or less while it answers 404; when it
 //     arrives the box is enabled again (cleared) and the receipt is shown: for each receipt card, its question
 //     text and its answer (or "open" when after === "open").
-//   - An option button on a card POSTs kind "answer_option", payload {issue, card: card.id, option: option.id}.
+//   - An option's "Select this option" button (inside the option's group, named by its label) POSTs kind
+//     "answer_option", payload {issue, card: card.id, option: option.id}.
 //   - Merge gate entry: buttons "Merge", "Send back" and "Stop" and a textbox with name /notes/i. They POST
 //     kind "merge", payload {issue, action: "merge" | "send_back" | "stop", notes?: <trimmed notes>}.
 //     "Merge" first turns into "Confirm merge" / "Cancel"; only "Confirm merge" posts. "Send back" is disabled
@@ -37,8 +40,9 @@
 //   - After a receipt, cards the receipt reports as still "open" stay on screen.
 //   - An option with needs_text sends a reply "<card>: <option> — <text>" (flow3's fast path needs an exact
 //     "card: option" line, so text goes through the reply path).
-//   - Counts for everything else: an element data-testid="needs-rest" whose text contains each repo name in
-//     needs.rest and the number of waiting items of each kind.
+//   - Every entry is a row; there is no needs-rest counts block on this tab (#681).
+//   - The copy button is named "Copy command to open this flow in Claude"; its visible text reports
+//     "Copied" or "Copy failed".
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   fireEvent,
@@ -244,6 +248,8 @@ test("a reply box belongs to one ticket: replying on one leaves the other enable
   );
   const one = within(screen.getByTestId("ticket-alpha-12"));
   const two = within(screen.getByTestId("ticket-alpha-13"));
+  // The second row starts collapsed (#681): expand it before using its reply box.
+  await userEvent.click(two.getByRole("button", { name: /Ticket thirteen/ }));
   await userEvent.type(one.getByRole("textbox", { name: /reply/i }), "hello");
   await userEvent.click(one.getByRole("button", { name: "Send reply" }));
   await waitFor(() =>
@@ -255,7 +261,12 @@ test("a reply box belongs to one ticket: replying on one leaves the other enable
 
 test("clicking an option button sends an answer_option command", async () => {
   render(ui(snap([entry()])));
-  await userEvent.click(screen.getByRole("button", { name: /Beta q1/ }));
+  await userEvent.click(
+    within(screen.getByRole("group", { name: /Beta q1/ })).getByRole(
+      "button",
+      { name: "Select this option" },
+    ),
+  );
   await waitFor(() => expect(commandsPosted()).toHaveLength(1));
   expect(commandsPosted()[0]).toEqual({
     repo: "alpha",
@@ -458,9 +469,13 @@ test("cards the receipt reports as still open stay on screen", async () => {
   await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "q1 a");
   await userEvent.click(t.getByRole("button", { name: "Send reply" }));
   await waitFor(() =>
-    expect(t.queryByRole("button", { name: /Alpha q1/ })).toBeNull(),
+    expect(t.queryByRole("group", { name: /Alpha q1/ })).toBeNull(),
   );
-  expect(t.getByRole("button", { name: /Alpha q2/ })).toBeEnabled();
+  expect(
+    within(t.getByRole("group", { name: /Alpha q2/ })).getByRole("button", {
+      name: "Select this option",
+    }),
+  ).toBeEnabled();
 });
 
 test("an option that needs text is sent as a reply naming the card and option", async () => {
@@ -486,7 +501,12 @@ test("an option that needs text is sent as a reply naming the card and option", 
     ),
   );
   const t = within(screen.getByTestId("ticket-alpha-12"));
-  await userEvent.click(t.getByRole("button", { name: "Something else" }));
+  await userEvent.click(
+    within(t.getByRole("group", { name: "Something else" })).getByRole(
+      "button",
+      { name: "Select this option" },
+    ),
+  );
   await userEvent.type(
     t.getByRole("textbox", { name: /Something else: details/ }),
     "use a queue",
@@ -527,10 +547,11 @@ test("the copy button reports success and failure", async () => {
   });
   render(ui(snap([entry()], { flows })));
   // fireEvent, not userEvent: userEvent installs its own clipboard stub.
-  fireEvent.click(screen.getByRole("button", { name: "Copy Claude command" }));
+  const copyName = "Copy command to open this flow in Claude";
+  fireEvent.click(screen.getByRole("button", { name: copyName }));
   expect(writeText).toHaveBeenCalledWith("cd '/tmp/wt' && claude");
   expect(await screen.findByText("Copied")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Copied" }));
+  fireEvent.click(screen.getByRole("button", { name: copyName }));
   expect(await screen.findByText("Copy failed")).toBeInTheDocument();
 });
 
@@ -558,16 +579,22 @@ test("a stop shows its reason and a Resume button that sends resume", async () =
   });
 });
 
-test("everything beyond the top tickets is shown as counts per repo", () => {
+test("every entry is a row, beyond the top tickets, and there is no counts block", () => {
+  const top = [entry({ issue: 1 }), entry({ issue: 2 }), entry({ issue: 3 })];
+  const all = [...top, entry({ repo: "beta", issue: 4 }), entry({ issue: 5 })];
   render(
     ui(
-      snap([entry()], {
-        needs: { top: [entry()], rest: { beta: { question: 4, stop: 2 } } },
-      }),
+      snap(top, {
+        needs: {
+          top,
+          rest: { alpha: { question: 1 }, beta: { question: 1 } },
+          entries: all,
+        },
+      } as Partial<Snapshot>),
     ),
   );
-  const rest = screen.getByTestId("needs-rest");
-  expect(rest).toHaveTextContent("beta");
-  expect(rest).toHaveTextContent("4");
-  expect(rest).toHaveTextContent("2");
+  for (const e of all) {
+    expect(screen.getByTestId(`ticket-${e.repo}-${e.issue}`)).toBeInTheDocument();
+  }
+  expect(screen.queryByTestId("needs-rest")).toBeNull();
 });

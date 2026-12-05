@@ -22,11 +22,13 @@
 //                question?: string; answer_text?: string; reason?: string }[];
 //   }
 //
-// Display order (top to bottom): ticket, context (why), question (decision), the experts' recommendation, the
-// precedent (similar decisions, each with its date as YYYY-MM-DD), then one row per option: its button (named
-// by its label, plus "(recommended)" in text for the recommended option) followed by its consequence.
-// All card text is rendered as text, never as HTML.
-import { render, screen } from "@testing-library/react";
+// Display order (top to bottom, #681): context (why), the impact line, "Hard to undo" when not reversible,
+// question (decision), then one option mini-card per option, then the precedent (similar decisions, each with
+// its date as YYYY-MM-DD). The ticket title lives in the row header (TicketHeader), not on the card.
+// Each option mini-card is a role="group" named by the option label. It holds the consequence, the experts
+// who favour it ("✓ who — why"), a "Recommended" text badge on the recommended option, and a button named
+// "Select this option". All card text is rendered as text, never as HTML.
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import type { QuestionCard } from "../types";
@@ -90,27 +92,25 @@ test("a card whose text contains <script> shows it as text", () => {
   expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
 });
 
-test("a card shows ticket, context, question, recommendation, precedent, then each option with its impact", () => {
+test("a card shows context, question, then each option mini-card with its impact and supporters, then precedent", () => {
   render(<Card card={base} onAnswer={() => {}} />);
-  const ticket = screen.getByText(/Ticket title Zed/);
   const context = screen.getByText(/Context text Zed/);
   const question = screen.getByText(/Question text Zed\?/);
-  const expert = screen.getByText(/Because Zed/);
+  const alpha = screen.getByRole("group", { name: "Option Alpha" });
+  const alphaImpact = within(alpha).getByText(/Consequence Alpha/);
+  const beta = screen.getByRole("group", { name: "Option Beta" });
+  const betaImpact = within(beta).getByText(/Consequence Beta/);
+  const expert = within(beta).getByText(/Because Zed/);
   const precedent = screen.getByText(/Earlier answer Zed/);
-  const alpha = screen.getByRole("button", { name: /Option Alpha/ });
-  const alphaImpact = screen.getByText(/Consequence Alpha/);
-  const beta = screen.getByRole("button", { name: /Option Beta/ });
-  const betaImpact = screen.getByText(/Consequence Beta/);
   const chain = [
-    ticket,
     context,
     question,
-    expert,
-    precedent,
     alpha,
     alphaImpact,
     beta,
     betaImpact,
+    expert,
+    precedent,
   ];
   for (let i = 0; i < chain.length - 1; i++) {
     const a = chain[i] as HTMLElement;
@@ -140,7 +140,12 @@ test("a card with no similar decisions renders without a precedent entry", () =>
 test("clicking an option calls onAnswer with that option's id", async () => {
   const onAnswer = vi.fn();
   render(<Card card={base} onAnswer={onAnswer} />);
-  await userEvent.click(screen.getByRole("button", { name: /Option Alpha/ }));
+  await userEvent.click(
+    within(screen.getByRole("group", { name: "Option Alpha" })).getByRole(
+      "button",
+      { name: "Select this option" },
+    ),
+  );
   expect(onAnswer).toHaveBeenCalledTimes(1);
   expect(onAnswer).toHaveBeenCalledWith("a");
 });
@@ -148,8 +153,12 @@ test("clicking an option calls onAnswer with that option's id", async () => {
 test("disabled disables every option button", async () => {
   const onAnswer = vi.fn();
   render(<Card card={base} disabled onAnswer={onAnswer} />);
-  const a = screen.getByRole("button", { name: /Option Alpha/ });
-  const b = screen.getByRole("button", { name: /Option Beta/ });
+  const a = within(
+    screen.getByRole("group", { name: "Option Alpha" }),
+  ).getByRole("button", { name: "Select this option" });
+  const b = within(
+    screen.getByRole("group", { name: "Option Beta" }),
+  ).getByRole("button", { name: "Select this option" });
   expect(a).toBeDisabled();
   expect(b).toBeDisabled();
   await userEvent.click(a);
@@ -159,16 +168,20 @@ test("disabled disables every option button", async () => {
 test("the recommended option says so in text, not only by colour", () => {
   render(<Card card={base} onAnswer={() => {}} />);
   expect(
-    screen.getByRole("button", { name: "Option Beta (recommended)" }),
+    within(screen.getByRole("group", { name: "Option Beta" })).getByText(
+      "Recommended",
+    ),
   ).toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: "Option Alpha" }),
-  ).toBeInTheDocument();
+    within(screen.getByRole("group", { name: "Option Alpha" })).queryByText(
+      "Recommended",
+    ),
+  ).toBeNull();
 });
 
 test("no option is marked recommended when the card has no recommendation", () => {
   render(<Card card={{ ...base, recommended: null }} onAnswer={() => {}} />);
-  expect(screen.queryByText(/\(recommended\)/)).toBeNull();
+  expect(screen.queryByText(/recommended/i)).toBeNull();
 });
 
 test("a needs_text option asks for text and sends it with the option", async () => {
@@ -192,7 +205,12 @@ test("a needs_text option asks for text and sends it with the option", async () 
       onAnswerText={onAnswerText}
     />,
   );
-  await userEvent.click(screen.getByRole("button", { name: "Provide it" }));
+  await userEvent.click(
+    within(screen.getByRole("group", { name: "Provide it" })).getByRole(
+      "button",
+      { name: "Select this option" },
+    ),
+  );
   expect(onAnswer).not.toHaveBeenCalled();
   const send = screen.getByRole("button", { name: "Send Provide it" });
   expect(send).toBeDisabled();
