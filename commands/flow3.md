@@ -165,8 +165,9 @@ beside it with their choice and their reason.
      - `ready to merge`: the merge gate. Report it as waiting for the human's `merge <issue> --merge`, and never act on it.
      - `merged and done`: finished.
      - If the line is missing or unclear, run `status --json` and read only that issue's entry.
+     - Exit 0 with 'Some questions are still open' means the answers were saved and the flow is still parked. Go through the same `status --json` fallback, and relay only that issue's open questions.
    - Exit 2: the foreground run already printed the stop screen (cli.py `_run`). Relay it, and do not run `stop-screen <issue>` again.
-   - Exit 1: relay the one stderr line. If that line is FlowBusy ('another process is already running') after `answer`, the answers were applied and another driver held the lock. Say so and apply the recovery rule.
+   - Exit 1: relay the one stderr line. If that line is FlowBusy ('another process is already running') after `answer`, the answers were kept but the flow was not restarted. Say so, and do not ask the human to re-send. Read that issue's entry in `status --json`: if it is `waiting_human` with no open cards, do not run `resume <issue>`, because `resume` only re-parks a waiting flow and never advances it. Report that the answers were kept and ask the human how to proceed.
    - Any other exit code (for example 137 or 143), no output, or exit 1 with a traceback: say the background call was cut off and apply the recovery rule.
 
 4. Recovery. The run ends if the session ends or the call is killed. The lock is released, so this is an interruption, not corruption. Right before acting, run `status --json` and read only that issue's entry. If `status` is `running` and `alive` is `false`, run `resume <issue>` in the same background form. If `alive` is `true` or the read is unclear, never start a second driver; report it, then wait for the next re-invocation or ask the human. If `resume` fails with FlowBusy, report it and stop. This recovery is the only time you run `resume <issue>` without being asked; for a stop, resume only when the human says so.
