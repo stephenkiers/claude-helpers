@@ -184,6 +184,104 @@ test("no option is marked recommended when the card has no recommendation", () =
   expect(screen.queryByText(/recommended/i)).toBeNull();
 });
 
+test("card shows context, then impact line headed Why it matters, then decision, then option mini-cards", () => {
+  const card = {
+    ...base,
+    impact: "Saves time",
+    risk: undefined,
+    outcome: undefined,
+  };
+  render(<Card card={card} onAnswer={() => {}} />);
+  const context = screen.getByText(/Context text Zed/);
+  const whyHeading = screen.getByText(/Why it matters/);
+  const impactText = screen.getByText(/Saves time/);
+  const decision = screen.getByText(/Question text Zed\?/);
+  const alpha = screen.getByRole("group", { name: "Option Alpha" });
+
+  // Verify order: context < why/impact < decision < alpha
+  expect(
+    context.compareDocumentPosition(whyHeading) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    whyHeading.compareDocumentPosition(decision) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    decision.compareDocumentPosition(alpha) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+test("impact line with only risk shows from the risk label", () => {
+  render(
+    <Card
+      card={{
+        ...base,
+        impact: undefined,
+        risk: "Could break",
+        outcome: undefined,
+      }}
+      onAnswer={() => {}}
+    />,
+  );
+  expect(screen.getByText(/from the risk/)).toBeInTheDocument();
+  expect(screen.getByText(/Could break/)).toBeInTheDocument();
+});
+
+test("impact line with only outcome shows from what you get label", () => {
+  render(
+    <Card
+      card={{
+        ...base,
+        impact: undefined,
+        risk: undefined,
+        outcome: "Better UX",
+      }}
+      onAnswer={() => {}}
+    />,
+  );
+  expect(
+    screen.getByText(/from what you get under the recommendation/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/Better UX/)).toBeInTheDocument();
+});
+
+test("Hard to undo shows only when reversible is false", () => {
+  render(
+    <Card
+      card={{ ...base, reversible: false }}
+      onAnswer={() => {}}
+    />,
+  );
+  expect(screen.getByText(/Hard to undo/)).toBeInTheDocument();
+});
+
+test("reversible true or absent shows no Hard to undo", () => {
+  const { rerender } = render(
+    <Card
+      card={{ ...base, reversible: true }}
+      onAnswer={() => {}}
+    />,
+  );
+  expect(screen.queryByText(/Hard to undo/)).toBeNull();
+  rerender(<Card card={base} onAnswer={() => {}} />);
+  expect(screen.queryByText(/Hard to undo/)).toBeNull();
+});
+
+test("unenriched card shows muted line Similar past decisions are loaded for the first 3 tickets only", () => {
+  render(
+    <Card
+      card={{ ...base, enriched: false, similar: [] }}
+      onAnswer={() => {}}
+    />,
+  );
+  expect(
+    screen.getByText(
+      "Similar past decisions load for the 3 highest-priority tickets.",
+    ),
+  ).toBeInTheDocument();
+});
+
 test("a needs_text option asks for text and sends it with the option", async () => {
   const onAnswer = vi.fn();
   const onAnswerText = vi.fn();

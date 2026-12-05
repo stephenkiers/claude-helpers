@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Snapshot } from "../types";
 import { Orchestrators } from "./Orchestrators";
@@ -307,4 +307,45 @@ test("banner with the restart command when not controllable", async () => {
 test("no banner when controllable", async () => {
   await show(snap());
   expect(screen.queryByTestId("not-controllable-banner")).toBeNull();
+});
+
+// Test 39: Color radiogroup on orchestrators
+test("repo card has radiogroup with 8 color radios and no colour option", async () => {
+  await show(snap());
+  const alphaPicker = screen.getByRole("radiogroup", {
+    name: /Colour for alpha/i,
+  });
+  expect(alphaPicker).toBeInTheDocument();
+  const radios = within(alphaPicker).getAllByRole("radio");
+  expect(radios).toHaveLength(9); // 8 colors + "No colour"
+});
+
+test("choosing yellow posts color parameter", async () => {
+  postResult = { body: {}, status: 200 };
+  await show(snap());
+  const alphaPicker = screen.getByRole("radiogroup", {
+    name: /Colour for alpha/i,
+  });
+  const yellowRadio = within(alphaPicker).getByRole("radio", { name: /yellow/ });
+  fireEvent.click(yellowRadio);
+  await waitFor(() => {
+    expect(posts("/api/view")).toContainEqual({
+      repo: "alpha",
+      color: "yellow",
+    });
+  });
+  expect(posts("/api/view")[0]).not.toHaveProperty("shown");
+});
+
+test("400 response shows inline error on color picker", async () => {
+  postResult = { body: { error: "bad color" }, status: 400 };
+  await show(snap());
+  const alphaPicker = screen.getByRole("radiogroup", {
+    name: /Colour for alpha/i,
+  });
+  const redRadio = within(alphaPicker).getByRole("radio", { name: /red/ });
+  fireEvent.click(redRadio);
+  await waitFor(() => {
+    expect(within(alphaPicker).getByText(/bad color/)).toBeInTheDocument();
+  });
 });

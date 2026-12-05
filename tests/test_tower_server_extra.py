@@ -517,4 +517,60 @@ s, body = via_handler(("GET /api/snapshot HTTP/1.1\r\n%sX-Tower-Token: %s\r\nCon
 h.test_result("real handler: snapshot with the token gets 200 JSON",
               s == 200 and isinstance(json.loads(body.decode()), dict), "%s %r" % (s, body[:120]))
 
+# ---- POST /api/view color tests ---
+# Tests 1-6 from plan
+s, _, _ = call("POST", "/api/view", None, {"repo": "alpha", "color": "yellow"})
+h.test_result("POST /api/view with color='yellow' returns 200", s == 200)
+view_data = json.loads((TOWER / "view.json").read_text())
+h.test_result("color is stored in view.json", view_data.get("repos", {}).get("alpha", {}).get("color") == "yellow")
+
+# Test 2: shown parameter leaves color unchanged
+s, _, _ = call("POST", "/api/view", None, {"repo": "beta", "shown": False})
+s, _, _ = call("POST", "/api/view", None, {"repo": "beta", "color": "blue"})
+view_data = json.loads((TOWER / "view.json").read_text())
+h.test_result("color='blue' post leaves shown=False unchanged",
+              view_data.get("repos", {}).get("beta", {}).get("shown") == False)
+
+s, _, _ = call("POST", "/api/view", None, {"repo": "alpha", "shown": True})
+view_data = json.loads((TOWER / "view.json").read_text())
+h.test_result("shown=True post leaves color='yellow' unchanged",
+              view_data.get("repos", {}).get("alpha", {}).get("color") == "yellow")
+
+# Test 3: Invalid colors return 400 without echoing
+view_before = (TOWER / "view.json").read_text()
+bad_colors: List[Dict[str, Any]] = [
+    {"repo": "alpha", "color": "mauve"},
+    {"repo": "alpha", "color": ""},
+    {"repo": "alpha", "color": 3},
+]
+for view_body in bad_colors:
+    s, hd, d = call("POST", "/api/view", None, view_body)
+    h.test_result("bad color %r -> 400" % (view_body,), s == 400 and is_err(hd, d))
+    h.test_result("bad color error does not echo input", b"mauve" not in d and b'"3"' not in d)
+    h.test_result("bad color -> view unchanged", (TOWER / "view.json").read_text() == view_before)
+
+# Test 4: Body without both keys returns 400
+s, hd, d = call("POST", "/api/view", None, {"repo": "alpha"})
+h.test_result("POST /api/view with only repo -> 400", s == 400 and is_err(hd, d))
+h.test_result("400 message mentions shown or color", b"shown or color" in d.lower() or b"color" in d.lower())
+
+# Test 5: color=null removes the color
+s, _, _ = call("POST", "/api/view", None, {"repo": "alpha", "color": None})
+h.test_result("POST /api/view with color=null returns 200", s == 200)
+view_data = json.loads((TOWER / "view.json").read_text())
+h.test_result("color=null removes color from entry", "color" not in view_data.get("repos", {}).get("alpha", {}))
+
+# Test 6: Hand-edited unknown color becomes null in snapshot
+(TOWER / "view.json").write_text(json.dumps({"repos": {"gamma": {"color": "unknown-color"}}}))
+snap_data = js(call("GET", "/api/snapshot")[2]) or {}
+h.test_result("hand-edited unknown color in view.json becomes null in repo_meta",
+              snap_data.get("repo_meta", {}).get("gamma", {}).get("color") is None)
+
+# R6: One validated colour source - check Snapshot.view is also stripped
+(TOWER / "view.json").write_text(json.dumps({"repos": {"gamma": {"color": "unknown-color"}}}))
+snap_data = js(call("GET", "/api/snapshot")[2]) or {}
+view_in_snapshot = snap_data.get("view", {}).get("repos", {}).get("gamma", {})
+h.test_result("unknown color is stripped from Snapshot.view as well",
+              "color" not in view_in_snapshot or view_in_snapshot.get("color") is None)
+
 h.summarize_and_exit()

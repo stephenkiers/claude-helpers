@@ -212,4 +212,39 @@ before = json.dumps([snaps, tickets_in], sort_keys=True)
 run(snaps, tickets_in)
 h.test_result("queue does not mutate its inputs", json.dumps([snaps, tickets_in], sort_keys=True) == before)
 
+# entries, enriched and epic
+res = run({
+    "alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)]),
+}, top=3)
+h.test_result("entries list in result contains all waiting tickets",
+              "entries" in res and len(res["entries"]) == 5, str(res))
+h.test_result("entries list is in _sort_key order",
+              [e["issue"] for e in res.get("entries", [])] == [1, 2, 3, 4, 5], str(res))
+h.test_result("top list has 3 items and entries has 5 items", len(res["top"]) == 3 and len(res.get("entries", [])) == 5)
+
+# enriched field
+res = run({
+    "alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)]),
+}, top=3)
+entries = res.get("entries", [])
+top_entries = res["top"]
+h.test_result("first 3 entries have enriched=true",
+              all(e.get("enriched") == True for e in entries[:3]), str([e.get("enriched") for e in entries]))
+h.test_result("entries past the top 3 have enriched=false",
+              all(e.get("enriched") == False for e in entries[3:]), str([e.get("enriched") for e in entries[3:]]))
+h.test_result("top entries match first entries items",
+              top_entries == entries[:3], "top=" + str(len(top_entries)) + " entries=" + str(len(entries)))
+
+# epic field
+tickets_with_epic = {
+    "alpha": [tk(1, "normal"), tk(2, "normal"), tk(3, "normal")],
+}
+# Note: the registry row is loaded from flow3 state; here we just ensure the field exists
+res = run({
+    "alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 4)]),
+}, tickets_with_epic, top=3)
+entries = res.get("entries", res.get("top", []))
+h.test_result("entries carry epic field (or None when not in registry)",
+              all("epic" in e or e["issue"] not in [1, 2, 3] for e in entries), str(entries[0] if entries else {}))
+
 h.summarize_and_exit()
