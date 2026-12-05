@@ -246,3 +246,120 @@ export interface DiskRow {
   suggestion: string;
   du_error?: string;
 }
+
+export interface FlowStage {
+  stage: string;
+  /** 1 for the first run of this stage, 2 for the second (a fix after a review send-back), ... */
+  run: number;
+  start: string | null;
+  end: string | null;
+  outcome: string | null;
+  duration_secs: number | null;
+  cost_usd: number;
+  calls: number;
+}
+
+export interface FlowCall {
+  ts: string | null;
+  stage: string;
+  role: string;
+  label: string;
+  model: string;
+  duration_secs: number | null;
+  turns: number | null;
+  cost_usd: number;
+  ok: boolean;
+}
+
+export interface FlowCheck {
+  ts: string | null;
+  mode: string;
+  ok: boolean;
+  exit_code: number | null;
+  timed_out: boolean;
+  duration_secs: number | null;
+  /** True when the duration is the gap since the previous event, not a recorded value. */
+  duration_estimated: boolean;
+  waited: {
+    ts: string | null;
+    position: number | null;
+    limit: number | null;
+  } | null;
+  /** File name under the flow's checks/ directory, or null when the log is not available. */
+  log: string | null;
+}
+
+export interface FlowCheckWait {
+  ts: string | null;
+  mode: string;
+  position: number | null;
+  limit: number | null;
+}
+
+export interface FlowHeal {
+  ts: string | null;
+  cause: string;
+  action: string;
+  model: string | null;
+  commit: string | null;
+}
+
+export interface FlowStop {
+  ts: string | null;
+  cls: string;
+  reason: string;
+  stage: string | null;
+}
+
+/** GET /api/flow: scripts/tower/reader.py `flow_detail` plus the server's priority, epic and head. */
+export interface FlowDetail {
+  name: string;
+  repo: string;
+  issue: number;
+  title: string;
+  stage: string;
+  status: string;
+  review_round: number;
+  sendbacks: number;
+  cost_usd: number;
+  created: string;
+  last_activity: string;
+  total_secs: number;
+  in_state_secs: number;
+  alive: boolean;
+  priority: Priority;
+  epic: string | null;
+  worktree: string | null;
+  branch: string | null;
+  base: string | null;
+  pr: string | { url?: string; number?: number } | number | null;
+  head: string | null;
+  stages: FlowStage[];
+  journal: { ts: string; text: string }[];
+  calls: FlowCall[];
+  checks: FlowCheck[];
+  waits: FlowCheckWait[];
+  heals: FlowHeal[];
+  stops: FlowStop[];
+  stop: { cls?: string; reason?: string; resume_command?: string } | null;
+  open_questions: {
+    id: string;
+    kind: string;
+    stage: string;
+    decision: string;
+  }[];
+  answered_questions: {
+    id: string;
+    ts: string | null;
+    stage: string | null;
+    question: string;
+    answer: string;
+    source: string | null;
+  }[];
+}
+
+export interface CheckLog {
+  name: string;
+  text: string;
+  truncated: boolean;
+}

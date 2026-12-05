@@ -121,6 +121,17 @@ sandbox, and do not read its deny list as a guarantee.
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
   Pause a repo from its chip: that stops new launches but leaves running flows alone.
+- **Flow detail.** Opening a Board card shows a side drawer (also a page at
+  `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
+  state, total time, cost), a per-stage strip with duration, cost and review rounds, the journal
+  newest first, open and answered questions, checks with a viewable log and the check-queue wait,
+  heals and stops (with the resume command), model calls grouped by stage (collapsed), and the
+  worktree, branch, PR and head commit with copy buttons. Times read relative; hover for the
+  exact time. It reads `GET /api/flow?repo=&flow=` and `GET /api/flow-log?repo=&flow=&name=`,
+  both read-only: neither creates anything under `FLOW3_HOME`, and a log is served only from that
+  flow's own `checks/` directory (last 256 KB; any other name is refused). Limits: events carry
+  no check duration, so it is estimated from the previous event and shown with a `~`; the issue
+  link is derived from the PR URL, so a flow with no PR yet shows no link.
 - **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
   rate per kind of question.
 - **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Each visit
