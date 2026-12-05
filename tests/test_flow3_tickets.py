@@ -143,8 +143,12 @@ h.test_result(
 )
 
 # The orchestrator never treats it as a failed launch either: no grace, no retry, no relaunch.
+# A launched_at well past the grace makes the Tower-only source filter the only thing that keeps
+# the grace check off this row.
+STALE = (TICK_NOW - timedelta(hours=1)).isoformat()
+tickets.set_state("repo5", 11, "launched", launched_at=STALE)
 gw5 = TickGateway()
-orch5 = tower_orch.Orchestrator("repo5", str(root5), gw5, {"max_running": 2})
+orch5 = tower_orch.Orchestrator("repo5", str(root5), gw5, {"max_running": 1})
 orch5.tick(TICK_NOW)
 orch5.tick(TICK_NOW + timedelta(seconds=tower_orch.LAUNCH_GRACE_SECS + 60))
 orch5.tick(TICK_NOW + timedelta(hours=2))
@@ -152,6 +156,7 @@ row5_after = ticket_at("repo5", 11)
 h.test_result(
     "Test 5b: ticks past the launch grace leave an abandoned flow3 row launched and unlaunched",
     gw5.launched == [] and row5_after is not None and row5_after["state"] == "launched"
+    and row5_after["source"] == "flow3" and row5_after.get("launched_at") == STALE
     and "attempts" not in row5_after and "last_error" not in row5_after,
     f"launched={gw5.launched}, row={row5_after}"
 )
@@ -206,11 +211,18 @@ for state_before in ("queued", "launch_failed", "removed", "done"):
     if state_before == "removed":
         tickets.remove(repo_name, 14)
     elif state_before == "launch_failed":
-        pass  # already set
+        for _ in range(tickets.MAX_LAUNCH_ATTEMPTS - 1):
+            tickets.launch_failed(repo_name, 14, "error", datetime.now(timezone.utc))
     elif state_before == "done":
         tickets.set_state(repo_name, 14, "done")
     elif state_before == "queued":
         pass  # already queued
+    before7 = ticket_at(repo_name, 14)
+    h.test_result(
+        f"Test 7: precondition: the row is {state_before} before ensure",
+        before7 is not None and before7["state"] == state_before,
+        str(before7)
+    )
 
     # Now call ensure with state="launched"
     tk_reactivated = tickets.ensure(
@@ -234,14 +246,23 @@ for state_before in ("queued", "launch_failed", "removed", "done"):
         str(tk_reactivated)
     )
 
-# ensure on a row already launched changes nothing
+# ensure on a row already launched changes nothing. Seeded through the real path: one failed launch,
+# then a real launch, so attempts, last_error and launched_at are all set.
+tickets.add("repo7_launched", 14, "T", priority="low", now=t(1))
+tickets.launch_failed("repo7_launched", 14, "first try failed", TICK_NOW)
+tickets.mark_launched("repo7_launched", 14, TICK_NOW + timedelta(minutes=1))
+seeded7 = ticket_at("repo7_launched", 14)
+bytes7 = (Path(os.environ["FLOW3_HOME"]) / "repo7_launched" / "tickets.json").read_bytes()
 tk7_launched = tickets.ensure(
     "repo7_launched", 14, "T", state="launched", source="flow3", lock_retries=5
 )
 h.test_result(
     "Test 7: ensure on already-launched row changes nothing",
-    tk7_launched.get("attempts", 0) == 0 and tk7_launched.get("last_error") is None,
-    str(tk7_launched)
+    tk7_launched.get("attempts", 0) == 1 and tk7_launched.get("last_error") == "first try failed"
+    and seeded7 is not None and seeded7["state"] == "launched" and tk7_launched == seeded7
+    and tk7_launched["source"] == "tower" and tk7_launched["launched_at"] == seeded7["launched_at"]
+    and (Path(os.environ["FLOW3_HOME"]) / "repo7_launched" / "tickets.json").read_bytes() == bytes7,
+    f"seeded={seeded7}, after={tk7_launched}"
 )
 
 # --- Test 8: add adopts a non-Tower row (amended: flow3 row adopts, tower row raises) ---
@@ -280,16 +301,17 @@ h.test_result(
 tk_removed = tickets.add("repo8b", 17, "T", now=t(1))
 tickets.remove("repo8b", 17)
 tk_add_removed = tickets.add("repo8b", 17, "T2", priority="high", depends_on=[], epic="E", now=t(2))
+rows8c = [r for r in tickets.load("repo8b") if r["issue"] == 17]
 h.test_result(
     "Test 8c: add on a removed row replaces it",
-    tk_add_removed["state"] == "queued" and tk_add_removed["source"] == "tower",
-    str(tk_add_removed)
+    tk_add_removed["state"] == "queued" and tk_add_removed["source"] == "tower"
+    and tk_add_removed["title"] == "T2" and tk_add_removed["priority"] == "high"
+    and tk_add_removed["epic"] == "E" and tk_add_removed["added"] == t(2)
+    and len(rows8c) == 1 and rows8c[0] == tk_add_removed,
+    str(rows8c)
 )
 
 # --- Test 9: Reads never create directories ---
-root9 = TMP / "root9"
-root9.mkdir()
-nonexist_home = TMP / "nonexist_ghost"
 # load a repo that doesn't exist
 loaded_ghost = tickets.load("ghost")
 h.test_result(
@@ -483,7 +505,8 @@ h.test_result(
 result2 = tickets.backfill("repo12", legacy)
 h.test_result(
     "Test 12e: Second backfill is idempotent (file unchanged)",
-    result2 == {"imported": [], "skipped": [20], "backfilled": []} and len(tickets.load("repo12")) == 3,
+    result2 == {"imported": [], "skipped": [20], "merged": [], "invalid": [], "backfilled": [], "failed": []}
+    and len(tickets.load("repo12")) == 3,
     str(result2)
 )
 
@@ -562,15 +585,15 @@ root14.mkdir()
 reg14 = Path(os.environ["FLOW3_HOME"]) / "repo14"
 reg14.mkdir(parents=True)
 (reg14 / "tickets.json").write_text(json.dumps([
-    {"issue": 30, "state": "launched", "source": "backfill", "added": t(1),
+    {"issue": 30, "state": "launched", "source": "backfill", "added": t(1), "launched_at": STALE,
      "title": "", "priority": "urgent", "depends_on": [], "epic": None},
-    {"issue": 32, "state": "launched", "source": "flow3", "added": t(2),
+    {"issue": 32, "state": "launched", "source": "flow3", "added": t(2), "launched_at": STALE,
      "title": "", "priority": "urgent", "depends_on": [], "epic": None},
     {"issue": 31, "state": "queued", "source": "tower", "added": t(3),
      "title": "", "priority": "normal", "depends_on": [], "epic": None},
 ]))
 gw14 = TickGateway()
-orch14 = tower_orch.Orchestrator("repo14", str(root14), gw14, {"max_running": 3})
+orch14 = tower_orch.Orchestrator("repo14", str(root14), gw14, {"max_running": 1})
 orch14.tick(TICK_NOW)
 orch14.tick(TICK_NOW + timedelta(seconds=tower_orch.LAUNCH_GRACE_SECS + 60))
 row30, row32 = ticket_at("repo14", 30), ticket_at("repo14", 32)
@@ -582,19 +605,37 @@ h.test_result(
     f"launched={gw14.launched}, row30={row30}, row32={row32}"
 )
 
-# --- Test 15: Concurrent writers leave one row ---
+# --- Test 15: Concurrent writers leave one row with both writes merged ---
+# Issue 40 has a live flow dir (its own row removed), so either order ends launched with Tower's
+# priority: flow3 first, then Tower adopts; Tower first, then flow3 reactivates.
 root15 = TMP / "root15"
 root15.mkdir()
+FlowDir.create("repo15", 40, "T", root15).set_flow_state(FlowState(stage="implement", status="running"))
+reg15 = Path(os.environ["FLOW3_HOME"]) / "repo15" / "tickets.json"
+reg15.write_text("[]")
 concurrent_error = None
 results15 = []
+lock15_held = threading.Event()
+lock15_release = threading.Event()
+
+
+def hold_lock15():
+    fd = os.open(str(reg15.parent / "tickets.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    lock15_held.set()
+    lock15_release.wait()
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+
 
 def concurrent_writer_a():
     global concurrent_error
     try:
-        tk = tickets.ensure("repo15", 40, "T", state="launched", source="flow3", lock_retries=5)
+        tk = tickets.ensure("repo15", 40, "T", state="launched", source="flow3", lock_retries=200)
         results15.append(("a", tk))
     except Exception as e:  # noqa: BLE001
         concurrent_error = e
+
 
 def concurrent_writer_b():
     global concurrent_error
@@ -604,18 +645,31 @@ def concurrent_writer_b():
     except Exception as e:  # noqa: BLE001
         concurrent_error = e
 
+
+holder15 = threading.Thread(target=hold_lock15, daemon=True)
+holder15.start()
+lock15_held.wait(timeout=5)
 t1 = threading.Thread(target=concurrent_writer_a)
 t2 = threading.Thread(target=concurrent_writer_b)
 t1.start()
 t2.start()
+time.sleep(0.2)  # both writers are now waiting on the held lock
+lock15_release.set()
 t1.join()
 t2.join()
+holder15.join(timeout=5)
 
 loaded15 = tickets.load("repo15")
 h.test_result(
     "Test 15: Concurrent writers leave exactly one row",
     len(loaded15) == 1 and concurrent_error is None,
     f"error={concurrent_error}, rows={len(loaded15)}, loaded={loaded15}"
+)
+h.test_result(
+    "Test 15b: both concurrent writes land: the row is launched with Tower's priority",
+    len(loaded15) == 1 and loaded15[0]["state"] == "launched" and loaded15[0]["priority"] == "high"
+    and len(results15) == 2,
+    f"rows={loaded15}, results={results15}"
 )
 
 # --- Test 16: Per-flow priority (Q1) ---
@@ -689,7 +743,7 @@ h.test_result(
     f"inside={inside16e}"
 )
 
-# --- Test 18: an error raised inside the non-blocking lock is not retried and frees the lock ---
+# --- Test 17: an error raised inside the non-blocking lock is not retried and frees the lock ---
 try:
     with tickets._locked("repo19", 2):
         raise OSError("body failed")
@@ -704,42 +758,308 @@ try:
 except Exception:  # noqa: BLE001
     relock19 = False
 h.test_result(
-    "Test 18: a body OSError propagates as itself and the lock is released",
+    "Test 17: a body OSError propagates as itself and the lock is released",
     body19 == "body failed" and relock19,
     f"body={body19}, relock={relock19}"
 )
 
-# --- Test 17: The re-export is the same module surface ---
+# --- Test 18: The re-export is the same module surface ---
 from scripts.tower import tickets as tower_tickets  # noqa: E402
 
 h.test_result(
-    "Test 17a: tower.tickets.ensure is flow3.tickets.ensure",
+    "Test 18a: tower.tickets.ensure is flow3.tickets.ensure",
     tower_tickets.ensure is tickets.ensure,
     "not the same"
 )
 
 h.test_result(
-    "Test 17b: tower.tickets.load is flow3.tickets.load",
+    "Test 18b: tower.tickets.load is flow3.tickets.load",
     tower_tickets.load is tickets.load,
     "not the same"
 )
 
 h.test_result(
-    "Test 17c: tower.tickets.add is flow3.tickets.add",
+    "Test 18c: tower.tickets.add is flow3.tickets.add",
     tower_tickets.add is tickets.add,
     "not the same"
 )
 
 h.test_result(
-    "Test 17d: tower.tickets.next_to_launch is flow3.tickets.next_to_launch",
+    "Test 18d: tower.tickets.next_to_launch is flow3.tickets.next_to_launch",
     tower_tickets.next_to_launch is tickets.next_to_launch,
     "not the same"
 )
 
 h.test_result(
-    "Test 17e: tower.tickets.source_of is flow3.tickets.source_of",
+    "Test 18e: tower.tickets.source_of is flow3.tickets.source_of",
     tower_tickets.source_of is tickets.source_of,
     "not the same"
+)
+
+
+# --- Test 19: tower add after an abandoned or finished flow3 run (N1) ---
+# Abandoned: the flow3 row has no flow dir behind it, so add replaces it with a Tower queued row
+# that next_to_launch picks.
+tickets.ensure("repo19", 60, "Started then abandoned", state="launched", source="flow3", now=t(1))
+added19 = tickets.add("repo19", 60, "Tower title", "high", [], "E", now=t(2))
+rows19 = tickets.load("repo19")
+pick19 = tickets.next_to_launch(rows19, [], 1)
+h.test_result(
+    "Test 19a: add on an abandoned flow3 row queues a fresh Tower row that next_to_launch picks",
+    len(rows19) == 1 and rows19[0] == added19 and added19["source"] == "tower" and added19["state"] == "queued"
+    and added19["title"] == "Tower title" and added19["priority"] == "high" and added19["added"] == t(2)
+    and [tk["issue"] for tk in pick19["launch"]] == [60],
+    f"rows={rows19}, pick={pick19}"
+)
+
+# Finished: a done flow is refused loudly and the row is left as it was.
+root19 = TMP / "root19"
+root19.mkdir()
+FlowDir.create("repo19", 61, "Finished", root19).set_flow_state(FlowState(stage="done", status="done"))
+before19 = ticket_at("repo19", 61)
+try:
+    tickets.add("repo19", 61, "Again", now=t(3))
+    done19 = "no error"
+except ValueError as e:
+    done19 = str(e)
+h.test_result(
+    "Test 19b: add on an issue whose flow is done raises 'already done' and changes nothing",
+    done19 == "issue 61 is already done" and ticket_at("repo19", 61) == before19,
+    f"error={done19}, row={ticket_at('repo19', 61)}"
+)
+
+# --- Test 20: a Tower row reactivated by a flow3 run gets launched_at, so a stranded one frees its slot ---
+tickets.add("repo20", 62, "Queued then run by hand", now=t(1))
+tickets.add("repo20", 63, "Next in line", now=t(2))
+stale20 = (TICK_NOW - timedelta(seconds=tower_orch.LAUNCH_GRACE_SECS + 60)).isoformat()
+re20 = tickets.ensure("repo20", 62, "Queued then run by hand", state="launched", source="flow3", now=stale20)
+h.test_result(
+    "Test 20a: reactivating a Tower row records launched_at and keeps the Tower source",
+    re20["state"] == "launched" and re20["source"] == "tower" and re20["launched_at"] == stale20,
+    str(re20)
+)
+root20 = TMP / "root20"
+root20.mkdir()
+gw20 = TickGateway()
+res20 = tower_orch.Orchestrator("repo20", str(root20), gw20, {"max_running": 1}).tick(TICK_NOW)
+row62 = ticket_at("repo20", 62)
+h.test_result(
+    "Test 20b: a tick fails the stranded row past the grace and launches the next ticket in its slot",
+    gw20.launched == [63] and [e["issue"] for e in res20["launch_errors"]] == [62]
+    and row62 is not None and row62["state"] == "queued" and row62.get("attempts") == 1,
+    f"launched={gw20.launched}, result={res20}, row62={row62}"
+)
+
+# --- Test 21: ensure keeps the source on other transitions and rejects illegal (state, source) pairs (N3) ---
+tickets.add("repo21", 64, "T", now=t(1))
+done21 = tickets.ensure("repo21", 64, "T", state="done", source="backfill")
+h.test_result(
+    "Test 21a: the fallback writes the state and keeps the Tower source",
+    done21["state"] == "done" and done21["source"] == "tower" and len(tickets.load("repo21")) == 1,
+    str(done21)
+)
+bad21 = []
+for st, src in (("queued", "flow3"), ("launch_failed", "backfill"), ("removed", "flow3"), ("bogus", "tower"),
+                ("done", "bogus")):
+    try:
+        tickets.ensure("repo21", 65, "T", state=st, source=src)
+        bad21.append((st, src, "no error"))
+    except ValueError:
+        pass
+h.test_result(
+    "Test 21b: illegal (state, source) pairs raise ValueError and record nothing",
+    bad21 == [] and ticket_at("repo21", 65) is None,
+    f"accepted={bad21}"
+)
+
+# --- Test 22: backfill merges Tower intent onto a flow3 row, and skips malformed legacy rows ---
+tickets.ensure("repo22", 66, "Registered during the upgrade", state="launched", source="flow3", now=t(1))
+legacy22 = [
+    {"issue": 66, "priority": "urgent", "state": "queued", "epic": "E9", "depends_on": [5], "title": "Legacy"},
+    "not a row",
+    {"issue": "67"},
+    {"issue": True},
+    {"issue": 68, "state": "bogus"},
+    {"issue": 69, "priority": "whenever"},
+    {"issue": 70, "depends_on": "1,2"},
+    {"issue": 71, "title": "Fine"},
+]
+res22 = tickets.backfill("repo22", legacy22, flows=[])
+row66 = ticket_at("repo22", 66)
+row71 = ticket_at("repo22", 71)
+h.test_result(
+    "Test 22a: a legacy row colliding with a flow3 row merges Tower's fields and becomes a Tower row",
+    res22["merged"] == [66] and row66 is not None and row66["source"] == "tower" and row66["state"] == "launched"
+    and row66["priority"] == "urgent" and row66["epic"] == "E9" and row66["depends_on"] == [5]
+    and row66["title"] == "Registered during the upgrade" and bool(row66.get("launched_at")),
+    f"result={res22}, row={row66}"
+)
+h.test_result(
+    "Test 22b: malformed legacy rows are reported by position and the valid one is imported with defaults",
+    res22["invalid"] == [1, 2, 3, 4, 5, 6] and res22["imported"] == [71]
+    and row71 is not None and row71["source"] == "tower" and row71["state"] == "queued"
+    and row71["priority"] == "normal" and len(tickets.load("repo22")) == 2,
+    f"result={res22}, rows={tickets.load('repo22')}"
+)
+res22b = tickets.backfill("repo22", legacy22, flows=[])
+h.test_result(
+    "Test 22c: a second backfill skips the merged row instead of merging again",
+    res22b["merged"] == [] and sorted(res22b["skipped"]) == [66, 71],
+    str(res22b)
+)
+
+# --- Test 23: backfill takes injected flows, and reports an unreadable flow dir without aborting ---
+res23 = tickets.backfill("repo23", flows=[tickets.FlowInfo(72, "done", "Injected", t(5))])
+row72 = ticket_at("repo23", 72)
+h.test_result(
+    "Test 23a: injected flows are backfilled with their state, title and created stamp",
+    res23["backfilled"] == [72] and row72 is not None and row72["state"] == "done"
+    and row72["source"] == "backfill" and row72["title"] == "Injected" and row72["added"] == t(5),
+    f"result={res23}, row={row72}"
+)
+root23 = TMP / "root23"
+root23.mkdir()
+FlowDir.create("repo23", 73, "Good", root23).set_flow_state(FlowState(stage="implement", status="running"))
+bad_dir23 = Path(os.environ["FLOW3_HOME"]) / "repo23" / "74-broken"
+bad_dir23.mkdir()
+(bad_dir23 / "state.json").write_text("not json")
+(Path(os.environ["FLOW3_HOME"]) / "repo23" / "75-no-state").mkdir()
+reg23 = Path(os.environ["FLOW3_HOME"]) / "repo23" / "tickets.json"
+reg23.write_text(json.dumps([r for r in json.loads(reg23.read_text()) if r["issue"] != 73]))
+res23b = tickets.backfill("repo23")
+h.test_result(
+    "Test 23b: a broken flow dir is reported under failed, a dir without state.json is ignored, the rest backfill",
+    res23b["failed"] == ["74-broken"] and res23b["backfilled"] == [73],
+    str(res23b)
+)
+
+# --- Test 24: the non-blocking lock retries only a held lock; other OS errors propagate ---
+lockdir24 = Path(os.environ["FLOW3_HOME"]) / "repo24" / "tickets.lock"
+lockdir24.mkdir(parents=True)
+try:
+    with tickets._locked("repo24", 2):
+        pass
+    err24 = "no error"
+except tickets.RegistryBusy:
+    err24 = "RegistryBusy"
+except OSError as e:
+    err24 = type(e).__name__
+h.test_result(
+    "Test 24: a lock file that cannot be opened raises its OSError, not RegistryBusy",
+    err24 not in ("no error", "RegistryBusy"),
+    err24
+)
+
+# --- Test 25: repo names are validated as strictly as Tower's ---
+bad25 = []
+for name in ("a\\b", "a\x00b", "-x", "a/b", "..", "...", "a..b", ""):
+    try:
+        tickets.load(name)
+        bad25.append(name)
+    except ValueError:
+        pass
+h.test_result("Test 25: unsafe repo names raise ValueError", bad25 == [], repr(bad25))
+
+# --- Test 26: registry writes ask for fsync ---
+seen26: list = []
+real_write26 = tickets.atomic_write_text
+tickets.atomic_write_text = lambda path, text, **kw: (seen26.append(kw), real_write26(path, text, **kw))  # type: ignore[assignment]
+try:
+    tickets.add("repo26", 76, "T", now=t(1))
+finally:
+    tickets.atomic_write_text = real_write26  # type: ignore[assignment]
+h.test_result("Test 26: _save writes with fsync=True", seen26 == [{"fsync": True}], str(seen26))
+
+# --- Test 27: _flow_priority restores the environment when _run raises, and survives a flow without an issue ---
+real_run27 = flow3_cli._run
+seen27: list = []
+
+
+def failing_run(flow, event, stages, build_ctx):
+    seen27.append(os.environ.get("FLOW3_PRIORITY"))
+    raise RuntimeError("stage blew up")
+
+
+flow3_cli._run = failing_run  # type: ignore[assignment]
+os.environ.pop("FLOW3_PRIORITY", None)
+try:
+    flow3_cli._drive(flow16a, Event(kind="resume"), False, {}, lambda f: None)
+    raised27 = False
+except RuntimeError:
+    raised27 = True
+finally:
+    flow3_cli._run = real_run27  # type: ignore[assignment]
+h.test_result(
+    "Test 27a: _run sees the row's priority and the environment is restored when it raises",
+    raised27 and seen27 == ["high"] and os.environ.get("FLOW3_PRIORITY") is None,
+    f"raised={raised27}, seen={seen27}, after={os.environ.get('FLOW3_PRIORITY')}"
+)
+
+
+class NoIssueFlow:
+    def get(self, key, default=None):
+        return None
+
+
+try:
+    with flow3_cli._flow_priority(NoIssueFlow()):  # type: ignore[arg-type]
+        inside27 = os.environ.get("FLOW3_PRIORITY")
+    ok27 = True
+except Exception:  # noqa: BLE001
+    ok27, inside27 = False, "raised"
+h.test_result(
+    "Test 27b: a flow without an issue or repo runs with the environment unchanged",
+    ok27 and inside27 is None and os.environ.get("FLOW3_PRIORITY") is None,
+    f"ok={ok27}, inside={inside27}"
+)
+
+# --- Test 28: migration at acquire: dry run writes nothing, same file is left alone, no clobber ---
+from scripts.tower.flow3cli import Gateway  # noqa: E402
+
+root28 = TMP / "root28"
+root28.mkdir()
+legacy28 = tower_home / "repo28" / "tickets.json"
+legacy28.parent.mkdir(parents=True)
+legacy28.write_text(json.dumps([{"issue": 80, "priority": "low", "state": "queued"}]))
+dry28 = tower_orch.Orchestrator("repo28", str(root28), Gateway(dry_run=True), {})
+dry28.acquire()
+dry28.release()
+h.test_result(
+    "Test 28a: a dry-run acquire creates nothing under $FLOW3_HOME and leaves the legacy file",
+    not (Path(os.environ["FLOW3_HOME"]) / "repo28").exists() and legacy28.exists(),
+    str(sorted(p.name for p in legacy28.parent.iterdir()))
+)
+
+(legacy28.parent / "tickets.json.migrated").write_text("earlier")
+live28 = tower_orch.Orchestrator("repo28", str(root28), TickGateway(), {})
+live28.acquire()
+live28.release()
+h.test_result(
+    "Test 28b: a live acquire imports, and the rename never overwrites an earlier .migrated file",
+    ticket_at("repo28", 80) is not None and not legacy28.exists()
+    and (legacy28.parent / "tickets.json.migrated").read_text() == "earlier"
+    and (legacy28.parent / "tickets.json.migrated.1").exists(),
+    str(sorted(p.name for p in legacy28.parent.iterdir()))
+)
+
+# TOWER_HOME and FLOW3_HOME pointing at one directory: the registry is not imported into itself or renamed.
+tickets.add("repo28s", 81, "T", now=t(1))
+saved_tower_home = os.environ["TOWER_HOME"]
+os.environ["TOWER_HOME"] = os.environ["FLOW3_HOME"]
+try:
+    root28s = TMP / "root28s"
+    root28s.mkdir()
+    same28 = tower_orch.Orchestrator("repo28s", str(root28s), TickGateway(), {})
+    same28.acquire()
+    same28.release()
+finally:
+    os.environ["TOWER_HOME"] = saved_tower_home
+reg28s = Path(os.environ["FLOW3_HOME"]) / "repo28s"
+h.test_result(
+    "Test 28c: when the legacy path is the live registry, it is neither renamed nor changed",
+    (reg28s / "tickets.json").exists() and not (reg28s / "tickets.json.migrated").exists()
+    and [r["issue"] for r in tickets.load("repo28s")] == [81],
+    str(sorted(p.name for p in reg28s.iterdir()))
 )
 
 h.summarize_and_exit()
