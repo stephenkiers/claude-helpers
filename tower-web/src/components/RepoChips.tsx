@@ -57,7 +57,7 @@ export function RepoChips(props: {
                 : `Pause new launches for ${repo}`}
             </button>
             {note && (
-              <span role="alert" className="text-xs text-red-700">
+              <span className="text-xs text-slate-500" title="See the notice on Needs you for how to start it">
                 {note}
               </span>
             )}

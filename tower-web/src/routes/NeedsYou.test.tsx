@@ -33,7 +33,7 @@
 //     POST shows the error (role=alert) and offers the buttons again.
 //   - Stop entry: shows entry.reason and a button "Resume" that POSTs kind "resume", payload {issue}; disabled
 //     once sent.
-//   - snapshot.orchestrators[repo] not alive, or with last_error, shows a role=alert warning on its tickets.
+//   - snapshot.orchestrators[repo] not alive, or with last_error, shows one folded notice per repo with how to start it.
 //   - After a receipt, cards the receipt reports as still "open" stay on screen.
 //   - An option with needs_text sends a reply "<card>: <option> — <text>" (flow3's fast path needs an exact
 //     "card: option" line, so text goes through the reply path).
@@ -358,21 +358,22 @@ test("a refused merge command shows the error and offers the buttons again", asy
   expect(t.getByRole("button", { name: "Stop" })).toBeEnabled();
 });
 
-test("an orchestrator that is not running is shown on its tickets", () => {
+test("a down orchestrator shows one folded notice with the start command", () => {
   render(
     ui(
-      snap([entry()], {
+      snap([entry(), entry({ issue: 13 })], {
         orchestrators: {
           alpha: { alive: false, last_tick: null, last_error: "lock held" },
         },
       }),
     ),
   );
-  const alert = within(screen.getByTestId("ticket-alpha-12")).getByRole(
-    "alert",
-  );
-  expect(alert).toHaveTextContent(/No orchestrator is running for alpha/);
-  expect(alert).toHaveTextContent(/lock held/);
+  const notice = screen.getByTestId("orchestrator-notice-alpha");
+  expect(screen.getAllByTestId(/orchestrator-notice-/)).toHaveLength(1);
+  expect(notice).toHaveTextContent(/alpha: orchestrator not running/);
+  expect(notice).toHaveTextContent("python3 -m scripts.tower up --live");
+  expect(notice).toHaveTextContent(/lock held/);
+  expect(notice).not.toHaveAttribute("open");
 });
 
 test("cards the receipt reports as still open stay on screen", async () => {

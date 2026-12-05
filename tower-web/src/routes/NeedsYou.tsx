@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { getReceipt } from "../api";
 import { Card } from "../components/Card";
 import { CommandState } from "../components/CommandState";
+import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { Receipt } from "../components/Receipt";
 import type {
   MergeAction,
   NeedsEntry,
-  OrchestratorState,
   Snapshot,
 } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
@@ -235,37 +235,11 @@ function CopyCommand(props: { worktree: string | null }) {
   );
 }
 
-function OrchestratorWarning(props: {
-  repo: string;
-  state: OrchestratorState | undefined;
-}) {
-  const { repo, state } = props;
-  if (!state) return null;
-  if (!state.alive) {
-    return (
-      <p role="alert" className="text-sm text-amber-800">
-        No orchestrator is running for {repo}: commands are refused until one
-        starts.
-        {state.last_error ? ` Last error: ${state.last_error}` : ""}
-      </p>
-    );
-  }
-  if (state.last_error) {
-    return (
-      <p role="alert" className="text-sm text-amber-800">
-        Orchestrator for {repo} reported an error: {state.last_error}
-      </p>
-    );
-  }
-  return null;
-}
-
 function Ticket(props: {
   entry: NeedsEntry;
   worktree: string | null;
-  orchestrator: OrchestratorState | undefined;
 }) {
-  const { entry, worktree, orchestrator } = props;
+  const { entry, worktree } = props;
   const answer = useCommand(entry.repo);
   const reply = useReplyFlow(entry);
   // Cards whose answer was accepted: kept disabled until a new batch of cards arrives.
@@ -325,7 +299,6 @@ function Ticket(props: {
         </span>
         <CopyCommand worktree={worktree} />
       </header>
-      <OrchestratorWarning repo={entry.repo} state={orchestrator} />
       {entry.kind === "question" && (
         <>
           {cards.map((c) => (
@@ -374,6 +347,13 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const rest = Object.entries(snapshot.needs.rest);
   return (
     <div className="space-y-4">
+      {[...new Set(shown.map((e) => e.repo))].map((repo) => (
+        <OrchestratorNotice
+          key={repo}
+          repo={repo}
+          state={snapshot.orchestrators?.[repo]}
+        />
+      ))}
       {shown.length === 0 && (
         <p className="text-slate-500">Nothing is waiting on you.</p>
       )}
@@ -382,7 +362,6 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
           key={`${e.repo}-${e.issue}`}
           entry={e}
           worktree={worktreeOf(snapshot, e)}
-          orchestrator={snapshot.orchestrators?.[e.repo]}
         />
       ))}
       {rest.length > 0 && (
