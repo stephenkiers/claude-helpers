@@ -10,7 +10,6 @@ Run with: python3 tests/test_implement_prewarm.py
 
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 import tempfile
