@@ -633,6 +633,8 @@ def contend(scratch: Path, ticket: Path, paths: List[str]) -> int:
 # ---- CLI ----
 
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "_run":
+        return _run(Path(args.state_dir))
     scratch = Path(args.scratch)
     state_dir = scratch / OPTIMISTIC_DIR
     if args.command == "start":
@@ -645,7 +647,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         return cancel(state_dir)
     if args.command == "contend":
         return contend(scratch, Path(args.worktree), list(args.paths))
-    return _run(Path(args.state_dir))
+    return 3
 
 
 def _fail_safe(command: str) -> int:
