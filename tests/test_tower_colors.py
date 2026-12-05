@@ -9,6 +9,7 @@ Assumed interface (the implementer must conform):
     Returns the name only when it is a str in VIEW_COLORS. Returns None otherwise.
 """
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -49,5 +50,13 @@ h.test_result("valid_color('Red') returns None (case-sensitive)", valid_color("R
 
 h.test_result("every name in VIEW_COLORS is a string", all(isinstance(c, str) for c in VIEW_COLORS))
 h.test_result("VIEW_COLORS names are unique", len(VIEW_COLORS) == len(set(VIEW_COLORS)))
+
+# ---- Python <-> TypeScript parity (the web app's REPO_COLORS must equal VIEW_COLORS) -------------
+_ts = (ROOT / "tower-web" / "src" / "components" / "repoColors.ts").read_text()
+_m = re.search(r"export const REPO_COLORS = \[(.*?)\] as const;", _ts, re.S)
+_ts_colors = tuple(re.findall(r'"([^"]*)"', _m.group(1))) if _m else None
+h.test_result("repoColors.ts REPO_COLORS is found", _ts_colors is not None)
+h.test_result("repoColors.ts REPO_COLORS equals VIEW_COLORS, in order",
+              _ts_colors == VIEW_COLORS, repr(_ts_colors))
 
 h.summarize_and_exit()

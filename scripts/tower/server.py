@@ -55,7 +55,8 @@ _TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-web, then reload."
-ENRICH_LIMIT = 3  # Enrichment (similar decisions, merge-gate head) is capped at the first 3 entries
+ENRICH_LIMIT = 3  # Enrichment (similar decisions, merge-gate head) is capped at the first 3 entries; also needs.queue's top.
+# Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 
 
 class ApiError(Exception):
@@ -338,7 +339,7 @@ class TowerApp:
             for row in out_rows:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
-        queue = needs.queue(snaps, ticket_rows, view, now, with_entries=True)
+        queue = needs.queue(snaps, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
         heads: Dict[Tuple[str, str], Optional[str]] = {}
         for index, entry in enumerate(queue.get("entries") or []):
             repo = entry.get("repo")
@@ -396,7 +397,8 @@ class TowerApp:
         # Compute repo_meta
         try:
             cfg_home = config_home()
-        except Exception:
+        except Exception as exc:  # issue links fail closed (plain #N), but say why
+            log.warning("tower: config home for issue links failed: %s", exc_line(exc))
             cfg_home = None
         repo_meta = {}
         for repo in repos:

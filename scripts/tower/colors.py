@@ -1,6 +1,7 @@
 """Tower's closed colour palette: red, orange, yellow, green, teal, blue, purple, pink.
 
-The web app keeps a matching ``as const`` list in tower-web/src/components/repoColors.ts; parity is tested.
+The web app keeps a matching ``as const`` list in tower-web/src/components/repoColors.ts;
+tests/test_tower_colors.py checks that the two lists are equal, in order.
 """
 from __future__ import annotations
 

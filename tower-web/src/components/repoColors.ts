@@ -16,6 +16,10 @@ export function isRepoColor(x: unknown): x is RepoColor {
   );
 }
 
+/**
+ * The hex pairs behind index.css's `--repo-<c>-bg/fg` variables, which is what RepoPill renders.
+ * Nothing reads PALETTE at runtime; repoColors.test.ts pins index.css to it and checks its contrast.
+ */
 export const PALETTE: Record<
   RepoColor | "slate",
   { light: { bg: string; fg: string }; dark: { bg: string; fg: string } }

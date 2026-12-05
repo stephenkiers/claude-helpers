@@ -547,12 +547,31 @@ for view_body in bad_colors:
     s, hd, d = call("POST", "/api/view", None, view_body)
     h.test_result("bad color %r -> 400" % (view_body,), s == 400 and is_err(hd, d))
     h.test_result("bad color error does not echo input", b"mauve" not in d and b'"3"' not in d)
+    h.test_result("bad color error is the fixed palette message",
+                  (js(d) or {}).get("error") == "color must be one of the palette names or null", repr(d))
     h.test_result("bad color -> view unchanged", (TOWER / "view.json").read_text() == view_before)
 
 # Test 4: Body without both keys returns 400
 s, hd, d = call("POST", "/api/view", None, {"repo": "alpha"})
 h.test_result("POST /api/view with only repo -> 400", s == 400 and is_err(hd, d))
 h.test_result("400 message mentions shown or color", b"shown or color" in d.lower() or b"color" in d.lower())
+h.test_result("400 message is exactly 'shown or color is required'",
+              (js(d) or {}).get("error") == "shown or color is required", repr(d))
+
+# Combined bodies: shown and color together apply both; a bad shown with a good colour writes nothing
+s, _, _ = call("POST", "/api/view", None, {"repo": "beta", "shown": True, "color": "teal"})
+view_data = json.loads((TOWER / "view.json").read_text())
+h.test_result("shown and color together -> 200 and both stored",
+              s == 200 and view_data["repos"]["beta"].get("shown") is True
+              and view_data["repos"]["beta"].get("color") == "teal", "%s %r" % (s, view_data["repos"].get("beta")))
+view_before = (TOWER / "view.json").read_text()
+s, hd, d = call("POST", "/api/view", None, {"repo": "beta", "shown": "yes", "color": "red"})
+h.test_result("invalid shown with a valid colour -> 400 'shown must be a boolean'",
+              s == 400 and (js(d) or {}).get("error") == "shown must be a boolean", "%s %r" % (s, d))
+h.test_result("invalid shown with a valid colour -> view unchanged", (TOWER / "view.json").read_text() == view_before)
+s, hd, d = call("POST", "/api/view", None, {"repo": "beta", "shown": False, "color": "mauve"})
+h.test_result("valid shown with an invalid colour -> 400 and view unchanged",
+              s == 400 and (TOWER / "view.json").read_text() == view_before, "%s %r" % (s, d))
 
 # Test 5: color=null removes the color
 s, _, _ = call("POST", "/api/view", None, {"repo": "alpha", "color": None})
@@ -562,16 +581,46 @@ h.test_result("color=null removes color from entry", "color" not in view_data.ge
 
 # Test 6: Hand-edited unknown color becomes null in snapshot
 (TOWER / "view.json").write_text(json.dumps({"repos": {"gamma": {"color": "unknown-color"}}}))
-snap_data = js(call("GET", "/api/snapshot")[2]) or {}
+s, _, d = call("GET", "/api/snapshot")
+snap_data = js(d) or {}
+h.test_result("snapshot with a hand-edited unknown colour -> 200", s == 200, "%s %r" % (s, d[:200]))
 h.test_result("hand-edited unknown color in view.json becomes null in repo_meta",
               snap_data.get("repo_meta", {}).get("gamma", {}).get("color") is None)
+h.test_result("repo_meta carries gamma with color None (indexed directly)",
+              "gamma" in snap_data["repo_meta"] and snap_data["repo_meta"]["gamma"]["color"] is None,
+              repr(snap_data.get("repo_meta")))
 
 # R6: One validated colour source - check Snapshot.view is also stripped
 (TOWER / "view.json").write_text(json.dumps({"repos": {"gamma": {"color": "unknown-color"}}}))
-snap_data = js(call("GET", "/api/snapshot")[2]) or {}
+s, _, d = call("GET", "/api/snapshot")
+snap_data = js(d) or {}
 view_in_snapshot = snap_data.get("view", {}).get("repos", {}).get("gamma", {})
 h.test_result("unknown color is stripped from Snapshot.view as well",
               "color" not in view_in_snapshot or view_in_snapshot.get("color") is None)
+h.test_result("Snapshot.view keeps gamma's entry, without the colour (indexed directly)",
+              s == 200 and "gamma" in snap_data["view"]["repos"] and "color" not in snap_data["view"]["repos"]["gamma"],
+              "%s %r" % (s, snap_data.get("view")))
+
+# A valid stored colour and a github flow.yaml reach repo_meta (L25)
+CONFIG_HOME = TMP / "claude-helpers"  # config_home(): beside $FLOW3_HOME
+CONFIG_HOME.mkdir(exist_ok=True)
+(CONFIG_HOME / "acme.alpha.flow.yaml").write_text('base: "main"\nprovider: "github"\n')
+(CONFIG_HOME / "repos.beta.flow.yaml").write_text('base: "main"\nprovider: "local"\n')
+(TOWER / "view.json").write_text(json.dumps({"repos": {"alpha": {"color": "teal"}}}))
+s, _, d = call("GET", "/api/snapshot")
+snap_data = js(d) or {}
+h.test_result("snapshot -> 200 with repo_meta", s == 200 and isinstance(snap_data.get("repo_meta"), dict),
+              "%s %r" % (s, d[:200]))
+h.test_result("a valid stored colour reaches repo_meta and view",
+              snap_data["repo_meta"]["alpha"]["color"] == "teal"
+              and snap_data["view"]["repos"]["alpha"]["color"] == "teal", repr(snap_data.get("repo_meta")))
+h.test_result("a github flow.yaml gives repo_meta an issue_url_base",
+              snap_data["repo_meta"]["alpha"]["issue_url_base"] == "https://github.com/acme/alpha/issues/",
+              repr(snap_data["repo_meta"]["alpha"]))
+h.test_result("a provider: local flow.yaml gives no issue_url_base",
+              snap_data["repo_meta"]["beta"]["issue_url_base"] is None, repr(snap_data["repo_meta"]["beta"]))
+h.test_result("a repo without a flow.yaml gives no issue_url_base",
+              snap_data["repo_meta"]["gamma"]["issue_url_base"] is None, repr(snap_data["repo_meta"]["gamma"]))
 
 # ---- needs.entries enrichment cap (plan tests 7 and 8) ----------------------------------------
 (TOWER / "view.json").write_text(json.dumps({"repos": {}}))
@@ -614,6 +663,11 @@ h.test_result("the first 3 entries are enriched and the rest are not",
 h.test_result("unenriched entries' cards carry similar == []",
               all(c.get("similar") == [] for e in entries[3:] for c in e.get("cards") or []))
 h.test_result("top and the first 3 entries agree", top == entries[:3])
+h.test_result("needs.top is capped at ENRICH_LIMIT", len(top) == tower_server.ENRICH_LIMIT, str(len(top)))
+card_tsx = (ROOT / "tower-web" / "src" / "components" / "Card.tsx").read_text()
+h.test_result("Card.tsx's muted line names the same cap as ENRICH_LIMIT",
+              "Similar past decisions load for the %d highest-priority tickets." % tower_server.ENRICH_LIMIT
+              in card_tsx)
 h.test_result("precedents.similar runs only for cards of the first 3 entries",
               sorted(similar_calls) == ["d1", "d2", "d3"], str(similar_calls))
 gate_positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge_gate"]
