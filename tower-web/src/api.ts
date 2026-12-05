@@ -6,6 +6,7 @@ import type {
   Decision,
   DiskRow,
   FlowDetail,
+  LineupTicket,
   Receipt,
   Snapshot,
   TimelineRow,
@@ -135,6 +136,12 @@ export function getFlowLog(
 ): Promise<CheckLog> {
   const q = new URLSearchParams({ repo, flow, name });
   return request<CheckLog>(`/api/flow-log?${q.toString()}`);
+}
+
+/** GET /api/check-queue: the live check queue (running first, then waiting). */
+export async function getCheckQueue(): Promise<LineupTicket[]> {
+  const data = await request<unknown>("/api/check-queue");
+  return Array.isArray(data) ? (data as LineupTicket[]) : [];
 }
 
 export function getDisk(repo: string): Promise<DiskRow[]> {

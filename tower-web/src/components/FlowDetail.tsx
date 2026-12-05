@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 import { getFlow, getFlowLog } from "../api";
 import { formatAgo, formatDuration, formatExact } from "../time";
 import type { FlowDetail as Detail, FlowCall, FlowCheck } from "../types";
+import { flowTestsLine, useCheckQueue } from "./CheckLineup";
 
 function Ago({ iso }: { iso: string | null | undefined }) {
   if (!iso) return null;
@@ -228,6 +229,16 @@ export function FlowDetail({
     queryFn: () => getFlow(repo, flow),
     refetchInterval: 5000,
   });
+  const lineupQ = useCheckQueue();
+  const testsLine = flowTestsLine(
+    lineupQ.data,
+    repo,
+    flow,
+    Math.max(
+      0,
+      Math.floor((Date.now() - (lineupQ.dataUpdatedAt || Date.now())) / 1000),
+    ),
+  );
   if (q.isError)
     return (
       <p role="alert" className="text-red-700">
@@ -268,6 +279,11 @@ export function FlowDetail({
           <span data-testid="detail-total">total {dur(d.total_secs)}</span>
           <span data-testid="detail-cost">{usd(d.cost_usd ?? 0)}</span>
         </p>
+        {testsLine ? (
+          <p data-testid="detail-tests" className="text-sm text-slate-600">
+            {testsLine}
+          </p>
+        ) : null}
         {actions}
       </header>
 

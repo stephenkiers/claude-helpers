@@ -108,6 +108,7 @@ function detail(over: Partial<Detail> = {}): Detail {
 const fetchMock = vi.fn();
 let current: Detail | { error: string };
 let failStatus = 0;
+let queueRows: unknown[] = [];
 
 function reply(body: unknown, status = 200) {
   return {
@@ -133,6 +134,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   failStatus = 0;
+  queueRows = [];
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: unknown) => {
     const u = String(url);
@@ -142,6 +144,7 @@ beforeEach(() => {
         text: "FAILED test_x",
         truncated: false,
       });
+    if (u === "/api/check-queue") return reply(queueRows);
     if (u.startsWith("/api/flow?")) return reply(current, failStatus || 200);
     return reply({});
   });
@@ -320,4 +323,62 @@ test("an unreadable flow shows the server's error", async () => {
       "flow state unreadable",
     ),
   );
+});
+
+function ticket(over: Record<string, unknown>) {
+  return {
+    repo: "owner.alpha",
+    label: "fast",
+    worktree: "/work/alpha-7",
+    state: "running",
+    position: null,
+    priority: "normal",
+    limit: 1,
+    waiting_secs: null,
+    running_secs: 180,
+    flow: {
+      repo: "alpha",
+      name: "7-alpha-seven-aaaa",
+      issue: 7,
+      title: "Alpha seven",
+    },
+    behind: null,
+    ...over,
+  };
+}
+
+test("the drawer says tests are running when the flow has a running check", async () => {
+  current = detail();
+  queueRows = [ticket({})];
+  show();
+  expect(await screen.findByTestId("detail-tests")).toHaveTextContent(
+    "Tests: running for 3m",
+  );
+});
+
+test("the drawer says where a waiting check is in line and who is ahead", async () => {
+  current = detail();
+  queueRows = [
+    ticket({
+      state: "waiting",
+      position: 2,
+      running_secs: null,
+      waiting_secs: 40,
+      behind: { label: "fast", worktree: "/work/alpha-670", issue: 670 },
+    }),
+  ];
+  show();
+  expect(await screen.findByTestId("detail-tests")).toHaveTextContent(
+    "Tests: waiting, 2nd in line (behind #670)",
+  );
+});
+
+test("the drawer shows no tests line when the flow has no queued check", async () => {
+  current = detail();
+  queueRows = [
+    ticket({ flow: { repo: "alpha", name: "other", issue: 9, title: "x" } }),
+  ];
+  show();
+  await screen.findByTestId("flow-detail");
+  expect(screen.queryByTestId("detail-tests")).toBeNull();
 });

@@ -311,6 +311,36 @@ export interface FlowStop {
   stage: string | null;
 }
 
+/** The flow a queued check belongs to (GET /api/check-queue). */
+export interface LineupFlow {
+  repo: string;
+  name: string;
+  issue: number | null;
+  title: string | null;
+}
+
+/** One ticket of GET /api/check-queue: running first, then waiting in grant order. No pid. */
+export interface LineupTicket {
+  /** The queue's repo key (<owner>.<name>), or "-". */
+  repo: string;
+  label: string;
+  worktree: string | null;
+  state: "running" | "waiting";
+  /** 1-based among the waiting tickets; null while running. */
+  position: number | null;
+  priority: "gate" | "normal";
+  limit: number | null;
+  waiting_secs: number | null;
+  running_secs: number | null;
+  flow: LineupFlow | null;
+  /** The ticket directly ahead (the last running one, or the waiter before this one). */
+  behind: {
+    label: string;
+    worktree: string | null;
+    issue: number | null;
+  } | null;
+}
+
 /** GET /api/flow: scripts/tower/reader.py `flow_detail` plus the server's priority, epic and head. */
 export interface FlowDetail {
   name: string;
