@@ -67,8 +67,8 @@ Misses stay in the table. Do not delete or exclude a miss row.
 
 ### Summary
 
-- Baseline mean p6_seconds: 408 s wall time mean from section 1 (p6_seconds baseline mean: TBD from
-  existing data).
+- Baseline mean p6_seconds: TBD, from the existing before-batch data. (The 408 s in section 1 is mean
+  wall time, not p6_seconds, so it is not used here.)
 - Baseline standard deviation: TBD (see section 1).
 - After mean p6_seconds (excluding outliers per 2.4): TBD.
 - Delta (after mean minus baseline mean), compared with the baseline standard deviation: TBD.
