@@ -115,8 +115,8 @@ def summarise(rows: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
     values = [float(r["ms"]) for r in rows]
     return {
         "n": len(values),
-        "median_ms": round(statistics.median(values), 1),
-        "max_ms": round(max(values), 1),
+        "median_ms": statistics.median(values),
+        "max_ms": max(values),
     }
 
 
