@@ -24,12 +24,15 @@ Every figure below is copied from that source. None was re-measured or re-derive
 - 20.4 s and 22.9 s: these are taken as given from the issue #651 body. The derivation of 20.4 s from
   22.9 s is not in the source, so it is not reproduced here. Treat both as reference values only.
 
-### 1.2 Decision baseline (copied from issue #651 body)
+### 1.2 Decision baseline (copied from issue #651 body, historical reference only)
 
 | Metric | Per-run values | Mean | SD |
 |---|---|---|---|
 | Gap: end of Round 1 join to start of fanout (decision metric) | 12.0, 14.3, 11.2, 15.5, 14.1, 13.1, 15.8, 14.5 s | **13.8 s** | **1.6 s** |
 | p6_seconds (reference only) | 23.0, 27.3, 22.2, 23.5, 20.1, 23.1, 20.8, 23.5 s | 22.9 s | 2.2 s |
+
+The 13.8 s mean and 1.6 s SD are kept here as historical reference only. The win rule in 2.4 uses the
+before mean of the same decision batch, not this figure.
 
 ## 2. After-batch method
 
@@ -47,31 +50,46 @@ hidden.
 
 ### 2.3 Fixed measurement sequence
 
-Run these steps in this order. Each step gets its own results row.
+The gating measurement is one pre-merge decision batch. Post-merge runs are optional confirmation only.
 
-1. **Pre-merge measurement (M0):** run the benchmark batch on `main` immediately before merging #651.
-2. **Merge #651**, then run the batch again on `main` (**M1**).
-3. **Merge #650** only after #651 is in. Then run a third, separate batch (**M2**). This batch belongs to
-   #650's own measurement.
+1. **Decision batch (gating, pre-merge):** one interleaved ABBA batch, 8 runs per side. The before side
+   is `origin/main`; the after side is the #651 PR head. Use a fresh output folder for the batch.
+   This batch alone decides whether #651 merges.
+2. **Merge #651** only if the decision batch passes the win rule in 2.4.
+3. **Optional M1 (post-merge confirmation):** run the batch again on `main` after #651 is in. It does
+   not gate anything. If it contradicts the decision batch, the action is to revert #651, and this
+   must be decided before #650 merges.
+4. **Merge #650** only after #651 is in. Then run a separate batch (**M2**). This batch belongs to
+   #650's own measurement and is not used to judge #651.
 
-The effect of #651 is M1 minus M0, compared against the existing before-batch baseline in section 1.2.
-The baseline is not re-measured.
+The before side of the decision batch is measured in the same batch, so the effect of #651 is compared
+against that batch's own before mean. The before-v5 baseline in section 1.2 is not re-measured.
+
+**Prerequisite:** the batch can only run once both sides carry the stage markers (fanout, plan-sizing).
+Today these markers exist only on #596's branch. The batch cannot be run until #651's branch carries
+them.
 
 ### 2.4 Win rule (fixed before measuring)
 
-P6 (#651) merges only if both conditions hold for the M1 batch:
+The rule applies to the decision batch in 2.3. P6 (#651) merges only if both conditions hold:
 
-- The after mean gap is at least **3.3 s** below the baseline mean gap of 13.8 s, that is 10.5 s or less.
-  3.3 s is 2 SD of the baseline gap as set in the direction; the SD of 1.6 s gives 3.2 s, and the
-  stated threshold of 3.3 s is used as written.
-- The PREWARM hit rate is at least **7/8**.
+- The after mean gap is at least **3.3 s** below the before mean gap of the same batch. The 3.3 s
+  threshold is fixed at 3.3 s by the maintainer's direction on #651 (roughly 2 SD of the baseline gap;
+  2 × the rounded SD of 1.6 s is 3.2 s). The pass line is the baseline mean 13.8 s − 3.3 s = 10.5 s
+  when measured against the historical before-v5 mean. For the decision batch, the pass line is that
+  batch's before mean minus 3.3 s.
+- The PREWARM hit rate on the after side is at least **7/8**.
 
-Otherwise P6 does not merge.
+**If the batch fails the rule, #651 does not merge.** Otherwise P6 does not merge.
 
 ### 2.5 Expected saving (note)
 
-About 3.8 s of the gap is the integration gate, so the expected saving from P6 is at most about 10 s.
-That is below #596's 20.4 s qualification bar. P6 qualified only because p6_seconds overcounted.
+About 3.8 s of the gap is the integration gate (maintainer-provided estimate from the before-v5 stage
+windows). Expected saving is therefore at most about 13.8 − 3.8 ≈ 10 s (estimate; assumes the gate
+itself cannot be overlapped by the pre-warm). That is below #596's 20.4 s qualification bar. Per the
+maintainer's note, P6 qualified only because p6_seconds overcounted: p6_seconds (22.9 s mean) cleared
+#596's 20.4 s bar, but it includes plan-sizing that cannot be hidden; the gap metric (13.8 s mean) does
+not.
 
 ### 2.6 Outlier rule (fixed before measuring)
 
@@ -95,7 +113,7 @@ with the total capped at the Round 1 join duration.
 
 This definition is the same as the baseline. Do not change it for the after-batch.
 
-## 3. Results (to be filled in by the human from the post-merge batches)
+## 3. Results (to be filled in by the human before merge)
 
 Misses stay in the table. Do not delete or exclude a miss row. Leave all rows blank until the human
 fills them in before merge.
@@ -103,13 +121,13 @@ fills them in before merge.
 One results row per measurement point. Columns: run, gap_s (decision metric), p6_seconds (reference),
 round1_join_s, PREWARM outcome.
 
-### 3.1 M0: main before merging #651
+### 3.1 Decision batch: ABBA, 8 runs per side, origin/main (before) vs #651 PR head (after)
 
-| run | gap_s | p6_seconds | round1_join_s | PREWARM outcome |
-|---|---|---|---|---|
-|  |  |  |  |  |
+| run | side | gap_s | p6_seconds | round1_join_s | PREWARM outcome |
+|---|---|---|---|---|---|
+|  |  |  |  |  |  |
 
-### 3.2 M1: main after merging #651
+### 3.2 M1 (optional confirmation): main after merging #651
 
 | run | gap_s | p6_seconds | round1_join_s | PREWARM outcome |
 |---|---|---|---|---|
@@ -121,15 +139,14 @@ round1_join_s, PREWARM outcome.
 |---|---|---|---|---|
 |  |  |  |  |  |
 
-### Summary (M1 against the before-batch baseline)
+### Summary (decision batch against the win rule)
 
-- Baseline mean gap: 13.8 s (section 1.2).
-- Baseline SD of gap: 1.6 s (section 1.2).
-- Win threshold: after mean gap of 10.5 s or less (section 2.4).
-- After mean gap, M1 (excluding outliers per 2.6): TBD.
-- Effect of #651, M1 minus M0: TBD.
-- PREWARM hit rate, M1: TBD (must be at least 7/8).
-- Reference only: baseline mean p6_seconds 22.9 s (SD 2.2 s); M1 mean p6_seconds: TBD.
+- Historical baseline mean gap: 13.8 s, SD 1.6 s (section 1.2, reference only).
+- Decision batch before mean gap (same batch, after outlier exclusion per 2.6): TBD.
+- Decision batch after mean gap (after outlier exclusion per 2.6): TBD.
+- Required reduction: at least 3.3 s below the decision batch before mean.
+- PREWARM hit rate, after side of decision batch: TBD (must be at least 7/8).
+- Reference only: baseline mean p6_seconds 22.9 s (SD 2.2 s); decision batch p6_seconds: TBD.
 
-**Status: unverified.** The PR must not claim the P6 win until the M0 and M1 tables are filled in from the
-post-merge batches and the win rule in 2.4 is checked against them.
+**Status: unverified.** The PR must not claim the P6 win until the decision batch table in 3.1 is filled
+in and the win rule in 2.4 is checked against it. If the batch fails the rule, #651 does not merge.
