@@ -450,17 +450,34 @@ b = Box("g13c")
 st = state_dir_for(b.clone)
 merge_line.ensure_dirs(st)
 live = contextlib.ExitStack()
-live.enter_context(nonblocking_flock(make_ticket_file(st, 1, 42)))
 real_guard = merge_mod.queue_guard
-merge_mod.queue_guard = lambda pr, wt: _AllowGuard()  # type: ignore[assignment]
-plan = json.dumps({"pr_number": 42, "head_ref": "b42", "target_worktree": str(b.clone)})
 try:
+    live.enter_context(nonblocking_flock(make_ticket_file(st, 1, 42)))
+    merge_mod.queue_guard = lambda pr, wt: _AllowGuard()  # type: ignore[assignment]
+    plan = json.dumps({"pr_number": 42, "head_ref": "b42", "target_worktree": str(b.clone)})
     _, unk = merge_mod.apply_merge(plan)
 finally:
     merge_mod.queue_guard = real_guard  # type: ignore[assignment]
     live.close()
 h.test_result("apply_merge refuses a duplicate PR with 'already in the merge line'", unk is not None
               and "already in the merge line" in unk.reason, str(unk))
+
+# 13c2. a token in the fetch URL is redacted from the git fetch error text
+SECRET = "SECRETTOKEN123"
+real_run_git = merge_mod.git.run_git_command
+
+
+def _fail_fetch(args: Any, cwd: Any = None, *a: Any, **k: Any) -> Any:
+    raise RuntimeError(f"fatal: unable to access 'https://x-access-token:{SECRET}@github.com/acme/w.git/': 401")
+
+
+merge_mod.git.run_git_command = _fail_fetch  # type: ignore[assignment]
+try:
+    fetch_err = merge_mod._fetch_base(Path("."), "main")
+finally:
+    merge_mod.git.run_git_command = real_run_git  # type: ignore[assignment]
+h.test_result("git fetch error redacts the token in the URL", fetch_err is not None and SECRET not in fetch_err
+              and "github.com" in fetch_err, str(fetch_err))
 
 # 13d. on_reap runs after alloc.lock is released (a probe takes alloc.lock non-blocking)
 b = Box("g13d")
