@@ -8,7 +8,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    /* muted text and borders, tuned to read on #444 */
+    /* muted text and borders, tuned to read on #111 */
     --color-slate-100: #555;
     --color-slate-200: #5c5c5c;
     --color-slate-300: #777;
@@ -27,12 +27,12 @@
   }
 
   body {
-    background-color: #444;
+    background-color: #111;
     color: #eee;
   }
 
   .bg-white {
-    background-color: #444;
+    background-color: #111;
   }
 
   .bg-amber-300 {
