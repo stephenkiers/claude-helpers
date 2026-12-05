@@ -32,11 +32,12 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypedDict
 
 SCHEMA_VERSION = 1
 PREWARM_FILE = "prewarm.json"
 OUTCOME_FILE = "prewarm-outcome.txt"
+FORCED_CLASSES = ("full",)
 
 _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 _REQUIRED_FIELDS = (
@@ -58,7 +59,7 @@ class RoundSizing(TypedDict):
     test_paths: List[str]
     non_test_paths: List[str]
     round2_tests_required: bool
-    forced_class: Optional[str]
+    forced_class: Optional[Literal["full"]]
 
 
 class Payload(TypedDict):
@@ -84,7 +85,10 @@ def _valid_payload(obj: object) -> bool:
             return False
     if not isinstance(sizing.get("round2_tests_required"), bool):
         return False
-    if "forced_class" not in sizing or sizing["forced_class"] not in ("full", None):
+    if "forced_class" not in sizing:
+        return False
+    forced_class = sizing["forced_class"]
+    if forced_class is not None and forced_class not in FORCED_CLASSES:
         return False
     planned = obj["planned_paths"]
     return planned is None or _is_str_list(planned)
@@ -147,7 +151,9 @@ def compute_payload(
     plan_text = plan_path.read_text(encoding="utf-8")
     section = parse_tests_section(plan_text)
     round2_tests_required = section is not None and has_nonblank_tests_content(section)
-    forced_class = "full" if round2_tests_required or not changed_paths else None
+    forced_class: Optional[Literal["full"]] = (
+        "full" if round2_tests_required or not changed_paths else None
+    )
 
     planned_paths: Optional[List[str]]
     if changed_paths:
@@ -328,13 +334,17 @@ def _write_outcome(scratch: Path, line: str) -> None:
 
 def cmd_resolve(args: argparse.Namespace) -> int:
     """Write the outcome file, then print the payload to stdout and the outcome to stderr."""
+    scratch = Path(args.scratch)
+    try:
+        (scratch / OUTCOME_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
     if not is_full_sha(args.post_gate_sha):
         print("PREWARM: invalid --post-gate-sha (not a full 40-hex SHA)", file=sys.stderr)
         return 2
     if not is_full_sha(args.start_sha):
-        print("PREWARM: failed invalid --start-sha", file=sys.stderr)
+        print("PREWARM: invalid --start-sha (not a full 40-hex SHA)", file=sys.stderr)
         return 2
-    scratch = Path(args.scratch)
     units = Path(args.units_json) if args.units_json else None
     try:
         outcome, payload = resolve(
@@ -354,7 +364,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     try:
         _write_outcome(scratch, line)
     except OSError as e:
-        print(f"PREWARM: failed outcome-write {e}", file=sys.stderr)
+        print(f"PREWARM: failed to write outcome file: {e}", file=sys.stderr)
         return 2
     print(json.dumps(payload, indent=2, sort_keys=True))
     print(line, file=sys.stderr)

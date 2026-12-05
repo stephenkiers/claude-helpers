@@ -1975,9 +1975,9 @@ First, resolve the pre-warm against the post-gate HEAD, in its own Bash call:
 ```bash
 rm -f "<SCRATCH_PATH>/prewarm-resolved.json"  # a payload left by a resumed run must never be read
 POST_GATE_SHA=$(git rev-parse HEAD)
-python3 "$HOME/.claude/scripts/implement-prewarm.py" resolve --repo "<TICKET_WT_PATH>" --scratch "<SCRATCH_PATH>" --run-key "<RUN_KEY>" --start-sha "<START_SHA>" --plan "<PLAN_PATH>" --units-json "<RECORD_DIR>/units.json" --post-gate-sha "$POST_GATE_SHA" > "<SCRATCH_PATH>/prewarm-resolved.json" || rm -f "<SCRATCH_PATH>/prewarm-resolved.json"
+python3 "$HOME/.claude/scripts/implement-prewarm.py" resolve --repo "<TICKET_WT_PATH>" --scratch "<SCRATCH_PATH>" --run-key "<RUN_KEY>" --start-sha "<START_SHA>" --plan "<PLAN_PATH>" --units-json "<RECORD_DIR>/units.json" --post-gate-sha "$POST_GATE_SHA" > "<SCRATCH_PATH>/prewarm-resolved.json" || rm -f "<SCRATCH_PATH>/prewarm-resolved.json" "<SCRATCH_PATH>/prewarm-outcome.txt"
 ```
-The resolver prints `PREWARM: <hit|miss-sha|miss-key|miss-invalid|miss-absent>` on stderr; a `PREWARM: miss-*` line is normal and not an error. When `round_sizing.forced_class` in `prewarm-resolved.json` is non-null, use it as the class. Otherwise classify mechanical / test-only / full from `round_sizing.changed_paths`, `test_paths` and `non_test_paths` instead of re-running the diff. On any non-zero exit (exit 2: invalid post-gate SHA or failed recompute), the resolver's file has been deleted; fall back to today's manual classification from the diff and the plan.
+The resolver prints `PREWARM: <hit|miss-sha|miss-key|miss-invalid|miss-absent>` on stderr; a `PREWARM: miss-*` line is normal and not an error. When `round_sizing.forced_class` in `prewarm-resolved.json` is non-null, use it as the class. Otherwise classify mechanical / test-only / full from `round_sizing.changed_paths`, `test_paths` and `non_test_paths` instead of re-running the diff. On any non-zero exit (exit 2: invalid --post-gate-sha or --start-sha, failed recompute, or failed outcome-file write), the resolver's files have been deleted; fall back to today's manual classification from the diff and the plan. On a non-zero exit, no `prewarm-outcome.txt` exists and the run counts as a non-hit for the PREWARM hit rate.
 
 Then record the classification:
 ```bash
