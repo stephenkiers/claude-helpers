@@ -184,9 +184,26 @@ to that repo's card. Hide is the only way to remove a repo for now.
   which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
   when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
   The answer is cached for about 2 seconds, is separate from `/api/snapshot`, and never includes a
-  pid. Tower writes nothing to the queue; `status` itself removes tickets of dead processes, which is
+  pid. The server never writes ticket files itself; `status` removes tickets of dead processes, which is
   the queue's own housekeeping. Hiding a repo chip hides its checks too; a check with no matching
   flow is hidden when its `<owner>.<name>` key ends in a hidden repo's name.
+  **Moving a waiting check.** A waiting row from a repo Tower has a checkout for shows Move to front, Up
+  and Down. A move is a `check_move` command in Tower's command log (`POST /api/check-queue/move`); the
+  repo's orchestrator runs it by calling `check_queue.move`, which does the whole edit under the queue lock:
+  it checks the ticket still exists with the same enqueue time, is not running, and is not an old-format
+  ticket, then writes only the ticket's `band` and `order` fields (never `priority`, which is shown as
+  `gate`). A check moved past a merge-gate check takes that gate band, so the page asks first, and also warns
+  when the check has waited, or its typical run time is long enough, that moving it behind others could
+  run into the wait ceiling. A moved check shows a `moved` badge. The same edit is available from the
+  terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
+  A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
+  is refused with a plain reason; nothing is ever removed.
+  **Concurrency limit.** The lineup header shows each repo's limit and where it came from. When the limit
+  comes from the per-repo file or the default, you can set it to 0 to 8 (`POST /api/check-queue/limit`, a
+  `check_limit` command that calls `check_queue.write_repo_limit`). It is read-only, with the reason, when
+  `CLAUDE_CHECK_MAX_CONCURRENT` or `flow.yaml` decides it, or when the repo has no `origin` remote. Saving 0
+  warns first that checks then bypass the queue. A new limit applies to checks queued after the change,
+  not to checks already waiting.
 - **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
   rate per kind of question.
 - **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Each visit
