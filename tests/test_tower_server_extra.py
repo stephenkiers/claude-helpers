@@ -463,4 +463,56 @@ h.test_result("server class is a ThreadingHTTPServer",
 h.test_result("the server never wrote under FLOW3_HOME",
               {(str(p), p.stat().st_mtime_ns) for p in FLOW3.rglob("*") if p.is_file()} == FLOW3_BEFORE)
 
+
+# ---- the real http.server handler, over a socketpair (no port needed) ----------------------------
+def via_handler(raw_request: bytes) -> Tuple[int, bytes]:
+    """Send one raw HTTP request through tower_server._Handler and return (status, body)."""
+    import socket
+    import threading
+
+    class _Srv:
+        pass
+
+    srv = _Srv()
+    srv.app = app  # type: ignore[attr-defined]
+    a, b = socket.socketpair()
+    b.settimeout(10)
+
+    def serve() -> None:
+        try:
+            tower_server._Handler(a, ("127.0.0.1", 1), srv)  # type: ignore[arg-type]
+        finally:
+            a.close()  # EOF for the reader below
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    chunks: List[bytes] = []
+    try:
+        b.sendall(raw_request)
+        b.shutdown(socket.SHUT_WR)
+        while True:
+            chunk = b.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        t.join(5)
+        b.close()
+    raw = b"".join(chunks)
+    head, _, body = raw.partition(b"\r\n\r\n")
+    return int(head.split(b" ", 2)[1]), body
+
+
+host_line = ("Host: 127.0.0.1:%d\r\n" % PORT).encode()
+s, body = via_handler(b"GET //etc/passwd HTTP/1.1\r\n" + host_line + b"Connection: close\r\n\r\n")
+h.test_result("real handler: GET //etc/passwd gets 404 (Python 3.12+ collapses // in self.path)",
+              s == 404 and b"root:" not in body, "%s %r" % (s, body[:120]))
+s, body = via_handler(b"GET / HTTP/1.1\r\n" + host_line + b"Connection: close\r\n\r\n")
+h.test_result("real handler: GET / serves index.html", s == 200 and body == (DIST / "index.html").read_bytes(),
+              "%s %r" % (s, body[:120]))
+s, body = via_handler(("GET /api/snapshot HTTP/1.1\r\n%sX-Tower-Token: %s\r\nConnection: close\r\n\r\n"
+                       % (host_line.decode(), TOKEN)).encode())
+h.test_result("real handler: snapshot with the token gets 200 JSON",
+              s == 200 and isinstance(json.loads(body.decode()), dict), "%s %r" % (s, body[:120]))
+
 h.summarize_and_exit()

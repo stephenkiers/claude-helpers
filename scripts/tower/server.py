@@ -467,7 +467,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             body = self.rfile.read(length)
         headers = {k: v for k, v in self.headers.items()}
-        self._send(self.server.app.handle(self.command, self.path, headers, body))
+        self._send(self.server.app.handle(self.command, self._raw_target(), headers, body))
+
+    def _raw_target(self) -> str:
+        """The request target exactly as sent. Python 3.12+ ``parse_request`` collapses a leading ``//``
+        to ``/`` in ``self.path`` (gh-87389), which would turn ``//etc/passwd`` into the app route
+        ``/etc/passwd``; TowerApp refuses ``//`` paths itself, so it must see the original."""
+        words = str(getattr(self, "requestline", "")).split()
+        return words[1] if len(words) == 3 else self.path
 
     def _send(self, resp: Response) -> None:
         status, headers, body = resp
