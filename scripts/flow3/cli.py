@@ -25,7 +25,7 @@ from scripts.flow3.provider import ProviderError
 from scripts.flow3.paths import flow_home
 from scripts.flow3.repoconfig import ConfigError
 from scripts.flow3.state import FlowDir
-from scripts.workflow.fsutil import LockHeld, nonblocking_flock
+from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
 from scripts.flow3.types import Event
 
 DRIVER = "python3 -m scripts.flow3"
@@ -140,9 +140,10 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("wait", help="block until a flow needs you, has stopped, or cannot move")
     p.add_argument("issue", type=int)
-    p.add_argument("--timeout", type=float, default=watch.WAIT_TIMEOUT_SECS, help="seconds to wait (default 540)")
+    p.add_argument("--timeout", type=float, default=watch.WAIT_TIMEOUT_SECS,
+                   help="seconds to wait (default %d)" % int(watch.WAIT_TIMEOUT_SECS))
     p.add_argument("--grace", type=float, default=watch.WAIT_GRACE_SECS,
-                   help="seconds to wait for the flow's state to settle (default 30)")
+                   help="seconds to wait for the flow's state to settle (default %d)" % int(watch.WAIT_GRACE_SECS))
     p.add_argument("--json", action="store_true")
     _common(p)
     p = sub.add_parser("stop-screen", help="show why a flow stopped")
@@ -249,8 +250,12 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
 def _detach(flow: FlowDir, args: List[str]) -> int:
     pid = fleet_mod.launch_detached(["drive", str(flow.get("repo")), str(flow.get("issue"))] + args,
                                     flow.path / "driver.log")
-    print("%s: running in the background (pid %d). Log: %s. `%s status` shows progress. Watch it: `%s wait %s`."
-          % (flow.name, pid, flow.path / "driver.log", DRIVER, DRIVER, flow.get("issue")))
+    try:  # lets wait see a driver that is starting but has not taken the run lock yet
+        atomic_write_text(flow.path / watch.LAUNCH_FILE, json.dumps({"pid": pid, "ts": time.time()}))
+    except OSError:
+        pass
+    print("%s: running in the background (pid %d). Log: %s. `%s status` shows progress. Watch it: `%s wait %s --repo %s`."
+          % (flow.name, pid, flow.path / "driver.log", DRIVER, DRIVER, flow.get("issue"), flow.get("repo")))
     return 0
 
 
@@ -363,20 +368,25 @@ def cmd_tests_command(args: Any) -> int:
     if args.no_check:
         print("The command has not been run yet. Try `flow3 doctor --checks` to validate it, then resume the flow.")
         return 0
-    print("Checking it: running %s once on a clean base (only this command; the full check still runs at the end "
-          "of the flow)." % args.pattern)
+    print("Checking it: running the install command (if set) and %s once on a clean base, with no spec files "
+          "filled in (the full check still runs at the end of the flow)." % args.test_command)
     try:
         report = repoconfig.check_tests_command(root, args.pattern)
     except Exception as exc:  # noqa: BLE001 - the saved command must survive a check that cannot run
-        print("The command is saved, but the check could not run: %s. Fix it before resuming the flow." % exc)
+        print("The command is saved, but the check could not run: %s." % exc)
+        print("The command stays saved. Next: fix the base or toolchain and re-run `flow3 tests-command`, or fix the "
+              "command and re-run it, or re-run with `--no-check` to save without validating.")
         return 1
     for line in report.lines:
         print(line)
     if report.ok:
-        print("The check passed. Resume the flow with `flow3 resume <issue>`.")
+        print("The check passed: the command ran once on a clean base with no spec files filled in, so it starts "
+              "and the base is green; it does not prove it selects your spec tests. Resume the flow with "
+              "`flow3 resume <issue>`.")
         return 0
-    print("The command is saved, but the check FAILED. Run `flow3 tests-command` again with a working command "
-          "before resuming the flow.")
+    print("The command is saved, but the check FAILED. The command stays saved. Next: fix the command and re-run "
+          "`flow3 tests-command`, or fix the base or toolchain and re-run it, or re-run with `--no-check` to save "
+          "without validating.")
     return 1
 
 

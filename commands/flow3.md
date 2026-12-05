@@ -34,15 +34,15 @@ PROJECT="${PWD}"
 cd "$(dirname "${D}")" && python3 -m scripts.flow3 <command> ... --repo-root "${PROJECT}"
 ```
 
-Every command takes `--repo-root "${PROJECT}"` except `status`, `inbox`, `fleet status`, `fleet rulings` and `fleet rule`; those take `--repo NAME` or show every repo, and passing `--repo-root` to them is an error.
+Every command takes `--repo-root "${PROJECT}"` except these, which take neither: `status`, `inbox`, `fleet status` and `fleet rulings` take `--repo NAME` or show every repo; `fleet rule`, `fleet supervise` and `drive` (internal) take no repo option at all. Passing `--repo-root` to any of them is an error. `fleet board` does accept `--repo-root`.
 
 ## Commands
 
 Pass the human's arguments through to the driver as they typed them. The surface:
 
 - `init`, `doctor`: set up and check the repo. `run` refuses until `doctor` has passed.
-- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. It checks only the saved command, once, on a clean base; the full check is not run there. If it exits 1, show the output and do not resume. Use `--no-check` only when the human asks.
-- `wait <issue> [--timeout SECONDS]`: block until one flow needs the human or stops moving; see "Watching a flow"
+- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. It runs the repo's install command (if set) and then the saved tests command, once, on a clean base; it never runs `check.fast` or `check.full`. It does not prove the command selects the spec tests, only that it starts and the base is green. If it exits 1, show the output and do not resume. Use `--no-check` only when the human asks.
+- `wait <issue> [--timeout SECONDS]`: blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate, done or died), or until the timeout passes, when it prints `FLOW running`; see "Watching a flow"
 - `principles init`, `principles suggest`
 - `run <issue> [--detach]`, `resume <issue> [--detach]`
 - `status`, `inbox`: add `--json` for machine output
@@ -60,7 +60,7 @@ With no arguments, run `inbox` and show it.
 
 ## Relaying a human's answer
 
-Exit codes: 0 fine, 1 error (one line on stderr), 2 the flow stopped for a human.
+Exit codes: 0 fine, 1 error (one line on stderr), 2 the flow stopped for a human. `wait` always exits 0 when it reaches a verdict; read its first line (`FLOW <verdict>`).
 
 When the inbox shows open questions, show the driver's rendering unchanged, ask the human with
 AskUserQuestion (or in prose), and pass the reply on stdin, exactly as given, through a quoted heredoc so nothing is expanded or altered.
@@ -78,7 +78,7 @@ Use `reply` only when several flows are waiting, and then every block must be he
 A reply is either `<card id>: <option id>` lines or free text. Never choose an option for the human, never
 shorten their words, and never answer a merge gate: merging needs the human's explicit `merge --merge`.
 
-When a flow stops (exit 2), run `stop-screen <issue>` and show it. Do not retry on your own. For a background
+When a flow stops (exit 2), run `stop-screen <issue> --repo-root "${PROJECT}"` and show it. Do not retry on your own. For a background
 flow, the watch loop in "Watching a flow" also handles the stop.
 
 ## Watching a flow
@@ -124,7 +124,7 @@ healing; you wait, show and relay. Repeat these steps until the board says `fini
 4. When the human states something that holds for the whole fleet ("every wall is wood"), record it with
    `fleet rule <fleet id>` and their words on stdin, through a quoted heredoc. Go back to step 1.
 
-For a stop on the board, run `stop-screen <issue>` and show it. Say what you would do and why, and run
+For a stop on the board, run `stop-screen <issue> --repo-root "${PROJECT}"` and show it. Say what you would do and why, and run
 `resume <issue>` only when the human says so. For a merge gate, run `gate <issue>` and show it; the human
 decides. If the human asks to change an answer the board lists as reused, run the `overrule` command shown
 beside it with their choice and their reason.

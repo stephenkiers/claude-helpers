@@ -7,6 +7,7 @@ Writes are atomic and hold an exclusive flock on watch.json.lock. A failure to w
 
 import json
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,14 +18,26 @@ from scripts.flow3.paths import flow_home, watch_file
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
-__all__ = ["touch", "read_entry", "verdict", "wait_flow", "heartbeat", "render"]
+__all__ = ["touch", "read_entry", "verdict", "wait_flow", "heartbeat", "render", "LAUNCH_FILE"]
 
-LOCK_WAIT_SECS = 1.0
+# touch() gives up on the watch lock after this many seconds, so a driver event never blocks long on it.
+LOCK_WAIT_SECS = 1.0  # caps how long a driver event can block on watch.json
 LOCK_RETRY_SECS = 0.02
 
+# Entries older than this are dropped on the next touch, so watch.json does not grow with every flow ever run.
+WATCH_PRUNE_SECS = 30 * 86400  # 30 days; a finished flow keeps its entry until then, since wait needs 'moved'
+
+# wait_flow gives up after this long and prints 'running'. Kept under the 600000 ms Bash tool timeout that
+# commands/flow3.md uses for the wait loop, so the call returns before the tool kills it.
 WAIT_TIMEOUT_SECS = 540.0
+# A verdict is ignored until the watch entry moves or this many seconds pass, so a stale stopped or waiting
+# state from before a resume is not reported as the answer.
 WAIT_GRACE_SECS = 30.0
-WAIT_POLL_SECS = 5.0
+WAIT_POLL_SECS = 5.0  # seconds between polls while waiting
+
+# Written by the detach launcher (`{"pid", "ts"}`) so verdict can see a driver that is starting but has not
+# yet taken the run lock.
+LAUNCH_FILE = ".launch.json"
 
 
 def _now_iso() -> str:
@@ -41,8 +54,46 @@ def _dump(doc: Dict[str, Any]) -> str:
     return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
 
+def _say(line: str) -> None:
+    """One line on stderr. A detached driver's stderr lands in its driver.log. Never raises."""
+    try:
+        print(line, file=sys.stderr)
+    except Exception:
+        pass
+
+
+def _load_for_write(path: Path) -> Dict[str, Any]:
+    """The map to add to. A file that exists but does not parse is moved aside, not erased."""
+    doc = read_json_object(path)
+    if doc is not None:
+        return doc
+    if path.is_file():
+        path.replace(path.with_name("watch.json.corrupt"))  # replaces any older one
+        _say("flow3: watch.json was corrupt; moved it to watch.json.corrupt and started a new one")
+    return {}
+
+
+def _pruned(doc: Dict[str, Any], keep: str) -> Dict[str, Any]:
+    """Drop entries other than keep whose ts is older than WATCH_PRUNE_SECS."""
+    now = datetime.now(timezone.utc)
+    out: Dict[str, Any] = {}
+    for key, value in doc.items():
+        ts = _parse_ts(value.get("ts")) if isinstance(value, dict) else None
+        if key != keep and ts is not None and (now - ts).total_seconds() > WATCH_PRUNE_SECS:
+            continue
+        out[key] = value
+    return out
+
+
 def touch(repo: str, name: str, issue: int, kind: str, stage: str, status: str) -> None:
-    """Record that the flow repo/name just produced an event. Never raises."""
+    """
+    Record that the flow repo/name just produced an event. Never raises.
+
+    Updates are best-effort: a dropped touch is made up by the next event, and wait_flow falls back on grace.
+    A dropped touch prints one stderr line saying why.
+    """
+    key = "%s/%s" % (repo, name)
+    reason = ""
     try:
         lock_path = flow_home() / "watch.json.lock"
         deadline = time.monotonic() + LOCK_WAIT_SECS
@@ -50,8 +101,8 @@ def touch(repo: str, name: str, issue: int, kind: str, stage: str, status: str) 
             try:
                 with nonblocking_flock(lock_path):
                     path = watch_file()
-                    doc = _read_map(path)
-                    doc["%s/%s" % (repo, name)] = {
+                    doc = _pruned(_load_for_write(path), key)
+                    doc[key] = {
                         "ts": _now_iso(),
                         "issue": issue,
                         "kind": kind,
@@ -63,10 +114,12 @@ def touch(repo: str, name: str, issue: int, kind: str, stage: str, status: str) 
                 return
             except LockHeld:
                 if time.monotonic() >= deadline:
-                    return
+                    reason = "watch lock held for more than %.1fs" % LOCK_WAIT_SECS
+                    break
                 time.sleep(LOCK_RETRY_SECS)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - a watch failure never reaches the flow
+        reason = "%s: %s" % (type(exc).__name__, exc)
+    _say("flow3: watch.json update dropped for %s (%s)" % (key, reason))
 
 
 def read_entry(repo: str, name: str) -> Optional[Dict[str, Any]]:
@@ -86,11 +139,34 @@ def _repo_name(flow: FlowDir) -> str:
     return str(flow.get("repo") or "")
 
 
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False
+    return True
+
+
+def _launch_pending(flow: FlowDir) -> bool:
+    """True when a detached driver was launched recently and its process is still alive, so it may not have taken the lock yet."""
+    doc = read_json_object(flow.path / LAUNCH_FILE) or {}
+    pid, ts = doc.get("pid"), doc.get("ts")
+    if not isinstance(pid, int) or pid <= 0 or not isinstance(ts, (int, float)):
+        return False
+    if not 0 <= time.time() - ts <= WAIT_TIMEOUT_SECS:
+        return False
+    return _pid_alive(pid)
+
+
 def verdict(flow: FlowDir) -> str:
     """'' while a live process holds the run lock; else what the flow needs: stopped, waiting, merge-gate, done or died."""
-    if inbox.is_running(flow):
+    if inbox.is_running(flow) or _launch_pending(flow):
         return ""
     status = flow.flow_state().status
+    if inbox.is_running(flow):  # the driver may have taken the lock while the status was being read
+        return ""
     if status == "stopped":
         return "stopped"
     if status == "merge_gate":
@@ -154,18 +230,25 @@ def render(flow: FlowDir, what: str) -> str:
     """The screen to show the human for a wait verdict."""
     if what == "stopped":
         return record.stop_screen(flow)
+    repo, issue = _repo_name(flow), flow.get("issue")
     if what == "waiting":
         batch = questions.open_batch(flow)
         body = questions.render_md(batch) if batch else ""
-        return "%s\nAnswer with: python3 -m scripts.flow3 answer %s   (your words on stdin)\n" % (
-            body, flow.get("issue"))
+        return "%s\nAnswer with: python3 -m scripts.flow3 answer %s --repo %s   (your words on stdin)\n" % (
+            body, issue, repo)
     if what == "merge-gate":
-        return ("%s: ready to merge. Run `python3 -m scripts.flow3 gate %s`, then `python3 -m scripts.flow3 merge %s "
-                "--merge|--send-back NOTES|--stop`.\n" % (flow.name, flow.get("issue"), flow.get("issue")))
+        return ("%s: ready to merge. Run `python3 -m scripts.flow3 gate %s --repo %s`, then `python3 -m scripts.flow3 "
+                "merge %s --repo %s --merge|--send-back NOTES|--stop`.\n" % (flow.name, issue, repo, issue, repo))
     if what == "done":
         return "%s: merged and done.\n" % flow.name
     if what == "died":
-        return ("%s: no live driver process and nothing waiting on you. Log: %s. Resume with: "
-                "python3 -m scripts.flow3 resume %s %s\n" % (
-                    flow.name, flow.path / "driver.log", flow.get("repo"), flow.get("issue")))
+        state = flow.flow_state()
+        if state.status == "waiting_human":
+            head = ("%s: your answers are saved but no driver picked them up (stage %s, status %s)"
+                    % (flow.name, state.stage, state.status))
+        else:
+            head = ("%s: the driver is gone (last stage %s, status %s) and the flow did not finish"
+                    % (flow.name, state.stage, state.status))
+        return ("%s. Resume with `%s resume %s %s --detach`. Last log lines: %s\n"
+                % (head, inbox.DRIVER, repo, issue, flow.path / "driver.log"))
     return heartbeat(flow) + "\n"

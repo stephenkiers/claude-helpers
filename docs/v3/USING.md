@@ -59,7 +59,7 @@ scripts.flow3 tests-command '*.rs' 'cd crate && cargo test -- {names}' --repo-ro
 keeps a one-command `check.tests` as the `*` entry, leaves the rest of the file alone and keeps an existing doctor
 pass. When the flow.yaml is a committed `.claude/flow.yaml` in the repo, `tests-command` edits it in place and leaves
 the working tree dirty; commit the change. When a ticket plans a spec test file that no pattern matches, the flow
-stops before any test is written and prints that command with the pattern filled in; save the command and resume. `tests-command` then runs only the saved command, once, on a clean base, and exits 1 if that fails; the command stays saved either way. `--no-check` skips that run. It never runs the full check. With
+stops before any test is written and prints that command with the pattern filled in; save the command and resume. `tests-command` then runs the repo's install command (if set) and then the saved tests command, once, on a clean base, with no spec files filled in; it never runs `check.fast` or `check.full`. It exits 1 if that fails. A pass shows only that the command starts and the base is green; it does not prove the command selects your spec tests. The command stays saved either way. `--no-check` skips that run. It never runs the full check. With
 the one-command form the driver cannot make that comparison, so a ticket in a second language is only caught later,
 when the judge reports that the tests could not be run. Known limits: a name filter that matches no test still exits
 green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the
@@ -197,10 +197,12 @@ wait <issue> [--timeout SECONDS] [--grace SECONDS] [--json] [--repo-root <projec
 the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue>`) continues a flow that was
 interrupted. A flow holds a lock, so two drivers never run the same flow.
 
-`wait` blocks until the flow stops moving and prints `FLOW <verdict>` as its first line: `stopped`, `waiting`
-(a question or direction is needed), `merge-gate`, `done`, or `died` (the driver is gone without finishing). The
-driver keeps `<flow home>/watch.json`, the last activity time of every flow, and `wait` reads it to tell a live
-driver from a dead one.
+`wait` blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate,
+done or died), or until the timeout passes, when it prints `FLOW running`. It prints `FLOW <verdict>` as its first
+line: `stopped`, `waiting` (a question or direction is needed), `merge-gate`, `done`, `died` (the driver is gone
+without finishing), or `running` (the timeout passed and the flow is still moving; a heartbeat line follows). `wait`
+exits 0 for every verdict, so callers must read the first line. The driver keeps `<flow home>/watch.json`, the last
+activity time of every flow, and `wait` reads it to tell a live driver from a dead one.
 
 When more than one repo has the same issue number, add `--repo <name>`.
 
