@@ -146,7 +146,6 @@ export function Board() {
     return () => clearInterval(t);
   }, []);
 
-  const [repo, setRepo] = useState("");
   const [epic, setEpic] = useState("");
   const [priority, setPriority] = useState("");
   const [needsMe, setNeedsMe] = useState(false);
@@ -192,10 +191,11 @@ export function Board() {
 
   if (!snap) return <p className="text-slate-500">Loading board...</p>;
 
+  const hiddenRepo = (r: string) => snap.view?.repos?.[r]?.shown === false;
   const epics = [...new Set(all.map((i) => i.epic).filter((e) => e !== null))];
   const visible = all.filter(
     (i) =>
-      (repo === "" || i.repo === repo) &&
+      !hiddenRepo(i.repo) &&
       (epic === "" || i.epic === epic) &&
       (priority === "" || i.priority === priority) &&
       (!needsMe || (i.status !== null && NEEDS_ME.has(i.status))),
@@ -212,7 +212,7 @@ export function Board() {
   );
   const open = all.find((i) => i.key === selected) ?? null;
   const unreadable = unreadableRows(snap).filter(
-    (r) => repo === "" || r.repo === repo,
+    (r) => !hiddenRepo(r.repo),
   );
   const isPending = (i: BoardItem) => {
     const c = chosen[i.key];
@@ -222,13 +222,6 @@ export function Board() {
   return (
     <div className="space-y-3">
       <div data-testid="filters" className="flex flex-wrap items-center gap-3">
-        <Select
-          label="Repo"
-          value={repo}
-          onChange={setRepo}
-          options={snap.repos}
-          all="All"
-        />
         <Select
           label="Epic"
           value={epic}

@@ -41,8 +41,7 @@
 //     - a <select> labelled "Priority" (options urgent, high, normal, low). Choosing a value POSTs
 //       /api/command {repo, kind: "set_priority", payload: {issue, priority}} via api.postCommand.
 //
-//   Filters live in data-testid="filters": <select> labelled "Repo" (value "" = all, else the repo name),
-//     "Epic" (value "" = all, else the epic), "Priority" (value "" = all, else a priority), a checkbox labelled
+//   Filters live in data-testid="filters": "Epic" (value "" = all, else the epic), "Priority" (value "" = all, else a priority), a checkbox labelled
 //     "Needs me only" (keeps status "waiting_human", "merge_gate" or "stopped"), and a <select> labelled "Order" with values
 //     "priority" (default: urgent, high, normal, low, ties by arrival) and "arrival" (oldest first by the
 //     flow's `created`, a ticket's `added`).
@@ -362,7 +361,19 @@ test("no collapsed count is shown when no done card is old", async () => {
   expect(screen.queryByTestId("done-collapsed")).toBeNull();
 });
 
-test("filters narrow the board by repo, epic, priority and needs-me", async () => {
+test("a repo hidden in the repo bar is left off the board", async () => {
+  const s = snap({
+    alpha: [flow({ issue: 1 })],
+    beta: [flow({ repo: "beta", issue: 3 })],
+  });
+  s.view = { repos: { beta: { shown: false } } };
+  await show(s);
+  expect(
+    screen.queryAllByTestId(/^card-/).map((e) => e.dataset.testid),
+  ).toEqual(["card-alpha-1"]);
+});
+
+test("filters narrow the board by epic, priority and needs-me", async () => {
   await show(
     snap({
       alpha: [
@@ -397,14 +408,7 @@ test("filters narrow the board by repo, epic, priority and needs-me", async () =
   expect(all()).toBe(4);
   const f = within(screen.getByTestId("filters"));
 
-  fireEvent.change(f.getByLabelText("Repo"), { target: { value: "beta" } });
-  expect(
-    screen
-      .queryAllByTestId(/^card-/)
-      .map((e) => e.dataset.testid)
-      .sort(),
-  ).toEqual(["card-beta-3", "card-beta-4"]);
-  fireEvent.change(f.getByLabelText("Repo"), { target: { value: "" } });
+  expect(f.queryByLabelText("Repo")).toBeNull();
 
   fireEvent.change(f.getByLabelText("Epic"), { target: { value: "e1" } });
   expect(

@@ -89,7 +89,7 @@ test("a repo whose orchestrator is down or failing says so on its chip", () => {
       beta: { alive: true, last_tick: null, last_error: "tick blew up" },
     },
   });
-  expect(screen.getByText("orchestrator not running")).toBeInTheDocument();
+  expect(screen.getByText(/orchestrator not running\. See the notice/)).toBeInTheDocument();
   expect(
     screen.getByText(/orchestrator error: tick blew up/),
   ).toBeInTheDocument();
