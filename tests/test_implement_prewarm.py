@@ -8,7 +8,9 @@ compute/resolve parity, ledger-free side effects, atomic writes and payload cont
 Run with: python3 tests/test_implement_prewarm.py
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -200,6 +202,32 @@ def t3(env):
     del nokey["key_sha"]
     cases["nokey"] = json.dumps(nokey)
     cases["short"] = json.dumps({**base, "key_sha": env.head[:7]})
+
+    def mutate(edit):
+        doc = json.loads(json.dumps(base))
+        edit(doc)
+        return json.dumps(doc)
+
+    shape_edits = {
+        "changed-not-list": lambda d: d["payload"]["round_sizing"].update(changed_paths="src/app.py"),
+        "changed-non-str-item": lambda d: d["payload"]["round_sizing"].update(changed_paths=[1]),
+        "test-not-list": lambda d: d["payload"]["round_sizing"].update(test_paths=None),
+        "nontest-not-list": lambda d: d["payload"]["round_sizing"].update(non_test_paths=[1]),
+        "round2-not-bool": lambda d: d["payload"]["round_sizing"].update(round2_tests_required="yes"),
+        "round2-int": lambda d: d["payload"]["round_sizing"].update(round2_tests_required=0),
+        "forced-partial": lambda d: d["payload"]["round_sizing"].update(forced_class="partial"),
+        "forced-missing": lambda d: d["payload"]["round_sizing"].pop("forced_class"),
+        "sizing-not-dict": lambda d: d["payload"].update(round_sizing=[]),
+        "no-round-sizing": lambda d: d["payload"].pop("round_sizing"),
+        "no-planned-paths": lambda d: d["payload"].pop("planned_paths"),
+        "planned-not-list": lambda d: d["payload"].update(planned_paths="src/app.py"),
+        "run-key-not-str": lambda d: d.update(run_key=5),
+        "start-sha-not-str": lambda d: d.update(start_sha=None),
+        "plan-hash-not-str": lambda d: d.update(plan_sha256=["x"]),
+        "units-hash-not-str": lambda d: d.update(units_sha256=7),
+    }
+    for label, edit in shape_edits.items():
+        cases[label] = mutate(edit)
     for label, content in cases.items():
         expected = "miss-absent" if content is None else "miss-invalid"
         if content is None:
@@ -327,6 +355,60 @@ def t8_uncommitted(env):
     assert dirty == clean
 
 
+# T9: resolve exits 2 on an invalid --start-sha and prints nothing to stdout
+def t9_bad_start_sha(env):
+    r = env.cli("resolve", start="abc123")
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert r.stdout == "", r.stdout
+    assert "invalid --start-sha" in r.stderr, r.stderr
+
+
+# T10: a failed outcome-file write exits 2 with empty stdout
+def t10_outcome_write_fails(env):
+    mod = load_module()
+
+    def boom(scratch, line):
+        raise OSError("disk full")
+
+    mod._write_outcome = boom
+    argv = ["implement-prewarm.py", "resolve",
+            "--repo", str(env.repo), "--scratch", str(env.scratch),
+            "--run-key", env.run_key, "--start-sha", env.start,
+            "--plan", str(env.plan), "--units-json", str(env.units),
+            "--post-gate-sha", env.head]
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = mod.main(argv)
+    assert rc == 2, (rc, err.getvalue())
+    assert out.getvalue() == "", out.getvalue()
+    assert "failed to write outcome file" in err.getvalue(), err.getvalue()
+
+
+# T11: compute_payload rejects a start_sha that is not a full 40-hex SHA
+def t11_compute_payload_rejects_short_start(env):
+    mod = load_module()
+    try:
+        mod.compute_payload(env.repo, env.head[:7], env.head, env.plan)
+    except ValueError as e:
+        assert "40-hex" in str(e), str(e)
+    else:
+        raise AssertionError("compute_payload accepted a short start_sha")
+
+
+# T12: awkward filenames (space, newline, quote) survive the -z diff parsing intact
+def t12_awkward_filenames(env):
+    before = env.head
+    names = ["src/sp ace.py", "src/nl\nline.py", 'src/q"uote.py']
+    for name in names:
+        (env.repo / name).write_text("Z = 1\n")
+    git(env.repo, "add", "-A")
+    git(env.repo, "commit", "-q", "-m", "awkward")
+    after = git(env.repo, "rev-parse", "HEAD")
+    sizing = env.compute(start=before, key_sha=after)["payload"]["round_sizing"]
+    assert sizing["changed_paths"] == sorted(names), sizing["changed_paths"]
+    assert sizing["non_test_paths"] == sorted(names), sizing["non_test_paths"]
+
+
 run_case("T1 SHA match reuses the stored payload", t1)
 run_case("T2 SHA mismatch recomputes without error", t2)
 run_case("T3 absent/invalid files recompute and exit 0", t3)
@@ -338,5 +420,9 @@ run_case("T8 Tests section forces class full", t8_tests_section)
 run_case("T8 empty diff forces full and uses Targets", t8_empty_diff)
 run_case("T8 changed files split into test and non-test", t8_split_paths)
 run_case("T8 uncommitted edits do not affect payload", t8_uncommitted)
+run_case("T9 resolve exits 2 on invalid --start-sha with empty stdout", t9_bad_start_sha)
+run_case("T10 failed outcome write exits 2 with empty stdout", t10_outcome_write_fails)
+run_case("T11 compute_payload rejects non-full start_sha", t11_compute_payload_rejects_short_start)
+run_case("T12 awkward filenames stay intact in changed_paths", t12_awkward_filenames)
 
 h.summarize_and_exit()
