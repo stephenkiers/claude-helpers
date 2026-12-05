@@ -339,7 +339,7 @@ def _limit_wait(result: CallResult, attempt: int) -> float:
 def call(ctx: Ctx, spec: CallSpec) -> CallResult:
     """
     One model call with its heal budget: wait out a limit, retry a transient failure once fresh, resume
-    once on a schema mismatch. Raises FlowStop, or Shortfall for an implementer that ran out of turns.
+    once on a schema mismatch. Raises FlowStop, or Shortfall when a writing call stops at its turn cap.
     """
     spent = {"turns": 0, "cost_usd": 0.0}
     try:

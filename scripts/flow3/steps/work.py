@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from scripts.flow3 import config, gitops, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3 import plan_interfaces
+from scripts.flow3.state import FlowDir
 from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
 # Tools a worker that edits files may use. Reads and edits only: the driver runs the check itself.
@@ -32,11 +33,24 @@ def protected_paths(ctx: Ctx) -> List[str]:
     the fix stage). A path from the repo's flow.yaml is never released.
     """
     out: List[str] = list(ctx.cfg.protected_paths)
-    released = {str(x) for x in ctx.flow.data("fix_progress").get("released") or []}
+    released = set(released_paths(ctx.flow))
     for path in ctx.flow.get("protected") or []:
         if str(path) not in out and str(path) not in released:
             out.append(str(path))
     return out
+
+
+def released_paths(flow: FlowDir) -> List[str]:
+    """The spec test files the human released for the fix unit now running. Owned here, so no other stage
+    reads the fix stage's record by its key."""
+    return [str(x) for x in (flow.data("fix_progress").get("released") or [])]
+
+
+def set_released(flow: FlowDir, paths: Sequence[str]) -> None:
+    """Record the released spec test files (an empty list ends the release). The fix stage is the only writer."""
+    progress = dict(flow.data("fix_progress"))
+    progress["released"] = [str(p) for p in paths]
+    flow.set_data("fix_progress", progress)
 
 
 def list_text(items: Sequence[Any], empty: str = "(none)") -> str:
@@ -115,7 +129,8 @@ def tests_command_hint(files: Sequence[str], repo_root: Path) -> List[str]:
     kinds = sorted({("*" + PurePosixPath(f).suffix if PurePosixPath(f).suffix else f) for f in files})
     out: List[str] = []
     for kind in kinds:
-        out.append("flow3 tests-command %s '<command>' --repo-root %s" % (shlex.quote(kind), shlex.quote(str(repo_root))))
+        out.append("%s tests-command %s '<command>' --repo-root %s"
+                   % (repoconfig.DRIVER, shlex.quote(kind), shlex.quote(str(repo_root))))
     return out
 
 
@@ -220,7 +235,7 @@ def check_spec_tests(ctx: Ctx, fixer_allowed: Sequence[str]) -> Optional[CheckRu
     beside its fast check). This is what lets `check.fast` be a cheap lint and type check: the tests
     written for the ticket still run after every fix, and the whole suite runs once, at the merge gate.
 
-    Returns None when the flow has no spec tests or the repo sets no `check.tests`. A red gets one
+    Returns None when the flow has no spec tests or the repo sets no `check.tests` (either form). A red gets one
     fixer round (spec tests stay protected) and one more run. A fixer that reports it is blocked leaves
     the red run as the result, as the fast check does.
 
@@ -228,7 +243,8 @@ def check_spec_tests(ctx: Ctx, fixer_allowed: Sequence[str]) -> Optional[CheckRu
         FlowStop: class `check`, when the spec tests are still red after the fixer round.
     """
     files = [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
-    if not files or not ctx.cfg.check_tests:
+    # has_tests covers both forms of check.tests (one command, or the per-pattern mapping).
+    if not files or not repoconfig.has_tests(ctx.cfg):
         return None
     run = run_spec_tests(ctx, files)
     if run.ok:
