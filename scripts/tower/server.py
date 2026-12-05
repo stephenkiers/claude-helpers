@@ -257,7 +257,7 @@ class TowerApp:
     def _api(self, method: str, path: str, query: Dict[str, List[str]], body: bytes) -> Response:
         gets: Dict[str, Callable[[Dict[str, List[str]]], Any]] = {
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
-            "/api/receipt": self._receipt, "/api/disk": self._disk, "/api/command": self._command_status}
+            "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk, "/api/command": self._command_status}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {"/api/command": self._command, "/api/view": self._view,
                                                       "/api/orchestrator": self._orchestrator}
         if method == "GET" and path in gets:
@@ -396,6 +396,29 @@ class TowerApp:
     def _timeline(self, query: Dict[str, List[str]]) -> Any:
         repo = self._repo(self._param(query, "repo"))
         return timeline.history(repo, self._param(query, "flow"))
+
+    def _flow(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        name = self._param(query, "flow")
+        try:
+            detail = reader.flow_detail(repo, name)
+        except reader.FlowDetailError as exc:
+            raise ApiError(exc.status, exc.message) from None
+        now = datetime.now(timezone.utc)
+        rows = [t for t in tickets.load(repo) if isinstance(t, dict) and t.get("issue") == detail["issue"]]
+        ticket = rows[0] if rows else {}
+        detail["priority"] = ticket.get("priority") or "normal"
+        detail["epic"] = ticket.get("epic")
+        detail["in_state_secs"] = round(timeline.in_state_secs(repo, detail, now), 1)
+        detail["head"] = self._head_of(repo, name, {repo: [detail]}, {})
+        return detail
+
+    def _flow_log(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        try:
+            return reader.flow_check_log(repo, self._param(query, "flow"), self._param(query, "name"))
+        except reader.FlowDetailError as exc:
+            raise ApiError(exc.status, exc.message) from None
 
     def _receipt(self, query: Dict[str, List[str]]) -> Any:
         repo = self._repo(self._param(query, "repo"))
