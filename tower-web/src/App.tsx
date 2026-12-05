@@ -22,6 +22,8 @@ import {
   setRepoShown,
 } from "./api";
 import { RepoChips } from "./components/RepoChips";
+import { SlowNotice } from "./components/SlowNotice";
+import { TimingsFooter } from "./components/TimingsFooter";
 import {
   createNotifier,
   notificationPermission,
@@ -89,6 +91,7 @@ function Layout() {
           DRY RUN: commands are recorded but nothing is executed
         </div>
       )}
+      <SlowNotice timings={data?.timings} />
       <div data-testid="top-bar" className="flex items-start gap-3">
         <Link
           to="/orchestrators"
@@ -171,6 +174,7 @@ function Layout() {
         {snap.isError && <p className="text-red-700">{snap.error.message}</p>}
         <Outlet />
       </div>
+      <TimingsFooter timings={data?.timings} />
     </div>
   );
 }
