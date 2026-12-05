@@ -22,6 +22,7 @@ TMP = Path(tempfile.mkdtemp(prefix="tower-server-extra-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["HOME"] = str(TMP / "userhome")
+os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "claude-helpers")  # run_all.py sets its own; pin it here
 for sub in ("userhome", "flow3", "tower"):
     (TMP / sub).mkdir()
 
@@ -602,7 +603,7 @@ h.test_result("Snapshot.view keeps gamma's entry, without the colour (indexed di
               "%s %r" % (s, snap_data.get("view")))
 
 # A valid stored colour and a github flow.yaml reach repo_meta (L25)
-CONFIG_HOME = TMP / "claude-helpers"  # config_home(): beside $FLOW3_HOME
+CONFIG_HOME = Path(os.environ["FLOW3_CONFIG_HOME"])  # pinned at the top of this file
 CONFIG_HOME.mkdir(exist_ok=True)
 (CONFIG_HOME / "acme.alpha.flow.yaml").write_text('base: "main"\nprovider: "github"\n')
 (CONFIG_HOME / "repos.beta.flow.yaml").write_text('base: "main"\nprovider: "local"\n')
