@@ -122,7 +122,7 @@ class Fixture:
         return ok
 
     def worktree_listed(self):
-        return "optimistic" in git(self.main, "worktree", "list", "--porcelain")
+        return "/optimistic/wt" in git(self.main, "worktree", "list", "--porcelain")
 
     def clean(self):
         """No pinned directory and no pinned entry in git worktree list."""
@@ -212,7 +212,7 @@ h.test_result("start: second start in the same scratch dir kills the first run's
               ok1 and ok2 and first is not None and second != first and group_gone(first),
               "first=%r second=%r" % (first, second))
 h.test_result("start: only the new run's pinned worktree remains",
-              f.wt.exists() and git(f.main, "worktree", "list", "--porcelain").count("optimistic") == 1)
+              f.wt.exists() and git(f.main, "worktree", "list", "--porcelain").count("/optimistic/wt") == 1)
 f.cancel()
 
 # ---- T9: contend ----
