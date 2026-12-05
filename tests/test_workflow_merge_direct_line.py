@@ -172,6 +172,49 @@ def _t19b() -> None:
     assert line_is_free(merge_line.state_dir_for(repo))
 
 
+def _refused_by_behind_base(repo: Path, fetch_err: Any, is_ancestor: Any) -> Tuple[Any, Any, Any]:
+    """Run apply_merge with the fetch and ancestry seams patched; return (result, gate, gh) mocks."""
+    with mock.patch("scripts.workflow.merge._fetch_base", return_value=fetch_err), \
+            mock.patch("scripts.workflow.git.is_ancestor", **is_ancestor), \
+            mock.patch("scripts.workflow.merge._run_merge_gate_checks", return_value=(True, True, None)) as gate, \
+            mock.patch("scripts.workflow.git.run_gh_command") as gh:
+        result, _err = apply_merge(plan_json(repo))
+    return result, gate, gh
+
+
+@case("T19 a failed base fetch is refused with the could-not-fetch message and no check runs")
+def _t19c() -> None:
+    repo = make_repo()
+    result, gate, gh = _refused_by_behind_base(repo, "network down", {"return_value": True})
+    assert not result.success
+    assert "could not fetch origin/main" in str(result.error), result.error
+    assert "behind" not in str(result.error).lower(), result.error
+    assert gate.call_count == 0 and gh.call_count == 0
+    assert line_is_free(merge_line.state_dir_for(repo))
+
+
+@case("T19 an ancestry compare error is refused with the could-not-compare message and no check runs")
+def _t19d() -> None:
+    repo = make_repo()
+    result, gate, gh = _refused_by_behind_base(repo, None, {"side_effect": RuntimeError("boom")})
+    assert not result.success
+    assert "could not compare HEAD with origin/main" in str(result.error), result.error
+    assert "boom" in str(result.error), result.error
+    assert gate.call_count == 0 and gh.call_count == 0
+    assert line_is_free(merge_line.state_dir_for(repo))
+
+
+@case("T19 a branch that is not based on origin/<base> is refused with the behind message and no check runs")
+def _t19e() -> None:
+    repo = make_repo()
+    result, gate, gh = _refused_by_behind_base(repo, None, {"return_value": False})
+    assert not result.success
+    assert "branch is behind origin/main" in str(result.error), result.error
+    assert "could not" not in str(result.error).lower(), result.error
+    assert gate.call_count == 0 and gh.call_count == 0
+    assert line_is_free(merge_line.state_dir_for(repo))
+
+
 # -- T20 -------------------------------------------------------------------------------------------
 
 @case("T20 happy path: one gate-priority check under the line, head-pinned squash merge, line freed")
