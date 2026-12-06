@@ -383,4 +383,65 @@ h.test_result("data.merge keeps the warnings and merged is true",
 h.test_result("the merge itself landed", "x.txt" in b.main_files())
 
 heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
+
+# -- Consensus tests (#693) --
+# Test 33: merge gate screen lists each consensus answer under "Decided by the panel"
+# with an overrule command naming the issue, the question id and the other option ids
+
+# This test verifies that:
+# - The merge gate screen includes "Decided by the panel" section for consensus rows
+# - Consensus answers are not dropped by the source filter
+# - Consensus answers are not repeated under "Decisions made without you"
+# - The overrule command is formatted correctly
+
+from scripts.flow3 import record  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
+
+b_consensus = Box("g-consensus")
+# Record a consensus answer through the real decision writer
+card_consensus = {"id": "q_consensus", "decision": "Should we use consensus?", "kind": "architecture",
+                  "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]}
+record.write_decision(b_consensus.flow, card_consensus,
+                      Answer(question_id="q_consensus", option_id="yes", text="Yes", source="consensus",
+                             reason="Panel agrees 3/3", consensus_experts=("alice", "bob", "carol")), "plan")
+
+screen_text = mergegate.screen(b_consensus.ctx)
+panel_part, _, generic_part = screen_text.partition("Decisions made without you")
+h.test_result("Test 33: merge gate lists consensus answer under 'Decided by the panel'",
+              "Decided by the panel" in panel_part and "q_consensus" in panel_part
+              and "alice, bob, carol" in panel_part, screen_text)
+h.test_result("Test 33: the overrule command names the issue, the question id and the other option ids",
+              "overrule %s q_consensus no " % b_consensus.flow.get("issue") in panel_part, screen_text)
+h.test_result("Test 33: consensus answer not repeated in 'Decisions made without you'",
+              "q_consensus" not in generic_part, screen_text)
+
+# Test 33b: an overruled panel answer is not listed as standing, and the section count drops with it
+from scripts.flow3 import panel_decided, principles  # noqa: E402
+
+card_over = {"id": "q_over", "decision": "Overrule me?", "kind": "architecture",
+             "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]}
+record.write_decision(b_consensus.flow, card_over,
+                      Answer(question_id="q_over", option_id="yes", text="Yes", source="consensus",
+                             reason="Panel agrees 3/3", consensus_experts=("alice", "bob", "carol")), "plan")
+h.test_result("Test 33b: before the overrule both panel answers are listed",
+              "Decided by the panel (2)" in mergegate.screen(b_consensus.ctx), mergegate.screen(b_consensus.ctx))
+principles.mark_overruled(b_consensus.ctx.repo, b_consensus.flow.name, "q_over", "no", "Need a different approach")
+screen_over = mergegate.screen(b_consensus.ctx)
+panel_over = screen_over.partition("Decisions made without you")[0]
+h.test_result("Test 33b: the overruled answer is gone from 'Decided by the panel' and the count is 1",
+              "Decided by the panel (1)" in panel_over and "q_over" not in panel_over
+              and "q_consensus" in panel_over, screen_over)
+
+# Test 33c: when the decision log cannot be read, the gate says so instead of silently listing every answer
+_real_overruled_ids = panel_decided.overruled_ids
+panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read, so overrules "
+                                                       "are not reflected here: boom")
+try:
+    screen_err = mergegate.screen(b_consensus.ctx)
+finally:
+    panel_decided.overruled_ids = _real_overruled_ids
+h.test_result("Test 33c: the gate shows the read-error note in the panel section",
+              "Note: the decision log could not be read" in screen_err.partition("Decisions made without you")[0],
+              screen_err)
+
 h.summarize_and_exit()

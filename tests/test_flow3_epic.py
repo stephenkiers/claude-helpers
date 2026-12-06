@@ -973,4 +973,55 @@ h.test_result("mark_epic_checked returns at once and marks nothing while the bat
 questions.mark_epic_checked(flow_k, 7)
 h.test_result("with the lock free it marks the open cards", open_cards(repo_k, 1)[0].get("epic_checked") == 7, "")
 
+# -- Consensus tests (#693) --
+# Test 34: epic board's output data and rendered text include "DECIDED BY THE PANEL" section
+# with consensus rows, overrule line, and overruled rows are not listed
+
+from scripts.flow3 import principles  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
+
+proj_cons, repo_cons, fid_cons = _fresh_epic("epic-consensus", "1")
+script([])
+call(["run", "1", "--repo-root", str(proj_cons), "--title", "Wall 1"])
+flow_cons = FlowDir.find(repo_cons, 1)
+# Two answers decided by the panel, written through the real decision writer
+for qid_c in ("q_cons", "q_over"):
+    card_c = {"id": qid_c, "decision": "Use consensus for %s?" % qid_c, "kind": "architecture",
+              "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]}
+    record.write_decision(flow_cons, card_c, Answer(question_id=qid_c, option_id="yes", text="Yes",
+                                                    source="consensus", reason="Panel agrees 3/3",
+                                                    consensus_experts=("alice", "bob", "carol")), "plan")
+# The human overrules one of them
+principles.mark_overruled(repo_cons, flow_cons.name, "q_over", "no", "Need a different approach")
+
+# Load the fleet and get the board data
+board_data = epic.board(fleet.load_fleet(fid_cons))
+h.test_result("Test 34: epic board data includes panel_decided key",
+              "panel_decided" in board_data, str(board_data.keys()))
+h.test_result("Test 34: panel_decided lists the consensus row that was not overruled",
+              [row.get("question_id") for row in board_data.get("panel_decided", [])] == ["q_cons"],
+              str(board_data.get("panel_decided", [])))
+
+# Check that the rendered output includes the section
+rendered = epic.render(board_data)
+h.test_result("Test 34: rendered board includes 'DECIDED BY THE PANEL' section",
+              "DECIDED BY THE PANEL" in rendered, rendered)
+h.test_result("Test 34: rendered board includes overrule command for consensus rows",
+              "overrule 1 q_cons <no>" in rendered, rendered)
+h.test_result("Test 34: the overruled consensus row is not listed on the board",
+              "q_over" not in rendered, rendered)
+
+# Test 34b: when the decision log cannot be read, the board shows a note row instead of failing open silently
+from scripts.flow3 import panel_decided  # noqa: E402
+
+_real_overruled_ids = panel_decided.overruled_ids
+panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read, so overrules "
+                                                       "are not reflected here: boom")
+try:
+    rendered_err = epic.render(epic.board(fleet.load_fleet(fid_cons)))
+finally:
+    panel_decided.overruled_ids = _real_overruled_ids
+h.test_result("Test 34b: the board shows the read-error note under DECIDED BY THE PANEL",
+              "#1 note: the decision log could not be read" in rendered_err, rendered_err)
+
 h.summarize_and_exit()

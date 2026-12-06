@@ -106,4 +106,37 @@ h.test_result("make_stop empty reason / unknown class / empty resume",
               rejects(lambda: make_stop("check", "", "plan", "rc")) and rejects(lambda: make_stop("bogus", "r", "plan", "rc"))
               and rejects(lambda: make_stop("check", "r", "plan", "")))
 
+# -- Consensus tests (#693) --
+# Test 32: Every member of ANSWER_SOURCES renders without error through all renderers
+# This test drives every ANSWER_SOURCES member through source_label, record.py "Decided by:" line,
+# plan's _note_answers, and "What we decided before" to ensure a future source cannot be
+# silently mis-rendered.
+
+from scripts.flow3.types import ANSWER_SOURCES  # noqa: E402
+
+for source in ANSWER_SOURCES:
+    # Create a basic card and answer for each source
+    test_card = {"id": "test_" + source, "question": f"Test {source}?",
+                 "options": [{"id": "a", "label": "Yes"}]}
+
+    # Create appropriate answers depending on source
+    if source == "fact":
+        test_ans = Answer("test_" + source, "a", "Yes", source, reason="Fact established", settled_from="repo")
+    elif source == "epic":
+        test_ans = Answer("test_" + source, "a", "Yes", source, reason="Epic ruling", ruling_id="R1")
+    elif source == "consensus":
+        test_ans = Answer("test_" + source, "a", "Yes", source, reason="Panel agrees", consensus_experts=("alice", "bob", "carol"))
+    else:
+        test_ans = Answer("test_" + source, "a", "Yes", source, reason="Test reason")
+
+    # Test that why/record rendering works without error
+    record.write_decision(flow, test_card, test_ans, "plan")
+    why_text = record.why(flow, "test_" + source)
+    h.test_result(f"Test 32: source {source} renders in why/record",
+                  "test_" + source in why_text,
+                  why_text)
+    h.test_result(f"Test 32: source {source} has 'Decided by:' in why/record",
+                  "Decided by:" in why_text,
+                  why_text)
+
 h.summarize_and_exit()

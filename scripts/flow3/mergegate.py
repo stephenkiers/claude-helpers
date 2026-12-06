@@ -13,9 +13,9 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import checks, config, gitops, heal, record
+from scripts.flow3 import checks, config, gitops, heal, panel_decided, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.paths import repo_dir
 from scripts.flow3.provider import BaseMoved, ProviderError
@@ -149,6 +149,21 @@ def _test_edits(ctx: Ctx) -> List[str]:
             for e in edits if isinstance(e, dict) and e.get("applied")]
 
 
+def _panel_decided(ctx: Ctx) -> Tuple[List[panel_decided.PanelDecision], List[str]]:
+    """The panel's standing answers (consensus source, overrules excluded) and the lines the gate shows for them."""
+    rows, note = panel_decided.decided(ctx.flow, ctx.repo)
+    lines: List[str] = []
+    issue, repo = ctx.flow.get("issue"), ctx.flow.get("repo") or ctx.repo
+    for r in rows:
+        lines.append("  - [%s] %s -> %s (the panel: %s). Reason: %s" % (
+            r.question_id, r.decision, r.option_id or "option", ", ".join(r.voters), r.reason or "none given"))
+        lines.append("    wrong? python3 -m scripts.flow3 overrule %s %s %s --repo %s --reason WHY"
+                     % (issue, r.question_id, "|".join(r.other_options) or "option", repo))
+    if note:
+        lines.append("  Note: %s" % note)
+    return rows, lines
+
+
 def _decisions(ctx: Ctx) -> List[str]:
     lines: List[str] = []
     for doc in record.read_decisions(ctx.flow):
@@ -190,6 +205,9 @@ def screen(ctx: Ctx) -> str:
     out += _section("Deferred, with reasons", _deferred(ctx))
     out += _section("Measurements not run", _measurements(ctx))
     out += _section("Existing tests edited without asking you", _test_edits(ctx))
+    panel_rows, panel_lines = _panel_decided(ctx)
+    if panel_lines:
+        out += _section("Decided by the panel (%d)" % len(panel_rows), panel_lines)
     out += _section("Decisions made without you (assumed, by principle, or by a checked fact)", _decisions(ctx))
     out += ["", "Cost: %.2f USD    Elapsed: %s" % (ctx.flow.total_cost(), _elapsed(ctx)), "",
             "Choose one:  merge  |  send back with notes  |  stop"]

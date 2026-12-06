@@ -198,7 +198,15 @@ The resolver handles each question in this order and records every outcome:
    "no principle decides this" and "a principle applies but this case looks like its `revisitIf`".
 4. **Detail with no principle (only at `normal`):** the step's recommended option is taken and
    recorded as `assumed`.
-5. **Everything else (`purpose`, `architecture`, `behaviour`, `risk`, or a `revisitIf` hit):** goes
+5. **Consensus (only at `questions.consensus: apply`, plan only):** when every live stance view favours one
+   option, the card carries no driver panel flag, there are at least 3 live views with Contrarian Carl included,
+   and no view criticises the option or marks it as needing human review, the panel answers the question (decision 63).
+   It never answers a `risk` or `purpose` question, a question touching a protected path, a beyond-ticket or
+   file-it question, a test-change approval, a fact proposal, or a question whose `reversible` is not explicitly
+   `true`. A question id the human overruled in this flow is never answered by the panel again; if the overrule log
+   cannot be read, the panel's agreements are shown, not applied.
+   Consensus never pre-empts must_ask, fact, driver, principle, assumed or epic.
+6. **Everything else (`purpose`, `architecture`, `behaviour`, `risk`, or a `revisitIf` hit):** goes
    to the human. `risk` questions lead with the risk.
 
 `questions.trust` in the repo config is `low` (the default) or `normal`. At `low`, steps 3 and 4 do
@@ -371,8 +379,7 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    question id and content (text plus option ids) on every synthesis batch. A question whose text or options
    change counts as a new question and may get one new round. It never runs on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
    (`MAX_EXPERTS * MAX_QUESTION_ROUNDS`). Results are saved by question id and reused on re-entry, so a
-   resumed stage does not spend the calls again. Agreement never settles a question: a unanimous question
-   goes to the resolver as before. The resolver order and decision 48 are unchanged. This follows the
+   resumed stage does not spend the calls again. Agreement settles nothing by itself; see decision 63. This follows the
    blind-first, two-pass pattern of `docs/adr/0002-blind-first-two-pass-review.md`: independent views first,
    then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
    option before and after the round; the expert's own stance word is advisory. Auditor questions are
@@ -380,8 +387,12 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    **Stance pass (opt-in, `questions.panel_stances`, decision 62).** With it on, a stance pass feeds
    `expert_views` before classification: each seated expert and Carl gives one isolated stance on every fresh
    question, then split detection runs on the live views with `recommended` as one more party, and the round
-   stays narrow (it calls only experts with a live view on a split question). Agreement still never settles a
-   question. The visibility rule extends to stance calls: the plan report has a "Stance pass" section (calls
+   stays narrow (it calls only experts with a live view on a split question). With `questions.consensus: show` (the default),
+   a card with panel agreement shows the marker "Panel agrees N/N[, K gave no stance]" but the question still goes to the human,
+   except on 1 in 8 questions (a deterministic hold-out on flow and question id), which get no marker so the trial measures
+   unanchored agreement. The marker shows on plan and review cards; only plan answers are applied.
+   With `questions.consensus: apply` (plan only), consensus answers the question and skips the card (decision 63).
+   The visibility rule extends to stance calls: the plan report has a "Stance pass" section (calls
    made and skipped, who did not answer, turns, cost), and each round writes a journal line. The prompt shows
    no recommendation, so a stance is the expert's own. An expert that gave no stance is a `no_stance` view
    (typed by `absent_reason`); `absent` stays the word for an expert who missed the rebuttal round and whose

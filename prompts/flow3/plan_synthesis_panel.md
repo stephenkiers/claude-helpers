@@ -37,8 +37,9 @@ For each question set:
 Set `open_point` when the experts still differ on something after the round. Leave it empty when they
 agree.
 
-Agreement among the experts does not settle a question. Each question still goes to the human, so do
-not present the recommendation as decided.
+Agreement among the experts settles nothing by itself. The driver decides, by a fixed rule and only
+when the repo opts in, whether a unanimous panel answers a question. Every view you give must be your
+own, independent reasoning—not the result of trying to agree with others.
 
 Keep each question's `expert_views` exactly as given. The driver overwrites them, so do not rewrite,
 merge or shorten them.

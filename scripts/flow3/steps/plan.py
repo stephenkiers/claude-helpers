@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, Optional, Set, Tuple
 
-from scripts.flow3 import comments as issue_comments, config, heal, principles, prompts, questions, record, schemas, voice
+from scripts.flow3 import comments as issue_comments, config, consensus, heal, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
@@ -471,9 +471,14 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
 def _note_answers(d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
     asked = d.get("asked") or {}
     for qid, a in answers.items():
-        who = "principle %s" % a.principle_id if a.source == "principle" else a.source
+        if a.source == "principle":
+            who = "principle %s" % a.principle_id
+        elif a.source == "consensus":
+            who = consensus.panel_label(a.consensus_experts)
+        else:
+            who = questions.source_label(a.source)
         d.setdefault("qa", []).append({"id": qid, "question": asked.get(qid, ""), "answer": a.text,
-                                       "by": who, "reason": a.reason})
+                                       "by": who, "reason": a.reason, "source": a.source})
 
 
 def _qa_text(d: Dict[str, Any]) -> str:
@@ -693,6 +698,16 @@ def _take_model_fields(ctx: Ctx, m: Dict[str, Any], r: Dict[str, Any]) -> Dict[s
 def _fingerprint(q: Dict[str, Any]) -> str:
     """What makes a question the same question across batches: its text and its options (id and label)."""
     options = sorted([str(o.get("id") or ""), str(o.get("label") or "")]
+                     for o in q.get("options") or [] if isinstance(o, dict))
+    return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
+
+
+def _stance_fingerprint(q: Dict[str, Any]) -> str:
+    """Stances are given on an option's consequence, so a changed consequence makes a saved stance stale (decision 63).
+    The fingerprint includes question text, option id/label, and option consequence. The consequence is compared with
+    its whitespace collapsed and its case folded, so a re-wording that only reflows or re-cases it keeps the stances."""
+    options = sorted([str(o.get("id") or ""), str(o.get("label") or ""),
+                      " ".join(str(o.get("consequence") or "").split()).lower()]
                      for o in q.get("options") or [] if isinstance(o, dict))
     return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
 
@@ -1083,7 +1098,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
         # The stance views are saved by question id and fingerprint; there is no panel resume for a stance round.
         for q in split_qs:
             st_views = questions.stance_views(q, rnd["answers"], rnd["failed"], [str(n) for n in d["chosen"]])
-            d["stances"]["final"][str(q.get("id"))] = {"fp": _fingerprint(q), "views": st_views}
+            d["stances"]["final"][str(q.get("id"))] = {"fp": _stance_fingerprint(q), "views": st_views}
         rnd["complete"] = True
         _save(ctx, d)
         skipped = sum(1 for r in rnd["failed"].values() if _is_skip(r))
@@ -1181,7 +1196,7 @@ def _migrate_legacy(ctx: Ctx, d: Dict[str, Any], rb: Dict[str, Any], qs: List[Di
 def _stance_saved(st: Dict[str, Any], q: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
     """The saved stance views for q, only when its text and options still match what was saved."""
     entry = (st.get("final") or {}).get(str(q.get("id")))
-    if isinstance(entry, dict) and entry.get("fp") == _fingerprint(q) and isinstance(entry.get("views"), list):
+    if isinstance(entry, dict) and entry.get("fp") == _stance_fingerprint(q) and isinstance(entry.get("views"), list):
         return [v for v in entry["views"] if isinstance(v, dict)]
     return None
 
@@ -1199,8 +1214,15 @@ def _stance_pass(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dic
     if pending is not None:
         _run_round(ctx, d, pending, qs, inp, "stances")
         st = d.get("stances")
-    wanted = [q for q in qs if seen.get(str(q.get("id"))) != _fingerprint(q)
-              and (st is None or _stance_saved(st, q) is None)]
+    # A question is asked for stances when it is fresh this batch, or when it already had stances saved that a
+    # changed consequence made stale (its rebuttal fingerprint ignores consequence, so `seen` alone would skip it).
+    wanted = [q for q in qs if (st is None or _stance_saved(st, q) is None)
+              and (seen.get(str(q.get("id"))) != _fingerprint(q)
+                   or (isinstance(st, dict) and str(q.get("id")) in (st.get("final") or {})))]
+    restale = [str(q.get("id")) for q in wanted if seen.get(str(q.get("id"))) == _fingerprint(q)]
+    if restale:
+        record.journal(ctx.flow, "Plan: the stances for %s went stale because an option's consequence changed, so "
+                                 "the panel is asked for stances again." % ", ".join(restale))
     if wanted:
         st = d.setdefault("stances", {"rounds": [], "final": {}})
         fresh = {"mode": "stances", "questions": [str(q.get("id")) for q in wanted], "answers": {},
@@ -1273,8 +1295,9 @@ def _deliberate(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict
         for q in fresh:
             qid = str(q.get("id"))
             if qid in stance_by_id:
-                # The recommendation is one more party; a view with no stance is never a party (decision 61 stays:
-                # agreement never settles a question, so unanimous and unchecked still go to questions.resolve).
+                # The recommendation is one more party; a view with no stance is never a party. Agreement settles
+                # nothing by itself here; questions.resolve applies the consensus rule (decision 63), so unanimous
+                # and unchecked questions still go to it.
                 is_split = bool(questions.live_views(q)) and len(_party_ids(q)) >= 2
                 checked = bool(questions.live_views(q))
             else:
@@ -1446,8 +1469,12 @@ def _decided_lines(d: Dict[str, Any]) -> List[str]:
                 " Raised by %s." % _names(b.get("raised_by")) if _names(b.get("raised_by")) else ""))
     for q in d.get("qa") or []:
         if q.get("by") != "human" and q.get("id") != CONFIRM_ID:
-            lines.append("- %s Decided: %s (by %s%s)" % (q.get("question"), q.get("answer"), q.get("by"),
-                                                       "; " + q["reason"] if q.get("reason") else ""))
+            line = "- %s Decided: %s (by %s%s)" % (q.get("question"), q.get("answer"), q.get("by"),
+                                                      "; " + q["reason"] if q.get("reason") else "")
+            # For consensus answers, add the overrule hint
+            if q.get("source") == "consensus":
+                line += " To overrule it, use `overrule <issue> <qid> ...` at the merge gate (it lists the exact command)."
+            lines.append(line)
     return lines
 
 

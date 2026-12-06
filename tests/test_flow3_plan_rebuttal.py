@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 import tempfile
 from pathlib import Path
 
@@ -792,7 +793,7 @@ def _fake_run_round(ctx, d, rnd, qs, inp, mode):
     ran_rounds.append(list(rnd["questions"]))
     for q in qs:
         if str(q["id"]) in rnd["questions"]:
-            d["stances"]["final"][q["id"]] = {"fp": plan._fingerprint(q), "views": [{"expert": "N", "favours": "a"}]}
+            d["stances"]["final"][q["id"]] = {"fp": plan._stance_fingerprint(q), "views": [{"expert": "N", "favours": "a"}]}
     rnd["complete"] = True
 
 
@@ -807,6 +808,45 @@ finally:
     plan._run_round, plan._save = _real_run_round, _real_save
 h.test_result("stance pass: after finishing a pending round, the fresh question it did not cover gets its own round",
               ran_rounds == [["p1"], ["p2"]] and set(got) == {"p1", "p2"}, repr((ran_rounds, sorted(got))))
+
+# ---- a seen question whose only change is an option's consequence is asked for stances again (#693) --------------
+ran_rounds.clear()
+journaled = []
+_real_journal = plan.record.journal
+plan.record.journal = lambda flow, text: journaled.append(text)
+plan._run_round, plan._save = _fake_run_round, (lambda ctx, d: None)
+try:
+    old_q, new_q = _sq("c1"), _sq("c1")
+    new_q["options"][0]["consequence"] = "x, now with a migration"
+    seen_now = {"c1": plan._fingerprint(new_q)}
+    d_state = {"stances": {"rounds": [], "final": {"c1": {"fp": plan._stance_fingerprint(old_q),
+                                                          "views": [{"expert": "N", "favours": "a"}]}}}}
+    stub_ctx = types.SimpleNamespace(flow=None)
+    got = plan._stance_pass(stub_ctx, d_state, [new_q], {}, seen_now)
+    ran_after_change = list(ran_rounds)
+    ran_rounds.clear()
+    got_again = plan._stance_pass(stub_ctx, d_state, [new_q], {}, seen_now)
+finally:
+    plan._run_round, plan._save = _real_run_round, _real_save
+    plan.record.journal = _real_journal
+h.test_result("stance pass: the re-ask for a changed consequence is journaled once, naming the question",
+              len(journaled) == 1 and "c1" in journaled[0] and "consequence changed" in journaled[0],
+              repr(journaled))
+h.test_result("stance pass: a seen question whose consequence changed gets a new stance round and fresh stances",
+              plan._fingerprint(old_q) == plan._fingerprint(new_q) and ran_after_change == [["c1"]]
+              and set(got) == {"c1"}, repr((ran_after_change, sorted(got))))
+h.test_result("stance pass: once its stances match the changed consequence, the seen question is not asked again",
+              ran_rounds == [] and set(got_again) == {"c1"}, repr((ran_rounds, sorted(got_again))))
+ran_rounds.clear()
+plan._run_round, plan._save = _fake_run_round, (lambda ctx, d: None)
+try:
+    q_seen = _sq("s9")
+    got_seen = plan._stance_pass(None, {"stances": {"rounds": [], "final": {}}}, [q_seen], {},
+                                 {"s9": plan._fingerprint(q_seen)})
+finally:
+    plan._run_round, plan._save = _real_run_round, _real_save
+h.test_result("stance pass: a seen question that never had stances is still not asked (only stale stances re-ask)",
+              ran_rounds == [] and got_seen == {}, repr((ran_rounds, got_seen)))
 
 # ---- #684 follow-ups: no_stance vs absent, repair re-attach, fallback, empty round, prompt ----------------------------
 ctx, res, exc = stance_run({NICK: {"s1": "a"}, RACHEL: {"s1": "b"}, TARA: {"s1": "a"}}, [q("s1")],

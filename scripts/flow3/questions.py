@@ -32,9 +32,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Tuple, TypedDict, cast
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import gitops, plan_interfaces, principles, prompts, record, runner, schemas, voice
+from scripts.flow3 import consensus, gitops, panel_decided, plan_interfaces, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
@@ -207,6 +207,28 @@ def _principle_view(p: Principle) -> Dict[str, str]:
 def normalise_name(name: str) -> str:
     """A name in lower case with only letters and digits, so 'Dr. Ada' and 'dr ada' match."""
     return "".join(ch for ch in str(name or "").lower() if ch.isalnum())
+
+
+CARL_KEY = normalise_name("Contrarian Carl")
+
+
+def consensus_seats(q: Dict[str, Any]) -> List[consensus.Seat]:
+    """One Seat per dict in q.get("expert_views"): converted for panel consensus evaluation."""
+    seats: List[consensus.Seat] = []
+    for v in q.get("expert_views") or []:
+        if not isinstance(v, dict):
+            continue
+        name = str(v.get("expert") or "")
+        key = normalise_name(name)
+        origin = str(v.get("origin") or "")
+        live = not gave_no_stance(v)
+        favours = str(v.get("favours") or "")
+        criticised = tuple(c["option"] for c in normalise_criticisms(q, v.get("criticisms")))
+        needs_human = bool(str(v.get("needs_human") or "").strip())
+        is_carl = key == CARL_KEY
+        seats.append(consensus.Seat(name=name, key=key, origin=origin, live=live, favours=favours,
+                                    criticised=criticised, needs_human=needs_human, is_carl=is_carl))
+    return seats
 
 
 # -- stance views ----------------------------------------------------------------------------
@@ -1264,12 +1286,19 @@ def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Princ
 
 # -- recording -------------------------------------------------------------------------------
 
+def source_label(source: str) -> str:
+    """Human-readable label for an answer source. "consensus" renders as "the panel"; all others unchanged."""
+    if source == "consensus":
+        return "the panel"
+    return source
+
+
 def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> Dict[str, Any]:
     source = "principle:%s" % answer.principle_id if answer.source == "principle" else answer.source
     if answer.source == "epic":
         source = "epic:%s" % answer.ruling_id
     pick = card.get("principle_pick")
-    return {
+    row = {
         "recommended": str(card.get("recommended") or "") or None,
         "principle_pick": (answer.option_id or None) if answer.source == "principle"
         else (str(pick.get("option_id") or "") or None if isinstance(pick, dict) else None),
@@ -1278,6 +1307,15 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
         "options": card.get("options", []), "answer": answer.option_id, "answer_text": answer.text,
         "source": source, "reason": answer.reason, "verbatim": answer.verbatim_path, "overruled": False,
     }
+    if isinstance(card.get("consensus_eval"), dict):
+        row["consensus_pick"] = card["consensus_eval"].get("pick")
+        row["consensus_voters"] = list(card["consensus_eval"].get("voters") or [])
+        # Whether the card the human saw carried the "Panel agrees" marker: False for a held-out agreement, a split,
+        # or a question the panel answered itself. Rows written before this field existed are anchored data.
+        row["consensus_shown"] = bool(card["consensus_eval"].get("shown"))
+    if answer.source == "consensus":
+        row["voters"] = list(answer.consensus_experts)
+    return row
 
 
 def _record(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, batch_id: str = "") -> None:
@@ -1292,6 +1330,8 @@ def _by_who(answer: Answer) -> str:
         return "the driver (not a question for a person)"
     if answer.source == "epic":
         return "your earlier answer in this fleet (ruling %s)" % answer.ruling_id
+    if answer.source == "consensus":
+        return consensus.panel_label(answer.consensus_experts)
     return answer.source
 
 
@@ -1378,6 +1418,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     waiting = [o for o in outcomes if o.answer is None]
     cards = {str(o.question["id"]): card_of(o) for o in waiting}
     incomplete = [{"id": cid, "missing": card_missing(c, owner)} for cid, c in cards.items() if card_missing(c, owner)]
+    repaired: Set[str] = set()
     if incomplete and repair is not None:
         replacements = {str(r.get("id")): r for r in repair(incomplete) if isinstance(r, dict)}
         for o in waiting:
@@ -1387,6 +1428,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
                 o.earlier = None
                 o.epic_checked = 0
                 cards[cid] = card_of(o)
+                repaired.add(cid)
         incomplete = [{"id": cid, "missing": card_missing(c, owner)} for cid, c in cards.items() if card_missing(c, owner)]
     if incomplete:
         # A risk question whose author left out the risk text is still shown: the human can judge it
@@ -1404,13 +1446,65 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         raise FlowStop("runner", "question card %s is missing: %s" % (first["id"], ", ".join(first["missing"])),
                        evidence="; ".join("%s: %s" % (i["id"], ", ".join(i["missing"])) for i in incomplete))
 
+    # Consensus pass: evaluate panel agreement on questions with stance views
+    consensus_cards: Dict[str, Dict[str, Any]] = {}
+    overruled: Optional[Set[str]] = None
+    overrule_note = ""
+    for o in waiting:
+        if not has_stance_views(o.question):
+            continue  # flag off / no stances: card and row byte-identical
+        cid = str(o.question["id"])
+        card = cards[cid]
+        ev = consensus.evaluate(stage, o.question, card, consensus_seats(o.question),
+                               bool(_protected_named(ctx, o.question)), cid in repaired)
+        if not ev.eligible:
+            continue
+        card["consensus_eval"] = {"pick": ev.pick, "voters": list(ev.voters), "shown": False}
+        if ev.agreement is None:
+            continue
+        c = ev.agreement
+        if stage == "plan" and ctx.cfg.questions_consensus == "apply":
+            if overruled is None:
+                overruled, overrule_note = panel_decided.overruled_ids(ctx.repo, ctx.flow.name)
+                if overrule_note:
+                    # Fail closed: without the overrules the panel could put back a pick the human overruled, so
+                    # every agreement in this batch is shown, as under `show`, and the human answers it.
+                    record.journal(ctx.flow, "Questions: the panel's agreements were shown, not applied: %s"
+                                   % overrule_note)
+            if not overrule_note and cid not in overruled:
+                card["consensus"] = consensus.to_card(c)
+                opt = _option(o.question, c.option_id)
+                o.answer = Answer(cid, c.option_id, str((opt or {}).get("label") or ""), "consensus",
+                                  reason=consensus.marker(c), consensus_experts=tuple(c.voters))
+                consensus_cards[cid] = card
+                continue
+            # The human overruled the panel on this question in this flow: a re-plan asks them again, it never puts
+            # the overruled pick back (decision 63). The card is shown as under `show`.
+            if not overrule_note:
+                card["consensus_eval"]["overruled"] = True
+        if consensus.held_out(ctx.flow.name, cid):
+            # The 1-in-8 hold-out (decision 63): the agreement is logged but not shown, so the `show` trial has an
+            # unanchored sample to compare against.
+            continue
+        card["consensus"] = consensus.to_card(c)
+        card["consensus_eval"]["shown"] = True
+    # Rebuild waiting and remove applied cids from cards so the applied question is NOT carded
+    waiting = [o for o in waiting if o.answer is None]
+    for cid in consensus_cards:
+        cards.pop(cid, None)
+
     auto: Dict[str, Answer] = {}
     settled_outside: List[Tuple[Answer, str]] = []
     amendments: List[Tuple[Dict[str, Any], Answer]] = []
     for o in outcomes:
         if o.answer is None:
             continue
-        card = card_of(o)
+        # For consensus answers, use the saved card with consensus_eval and consensus keys
+        qid = str(o.answer.question_id)
+        if o.answer.source == "consensus":
+            card = consensus_cards.get(qid, card_of(o))
+        else:
+            card = card_of(o)
         _record(ctx, stage, card, o.answer)
         _journal_auto(ctx, card, o.answer)
         auto[o.answer.question_id] = o.answer
@@ -1526,6 +1620,15 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         lines.append("")
     if card.get("no_proposal"):
         lines += ["**No proposal:** %s" % card["no_proposal"], ""]
+    if isinstance(card.get("consensus"), dict):
+        c_obj = consensus.from_card(card["consensus"])
+        marker_text = consensus.marker(c_obj)
+        option_label = ""
+        for opt in card.get("options") or []:
+            if isinstance(opt, dict) and opt.get("id") == c_obj.option_id:
+                option_label = str(opt.get("label") or "")
+                break
+        lines += ["%s: %s" % (marker_text, option_label), ""]
     lines += ["**What changes under each option:**"]
     for opt in card.get("options") or []:
         lines.append("- `%s` %s: %s" % (opt.get("id"), opt.get("label"), opt.get("consequence")))
@@ -1570,7 +1673,7 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
         lines.append("- Principle %s (%s): %s" % (p.get("id"), p.get("title"), p.get("statement")))
     for d in prior:
         lines.append("- %s, #%s: \"%s\" (%s). %s" % (d.get("date"), d.get("issue"), d.get("answer_text"),
-                                                    d.get("source"), d.get("reason")))
+                                                    source_label(str(d.get("source") or "")), d.get("reason")))
     if not items and not prior:
         lines.append("- Nothing relevant on record.")
     revisit = card.get("revisit")
@@ -1642,8 +1745,10 @@ def render_md(batch: Dict[str, Any]) -> str:
             who = a.get("source", "")
             if who == "principle":
                 who = "principle %s" % a.get("principle_id", "")
-            if who == "epic":
+            elif who == "epic":
                 who = "your earlier answer in this fleet, ruling %s" % a.get("ruling_id", "")
+            elif who == "consensus":
+                who = consensus.panel_label(a.get("consensus_experts") or [])
             lines.append("- %s: %s (%s). %s" % (qid, a.get("text", ""), who, a.get("reason", "")))
         lines.append("")
     return "\n".join(lines)
