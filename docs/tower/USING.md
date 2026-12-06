@@ -59,7 +59,8 @@ fails with one line naming the lock.
 
 Without `--live`, Tower runs in **dry run**. It reads flows, builds the needs-you list, and accepts
 your commands, but the flow3 gateway only records the command it would have run; no flow3 process
-starts and nothing in `$FLOW3_HOME` changes. The page shows a dry-run banner. Use dry run to check
+starts and no flow in `$FLOW3_HOME` changes (the ticket registry still records the tickets you add,
+and the start-up migration does not run). The page shows a dry-run banner. Use dry run to check
 that Tower sees your flows correctly before you let it act.
 
 With `--live`, every command you give runs the real flow3 command, and queued tickets are launched
@@ -76,13 +77,23 @@ merge first. `--epic` tags the ticket with an epic name: a label for filtering t
 more. It is not a flow3 epic (`docs/v3/EPIC.md`); it starts no fleet and shares no answers between
 tickets. The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
-`python3 -m scripts.tower status` lists each repo's tickets and pending commands.
+`python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
+
+Adding an issue that a `/flow3 run` started depends on its flow directory. If the flow is still live,
+Tower adopts the row, records its priority, epic and `--after` list, and leaves the running flow alone;
+no second launch is queued. If the flow is done, the add is refused (`issue N is already done`). If
+there is no flow directory (the run was abandoned), the row is replaced with a fresh Tower queued row.
+Adding an issue Tower already recorded is refused.
 
 A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
 `launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
 three failed attempts it stays `launch_failed` until a `requeue` command (`POST /api/command` with
 kind `requeue` and the issue) resets it to queued.
+
+## Upgrading
+
+The first live (`--live`) orchestrator start imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` into `$FLOW3_HOME/<repo>/tickets.json` and renames the legacy file to `tickets.json.migrated` (or `tickets.json.migrated.1` and so on, never overwriting an earlier one). A dry-run start does not migrate. A legacy row for an issue flow3 already recorded is merged into that row; malformed legacy rows are skipped and logged. A rollback means renaming it back. Rows are recorded under Tower's repo key; a `/flow3 run` from a terminal with a different repo name (the last part of the origin URL) writes to a different registry. That mismatch is known and not fixed here.
 
 ## Commands and their outcome
 
@@ -191,7 +202,8 @@ runs the Python side and also runs `web-check` when `tower-web/` differs from th
 |---|---|
 | `$TOWER_HOME/token` | the API token (mode 0600) |
 | `$TOWER_HOME/view.json` | which repos are shown |
-| `$TOWER_HOME/<repo>/tickets.json` | Tower's tickets and priorities |
+| `$FLOW3_HOME/<repo>/tickets.json` | the shared ticket registry (Tower and flow3 rows, priorities); flow3 owns it |
+| `$TOWER_HOME/<repo>/tickets.json.migrated` | the pre-#675 Tower ticket file, renamed after import |
 | `$TOWER_HOME/<repo>/events.jsonl` | the timeline |
 | `$TOWER_HOME/<repo>/commands/`, `commands-running/`, `commands-done/`, `commands-rejected/` | queued, claimed, finished and refused commands |
 | `$TOWER_HOME/<repo>/receipts/` | what each reply, answer, resume and merge did |

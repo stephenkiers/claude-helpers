@@ -16,7 +16,9 @@ commands for a repo with no live orchestrator.
 
 Launches: a dry-run launch leaves the ticket queued. A failed launch is retried with backoff and the
 ticket becomes ``launch_failed`` after ``tickets.MAX_LAUNCH_ATTEMPTS``; a launched ticket that shows
-no flow within ``LAUNCH_GRACE_SECS`` counts as a failed attempt.
+no flow within ``LAUNCH_GRACE_SECS`` counts as a failed attempt. The grace check, backoff and requeue
+apply only to Tower-sourced rows (``source == "tower"``). The tickets live in flow3's registry,
+``$FLOW3_HOME/<repo>/tickets.json`` (``scripts.flow3.tickets``).
 
 Public API:
   Orchestrator(repo, repo_root, gateway, cfg)
@@ -29,6 +31,7 @@ Public API:
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import subprocess
@@ -51,6 +54,16 @@ log = logging.getLogger("tower")
 
 def _one_line(exc: BaseException) -> str:
     return exc_line(exc)
+
+
+def _free_name(path: Path) -> Path:
+    """``path`` if nothing exists there, else the first ``<path>.N`` (N from 1) that is free."""
+    if not path.exists():
+        return path
+    n = 1
+    while path.with_name("%s.%d" % (path.name, n)).exists():
+        n += 1
+    return path.with_name("%s.%d" % (path.name, n))
 
 
 def _gateway_error(res: Any) -> Optional[str]:
@@ -161,7 +174,63 @@ class Orchestrator:
         self._lock = stack
         for cid in commands.recover_running(self.repo):
             log.warning("tower: %s: command %s was interrupted by a restart; not retried", self.repo, cid)
+        if getattr(self.gateway, "dry_run", False) is True:
+            log.info("tower: %s: dry run, ticket registry migration skipped until a --live start", self.repo)
+        else:
+            try:
+                self._migrate_registry()
+            except Exception as exc:
+                log.warning("tower: %s: ticket registry migration failed: %s", self.repo, _one_line(exc))
         self._write_status(running=True, pid=os.getpid(), last_error=None)
+
+    def _migrate_registry(self) -> None:
+        """Import the pre-#675 ``$TOWER_HOME/<repo>/tickets.json`` and any unrecorded flows.
+
+        Runs at every live start (``acquire`` skips it in dry run, so a dry run writes nothing under
+        ``$FLOW3_HOME``); ``tickets.backfill`` is idempotent. When the legacy path and the registry
+        are the same file (``TOWER_HOME`` and ``FLOW3_HOME`` point at one directory) nothing is
+        imported or renamed. The legacy file is renamed only after a successful import of a readable
+        list, so a corrupt legacy file is never renamed (flows are still backfilled). The rename never
+        overwrites an earlier ``tickets.json.migrated``: it takes the first free ``.migrated.N`` name.
+        """
+        legacy = repo_dir(self.repo) / "tickets.json"
+        try:
+            same = legacy.resolve() == tickets.registry_path(self.repo).resolve()
+        except OSError:
+            same = False
+        existed = False
+        rows: list[Any] = []
+        if same:
+            log.warning("tower: %s: legacy tickets.json is the live registry; nothing to import", self.repo)
+        else:
+            try:
+                data = json.loads(legacy.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as exc:
+                log.warning("tower: %s: legacy tickets.json is unreadable, not imported: %s", self.repo,
+                            _one_line(exc))
+            else:
+                if isinstance(data, list):
+                    rows, existed = list(data), True
+                else:
+                    log.warning("tower: %s: legacy tickets.json is not a JSON list, not imported", self.repo)
+        result = tickets.backfill(self.repo, rows)
+        if existed:
+            target = _free_name(legacy.with_name("tickets.json.migrated"))
+            try:
+                os.rename(legacy, target)
+            except OSError as exc:
+                log.warning("tower: %s: legacy tickets.json was imported but not renamed to %s: %s",
+                            self.repo, target.name, _one_line(exc))
+        for key, what in (("skipped", "legacy tickets not imported (a Tower row already existed)"),
+                          ("merged", "legacy tickets merged onto rows flow3 had recorded"),
+                          ("invalid", "legacy rows with a bad shape skipped, at positions"),
+                          ("failed", "unreadable flow dirs not backfilled")):
+            items = result.get(key) or []
+            if items:
+                shown = ", ".join("#%s" % i if key in ("skipped", "merged") else str(i) for i in items)
+                log.warning("tower: %s: %s: %s", self.repo, what, shown)
 
     def release(self) -> None:
         if self._lock is not None:
@@ -370,7 +439,7 @@ class Orchestrator:
             if any(f.get("status") == "done" for f in by_issue.get(tk["issue"], [])):
                 tickets.set_state(self.repo, tk["issue"], "done")
                 done.append(tk["issue"])
-            elif tk.get("state") == "launched" and tk["issue"] not in by_issue:
+            elif tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue:
                 at = parse_iso(tk.get("launched_at"))
                 if at is not None and (now - at).total_seconds() > LAUNCH_GRACE_SECS:
                     late = "no flow appeared within %ds of the launch" % LAUNCH_GRACE_SECS
@@ -381,7 +450,7 @@ class Orchestrator:
         dry: list[int] = []
         if not self._control().get("paused", False):
             rows = tickets.load(self.repo)
-            unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tk["issue"] not in by_issue)
+            unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue)
             pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen), now=now)
             for tk in pick["launch"]:
                 res: Any = None

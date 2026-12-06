@@ -7,7 +7,7 @@ Assumed interface for scripts/tower/tickets.py (the implementer must conform; th
 
   load(repo: str) -> list[dict]
       Every ticket recorded for `repo` (including state "removed"), in the order added.
-      Persisted at $TOWER_HOME/<repo>/tickets.json (written atomically; a missing file loads as []).
+      Persisted at $FLOW3_HOME/<repo>/tickets.json (written atomically; a missing file loads as []).
   add(repo, issue: int, title: str = "", priority: str = "normal", depends_on=(), epic: str | None = None,
       now: str | None = None) -> dict
       Appends and persists a ticket and returns it. `now` is an ISO-8601 timestamp string (default: the
@@ -92,7 +92,7 @@ h.test_result("add returns a queued ticket with the scope fields",
               and rec["added"] == t(1), str(rec))
 h.test_result("load returns what was added", ids(tickets.load("alpha")) == [1])
 h.test_result("a repo with nothing recorded loads empty", tickets.load("beta") == [])
-raw_path = Path(os.environ["TOWER_HOME"]) / "alpha" / "tickets.json"
+raw_path = Path(os.environ["FLOW3_HOME"]) / "alpha" / "tickets.json"
 h.test_result("tickets are persisted at <repo>/tickets.json as JSON",
               raw_path.is_file() and json.loads(raw_path.read_text()) is not None)
 

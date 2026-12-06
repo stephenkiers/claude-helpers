@@ -21,8 +21,9 @@ from scripts.flow3.state import FlowDir
 
 def _home() -> Path:
     """FLOW3_HOME, else ~/.claude/flow3. Never created here."""
-    raw = os.environ.get("FLOW3_HOME")
-    return Path(raw) if raw else Path.home() / ".claude" / "flow3"
+    from scripts.flow3 import tickets
+
+    return tickets.home_dir()
 
 
 def _skipped(name: str) -> bool:

@@ -28,7 +28,7 @@ class FlowDir:
     path: Path
     def __init__(self, path: Path) -> None
     @classmethod
-    def create(cls, repo: str, issue: int, title: str, repo_root: Path) -> "FlowDir"
+    def create(cls, repo: str, issue: int, title: str, repo_root: Path) -> "FlowDir"  # also tickets.ensure(state="launched", source="flow3"), bounded lock; a registry failure is a stderr warning
     @classmethod
     def find(cls, repo: str, issue: int) -> Optional["FlowDir"]      # <issue>-* under repo_dir
     @classmethod
@@ -53,6 +53,37 @@ class FlowDir:
 `worktree`, `branch`, `base`, `pr` (null or `{number, url}`), `flow` (the `FlowState`, with `stop`
 as a dict or null), `data` (stage name to dict), `directions` (list of `{text, source, ts}`),
 `protected` (list of paths), `created`.
+
+## tickets.py
+
+```python
+Priority = Literal["urgent", "high", "normal", "low"]
+State = Literal["queued", "launched", "launch_failed", "done", "removed"]
+Source = Literal["tower", "flow3", "backfill"]
+SOURCE_STATES: dict[str, tuple[str, ...]]   # states each source may write; ensure rejects other pairs
+@dataclass(frozen=True)
+class FlowInfo: issue: int; status: str; title: str; created: Optional[str]
+def home_dir() -> Path
+def registry_path(repo: str) -> Path
+def load(repo: str) -> List[Ticket]
+def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, epic: Optional[str] = None, depends_on: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
+def add(repo: str, issue: int, title: str = "", priority: str = "normal", depends_on: Iterable[int] = (), epic: Optional[str] = None, now: Optional[str] = None) -> Ticket
+def set_priority(repo: str, issue: int, priority: str) -> Ticket
+def set_epic(repo: str, issue: int, epic: Optional[str]) -> Ticket
+def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
+def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
+def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
+def requeue(repo: str, issue: int) -> Ticket
+def remove(repo: str, issue: int) -> Ticket
+def priority_of(repo: str, issue: int) -> str
+def next_to_launch(tickets: List[Ticket], flows: List[dict], max_running: int, now: Optional[datetime] = None) -> dict
+def backfill(repo: str, legacy_rows: Iterable[Any] = (), flows: Optional[Iterable[FlowInfo]] = None) -> dict[str, List[Any]]  # keys: imported, skipped, merged, invalid, backfilled, failed
+def source_of(row: Ticket) -> Source
+class RegistryBusy(Exception)
+class RegistryCorrupt(ValueError)
+```
+
+The per-repo ticket registry at `$FLOW3_HOME/<repo>/tickets.json` (default `~/.claude/flow3/<repo>/tickets.json`), owned by flow3; Tower writes it only through this module. Reads never create directories.
 
 ## driver.py
 
