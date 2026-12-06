@@ -211,7 +211,7 @@ def _cmd_timings(out: IO[str]) -> int:
             recent = timings.read_recent(name)
         except (OSError, ValueError):
             continue
-        for kind in ("tick", "read", "snapshot"):
+        for kind in timings.GROUPS:
             summary = timings.summarise(recent.get(kind, []))
             if summary is None:
                 continue
