@@ -124,10 +124,14 @@ def t16_command_doc():
 
 def t16_flow_reference_gate():
     text = (REPO_ROOT / "prompts" / "flow-reference.md").read_text()
-    start = text.index("Resolve FLOW_DIR")
+    start = text.index("\n## Resolve FLOW_DIR\n") + 1
     block = text[start:]
-    m = re.search(r"running\|awaiting\)\s*FLOW_DIR=", block)
-    return m is not None and "paused" not in block[:m.end()].split("flow_status")[-1], "gate changed"
+    # Each case arm that assigns FLOW_DIR: capture its whole line and its pattern list.
+    arms = list(re.finditer(r"^[ \t]*([^\n)]*)\)[ \t]*FLOW_DIR=[^\n]*", block, re.M))
+    ok = (len(arms) > 0
+          and all(a.group(1) == "running|awaiting" for a in arms)
+          and all("paused" not in a.group(0) for a in arms))
+    return ok, "FLOW_DIR case arms: %r" % [a.group(0).strip() for a in arms]
 
 
 check("T14 paused flow3 review is reported, exit 1", t14_paused_flow)
