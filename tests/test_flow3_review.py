@@ -31,7 +31,9 @@ from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import config, context, heal, questions, repoconfig, runner  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
+from scripts.flow3 import retry  # noqa: E402
 from scripts.flow3.steps import common, review  # noqa: E402
+from scripts.flow3.steps import plan as plan_mod  # noqa: E402
 from scripts.flow3.types import FlowStop, StageResult  # noqa: E402
 
 _REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
@@ -791,6 +793,73 @@ h.test_result("stances off: the card keeps the single-lens fallback view",
               sc["r0-1"]["experts"] == [{"who": "Uncle Bob", "favours": "fix", "why": "T1"}]
               or [(e["who"], e["favours"], e["why"]) for e in sc["r0-1"]["experts"]] == [("Uncle Bob", "fix", "T1")],
               json.dumps(sc["r0-1"]["experts"]))
+
+# ---- #684 review follow-ups: seats, prompt, fallback, typed codes, journal prefix ----
+h.test_result("N3: the mechanical roles get no stance seat and Carl's suffix is stripped by its constant",
+              review._stance_seats({"promoted": ["Uncle Bob", "Code Rot Cody", "Consistency Checker",
+                                                 review.CARL + review.CARL_AFTER_SUFFIX]})
+              == ["Uncle Bob", review.CARL], str(review._stance_seats({"promoted": ["Code Rot Cody"]})))
+h.test_result("D9: review and plan share one retry policy",
+              review.MAX_RESUMABLE_ATTEMPTS == plan_mod.MAX_RESUMABLE_ATTEMPTS == retry.MAX_RESUMABLE_ATTEMPTS
+              and retry.counts_as_attempt(FlowStop("limit", "r")) is False
+              and retry.counts_as_attempt(FlowStop("runner", "r")) is True)
+
+sbox, _f = stance_box()
+data_r = data(sbox)
+for f in data_r["current"]["findings"]:
+    f.update({"detail": "DETAIL-" + f["id"], "suggestion": "SUGGEST-" + f["id"]})
+data_r["current"]["findings"].append({"id": "r0-9", "lens": "Rachel", "file": "src/a.py", "line": 2, "severity": "low",
+                                      "title": "RACHEL-OWN", "detail": "d", "suggestion": "s"})
+sbox.flow.set_data("review", data_r)
+need = {"stances": [{"question_id": "r0-1", "favours": "fix", "why": "w", "criticisms": [],
+                     "needs_human": {"reason": "HUMAN-REASON"}}]}
+script([verdicts({"r0-1": "confirmed", "r0-2": "confirmed", "r0-9": "confirmed"}),
+        triage(needs_you=[question("r0-1"), question("r0-2")]),
+        {"role": "review_stances", "label": "stances:Uncle Bob", "output": need},
+        {"role": "review_stances", "label": "stances:Rachel", "output": stance_reply({"r0-1": "fix"})},
+        {"role": "review_stances", "label": "stances:Contrarian Carl", "output": stance_reply({"r0-1": "fix"})}])
+res = review.run(sbox.ctx)
+sp = {r["label"]: r["prompt"] for r in invocations("review_stances")}
+bob, rach = sp.get("stances:Uncle Bob", ""), sp.get("stances:Rachel", "")
+h.test_result("N2: no review stance prompt shows the recommendation",
+              bool(sp) and all('"recommended"' not in t for t in sp.values()), str(list(sp)))
+h.test_result("D6: the found block carries detail, suggestion and the verifier's status and evidence",
+              all(x in bob for x in ("DETAIL-r0-1", "SUGGEST-r0-1", '"status"', "looked at the code")), bob[-1500:])
+h.test_result("D6: each seat's own advice is its own lens's findings this round",
+              "RACHEL-OWN" in rach and "RACHEL-OWN" not in bob.split("DETAIL-r0-1")[0]
+              and "(you reported no findings this round)" in sp.get("stances:Contrarian Carl", ""), rach[-800:])
+jr = (sbox.flow.path / "journal.md").read_text()
+h.test_result("D11: a stance's needs_human is journaled under the Review stance pass prefix",
+              "Review stance pass: Uncle Bob asks for a human decision on `r0-1`: HUMAN-REASON" in jr, jr[-800:])
+
+# D7: no live stance view on a card: the card keeps its stance-off views and the fallback is journaled
+sbox, _f = stance_box()
+script(base_script([{"role": "review_stances", "mode": "api_error"}] * 3))
+res = review.run(sbox.ctx)
+sc = stance_cards(sbox)
+jr = (sbox.flow.path / "journal.md").read_text()
+h.test_result("D7: every stance call failed: the card keeps the single-lens view, not three absent views",
+              [(e["who"], e["favours"]) for e in sc["r0-1"]["experts"]] == [("Uncle Bob", "fix")],
+              json.dumps(sc["r0-1"]["experts"]))
+h.test_result("D7: the fallback is journaled per question",
+              "Review stance pass fell back on `r0-1`" in jr and "Review stance pass fell back on `r0-2`" in jr, jr[-800:])
+
+# _build_question re-validates supplied views against the card's own options
+fnd = {"id": "x", "lens": "L", "file": "f", "title": "t", "detail": "d"}
+supplied = {"x": [{"expert": "A", "favours": "fix", "why": "wa", "origin": "stance"},
+                  {"expert": "B", "favours": "gone", "why": "wb", "origin": "stance"}]}
+lost: List[str] = []
+qb = review._build_question(question("x"), fnd, supplied, lost)
+byx = {v["expert"]: v for v in qb["expert_views"]}
+h.test_result("_build_question: a supplied favours naming no option of the card becomes no_stance and is noted",
+              byx["A"].get("favours") == "fix" and byx["B"].get("stance") == "no_stance" and not byx["B"].get("favours")
+              and len(lost) == 1 and "B" in lost[0], json.dumps(qb["expert_views"]) + str(lost))
+
+# D10: a free-text saved failure code reads as a failed call
+cur_d10 = {"stances": {"seats": ["Rachel"], "answers": {}, "failed": {"Rachel": "it broke somehow"}}}
+vm = review._stance_view_map(cur_d10, {"needs_you": [question("x")]}, {"x": fnd})
+h.test_result("D10: a saved free-text failure code is normalised to call",
+              vm["x"][0].get("absent_reason") == "call" and vm["x"][0].get("stance") == "no_stance", json.dumps(vm))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

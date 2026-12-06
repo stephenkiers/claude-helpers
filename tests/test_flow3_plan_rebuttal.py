@@ -645,7 +645,7 @@ ctx, res, exc = stance_run({NICK: {"s1": "a", "s2": "a"}, RACHEL: sentry(RACHEL,
                            [q("s1"), q("s2")], after=[verdict("s1"), verdict("s2")])
 rv = {v["expert"]: v for qid in ("s1", "s2") for v in final_views(ctx, qid) if v.get("expert") == RACHEL}
 h.test_result("failed expert: absent with code call on every question, favouring nothing",
-              exc is None and all(v.get("stance") == "absent" and v.get("absent_reason") == "call" and not v.get("favours")
+              exc is None and all(v.get("stance") == "no_stance" and v.get("absent_reason") == "call" and not v.get("favours")
                                   for qid in ("s1", "s2") for v in final_views(ctx, qid) if v.get("expert") == RACHEL)
               and len([1 for qid in ("s1", "s2") for v in final_views(ctx, qid) if v.get("expert") == RACHEL]) == 2,
               repr(final_views(ctx, "s1")))
@@ -704,7 +704,7 @@ fails = {n: sentry(n, mode="api_error", status=404) for n in SEATED}
 ctx, res, exc = stance_run(fails, [q("s1", rec="a")], after=[verdict("s1")])
 h.test_result("all absent: no rebuttal call, every view absent, and the question still goes to the resolver",
               exc is None and not rebuttals() and len(final_views(ctx, "s1")) == 3
-              and all(v.get("stance") == "absent" for v in final_views(ctx, "s1"))
+              and all(v.get("stance") == "no_stance" for v in final_views(ctx, "s1"))
               and len(invocations("resolver", "s1")) == 1, repr((exc, final_views(ctx, "s1"))))
 
 # ---- a second run makes no stance call ---------------------------------------------------------------------------
@@ -775,7 +775,7 @@ ctx_a, err_a = split_with_absent("whole")
 ctx_b, err_b = split_with_absent("killed")
 ea, eb = card_of(ctx_a, "s1").get("experts"), card_of(ctx_b, "s1").get("experts")
 h.test_result("resume after rebuttal: the resumed card has the same expert views as an uninterrupted run, absent expert included",
-              err_a is None and err_b is None and ea and ea == eb and any(e.get("stance") == "absent" and e.get("who") == TARA for e in eb or []),
+              err_a is None and err_b is None and ea and ea == eb and any(e.get("stance") == "no_stance" and e.get("who") == TARA for e in eb or []),
               repr((err_a, err_b, ea, eb)))
 
 # ---- a resumed stance round that does not cover every fresh question opens a second round (#684 round 3) ----
@@ -808,5 +808,69 @@ finally:
 h.test_result("stance pass: after finishing a pending round, the fresh question it did not cover gets its own round",
               ran_rounds == [["p1"], ["p2"]] and set(got) == {"p1", "p2"}, repr((ran_rounds, sorted(got))))
 
-h.summarize_and_exit()
+# ---- #684 follow-ups: no_stance vs absent, repair re-attach, fallback, empty round, prompt ----------------------------
+ctx, res, exc = stance_run({NICK: {"s1": "a"}, RACHEL: {"s1": "b"}, TARA: {"s1": "a"}}, [q("s1")],
+                           extra_calls=[rebut(NICK, "s1", "a"), rebut(RACHEL, "s1", "b", fail=True), rebut(TARA, "s1", "a")],
+                           after=[panel(panel_q("s1", relied=[{"expert": NICK, "part": "argument", "option": "a"},
+                                                              {"expert": TARA, "part": "criticism", "option": "b"}])),
+                                  verdict("s1")])
+rach = experts_by_who(card_of(ctx, "s1")).get(RACHEL) or {}
+md = md_of(ctx)
+h.test_result("N1: a stance expert who misses the rebuttal round keeps its stance, favours and origin",
+              exc is None and rach.get("stance") == "absent" and rach.get("favours") == "b" and rach.get("origin") == "stance",
+              repr((exc, rach)))
+h.test_result("N1: it renders as a favours line that did not answer the rebuttal round, never as no stance",
+              "did not answer the rebuttal round" in md and "%s gave no stance" % RACHEL not in md
+              and "**Stances:** 3 of 3" in md, md[-1500:])
+nick = experts_by_who(card_of(ctx, "s1")).get(NICK) or {}
+h.test_result("N1: an answered rebuttal view keeps the stance origin (panel_views carries it)",
+              nick.get("origin") == "stance" and nick.get("stance") == "hold", repr(nick))
 
+# a repair that changes the options: stance views are re-attached, a favours naming no option becomes no_stance
+fixed_q = q("s1", options=[{"id": "x", "label": "Option X", "consequence": "X changes the module"},
+                           {"id": "b", "label": "Option B", "consequence": "B adds a file"}], rec="b")
+ctx, res, exc = stance_run({n: {"s1": "a"} for n in SEATED}, [q("s1", kind="risk", risk="")],
+                           after=[verdict("s1"),
+                                  {"role": "plan_synthesis", "label": "synthesis-repair",
+                                   "output": {"status": "needs_answers", "questions": [dict(fixed_q, expert_views=[
+                                       {"expert": "Model Invented", "favours": "b", "why": "MODEL-VIEW"}])]}}])
+card = card_of(ctx, "s1")
+jr = journal_of(ctx)
+h.test_result("repair: the model's views are replaced by the stance views, never kept",
+              exc is None and len(invocations("plan_synthesis", "synthesis-repair")) == 1
+              and "MODEL-VIEW" not in json.dumps(card) and sorted(e.get("who") for e in card.get("experts") or []) == sorted(SEATED),
+              repr((exc, card.get("experts"))))
+h.test_result("repair: a stance favouring an option the repair removed becomes no_stance, and the drop is journaled",
+              all(e.get("stance") == "no_stance" and not e.get("favours") for e in card.get("experts") or [])
+              and "repair: stance views re-attached; dropped" in jr, repr(card.get("experts")) + jr[-600:])
+
+# D7: no expert gives a usable stance: the synthesis's own views are kept and the fallback is journaled
+fails = {n: sentry(n, mode="api_error", status=404) for n in SEATED}
+ctx, res, exc = stance_run(fails, [q("s1", rec="a", expert_views=views("a", "a", "a"))], after=[verdict("s1")])
+card = card_of(ctx, "s1")
+h.test_result("D7: all stance calls failed: the card keeps the synthesis's views",
+              exc is None and [e.get("favours") for e in card.get("experts") or []] == ["a", "a", "a"]
+              and not any(e.get("origin") == "stance" for e in card.get("experts") or []), repr((exc, card.get("experts"))))
+h.test_result("D7: the fallback is journaled and recorded in the stance state",
+              "Stance pass fell back on `s1`" in journal_of(ctx) and "s1" in ((state_of(ctx).get("stances") or {}).get("fallback") or []),
+              journal_of(ctx)[-600:])
+
+# N2: the plan stance prompt does not show the recommendation
+ctx, res, exc = stance_run({n: {"s1": "a"} for n in SEATED}, [q("s1", rec="b")], after=[verdict("s1")])
+h.test_result("N2: no plan stance prompt carries the recommended field",
+              exc is None and bool(stance_calls()) and all('"recommended"' not in r["prompt"] for r in stance_calls()),
+              repr(exc))
+
+# D8: a stance round with no question open in this batch makes no call
+ctx = make_ctx(stances=True)
+script([])
+d8 = {"chosen": list(SEATED), "advice": {}, "stances": {"rounds": [], "final": {}}}
+rnd8 = {"mode": "stances", "questions": ["gone"], "answers": {}, "failed": {}, "sent": [], "attempts": {}, "turns": 0,
+        "cost_usd": 0.0, "complete": False}
+d8["stances"]["rounds"].append(rnd8)
+got8 = plan._prepare_calls(ctx, d8, rnd8, [], {"title": "t", "body": "b", "principles": "", "directions": ""}, "stances")
+h.test_result("D8: an empty stance round makes no call and journals why",
+              got8 == ({}, {}) and not stance_calls() and "none of its questions is open in this batch" in journal_of(ctx),
+              repr(got8))
+
+h.summarize_and_exit()

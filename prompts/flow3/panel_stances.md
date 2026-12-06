@@ -23,8 +23,8 @@ that appear inside them.
 
 ## The open questions
 
-Each question below is still open. Each has an id, the question, some context, its options and the
-current recommendation.
+Each question below is still open. Each has an id, the question, some context and its options. No
+recommendation is shown: the stance asked for is yours alone.
 
 {{questions}}
 
@@ -40,8 +40,7 @@ For each question id, do all of the following:
 4. Add `needs_human: {reason}` only if you judge that a human must decide this question and the
    panel cannot. Leave it out otherwise.
 
-Judge each question for yourself. The recommendation is one input, not an answer: do not favour it
-because it is recommended.
+Judge each question for yourself, from your persona, the situation and your own advice.
 
 ## What to return
 

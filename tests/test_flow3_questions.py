@@ -862,25 +862,25 @@ h.test_result("stance_views: one view per seat, in seat order",
               [v.get("expert") for v in sv] == SEATS, repr(sv))
 h.test_result("stance_views: an answering expert keeps favours, origin and criticisms",
               sv[0].get("favours") == "a" and sv[0].get("origin") == "stance"
-              and "NICK-CRIT" in json.dumps(sv[0].get("criticisms")) and sv[0].get("stance") != "absent", repr(sv[0]))
-h.test_result("stance_views: a failed expert is absent with its code and no favours",
-              sv[1].get("stance") == "absent" and sv[1].get("absent_reason") == "call" and sv[1].get("favours") == ""
+              and "NICK-CRIT" in json.dumps(sv[0].get("criticisms")) and sv[0].get("stance") not in ("absent", "no_stance"), repr(sv[0]))
+h.test_result("stance_views: a failed expert is no_stance with its code and no favours",
+              sv[1].get("stance") == "no_stance" and sv[1].get("absent_reason") == "call" and sv[1].get("favours") == ""
               and sv[1].get("origin") == "stance", repr(sv[1]))
-h.test_result("stance_views: an expert who answered only another question is absent as no-positions",
-              sv[2].get("stance") == "absent" and sv[2].get("absent_reason") == "no-positions"
+h.test_result("stance_views: an expert who answered only another question is no_stance as no-positions",
+              sv[2].get("stance") == "no_stance" and sv[2].get("absent_reason") == "no-positions"
               and sv[2].get("favours") == "", repr(sv[2]))
 h.test_result("stance_views: an absent view carries a non-empty driver-written why",
               all(str(v.get("why") or "").strip() for v in sv), repr([v.get("why") for v in sv]))
 sv_bad = questions.stance_views(
     SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "zzz", "why": "RAW-WHY", "criticisms": []}]}}, {}, ["Nick"])
-h.test_result("stance_views: a favours that names no option becomes absent no-positions, never kept as raw text",
-              len(sv_bad) == 1 and sv_bad[0].get("stance") == "absent" and sv_bad[0].get("absent_reason") == "no-positions"
+h.test_result("stance_views: a favours that names no option becomes no_stance no-positions, never kept as raw text",
+              len(sv_bad) == 1 and sv_bad[0].get("stance") == "no_stance" and sv_bad[0].get("absent_reason") == "no-positions"
               and sv_bad[0].get("favours") == "" and "zzz" not in json.dumps(sv_bad), repr(sv_bad))
 sv_model = questions.stance_views(
     SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "w", "criticisms": [],
                                "stance": "absent", "panel": True}]}}, {}, ["Nick"])
 h.test_result("stance_views: a model-supplied stance or panel is never copied",
-              sv_model[0].get("stance") != "absent" and "panel" not in sv_model[0], repr(sv_model))
+              sv_model[0].get("stance") not in ("absent", "no_stance") and "panel" not in sv_model[0], repr(sv_model))
 sv_nh = questions.stance_views(
     SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "b", "why": "w", "criticisms": [],
                                "needs_human": {"reason": "budget call"}}]}}, {}, ["Nick"])
@@ -936,8 +936,9 @@ plain_card = questions.build_card(stance_ctx, "plan", q("q2", "architecture", ex
 plain_md = questions.render_md({"stage": "plan", "cards": [plain_card], "auto": {}})
 h.test_result("a card with no stance views shows no Stances line",
               "**Stances:**" not in plain_md and "Panel vs recommendation" not in plain_md, plain_md)
-h.test_result("stance_views output never makes a card_missing-fail on an absent view's why",
-              all(str(v.get("why") or "").strip() for v in sv_card if v.get("stance") == "absent"))
+h.test_result("stance_views output never makes a card_missing-fail on a no_stance view's why",
+              any(v.get("stance") == "no_stance" for v in sv_card)
+              and all(str(v.get("why") or "").strip() for v in sv_card if v.get("stance") == "no_stance"))
 
 # ---- stance_views drops a blank reason and criticisms that name no other option (#684 round 3) ----
 dropped_sv: list = []
@@ -950,8 +951,8 @@ sv_chk = questions.stance_views(
                                           {"option": "Option B", "problem": "REAL-CRIT"}]}]}},
     {}, SEATS, dropped_sv)
 by_sv = {v["expert"]: v for v in sv_chk}
-h.test_result("stance_views: a stance with a whitespace-only why is absent (no positions), not a live view",
-              by_sv["Nick"].get("stance") == "absent" and by_sv["Nick"].get("absent_reason") == questions.ABSENT_NO_POSITIONS
+h.test_result("stance_views: a stance with a whitespace-only why is no_stance (no positions), not a live view",
+              by_sv["Nick"].get("stance") == "no_stance" and by_sv["Nick"].get("absent_reason") == questions.ABSENT_NO_POSITIONS
               and by_sv["Nick"].get("why", "").strip() != "", repr(by_sv["Nick"]))
 h.test_result("stance_views: a criticism of the favoured option and of a non-existent option are dropped",
               by_sv["Tara"]["criticisms"] == [{"option": "b", "problem": "REAL-CRIT"}], repr(by_sv["Tara"]))
@@ -959,5 +960,30 @@ h.test_result("stance_views: every dropped stance and criticism is described",
               len(dropped_sv) == 3 and any("Nick" in d for d in dropped_sv)
               and any("favoured" in d for d in dropped_sv) and any("not an option" in d for d in dropped_sv),
               repr(dropped_sv))
+
+# ---- #684 follow-ups: no_stance is separate from absent; re-attaching stance views ----
+h.test_result("live_views: a rebuttal-absent view with a standing favours is live; a no_stance view is not",
+              [v["expert"] for v in questions.live_views({"expert_views": [
+                  {"expert": "A", "favours": "a", "why": "w", "stance": "absent", "origin": "stance"},
+                  {"expert": "B", "favours": "", "why": "w", "stance": "no_stance", "absent_reason": "call"},
+                  {"expert": "C", "favours": "", "why": "w", "stance": "absent"}]})] == ["A"])
+ra_q = {"id": "q", "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "c", "label": "C", "consequence": "y"}],
+        "expert_views": [{"expert": "Model", "favours": "a", "why": "MODEL"}]}
+ra_stance = [{"expert": "N", "favours": "a", "why": "wn", "origin": "stance",
+              "criticisms": [{"option": "a", "problem": "OWN"}, {"option": "c", "problem": "KEEP"}]},
+             {"expert": "R", "favours": "b", "why": "wr", "origin": "stance"},
+             {"expert": "T", "favours": "", "why": "absent", "stance": "no_stance", "absent_reason": "call"}]
+ra_drop: list = []
+ra = questions.reattach_stance_views(ra_q, ra_stance, ra_drop)
+ra_by = {v["expert"]: v for v in ra["expert_views"]}
+h.test_result("reattach_stance_views: the model's views are replaced, one per stance expert, in order",
+              [v["expert"] for v in ra["expert_views"]] == ["N", "R", "T"] and "MODEL" not in json.dumps(ra), repr(ra))
+h.test_result("reattach_stance_views: a favours the card no longer offers becomes no_stance, and is noted",
+              ra_by["R"].get("stance") == "no_stance" and not ra_by["R"].get("favours")
+              and any("R" in d for d in ra_drop), repr((ra_by["R"], ra_drop)))
+h.test_result("reattach_stance_views: criticisms are re-filtered against the card's options",
+              "KEEP" in json.dumps(ra_by["N"]) and "OWN" not in json.dumps(ra_by["N"]), repr(ra_by["N"]))
+h.test_result("reattach_stance_views: a no_stance view is carried as is",
+              ra_by["T"].get("stance") == "no_stance" and ra_by["T"].get("absent_reason") == "call", repr(ra_by["T"]))
 
 h.summarize_and_exit()

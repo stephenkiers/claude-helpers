@@ -32,13 +32,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, TypedDict, cast
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Tuple, TypedDict, cast
 
 from scripts.flow3 import gitops, plan_interfaces, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
-from scripts.flow3.types import ABSENT_NO_POSITIONS, SETTLED_FROM, Answer, CallResult, CallSpec, FlowStop, SettledFrom, absent_text
+from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_POSITIONS, SETTLED_FROM, AbsentCode, Answer, CallResult,
+                                 CallSpec, FlowStop, SettledFrom, absent_code, absent_text)
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
 MAX_PARALLEL = 4
@@ -210,34 +211,61 @@ def normalise_name(name: str) -> str:
 
 # -- stance views ----------------------------------------------------------------------------
 
-def _absent_stance_view(expert: str, code: str) -> Dict[str, Any]:
+# What an expert view's `stance` says. "" is a first-synthesis or stance-pass view; "hold" and "moved" are rebuttal
+# answers; "absent" is an expert who missed the rebuttal round, so its earlier view (and `favours`) stands;
+# "no_stance" is an expert who gave no usable stance in the stance pass, so it favours nothing.
+ViewStance = Literal["", "hold", "moved", "absent", "no_stance"]
+REBUTTAL_STANCES = ("hold", "moved", "absent")
+
+
+class ExpertView(TypedDict, total=False):
+    """One expert's view on one question. Views with `origin` "stance" are the driver's: a transform never keeps a
+    model's copy of one (see reattach_stance_views)."""
+    expert: str
+    favours: str
+    why: str
+    criticisms: List[Dict[str, str]]
+    stance: ViewStance
+    was: str
+    reply: str
+    absent_reason: AbsentCode
+    origin: Literal["stance"]
+    needs_human: str
+
+
+def _absent_stance_view(expert: str, code: AbsentCode) -> ExpertView:
     """An expert who gave no usable stance. `why` is the driver's own words, never empty, so the card passes
     card_missing and a paid repair never replaces the stance views."""
     words = _absent_plain(code)
-    return {"expert": expert, "favours": "", "why": words[:1].upper() + words[1:], "stance": "absent",
+    return {"expert": expert, "favours": "", "why": words[:1].upper() + words[1:], "stance": "no_stance",
             "absent_reason": code, "origin": "stance"}
 
 
-def stance_views(q: Dict[str, Any], answers: Mapping[str, Any], failed: Mapping[str, str],
-                 seats: List[str], dropped: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def _stance_code(value: object) -> AbsentCode:
+    """A stored absence code as it is; anything that is not a code reads as a failed call (ABSENT_CALL)."""
+    return absent_code(value) or ABSENT_CALL
+
+
+def stance_views(q: Dict[str, Any], answers: Mapping[str, Any], failed: Mapping[str, AbsentCode],
+                 seats: List[str], dropped: Optional[List[str]] = None) -> List[ExpertView]:
     """
     One view per name in `seats`, in seat order, from the stance pass. `answers` maps an expert name to its saved
     stance output ({"stances": [...]}); `failed` maps a name to an absence code. Names match through
     normalise_name. A stance for `q` whose `favours` names an option becomes a live view; an expert that failed,
-    or answered without naming an option of `q` with a non-blank `why`, becomes a typed absent view. A criticism is
+    or answered without naming an option of `q` with a non-blank `why`, becomes a `no_stance` view. A criticism is
     kept only when it names an option of `q` other than the favoured one. A `favours` is never filled in, and a
     model-supplied `stance` or `panel` is never copied. What is dropped is described in `dropped` (when given).
     """
     qid = str(q.get("id") or "")
     saved = {normalise_name(n): v for n, v in answers.items()}
-    lost = {normalise_name(n): str(c) for n, c in failed.items()}
-    out: List[Dict[str, Any]] = []
+    lost = {normalise_name(n): _stance_code(c) for n, c in failed.items()}
+    out: List[ExpertView] = []
     for name in seats:
         key = normalise_name(name)
         if key in lost and key not in saved:
             out.append(_absent_stance_view(name, lost[key]))
             continue
-        view: Optional[Dict[str, Any]] = None
+        view: Optional[ExpertView] = None
         reply = saved.get(key)
         stances = reply.get("stances") if isinstance(reply, dict) else None
         for s in stances if isinstance(stances, list) else []:
@@ -249,16 +277,8 @@ def stance_views(q: Dict[str, Any], answers: Mapping[str, Any], failed: Mapping[
                 if dropped is not None:
                     dropped.append("%s's stance on `%s` (no usable favour or reason)" % (name, qid.replace("`", "'")))
                 continue
-            ids = {str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict)}
-            crits: List[Dict[str, str]] = []
-            for c in normalise_criticisms(q, s.get("criticisms")):
-                if c["option"] in ids and c["option"] != option:
-                    crits.append(c)
-                elif dropped is not None:
-                    dropped.append("%s's criticism of `%s` on `%s` (%s)" % (
-                        name, c["option"].replace("`", "'"), qid.replace("`", "'"),
-                        "the favoured option" if c["option"] == option else "not an option of the question"))
-            view = {"expert": name, "favours": option, "why": why, "criticisms": crits, "origin": "stance"}
+            view = {"expert": name, "favours": option, "why": why,
+                    "criticisms": _kept_criticisms(q, name, option, s.get("criticisms"), dropped), "origin": "stance"}
             human = s.get("needs_human")
             reason = str(human.get("reason") or "").strip() if isinstance(human, dict) else ""
             if reason:
@@ -268,9 +288,80 @@ def stance_views(q: Dict[str, Any], answers: Mapping[str, Any], failed: Mapping[
     return out
 
 
+def _kept_criticisms(q: Dict[str, Any], name: str, favoured: str, raw: Any,
+                     dropped: Optional[List[str]]) -> List[Dict[str, str]]:
+    """The criticisms of `raw` that name an option of `q` other than `favoured`; each one dropped is described."""
+    qid = str(q.get("id") or "")
+    ids = {str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict)}
+    crits: List[Dict[str, str]] = []
+    for c in normalise_criticisms(q, raw):
+        if c["option"] in ids and c["option"] != favoured:
+            crits.append(c)
+        elif dropped is not None:
+            dropped.append("%s's criticism of `%s` on `%s` (%s)" % (
+                name, c["option"].replace("`", "'"), qid.replace("`", "'"),
+                "the favoured option" if c["option"] == favoured else "not an option of the question"))
+    return crits
+
+
+def gave_no_stance(v: Mapping[str, Any]) -> bool:
+    """True for a view that favours nothing: a `no_stance` view, or an absent view with no earlier `favours`."""
+    stance = v.get("stance")
+    return stance == "no_stance" or (stance == "absent" and not str(v.get("favours") or "").strip())
+
+
 def live_views(q: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The question's expert views that are not typed absent."""
-    return [v for v in q.get("expert_views") or [] if isinstance(v, dict) and v.get("stance") != "absent"]
+    """The question's expert views that favour an option: a `no_stance` view, or an absent one with no earlier
+    `favours`, is not live. An expert who missed the rebuttal round but whose earlier view stands is live."""
+    return [v for v in q.get("expert_views") or [] if isinstance(v, dict) and not gave_no_stance(v)]
+
+
+def has_stance_views(q: Dict[str, Any]) -> bool:
+    """True when the question carries views the stance pass made (`origin` "stance")."""
+    return any(isinstance(v, dict) and v.get("origin") == "stance" for v in q.get("expert_views") or [])
+
+
+def reattach_stance_views(card: Dict[str, Any], stance: List[Dict[str, Any]],
+                          dropped: Optional[List[str]] = None) -> Dict[str, Any]:
+    """
+    The card with driver-owned views: one per expert in `stance` (the stance-pass views), in that order. A model's
+    copy of a view is never kept. On a card with `panel` set by the driver, the rebuttal round's view for an expert
+    (stance hold, moved or absent) is kept, with the stance view's `origin` and `needs_human` carried onto it; every
+    other expert gets its stance view. Each stance view is checked against the card's own options: a `favours` that
+    is not one of them makes the view a `no_stance` view (no-positions), and a criticism of the favoured option or of
+    an option the card lacks is dropped. What is dropped is described in `dropped` (when given).
+    """
+    qid = str(card.get("id") or "")
+    ids = {str(o.get("id") or "") for o in card.get("options") or [] if isinstance(o, dict)}
+    rebutted: Dict[str, Dict[str, Any]] = {}
+    if card.get("panel"):
+        for v in card.get("expert_views") or []:
+            if isinstance(v, dict) and v.get("stance") in REBUTTAL_STANCES:
+                rebutted.setdefault(normalise_name(str(v.get("expert") or "")), v)
+    out: List[Dict[str, Any]] = []
+    for sv in stance:
+        if not isinstance(sv, dict):
+            continue
+        name = str(sv.get("expert") or "")
+        got = rebutted.get(normalise_name(name))
+        if got is not None:
+            kept = dict(got, origin="stance")
+            if sv.get("needs_human") and not got.get("needs_human"):
+                kept["needs_human"] = sv["needs_human"]
+            out.append(kept)
+            continue
+        if gave_no_stance(sv):
+            out.append(dict(sv))
+            continue
+        favours = str(sv.get("favours") or "")
+        if favours not in ids:
+            if dropped is not None:
+                dropped.append("%s's stance on `%s` (favours `%s`, no longer an option)"
+                               % (name, qid.replace("`", "'"), favours.replace("`", "'")))
+            out.append(dict(_absent_stance_view(name, ABSENT_NO_POSITIONS)))
+            continue
+        out.append(dict(sv, criticisms=_kept_criticisms(card, name, favours, sv.get("criticisms"), dropped)))
+    return dict(card, expert_views=out)
 
 
 def panel_mismatch(q: Dict[str, Any]) -> Optional[str]:
@@ -1442,7 +1533,7 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
     lines += ["", "**What the experts think:**"]
     experts = [e for e in card.get("experts") or [] if isinstance(e, dict)]
     if any(e.get("origin") == "stance" for e in experts):
-        live = [e for e in experts if e.get("stance") != "absent"]
+        live = [e for e in experts if not gave_no_stance(e)]
         lines += ["**Stances:** %d of %d experts answered." % (len(live), len(experts)), ""]
         mismatch = panel_mismatch({"expert_views": experts, "recommended": card.get("recommended")})
         if mismatch:
@@ -1453,7 +1544,7 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
             lines += ["**Still open:** %s" % card["open_point"], ""]
         lines += ["**Full arguments:**"]
     for e in experts:
-        if e.get("origin") == "stance" and e.get("stance") == "absent":
+        if e.get("stance") == "no_stance" or (e.get("origin") == "stance" and gave_no_stance(e)):
             lines.append("- %s gave no stance (%s)." % (e.get("who"), _absent_plain(str(e.get("absent_reason") or ""))))
             continue
         lines.append("- %s favours `%s`%s: %s" % (e.get("who"), e.get("favours"), _stance_note(e), e.get("why")))
