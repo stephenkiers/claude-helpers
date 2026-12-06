@@ -104,7 +104,10 @@ in your own words and the plan is revised and shown again. Set it with `init --s
 
 `questions.panel_stances` takes `false` (the default) or `true`. At `true`, after the plan is written and after the
 review is triaged, each seated expert and Contrarian Carl gives its own stance on every open question, so a card
-shows one view per expert (an expert that gave none is shown as absent, with the reason). On a plan, a question
+shows one view per expert (an expert that gave none is shown as giving no stance, with the reason). The experts
+are not shown the recommendation. A question on which no expert gave a usable stance keeps the views it would
+have with the flag off, and the journal says so. In review, Code Rot Cody and the Consistency Checker give no
+stance. On a plan, a question
 where the stances differ, or none favours the recommendation, goes to the rebuttal round as before; agreement
 among the stances still never settles a question. A `needs_human` reason an expert gives is shown on the card and
 written to the journal. It costs one call per seated expert plus Carl per batch, and the rebuttal round gets larger

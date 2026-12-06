@@ -553,11 +553,22 @@ If this session restarts: read this file first, then continue from the first uni
     `recommended` is flagged on the card and in the journal and nothing else changes. Decision 61 stands:
     agreement among stances never settles a question, and unanimous and unchecked questions still go to
     `questions.resolve`. `needs_human` is display only (the card line and a journal line each time it fires);
-    it never sets `must_ask`. Review gets stances only, with no rebuttal round (a follow-up). Cost: one call
+    it never sets `must_ask`. Review gets stances only, with no rebuttal round (a follow-up issue, filed with this PR). Cost: one call
     per seat and Carl per batch, bounded by the roster, counted apart from `MAX_REBUTTAL_CALLS`; turns and
     cost are journaled and shown in the "Stance pass" report section. Second-order cost: with stances on, more
     questions split, and a split calls every answering seat in the rebuttal round, so that round is larger
     than before.
+    Amended after review (2026-12-06): the stance prompts (plan and review) no longer show `recommended`. A
+    view whose expert gave no stance is `no_stance`; `absent` keeps its old meaning (missed the rebuttal round,
+    earlier view and `favours` stand), so a stance expert who misses the rebuttal round still counts and is not
+    shown as giving no stance. A question with no live stance view falls back to the views it has with the flag
+    off, and the fallback is journaled. A repair of a stance card re-attaches the stance views and checks them
+    against the repaired options. Review seats leave out Code Rot Cody and the Consistency Checker, and review
+    prompts carry each finding's detail, suggestion and verifier status and evidence, with the seat's own
+    findings as its own advice. The resumable-retry policy is shared (`scripts/flow3/retry.py`). Merge order
+    with #680: #680 lands first. Review stances are keyed by finding id; #680 merges cards, so whichever of the
+    two lands second re-keys the stance views by card id, and `_reason`/`_dissent` read `live_views`. No
+    merged-card stance test is added here, because merged cards do not exist on this branch.
 
 56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
     audits found one pattern: experts raised the right things and the plan buried them (questions settled
