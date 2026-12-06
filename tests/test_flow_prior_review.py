@@ -200,18 +200,25 @@ check("T4 v1 marker match listed first", t4)
 def t5():
     repo, c, _ = make_repo(1)
     home = tmpdir()
-    outside = tmpdir() / "evil"
+    flows = home / ".claude" / "flows"
+    flows.mkdir(parents=True)
+    (flows / "real").mkdir()
+    # a valid-looking flow dir outside every root (sibling of flows/)
+    outside = home / ".claude" / "elsewhere" / "653-x"
     write(outside / "state.json", json.dumps({"status": "paused"}))
     write(outside / "steps" / "04-review.md", "Decision: OK\n")
+    # a valid flow dir inside the v1 root, reached only through a '..' path
+    inside = flows / "653-x"
+    write(inside / "state.json", json.dumps({"status": "paused"}))
+    write(inside / "steps" / "04-review.md", "Decision: OK\n")
+    # a symlink inside the v1 root that points outside it
+    os.symlink(outside, flows / "link")
     marker = repo / ".claude" / "flow-run"
     results = []
-    write(marker, str(outside))
-    results.append(run(mod, repo, home=home))
-    (home / ".claude" / "flows").mkdir(parents=True)
-    (home / ".claude" / "flows" / "real").mkdir()
-    write(marker, str(home / ".claude" / "flows" / "real" / ".." / ".." / ".." / outside.parent.name / "evil"))
-    results.append(run(mod, repo, home=home))
-    write(marker, str(home / ".claude" / "flows" / "real"))  # no state.json
+    for target in (outside, flows / "real" / ".." / "653-x", flows / "link"):
+        write(marker, str(target))
+        results.append(run(mod, repo, home=home))
+    write(marker, str(flows / "real"))  # no state.json
     results.append(run(mod, repo, home=home))
     return all(r == [] for r in results), repr(results)
 
@@ -294,7 +301,7 @@ def t9():
     git(repo, "checkout", "-q", BRANCH)
     div = mod.commits_since(side, str(repo))
     ok = (tuple(bad) == (None, None) and full == c and n == 3 and head_full == after[-1] and head_n == 0
-          and div[1] is None and div[0] in (None, side))
+          and div == (side, None))
     return ok, repr((bad, full, n, head_n, div))
 
 
@@ -383,5 +390,79 @@ def t13():
 
 
 check("T13 format_flow_review_lines", t13)
+
+
+def t14():
+    # flow3 marker match: flow dir is <flow3 root>/<repo>/<issue>, so parent.parent == root
+    repo, c, _ = make_repo(1)
+    f3 = tmpdir()
+    other = tmpdir()
+    d = add_flow3(f3, "653-x", flow3_state(worktree=other, branch="other", repo_root=other), doc_text())
+    write(repo / ".claude" / "flow-run", str(d))
+    recs = run(mod, repo, f3=f3)
+    ok = len(recs) == 1 and recs[0]["matchedBy"] == "marker" and recs[0]["generation"] == "flow3"
+    return ok, repr(recs)
+
+
+check("T14 flow3 marker match", t14)
+
+
+def t15():
+    # v2 marker match: flow dir is <home>/.claude/flows-v2/<name>
+    repo, c, _ = make_repo(1)
+    home = tmpdir()
+    d = add_v2(home, "653-x", {"driver_format": 2, "status": "paused", "worktree": str(tmpdir())}, "Decision: OK\n")
+    write(repo / ".claude" / "flow-run", str(d))
+    recs = run(mod, repo, home=home)
+    ok = len(recs) == 1 and recs[0]["matchedBy"] == "marker" and recs[0]["generation"] == "v2"
+    return ok, repr(recs)
+
+
+check("T15 v2 marker match", t15)
+
+
+def t16():
+    # v1/v2 receipts through find_flow_reviews: FAILED and awaiting, invalid status, no review file
+    repo, c, _ = make_repo(1)
+    home = tmpdir()
+    conf = "CONFIRMED: critical=0 high=1 medium=2 low=3\n"
+    st = {"driver_format": 2, "status": "paused", "worktree": str(repo)}
+    add_v2(home, "653-f", st, "Decision: FAILED\n" + conf)
+    add_v2(home, "653-a", st, "Decision: OK\n" + conf + "<!-- awaiting-answers: x -->\n")
+    add_v2(home, "653-b", dict(st, status="BAD STATUS!"), "Decision: OK\n")
+    add_v2(home, "653-n", st, None)  # no review step file: skipped
+    recs = run(mod, repo, home=home)
+    by = {Path(r["flowDir"]).name: r for r in recs}
+    ok = (set(by) == {"653-f", "653-a", "653-b"}
+          and by["653-f"]["rulingsRecorded"] is False
+          and by["653-f"]["confirmed"] == {"critical": 0, "high": 1, "medium": 2, "low": 3}
+          and by["653-a"]["rulingsRecorded"] is False
+          and by["653-b"]["status"] == "unknown")
+    return ok, repr(recs)
+
+
+check("T16 v1/v2 FAILED, awaiting, invalid status and missing review file", t16)
+
+
+def t17():
+    # reviewed commit is not an ancestor of HEAD: commitsSince None and the banner says so
+    repo, c, _ = make_repo(1)
+    git(repo, "checkout", "-q", "-b", "side", c)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "diverged")
+    side = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", BRANCH)
+    home = tmpdir()
+    rd = f"/abs/reviews/k/flow3-653-x-{side[:7]}-20261201T101010-00042"
+    add_v2(home, "653-x", {"driver_format": 2, "status": "paused", "worktree": str(repo)},
+           f"REVIEW_DIR: {rd}\nDecision: OK\n")
+    recs = run(mod, repo, home=home)
+    banner = recs[0]["banner"] if recs else []
+    ok = (len(recs) == 1 and recs[0]["commitsSince"] is None and recs[0]["reviewedCommit"] == side
+          and any("is not in HEAD's history" in line for line in banner)
+          and any("commits since: unknown" in line for line in banner))
+    return ok, repr(recs)
+
+
+check("T17 non-ancestor reviewed commit renders in banner", t17)
 
 h.summarize_and_exit()
