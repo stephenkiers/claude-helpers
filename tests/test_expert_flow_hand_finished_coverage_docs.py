@@ -48,10 +48,10 @@ def block_from(marker: str) -> str:
 
 def t7_section():
     sec = section_text()
-    cmds = [l for l in sec.splitlines() if "--coverage --hand-finished" in l or "--coverage" in l and "--hand-finished" in l]
-    has_impl = any("implement" in l for l in cmds)
-    fix = [l for l in sec.splitlines() if "fix" in l and "--hand-finished" in l]
-    fix_ok = any("--coverage-out" in l and "--evidence-out" in l for l in fix) or (
+    cmds = [line for line in sec.splitlines() if "--coverage --hand-finished" in line or "--coverage" in line and "--hand-finished" in line]
+    has_impl = any("implement" in line for line in cmds)
+    fix = [line for line in sec.splitlines() if "fix" in line and "--hand-finished" in line]
+    fix_ok = any("--coverage-out" in line and "--evidence-out" in line for line in fix) or (
         "--evidence-out" in sec and "--coverage-out" in sec and bool(fix))
     return bool(sec) and has_impl and fix_ok, f"section found={bool(sec)} impl={has_impl} fix={fix_ok}"
 
@@ -84,8 +84,8 @@ def t7_refs():
 
 
 def t8_heading():
-    heads = [l for l in ADR.splitlines() if l.startswith("#") and "amendment" in l.lower()
-             and "hand-finished coverage" in l.lower()]
+    heads = [line for line in ADR.splitlines() if line.startswith("#") and "amendment" in line.lower()
+             and "hand-finished coverage" in line.lower()]
     return bool(heads), "no amendment heading mentioning hand-finished coverage"
 
 

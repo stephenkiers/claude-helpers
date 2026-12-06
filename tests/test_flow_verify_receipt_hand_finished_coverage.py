@@ -159,7 +159,7 @@ def t2():
 
 
 def receipt_with(*lines: str) -> str:
-    return "Decision: OK\n" + "".join(f"{l}\n" for l in lines) + "<!-- step-end -->"
+    return "Decision: OK\n" + "".join(f"{line}\n" for line in lines) + "<!-- step-end -->"
 
 
 def t3_malformed():
