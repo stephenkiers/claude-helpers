@@ -191,8 +191,12 @@ def _explain(doc: Dict[str, Any]) -> str:
     source = str(answer.get("source", ""))
     if source == "principle":
         source += f" ({answer.get('principle_id', '')})"
-    if source == "epic":
+    elif source == "epic":
         source = f"your earlier answer in this fleet (ruling {answer.get('ruling_id', '')})"
+    elif source == "consensus":
+        # Render as "the panel (voters)"; see questions.source_label for consistency
+        voters = answer.get("consensus_experts") or []
+        source = "the panel (%s)" % ", ".join(str(x) for x in voters) if voters else "the panel"
     lines.append(f"Decided by: {source}")
     lines.append(f"Reason: {answer.get('reason', '')}")
     if answer.get("verbatim_path"):

@@ -471,7 +471,12 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
 def _note_answers(d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
     asked = d.get("asked") or {}
     for qid, a in answers.items():
-        who = "principle %s" % a.principle_id if a.source == "principle" else a.source
+        if a.source == "principle":
+            who = "principle %s" % a.principle_id
+        elif a.source == "consensus":
+            who = "the panel (%s)" % ", ".join(a.consensus_experts)
+        else:
+            who = questions.source_label(a.source)
         d.setdefault("qa", []).append({"id": qid, "question": asked.get(qid, ""), "answer": a.text,
                                        "by": who, "reason": a.reason})
 
@@ -693,6 +698,14 @@ def _take_model_fields(ctx: Ctx, m: Dict[str, Any], r: Dict[str, Any]) -> Dict[s
 def _fingerprint(q: Dict[str, Any]) -> str:
     """What makes a question the same question across batches: its text and its options (id and label)."""
     options = sorted([str(o.get("id") or ""), str(o.get("label") or "")]
+                     for o in q.get("options") or [] if isinstance(o, dict))
+    return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
+
+
+def _stance_fingerprint(q: Dict[str, Any]) -> str:
+    """Stances are given on an option's consequence, so a changed consequence makes a saved stance stale (decision 63).
+    The fingerprint includes question text, option id/label, and option consequence."""
+    options = sorted([str(o.get("id") or ""), str(o.get("label") or ""), str(o.get("consequence") or "")]
                      for o in q.get("options") or [] if isinstance(o, dict))
     return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
 
@@ -1083,7 +1096,7 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
         # The stance views are saved by question id and fingerprint; there is no panel resume for a stance round.
         for q in split_qs:
             st_views = questions.stance_views(q, rnd["answers"], rnd["failed"], [str(n) for n in d["chosen"]])
-            d["stances"]["final"][str(q.get("id"))] = {"fp": _fingerprint(q), "views": st_views}
+            d["stances"]["final"][str(q.get("id"))] = {"fp": _stance_fingerprint(q), "views": st_views}
         rnd["complete"] = True
         _save(ctx, d)
         skipped = sum(1 for r in rnd["failed"].values() if _is_skip(r))
@@ -1181,7 +1194,7 @@ def _migrate_legacy(ctx: Ctx, d: Dict[str, Any], rb: Dict[str, Any], qs: List[Di
 def _stance_saved(st: Dict[str, Any], q: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
     """The saved stance views for q, only when its text and options still match what was saved."""
     entry = (st.get("final") or {}).get(str(q.get("id")))
-    if isinstance(entry, dict) and entry.get("fp") == _fingerprint(q) and isinstance(entry.get("views"), list):
+    if isinstance(entry, dict) and entry.get("fp") == _stance_fingerprint(q) and isinstance(entry.get("views"), list):
         return [v for v in entry["views"] if isinstance(v, dict)]
     return None
 
@@ -1446,8 +1459,12 @@ def _decided_lines(d: Dict[str, Any]) -> List[str]:
                 " Raised by %s." % _names(b.get("raised_by")) if _names(b.get("raised_by")) else ""))
     for q in d.get("qa") or []:
         if q.get("by") != "human" and q.get("id") != CONFIRM_ID:
-            lines.append("- %s Decided: %s (by %s%s)" % (q.get("question"), q.get("answer"), q.get("by"),
-                                                       "; " + q["reason"] if q.get("reason") else ""))
+            line = "- %s Decided: %s (by %s%s)" % (q.get("question"), q.get("answer"), q.get("by"),
+                                                      "; " + q["reason"] if q.get("reason") else "")
+            # For consensus answers, add the overrule hint
+            if str(q.get("by") or "").startswith("the panel"):
+                line += " To overrule it, use `overrule <issue> <qid> ...` at the merge gate (it lists the exact command)."
+            lines.append(line)
     return lines
 
 
