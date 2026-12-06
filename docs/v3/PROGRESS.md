@@ -688,6 +688,19 @@ If this session restarts: read this file first, then continue from the first uni
     check, the per-finding titles on the card, `split`, and the no-auto-answer rule are the guards. The
     finding-level "same thing" key is not built here; #667 is where a shared helper should go.
 
+64. **Options name the tickets they affect (2026-12-05; unattended; #679).** An option may carry `affects`, the other
+    tickets it would change, shown as `Affects #N: how`. The sibling set (fleet, depends-on, open issues and PRs)
+    is saved in flow data, computed once per flow and never refreshed. The open list comes from a new
+    `Provider.list_open`, not `in-flight-snapshot.py --bodies-out`: the script reads the wrong repo, ignores the
+    provider and the fake-gh seam, and the bodies file is about 28k unread tokens. Only the first synthesis prompt
+    gets the block (the auditor is a possible follow-up). `filter_affects` runs in `_card_option`, fails closed, and
+    `resolve` journals the drops once per card. The guarantee is membership only: the ticket is in the saved set and
+    is not this one, not that it is relevant. A malformed `affects` entry is a schema mismatch, so it is resumed
+    once and then stops the step. `_prompt_question` is left unchanged because it feeds only the scout, proposer
+    and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
+    unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
+    needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |

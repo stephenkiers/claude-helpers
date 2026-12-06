@@ -29,7 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, Optional, Set, Tuple
 
-from scripts.flow3 import comments as issue_comments, config, consensus, heal, principles, prompts, questions, record, schemas, voice
+from scripts.flow3 import (comments as issue_comments, config, consensus, heal, principles, prompts, questions, record,
+                           schemas, siblings, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
@@ -203,6 +204,9 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
             "read_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
+    sset = siblings.ensure(ctx, issue.depends_on)
+    sib_text, sib_tag = siblings.render_block(sset)
+
     block = d["comments_block"]
     return {
         "title": issue.title,
@@ -212,6 +216,8 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
         "principles": text or "(no principles recorded)",
         "file_map": common.file_map(ctx.worktree),
         "directions": directions,
+        "siblings": sib_text,
+        "siblings_tag": sib_tag,
     }
 
 
@@ -423,7 +429,8 @@ def _first_synthesis(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     prompt = prompts.render(
         "plan_synthesis", title=inp["title"], body=inp["body"], comments=inp["comments"],
         comments_tag=inp["comments_tag"], principles=inp["principles"],
-        directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d))
+        directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d),
+        siblings=inp["siblings"], siblings_tag=inp["siblings_tag"])
     _take(ctx, d, _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis")), "plan synthesis")
 
 
