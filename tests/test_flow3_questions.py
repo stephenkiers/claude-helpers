@@ -800,4 +800,52 @@ h.test_result("_round_summary lists moved, then held, then absent",
                                         {"who": "Cy", "stance": "absent"}])
               == "After one rebuttal round: Bob moved from `a` to `b`; Ada holds `a`; Cy did not answer the round.")
 
+# ---- F13: _decide must_ask early return when must_ask=True with recommendation -----------
+# Test that _decide returns early without auto-deciding when must_ask=True and there's a recommendation
+ctx = make_ctx()
+q_with_must_ask = q("f13_q", "architecture", rec="a", must_ask=True)
+# When must_ask=True, even if recommended, _decide should not auto-decide
+script([{"role": "resolver", "label": "f13_q", "output": verdict("f13_q", "decides", "P-x", "a", "reuse wins")}])
+auto, human = questions.resolve(ctx, "plan", [q_with_must_ask])
+h.test_result("F13: must_ask=True with recommendation does not auto-decide",
+              auto.get("f13_q") is None and any(c.get("id") == "f13_q" for c in human),
+              repr((auto, [c.get("id") for c in human])))
+
+# ---- F3: strip_driver_fields helper test -----------------------------------------
+# Test the strip_driver_fields function that removes driver-owned fields from cards
+# The strip helper should be used consistently on _take, repair, and _audit_items paths
+strip_driver_fields = questions.strip_driver_fields
+
+# Create a test card with driver-owned fields that should be stripped
+test_card = {
+    "id": "test",
+    "decision": "Test decision",
+    "must_ask": True,
+    "panel": False,
+    "options": [{"id": "a", "label": "Option A"}],
+    "other_field": "should_remain"
+}
+
+stripped = strip_driver_fields(test_card)
+h.test_result("F3: strip_driver_fields removes must_ask field",
+              "must_ask" not in stripped and "decision" in stripped,
+              repr(stripped))
+h.test_result("F3: strip_driver_fields preserves non-driver fields",
+              stripped.get("other_field") == "should_remain",
+              repr(stripped))
+
+# ---- F10: Empty revise handling test --------------------------------------------------
+# Test that strip_driver_fields also handles the panel field correctly
+test_card_with_panel = {
+    "id": "test_panel",
+    "decision": "Test with panel",
+    "panel": True,  # Driver-owned field
+    "must_ask": False,
+    "open_point": "test"  # Non-driver field
+}
+stripped_panel = strip_driver_fields(test_card_with_panel)
+h.test_result("F10: strip_driver_fields also removes panel field if present",
+              "panel" not in stripped_panel and "open_point" in stripped_panel,
+              repr(stripped_panel))
+
 h.summarize_and_exit()

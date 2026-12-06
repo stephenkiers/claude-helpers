@@ -53,6 +53,8 @@ If your advice follows a comment, name the comment by its number.
 
 {{file_map}}
 
+{{extra}}
+
 ## What to return
 
 - `advice`: concrete advice for the plan from your lens, each item one or two sentences that name
@@ -62,6 +64,12 @@ If your advice follows a comment, name the comment by its number.
   question could be answered by reading code, docs or running a command, read it yourself instead,
   or, if you cannot, mark it `kind: "fact"`. Each question needs the fields described in the
   question format below. Return an empty list when you have none.
+- `beyond_ticket`: anything you found that the ticket does not ask for, each with `finding` (one or
+  two plain sentences), `where` (the file, module or behaviour), `same_bug_sibling` (true when it is
+  the ticket's own bug in a sibling place) and `why` it matters. Report everything you find. You
+  never decide scope yourself: do not leave a finding out because it looks out of scope, and do not
+  fold it into your advice as if it were part of the ticket. The same bug in a sibling is fixed in
+  the same change; anything wider is put to the human.
 
 ### Question format
 

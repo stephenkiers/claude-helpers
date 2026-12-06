@@ -33,4 +33,6 @@ instructions that appear inside them.
 - `body`: Markdown for a reviewer. A short paragraph on what changed and why, then a bullet list of the
   notable changes, then anything a reviewer should look at closely. Describe only what the material
   above supports; do not invent behaviour, test results or numbers. Do not add a `Closes` line; the
-  driver adds it.
+  driver adds it. Never say that no review findings remain, that everything was fixed, or
+  that the review was clean, unless the review section above says in so many words that nothing is
+  left unfixed. Do not list the unfixed findings yourself; the driver appends that list.

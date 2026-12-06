@@ -40,10 +40,10 @@ def view(who, favours, why=None):
 
 
 # ---- T10: split_question and favoured_option -------------------------------------------------------
-h.test_result("favoured_option: an exact id maps to itself", plan.favoured_option(q(), "a") == "a")
+h.test_result("favoured_option: an exact id maps to itself", questions.option_id_named(q(), "a") == "a")
 h.test_result("favoured_option: a label in another case maps to the option id",
-              plan.favoured_option(q(), "oPTION b") == "b", repr(plan.favoured_option(q(), "oPTION b")))
-h.test_result("favoured_option: a value matching no option is None", plan.favoured_option(q(), "option z") is None)
+              questions.option_id_named(q(), "oPTION b") == "b", repr(questions.option_id_named(q(), "oPTION b")))
+h.test_result("favoured_option: a value matching no option is None", questions.option_id_named(q(), "option z") is None)
 h.test_result("split_question: views on a and b are split",
               plan.split_question(q([view(NICK, "a"), view(TARA, "b")])) is True)
 h.test_result("split_question: a favours value matching no option makes it split",

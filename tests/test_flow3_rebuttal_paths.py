@@ -69,7 +69,7 @@ h.test_result("split: fewer than two views is never a split", plan.split_questio
 bad = card(expert_views=[{"expert": "Ann", "favours": "sql", "why": "a"},
                          {"expert": "Bob", "favours": "no such option", "why": "b"}])
 h.test_result("split: a favours value naming no option counts as a split", plan.split_question(bad) is True)
-h.test_result("favoured_option: matches a label ignoring case", plan.favoured_option(q, "key-VALUE") == "kv")
+h.test_result("favoured_option: matches a label ignoring case", questions.option_id_named(q, "key-VALUE") == "kv")
 
 # ---- checked positions from one expert -------------------------------------------------------
 sent = [q]

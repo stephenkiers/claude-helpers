@@ -13,6 +13,7 @@ a stop or a crash) never redoes a finished phase:
 """
 
 import json
+import re
 import shlex
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,17 @@ DIFF_CAP = 60000
 MAX_PARALLEL = 6
 SWEEP_GROUPS = 6
 VERIFY_BATCH_LIMIT = 12
-ALWAYS_PROMOTED = ("Security Sage", "North Star Nick")
+# Full reviewers every first round gets, whatever the scouts found. These are the reviewers the older
+# review always ran (Code Rot Cody, the Consistency Checker, North Star Nick) plus Security Sage.
+ALWAYS_PROMOTED = ("Code Rot Cody", "Consistency Checker", "Security Sage", "North Star Nick")
+# A small follow-up diff (a fix round) is read by these only; the fix verifier has ruled on each fix.
+FOLLOW_UP_ALWAYS = ("Security Sage", "North Star Nick")
+# Contrarian Carl is not a lens in the sweep: he runs after the others, every round, with their findings.
+CARL = "Contrarian Carl"
+NICK = "North Star Nick"
+# Deferred findings put to the human as cards in one round, worst first. The rest stay deferred and say so.
+MAX_DEFER_CARDS = 8
+_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 # A diff of at most this many changed lines is small: its panel is capped (see `panel`).
 SMALL_DIFF_LINES = 60
 # Full reviewers a small first-round diff gets beyond the always-on ones.
@@ -70,7 +81,8 @@ def changed_lines(diff: str) -> int:
                 if (ln.startswith("+") and not ln.startswith("+++")) or (ln.startswith("-") and not ln.startswith("---"))])
 
 
-def panel(lenses: List[Doc], sweep: Dict[str, List[Doc]], small: bool) -> List[str]:
+def panel(lenses: List[Doc], sweep: Dict[str, List[Doc]], small: bool,
+          always: Tuple[str, ...] = ALWAYS_PROMOTED) -> List[str]:
     """
     The lenses that get a full reviewer, in lens order. The always-on lenses are always in. A diff that
     is not small adds every lens whose scout found a candidate. A small diff adds only the SMALL_PANEL
@@ -78,11 +90,11 @@ def panel(lenses: List[Doc], sweep: Dict[str, List[Doc]], small: bool) -> List[s
     into findings, so nothing a scout raised is dropped.
     """
     names = [str(e["name"]) for e in lenses]
-    with_cands = [n for n in names if sweep.get(n) and n not in ALWAYS_PROMOTED]
+    with_cands = [n for n in names if sweep.get(n) and n not in always]
     if small:
         ranked = sorted(with_cands, key=lambda n: -len(sweep[n]))  # stable: ties keep lens order
         with_cands = ranked[:SMALL_PANEL]
-    return [n for n in names if n in ALWAYS_PROMOTED or n in with_cands]
+    return [n for n in names if n in always or n in with_cands]
 
 
 def _lens_text(entry: Doc) -> str:
@@ -246,14 +258,15 @@ def _sweep(ctx: Ctx, lenses: List[Doc], diff: str, files: List[str]) -> Dict[str
 
 
 def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], diff: str,
-             files: List[str], small: bool = False) -> Tuple[List[Doc], List[str]]:
+             files: List[str], small: bool = False, extra: Optional[Dict[str, str]] = None
+             ) -> Tuple[List[Doc], List[str]]:
     """
     Full blind reviewers for the lenses `panel` picks. Returns the driver-numbered findings and the names
     of the reviewers that ran. On a small diff, the candidates of a lens that got no reviewer become
     findings as they stand, for the verifier to rule on.
     """
     text, note = _cap_diff(diff)
-    names = panel(lenses, sweep, small)
+    names = panel(lenses, sweep, small, FOLLOW_UP_ALWAYS if small and n > 0 else ALWAYS_PROMOTED)
     chosen = [e for e in lenses if str(e["name"]) in names]
     directions = voice.directions_text(ctx.flow)
     specs = []
@@ -265,8 +278,11 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
             for c in cands) or "(none: the pre-pass found nothing for your lens; review the diff yourself)"
         prompt = prompts.render("reviewer", reviewer_name=name, persona=common.persona_text(e), candidates=leads,
                                 files="\n".join(files), diff=text, note=note, directions=directions,
-                                interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)))
-        specs.append(_spec(ctx, "reviewer", prompt, schemas.REVIEWER, name))
+                                interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
+                                extra=(extra or {}).get(name, ""))
+        # A reviewer the index marks as mechanical (model: haiku) runs on the cheap role.
+        role = "reviewer_mech" if str(e.get("model") or "") == "haiku" else "reviewer"
+        specs.append(_spec(ctx, role, prompt, schemas.REVIEWER, name))
     outputs = _call_all(ctx, specs)
     findings: List[Doc] = []
     for e, out in zip(chosen, outputs):
@@ -296,8 +312,43 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
     return findings, names
 
 
+def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) -> int:
+    """
+    Contrarian Carl, after the others, with every finding so far in front of him. His own findings are
+    appended (numbered on from the others); a finding he disputes carries his reason in `challenge`, which
+    the verifier and the Triage Chief both read. Returns how many findings he disputed.
+    """
+    entry = next((e for e in common.reviewers("review") if str(e.get("name")) == CARL), None)
+    if entry is None:
+        record.journal(ctx.flow, "Contrarian Carl is not in the roster; skipping his pass.")
+        return 0
+    text, note = _cap_diff(diff)
+    prompt = prompts.render(
+        "review_carl", persona=common.persona_text(entry),
+        findings=json.dumps([_finding_view(f) for f in findings], indent=2) if findings else "(the others found nothing)",
+        files="\n".join(files), diff=text, note=note, directions=voice.directions_text(ctx.flow))
+    out = _call_all(ctx, [_spec(ctx, "review_carl", prompt, schemas.REVIEW_CARL, "carl-%d" % n)])[0]
+    by_id = {str(f["id"]): f for f in findings}
+    disputed = 0
+    for c in out.get("challenges") or []:
+        f = by_id.get(str(c.get("finding_id"))) if isinstance(c, dict) else None
+        if f is not None and str(c.get("why") or "").strip() and "challenge" not in f:
+            f["challenge"] = "%s disputes this: %s" % (CARL, str(c["why"]).strip())
+            disputed += 1
+    for raw in out.get("findings") or []:
+        if not isinstance(raw, dict):
+            continue
+        f = dict(raw)
+        f["id"] = "r%d-%d" % (n, len(findings) + 1)
+        f["lens"] = CARL
+        if f.get("severity") not in ("critical", "high", "medium", "low"):
+            f["severity"] = "medium"
+        findings.append(f)
+    return disputed
+
+
 def _finding_view(f: Doc) -> Doc:
-    keys = ("id", "lens", "file", "line", "severity", "title", "detail", "suggestion")
+    keys = ("id", "lens", "file", "line", "severity", "title", "detail", "suggestion", "challenge")
     return {k: f[k] for k in keys if k in f}
 
 
@@ -379,7 +430,7 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc]) -> Doc:
         views.append(v)
     prompt = prompts.render(
         "triage", goal=str(plan.get("goal") or "(no plan goal recorded)"),
-        non_goals="\n".join("- %s" % g for g in plan.get("non_goals") or []) or "(none)",
+        non_goals="\n".join("- N%d: %s" % (i + 1, g) for i, g in enumerate(plan.get("non_goals") or [])) or "(none)",
         principles=principles.as_text(goal, plist) or "(none recorded)",
         directions=voice.directions_text(ctx.flow), last_round=last_text,
         interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
@@ -432,12 +483,126 @@ def _spec_test_items(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> None:
             "themes": ["review", "spec-tests"]}})
 
 
+# -- deferrals -------------------------------------------------------------------------------
+
+def _deferral_question(item: Doc, f: Doc) -> Doc:
+    """The card for a finding the Triage Chief would defer: fix it here, file it, or leave it."""
+    rec = item.get("recommended") if item.get("recommended") in schemas.DEFER_OPTIONS else common.FILE_OPTION
+    reason = str(item.get("reason") or "").strip() or "no reason given"
+    why = str(item.get("recommended_why") or "").strip() or reason
+    where = "%s%s" % (f.get("file") or "(no file)", (":%s" % f["line"]) if f.get("line") else "")
+    return {
+        "question": "A reviewer found this and it would not be fixed in this change: %s. What should happen to it?"
+                    % str(f.get("title") or "").rstrip("."),
+        "context": ("%s reported it in %s (severity %s): %s The checker's ruling: %s. The Triage Chief would "
+                    "defer it because: %s" % (f.get("lens"), where, f.get("severity"), f.get("detail"),
+                                              f.get("evidence") or f.get("status") or "confirmed", reason)),
+        "options": [
+            {"id": common.FIX_OPTION, "label": "Fix it in this change",
+             "consequence": "A fixer makes the change now: %s %s" % (
+                 _fix_text(f), str(item.get("fix_cost") or "It adds to this pull request.").strip())},
+            {"id": common.FILE_OPTION, "label": "File it as its own issue",
+             "consequence": "The driver files an issue now, so it is tracked, and this change goes on without it. "
+                            "Until that issue is done: %s" % (str(item.get("leave_risk") or reason).strip())},
+            {"id": common.LEAVE_OPTION, "label": "Leave it",
+             "consequence": "Nothing is fixed and nothing is filed. It is listed at the merge gate and in the pull "
+                            "request text. %s" % str(item.get("leave_risk") or "").strip()},
+        ],
+        "recommended": rec, "kind": "behaviour", "reversible": True, "must_ask": True,
+        "outcome": why,
+        "expert_views": [{"expert": str(f.get("lens")), "favours": common.FIX_OPTION, "why": str(f.get("title"))},
+                         {"expert": "Triage Chief", "favours": rec, "why": why}],
+        "themes": ["review", "deferral"],
+    }
+
+
+def _apply_non_goal_checks(triage: Doc, non_goals: List[str], by_id: Dict[str, Doc]) -> None:
+    """
+    Validate and apply non-goal deferrals. A deferral may skip its card as a `non_goal` only when it names
+    one of the plan's own non-goals by its number (`non_goal: "N2"`). The driver checks that here, so the
+    label cannot be used to bury a finding: one that names no real non-goal becomes an ordinary deferral
+    and is asked like the rest. A real one has the non-goal's own words put in its reason, so the record
+    shows what the human had agreed to. High/critical findings cannot be non-goal-deferred; they are shown
+    to the human. Modifies triage in place.
+    """
+    for item in triage["deferred"]:
+        if item.get("kind") != "non_goal":
+            continue
+        m = re.fullmatch(r"\s*N?(\d+)\s*", str(item.get("non_goal") or ""))
+        pos = int(m.group(1)) if m else 0
+        if 1 <= pos <= len(non_goals):
+            # Check severity: high/critical findings require human approval, not non-goal deferral
+            fid = str(item.get("finding_id") or "")
+            f = by_id.get(fid) if fid else None
+            severity = str(f.get("severity") or "").lower() if f else ""
+            if severity in ("high", "critical"):
+                item["kind"] = "not_worth_it"
+                item["reason"] = ("%s (this is a %s-severity finding; it cannot be deferred as a non-goal)"
+                                  % (item.get("reason"), severity))
+            else:
+                item["reason"] = 'the plan\'s non-goal "%s": %s' % (non_goals[pos - 1], item.get("reason"))
+        else:
+            item["kind"] = "not_worth_it"
+            item["reason"] = "%s (the triage called this a non-goal, but it names no non-goal in the plan)" % item.get("reason")
+
+
+def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) -> None:
+    """
+    No finding is deferred silently. Every deferred item that is not a non-goal the human already agreed to
+    in the plan moves to `needs_you` as a card nothing but the human may answer, worst severity first, at
+    most MAX_DEFER_CARDS a round. What is over the cap stays deferred and its reason says it was not asked.
+    """
+    _apply_non_goal_checks(triage, non_goals, by_id)
+    wanted = [i for i in triage["deferred"] if i.get("kind") != "non_goal" and str(i.get("finding_id")) in by_id]
+    wanted.sort(key=lambda i: _SEVERITY_ORDER.get(str(by_id[str(i["finding_id"])].get("severity")), 2))
+    for pos, item in enumerate(wanted):
+        if pos >= MAX_DEFER_CARDS:
+            item["reason"] = "%s (not put to you: more than %d findings were deferred this round)" % (
+                item.get("reason"), MAX_DEFER_CARDS)
+            continue
+        f = by_id[str(item["finding_id"])]
+        triage["deferred"].remove(item)
+        triage["needs_you"].append({"finding_id": str(f["id"]), "deferral": dict(item),
+                                    "question": _deferral_question(item, f)})
+
+
+
+
+def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
+    """
+    File the issue for a deferral the human chose to track. Returns the reason line for the record.
+    Records intent first (before filing) so a crash does not lose the choice.
+    """
+    filed: Doc = cur.setdefault("filed", {})
+    fid = str(f["id"])
+    if fid not in filed:
+        d = item.get("deferral") or {}
+        title = str(d.get("issue_title") or "").strip() or str(f.get("title") or "")[:80]
+        where = "%s%s" % (f.get("file") or "", (":%s" % f["line"]) if f.get("line") else "")
+        raw_body = str(d.get("issue_body") or "").strip() or "%s\n\n%s" % (f.get("detail"), _fix_text(f))
+        body = "%s\n\nFound by %s while reviewing the change for #%s%s. Filed because the human chose to track it separately." % (
+            common.sanitize_body(raw_body), f.get("lens"), ctx.issue, " (%s)" % where if where else "")
+        # Record intent first, before filing, so a crash does not lose the choice
+        filed[fid] = {"intent": "file", "title": title}
+        _save(ctx.flow, cur, "filing")
+        # Now make the call and record the result
+        result = common.file_issue(ctx, fid, title, body, "review finding %s" % fid)
+        filed[fid] = result
+        _save(ctx.flow, cur, "filing")
+    got = filed[fid]
+    if got.get("issue"):
+        return "you chose to file it: filed as #%s" % got["issue"]
+    return "you chose to file it, but it could NOT be filed (%s); the draft is at %s" % (got.get("error"), got.get("draft"))
+
+
 # -- needs_you -------------------------------------------------------------------------------
 
 def _build_question(item: Doc, f: Doc) -> Doc:
     """A complete QUESTION for a needs_you item; options always include `fix` and `leave`."""
     raw = item.get("question") if isinstance(item.get("question"), dict) else {}
     q: Doc = dict(raw or {})
+    if not item.get("deferral"):
+        q.pop("must_ask", None)  # only the driver's own deferral cards are must-ask
     q["id"] = str(f["id"])
     q["question"] = str(q.get("question") or "").strip() or "Fix this finding: %s?" % f.get("title")
     q["context"] = str(q.get("context") or "").strip() or (
@@ -476,14 +641,25 @@ def _ask(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> Tuple[Dict[str, Answer
 
     def repair(incomplete: List[Doc]) -> List[Doc]:
         wanted = {str(i["id"]) for i in incomplete}
-        return [_build_question({}, by_id[i]) for i in wanted if i in by_id]
+        out = []
+        for item in triage["needs_you"]:
+            fid = str(item["finding_id"])
+            if fid in wanted:
+                out.append(_build_question({"deferral": item["deferral"], "question": _deferral_question(
+                    item["deferral"], by_id[fid])} if item.get("deferral") else {}, by_id[fid]))
+        return out
 
     auto, cards = questions.resolve(ctx, STAGE, qs, repair=repair)
     return auto, bool(cards)
 
 
-def _apply_answers(triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc]) -> Doc:
-    """Move each needs_you item by its answer: `fix` to doing_it, anything else to deferred."""
+def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc]) -> Doc:
+    """
+    Move each needs_you item by its answer: `fix` to doing_it, anything else to deferred. `file_it` on a
+    deferral card files the issue first, and the deferred reason carries its number. Each answer is stored
+    before the item is moved, and deferred items are added before removing from needs_you, so a crash does
+    not lose an item.
+    """
     stored: Doc = {}
     for item in list(triage["needs_you"]):
         fid = str(item["finding_id"])
@@ -492,15 +668,25 @@ def _apply_answers(triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc
             continue
         f = by_id[fid]
         stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source}
-        triage["needs_you"].remove(item)
+        if any(str(x.get("finding_id")) == fid for x in triage["doing_it"] + triage["deferred"]):
+            # A crash after the item reached its bucket but before it left needs_you: do not add it (or file its
+            # issue) a second time, only finish the move.
+            triage["needs_you"].remove(item)
+            continue
         if a.option_id == "fix":
             note = _fix_text(f)
             if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
                 note += " Human note: %s" % a.text.strip()
             triage["doing_it"].append({"finding_id": fid, "fix": note,
                                        "files": _named_files(item, f) or [str(f.get("file") or "")]})
+        elif a.option_id == "file_it" and item.get("deferral"):
+            triage["deferred"].append({"finding_id": fid, "reason": _file_deferral(ctx, cur, item, f),
+                                       "kind": (item["deferral"] or {}).get("kind") or "beyond_ticket"})
         else:
             triage["deferred"].append({"finding_id": fid, "reason": "you answered: %s" % (a.text or a.option_id)})
+        # Save the item in its destination bucket durably before removing from needs_you, so a crash does not lose it
+        _save(ctx.flow, cur, "filing")
+        triage["needs_you"].remove(item)
     return stored
 
 
@@ -535,8 +721,9 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
         ("Round %d: lenses with candidates" % rnd["round"], ", ".join(with_cands) or "none"),
         ("Round %d: promoted to a full reviewer" % rnd["round"], ", ".join(promoted) or "none"),
     ]
-    lines = ["- %s [%s, %s] %s:%s %s" % (f["id"], f.get("severity"), f.get("status"), f.get("file"),
-                                         f.get("line", ""), f.get("title")) for f in rnd["findings"]]
+    lines = ["- %s [%s, %s] %s:%s %s (%s)%s" % (
+        f["id"], f.get("severity"), f.get("status"), f.get("file"), f.get("line", ""), f.get("title"),
+        f.get("lens"), (". %s" % f["challenge"]) if f.get("challenge") else "") for f in rnd["findings"]]
     out.append(("Round %d: findings" % rnd["round"], "\n".join(lines) or "none"))
     for b in BUCKETS:
         items = triage.get(b) or []
@@ -634,7 +821,7 @@ def run(ctx: Ctx) -> StageResult:
     if not diff.strip():
         return _empty_round(ctx, cur)
     files = gitops.diff_names(wt, str(cur["from"]), str(cur["to"]))
-    lenses = common.reviewers("review")
+    lenses = [e for e in common.reviewers("review") if str(e.get("name")) != CARL]
 
     # A small diff gets a smaller panel. A small follow-up diff (a fix round) skips the scouts too:
     # the fix verifier has already ruled on each finding, so only the always-on reviewers read it.
@@ -646,9 +833,17 @@ def run(ctx: Ctx) -> StageResult:
         cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)
         _save(flow, cur, "swept")
     if "findings" not in cur:
-        cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small)
+        cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small,
+                                                    {NICK: common.in_flight_snapshot(ctx, cur)})
+        cur.pop("in_flight", None)  # the snapshot is on disk; do not keep a copy in every round's state
         _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
+    if "carl" not in cur and cur.get("phase") != "verified" and cur.get("phase") != "triaged" \
+            and cur.get("phase") != "waiting_answers" and cur.get("phase") != "answered" \
+            and cur.get("phase") != "measured":
+        cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
+        cur["promoted"] = list(cur.get("promoted") or []) + ["%s (after the others)" % CARL]
+        _save(flow, cur, "carl")
     if "verified" not in cur:
         if findings:
             _verify(ctx, findings, diff, files)
@@ -659,6 +854,8 @@ def run(ctx: Ctx) -> StageResult:
             "doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""}
         cur["answers"] = {}
         _spec_test_items(ctx, cur["triage"], {str(f["id"]): f for f in findings})
+        _deferral_cards(cur["triage"], {str(f["id"]): f for f in findings},
+                        [str(g) for g in (ctx.flow.data("plan").get("plan") or {}).get("non_goals") or []])
         _save(flow, cur, "triaged")
     triage: Doc = cur["triage"]
     by_id = {str(f["id"]): f for f in findings}
@@ -669,11 +866,11 @@ def run(ctx: Ctx) -> StageResult:
         if waiting:
             _save(flow, cur, "waiting_answers")
             return StageResult("needs_human")
-        cur["answers"] = _apply_answers(triage, auto, by_id)
+        cur["answers"] = _apply_answers(ctx, cur, triage, auto, by_id)
         _save(flow, cur, "answered")
     elif triage["needs_you"] and cur.get("asked"):
         taken = questions.take_answers(ctx, STAGE)
-        cur["answers"] = _apply_answers(triage, taken, by_id)
+        cur["answers"] = _apply_answers(ctx, cur, triage, taken, by_id)
         _save(flow, cur, "answered")
 
     if "measurements" not in cur:

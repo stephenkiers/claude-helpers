@@ -36,6 +36,7 @@ check:
 questions:
   trust: low                # low (default) | normal
   epic_answers: suggest     # suggest (default) | apply | off: see Fleets
+  confirm_plan: true        # true (default) | false
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -96,6 +97,21 @@ names no spec test file (lint or types) goes straight to the code fixer rather t
 when the key is unset or set to `low`, or `note questions.trust is normal` when it is set to `normal`. At `normal` a principle or
 the step's recommendation answers a judgment question, as PLAN.md section 6 describes.
 
+`questions.confirm_plan` takes `true` (the default) or `false`. At `true` a plan that needed no answer from you
+still stops once and asks whether the work should start; answer `plan-confirm: continue`, or say what to change
+in your own words and the plan is revised and shown again. Set it with `init --set questions.confirm_plan=false`.
+
+Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
+look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to
+file it, the driver files the issue and the plan record carries its number. The starter principles no longer
+include "smallest change that meets the ticket". A repository whose principles file was written before
+2026-12-03 still has `P-smallest-change` in it: replace it by hand with `P-sibling-fix` ("Fix the same bug in a
+sibling in the same change. Anything wider is a question for the human. Experts never decide scope themselves.").
+`doctor` warns (it does not fail) while the retired `P-smallest-change` is still in either principles file.
+
+Model overrides: `models.reviewer` does not reach the reviewers the index marks haiku. Those run on the
+`reviewer_mech` role, so change them with `models.reviewer_mech` (or `models: {"*": ...}`).
+
 The fast check runs once after the last unit of implement and once after the fixes, not after every unit;
 `check.per_unit: true` in `flow.yaml` brings the per-unit run back, which is only worth it when the fast check
 is cheap. When the flow has spec tests, `check.per_unit` does nothing before the last unit, because a red there
@@ -116,12 +132,23 @@ sizes both to the change:
   lenses the scouts found most for. What the scouts found for the lenses left out still becomes findings, and
   the verifier still checks every finding, so nothing a scout saw is dropped. The review record says what was
   skipped and why.
-- A follow-up review round on a small diff (the fixes from the round before) runs the always-on lenses only,
-  with no new scout sweep.
+- A follow-up review round on a small diff (the fixes from the round before) runs Security Sage and North
+  Star Nick, then Contrarian Carl, with no new scout sweep.
 - When the plan synthesis asks questions, it also returns the plan it would write if every question got its
   recommended option. If you choose the recommended option on every card, with no words of your own and no
   new direction, that draft is the plan and the synthesis is not called a second time. Any other answer goes
   back to the synthesis as before.
+
+The lenses that always run in a first review round are Code Rot Cody, the Consistency Checker, Security Sage
+and North Star Nick. Contrarian Carl runs after them in every round, reads what they found, adds what they
+missed and disputes what he thinks is wrong; his reason is shown beside the finding.
+
+Nothing from the review is deferred without you. Each finding the triage would put off becomes a card with
+three options: fix it here, file it, or leave it. If you choose "file it" the driver files the issue and the
+record carries its number. A round asks at most eight of these, worst first; any beyond that are listed at
+the merge gate as deferred and not asked. The pull request body ends with a list, written by the driver from
+its records, of every review finding the change does not fix. A pull request that already exists keeps its
+old body when the flow ships again.
 
 A review finding against one of the flow's own spec tests is a question for you, because a fixer may not
 edit a spec test on its own. The card offers "fix" (recommended) and "leave". On "fix", that one fix unit may

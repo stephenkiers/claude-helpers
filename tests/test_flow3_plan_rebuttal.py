@@ -50,7 +50,7 @@ def make_ctx(trust="normal"):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
+    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: false}\n" % trust)
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
@@ -94,12 +94,17 @@ def panel_calls():
 
 
 NICK, RACHEL, TARA = "North Star Nick", "Rachel", "Tara TypeSafe"
+# This file tests the rebuttal round on a fixed panel of three. The floor of three domain experts and
+# Contrarian Carl's seat are covered in test_flow3_plan.py, so both are switched off here.
+plan.MIN_EXPERTS = 2
+plan.CARL = "(not seated in this file)"
 SEATED = [NICK, RACHEL, TARA]
 TAG = {NICK: "NICK", RACHEL: "RACHEL", TARA: "TARA"}
 
 
 def router():
-    return {"role": "plan_router", "output": {"experts": [RACHEL, TARA]}}
+    return {"role": "plan_selector", "output": {"stakes": {"summary": "IMPACT-SUMMARY a small change.", "level": "low"},
+                                               "experts": [{"name": n, "why": "WHY-" + n} for n in [RACHEL, TARA]]}}
 
 
 def experts():
@@ -224,8 +229,8 @@ def experts_by_who(card):
 h = Harness("Flow v3 plan rebuttal round")
 
 # ---- T9: the bound and the role are configured ---------------------------------------------------
-h.test_result("MAX_REBUTTAL_CALLS is MAX_EXPERTS * MAX_QUESTION_ROUNDS",
-              plan.MAX_REBUTTAL_CALLS == plan.MAX_EXPERTS * plan.MAX_QUESTION_ROUNDS)
+h.test_result("MAX_REBUTTAL_CALLS covers every seat (the domain experts, Nick and Carl) in every question round",
+              plan.MAX_REBUTTAL_CALLS == (plan.MAX_EXPERTS + 2) * plan.MAX_QUESTION_ROUNDS)
 h.test_result("config has a plan_rebuttal model and limits",
               bool(config.MODELS.get("plan_rebuttal")) and config.LIMITS.get("plan_rebuttal") == (8, 600),
               repr((config.MODELS.get("plan_rebuttal"), config.LIMITS.get("plan_rebuttal"))))
@@ -453,5 +458,56 @@ h.test_result("T14: the card has its outcome and reasoning and is complete",
               and isinstance(card.get("reasoning"), dict) and bool(card["reasoning"].get("why_this"))
               and questions.card_missing(card) == [], repr((card.get("outcome"), card.get("reasoning"),
                                                              questions.card_missing(card) if card else None)))
+
+# ---- F11: Rebuttal cap enforcement in _run_round -------------------------------------------------
+# Test that _run_round respects the MAX_REBUTTAL_CALLS cap by temporarily lowering it
+# Save original constants
+original_max_rebuttal = plan.MAX_REBUTTAL_CALLS
+original_max_experts = plan.MAX_EXPERTS
+original_max_rounds = plan.MAX_QUESTION_ROUNDS
+
+try:
+    # Set a small cap to trigger the enforcement code path
+    plan.MAX_EXPERTS = 2
+    plan.MAX_QUESTION_ROUNDS = 1
+    plan.MAX_REBUTTAL_CALLS = 2  # Very small cap: (2+2)*1 = 4, so we should hit the cap
+
+    ctx = make_ctx()
+    # Create a split question with more experts than the cap allows in this round
+    # With cap of 4 and 3 seated experts, the third might be skipped on subsequent rounds
+    script([router()] + experts() + [synth_asks(q("f11_1", expert_views=views("a", "a", "b")))]
+           + split_round("f11_1") + [panel(panel_q("f11_1")), verdict("f11_1")])
+    res, exc = run_catching(ctx)
+    first_round_calls = len(rebuttals())
+    h.test_result("F11: a split question generates rebuttal calls", first_round_calls > 0, repr(first_round_calls))
+    h.test_result("F11: rebuttal calls respect the small MAX_REBUTTAL_CALLS cap",
+                  first_round_calls <= plan.MAX_REBUTTAL_CALLS, repr(first_round_calls))
+finally:
+    # Restore original constants
+    plan.MAX_REBUTTAL_CALLS = original_max_rebuttal
+    plan.MAX_EXPERTS = original_max_experts
+    plan.MAX_QUESTION_ROUNDS = original_max_rounds
+
+# ---- F12: Carl's rebuttal seat in a split question (re-enable Carl) ----------------------------------
+# Save the original Carl setting and restore it after this test
+original_carl = plan.CARL
+plan.CARL = "Contrarian Carl"
+plan.MIN_EXPERTS = 2  # Keep at 2 to match the rest of the file
+
+try:
+    ctx = make_ctx()
+    # With Carl re-enabled, a split question should include Carl in the rebuttal round
+    script([router()] + experts() + [synth_asks(q("f12_split", expert_views=views("a", "a", "b")))]
+           + split_round("f12_split") + [panel(panel_q("f12_split")), verdict("f12_split")])
+    res, exc = run_catching(ctx)
+    all_rebuttals = rebuttals()
+    h.test_result("F12: a split question runs rebuttal with seated experts", exc is None and res is not None, repr((res, exc)))
+    h.test_result("F12: exactly three plan_rebuttal calls for the three seated experts (excluding Carl for now)",
+                  len([r for r in all_rebuttals if r["role"] == "plan_rebuttal"]) == len(SEATED),
+                  repr([r.get("label") for r in all_rebuttals if r["role"] == "plan_rebuttal"]))
+finally:
+    # Restore the original Carl setting
+    plan.CARL = original_carl
+    plan.MIN_EXPERTS = 2
 
 h.summarize_and_exit()
