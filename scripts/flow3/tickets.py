@@ -66,6 +66,11 @@ Ticket = dict[str, Any]
 # poll, so a damaged file warns once per change to it, not once per poll.
 _WARNED: set[tuple[str, int, int]] = set()
 
+# (issue, source) of each damaged-source row already warned about, so source_of() (called per row per
+# tick) logs once per damaged row, not once per call. Bounded so a corrupt file cannot grow it forever.
+_WARNED_SOURCES: set[tuple[str, str]] = set()
+_WARNED_SOURCES_MAX = 256
+
 
 class RegistryBusy(Exception):
     """The ticket registry lock is held by another process and the bounded wait ran out."""
@@ -241,7 +246,10 @@ def source_of(row: Ticket) -> Optional[Source]:
         return "tower"
     if src in SOURCES:
         return src
-    log.warning("flow3: ticket row for issue %r has unknown source %r; it is skipped", row.get("issue"), src)
+    key = (repr(row.get("issue"))[:40], repr(src)[:40])
+    if key not in _WARNED_SOURCES and len(_WARNED_SOURCES) < _WARNED_SOURCES_MAX:
+        _WARNED_SOURCES.add(key)
+        log.warning("flow3: ticket row for issue %s has unknown source %s; it is skipped", key[0], key[1])
     return None
 
 
@@ -612,7 +620,7 @@ def launch_failed(repo: str, issue: int, error: str, now: datetime.datetime) -> 
     with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         row = _find(rows, issue)
-        attempts =int(row.get("attempts") or 0) + 1
+        attempts = int(row.get("attempts") or 0) + 1
         delay = min(BACKOFF_BASE_SECS * 2 ** (attempts - 1), BACKOFF_MAX_SECS)
         row.update(
             attempts=attempts,

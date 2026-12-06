@@ -505,7 +505,7 @@ class Orchestrator:
             return
         try:
             tickets.backfill(self.repo)
-        except (tickets.RegistryBusy, tickets.RegistryCorrupt, OSError) as exc:
+        except Exception as exc:  # a failed backfill must never fail the tick
             log.warning("tower: %s: ticket registry backfill skipped: %s", self.repo, _one_line(exc))
 
     def run_forever(self, poll_secs: float = 5, max_ticks: Optional[int] = None,
