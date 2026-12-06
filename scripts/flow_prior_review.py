@@ -109,11 +109,11 @@ def _load_state(directory: Any) -> Optional[Dict[str, Any]]:
 
 def parse_v12_receipt(text: str) -> Dict[str, Any]:
     """Parse a v1/v2 review receipt into decision, review dir, counts and ruling state."""
-    decisions = re.findall(r"^Decision:\s*(OK|FAILED)\s*$", text, re.M)
+    decisions = re.findall(r"^Decision:[ \t]*(OK|FAILED)[ \t]*$", text, re.M)
     decision = decisions[-1] if decisions else None
 
     review_dir: Optional[str] = None
-    m = re.search(r"^REVIEW_DIR:\s*(\S.*)$", text, re.M)
+    m = re.search(r"^REVIEW_DIR:[ \t]*(\S.*)$", text, re.M)
     if m:
         cleaned = sanitize_text(m.group(1).strip(), _MAX_REVIEW_DIR)
         if os.path.isabs(cleaned):
@@ -121,7 +121,7 @@ def parse_v12_receipt(text: str) -> Dict[str, Any]:
 
     confirmed: Optional[Dict[str, int]] = None
     m = re.search(
-        r"^CONFIRMED:\s*critical=(\d+)\s+high=(\d+)\s+medium=(\d+)\s+low=(\d+)",
+        r"^CONFIRMED:[ \t]*critical=(\d+)[ \t]+high=(\d+)[ \t]+medium=(\d+)[ \t]+low=(\d+)",
         text,
         re.M,
     )
@@ -134,8 +134,12 @@ def parse_v12_receipt(text: str) -> Dict[str, Any]:
         }
 
     awaiting = any(line.startswith("<!-- awaiting-answers:") for line in text.splitlines())
+    # v1/v2 has no ruling-recorded field. The receipt gets 'Decision: OK' only once the
+    # step has settled, and an open Ask leaves an awaiting-answers marker. So OK with no
+    # marker is read as "rulings recorded"; a marker (or FAILED) is "not recorded".
+    rulings: Optional[bool]
     if decision == "FAILED" or awaiting:
-        rulings: Optional[bool] = False
+        rulings = False
     elif decision == "OK":
         rulings = True
     else:
@@ -300,15 +304,25 @@ def format_flow_review_lines(rec: Dict[str, Any]) -> List[str]:
     """Five banner lines for a flow review record; 'unknown' for every missing field."""
 
     def u(x: Any) -> str:
-        return "unknown" if x is None else str(x)
+        return "unknown" if x is None else sanitize_text(x)
 
     reviewed = rec.get("reviewedCommit")
     head = rec.get("headCommit")
-    short_reviewed = reviewed[:12] if reviewed else "unknown"
-    short_head = head[:12] if head else "unknown"
+    short_reviewed = sanitize_text(reviewed[:12]) if reviewed else "unknown"
+    short_head = sanitize_text(head[:12]) if head else "unknown"
     commits = rec.get("commitsSince")
     if commits == 0:
         commit_line = f"  Reviewed commit {short_reviewed} (current)"
+    elif not reviewed:
+        commit_line = (
+            "  Reviewed commit unknown (could not be read from the flow record)"
+            " — commits since: unknown"
+        )
+    elif commits is None:
+        commit_line = (
+            f"  Reviewed commit {short_reviewed} is not in HEAD's history (rebased?)"
+            f" — HEAD is now {short_head}, commits since: unknown"
+        )
     else:
         commit_line = (
             f"  Reviewed commit {short_reviewed} — HEAD is now {short_head}"
@@ -451,10 +465,10 @@ def _find(
 
         rec: Dict[str, Any] = {
             "generation": gen,
-            "flowDir": str(real),
+            "flowDir": sanitize_text(real),
             "status": status,
             "matchedBy": matched_by,
-            "stepFile": str(step),
+            "stepFile": sanitize_text(step),
             "reviewDir": review_dir,
             "reviewedCommit": reviewed,
             "headCommit": head,
