@@ -219,13 +219,14 @@ def _absent_stance_view(expert: str, code: str) -> Dict[str, Any]:
 
 
 def stance_views(q: Dict[str, Any], answers: Mapping[str, Any], failed: Mapping[str, str],
-                 seats: List[str]) -> List[Dict[str, Any]]:
+                 seats: List[str], dropped: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """
     One view per name in `seats`, in seat order, from the stance pass. `answers` maps an expert name to its saved
     stance output ({"stances": [...]}); `failed` maps a name to an absence code. Names match through
     normalise_name. A stance for `q` whose `favours` names an option becomes a live view; an expert that failed,
-    or answered without naming an option of `q`, becomes a typed absent view. A `favours` is never filled in, and a
-    model-supplied `stance` or `panel` is never copied.
+    or answered without naming an option of `q` with a non-blank `why`, becomes a typed absent view. A criticism is
+    kept only when it names an option of `q` other than the favoured one. A `favours` is never filled in, and a
+    model-supplied `stance` or `panel` is never copied. What is dropped is described in `dropped` (when given).
     """
     qid = str(q.get("id") or "")
     saved = {normalise_name(n): v for n, v in answers.items()}
@@ -243,10 +244,21 @@ def stance_views(q: Dict[str, Any], answers: Mapping[str, Any], failed: Mapping[
             if not isinstance(s, dict) or str(s.get("question_id") or "") != qid:
                 continue
             option = option_id_named(q, str(s.get("favours") or ""))
-            if not option:
+            why = s.get("why")
+            if not option or not (isinstance(why, str) and why.strip()):
+                if dropped is not None:
+                    dropped.append("%s's stance on `%s` (no usable favour or reason)" % (name, qid.replace("`", "'")))
                 continue
-            view = {"expert": name, "favours": option, "why": str(s.get("why") or ""),
-                    "criticisms": normalise_criticisms(q, s.get("criticisms")), "origin": "stance"}
+            ids = {str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict)}
+            crits: List[Dict[str, str]] = []
+            for c in normalise_criticisms(q, s.get("criticisms")):
+                if c["option"] in ids and c["option"] != option:
+                    crits.append(c)
+                elif dropped is not None:
+                    dropped.append("%s's criticism of `%s` on `%s` (%s)" % (
+                        name, c["option"].replace("`", "'"), qid.replace("`", "'"),
+                        "the favoured option" if c["option"] == option else "not an option of the question"))
+            view = {"expert": name, "favours": option, "why": why, "criticisms": crits, "origin": "stance"}
             human = s.get("needs_human")
             reason = str(human.get("reason") or "").strip() if isinstance(human, dict) else ""
             if reason:

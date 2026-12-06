@@ -753,6 +753,9 @@ def _stances(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> None:
                             stop = exc
                     else:
                         st["failed"][name] = ABSENT_CALL
+                    record.journal(flow, "Review stance pass: %s's call stopped (%s, attempt %d)%s."
+                                   % (name, exc.cls, attempts.get(name, 0),
+                                      "; marked absent" if name in st["failed"] else "; will retry on resume"))
                     _save(flow, cur, "triaged")
                     continue
                 except Exception as exc:  # noqa: BLE001 - one expert's failure does not end the pass
@@ -783,6 +786,12 @@ def _stances(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> None:
             if reason:
                 record.journal(flow, "Stance pass: %s asks for a human decision on `%s`: %s."
                                % (name, str(stance.get("question_id")).replace("`", "'"), " ".join(reason.split())[:300]))
+    dropped: List[str] = []
+    for item in triage["needs_you"]:
+        questions.stance_views(_build_question(item, by_id[str(item["finding_id"])]), st["answers"], st["failed"],
+                               list(st["seats"]), dropped)
+    for line in dropped:
+        record.journal(flow, "Review stance pass: dropped %s." % line)
 
 
 def _stance_view_map(cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> Dict[str, List[Doc]]:

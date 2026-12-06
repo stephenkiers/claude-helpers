@@ -32,7 +32,7 @@ from scripts.flow3 import config, context, heal, questions, repoconfig, runner  
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import common, review  # noqa: E402
-from scripts.flow3.types import StageResult  # noqa: E402
+from scripts.flow3.types import FlowStop, StageResult  # noqa: E402
 
 _REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
@@ -765,15 +765,19 @@ h.test_result("stances on: a card with an absent stance view and no panel is com
 # resume: a resumable stop after one of three calls, then two more
 sbox, _f = stance_box()
 good = {"role": "review_stances", "output": stance_reply({"r0-1": "fix", "r0-2": "fix"})}
-script(base_script([good, {"role": "review_stances", "mode": "limit", "resets_at": 4102444800}]))
+script(base_script([dict(good, label="stances:Contrarian Carl"), dict(good, label="stances:Uncle Bob"),
+                    {"role": "review_stances", "label": "stances:Rachel", "mode": "limit", "resets_at": 4102444800}]))
 os.environ["FLOW3_LIMIT_CEILING_SECS"] = "0"
-res1 = review.run(sbox.ctx)
+try:
+    res1 = review.run(sbox.ctx)
+except FlowStop as exc:  # a stage signals a resumable stop by raising it
+    res1 = exc
 first = counts().get("review_stances", 0)
-script([good, good])
+script([dict(good, label="stances:Rachel")])
 res2 = review.run(sbox.ctx)
 os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
-h.test_result("stances on: a resumable stop after one call, then the resume makes only the two remaining calls",
-              res1.kind != "needs_human" and first == 2 and counts().get("review_stances") == 2
+h.test_result("stances on: a resumable stop on one of three calls, then the resume makes only the stopped call",
+              isinstance(res1, FlowStop) and res1.resumable and first == 3 and counts().get("review_stances") == 1
               and res2.kind == "needs_human", "%s %s %s" % (res1, first, counts()))
 
 # flag off: today's behaviour, single-lens fallback, no stance calls

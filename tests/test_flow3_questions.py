@@ -939,4 +939,25 @@ h.test_result("a card with no stance views shows no Stances line",
 h.test_result("stance_views output never makes a card_missing-fail on an absent view's why",
               all(str(v.get("why") or "").strip() for v in sv_card if v.get("stance") == "absent"))
 
+# ---- stance_views drops a blank reason and criticisms that name no other option (#684 round 3) ----
+dropped_sv: list = []
+sv_chk = questions.stance_views(
+    SQ,
+    {"Nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "   ", "criticisms": []}]},
+     "Tara": {"stances": [{"question_id": "q1", "favours": "a", "why": "Tara says a",
+                           "criticisms": [{"option": "a", "problem": "SELF-CRIT"},
+                                          {"option": "zzz", "problem": "GHOST-CRIT"},
+                                          {"option": "Option B", "problem": "REAL-CRIT"}]}]}},
+    {}, SEATS, dropped_sv)
+by_sv = {v["expert"]: v for v in sv_chk}
+h.test_result("stance_views: a stance with a whitespace-only why is absent (no positions), not a live view",
+              by_sv["Nick"].get("stance") == "absent" and by_sv["Nick"].get("absent_reason") == questions.ABSENT_NO_POSITIONS
+              and by_sv["Nick"].get("why", "").strip() != "", repr(by_sv["Nick"]))
+h.test_result("stance_views: a criticism of the favoured option and of a non-existent option are dropped",
+              by_sv["Tara"]["criticisms"] == [{"option": "b", "problem": "REAL-CRIT"}], repr(by_sv["Tara"]))
+h.test_result("stance_views: every dropped stance and criticism is described",
+              len(dropped_sv) == 3 and any("Nick" in d for d in dropped_sv)
+              and any("favoured" in d for d in dropped_sv) and any("not an option" in d for d in dropped_sv),
+              repr(dropped_sv))
+
 h.summarize_and_exit()

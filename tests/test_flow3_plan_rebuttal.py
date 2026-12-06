@@ -778,5 +778,35 @@ h.test_result("resume after rebuttal: the resumed card has the same expert views
               err_a is None and err_b is None and ea and ea == eb and any(e.get("stance") == "absent" and e.get("who") == TARA for e in eb or []),
               repr((err_a, err_b, ea, eb)))
 
+# ---- a resumed stance round that does not cover every fresh question opens a second round (#684 round 3) ----
+def _sq(qid):
+    return {"id": qid, "question": "Q " + qid, "context": "c", "recommended": "a",
+            "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}]}
+
+
+_real_run_round, _real_save = plan._run_round, plan._save
+ran_rounds = []
+
+
+def _fake_run_round(ctx, d, rnd, qs, inp, mode):
+    ran_rounds.append(list(rnd["questions"]))
+    for q in qs:
+        if str(q["id"]) in rnd["questions"]:
+            d["stances"]["final"][q["id"]] = {"fp": plan._fingerprint(q), "views": [{"expert": "N", "favours": "a"}]}
+    rnd["complete"] = True
+
+
+plan._run_round, plan._save = _fake_run_round, (lambda ctx, d: None)
+try:
+    q1, q2 = _sq("p1"), _sq("p2")
+    d_state = {"stances": {"rounds": [{"mode": "stances", "questions": ["p1"], "answers": {}, "failed": {}, "sent": [],
+                                       "attempts": {}, "turns": 0, "cost_usd": 0.0, "complete": False}],
+                           "final": {}}}
+    got = plan._stance_pass(None, d_state, [q1, q2], {}, {})
+finally:
+    plan._run_round, plan._save = _real_run_round, _real_save
+h.test_result("stance pass: after finishing a pending round, the fresh question it did not cover gets its own round",
+              ran_rounds == [["p1"], ["p2"]] and set(got) == {"p1", "p2"}, repr((ran_rounds, sorted(got))))
+
 h.summarize_and_exit()
 

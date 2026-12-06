@@ -1174,22 +1174,24 @@ def _stance_pass(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dic
                  seen: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     """
     The stance pass for this batch (only called with `questions.panel_stances` on). Finishes any incomplete stance
-    round, otherwise opens one round over the fresh questions with no saved stances, and runs it. Returns the saved
-    stance views by question id, for every question in `qs` that has an entry matching its text and options.
+    round first, then opens one round over the fresh questions that still have no saved stances (a resumed round may
+    not cover every question of this batch), and runs it. Returns the saved stance views by question id, for every
+    question in `qs` that has an entry matching its text and options.
     """
     st = d.get("stances")
     pending = next((r for r in st["rounds"] if not r.get("complete")), None) if isinstance(st, dict) else None
-    if pending is None:
-        wanted = [q for q in qs if seen.get(str(q.get("id"))) != _fingerprint(q)
-                  and (st is None or _stance_saved(st, q) is None)]
-        if wanted:
-            st = d.setdefault("stances", {"rounds": [], "final": {}})
-            pending = {"mode": "stances", "questions": [str(q.get("id")) for q in wanted], "answers": {},
-                       "failed": {}, "sent": [], "attempts": {}, "turns": 0, "cost_usd": 0.0, "complete": False}
-            st["rounds"].append(pending)
-            _save(ctx, d)
     if pending is not None:
         _run_round(ctx, d, pending, qs, inp, "stances")
+        st = d.get("stances")
+    wanted = [q for q in qs if seen.get(str(q.get("id"))) != _fingerprint(q)
+              and (st is None or _stance_saved(st, q) is None)]
+    if wanted:
+        st = d.setdefault("stances", {"rounds": [], "final": {}})
+        fresh = {"mode": "stances", "questions": [str(q.get("id")) for q in wanted], "answers": {},
+                 "failed": {}, "sent": [], "attempts": {}, "turns": 0, "cost_usd": 0.0, "complete": False}
+        st["rounds"].append(fresh)
+        _save(ctx, d)
+        _run_round(ctx, d, fresh, qs, inp, "stances")
     out: Dict[str, List[Dict[str, Any]]] = {}
     st = d.get("stances")
     if isinstance(st, dict):
@@ -1202,6 +1204,8 @@ def _stance_pass(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dic
 
 def _party_ids(q: Dict[str, Any]) -> Set[str]:
     """The options the live stance views favour, plus the recommendation (a party in split detection)."""
+    # Synthesis always sets `recommended` (card_missing rejects a card without one), so the `if rec` guard below
+    # only protects a malformed question; it is not a path a valid batch takes.
     ids = {str(v.get("favours") or "") for v in questions.live_views(q)}
     rec = str(q.get("recommended") or "")
     if rec:
@@ -1615,8 +1619,8 @@ def _stances_text(d: Dict[str, Any]) -> str:
         lines.extend("  - %s: %s" % (name, absent_text(why)) for name, why in failed.items())
         lines.append("- turns: %d; cost_usd: %.4f; asks for a human decision: %d" % (
             r.get("turns") or 0, float(r.get("cost_usd") or 0.0), flags))
-    lines.append("Each batch is capped at one stance call per seated expert and Carl; stance calls are not counted "
-                 "against the %d rebuttal calls allowed." % MAX_REBUTTAL_CALLS)
+    lines.append("Each batch makes one stance call per seated expert and Carl (the roster is the bound); stance calls "
+                 "are not counted against the %d rebuttal calls allowed." % MAX_REBUTTAL_CALLS)
     return "\n".join(lines)
 
 
