@@ -852,8 +852,8 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
         opt = _option(q, str(found.get("option_id") or ""))
         shape = str(found.get("answer") or "").strip()
         if opt:
-            label = str(opt.get("label") or "")
-            text = label or shape or str(opt.get("id") or "")
+            opt_label = str(opt.get("label") or "")
+            text = opt_label or shape or str(opt.get("id") or "")
         else:
             text = shape
         if opt or text:
@@ -1074,7 +1074,7 @@ def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: An
     qid = str(card.get("id") or "")
     key = _addendum_key(stage, card)
     raw = answer.shape or answer.text
-    signature = " ".join(raw.split())
+    signature = raw.strip()  # keep the accepted shape as written, including its line breaks
     entry = {"name": str(card.get("decision") or "")[:80], "signature": signature, "file": "",
              "addendum": {"stage": stage, "question_id": qid, "key": key}}
     items = plan.get("interfaces")

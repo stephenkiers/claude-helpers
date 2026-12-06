@@ -51,6 +51,9 @@ from .util import exc_line, one_line, parse_iso
 
 DEFAULT_MAX_RUNNING = 2
 LAUNCH_GRACE_SECS = 300
+# In live mode, record any flow dir that has no registry row every this many ticks (about 1 min at a
+# 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
+BACKFILL_EVERY_TICKS = 12
 GATEWAY_KINDS = ("resume", "reply", "answer_option", "merge")
 log = logging.getLogger("tower")
 
@@ -160,6 +163,7 @@ class Orchestrator:
         self._flows: list[dict[str, Any]] = []
         self.last_read_ms: Optional[float] = None
         self.last_flow_count: Optional[int] = None
+        self._ticks_run = 0  # ticks run by run_forever on this instance (drives BACKFILL_EVERY_TICKS)
 
     # ---- the one-per-repo lock ----------------------------------------------------------------------
     def acquire(self) -> None:
@@ -494,6 +498,16 @@ class Orchestrator:
                 "expired": consumed["expired"], "rejected": consumed["rejected"], "launched": launched,
                 "dry_run_launches": dry, "done": done, "launch_errors": launch_errors}
 
+    def _periodic_backfill(self) -> None:
+        """Record a backfill row for each flow dir with no registry row (live mode only). Never raises
+        for a busy, corrupt or unwritable registry: it is logged and the next pass retries."""
+        if getattr(self.gateway, "dry_run", False) is True:
+            return
+        try:
+            tickets.backfill(self.repo)
+        except (tickets.RegistryBusy, tickets.RegistryCorrupt, OSError) as exc:
+            log.warning("tower: %s: ticket registry backfill skipped: %s", self.repo, _one_line(exc))
+
     def run_forever(self, poll_secs: float = 5, max_ticks: Optional[int] = None,
                     stop: Optional[threading.Event] = None) -> None:
         """acquire(), then tick repeatedly (sleeping poll_secs between); release on return.
@@ -522,6 +536,9 @@ class Orchestrator:
                         self._write_status(last_tick_ms=ms, last_read_ms=self.last_read_ms,
                                            poll_secs=poll_secs)
                 n += 1
+                self._ticks_run += 1
+                if self._ticks_run % BACKFILL_EVERY_TICKS == 0:
+                    self._periodic_backfill()
                 if max_ticks is not None and n >= max_ticks:
                     break
                 if stop is not None:
