@@ -1074,7 +1074,7 @@ def amend_plan_interfaces(ctx: Ctx, stage: str, card: Dict[str, Any], answer: An
     qid = str(card.get("id") or "")
     key = _addendum_key(stage, card)
     raw = answer.shape or answer.text
-    signature = raw.strip()
+    signature = " ".join(raw.split())
     entry = {"name": str(card.get("decision") or "")[:80], "signature": signature, "file": "",
              "addendum": {"stage": stage, "question_id": qid, "key": key}}
     items = plan.get("interfaces")
