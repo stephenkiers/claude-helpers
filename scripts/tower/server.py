@@ -28,11 +28,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
-from . import commands, disk, lineup, needs, orchestrator, precedents, reader, tickets, timeline
+from . import colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets, timeline
 from .paths import repo_dir, tower_home
 from .store import atomic_write_json, read_json
 from .supervisor import SupervisorError
 from .util import exc_line, one_line
+from scripts.workflow.repo_identity import config_home
 
 log = logging.getLogger("tower")
 
@@ -54,6 +55,8 @@ _TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-web, then reload."
+ENRICH_LIMIT = 3  # Enrichment (similar decisions, merge-gate head) is capped at the first 3 entries; also needs.queue's top.
+# Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 
 
 class ApiError(Exception):
@@ -336,14 +339,19 @@ class TowerApp:
             for row in out_rows:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
-        queue = needs.queue(snaps, ticket_rows, view, now)
+        queue = needs.queue(snaps, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
         heads: Dict[Tuple[str, str], Optional[str]] = {}
-        for entry in queue.get("top") or []:
+        for index, entry in enumerate(queue.get("entries") or []):
             repo = entry.get("repo")
-            entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
-                              for card in entry.get("cards") or [] if isinstance(card, dict)]
-            if entry.get("kind") == "merge_gate":
-                entry["head"] = self._head_of(str(repo), entry.get("flow"), flows, heads)
+            if index < ENRICH_LIMIT:
+                entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
+                                  for card in entry.get("cards") or [] if isinstance(card, dict)]
+                if entry.get("kind") == "merge_gate":
+                    entry["head"] = self._head_of(str(repo), entry.get("flow"), flows, heads)
+                entry["enriched"] = True
+            else:
+                entry["cards"] = [dict(card, similar=[]) for card in entry.get("cards") or [] if isinstance(card, dict)]
+                entry["enriched"] = False
         rest = queue.get("rest") or {}
         counts = {
             "flows": sum(len(v) for v in flows.values()),
@@ -372,9 +380,38 @@ class TowerApp:
             except Exception as exc:
                 repo_errors.setdefault(repo, exc_line(exc))
                 recent[repo] = []
-        return {"repos": repos, "view": view, "flows": flows, "needs": queue, "counts": counts,
+        # R6: strip unknown colours from view copy, do not write
+        view_copy: Dict[str, Any] = dict(view)
+        view_copy["repos"] = {}
+        for repo, entry in view.get("repos", {}).items():
+            if isinstance(entry, dict) and "color" in entry:
+                valid = colors.valid_color(entry.get("color"))
+                if valid is None:
+                    entry_copy = dict(entry)
+                    entry_copy.pop("color")
+                    view_copy["repos"][repo] = entry_copy
+                else:
+                    view_copy["repos"][repo] = dict(entry)
+            else:
+                view_copy["repos"][repo] = dict(entry) if isinstance(entry, dict) else entry
+        # Compute repo_meta
+        try:
+            cfg_home = config_home()
+        except Exception as exc:  # issue links fail closed (plain #N), but say why
+            log.warning("tower: config home for issue links failed: %s", exc_line(exc))
+            cfg_home = None
+        repo_meta = {}
+        for repo in repos:
+            view_entry = view_copy.get("repos", {}).get(repo)
+            view_color = view_entry.get("color") if isinstance(view_entry, dict) else None
+            repo_meta[repo] = {
+                "color": colors.valid_color(view_color),
+                "issue_url_base": issue_links.issue_url_base(repo, cfg_home),
+            }
+        return {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
                 "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
-                "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors}
+                "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
+                "repo_meta": repo_meta}
 
     @staticmethod
     def _head_of(repo: str, flow_name: Any, flows: Dict[str, List[Dict[str, Any]]],
@@ -547,14 +584,27 @@ class TowerApp:
 
     def _view(self, data: Dict[str, Any]) -> Dict[str, Any]:
         repo = self._repo(data.get("repo"))
-        shown = data.get("shown")
-        if not isinstance(shown, bool):
+        has_shown = "shown" in data
+        has_color = "color" in data
+        if not has_shown and not has_color:
+            raise ApiError(400, "shown or color is required")
+        if has_shown and not isinstance(data["shown"], bool):
             raise ApiError(400, "shown must be a boolean")
+        if has_color:
+            color_value = data["color"]
+            if color_value is not None and colors.valid_color(color_value) is None:
+                raise ApiError(400, "color must be one of the palette names or null")
         with self._view_lock:
             doc = self._view_doc()
-            entry = doc["repos"].get(repo)
-            entry = dict(entry) if isinstance(entry, dict) else {}
-            entry["shown"] = shown
+            entry = dict(doc["repos"].get(repo)) if isinstance(doc["repos"].get(repo), dict) else {}
+            if has_shown:
+                entry["shown"] = data["shown"]
+            if has_color:
+                color_value = data["color"]
+                if color_value is None:
+                    entry.pop("color", None)
+                else:
+                    entry["color"] = color_value
             doc["repos"][repo] = entry
             atomic_write_json(self.home / "view.json", doc)
         return {"ok": True, "view": doc}

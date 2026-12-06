@@ -212,4 +212,34 @@ before = json.dumps([snaps, tickets_in], sort_keys=True)
 run(snaps, tickets_in)
 h.test_result("queue does not mutate its inputs", json.dumps([snaps, tickets_in], sort_keys=True) == before)
 
+# entries and epic (enriched is set by server.snapshot, covered in test_tower_server_extra.py)
+def run_entries(snaps, tickets=None, top=3):
+    return needs.queue(snaps, tickets or {}, {}, NOW, top=top, with_entries=True)
+
+
+res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)])})
+h.test_result("entries list in result contains all waiting tickets",
+              "entries" in res and len(res["entries"]) == 5, str(res))
+h.test_result("entries list is in _sort_key order",
+              [e["issue"] for e in res.get("entries", [])] == [1, 2, 3, 4, 5], str(res))
+h.test_result("top list has 3 items and entries has 5 items", len(res["top"]) == 3 and len(res.get("entries", [])) == 5)
+h.test_result("top entries are the first entries items",
+              res["top"] == res.get("entries", [])[:3]
+              and all(a is b for a, b in zip(res["top"], res.get("entries", []))))
+h.test_result("without with_entries the result keeps only top and rest", set(run(
+    {"alpha": snap("alpha", questions=[question("alpha", 1, 1)])})) == {"top", "rest"})
+
+# hidden repos stay filtered out of entries
+res = needs.queue({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
+                   "beta": snap("beta", questions=[question("beta", 2, 1)])},
+                  {}, {"repos": {"beta": {"shown": False}}}, NOW, with_entries=True)
+h.test_result("a hidden repo's entries are filtered out", [e["repo"] for e in res["entries"]] == ["alpha"], str(res))
+
+# epic field
+res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 3)])},
+                  {"alpha": [dict(tk(1, "normal"), epic="E7")]})
+by_issue = {e["issue"]: e for e in res["entries"]}
+h.test_result("an entry carries its ticket row's epic", by_issue[1]["epic"] == "E7", str(by_issue))
+h.test_result("an entry without a ticket row has epic None", by_issue[2]["epic"] is None, str(by_issue))
+
 h.summarize_and_exit()

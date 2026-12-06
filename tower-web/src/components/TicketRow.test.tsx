@@ -1,0 +1,149 @@
+// Tests for TicketRow.tsx: the R3 similar-list retention (#681 review M6, L7) and the read-only header (M3).
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { NeedsEntry, QuestionCard, Similar } from "../types";
+import { TicketRow } from "./TicketRow";
+
+const MUTED = /Similar past decisions load for the 3 highest-priority tickets/;
+
+const precedent: Similar = {
+  key: "9:q0:2026-11-02T10:00:00+00:00",
+  ts: "2026-11-02T10:00:00+00:00",
+  issue: 9,
+  question: "Earlier question Quux?",
+  answer_text: "Earlier answer Quux",
+};
+
+function card(over: Partial<QuestionCard> = {}): QuestionCard {
+  return {
+    id: "q1",
+    status: "open",
+    kind: "approach",
+    stage: "plan",
+    ticket: { issue: 12, title: "Ticket", purpose: "Purpose", stage: "plan" },
+    decision: "Question q1?",
+    why: "Context q1",
+    options: [
+      { id: "a", label: "Alpha", consequence: "does a" },
+      { id: "b", label: "Beta", consequence: "does b" },
+    ],
+    experts: [],
+    recommended: "a",
+    themes: [],
+    similar: [],
+    ...over,
+  };
+}
+
+function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
+  return {
+    repo: "alpha",
+    issue: 12,
+    kind: "question",
+    priority: "normal",
+    cards: [card()],
+    waiting_secs: 60,
+    title: "Ticket twelve",
+    flow: "12-ticket-aaaa",
+    stage: "plan",
+    since: "2026-12-01T10:00:00+00:00",
+    reason: null,
+    ...over,
+  };
+}
+
+let client: QueryClient;
+
+function wrap(node: ReactNode) {
+  return <QueryClientProvider client={client}>{node}</QueryClientProvider>;
+}
+
+function row(e: NeedsEntry, over: { readOnly?: boolean } = {}) {
+  return wrap(
+    <TicketRow
+      entry={e}
+      worktree={null}
+      expanded
+      onToggle={() => {}}
+      readOnly={over.readOnly}
+    />,
+  );
+}
+
+beforeEach(() => {
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+test("R3: an enriched card keeps its similar list after the entry becomes unenriched", () => {
+  const { rerender } = render(
+    row(entry({ enriched: true, cards: [card({ similar: [precedent] })] })),
+  );
+  expect(screen.getByText(/Earlier question Quux\?/)).toBeInTheDocument();
+
+  rerender(row(entry({ enriched: false, cards: [card({ similar: [] })] })));
+  expect(screen.getByText(/Earlier question Quux\?/)).toBeInTheDocument();
+  expect(screen.queryByText(MUTED)).not.toBeInTheDocument();
+});
+
+test("an enriched entry whose similar list is now empty drops the old precedents", () => {
+  const { rerender } = render(
+    row(entry({ enriched: true, cards: [card({ similar: [precedent] })] })),
+  );
+  expect(screen.getByText(/Earlier question Quux\?/)).toBeInTheDocument();
+
+  rerender(row(entry({ enriched: true, cards: [card({ similar: [] })] })));
+  expect(screen.queryByText(/Earlier question Quux\?/)).not.toBeInTheDocument();
+
+  // Nothing is retained after the empty enriched list, so an unenriched entry shows the muted line.
+  rerender(row(entry({ enriched: false, cards: [card({ similar: [] })] })));
+  expect(screen.queryByText(/Earlier question Quux\?/)).not.toBeInTheDocument();
+  expect(screen.getByText(MUTED)).toBeInTheDocument();
+});
+
+test("a read-only row says it is no longer waiting in its header and disables its priority", () => {
+  render(row(entry(), { readOnly: true }));
+  const header = screen.getByRole("button", { expanded: true });
+  expect(header).toHaveTextContent(/no longer waiting/);
+  expect(header).not.toHaveTextContent(/waiting 60s/);
+  expect(
+    screen.getByRole("combobox", { name: /Priority for #12/ }),
+  ).toBeDisabled();
+  expect(screen.getByTestId("ticket-alpha-12")).toHaveClass("opacity-60");
+});
+
+test("a live row shows how long it has waited and keeps its priority enabled", () => {
+  render(row(entry()));
+  const header = screen.getByRole("button", { expanded: true });
+  expect(header).toHaveTextContent(/waiting 60s/);
+  expect(header).not.toHaveTextContent(/no longer waiting/);
+  expect(
+    screen.getByRole("combobox", { name: /Priority for #12/ }),
+  ).toBeEnabled();
+  expect(screen.getByTestId("ticket-alpha-12")).not.toHaveClass("opacity-60");
+});
+
+test("the header chevron turns when the row is expanded", () => {
+  const { rerender } = render(row(entry()));
+  expect(screen.getByTestId("ticket-chevron")).toHaveClass("rotate-90");
+  rerender(
+    wrap(
+      <TicketRow
+        entry={entry()}
+        worktree={null}
+        expanded={false}
+        onToggle={() => {}}
+      />,
+    ),
+  );
+  expect(screen.getByTestId("ticket-chevron")).not.toHaveClass("rotate-90");
+});

@@ -72,7 +72,7 @@ every file under `scripts/` into `~/.claude`.
 `$TOWER_HOME` (default `~/.claude/tower`):
 
 ```
-view.json                       which repos are shown; written only by the API's view command handler
+view.json                       which repos are shown and their colour; repos[repo] has shown (bool) and color (palette name or null); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name or null), at least one required, anything else is 400; unknown stored colours are dropped from the snapshot
 token                           the API token, mode 0600
 <repo>/tickets.json.migrated    the pre-#675 registry, renamed after its one-time import
 <repo>/events.jsonl             append-only timeline
@@ -115,9 +115,10 @@ Tower `add` on a row flow3 started is decided by the flow directory: a live flow
 ## Priority
 
 A ticket has one of `urgent`, `high`, `normal` (default), `low`. It decides, in order: which queued ticket the
-orchestrator launches next, which parked ticket it resumes next, where the ticket sits in the needs-you view,
-and (ticket T12) who gets the next free model slot inside flow3. An `urgent` ticket notifies even when its
-repo is hidden.
+orchestrator launches next, which parked ticket it resumes next, the server order of `needs.entries` (which
+the needs-you view adopts on first load and on Re-sort; between those, new arrivals, urgent ones included, are
+appended to the sticky order), and (ticket T12) who gets the next free model slot inside flow3. An `urgent`
+ticket notifies even when its repo is hidden.
 
 ## Timers
 
@@ -126,12 +127,32 @@ The orchestrator compares each flow's `(stage, status)` with what it saw last an
 any row exists it is the flow's `last_activity`. A ticket is stale when it has waited on the human longer than
 `stale.waiting_hours` (default 12), or shows as running with no live process.
 
+## Ticket row seam
+
+`TicketRow` (with `TicketHeader`) in `tower-web/src/components/` is the one ticket surface. The needs-you view
+renders it today. #673's shared ticket page should extend it rather than build a third ticket surface beside it
+and the Board card.
+
+## Snapshot structure
+
+`GET /api/snapshot` returns repo_meta, needs entries, and view with colours. Repo_meta includes the colour
+assigned to each repo and the issue_url_base (the GitHub issues URL prefix, derived from flow.yaml in the config home).
+Needs has a top list (capped at 3), a rest count per repo, and entries (every waiting ticket, sorted). Card and option
+shapes the app reads are assumed, all optional and rendered defensively: `Expert.criticisms` (`[{option, problem}]`,
+the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; card-level `impact` (#676); option
+`impact` (#639); option `affects` (`[{issue, how}]`, #679). Re-check these when #676, #639 and #679 merge.
+
 ## The app
 
-- **Needs you** (default). The top three tickets, each with all of its open cards. A card shows, in order:
-  ticket, context, question, the impact of each option, the experts' recommendation, your precedent, the
-  options. One dictation box per ticket sends free text for that ticket only. After a reply the receipt shows
-  how each card was taken. Merge gates and stops are listed with their own actions. Everything else is a count.
+- **Needs you** (default). Every waiting ticket is one collapsible row; the top row starts expanded. Enrichment
+  (similar decisions, merge-gate head) is capped at the first 3 entries; later entries carry `enriched: false` and
+  the UI says "Similar past decisions load for the 3 highest-priority tickets." The list order is sticky with a
+  "Re-sort (N changed)" button. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
+  then option mini-cards (label, Recommended badge, consequence, option impact, affects chips, supporters ✓, opposers ✗,
+  others line, Select this option), then similar decisions. Card order: context, "Why it matters" impact line (impact,
+  else risk, else outcome), "Hard to undo" when reversible is false, the decision, the option mini-cards, similar decisions.
+  One dictation box per ticket sends free text for that ticket only. After a reply the receipt shows how each card was taken.
+  Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more.
 - **Board.** Columns are stages. A card shows the issue, title, priority, time in state and a stale mark.
   Click to set priority. Filter by repo, epic and priority. Order by priority or by arrival.
 - **Precedents.** One repo at a time: every decision with its question, answer, kind, themes and date. A

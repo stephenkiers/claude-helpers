@@ -2,17 +2,17 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getSnapshot } from "../api";
 import { CheckLineup } from "../components/CheckLineup";
-import { CommandState } from "../components/CommandState";
 import { FlowDetail } from "../components/FlowDetail";
+import { PrioritySelect } from "../components/PrioritySelect";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
+import { PRIORITIES, toPriority } from "../priority";
 import {
   isReadable,
   type Priority,
   type Snapshot,
   type UnreadableFlowRow,
 } from "../types";
-import { useCommand } from "../useCommand";
 
 const COLUMNS = [
   "queued",
@@ -28,14 +28,9 @@ const COLUMNS = [
   "done",
   "stopped",
 ] as const;
-const PRIORITIES: Priority[] = ["urgent", "high", "normal", "low"];
 const DAY = 86400;
 /** Flow statuses that wait on the human ("Needs me only"). */
 const NEEDS_ME = new Set(["waiting_human", "merge_gate", "stopped"]);
-
-function toPriority(v: unknown): Priority {
-  return PRIORITIES.find((p) => p === v) ?? "normal";
-}
 
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
@@ -154,7 +149,6 @@ export function Board() {
   const [order, setOrder] = useState("priority");
   const [selected, setSelected] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, Priority>>({});
-  const prioKey = useRef<string | null>(null);
   const forget = (key: string | null) => {
     if (key === null) return;
     setChosen((c) => {
@@ -163,14 +157,6 @@ export function Board() {
       return rest;
     });
   };
-  const setPrio = useCommand("", {
-    // A command that did not change anything (failed, expired, dry run) leaves nothing to wait for.
-    onSettled: (rec) => {
-      if (rec.status !== "ok") forget(prioKey.current);
-    },
-  });
-  const failedKey = setPrio.phase === "failed" ? prioKey.current : null;
-  useEffect(() => forget(failedKey), [failedKey]);
 
   const snap = snapQ.data;
   const all = snap ? buildItems(snap) : [];
@@ -315,24 +301,20 @@ export function Board() {
               Close
             </button>
           </div>
-          <Select
-            label="Priority"
+          <PrioritySelect
+            repo={open.repo}
+            issue={open.issue}
             value={chosen[open.key] ?? open.priority}
-            onChange={(v) => {
-              const p = toPriority(v);
+            onChosen={(p) => {
               setChosen((c) => ({ ...c, [open.key]: p }));
-              prioKey.current = open.key;
-              setPrio.send(
-                {
-                  kind: "set_priority",
-                  payload: { issue: open.issue, priority: p },
-                },
-                open.repo,
-              );
             }}
-            options={PRIORITIES}
+            // The failed command may be for a ticket opened earlier: forget that ticket's choice.
+            onFailed={(repo, issue) => {
+              for (const i of all) {
+                if (i.repo === repo && i.issue === issue) forget(i.key);
+              }
+            }}
           />
-          <CommandState phase={setPrio.phase} error={setPrio.error} />
           {open.flow ? (
             <>
               <a

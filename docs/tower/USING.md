@@ -125,9 +125,10 @@ sandbox, and do not read its deny list as a guarantee.
 The gear at the start of the top bar opens `/orchestrators`, one card per repo side by side (the row
 scrolls sideways). Each card shows whether the orchestrator is running, stopped or errored, its last
 tick and last error, whether launches are paused, and how many live flows and open commands it has.
-From the card you start and stop it, pause and resume launches, show or hide the repo, and edit its
-checkout path (`POST /api/repo`, which writes `repo_root` into `control.json` and starts nothing). A
-path that no longer exists is flagged. The path can't be edited while the orchestrator runs, because
+From the card you start and stop it, pause and resume launches, show or hide the repo, edit its
+checkout path (`POST /api/repo`, which writes `repo_root` into `control.json` and starts nothing),
+and pick a colour from the 8-colour palette or clear it (writes through `POST /api/view`, not `POST /api/repo`).
+A path that no longer exists is flagged. The path can't be edited while the orchestrator runs, because
 the running orchestrator keeps the old path in memory: stop it first. **Add repo** registers a repo by
 name and path, even one flow3 has never run. When this Tower was started without start/stop support,
 the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
@@ -136,10 +137,13 @@ to that repo's card. Hide is the only way to remove a repo for now.
 
 ## The tabs
 
-- **Needs you.** Every question card, merge gate and stop across the shown repos, ordered by
-  priority, then merge gates first, then fewest open cards, then longest waiting. The first three
-  are shown in full; the rest are counted per repo. Answer a card by picking an option or writing
-  a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
+- **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
+  epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
+  (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
+  Select this option) and similar decisions. Recommended is marked but never pre-selected; Select this option
+  answers in one click. A Re-sort button appears when the order changes. Re-sort orders by priority, then
+  merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
+  writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
   when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
   the top hide a repo's items, except urgent ones.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
