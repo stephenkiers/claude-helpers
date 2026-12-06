@@ -113,8 +113,14 @@ def t12() -> None:
                   if all(first_rows.values()) else False, repr(first_rows))
     built_ms = first_rows["snapa"][0].get("ms") if first_rows["snapa"] else None
     got = (second.get("timings") or {}).get("snapshot_ms")
-    h.test_result("second call's snapshot_ms is the first build's measured duration",
-                  isinstance(got, (int, float)) and got > 0 and got == built_ms, repr((got, built_ms)))
+    per_repo_ms = [first_rows[r][0].get("ms") for r in ("snapa", "snapb", "snapc") if first_rows[r]]
+    h.test_result("each repo's snapshot record carries its own positive build time",
+                  len(per_repo_ms) == 3 and all(isinstance(m, (int, float)) and m > 0 for m in per_repo_ms),
+                  repr(per_repo_ms))
+    h.test_result("second call's snapshot_ms is the first whole build's duration (>= any one repo's own time)",
+                  isinstance(got, (int, float)) and got > 0 and isinstance(built_ms, (int, float))
+                  and got >= max(m for m in per_repo_ms if isinstance(m, (int, float))),
+                  repr((got, per_repo_ms)))
     h.test_result("second call appends another record per repo",
                   all(len([x for x in v if x.get("kind") == "snapshot"]) == 2 for v in out["after_second"].values()),
                   repr(out["after_second"]))
