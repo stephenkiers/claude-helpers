@@ -912,6 +912,10 @@ h.test_result("panel_mismatch is None with one live view on the recommendation",
 h.test_result("panel_mismatch is None with no live views", mm([None, None]) is None and mm([]) is None)
 h.test_result("panel_mismatch ignores absent views when judging", mm([None, "b"]) is not None)
 
+sv_card = questions.stance_views(
+    SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "b", "why": "Nick prefers b", "criticisms": [],
+                               "needs_human": {"reason": "budget call"}}]}},
+    {"Tara": "call"}, SEATS)
 stance_q = q("q1", "architecture", expert_views=sv_card)
 stance_ctx = make_ctx()
 stance_card = questions.build_card(stance_ctx, "plan", stance_q)
