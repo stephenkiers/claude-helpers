@@ -41,6 +41,8 @@ def make_repo(name):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / "README.md").write_text("hi\n")
+    # A tracked file matching "*.sh", so a saved `*.sh` command really runs on the base (it is skipped when none matches).
+    (clone / "t.sh").write_text("#!/bin/sh\n")
     sh(["git", "add", "-A"], clone)
     sh(["git", "commit", "-q", "-m", "init"], clone)
     sh(["git", "push", "-q", "origin", "main"], clone)
