@@ -196,6 +196,19 @@ export type CommandInput = {
   [K in CommandKind]: { kind: K; payload: CommandPayloads[K] };
 }[CommandKind];
 
+export interface RepoTimings {
+  tick_ms: number | null;
+  read_ms: number | null;
+  poll_secs: number | null;
+  threshold_ms: number | null;
+  slow: boolean;
+}
+
+export interface Timings {
+  snapshot_ms: number | null;
+  repos: Record<string, RepoTimings>;
+}
+
 export interface Snapshot {
   repos: string[];
   view: {
@@ -223,6 +236,8 @@ export interface Snapshot {
     string,
     { color: RepoColor | null; issue_url_base: string | null }
   >;
+  /** Optional: how long the last snapshot took and each repo's latest tick and read timings. */
+  timings?: Timings;
 }
 
 export interface TicketRow {

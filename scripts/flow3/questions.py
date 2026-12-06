@@ -998,8 +998,8 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
         opt = _option(q, str(found.get("option_id") or ""))
         shape = str(found.get("answer") or "").strip()
         if opt:
-            label = str(opt.get("label") or "")
-            text = label or shape or str(opt.get("id") or "")
+            opt_label = str(opt.get("label") or "")
+            text = opt_label or shape or str(opt.get("id") or "")
         else:
             text = shape
         if opt or text:

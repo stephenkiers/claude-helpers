@@ -56,8 +56,20 @@ BACKOFF_MAX_SECS = 600
 # later, because set_priority, set_epic and backfill record any flow dir that has no row.
 CREATE_LOCK_RETRIES = 5
 CREATE_LOCK_RETRY_SECS = 0.05
+# Mutators wait this long for the registry lock, then raise RegistryBusy. The sections under the lock
+# are short, so a live but stuck holder must not hang a Tower tick or a command handler forever.
+MUTATOR_LOCK_SECS = 10
 
 Ticket = dict[str, Any]
+
+# (path, st_mtime_ns, st_size) of each registry file already warned about: load() runs on every Tower
+# poll, so a damaged file warns once per change to it, not once per poll.
+_WARNED: set[tuple[str, int, int]] = set()
+
+# (issue, source) of each damaged-source row already warned about, so source_of() (called per row per
+# tick) logs once per damaged row, not once per call. Bounded so a corrupt file cannot grow it forever.
+_WARNED_SOURCES: set[tuple[str, str]] = set()
+_WARNED_SOURCES_MAX = 256
 
 
 class RegistryBusy(Exception):
@@ -154,11 +166,32 @@ def _locked(repo: str, retries: Optional[int]) -> Iterator[None]:
         os.close(fd)
 
 
-def load(repo: str) -> list[Ticket]:
-    """Every ticket recorded for ``repo`` (including removed), in the order added.
+def _warn_once(path: Path, msg: str, *args: Any) -> None:
+    """Log ``msg`` as a warning once per (path, mtime, size) of the registry file."""
+    try:
+        st = path.stat()
+    except OSError:
+        log.warning(msg, *args)
+        return
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    log.warning(msg, *args)
 
-    A missing or corrupt file, or a non-list, gives ``[]``, with one logging warning for a corrupt file.
-    Never creates a directory.
+
+def _valid_row(row: Any) -> bool:
+    """A registry row is a dict whose ``issue`` is an int (not a bool)."""
+    issue = row.get("issue") if isinstance(row, dict) else None
+    return isinstance(issue, int) and not isinstance(issue, bool)
+
+
+def load(repo: str) -> list[Ticket]:
+    """Every valid ticket recorded for ``repo`` (including removed), in the order added.
+
+    A missing or corrupt file, or a non-list, gives ``[]``. Rows that are not dicts with an int
+    ``issue`` are dropped. Each such problem logs one warning per change to the file. Never creates a
+    directory.
     """
     path = registry_path(repo)
     try:
@@ -166,16 +199,22 @@ def load(repo: str) -> list[Ticket]:
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as exc:
-        log.warning("flow3: ticket registry %s is unreadable: %s", path, " ".join(str(exc).split())[:200])
+        _warn_once(path, "flow3: ticket registry %s is unreadable: %s", path,
+                   " ".join(str(exc).split())[:200])
         return []
     if not isinstance(data, list):
-        log.warning("flow3: ticket registry %s is not a JSON list", path)
+        _warn_once(path, "flow3: ticket registry %s is not a JSON list", path)
         return []
-    return list(data)
+    rows = [r for r in data if _valid_row(r)]
+    if len(rows) != len(data):
+        _warn_once(path, "flow3: ticket registry %s has %d malformed row(s), skipped", path,
+                   len(data) - len(rows))
+    return rows
 
 
 def _load_strict(repo: str) -> list[Ticket]:
-    """Load for a mutator. A missing file gives []. RegistryCorrupt when unreadable or not a list."""
+    """Load for a mutator. A missing file gives []. RegistryCorrupt when unreadable, not a list, or
+    holding a row that is not a dict with an int ``issue``."""
     path = registry_path(repo)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -183,9 +222,14 @@ def _load_strict(repo: str) -> list[Ticket]:
         return []
     except (OSError, ValueError) as exc:
         raise RegistryCorrupt(path) from exc
-    if not isinstance(data, list):
+    if not isinstance(data, list) or not all(_valid_row(r) for r in data):
         raise RegistryCorrupt(path)
     return list(data)
+
+
+def _mutator_retries() -> int:
+    """The retry count that makes a mutator's lock wait about MUTATOR_LOCK_SECS (see _locked)."""
+    return int(MUTATOR_LOCK_SECS / CREATE_LOCK_RETRY_SECS)
 
 
 def _save(repo: str, rows: list[Ticket]) -> None:
@@ -193,14 +237,20 @@ def _save(repo: str, rows: list[Ticket]) -> None:
     atomic_write_text(registry_path(repo), json.dumps(rows), fsync=True)
 
 
-def source_of(row: Ticket) -> Source:
-    """The row's source. A missing or unknown value means ``tower`` (rows written before #675)."""
+def source_of(row: Ticket) -> Optional[Source]:
+    """The row's source. A missing key or None means ``tower`` (rows written before #675). ``flow3`` and
+    ``backfill`` are returned as they are. Any other value is damaged: a warning is logged and None is
+    returned, and callers that choose work to launch skip such a row."""
     src = row.get("source")
-    if src == "flow3":
-        return "flow3"
-    if src == "backfill":
-        return "backfill"
-    return "tower"
+    if src is None:
+        return "tower"
+    if src in SOURCES:
+        return src
+    key = (repr(row.get("issue"))[:40], repr(src)[:40])
+    if key not in _WARNED_SOURCES and len(_WARNED_SOURCES) < _WARNED_SOURCES_MAX:
+        _WARNED_SOURCES.add(key)
+        log.warning("flow3: ticket row for issue %s has unknown source %s; it is skipped", key[0], key[1])
+    return None
 
 
 def _check_priority(priority: str) -> None:
@@ -389,7 +439,7 @@ def ensure(
 
     ``source`` names the writer and must allow ``state`` (see SOURCE_STATES): ``tower`` may write any
     state; ``flow3`` and ``backfill`` only ``launched`` or ``done``. ``now`` is the ISO stamp for a new
-    row's ``added`` (default: now). ``lock_retries`` bounds the lock wait (default: block).
+    row's ``added`` (default: now). ``lock_retries`` bounds the lock wait (default: about MUTATOR_LOCK_SECS).
 
     The first rule that matches wins:
 
@@ -421,7 +471,7 @@ def ensure(
         found = _flow_status(repo, i)
         return found[0] if found is not None else None
 
-    with _locked(repo, lock_retries):
+    with _locked(repo, _mutator_retries() if lock_retries is None else lock_retries):
         rows = _load_strict(repo)
         row, changed = _ensure_locked(
             rows, issue, title, state=state, source=source, priority=priority, epic=epic,
@@ -455,7 +505,7 @@ def add(
 
 def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket:
     """Set one field on the issue's row; with no row but a flow dir, record a ``backfill`` row carrying it."""
-    with _locked(repo, None):
+    with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         try:
             row = _find(rows, issue)
@@ -546,7 +596,7 @@ def set_state(repo: str, issue: int, state: str, **extra: Any) -> Ticket:
     """
     if state not in STATES:
         raise ValueError(f"invalid state {state!r} (use one of: {', '.join(STATES)})")
-    with _locked(repo, None):
+    with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         row = _find(rows, issue)
         row.update(state=state, **extra)
@@ -567,7 +617,7 @@ def launch_failed(repo: str, issue: int, error: str, now: datetime.datetime) -> 
     it becomes ``launch_failed`` and is not tried again until ``requeue``. ``attempts`` and
     ``last_error`` are kept either way. KeyError for an unknown issue.
     """
-    with _locked(repo, None):
+    with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         row = _find(rows, issue)
         attempts = int(row.get("attempts") or 0) + 1
@@ -589,7 +639,7 @@ def requeue(repo: str, issue: int) -> Ticket:
     ValueError when the ticket is done or removed, or was not queued by Tower.
     KeyError for an unknown issue.
     """
-    with _locked(repo, None):
+    with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         row = _find(rows, issue)
         if source_of(row) != "tower":
@@ -607,11 +657,13 @@ def remove(repo: str, issue: int) -> Ticket:
 
 
 def priority_of(repo: str, issue: int) -> str:
-    """The ticket's priority: ``normal`` when the registry has no row for the issue, or cannot be read
-    (a warning is logged)."""
+    """The ticket's priority: the stored one when it is a known priority, else ``normal``. ``normal`` is
+    also returned when the registry has no row for the issue, or cannot be read. A corrupt registry is
+    reported only through a log warning, which the caller does not see."""
     for row in load(repo):
         if row["issue"] == issue:
-            return str(row.get("priority", "normal"))
+            prio = row.get("priority")
+            return prio if prio in PRIORITIES else "normal"
     return "normal"
 
 
@@ -640,7 +692,7 @@ def next_to_launch(
     blocked: list[dict[str, int]] = []
 
     for pos, tk in enumerate(tickets):
-        if source_of(tk) != "tower":
+        if source_of(tk) != "tower":  # flow3, backfill, or a damaged source (None): never launched here
             continue
         if tk.get("state") != "queued" or tk["issue"] in has_flow:
             continue
@@ -756,7 +808,7 @@ def backfill(
     legacy = list(legacy_rows)
     found = list(flows) if flows is not None else list(_iter_flows(repo, result["failed"]))
     stamp = _now_iso()
-    with _locked(repo, None):
+    with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         changed = _import_legacy(rows, legacy, result, stamp)
         changed = _backfill_flows(rows, found, result, stamp) or changed
@@ -778,6 +830,7 @@ __all__ = [
     "BACKOFF_MAX_SECS",
     "CREATE_LOCK_RETRIES",
     "CREATE_LOCK_RETRY_SECS",
+    "MUTATOR_LOCK_SECS",
     "Ticket",
     "FlowInfo",
     "RegistryBusy",

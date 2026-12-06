@@ -1062,4 +1062,138 @@ h.test_result(
     str(sorted(p.name for p in reg28s.iterdir()))
 )
 
+# --- Review r1 fixes -----------------------------------------------------------------------------
+
+import logging as _logging  # noqa: E402
+
+
+class _Capture(_logging.Handler):
+    """Collects the records a logger emits."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list = []
+
+    def emit(self, record: _logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+# Test 29: a corrupt registry warns once per change to the file, not once per load()
+tickets._WARNED.clear()
+reg29 = tickets.registry_path("repo_warn29")
+reg29.parent.mkdir(parents=True, exist_ok=True)
+reg29.write_text("{bad json")
+cap29 = _Capture()
+tickets.log.addHandler(cap29)
+try:
+    tickets.load("repo_warn29")
+    tickets.load("repo_warn29")
+    once29 = len(cap29.records)
+    st29 = reg29.stat()
+    os.utime(reg29, ns=(st29.st_atime_ns, st29.st_mtime_ns + 2_000_000_000))
+    tickets.load("repo_warn29")
+    again29 = len(cap29.records)
+finally:
+    tickets.log.removeHandler(cap29)
+h.test_result(
+    "Test 29a: two loads of a corrupt registry log one warning; touching the file warns again",
+    once29 == 1 and again29 == 2,
+    f"once={once29}, after_touch={again29}"
+)
+
+# Test 29b: rows that are not dicts with an int issue make mutators raise RegistryCorrupt
+for name29, body29 in (("repo_bad29a", "[1, null]"), ("repo_bad29b", "[{}]")):
+    reg = tickets.registry_path(name29)
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    reg.write_text(body29)
+    try:
+        tickets.set_state(name29, 1, "done")
+        got29 = "no error"
+    except tickets.RegistryCorrupt:
+        got29 = "RegistryCorrupt"
+    except Exception as exc:  # noqa: BLE001
+        got29 = type(exc).__name__
+    h.test_result(f"Test 29b: a mutator on registry {body29} raises RegistryCorrupt", got29 == "RegistryCorrupt",
+                  got29)
+
+# Test 29c: load() keeps only the valid rows
+reg29c = tickets.registry_path("repo_bad29c")
+reg29c.parent.mkdir(parents=True, exist_ok=True)
+reg29c.write_text(json.dumps([1, {"issue": 7, "state": "queued"}, None, {}]))
+h.test_result("Test 29c: load() returns only the rows that have an int issue",
+              [r["issue"] for r in tickets.load("repo_bad29c")] == [7],
+              str(tickets.load("repo_bad29c")))
+
+# Test 29d: a row with an unknown source is never launched; a missing source is still Tower's
+rows29d = [
+    {"issue": 301, "state": "queued", "source": "flwo3", "priority": "normal", "depends_on": []},
+    {"issue": 302, "state": "queued", "source": "Backfill", "priority": "normal", "depends_on": []},
+    {"issue": 303, "state": "queued", "source": 3, "priority": "normal", "depends_on": []},
+    {"issue": 304, "state": "queued", "priority": "normal", "depends_on": []},
+]
+launch29d = [r["issue"] for r in tickets.next_to_launch(rows29d, [], 5)["launch"]]
+h.test_result("Test 29d: next_to_launch skips unknown sources and launches the row with no source",
+              launch29d == [304], str(launch29d))
+h.test_result("Test 29e: source_of is None for an unknown source and tower for a missing one",
+              [tickets.source_of(r) for r in rows29d[:3]] == [None, None, None]
+              and tickets.source_of(rows29d[3]) == "tower",
+              str([tickets.source_of(r) for r in rows29d]))
+
+# Test 29f: a mutator waits a bounded time for a lock held by a live process, then raises RegistryBusy
+tickets.add("repo_busy29", 401, "T", now=t(1))
+saved_secs29 = tickets.MUTATOR_LOCK_SECS
+lock_fd29 = os.open(str(tickets._lock_path("repo_busy29")), os.O_RDWR | os.O_CREAT, 0o644)
+fcntl.flock(lock_fd29, fcntl.LOCK_EX)
+tickets.MUTATOR_LOCK_SECS = 0.2
+try:
+    busy29 = []
+    for call29 in (lambda: tickets.set_priority("repo_busy29", 401, "high"),
+                   lambda: tickets.set_state("repo_busy29", 401, "done")):
+        try:
+            call29()
+            busy29.append("no error")
+        except tickets.RegistryBusy:
+            busy29.append("RegistryBusy")
+finally:
+    tickets.MUTATOR_LOCK_SECS = saved_secs29
+    os.close(lock_fd29)
+h.test_result("Test 29f: mutators raise RegistryBusy when the lock stays held past MUTATOR_LOCK_SECS",
+              busy29 == ["RegistryBusy", "RegistryBusy"], str(busy29))
+
+# Test 29g: priority_of skips malformed rows and returns only a known priority
+reg29g = tickets.registry_path("repo_prio29")
+reg29g.parent.mkdir(parents=True, exist_ok=True)
+reg29g.write_text(json.dumps([7, {"state": "queued"}, {"issue": 502, "priority": "bogus"},
+                              {"issue": 503, "priority": "high"}]))
+h.test_result("Test 29g: priority_of gives normal for a junk priority and skips malformed rows",
+              tickets.priority_of("repo_prio29", 502) == "normal"
+              and tickets.priority_of("repo_prio29", 503) == "high"
+              and tickets.priority_of("repo_prio29", 999) == "normal",
+              str([tickets.priority_of("repo_prio29", n) for n in (502, 503, 999)]))
+
+# Test 29h: a live orchestrator backfills a flow dir that has no row, once every BACKFILL_EVERY_TICKS ticks
+root29 = TMP / "root29"
+root29.mkdir()
+flow29 = FlowDir.create("repo_bf29", 601, "Flow", root29)
+flow29.set_flow_state(FlowState(stage="implement", status="running"))
+tickets.registry_path("repo_bf29").write_text("[]")  # the flow dir has no row now
+saved_acq29 = tower_orch.Orchestrator.acquire
+saved_rel29 = tower_orch.Orchestrator.release
+tower_orch.Orchestrator.acquire = lambda self: None  # type: ignore[assignment]
+tower_orch.Orchestrator.release = lambda self: None  # type: ignore[assignment]
+try:
+    orch29 = tower_orch.Orchestrator("repo_bf29", str(root29), TickGateway(), {})
+    orch29.run_forever(poll_secs=0, max_ticks=tower_orch.BACKFILL_EVERY_TICKS - 1)
+    row_before29 = ticket_at("repo_bf29", 601)
+    orch29.run_forever(poll_secs=0, max_ticks=1)
+    row_after29 = ticket_at("repo_bf29", 601)
+finally:
+    tower_orch.Orchestrator.acquire = saved_acq29  # type: ignore[assignment]
+    tower_orch.Orchestrator.release = saved_rel29  # type: ignore[assignment]
+h.test_result(
+    "Test 29h: a flow dir with no row gets a backfill row at the BACKFILL_EVERY_TICKS-th tick",
+    row_before29 is None and row_after29 is not None and row_after29["source"] == "backfill",
+    f"before={row_before29}, after={row_after29}"
+)
+
 h.summarize_and_exit()

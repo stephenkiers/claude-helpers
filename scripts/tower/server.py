@@ -28,7 +28,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
-from . import colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets, timeline
+from . import (colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets,
+               timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import atomic_write_json, read_json
 from .supervisor import SupervisorError
@@ -162,6 +163,10 @@ class TowerApp:
         # Set by `up`: starts and stops orchestrators from the page. None means the page can only read.
         self.supervisor: Any = None
         self._lineup = lineup.Lineup()
+        # Duration of the previous snapshot build, in ms (None until the first build finishes).
+        # Stored as (finished_at_perf_counter, ms) under _timing_lock so an older build never replaces a newer one.
+        self._timing_lock = threading.Lock()
+        self._last_snapshot: Optional[Tuple[float, float]] = None
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -307,6 +312,7 @@ class TowerApp:
         return doc
 
     def snapshot(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
+        start = timings.clock()
         now = datetime.now(timezone.utc)
         repos = self.known_repos()
         view = self._view_doc()
@@ -315,7 +321,9 @@ class TowerApp:
         flows: Dict[str, List[Dict[str, Any]]] = {}
         by_status: Dict[str, int] = {}
         repo_errors: Dict[str, str] = {}
+        measured: List[Tuple[str, float, int]] = []
         for repo in repos:
+            repo_t0 = timings.clock()
             try:  # one repo's bad state must not take the whole board down
                 snap = reader.snapshot(repo)
                 rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
@@ -334,8 +342,10 @@ class TowerApp:
                 log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))
                 repo_errors[repo] = exc_line(exc)
                 snaps[repo], ticket_rows[repo], flows[repo] = {"repo": repo, "flows": []}, [], []
+                measured.append((repo, timings.elapsed_ms(repo_t0, timings.clock()), 0))
                 continue
             snaps[repo], ticket_rows[repo], flows[repo] = snap, rows, out_rows
+            measured.append((repo, timings.elapsed_ms(repo_t0, timings.clock()), len(out_rows)))
             for row in out_rows:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
@@ -408,10 +418,32 @@ class TowerApp:
                 "color": colors.valid_color(view_color),
                 "issue_url_base": issue_links.issue_url_base(repo, cfg_home),
             }
-        return {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
-                "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
-                "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
-                "repo_meta": repo_meta}
+        repo_timings: Dict[str, Dict[str, Any]] = {}
+        for repo in repos:
+            t = timings.latest_tick(repo)
+            alive = bool(orchestrators[repo].get("alive"))
+            poll_secs = t["poll_secs"]
+            repo_timings[repo] = {
+                "tick_ms": t["tick_ms"],
+                "read_ms": t["read_ms"],
+                "poll_secs": poll_secs,
+                "threshold_ms": timings.threshold_ms(poll_secs),
+                "slow": bool(alive) and timings.slow(t["read_ms"], poll_secs),
+            }
+        with self._timing_lock:
+            previous = self._last_snapshot
+        timing_doc = {"snapshot_ms": previous[1] if previous is not None else None, "repos": repo_timings}
+        result = {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
+                  "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
+                  "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
+                  "repo_meta": repo_meta, "timings": timing_doc}
+        finished = timings.clock()
+        with self._timing_lock:
+            if self._last_snapshot is None or finished > self._last_snapshot[0]:
+                self._last_snapshot = (finished, timings.elapsed_ms(start, finished))
+        for repo, repo_ms, flow_count in measured:
+            timings.record(repo, timings.KIND_SNAPSHOT, repo_ms, flow_count)
+        return result
 
     @staticmethod
     def _head_of(repo: str, flow_name: Any, flows: Dict[str, List[Dict[str, Any]]],

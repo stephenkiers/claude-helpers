@@ -53,6 +53,7 @@ def _flow_priority(flow: FlowDir) -> Iterator[None]:
     Env wins when non-blank; else the registry priority (normal when absent). The prior value is
     restored, or removed, on exit. Any failure reading the flow or the registry yields with the
     environment unchanged. A non-blank env value is passed through without checking it.
+    If the flow or registry cannot be read, priority falls back to unset with a one-line stderr warning.
     """
     before = os.environ.get("FLOW3_PRIORITY")
     if before and before.strip():
@@ -63,7 +64,9 @@ def _flow_priority(flow: FlowDir) -> Iterator[None]:
             if not isinstance(repo, str) or not repo:
                 raise ValueError("the flow records no repo")
             priority = tickets.priority_of(repo, issue)
-        except Exception:
+        except Exception as e:  # fail open on any read failure; the warning below makes it visible
+            print("flow3: priority for %s falls back to unset: %s: %s" % (getattr(flow, "name", "?"), type(e).__name__, e),
+                  file=sys.stderr)
             yield
             return
     os.environ["FLOW3_PRIORITY"] = priority
