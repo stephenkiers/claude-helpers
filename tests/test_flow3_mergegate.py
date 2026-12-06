@@ -384,7 +384,7 @@ h.test_result("the merge itself landed", "x.txt" in b.main_files())
 
 heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
 
-# -- Consensus tests (spec-blind Round 2) --
+# -- Consensus tests (#693) --
 # Test 33: merge gate screen lists each consensus answer under "Decided by the panel"
 # with an overrule command naming the issue, the question id and the other option ids
 

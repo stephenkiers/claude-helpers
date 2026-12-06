@@ -973,7 +973,7 @@ h.test_result("mark_epic_checked returns at once and marks nothing while the bat
 questions.mark_epic_checked(flow_k, 7)
 h.test_result("with the lock free it marks the open cards", open_cards(repo_k, 1)[0].get("epic_checked") == 7, "")
 
-# -- Consensus tests (spec-blind Round 2) --
+# -- Consensus tests (#693) --
 # Test 34: epic board's output data and rendered text include "DECIDED BY THE PANEL" section
 # with consensus rows, overrule line, and overruled rows are not listed
 

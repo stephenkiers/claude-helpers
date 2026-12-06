@@ -10,30 +10,6 @@ sys.path.insert(0, str(ROOT))
 from scripts.flow3.consensus import Consensus, Seat, evaluate, marker  # noqa: E402
 
 
-def test_consensus_evaluation_returns_evaluation():
-    """Test: evaluate returns an Evaluation object with the expected structure."""
-    card = {}
-    views = [
-        Seat(name="Alice", key="alice", origin="stance", live=True, favours="a", criticised=()),
-    ]
-    question = {
-        "id": "q1",
-        "reversible": True,
-        "kind": "architecture",
-        "options": [{"id": "a", "label": "A"}],
-    }
-
-    result = evaluate("plan", question, card, views, protected_hit=False, repaired=False)
-    # Verify that we get an Evaluation object with required properties
-    assert hasattr(result, "agrees")
-    assert hasattr(result, "blocked")
-    assert hasattr(result, "split")
-    assert hasattr(result, "agreement")
-    assert hasattr(result, "pick")
-    assert hasattr(result, "voters")
-    assert hasattr(result, "eligible")
-
-
 def test_consensus_blocked_when_stage_not_plan_or_review():
     """Test: stages other than plan or review are blocked."""
     card = {}

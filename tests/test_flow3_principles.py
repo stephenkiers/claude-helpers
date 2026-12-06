@@ -132,7 +132,7 @@ h.test_result("suggest: an overruled principle answer", len(c) == 1 and c[0]["wh
 human = dict(assumed, source="human")
 h.test_result("suggest: overruling a human answer proposes nothing", principles.suggest_candidates([human, over]) == [])
 
-# -- Consensus tests (spec-blind Round 2) --
+# -- Consensus tests (#693) --
 # Test 35: Overruling a consensus answer with the existing overrule command
 # records a human row and does not call the epic overrule path
 

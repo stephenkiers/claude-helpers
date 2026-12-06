@@ -986,7 +986,7 @@ h.test_result("reattach_stance_views: criticisms are re-filtered against the car
 h.test_result("reattach_stance_views: a no_stance view is carried as is",
               ra_by["T"].get("stance") == "no_stance" and ra_by["T"].get("absent_reason") == "call", repr(ra_by["T"]))
 
-# ---- Consensus tests (spec-blind Round 2) ----
+# ---- Consensus tests (#693) ----
 
 def stance_views_of(*picks):
     """Stance-pass views (origin "stance") for Alice, Contrarian Carl and Bob, favouring `picks` in that order."""

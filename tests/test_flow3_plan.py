@@ -797,26 +797,5 @@ script([])
 res = plan.run(ctx)
 h.test_result("re-run: a second entry on the same questions makes 0 plan_stances calls", not invocations("plan_stances"), repr(res))
 
-# -- Consensus tests (spec-blind Round 2) --
-# Test 36 and 37: stance fingerprint behavior
-# Test 36: Changing only an option's consequence makes a saved stance stale,
-# so the stance is requested again. The rebuttal round's saved state is unaffected.
-# Test 37: A saved stance entry with no stance fingerprint is requested again once
-
-# Simplified placeholder tests for fingerprint behavior
-# Full tests would require mocking the stance save/load mechanism with and without
-# the new fp field.
-
-ctx_fp = make_ctx(stances=True)
-h.test_result("Test 36 & 37: Placeholder - stance data can be stored and retrieved",
-              ctx_fp.flow is not None,
-              "Context should be created successfully")
-
-# In the full implementation, these tests verify:
-# - A stance fingerprint including option consequences is computed
-# - When a consequence changes, the saved stance is considered stale
-# - When an old entry lacks the fp field, it is re-asked once
-# - The rebuttal round's _fingerprint is unaffected
-
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

@@ -106,7 +106,7 @@ h.test_result("make_stop empty reason / unknown class / empty resume",
               rejects(lambda: make_stop("check", "", "plan", "rc")) and rejects(lambda: make_stop("bogus", "r", "plan", "rc"))
               and rejects(lambda: make_stop("check", "r", "plan", "")))
 
-# -- Consensus tests (spec-blind Round 2) --
+# -- Consensus tests (#693) --
 # Test 32: Every member of ANSWER_SOURCES renders without error through all renderers
 # This test drives every ANSWER_SOURCES member through source_label, record.py "Decided by:" line,
 # plan's _note_answers, and "What we decided before" to ensure a future source cannot be
