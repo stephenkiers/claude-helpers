@@ -593,7 +593,29 @@ If this session restarts: read this file first, then continue from the first uni
     the shared rebuttal-round fingerprint is unchanged. Residual: correlated injection via planted question text
     is mitigated by the kind allow-list (architecture/behaviour/detail only) and reversibility (explicit true),
     with every answer listed at merge (a human backstop). Follow-ups (D12-D13, out of scope): review apply
-    (after #691/#680), grouping cards for fast approval, fallback trust widening, `cli.py` `_apply_set` support.
+    (#706, after #691/#680), grouping cards for fast approval (#708), fallback trust widening (#709, including a
+    runtime check of a branch-local `.claude/flow.yaml`), `cli.py` `_apply_set` support (#707).
+    *Amendment (2026-12-06, from the #693 review; unattended run, recommended options taken):*
+    - The guards trust fields the synthesis call declares about its own question: `kind`, `reversible` and the paths
+      it names are model-declared. A planted or mis-framed question can be framed so all of them pass, and the
+      stance views read the same framing, so their agreement is correlated with it. The merge-gate and board listing
+      is the backstop for that residual. The per-option `reversible: false` rule in the plan was dropped: the schema
+      carries `reversible` on the question only, so the per-option check could never fire.
+    - Overrules key on (flow, question id), not on the batch, because `overrule` takes only the question id. A
+      question overruled in a flow is never answered by the panel again in that flow; the gate and the board hide
+      overruled answers. When the decision log cannot be read, resolve fails closed (shows the agreements, applies
+      none) and the gate and board show a note.
+    - Trial data: rows recorded before this amendment are anchored (the marker always showed beside a Recommendation
+      naming the same option). From here, 1 in 8 questions is held out (no marker, by hash of flow and question id,
+      as Precedent Pat does) and every decision row records `consensus_shown`. `apply` is justified when, on the
+      held-out rows, the human picks the panel's option at least 95% of the time over at least 40 agreeing questions,
+      with no overrule of an applied answer that changed the shipped behaviour.
+    - Not done: a split stance row logs `consensus_pick: null` even when the live panel was unanimous on a
+      non-recommended option; a later trial-log change can add that pick.
+    - `panel_decided` should become a field of #694's structured gate summary, not a separate text section.
+    - `consensus_seats` and the review-stage marker read the review stance views, so #680's re-keying must cover them.
+    - The stance fingerprint now normalises whitespace and case in each consequence, so stances saved before this
+      change are re-asked once; a re-ask caused only by a changed consequence is journaled.
     Cross-references: 48, 58, 61, 62.
 
 56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The

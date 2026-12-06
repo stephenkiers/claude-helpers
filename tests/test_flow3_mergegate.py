@@ -415,4 +415,33 @@ h.test_result("Test 33: the overrule command names the issue, the question id an
 h.test_result("Test 33: consensus answer not repeated in 'Decisions made without you'",
               "q_consensus" not in generic_part, screen_text)
 
+# Test 33b: an overruled panel answer is not listed as standing, and the section count drops with it
+from scripts.flow3 import panel_decided, principles  # noqa: E402
+
+card_over = {"id": "q_over", "decision": "Overrule me?", "kind": "architecture",
+             "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]}
+record.write_decision(b_consensus.flow, card_over,
+                      Answer(question_id="q_over", option_id="yes", text="Yes", source="consensus",
+                             reason="Panel agrees 3/3", consensus_experts=("alice", "bob", "carol")), "plan")
+h.test_result("Test 33b: before the overrule both panel answers are listed",
+              "Decided by the panel (2)" in mergegate.screen(b_consensus.ctx), mergegate.screen(b_consensus.ctx))
+principles.mark_overruled(b_consensus.ctx.repo, b_consensus.flow.name, "q_over", "no", "Need a different approach")
+screen_over = mergegate.screen(b_consensus.ctx)
+panel_over = screen_over.partition("Decisions made without you")[0]
+h.test_result("Test 33b: the overruled answer is gone from 'Decided by the panel' and the count is 1",
+              "Decided by the panel (1)" in panel_over and "q_over" not in panel_over
+              and "q_consensus" in panel_over, screen_over)
+
+# Test 33c: when the decision log cannot be read, the gate says so instead of silently listing every answer
+_real_overruled_ids = panel_decided.overruled_ids
+panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read, so overrules "
+                                                       "are not reflected here: boom")
+try:
+    screen_err = mergegate.screen(b_consensus.ctx)
+finally:
+    panel_decided.overruled_ids = _real_overruled_ids
+h.test_result("Test 33c: the gate shows the read-error note in the panel section",
+              "Note: the decision log could not be read" in screen_err.partition("Decisions made without you")[0],
+              screen_err)
+
 h.summarize_and_exit()

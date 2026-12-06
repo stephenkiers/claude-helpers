@@ -3,8 +3,9 @@ The driver's rule for whether a unanimous stance panel that includes Contrarian 
 option (docs/v3/PROGRESS.md decision 63). Pure module: no I/O, no model calls, no questions.py imports.
 """
 
+import hashlib
 from dataclasses import dataclass
-from typing import Any, Literal, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Literal, Mapping, Optional, Sequence, Tuple
 
 
 # Consensus question kinds and stages
@@ -25,6 +26,10 @@ SplitReason = Literal[
 
 # Agreement status
 Agreement = Literal["agrees", "split"]
+
+# One agreeing card in HOLD_OUT_EVERY has its "Panel agrees" marker withheld under `show` (decision 63), so the trial
+# keeps an unanchored sample. The same 1-in-8 as Precedent Pat's hold-out.
+HOLD_OUT_EVERY = 8
 
 
 @dataclass(frozen=True)
@@ -115,12 +120,11 @@ def evaluate(stage: str, question: Mapping[str, Any], card: Mapping[str, Any],
     if "deferral" in themes or (stage == "review" and question.get("deferral")):
         return Evaluation(blocked="deferral_option")
 
-    # Blocking check 7: irreversible
+    # Blocking check 7: irreversible. `reversible` is declared per question by the synthesis (the schema's option
+    # object has only id, label and consequence), so there is no per-option check. `kind`, `reversible` and the
+    # paths a question names are all model-declared; decision 63 records that residual.
     if question.get("reversible") is not True:
         return Evaluation(blocked="irreversible")
-    for opt in options:
-        if isinstance(opt, dict) and opt.get("reversible") is False:
-            return Evaluation(blocked="irreversible")
 
     # Blocking check 8: protected_hit
     if protected_hit:
@@ -220,3 +224,26 @@ def marker(c: Consensus) -> str:
     if c.no_stance > 0:
         result += ", %d gave no stance" % c.no_stance
     return result
+
+
+def held_out(flow_name: str, question_id: str) -> bool:
+    """True for the deterministic 1-in-HOLD_OUT_EVERY agreements whose marker is withheld (decision 63). Keyed on the
+    flow and question id, so a re-run of the same question in the same flow makes the same choice."""
+    digest = hashlib.sha256(("%s\0%s" % (flow_name, question_id)).encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) % HOLD_OUT_EVERY == 0
+
+
+def to_card(c: Consensus) -> Dict[str, Any]:
+    """The card's `consensus` entry for an agreement. `from_card` reads it back."""
+    return {"option": c.option_id, "voters": list(c.voters), "live": c.live, "no_stance": c.no_stance,
+            "seated": c.seated}
+
+
+def from_card(d: Mapping[str, Any]) -> Consensus:
+    """A card's `consensus` entry as a Consensus. An entry written before `seated` existed reads it as live plus
+    no_stance, which is what seated counted."""
+    live = int(d.get("live") or 0)
+    no_stance = int(d.get("no_stance") or 0)
+    seated = int(d.get("seated") or 0) or live + no_stance
+    return Consensus(option_id=str(d.get("option") or ""), voters=tuple(str(v) for v in d.get("voters") or []),
+                     live=live, no_stance=no_stance, seated=seated)

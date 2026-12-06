@@ -201,6 +201,10 @@ The resolver handles each question in this order and records every outcome:
 5. **Consensus (only at `questions.consensus: apply`, plan only):** when every live stance view favours one
    option, the card carries no driver panel flag, there are at least 3 live views with Contrarian Carl included,
    and no view criticises the option or marks it as needing human review, the panel answers the question (decision 63).
+   It never answers a `risk` or `purpose` question, a question touching a protected path, a beyond-ticket or
+   file-it question, a test-change approval, a fact proposal, or a question whose `reversible` is not explicitly
+   `true`. A question id the human overruled in this flow is never answered by the panel again; if the overrule log
+   cannot be read, the panel's agreements are shown, not applied.
    Consensus never pre-empts must_ask, fact, driver, principle, assumed or epic.
 6. **Everything else (`purpose`, `architecture`, `behaviour`, `risk`, or a `revisitIf` hit):** goes
    to the human. `risk` questions lead with the risk.
@@ -384,7 +388,9 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    `expert_views` before classification: each seated expert and Carl gives one isolated stance on every fresh
    question, then split detection runs on the live views with `recommended` as one more party, and the round
    stays narrow (it calls only experts with a live view on a split question). With `questions.consensus: show` (the default),
-   a card with panel agreement shows the marker "Panel agrees N/N[, K gave no stance]" but the question still goes to the human.
+   a card with panel agreement shows the marker "Panel agrees N/N[, K gave no stance]" but the question still goes to the human,
+   except on 1 in 8 questions (a deterministic hold-out on flow and question id), which get no marker so the trial measures
+   unanchored agreement. The marker shows on plan and review cards; only plan answers are applied.
    With `questions.consensus: apply` (plan only), consensus answers the question and skips the card (decision 63).
    The visibility rule extends to stance calls: the plan report has a "Stance pass" section (calls
    made and skipped, who did not answer, turns, cost), and each round writes a journal line. The prompt shows

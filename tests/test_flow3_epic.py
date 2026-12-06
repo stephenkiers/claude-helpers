@@ -1011,4 +1011,17 @@ h.test_result("Test 34: rendered board includes overrule command for consensus r
 h.test_result("Test 34: the overruled consensus row is not listed on the board",
               "q_over" not in rendered, rendered)
 
+# Test 34b: when the decision log cannot be read, the board shows a note row instead of failing open silently
+from scripts.flow3 import panel_decided  # noqa: E402
+
+_real_overruled_ids = panel_decided.overruled_ids
+panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read, so overrules "
+                                                       "are not reflected here: boom")
+try:
+    rendered_err = epic.render(epic.board(fleet.load_fleet(fid_cons)))
+finally:
+    panel_decided.overruled_ids = _real_overruled_ids
+h.test_result("Test 34b: the board shows the read-error note under DECIDED BY THE PANEL",
+              "#1 note: the decision log could not be read" in rendered_err, rendered_err)
+
 h.summarize_and_exit()

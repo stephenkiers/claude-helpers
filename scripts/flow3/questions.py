@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import consensus, gitops, plan_interfaces, principles, prompts, record, runner, schemas, voice
+from scripts.flow3 import consensus, gitops, panel_decided, plan_interfaces, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
@@ -1310,6 +1310,9 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
     if isinstance(card.get("consensus_eval"), dict):
         row["consensus_pick"] = card["consensus_eval"].get("pick")
         row["consensus_voters"] = list(card["consensus_eval"].get("voters") or [])
+        # Whether the card the human saw carried the "Panel agrees" marker: False for a held-out agreement, a split,
+        # or a question the panel answered itself. Rows written before this field existed are anchored data.
+        row["consensus_shown"] = bool(card["consensus_eval"].get("shown"))
     if answer.source == "consensus":
         row["voters"] = list(answer.consensus_experts)
     return row
@@ -1445,6 +1448,8 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
 
     # Consensus pass: evaluate panel agreement on questions with stance views
     consensus_cards: Dict[str, Dict[str, Any]] = {}
+    overruled: Optional[Set[str]] = None
+    overrule_note = ""
     for o in waiting:
         if not has_stance_views(o.question):
             continue  # flag off / no stances: card and row byte-identical
@@ -1454,16 +1459,35 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
                                bool(_protected_named(ctx, o.question)), cid in repaired)
         if not ev.eligible:
             continue
-        card["consensus_eval"] = {"pick": ev.pick, "voters": list(ev.voters)}
+        card["consensus_eval"] = {"pick": ev.pick, "voters": list(ev.voters), "shown": False}
         if ev.agreement is None:
             continue
         c = ev.agreement
-        card["consensus"] = {"option": c.option_id, "voters": list(c.voters), "live": c.live, "no_stance": c.no_stance}
         if stage == "plan" and ctx.cfg.questions_consensus == "apply":
-            opt = _option(o.question, c.option_id)
-            o.answer = Answer(cid, c.option_id, str((opt or {}).get("label") or ""), "consensus",
-                            reason=consensus.marker(c), consensus_experts=tuple(c.voters))
-            consensus_cards[cid] = card
+            if overruled is None:
+                overruled, overrule_note = panel_decided.overruled_ids(ctx.repo, ctx.flow.name)
+                if overrule_note:
+                    # Fail closed: without the overrules the panel could put back a pick the human overruled, so
+                    # every agreement in this batch is shown, as under `show`, and the human answers it.
+                    record.journal(ctx.flow, "Questions: the panel's agreements were shown, not applied: %s"
+                                   % overrule_note)
+            if not overrule_note and cid not in overruled:
+                card["consensus"] = consensus.to_card(c)
+                opt = _option(o.question, c.option_id)
+                o.answer = Answer(cid, c.option_id, str((opt or {}).get("label") or ""), "consensus",
+                                  reason=consensus.marker(c), consensus_experts=tuple(c.voters))
+                consensus_cards[cid] = card
+                continue
+            # The human overruled the panel on this question in this flow: a re-plan asks them again, it never puts
+            # the overruled pick back (decision 63). The card is shown as under `show`.
+            if not overrule_note:
+                card["consensus_eval"]["overruled"] = True
+        if consensus.held_out(ctx.flow.name, cid):
+            # The 1-in-8 hold-out (decision 63): the agreement is logged but not shown, so the `show` trial has an
+            # unanchored sample to compare against.
+            continue
+        card["consensus"] = consensus.to_card(c)
+        card["consensus_eval"]["shown"] = True
     # Rebuild waiting and remove applied cids from cards so the applied question is NOT carded
     waiting = [o for o in waiting if o.answer is None]
     for cid in consensus_cards:
@@ -1597,14 +1621,11 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
     if card.get("no_proposal"):
         lines += ["**No proposal:** %s" % card["no_proposal"], ""]
     if isinstance(card.get("consensus"), dict):
-        c = card["consensus"]
-        c_obj = consensus.Consensus(option_id=str(c.get("option") or ""), voters=tuple(c.get("voters") or []),
-                                     live=int(c.get("live") or 0), no_stance=int(c.get("no_stance") or 0),
-                                     seated=int(c.get("seated") or 0))
+        c_obj = consensus.from_card(card["consensus"])
         marker_text = consensus.marker(c_obj)
         option_label = ""
         for opt in card.get("options") or []:
-            if isinstance(opt, dict) and opt.get("id") == c.get("option"):
+            if isinstance(opt, dict) and opt.get("id") == c_obj.option_id:
                 option_label = str(opt.get("label") or "")
                 break
         lines += ["%s: %s" % (marker_text, option_label), ""]

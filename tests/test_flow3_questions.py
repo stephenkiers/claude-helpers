@@ -994,6 +994,12 @@ def stance_views_of(*picks):
             for n, f in zip(("Alice", "Contrarian Carl", "Bob"), picks)]
 
 
+# The marker tests below assert a shown marker, so the 1-in-8 hold-out is pinned off for them; the hold-out has its
+# own tests at the end of this file, which restore the real function.
+from scripts.flow3 import consensus  # noqa: E402
+_REAL_HELD_OUT = consensus.held_out
+consensus.held_out = lambda flow_name, question_id: False
+
 # Test 22: With panel_stances off, resolver is identical to before this change
 ctx22 = make_ctx(title="Consensus test 22", with_principles=False)
 # Modify the config to ensure panel_stances is off (default)
@@ -1074,5 +1080,103 @@ h.test_result("Test 27: Review question with agreement is still carded, not auto
 card27 = next((card for card in human27 if card.get("id") == "q27"), {})
 h.test_result("Test 27: the review card carries the consensus marker",
               (card27.get("consensus") or {}).get("option") == "a", repr(card27))
+
+
+def agree_script(qid):
+    script([{"role": "resolver", "label": "resolve-%s" % qid, "output": {
+        "batch": [{"question_id": qid, "outcome": "open"}],
+        "expert_views": [{"expert": n, "favours": "a", "why": "w", "criticisms": []}
+                         for n in ("Alice", "Contrarian Carl", "Bob")]}}])
+
+
+def consensus_ctx(title, mode):
+    c = make_ctx(title=title, with_principles=False)
+    (c.repo_root / ".claude" / "flow.yaml").write_text(
+        "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: %s}\n"
+        % mode)
+    return context.build(c.flow)
+
+
+# Test 28: a shown marker is recorded on the decision row as consensus_shown true
+ctx28 = consensus_ctx("Consensus test 28", "show")
+agree_script("q28")
+_, human28 = questions.resolve(ctx28, "plan", [q("q28", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+card28 = next((c for c in human28 if c.get("id") == "q28"), {})
+questions.apply_reply(ctx28, "q28: a\n")
+row28 = next((r for r in principles.read_decisions(ctx28.repo) if r.get("id") == "q28"), {})
+h.test_result("Test 28: a shown marker sets consensus_eval.shown and the row's consensus_shown",
+              (card28.get("consensus_eval") or {}).get("shown") is True and row28.get("consensus_shown") is True,
+              "%r / %r" % (card28, row28))
+h.test_result("Test 28: the card's consensus entry carries seated", "seated" in (card28.get("consensus") or {}),
+              repr(card28))
+
+# Test 29: a held-out agreement shows no marker, is still logged, and its row says consensus_shown false
+consensus.held_out = lambda flow_name, question_id: True
+ctx29 = consensus_ctx("Consensus test 29", "show")
+agree_script("q29")
+_, human29 = questions.resolve(ctx29, "plan", [q("q29", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+card29 = next((c for c in human29 if c.get("id") == "q29"), {})
+questions.apply_reply(ctx29, "q29: a\n")
+row29 = next((r for r in principles.read_decisions(ctx29.repo) if r.get("id") == "q29"), {})
+h.test_result("Test 29: a held-out agreement has no marker on the card",
+              "consensus" not in card29 and (card29.get("consensus_eval") or {}).get("pick") == "a", repr(card29))
+h.test_result("Test 29: the held-out row records the pick with consensus_shown false",
+              row29.get("consensus_pick") == "a" and row29.get("consensus_shown") is False, repr(row29))
+consensus.held_out = lambda flow_name, question_id: False
+
+# Test 30: apply answers a plan question; after the human overrules it, a re-plan shows the card and never re-applies
+ctx30 = consensus_ctx("Consensus test 30", "apply")
+agree_script("q30")
+auto30, human30 = questions.resolve(ctx30, "plan",
+                                    [q("q30", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+h.test_result("Test 30: apply answers the agreed plan question with source consensus",
+              "q30" in auto30 and auto30["q30"].source == "consensus" and not any(c.get("id") == "q30" for c in human30),
+              "%r / %r" % (auto30, human30))
+principles.mark_overruled(ctx30.repo, ctx30.flow.name, "q30", "b", "the panel missed the migration cost")
+agree_script("q30")
+auto30b, human30b = questions.resolve(ctx30, "plan",
+                                      [q("q30", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+card30b = next((c for c in human30b if c.get("id") == "q30"), {})
+h.test_result("Test 30: after an overrule the re-plan cards the question instead of re-applying the panel's pick",
+              "q30" not in auto30b and bool(card30b), "%r / %r" % (auto30b, human30b))
+h.test_result("Test 30: the re-asked card shows the marker and records that the panel was overruled",
+              (card30b.get("consensus") or {}).get("option") == "a"
+              and (card30b.get("consensus_eval") or {}).get("overruled") is True, repr(card30b))
+
+# Test 31: when the decision log cannot be read, overruled_ids says so, and apply fails closed and shows the card
+from scripts.flow3 import panel_decided  # noqa: E402
+_real_read = principles.read_decisions
+
+
+def _broken_read(repo):
+    raise OSError("disk gone")
+
+
+principles.read_decisions = _broken_read
+try:
+    ids31, note31 = panel_decided.overruled_ids("any/repo", "1-flow")
+finally:
+    principles.read_decisions = _real_read
+h.test_result("Test 31: overruled_ids turns an OSError into an empty set and a visible note",
+              ids31 == set() and "could not be read" in note31 and "disk gone" in note31, "%r %r" % (ids31, note31))
+ctx31 = consensus_ctx("Consensus test 31", "apply")
+agree_script("q31")
+_real_overruled = panel_decided.overruled_ids
+panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read: disk gone")
+try:
+    auto31, human31 = questions.resolve(ctx31, "plan",
+                                        [q("q31", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+finally:
+    panel_decided.overruled_ids = _real_overruled
+h.test_result("Test 31: an unreadable decision log means the agreement is shown, not applied",
+              "q31" not in auto31 and any(c.get("id") == "q31" for c in human31), "%r / %r" % (auto31, human31))
+
+# Test 32: the hold-out is deterministic and close to 1 in HOLD_OUT_EVERY
+consensus.held_out = _REAL_HELD_OUT
+picks32 = [consensus.held_out("12-some-flow", "q%d" % i) for i in range(1600)]
+h.test_result("Test 32: held_out gives the same answer for the same flow and question",
+              all(consensus.held_out("12-some-flow", "q%d" % i) == picks32[i] for i in range(1600)), "")
+h.test_result("Test 32: held_out withholds roughly 1 in %d" % consensus.HOLD_OUT_EVERY,
+              120 <= sum(picks32) <= 280, str(sum(picks32)))
 
 h.summarize_and_exit()

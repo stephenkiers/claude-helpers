@@ -116,11 +116,18 @@ section and the journal. Set it with `init --set questions.panel_stances=true`.
 
 `questions.consensus` takes `show` (the default) or `apply` (plan only). At `show`, when every live stance view
 favours one option, Contrarian Carl is included, and no view marks it as needing human review, the card carries a
-marker ("Panel agrees 3/3") but the question still goes to you. At `apply`, the panel answers the question
+marker ("Panel agrees 3/3") but the question still goes to you. One question in eight (picked by a hash of the flow
+and question id) gets no marker, so the trial log can compare your answers with and without it; the decision row's
+`consensus_shown` says which. The marker shows on plan and review cards; only plan answers are applied (review apply is
+#706). At `apply`, the panel answers the question
 directly and skips the card, with the answer listed at the merge gate under "Decided by the panel" and on the epic
 board; the answer source is `consensus` and can be overruled with the same command as an epic answer. Apply requires
-`questions.panel_stances: true` and is checked when the config is parsed. To turn on `apply` without `init --set` support (a lane-B follow-up), edit
-the repo's flow.yaml (the path `doctor` names) by hand and set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options.
+`questions.panel_stances: true` and is checked when the config is parsed. To turn on `apply` without `init --set` support (#707), edit
+the repo's flow.yaml (the path `doctor` names) by hand and set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. An
+overrule is keyed on the flow and question id, so the panel never answers that question again in the flow; an
+overruled answer drops off the gate and the board. If the decision log cannot be read, the gate and the board say so,
+and the panel's agreements are shown, not applied. Note that a committed `.claude/flow.yaml` on a branch can opt that
+branch into `apply` when no outside config exists (#709).
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to

@@ -346,10 +346,16 @@ class Answer:
         3. a non-empty settled_from is only allowed when source == 'fact'.
         4. source == 'epic' requires a non-empty ruling_id.
         5. a non-empty ruling_id is only allowed when source == 'epic'.
-        6. source == 'consensus' requires len(consensus_experts) >= 3.
+        6. source == 'consensus' requires at least 3 voters in consensus_experts, each non-blank and distinct
+           (compared without surrounding whitespace and case), and a non-empty option_id.
         7. any other source with non-empty consensus_experts is invalid.
+
+        consensus_experts may be given as any iterable of names (a list, a generator); it is stored as a tuple of str.
+        A plain string is rejected rather than split into letters.
         """
-        if isinstance(self.consensus_experts, list):
+        if isinstance(self.consensus_experts, str):
+            raise ValueError("consensus_experts must be a sequence of names, not one string")
+        if not isinstance(self.consensus_experts, tuple) or not all(isinstance(x, str) for x in self.consensus_experts):
             object.__setattr__(self, "consensus_experts", tuple(str(x) for x in self.consensus_experts))
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
@@ -361,7 +367,14 @@ class Answer:
             raise ValueError("an epic answer requires the ruling_id it reuses")
         if self.ruling_id and self.source != "epic":
             raise ValueError("only an epic answer may name a ruling_id")
-        if self.source == "consensus" and len(self.consensus_experts) < 3:
-            raise ValueError(f"a consensus answer requires at least 3 voters, got {len(self.consensus_experts)}")
+        if self.source == "consensus":
+            if len(self.consensus_experts) < 3:
+                raise ValueError(f"a consensus answer requires at least 3 voters, got {len(self.consensus_experts)}")
+            if any(not v.strip() for v in self.consensus_experts):
+                raise ValueError("a consensus answer's voters must all be named")
+            if len({v.strip().lower() for v in self.consensus_experts}) != len(self.consensus_experts):
+                raise ValueError("a consensus answer's voters must be distinct")
+            if not self.option_id:
+                raise ValueError("a consensus answer requires the option_id the panel agreed on")
         if self.source != "consensus" and self.consensus_experts:
             raise ValueError(f"only consensus source may have consensus_experts, not {self.source!r}")

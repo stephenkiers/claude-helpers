@@ -173,6 +173,22 @@ def test_consensus_no_live_views_no_agreement():
     assert not result.agrees, f"Expected no agreement, got {result}"
 
 
+def test_to_card_from_card_round_trip():
+    """Test: to_card writes every Consensus field, and from_card reads the same Consensus back."""
+    from scripts.flow3.consensus import from_card, to_card
+    c = Consensus(option_id="a", voters=("alice", "bob", "carl"), live=3, no_stance=1, seated=5)
+    entry = to_card(c)
+    assert entry["seated"] == 5, entry
+    assert from_card(entry) == c, (from_card(entry), c)
+
+
+def test_from_card_reads_an_entry_without_seated_as_live_plus_no_stance():
+    """Test: a card entry written before `seated` existed reads seated as live + no_stance."""
+    from scripts.flow3.consensus import from_card
+    c = from_card({"option": "a", "voters": ["alice", "bob", "carl"], "live": 3, "no_stance": 2})
+    assert c.seated == 5 and c.option_id == "a" and c.voters == ("alice", "bob", "carl"), c
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

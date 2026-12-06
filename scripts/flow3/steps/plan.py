@@ -478,7 +478,7 @@ def _note_answers(d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
         else:
             who = questions.source_label(a.source)
         d.setdefault("qa", []).append({"id": qid, "question": asked.get(qid, ""), "answer": a.text,
-                                       "by": who, "reason": a.reason})
+                                       "by": who, "reason": a.reason, "source": a.source})
 
 
 def _qa_text(d: Dict[str, Any]) -> str:
@@ -704,8 +704,10 @@ def _fingerprint(q: Dict[str, Any]) -> str:
 
 def _stance_fingerprint(q: Dict[str, Any]) -> str:
     """Stances are given on an option's consequence, so a changed consequence makes a saved stance stale (decision 63).
-    The fingerprint includes question text, option id/label, and option consequence."""
-    options = sorted([str(o.get("id") or ""), str(o.get("label") or ""), str(o.get("consequence") or "")]
+    The fingerprint includes question text, option id/label, and option consequence. The consequence is compared with
+    its whitespace collapsed and its case folded, so a re-wording that only reflows or re-cases it keeps the stances."""
+    options = sorted([str(o.get("id") or ""), str(o.get("label") or ""),
+                      " ".join(str(o.get("consequence") or "").split()).lower()]
                      for o in q.get("options") or [] if isinstance(o, dict))
     return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
 
@@ -1217,6 +1219,10 @@ def _stance_pass(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dic
     wanted = [q for q in qs if (st is None or _stance_saved(st, q) is None)
               and (seen.get(str(q.get("id"))) != _fingerprint(q)
                    or (isinstance(st, dict) and str(q.get("id")) in (st.get("final") or {})))]
+    restale = [str(q.get("id")) for q in wanted if seen.get(str(q.get("id"))) == _fingerprint(q)]
+    if restale:
+        record.journal(ctx.flow, "Plan: the stances for %s went stale because an option's consequence changed, so "
+                                 "the panel is asked for stances again." % ", ".join(restale))
     if wanted:
         st = d.setdefault("stances", {"rounds": [], "final": {}})
         fresh = {"mode": "stances", "questions": [str(q.get("id")) for q in wanted], "answers": {},
@@ -1289,8 +1295,9 @@ def _deliberate(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict
         for q in fresh:
             qid = str(q.get("id"))
             if qid in stance_by_id:
-                # The recommendation is one more party; a view with no stance is never a party (decision 61 stays:
-                # agreement never settles a question, so unanimous and unchecked still go to questions.resolve).
+                # The recommendation is one more party; a view with no stance is never a party. Agreement settles
+                # nothing by itself here; questions.resolve applies the consensus rule (decision 63), so unanimous
+                # and unchecked questions still go to it.
                 is_split = bool(questions.live_views(q)) and len(_party_ids(q)) >= 2
                 checked = bool(questions.live_views(q))
             else:
@@ -1465,7 +1472,7 @@ def _decided_lines(d: Dict[str, Any]) -> List[str]:
             line = "- %s Decided: %s (by %s%s)" % (q.get("question"), q.get("answer"), q.get("by"),
                                                       "; " + q["reason"] if q.get("reason") else "")
             # For consensus answers, add the overrule hint
-            if str(q.get("by") or "").startswith("the panel"):
+            if q.get("source") == "consensus":
                 line += " To overrule it, use `overrule <issue> <qid> ...` at the merge gate (it lists the exact command)."
             lines.append(line)
     return lines

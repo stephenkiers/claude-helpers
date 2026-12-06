@@ -13,9 +13,9 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import checks, config, gitops, heal, record
+from scripts.flow3 import checks, config, gitops, heal, panel_decided, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.paths import repo_dir
 from scripts.flow3.provider import BaseMoved, ProviderError
@@ -149,29 +149,19 @@ def _test_edits(ctx: Ctx) -> List[str]:
             for e in edits if isinstance(e, dict) and e.get("applied")]
 
 
-def _panel_decided(ctx: Ctx) -> List[str]:
-    """Decisions answered by the panel (consensus source)."""
+def _panel_decided(ctx: Ctx) -> Tuple[List[panel_decided.PanelDecision], List[str]]:
+    """The panel's standing answers (consensus source, overrules excluded) and the lines the gate shows for them."""
+    rows, note = panel_decided.decided(ctx.flow, ctx.repo)
     lines: List[str] = []
-    for doc in record.read_decisions(ctx.flow):
-        ans = _d(doc.get("answer"))
-        source = str(ans.get("source") or "")
-        if source != "consensus":
-            continue
-        card = _d(doc.get("card"))
-        voters = ans.get("consensus_experts") or []
-        voters_str = ", ".join(str(v) for v in voters)
-        option_id = str(ans.get("option_id") or "")
-        options = card.get("options") or []
-        other_option_ids = [str(o.get("id")) for o in options if isinstance(o, dict) and o.get("id") != option_id]
-        issue = ctx.flow.get("issue")
-        repo = ctx.flow.get("repo") or ctx.repo
-        qid = doc.get("question_id")
+    issue, repo = ctx.flow.get("issue"), ctx.flow.get("repo") or ctx.repo
+    for r in rows:
         lines.append("  - [%s] %s -> %s (the panel: %s). Reason: %s" % (
-            qid, card.get("decision") or card.get("question") or "", option_id or "option",
-            voters_str, ans.get("reason") or "none given"))
+            r.question_id, r.decision, r.option_id or "option", ", ".join(r.voters), r.reason or "none given"))
         lines.append("    wrong? python3 -m scripts.flow3 overrule %s %s %s --repo %s --reason WHY"
-                     % (issue, qid, "|".join(other_option_ids) or "option", repo))
-    return lines
+                     % (issue, r.question_id, "|".join(r.other_options) or "option", repo))
+    if note:
+        lines.append("  Note: %s" % note)
+    return rows, lines
 
 
 def _decisions(ctx: Ctx) -> List[str]:
@@ -215,9 +205,9 @@ def screen(ctx: Ctx) -> str:
     out += _section("Deferred, with reasons", _deferred(ctx))
     out += _section("Measurements not run", _measurements(ctx))
     out += _section("Existing tests edited without asking you", _test_edits(ctx))
-    panel_lines = _panel_decided(ctx)
+    panel_rows, panel_lines = _panel_decided(ctx)
     if panel_lines:
-        out += _section("Decided by the panel (%d)" % len([line for line in panel_lines if line.startswith("  - ")]), panel_lines)
+        out += _section("Decided by the panel (%d)" % len(panel_rows), panel_lines)
     out += _section("Decisions made without you (assumed, by principle, or by a checked fact)", _decisions(ctx))
     out += ["", "Cost: %.2f USD    Elapsed: %s" % (ctx.flow.total_cost(), _elapsed(ctx)), "",
             "Choose one:  merge  |  send back with notes  |  stop"]

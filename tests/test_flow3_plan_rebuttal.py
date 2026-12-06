@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 import tempfile
 from pathlib import Path
 
@@ -810,6 +811,9 @@ h.test_result("stance pass: after finishing a pending round, the fresh question 
 
 # ---- a seen question whose only change is an option's consequence is asked for stances again (#693) --------------
 ran_rounds.clear()
+journaled = []
+_real_journal = plan.record.journal
+plan.record.journal = lambda flow, text: journaled.append(text)
 plan._run_round, plan._save = _fake_run_round, (lambda ctx, d: None)
 try:
     old_q, new_q = _sq("c1"), _sq("c1")
@@ -817,12 +821,17 @@ try:
     seen_now = {"c1": plan._fingerprint(new_q)}
     d_state = {"stances": {"rounds": [], "final": {"c1": {"fp": plan._stance_fingerprint(old_q),
                                                           "views": [{"expert": "N", "favours": "a"}]}}}}
-    got = plan._stance_pass(None, d_state, [new_q], {}, seen_now)
+    stub_ctx = types.SimpleNamespace(flow=None)
+    got = plan._stance_pass(stub_ctx, d_state, [new_q], {}, seen_now)
     ran_after_change = list(ran_rounds)
     ran_rounds.clear()
-    got_again = plan._stance_pass(None, d_state, [new_q], {}, seen_now)
+    got_again = plan._stance_pass(stub_ctx, d_state, [new_q], {}, seen_now)
 finally:
     plan._run_round, plan._save = _real_run_round, _real_save
+    plan.record.journal = _real_journal
+h.test_result("stance pass: the re-ask for a changed consequence is journaled once, naming the question",
+              len(journaled) == 1 and "c1" in journaled[0] and "consequence changed" in journaled[0],
+              repr(journaled))
 h.test_result("stance pass: a seen question whose consequence changed gets a new stance round and fresh stances",
               plan._fingerprint(old_q) == plan._fingerprint(new_q) and ran_after_change == [["c1"]]
               and set(got) == {"c1"}, repr((ran_after_change, sorted(got))))
