@@ -164,7 +164,9 @@ class TowerApp:
         self.supervisor: Any = None
         self._lineup = lineup.Lineup()
         # Duration of the previous snapshot build, in ms (None until the first build finishes).
-        self._last_snapshot_ms: Optional[float] = None
+        # Stored as (finished_at_perf_counter, ms) under _timing_lock so an older build never replaces a newer one.
+        self._timing_lock = threading.Lock()
+        self._last_snapshot: Optional[Tuple[float, float]] = None
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -428,12 +430,17 @@ class TowerApp:
                 "threshold_ms": timings.threshold_ms(poll_secs),
                 "slow": bool(alive) and timings.slow(t["read_ms"], poll_secs),
             }
-        timing_doc = {"snapshot_ms": self._last_snapshot_ms, "repos": repo_timings}
+        with self._timing_lock:
+            previous = self._last_snapshot
+        timing_doc = {"snapshot_ms": previous[1] if previous is not None else None, "repos": repo_timings}
         result = {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
                   "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
                   "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
                   "repo_meta": repo_meta, "timings": timing_doc}
-        self._last_snapshot_ms = timings.elapsed_ms(start, timings.clock())
+        finished = timings.clock()
+        with self._timing_lock:
+            if self._last_snapshot is None or finished > self._last_snapshot[0]:
+                self._last_snapshot = (finished, timings.elapsed_ms(start, finished))
         for repo, repo_ms, flow_count in measured:
             timings.record(repo, timings.KIND_SNAPSHOT, repo_ms, flow_count)
         return result
