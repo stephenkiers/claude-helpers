@@ -235,6 +235,8 @@ def read_decisions(repo: str) -> List[Dict[str, Any]]:
         except ValueError:
             continue
         if isinstance(row, dict):
+            row.setdefault("recommended", None)
+            row.setdefault("principle_pick", None)
             rows.append(row)
     return rows
 

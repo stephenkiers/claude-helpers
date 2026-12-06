@@ -7,7 +7,7 @@ the driver's own vocabulary: calls, checks, failures, stops, stage results, and 
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
 # The stages a flow moves through, in order. "merge_gate" is the human gate; "done" is terminal.
 STAGES: Tuple[str, ...] = (
@@ -46,6 +46,10 @@ HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
 ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic")
 AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic"]
+# Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
+# the source a fact scout may name.
+SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
+SettledFrom = Literal["", "repo", "ticket_body", "comment", "plan"]
 
 FLOW_STATUSES: Tuple[str, ...] = ("running", "waiting_human", "merge_gate", "stopped", "done")
 
@@ -54,10 +58,14 @@ class FlowStop(Exception):
     """
     A hard stop. It cannot be constructed without a known class and a non-empty reason, so a stop with
     no recorded reason cannot exist (PLAN.md section 5).
+
+    `resumable` is set by the code that raises the stop, never read from the text. It is True only when
+    the stop is about the run (a usage limit, the budget, a killed process, the environment), so a resume
+    can succeed without changing the call. Every other stop is about one call: a resume would repeat it.
     """
 
     def __init__(self, cls: str, reason: str, evidence: Optional[str] = None,
-                 tried: Optional[List[str]] = None) -> None:
+                 tried: Optional[List[str]] = None, resumable: bool = False) -> None:
         if cls not in STOP_CLASSES:
             raise ValueError(f"unknown stop class: {cls!r}")
         if not isinstance(reason, str) or not reason.strip():
@@ -67,6 +75,51 @@ class FlowStop(Exception):
         self.reason = reason.strip()
         self.evidence = evidence
         self.tried: List[str] = list(tried or [])
+        self.resumable = bool(resumable)
+        # Set by heal.call: what the stopped call used before it stopped.
+        self.turns = 0
+        self.cost_usd = 0.0
+
+
+# Why an expert did not answer a rebuttal round. plan.py stores one of these codes on the round; the card and
+# the plan report show the plain words in ABSENT_TEXT. The codes are the only contract between the two modules.
+AbsentCode = Literal["cap", "roster", "prompt", "call", "no-positions", "no-output"]
+ABSENT_CAP: AbsentCode = "cap"  # the rebuttal call cap was reached; no call was made (a skip)
+ABSENT_ROSTER: AbsentCode = "roster"  # the expert is not in the plan roster; no call was made (a skip)
+ABSENT_PROMPT: AbsentCode = "prompt"  # the request could not be built; no call was made (a skip)
+ABSENT_CALL: AbsentCode = "call"  # the call stopped or raised; no reply was received
+ABSENT_NO_POSITIONS: AbsentCode = "no-positions"  # a reply came back with no usable position
+ABSENT_NO_OUTPUT: AbsentCode = "no-output"  # a reply came back with no usable output
+# The codes for an expert that was never called. Only these are skips.
+ABSENT_SKIPS: FrozenSet[AbsentCode] = frozenset({ABSENT_CAP, ABSENT_ROSTER, ABSENT_PROMPT})
+ABSENT_UNKNOWN_TEXT = "its reply could not be used"
+ABSENT_TEXT: Dict[AbsentCode, str] = {
+    ABSENT_CAP: "the call limit was reached",
+    ABSENT_ROSTER: "it was not on this plan's panel",
+    ABSENT_PROMPT: "its request could not be prepared",
+    ABSENT_CALL: "its call failed, so no reply was received",
+    ABSENT_NO_POSITIONS: "its reply held no usable position",
+    ABSENT_NO_OUTPUT: "its reply held no usable output",
+}
+ABSENT_CODES: FrozenSet[AbsentCode] = frozenset(ABSENT_TEXT)
+
+
+def absent_code(value: object) -> Optional[AbsentCode]:
+    """The absence code `value` is (exactly one of ABSENT_CODES), or None for anything else."""
+    for code in ABSENT_CODES:
+        if value == code:
+            return code
+    return None
+
+
+def absent_text(code: object) -> str:
+    """The plain words for an absence code: "" for no code, and the reply wording for a code it does not know."""
+    if not code:
+        return ""
+    known = absent_code(code)
+    if known is None:
+        return ABSENT_UNKNOWN_TEXT
+    return ABSENT_TEXT[known]
 
 
 @dataclass(frozen=True)
@@ -276,11 +329,28 @@ class Answer:
     principle_id: str = ""  # set when source == "principle"
     reason: str = ""  # why: the principle's statement, the fact found, the human's words (quoted)
     verbatim_path: str = ""  # human/<timestamp>.md when source == "human"
+    # For a fact settled by the scout: where it was found, one of SETTLED_FROM. "" for every other answer.
+    settled_from: SettledFrom = ""
+    # `text` is what the asking step receives and may include guess wording; `shape` is the verbatim
+    # contract recorded in the plan's interfaces. "" means record `text`.
+    shape: str = ""
     ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
 
     def __post_init__(self) -> None:
+        """Validate the answer. Each rule below raises ValueError when broken:
+
+        1. source must be in ANSWER_SOURCES.
+        2. settled_from must be in SETTLED_FROM.
+        3. a non-empty settled_from is only allowed when source == 'fact'.
+        4. source == 'epic' requires a non-empty ruling_id.
+        5. a non-empty ruling_id is only allowed when source == 'epic'.
+        """
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
+        if self.settled_from not in SETTLED_FROM:
+            raise ValueError(f"unknown settled_from: {self.settled_from!r}")
+        if self.settled_from and self.source != "fact":
+            raise ValueError(f"settled_from {self.settled_from!r} is only valid for a fact, not {self.source!r}")
         if self.source == "epic" and not self.ruling_id:
             raise ValueError("an epic answer requires the ruling_id it reuses")
         if self.ruling_id and self.source != "epic":

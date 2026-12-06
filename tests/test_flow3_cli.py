@@ -315,14 +315,25 @@ rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-r
 h.test_result("tests-command over a one-command check.tests notes that the old command was kept under *",
               rc == 0 and "  *.rs  ->  cargo test -- {names}\n  *  ->  bun test {files}\n" in out
               and "NOTE: the one command was kept under `*` (catch-all)." in out, out)
-h.test_result("tests-command ends by suggesting flow3 doctor --checks",
-              out.rstrip("\n").splitlines()[-1] == "The command has not been run yet. Try `flow3 doctor --checks` "
-              "to validate it, then resume the flow.", out)
+h.test_result("tests-command ends by suggesting the driver's doctor --checks",
+              out.rstrip("\n").splitlines()[-1] == "The command has not been run yet. Try `python3 -m scripts.flow3 "
+              "doctor --checks` to validate it, then resume the flow.", out)
 
 rc, out, err = call(["tests-command", "*.rs", "cargo nextest run {names}", "--repo-root", str(tc2), "--no-check"])
 h.test_result("tests-command on a pattern already there says Replaced and has no NOTE",
               rc == 0 and "Replaced the command for *.rs.\n" in out and "NOTE:" not in out
               and "  *.rs  ->  cargo nextest run {names}\n  *  ->  bun test {files}\n" in out, out)
+
+# Saving `*` over a one-command check.tests replaces that command: no "kept under *" note, no migration.
+tc3 = make_repo("testscmd3")
+(tc3 / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\n  tests: "bun test {files}"\n')
+subprocess.run(["git", "add", "-A"], cwd=str(tc3), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+subprocess.run(["git", "commit", "-q", "-m", "one-cmd-star"], cwd=str(tc3), check=True, stdout=subprocess.PIPE,
+               stderr=subprocess.PIPE)
+rc, out, err = call(["tests-command", "*", "bun test --rerun {files}", "--repo-root", str(tc3)])
+h.test_result("tests-command '*' over a one-command check.tests is a replace, with no kept-under-* NOTE",
+              rc == 0 and "Replaced the command for *.\n" in out and "NOTE:" not in out
+              and "  *  ->  bun test --rerun {files}\n" in out and "kept under" not in out, out + err)
 
 # ---- abandon ------------------------------------------------------------------------------------------
 rc, out, err = call(["abandon", "6", "--repo", REPO])
@@ -330,6 +341,47 @@ h.test_result("abandon refuses a flow that is not stopped", rc == 1 and "only a 
               and flow_of(REPO, 6) is not None, out + err)
 call(["merge", "6", "--repo", REPO, "--stop", "wrong ticket", "--wait"])
 old_path = flow_of(REPO, 6).path
+# The first, pre-lock status read raises FileNotFoundError when a concurrent abandon has moved the directory:
+# that must be the one-line 'no flow for issue' error, not a traceback.
+_real_fs = FlowDir.flow_state
+_fs_calls = {"n": 0}
+
+
+def _gone_on_first_read(self):
+    _fs_calls["n"] += 1
+    if _fs_calls["n"] == 1:
+        raise FileNotFoundError(str(self.path))
+    return _real_fs(self)
+
+
+FlowDir.flow_state = _gone_on_first_read
+try:
+    rc, out, err = call(["abandon", "6", "--repo", REPO])
+finally:
+    FlowDir.flow_state = _real_fs
+h.test_result("abandon whose flow vanished before the first status read is one 'no flow for issue' line",
+              rc == 1 and err.strip() == "no flow for issue 6" and old_path.exists(), out + err)
+# The status is checked before the lock and again under it. A flow that is no longer stopped by then
+# (here: a resume got in between) must not be moved.
+from types import SimpleNamespace  # noqa: E402
+real_flow_state = FlowDir.flow_state
+seen_calls = {"n": 0}
+
+
+def stopped_then_waiting(self):
+    seen_calls["n"] += 1
+    if seen_calls["n"] == 1:
+        return real_flow_state(self)
+    return SimpleNamespace(status="waiting")
+
+
+FlowDir.flow_state = stopped_then_waiting
+try:
+    rc, out, err = call(["abandon", "6", "--repo", REPO])
+finally:
+    FlowDir.flow_state = real_flow_state
+h.test_result("abandon re-checks 'stopped' under the run lock and refuses a flow that changed since the check",
+              rc == 1 and "only a stopped flow" in err and old_path.exists() and seen_calls["n"] >= 2, out + err)
 rc, out, err = call(["abandon", "6", "--repo", REPO])
 moved = list((old_path.parent.parent / cli.ABANDONED_DIR / old_path.parent.name).glob(old_path.name + "-*"))
 h.test_result("abandon moves a stopped flow's record away, whole",
@@ -340,9 +392,50 @@ h.test_result("an abandoned flow leaves status, and the other flows still list",
               rc == 0 and old_path.name not in out and flow_of(REPO, 5).name in out, out + err)
 rc, out, err = call(["inbox", "--repo", REPO])
 h.test_result("the inbox still works with an abandoned record on disk", rc == 0, out + err)
+# A process that looked the flow up before the abandon, then runs it: a FlowGone, not a traceback.
+from scripts.flow3 import engine  # noqa: E402
+from scripts.flow3.types import Event  # noqa: E402
+try:
+    engine.run_flow(FlowDir(old_path), Event("stage_done", stage="x", info={}), {}, lambda f: None)
+    gone_msg = None
+except engine.FlowGone as exc:
+    gone_msg = str(exc)
+h.test_result("a run on a flow moved away after lookup reports 'no flow for issue', not a traceback",
+              gone_msg is not None and gone_msg.startswith("no flow for issue"), repr(gone_msg))
 plan({})
 rc, out, err = call(["run", "6", "--repo-root", str(proj)])
 h.test_result("the issue can be run again from the start after an abandon",
               rc == 0 and status_of(REPO, 6) == "merge_gate", out + err)
+
+# ---- abandon: the run lock and the re-check under it -----------------------------------------
+import types  # noqa: E402
+from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
+
+call(["merge", "6", "--repo", REPO, "--stop", "again", "--wait"])
+flow6 = flow_of(REPO, 6)
+h.test_result("setup: flow 6 is stopped again for the lock tests", status_of(REPO, 6) == "stopped", "")
+
+with nonblocking_flock(flow6.path / ".run.lock"):
+    rc, out, err = call(["abandon", "6", "--repo", REPO])
+h.test_result("abandon refuses, and moves nothing, while the run lock is held",
+              rc == 1 and "already running" in err and flow6.path.exists(), out + err)
+
+orig_find = cli._find
+def _find_then_resumed(args, issue):
+    f = orig_find(args, issue)
+    seen = {"n": 0}
+    real_state = f.flow_state
+    def flow_state():
+        seen["n"] += 1
+        return real_state() if seen["n"] == 1 else types.SimpleNamespace(status="running")
+    f.flow_state = flow_state
+    return f
+cli._find = _find_then_resumed
+try:
+    rc, out, err = call(["abandon", "6", "--repo", REPO])
+finally:
+    cli._find = orig_find
+h.test_result("abandon re-checks under the lock: a flow resumed after the first check is not moved",
+              rc == 1 and "only a stopped flow" in err and flow6.path.exists(), out + err)
 
 h.summarize_and_exit()

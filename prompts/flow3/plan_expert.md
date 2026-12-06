@@ -72,3 +72,12 @@ in the code or app if chosen), `recommended` (one option id), `kind` (purpose, a
 behaviour, risk, detail or fact), `reversible` (can it be undone later), and, when you can,
 `expert_views` (who favours what and why, with yourself as one entry) and `themes` (short tags).
 For `risk`, also say in `risk` what would no longer be protected or proven.
+
+Two optional fields make the card useful to the human:
+
+- In your own `expert_views` entry, add `criticisms`: a list of `{option, problem}` for each option you
+  reject, where `problem` says what goes wrong under that option. Give one for every rejected option you
+  can name a problem for.
+- On each question, add `outcome`: a line or two on what the human gets under the recommended option.
+
+Both may be left out.

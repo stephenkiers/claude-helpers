@@ -18,7 +18,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from scripts.flow3 import config, gitops, heal, principles, prompts, questions, record, schemas, voice
+from scripts.flow3 import config, gitops, heal, plan_interfaces, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common
@@ -264,7 +264,8 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
             "- %s%s: %s" % (c.get("file") or "(no file)", (":%s" % c["line"]) if c.get("line") else "", c.get("note"))
             for c in cands) or "(none: the pre-pass found nothing for your lens; review the diff yourself)"
         prompt = prompts.render("reviewer", reviewer_name=name, persona=common.persona_text(e), candidates=leads,
-                                files="\n".join(files), diff=text, note=note, directions=directions)
+                                files="\n".join(files), diff=text, note=note, directions=directions,
+                                interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)))
         specs.append(_spec(ctx, "reviewer", prompt, schemas.REVIEWER, name))
     outputs = _call_all(ctx, specs)
     findings: List[Doc] = []
@@ -381,6 +382,7 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc]) -> Doc:
         non_goals="\n".join("- %s" % g for g in plan.get("non_goals") or []) or "(none)",
         principles=principles.as_text(goal, plist) or "(none recorded)",
         directions=voice.directions_text(ctx.flow), last_round=last_text,
+        interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
         findings=json.dumps(views, indent=2))
     spec = CallSpec(role="triage", prompt=prompt, schema=schemas.TRIAGE, cwd=ctx.worktree, tools=READ_TOOLS,
                     allowed_tools=READ_TOOLS, label="triage-%d" % n)

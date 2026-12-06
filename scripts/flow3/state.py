@@ -11,11 +11,13 @@ import fcntl
 import json
 import os
 import re
+import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
+from scripts.flow3 import tickets
 from scripts.flow3.paths import flow_home, repo_dir
 from scripts.flow3.types import FlowState, StopInfo
 from scripts.workflow.fsutil import atomic_write_text
@@ -83,6 +85,10 @@ class FlowDir:
         }
         flow = cls(path)
         atomic_write_text(path / "state.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        try:
+            tickets.ensure(repo, issue, title, state="launched", source="flow3", lock_retries=tickets.CREATE_LOCK_RETRIES)
+        except Exception as exc:
+            print(f"flow3: warning: #{issue} was not added to the ticket registry: {exc}", file=sys.stderr)
         return flow
 
     @classmethod

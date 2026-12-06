@@ -27,6 +27,7 @@ from scripts.flow3.types import FlowStop  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 
 h = Harness("flow3 mergegate")
+_REAL_SLEEPS = (heal._sleep, runner._sleep, mergegate._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 mergegate._sleep = lambda s: None  # type: ignore[assignment]
@@ -381,4 +382,5 @@ h.test_result("data.merge keeps the warnings and merged is true",
               b.flow.data("merge").get("merged") is True and b.flow.data("merge").get("warnings") == warns)
 h.test_result("the merge itself landed", "x.txt" in b.main_files())
 
+heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

@@ -1,0 +1,437 @@
+import type { RepoColor } from "./components/repoColors";
+
+export type CommandKind =
+  | "reply"
+  | "answer_option"
+  | "merge"
+  | "resume"
+  | "add"
+  | "set_priority"
+  | "pause"
+  | "retire_precedent";
+
+export type Priority = "urgent" | "high" | "normal" | "low";
+export type NeedsKind = "question" | "merge_gate" | "stop";
+
+export interface CardOption {
+  id: string;
+  label: string;
+  consequence: string;
+  needs_text?: boolean;
+  /** Per-option impact, #639 */
+  impact?: string;
+  /** Issues affected by choosing this option, #679. `how` is optional (docs/tower/PLAN.md). */
+  affects?: { issue: number; how?: string }[];
+}
+
+/** The stances `stanceLabel` names; any other non-empty string is shown as-is (plan Q6). */
+export type Stance = "hold" | "moved" | "absent";
+
+export interface Expert {
+  who: string;
+  favours: string;
+  why: string;
+  /** Opposers of an option; lane A's questions.py. `problem` is optional (docs/tower/PLAN.md). */
+  criticisms?: { option: string; problem?: string }[];
+  stance?: Stance | (string & {});
+  /**
+   * `reply`, `was` and `absent_reason` are produced by flow3's questions.py and rendered by its CLI
+   * card text. Tower does not render them yet; they stay typed so a reader can adopt them.
+   */
+  reply?: string;
+  was?: string;
+  absent_reason?: string;
+}
+
+export interface Similar {
+  key: string;
+  ts: string;
+  issue?: number;
+  kind?: string;
+  themes?: string[];
+  question?: string;
+  answer_text?: string;
+  reason?: string;
+}
+
+export interface QuestionCard {
+  id: string;
+  status: string;
+  kind: string;
+  stage: string;
+  ticket: { issue: number; title: string; purpose: string; stage: string };
+  decision: string;
+  why: string;
+  options: CardOption[];
+  experts: Expert[];
+  /** flow3 treats the recommendation as optional: an empty or missing value means none. */
+  recommended?: string | null;
+  /** The option a deciding principle points to, shown on a low-trust card and never applied. */
+  principle_pick?: { principle_id: string; option_id: string } | null;
+  themes: string[];
+  similar: Similar[];
+  /** Impact of this question, #676 */
+  impact?: string;
+  outcome?: string;
+  risk?: string;
+  reversible?: boolean;
+}
+
+export interface NeedsEntry {
+  repo: string;
+  issue: number;
+  kind: NeedsKind;
+  priority: Priority;
+  cards: QuestionCard[];
+  waiting_secs: number;
+  title: string;
+  flow: string;
+  stage: string;
+  since: string;
+  reason: string | null;
+  epic?: string | null;
+  tags?: string[];
+  enriched?: boolean;
+  /** Merge-gate head SHA (unenriched entries may not have this) */
+  head?: string | null;
+}
+
+export type FlowStatus =
+  | "running"
+  | "waiting_human"
+  | "merge_gate"
+  | "stopped"
+  | "done";
+
+/** A flow row as scripts/tower/reader.py `_row` sends it (plus server-side additions). */
+export interface ReadableFlowRow {
+  name: string;
+  repo: string;
+  issue: number;
+  title: string;
+  stage: string;
+  status: FlowStatus;
+  priority?: Priority;
+  epic?: string | null;
+  in_state_secs?: number;
+  stale?: boolean;
+  worktree?: string | null;
+  created?: string;
+  last_activity?: string;
+  alive?: boolean;
+  cost_usd?: number;
+}
+
+/** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
+export interface UnreadableFlowRow {
+  name: string;
+  repo: string;
+  status: "unreadable";
+  error: string;
+  worktree?: string | null;
+}
+
+export type FlowRow = ReadableFlowRow | UnreadableFlowRow;
+
+export function isReadable(row: FlowRow): row is ReadableFlowRow {
+  return row.status !== "unreadable";
+}
+
+/** Command lifecycle status (GET /api/command). */
+export type CommandStatus =
+  | "pending"
+  | "running"
+  | "ok"
+  | "error"
+  | "dry_run"
+  | "expired"
+  | "rejected";
+
+export interface CommandRecord {
+  id: string;
+  kind: CommandKind;
+  status: CommandStatus;
+  detail: string | null;
+  submitted_at: string;
+  finished_at: string | null;
+  receipt_id: string | null;
+}
+
+export interface OrchestratorState {
+  alive: boolean;
+  last_tick: string | null;
+  last_error: string | null;
+  /** The checkout Tower runs this repo from, once it has been told. */
+  repo_root?: string | null;
+  /** A likely checkout when none is known yet. */
+  suggested_root?: string | null;
+  /** Whether repo_root is an existing directory; null when no root is recorded. */
+  root_exists?: boolean | null;
+  /** True when this Tower process can start and stop the orchestrator from the page. */
+  controllable?: boolean;
+}
+
+/** Per-kind command payloads, mirroring scripts/tower/commands.py `validate`. */
+export interface CommandPayloads {
+  reply: { issue: number; text: string };
+  answer_option: { issue: number; card: string; option: string };
+  merge: { issue: number; action: MergeAction; notes?: string };
+  resume: { issue: number };
+  add: {
+    issue: number;
+    title: string;
+    priority?: Priority;
+    depends_on?: number[];
+    epic?: string | null;
+  };
+  set_priority: { issue: number; priority: Priority };
+  pause: { paused: boolean };
+  retire_precedent: { decision_key: string; retired: boolean };
+}
+
+export type MergeAction = "merge" | "send_back" | "stop";
+
+/** One command as a discriminated union on `kind`. */
+export type CommandInput = {
+  [K in CommandKind]: { kind: K; payload: CommandPayloads[K] };
+}[CommandKind];
+
+export interface Snapshot {
+  repos: string[];
+  view: {
+    /** The server strips a colour outside the palette (R6). Read colours from `repo_meta`. */
+    repos: Record<string, { shown?: boolean; color?: RepoColor }>;
+  };
+  flows: Record<string, FlowRow[]>;
+  needs: {
+    top: NeedsEntry[];
+    rest: Record<string, Record<string, number>>;
+    entries?: NeedsEntry[];
+  };
+  counts: Record<string, unknown>;
+  /** Optional: true when the gateway only records commands instead of running flow3. */
+  dry_run?: boolean;
+  /** Optional: repos whose orchestrator is paused. */
+  paused?: Record<string, boolean>;
+  /** Optional: queued and tracked tickets per repo. */
+  tickets?: Record<string, TicketRow[]>;
+  /** Per repo: whether an orchestrator holds the repo lock, and its last tick error. */
+  orchestrators?: Record<string, OrchestratorState>;
+  /** Per repo: up to 20 most recent command records, newest first. */
+  commands?: Record<string, CommandRecord[]>;
+  repo_meta?: Record<
+    string,
+    { color: RepoColor | null; issue_url_base: string | null }
+  >;
+}
+
+export interface TicketRow {
+  issue: number;
+  title: string;
+  priority: Priority;
+  depends_on: number[];
+  epic: string | null;
+  added: string;
+  /** "queued", "launched", "launch_failed", ... */
+  state: string;
+  attempts?: number;
+  last_error?: string;
+}
+
+export interface TimelineRow {
+  ts: string;
+  flow: string;
+  issue: number;
+  from: string | null;
+  to: string;
+}
+
+export interface Receipt {
+  command: string;
+  issue: number;
+  cards: {
+    card: string;
+    question: string;
+    before: string;
+    after: string;
+    /** Always a display string (the server projects a structured answer to text). */
+    answer: string | null;
+  }[];
+}
+
+export interface Decision {
+  key: string;
+  ts: string;
+  issue?: number;
+  kind?: string;
+  themes?: string[];
+  question?: string;
+  answer_text?: string;
+  source?: string;
+  recommended?: string | null;
+  principle_pick?: string | null;
+  took_recommendation?: boolean | null;
+  retired: boolean;
+  [k: string]: unknown;
+}
+
+export interface DiskRow {
+  flow: string | null;
+  issue: number | null;
+  worktree: string;
+  gone: boolean;
+  size_kb: number | null;
+  build_dirs: Record<string, number | null>;
+  status: string | null;
+  stage: string | null;
+  in_state_secs: number;
+  suggestion: string;
+  du_error?: string;
+}
+
+export interface FlowStage {
+  stage: string;
+  /** 1 for the first run of this stage, 2 for the second (a fix after a review send-back), ... */
+  run: number;
+  start: string | null;
+  end: string | null;
+  outcome: string | null;
+  duration_secs: number | null;
+  cost_usd: number;
+  calls: number;
+}
+
+export interface FlowCall {
+  ts: string | null;
+  stage: string;
+  role: string;
+  label: string;
+  model: string;
+  duration_secs: number | null;
+  turns: number | null;
+  cost_usd: number;
+  ok: boolean;
+}
+
+export interface FlowCheck {
+  ts: string | null;
+  mode: string;
+  ok: boolean;
+  exit_code: number | null;
+  timed_out: boolean;
+  duration_secs: number | null;
+  /** True when the duration is the gap since the previous event, not a recorded value. */
+  duration_estimated: boolean;
+  waited: {
+    ts: string | null;
+    position: number | null;
+    limit: number | null;
+  } | null;
+  /** File name under the flow's checks/ directory, or null when the log is not available. */
+  log: string | null;
+}
+
+export interface FlowCheckWait {
+  ts: string | null;
+  mode: string;
+  position: number | null;
+  limit: number | null;
+}
+
+export interface FlowHeal {
+  ts: string | null;
+  cause: string;
+  action: string;
+  model: string | null;
+  commit: string | null;
+}
+
+export interface FlowStop {
+  ts: string | null;
+  cls: string;
+  reason: string;
+  stage: string | null;
+}
+
+/** The flow a queued check belongs to (GET /api/check-queue). */
+export interface LineupFlow {
+  repo: string;
+  name: string;
+  issue: number | null;
+  title: string | null;
+}
+
+/** One ticket of GET /api/check-queue: running first, then waiting in grant order. No pid. */
+export interface LineupTicket {
+  /** The queue's repo key (<owner>.<name>), or "-". */
+  repo: string;
+  label: string;
+  worktree: string | null;
+  state: "running" | "waiting";
+  /** 1-based among the waiting tickets; null while running. */
+  position: number | null;
+  priority: "gate" | "normal";
+  limit: number | null;
+  waiting_secs: number | null;
+  running_secs: number | null;
+  flow: LineupFlow | null;
+  /** The ticket directly ahead (the last running one, or the waiter before this one). */
+  behind: {
+    label: string;
+    worktree: string | null;
+    issue: number | null;
+  } | null;
+}
+
+/** GET /api/flow: scripts/tower/reader.py `flow_detail` plus the server's priority, epic and head. */
+export interface FlowDetail {
+  name: string;
+  repo: string;
+  issue: number;
+  title: string;
+  stage: string;
+  status: string;
+  review_round: number;
+  sendbacks: number;
+  cost_usd: number;
+  created: string;
+  last_activity: string;
+  total_secs: number;
+  in_state_secs: number;
+  alive: boolean;
+  priority: Priority;
+  epic: string | null;
+  worktree: string | null;
+  branch: string | null;
+  base: string | null;
+  pr: string | { url?: string; number?: number } | number | null;
+  head: string | null;
+  stages: FlowStage[];
+  journal: { ts: string; text: string }[];
+  calls: FlowCall[];
+  checks: FlowCheck[];
+  waits: FlowCheckWait[];
+  heals: FlowHeal[];
+  stops: FlowStop[];
+  stop: { cls?: string; reason?: string; resume_command?: string } | null;
+  open_questions: {
+    id: string;
+    kind: string;
+    stage: string;
+    decision: string;
+  }[];
+  answered_questions: {
+    id: string;
+    ts: string | null;
+    stage: string | null;
+    question: string;
+    answer: string;
+    source: string | null;
+  }[];
+}
+
+export interface CheckLog {
+  name: string;
+  text: string;
+  truncated: boolean;
+}

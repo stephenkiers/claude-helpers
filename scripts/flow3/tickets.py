@@ -1,0 +1,801 @@
+"""The per-repo ticket registry that flow3 owns: priority, dependencies, epic label, state, source.
+
+Persisted at ``$FLOW3_HOME/<repo>/tickets.json`` (a JSON list, written atomically with fsync under an
+flock on ``$FLOW3_HOME/<repo>/tickets.lock``). The registry is an index and intent record; the flow
+dir's ``state.json`` is the status truth.
+
+``state`` is authoritative only for ``source == "tower"`` queue handling, and every other reader takes
+status from the flow dir.
+
+``depends_on`` is stored with Tower's ``--after`` meaning, and fleet ordering from it belongs to #637.
+
+A ``backfill``-sourced ``done`` row carries no merge evidence (for #663).
+
+``next_to_launch`` is pure: the orchestrator feeds it ``load()`` and the flow rows.
+
+Growth: rows are never pruned (``done`` and ``removed`` rows stay), and every write rewrites the whole
+file under the lock. That is fine at today's size. Once a repo passes about 1,000 rows, old ``done``
+and ``removed`` rows should be compacted; that is not built yet.
+"""
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import datetime
+import fcntl
+import json
+import logging
+import os
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterable, Iterator, Literal, Optional, get_args
+
+from scripts.workflow.fsutil import atomic_write_text
+
+log = logging.getLogger("flow3")
+
+Priority = Literal["urgent", "high", "normal", "low"]
+State = Literal["queued", "launched", "launch_failed", "done", "removed"]
+Source = Literal["tower", "flow3", "backfill"]
+
+PRIORITIES: tuple[str, ...] = get_args(Priority)
+STATES: tuple[str, ...] = get_args(State)
+SOURCES: tuple[str, ...] = get_args(Source)
+# The states each source may write through ensure(). flow3 and backfill rows only mirror a flow
+# (running or finished); the queue states belong to Tower.
+SOURCE_STATES: dict[str, tuple[str, ...]] = {
+    "tower": STATES,
+    "flow3": ("launched", "done"),
+    "backfill": ("launched", "done"),
+}
+MAX_LAUNCH_ATTEMPTS = 3
+BACKOFF_BASE_SECS = 30
+BACKOFF_MAX_SECS = 600
+# FlowDir.create waits about 250 ms (5 retries x 50 ms) for the registry lock, then warns and goes on
+# without a row: a flow must never fail to start because Tower holds the lock. The miss is recovered
+# later, because set_priority, set_epic and backfill record any flow dir that has no row.
+CREATE_LOCK_RETRIES = 5
+CREATE_LOCK_RETRY_SECS = 0.05
+
+Ticket = dict[str, Any]
+
+
+class RegistryBusy(Exception):
+    """The ticket registry lock is held by another process and the bounded wait ran out."""
+
+    def __init__(self, lock_path: Path) -> None:
+        super().__init__(f"ticket registry is busy: {lock_path}")
+
+
+class RegistryCorrupt(ValueError):
+    """The ticket registry file is unreadable or not a JSON list, so a mutator refuses to overwrite it.
+
+    It subclasses ValueError on purpose: existing ``except ValueError`` handlers (Tower's command
+    receipts among them) report a damaged registry as a one-line failure. Catch RegistryCorrupt first
+    to tell a damaged store apart from bad input.
+    """
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"ticket registry {path} is unreadable; refusing to overwrite it")
+
+
+@dataclasses.dataclass(frozen=True)
+class FlowInfo:
+    """What the registry needs from one flow dir: its issue, flow status, title and creation time."""
+
+    issue: int
+    status: str
+    title: str
+    created: Optional[str]
+
+
+def home_dir() -> Path:
+    """The registry home: $FLOW3_HOME when non-empty, else ~/.claude/flow3. Never created."""
+    raw = os.environ.get("FLOW3_HOME")
+    return Path(raw) if raw else Path.home() / ".claude" / "flow3"
+
+
+def _repo_dir(repo: str) -> Path:
+    """``home_dir() / repo``, never created.
+
+    Raises ValueError for an empty name, a name containing '/', a backslash, a NUL or '..', a dots-only
+    name, or a name starting with '-' (the same rule as ``scripts.tower.paths.repo_dir``).
+    """
+    if (
+        not repo
+        or any(c in repo for c in ("/", "\\", "\x00"))
+        or ".." in repo
+        or set(repo) == {"."}
+        or repo.startswith("-")
+    ):
+        raise ValueError(f"invalid repo name: {repo!r}")
+    return home_dir() / repo
+
+
+def registry_path(repo: str) -> Path:
+    """The repo's ``tickets.json`` path. Never creates directories. ValueError for a bad repo name."""
+    return _repo_dir(repo) / "tickets.json"
+
+
+def _lock_path(repo: str) -> Path:
+    return _repo_dir(repo) / "tickets.lock"
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+@contextlib.contextmanager
+def _locked(repo: str, retries: Optional[int]) -> Iterator[None]:
+    """Hold an exclusive flock on the repo's tickets.lock. Creates the lock file and repo dir if needed.
+
+    With retries=None, block indefinitely. With an int, retry that many times with
+    CREATE_LOCK_RETRY_SECS sleeps between attempts, then raise RegistryBusy. Only a held lock
+    (BlockingIOError) is retried; any other OSError from opening or locking propagates as is. The body
+    runs outside the retry loop, so an error raised by the caller is never retried.
+    """
+    lock_path = _lock_path(repo)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        if retries is None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            for attempt in range(retries + 1):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if attempt >= retries:
+                        raise RegistryBusy(lock_path) from None
+                    time.sleep(CREATE_LOCK_RETRY_SECS)
+        yield
+    finally:
+        os.close(fd)
+
+
+def load(repo: str) -> list[Ticket]:
+    """Every ticket recorded for ``repo`` (including removed), in the order added.
+
+    A missing or corrupt file, or a non-list, gives ``[]``, with one logging warning for a corrupt file.
+    Never creates a directory.
+    """
+    path = registry_path(repo)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        log.warning("flow3: ticket registry %s is unreadable: %s", path, " ".join(str(exc).split())[:200])
+        return []
+    if not isinstance(data, list):
+        log.warning("flow3: ticket registry %s is not a JSON list", path)
+        return []
+    return list(data)
+
+
+def _load_strict(repo: str) -> list[Ticket]:
+    """Load for a mutator. A missing file gives []. RegistryCorrupt when unreadable or not a list."""
+    path = registry_path(repo)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        raise RegistryCorrupt(path) from exc
+    if not isinstance(data, list):
+        raise RegistryCorrupt(path)
+    return list(data)
+
+
+def _save(repo: str, rows: list[Ticket]) -> None:
+    """Write rows as JSON to tickets.json atomically, fsyncing the file and its directory."""
+    atomic_write_text(registry_path(repo), json.dumps(rows), fsync=True)
+
+
+def source_of(row: Ticket) -> Source:
+    """The row's source. A missing or unknown value means ``tower`` (rows written before #675)."""
+    src = row.get("source")
+    if src == "flow3":
+        return "flow3"
+    if src == "backfill":
+        return "backfill"
+    return "tower"
+
+
+def _check_priority(priority: str) -> None:
+    if priority not in PRIORITIES:
+        raise ValueError(f"invalid priority {priority!r} (use one of: {', '.join(PRIORITIES)})")
+
+
+def _check_state_source(state: str, source: str) -> None:
+    if state not in STATES:
+        raise ValueError(f"invalid state {state!r} (use one of: {', '.join(STATES)})")
+    if source not in SOURCES:
+        raise ValueError(f"invalid source {source!r} (use one of: {', '.join(SOURCES)})")
+    allowed = SOURCE_STATES[source]
+    if state not in allowed:
+        raise ValueError(f"state {state!r} is not valid for source {source!r} (use one of: {', '.join(allowed)})")
+
+
+def _find(rows: list[Ticket], issue: int) -> Ticket:
+    for row in rows:
+        if row["issue"] == issue:
+            return row
+    raise KeyError(issue)
+
+
+def _has_cycle(rows: list[Ticket], issue: int, deps: list[int]) -> bool:
+    """True if adding ``issue`` with ``deps`` would let ``issue`` reach itself."""
+    graph = {r["issue"]: list(r.get("depends_on", [])) for r in rows
+             if r["issue"] != issue and r.get("state") != "removed"}
+    stack = list(deps)
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if node == issue:
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(graph.get(node, []))
+    return False
+
+
+def _parse_iso(ts: Any) -> Optional[datetime.datetime]:
+    """Parse an ISO-8601 timestamp; a trailing ``Z`` means UTC and a naive time is taken as UTC.
+
+    Returns None for anything that is not a non-empty string in ISO form.
+    """
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
+
+
+def _iso(now: datetime.datetime) -> str:
+    """Format a datetime as ISO-8601 UTC."""
+    return now.astimezone(datetime.timezone.utc).isoformat()
+
+
+def _new_row(issue: int, title: str, *, state: str, source: str, priority: Optional[str],
+             epic: Optional[str], depends_on: list[int], stamp: str) -> Ticket:
+    return {
+        "issue": issue,
+        "title": title,
+        "priority": priority or "normal",
+        "depends_on": depends_on,
+        "epic": epic,
+        "added": stamp,
+        "state": state,
+        "source": source,
+    }
+
+
+def _backfill_state(status: str) -> str:
+    """The registry state for a row recorded from a flow dir with this flow status."""
+    return "done" if status == "done" else "launched"
+
+
+FlowStatusLookup = Callable[[int], Optional[str]]
+
+
+def _ensure_locked(
+    rows: list[Ticket],
+    issue: int,
+    title: str,
+    *,
+    state: str,
+    source: str,
+    priority: Optional[str] = None,
+    epic: Optional[str] = None,
+    depends_on: Optional[list[int]] = None,
+    stamp: str,
+    flow_status: Optional[FlowStatusLookup] = None,
+) -> tuple[Ticket, bool]:
+    """The upsert rules behind ``ensure``; the caller holds the lock. Mutates rows in place.
+
+    Returns (row, changed). ``flow_status`` maps an issue to its flow dir's status (None when there is
+    no flow dir); it is consulted only by rule 2. The rules are documented on ``ensure``.
+    """
+    deps = list(depends_on or [])
+    _check_state_source(state, source)
+    if priority is not None:
+        _check_priority(priority)
+    if _has_cycle(rows, issue, deps):
+        raise ValueError(f"dependency cycle: issue {issue} cannot depend on {deps}")
+
+    def fresh() -> Ticket:
+        return _new_row(issue, title, state=state, source=source, priority=priority, epic=epic,
+                        depends_on=deps, stamp=stamp)
+
+    idx = next((i for i, r in enumerate(rows) if r["issue"] == issue), None)
+
+    # Rule 1: no row -> append one.
+    if idx is None:
+        row = fresh()
+        rows.append(row)
+        return row, True
+
+    existing = rows[idx]
+    tower_add = source == "tower" and state == "queued"
+    existing_state = existing.get("state")
+
+    # Rule 2: a Tower add on a live row flow3 or backfill recorded. Decided by the flow dir: a live
+    # flow is adopted (Tower's priority, epic and depends_on are written; state, source, title and
+    # added are kept, so it never enters the queue); a done flow is refused; no flow dir (abandoned
+    # or removed by hand) means the row is stale and a fresh Tower row replaces it.
+    if tower_add and existing_state != "removed" and source_of(existing) != "tower":
+        status = flow_status(issue) if flow_status is not None else "running"
+        if status == "done":
+            raise ValueError(f"issue {issue} is already done")
+        if status is None:
+            row = fresh()
+            rows[idx] = row
+            return row, True
+        existing.update(priority=priority or "normal", epic=epic, depends_on=deps)
+        if not existing.get("title") and title:
+            existing["title"] = title
+        return existing, True
+
+    # Rule 3: a Tower add on a live Tower row -> refused.
+    if tower_add and existing_state != "removed":
+        raise ValueError(f"issue {issue} is already recorded")
+
+    # Rule 4: a Tower add on a removed row -> a fresh row replaces it.
+    if tower_add:
+        row = fresh()
+        rows[idx] = row
+        return row, True
+
+    # Rule 5: launched on a launched row -> no change.
+    if state == "launched" and existing_state == "launched":
+        return existing, False
+
+    # Rule 6: launched on any other row -> reactivate it, keeping its source. A Tower row gets
+    # launched_at now, so Tower's grace check can fail it if the flow goes away.
+    if state == "launched":
+        existing.update(
+            state="launched",
+            attempts=0,
+            last_error=None,
+            next_attempt_at=None,
+            launched_at=stamp if source_of(existing) == "tower" else None,
+        )
+        return existing, True
+
+    # Rule 7: any other transition -> set the state, keeping the row's source.
+    existing["state"] = state
+    return existing, True
+
+
+def ensure(
+    repo: str,
+    issue: int,
+    title: str,
+    *,
+    state: str,
+    source: str,
+    priority: Optional[str] = None,
+    epic: Optional[str] = None,
+    depends_on: Optional[Iterable[int]] = None,
+    now: Optional[str] = None,
+    lock_retries: Optional[int] = None,
+) -> Ticket:
+    """Record ``issue`` in the registry, or update its row, under the registry lock. Returns the row.
+
+    ``source`` names the writer and must allow ``state`` (see SOURCE_STATES): ``tower`` may write any
+    state; ``flow3`` and ``backfill`` only ``launched`` or ``done``. ``now`` is the ISO stamp for a new
+    row's ``added`` (default: now). ``lock_retries`` bounds the lock wait (default: block).
+
+    The first rule that matches wins:
+
+    1. No row: a new row stores every argument.
+    2. Tower add (``tower``/``queued``) on a live ``flow3`` or ``backfill`` row: with a live flow dir,
+       the row is adopted (priority, epic and depends_on are written; state, source, added and a
+       non-empty title are kept); with no flow dir, a fresh Tower row replaces it; a done flow is
+       refused.
+    3. Tower add on a live Tower row: refused.
+    4. Tower add on a removed row: a fresh row replaces it.
+    5. ``launched`` on a launched row: nothing changes.
+    6. ``launched`` on any other row: it becomes launched with attempts, last_error and
+       next_attempt_at cleared, its source kept, and ``launched_at`` set to ``now`` for a Tower row.
+    7. Anything else: only ``state`` is written; the source is kept.
+
+    Rules 5 to 7 ignore title, priority, epic and depends_on.
+
+    Raises:
+        ValueError: a bad state, source, (state, source) pair or priority; a dependency cycle
+            (including self-dependency); rule 2 on a done flow; rule 3.
+        RegistryCorrupt: tickets.json cannot be parsed (a ValueError too).
+        RegistryBusy: ``lock_retries`` ran out.
+        OSError: the lock or the file could not be opened or written.
+    """
+    deps = [int(d) for d in depends_on] if depends_on is not None else []
+    stamp = now if now is not None else _now_iso()
+
+    def flow_status(i: int) -> Optional[str]:
+        found = _flow_status(repo, i)
+        return found[0] if found is not None else None
+
+    with _locked(repo, lock_retries):
+        rows = _load_strict(repo)
+        row, changed = _ensure_locked(
+            rows, issue, title, state=state, source=source, priority=priority, epic=epic,
+            depends_on=deps, stamp=stamp, flow_status=flow_status,
+        )
+        if changed:
+            _save(repo, rows)
+    return row
+
+
+def add(
+    repo: str,
+    issue: int,
+    title: str = "",
+    priority: str = "normal",
+    depends_on: Iterable[int] = (),
+    epic: Optional[str] = None,
+    now: Optional[str] = None,
+) -> Ticket:
+    """Record a new queued Tower ticket and return its row (``ensure`` rules 1 to 4).
+
+    Raises ValueError (one line) for a bad priority, a dependency cycle (including self-dependency),
+    an issue already recorded by Tower and not removed, or an issue whose flow is done. Re-adding a
+    removed issue replaces it. A row flow3 or backfill recorded is adopted when its flow dir is live
+    (Tower's priority, epic and depends_on are written onto it, its state and source are kept), and
+    replaced by a fresh queued row when no flow dir exists.
+    """
+    return ensure(repo, issue, title, state="queued", source="tower", priority=priority,
+                  depends_on=depends_on, epic=epic, now=now)
+
+
+def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket:
+    """Set one field on the issue's row; with no row but a flow dir, record a ``backfill`` row carrying it."""
+    with _locked(repo, None):
+        rows = _load_strict(repo)
+        try:
+            row = _find(rows, issue)
+        except KeyError:
+            found = _flow_status(repo, issue)
+            if found is None:
+                raise
+            status, title = found
+            row, _ = _ensure_locked(rows, issue, title, state=_backfill_state(status), source="backfill",
+                                    stamp=_now_iso(), **{field: value})
+        else:
+            row[field] = value
+        _save(repo, rows)
+    return row
+
+
+def set_priority(repo: str, issue: int, priority: str) -> Ticket:
+    """Change a ticket's priority and return its row.
+
+    If no row exists but a flow dir for the issue does, records a ``backfill`` row (state from the
+    flow) carrying this priority. ValueError for a bad priority, KeyError when neither a row nor a flow
+    dir exists, RegistryCorrupt when tickets.json cannot be parsed.
+    """
+    _check_priority(priority)
+    return _update_or_backfill(repo, issue, "priority", priority)
+
+
+def set_epic(repo: str, issue: int, epic: Optional[str]) -> Ticket:
+    """Set or clear (None) a ticket's epic label and return its row.
+
+    If no row exists but a flow dir for the issue does, records a ``backfill`` row (state from the
+    flow) carrying this epic. KeyError when neither a row nor a flow dir exists, RegistryCorrupt when
+    tickets.json cannot be parsed.
+    """
+    return _update_or_backfill(repo, issue, "epic", epic)
+
+
+def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowInfo]:
+    """Yield one FlowInfo per readable flow dir of ``repo``, in name order. Read-only; never creates.
+
+    Skips names starting with ``_`` and dirs without ``state.json``. A flow dir that cannot be read
+    (or has no positive issue number) logs one warning, has its name appended to ``failed``, and is
+    skipped.
+    """
+    from scripts.flow3.state import FlowDir  # lazy: state.py imports this module
+
+    base = _repo_dir(repo)
+    try:
+        children = sorted(base.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for child in children:
+        if child.name.startswith("_") or not (child / "state.json").is_file():
+            continue
+        try:
+            flow = FlowDir(child)
+            doc = flow.load()
+            issue = int(doc.get("issue") or 0)
+            status = flow.flow_state().status
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            log.warning("flow3: flow dir %s is unreadable, skipped: %s", child, type(exc).__name__)
+            if failed is not None:
+                failed.append(child.name)
+            continue
+        if issue <= 0:
+            log.warning("flow3: flow dir %s has no issue number, skipped", child)
+            if failed is not None:
+                failed.append(child.name)
+            continue
+        created = doc.get("created")
+        yield FlowInfo(issue, str(status), str(doc.get("title") or ""),
+                       created if isinstance(created, str) and created else None)
+
+
+def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
+    """(status, title) of the issue's flow dir, or None when it has none. Read-only."""
+    for info in _iter_flows(repo):
+        if info.issue == issue:
+            return info.status, info.title
+    return None
+
+
+def set_state(repo: str, issue: int, state: str, **extra: Any) -> Ticket:
+    """Set a ticket's state (queued, launched, launch_failed, done or removed), for the orchestrator.
+
+    ``extra`` fields are stored on the ticket too. ValueError for an unknown state, KeyError for an
+    unknown issue.
+    """
+    if state not in STATES:
+        raise ValueError(f"invalid state {state!r} (use one of: {', '.join(STATES)})")
+    with _locked(repo, None):
+        rows = _load_strict(repo)
+        row = _find(rows, issue)
+        row.update(state=state, **extra)
+        _save(repo, rows)
+    return row
+
+
+def mark_launched(repo: str, issue: int, now: datetime.datetime) -> Ticket:
+    """Record a real (not dry-run) launch: state launched, with ``launched_at``."""
+    return set_state(repo, issue, "launched", launched_at=_iso(now), next_attempt_at=None)
+
+
+def launch_failed(repo: str, issue: int, error: str, now: datetime.datetime) -> Ticket:
+    """Count one failed launch attempt.
+
+    The ticket stays queued with ``next_attempt_at`` pushed out by an exponential backoff
+    (30 s, 60 s, 120 s ... capped at 600 s) until ``MAX_LAUNCH_ATTEMPTS`` attempts have failed; then
+    it becomes ``launch_failed`` and is not tried again until ``requeue``. ``attempts`` and
+    ``last_error`` are kept either way. KeyError for an unknown issue.
+    """
+    with _locked(repo, None):
+        rows = _load_strict(repo)
+        row = _find(rows, issue)
+        attempts = int(row.get("attempts") or 0) + 1
+        delay = min(BACKOFF_BASE_SECS * 2 ** (attempts - 1), BACKOFF_MAX_SECS)
+        row.update(
+            attempts=attempts,
+            last_error=str(error),
+            launched_at=None,
+            next_attempt_at=_iso(now + datetime.timedelta(seconds=delay)),
+            state="launch_failed" if attempts >= MAX_LAUNCH_ATTEMPTS else "queued",
+        )
+        _save(repo, rows)
+    return row
+
+
+def requeue(repo: str, issue: int) -> Ticket:
+    """Put a launch_failed (or stuck launched) ticket back in the queue with a fresh attempt count.
+
+    ValueError when the ticket is done or removed, or was not queued by Tower.
+    KeyError for an unknown issue.
+    """
+    with _locked(repo, None):
+        rows = _load_strict(repo)
+        row = _find(rows, issue)
+        if source_of(row) != "tower":
+            raise ValueError(f"issue {issue} was not queued by Tower and cannot be requeued")
+        if row.get("state") in ("done", "removed"):
+            raise ValueError(f"issue {issue} is {row.get('state')} and cannot be requeued")
+        row.update(state="queued", attempts=0, last_error=None, next_attempt_at=None, launched_at=None)
+        _save(repo, rows)
+    return row
+
+
+def remove(repo: str, issue: int) -> Ticket:
+    """Mark a ticket removed (it stays in load()). KeyError for an unknown issue."""
+    return set_state(repo, issue, "removed")
+
+
+def priority_of(repo: str, issue: int) -> str:
+    """The ticket's priority: ``normal`` when the registry has no row for the issue, or cannot be read
+    (a warning is logged)."""
+    for row in load(repo):
+        if row["issue"] == issue:
+            return str(row.get("priority", "normal"))
+    return "normal"
+
+
+def next_to_launch(
+    tickets: list[Ticket],
+    flows: list[dict[str, Any]],
+    max_running: int,
+    now: Optional[datetime.datetime] = None,
+) -> dict[str, list[Any]]:
+    """Pick the queued Tower tickets to launch now, and report those blocked by a stopped dependency.
+
+    Pure. Ready means every dependency has a flow row with status ``done``. A queued ticket with a
+    dependency whose flow is ``stopped`` is blocked (``{"issue", "blocker"}``, first stopped
+    dependency in declared order) and never launched. A queued ticket that already has a flow which
+    is not done is never launched again (flow3 already owns it). With ``now``, a ticket whose
+    ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is
+    priority, then ``added``, then input position, capped at ``max_running`` minus the flows that
+    are ``running``. Only Tower-sourced rows (source == "tower") are considered.
+    """
+    status = {f["issue"]: f.get("status") for f in flows}
+    has_flow = {f["issue"] for f in flows if f.get("status") not in ("done", "unreadable")}
+    running = sum(1 for f in flows if f.get("status") == "running")
+    slots = max(0, max_running - running)
+    rank = {p: i for i, p in enumerate(PRIORITIES)}
+    ready: list[tuple[int, str, int, Ticket]] = []
+    blocked: list[dict[str, int]] = []
+
+    for pos, tk in enumerate(tickets):
+        if source_of(tk) != "tower":
+            continue
+        if tk.get("state") != "queued" or tk["issue"] in has_flow:
+            continue
+        retry_at = _parse_iso(tk.get("next_attempt_at"))
+        if now is not None and retry_at is not None and retry_at > now:
+            continue
+        deps = list(tk.get("depends_on", []))
+        stopped = next((d for d in deps if status.get(d) == "stopped"), None)
+        if stopped is not None:
+            blocked.append({"issue": tk["issue"], "blocker": stopped})
+        elif all(status.get(d) == "done" for d in deps):
+            ready.append((rank.get(tk.get("priority", "normal"), rank["normal"]), str(tk.get("added", "")), pos, tk))
+
+    ready.sort(key=lambda r: r[:3])
+    return {"launch": [r[3] for r in ready[:slots]], "blocked": blocked}
+
+
+def _valid_legacy(row: Any) -> Optional[Ticket]:
+    """A copy of a legacy Tower row with defaults filled, or None when its shape is invalid.
+
+    Valid means: a dict whose ``issue`` is a positive int (not a bool); ``state``, ``priority`` and
+    ``source`` (when present) are known values and the (state, source) pair is allowed; ``depends_on``
+    (when present) is a list of ints.
+    """
+    if not isinstance(row, dict):
+        return None
+    issue = row.get("issue")
+    if isinstance(issue, bool) or not isinstance(issue, int) or issue <= 0:
+        return None
+    out = dict(row)
+    out.setdefault("title", "")
+    out.setdefault("priority", "normal")
+    out.setdefault("depends_on", [])
+    out.setdefault("epic", None)
+    out.setdefault("state", "queued")
+    out.setdefault("source", "tower")
+    deps = out["depends_on"]
+    if not isinstance(deps, list) or any(isinstance(d, bool) or not isinstance(d, int) for d in deps):
+        return None
+    if out["priority"] not in PRIORITIES:
+        return None
+    try:
+        _check_state_source(out["state"], out["source"])
+    except ValueError:
+        return None
+    return out
+
+
+def _import_legacy(rows: list[Ticket], legacy: list[Any], result: dict[str, list[Any]], stamp: str) -> bool:
+    """Import pre-#675 Tower rows into rows (caller holds the lock). Returns True when rows changed.
+
+    An issue with no row is imported. A collision with a Tower row is skipped (the registry row wins).
+    A collision with a flow3 or backfill row takes Tower's priority, epic and depends_on and becomes a
+    Tower row with its state kept (a launched row without ``launched_at`` gets ``stamp``, so Tower's
+    grace check applies). An invalid row is reported by its position in ``legacy``.
+    """
+    changed = False
+    for pos, raw in enumerate(legacy):
+        row = _valid_legacy(raw)
+        if row is None:
+            result["invalid"].append(pos)
+            continue
+        issue = row["issue"]
+        existing = next((r for r in rows if r["issue"] == issue), None)
+        if existing is None:
+            rows.append(row)
+            result["imported"].append(issue)
+            changed = True
+        elif source_of(existing) == "tower":
+            result["skipped"].append(issue)
+        else:
+            existing.update(priority=row["priority"], epic=row["epic"], depends_on=row["depends_on"], source="tower")
+            if existing.get("state") == "launched" and not existing.get("launched_at"):
+                existing["launched_at"] = stamp
+            result["merged"].append(issue)
+            changed = True
+    return changed
+
+
+def _backfill_flows(rows: list[Ticket], flows: list[FlowInfo], result: dict[str, list[Any]], stamp: str) -> bool:
+    """Record a ``backfill`` row for each flow with no row (caller holds the lock). True when rows changed."""
+    known = {r["issue"] for r in rows}
+    changed = False
+    for info in flows:
+        if info.issue in known:
+            continue
+        _ensure_locked(rows, info.issue, info.title, state=_backfill_state(info.status), source="backfill",
+                       stamp=info.created or stamp)
+        known.add(info.issue)
+        result["backfilled"].append(info.issue)
+        changed = True
+    return changed
+
+
+def backfill(
+    repo: str,
+    legacy_rows: Iterable[Any] = (),
+    flows: Optional[Iterable[FlowInfo]] = None,
+) -> dict[str, list[Any]]:
+    """Import legacy Tower rows and record any flow dir that has no row. Idempotent.
+
+    ``flows`` defaults to scanning ``$FLOW3_HOME/<repo>`` (``_iter_flows``). The flow scan runs before
+    the lock is taken, so ``FlowDir.create``'s bounded lock wait is not spent on it; the registry is
+    then reloaded under one lock hold and both phases re-check against it.
+
+    Returns lists of issues under ``imported``, ``skipped`` (a Tower row already existed), ``merged``
+    (Tower intent written onto a flow3 or backfill row) and ``backfilled``; ``invalid`` holds the
+    positions of legacy rows with a bad shape, and ``failed`` the names of unreadable flow dirs.
+    Raises RegistryCorrupt when tickets.json cannot be parsed, ValueError for a bad repo name.
+    """
+    result: dict[str, list[Any]] = {"imported": [], "skipped": [], "merged": [], "invalid": [],
+                                    "backfilled": [], "failed": []}
+    legacy = list(legacy_rows)
+    found = list(flows) if flows is not None else list(_iter_flows(repo, result["failed"]))
+    stamp = _now_iso()
+    with _locked(repo, None):
+        rows = _load_strict(repo)
+        changed = _import_legacy(rows, legacy, result, stamp)
+        changed = _backfill_flows(rows, found, result, stamp) or changed
+        if changed:
+            _save(repo, rows)
+    return result
+
+
+__all__ = [
+    "Priority",
+    "State",
+    "Source",
+    "PRIORITIES",
+    "STATES",
+    "SOURCES",
+    "SOURCE_STATES",
+    "MAX_LAUNCH_ATTEMPTS",
+    "BACKOFF_BASE_SECS",
+    "BACKOFF_MAX_SECS",
+    "CREATE_LOCK_RETRIES",
+    "CREATE_LOCK_RETRY_SECS",
+    "Ticket",
+    "FlowInfo",
+    "RegistryBusy",
+    "RegistryCorrupt",
+    "home_dir",
+    "registry_path",
+    "load",
+    "ensure",
+    "add",
+    "set_priority",
+    "set_epic",
+    "set_state",
+    "mark_launched",
+    "launch_failed",
+    "requeue",
+    "remove",
+    "priority_of",
+    "next_to_launch",
+    "backfill",
+    "source_of",
+]

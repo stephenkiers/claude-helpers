@@ -1,0 +1,365 @@
+{
+  "epic": "Tower: one place to run and answer every flow (proof of concept)",
+  "design": "docs/tower/PLAN.md",
+  "conventions": [
+    "Python 3.10+, standard library only, type hints that pass mypy at signature level",
+    "Tests are tests/test_tower_<name>.py, runnable by tests/run_all.py, and set TOWER_HOME and FLOW3_HOME to temporary directories",
+    "No private project names in code, tests or docs; use repo names like 'alpha' and 'beta'",
+    "Never write under FLOW3_HOME; never run a flow3 command outside scripts/tower/flow3cli.py",
+    "The web app is tower-web/: TypeScript, React 19, Vite, TanStack Query and Router, Tailwind 4, Biome, Vitest. Its packages are already installed; do not add a package (there is no network). It lives outside scripts/ because install.sh links every file under scripts/ into ~/.claude",
+    "Web tests are tower-web/src/**/*.test.tsx; `npm run check` in tower-web runs lint, typecheck, tests and the build",
+    "A heavy check (just check-minimum, npm run check) must go through the check queue: run it in the background as `python3 ~/.claude/scripts/check-queue.py run --label tower-poc -- '<command>'` and wait for it"
+  ],
+  "issues": [
+    {
+      "id": "T01",
+      "wave": 1,
+      "depends_on": [],
+      "title": "Paths, atomic store and the package skeleton",
+      "files": [
+        "scripts/tower/__init__.py",
+        "scripts/tower/paths.py",
+        "scripts/tower/store.py",
+        "tests/test_tower_store.py"
+      ],
+      "scope": "tower_home() from TOWER_HOME (default ~/.claude/tower); repo_dir(repo) with a strict repo-name check (no slashes, no dots-only, no leading dash); atomic_write_json (temp file + os.replace); read_json with a default; append_jsonl under an flock; read_jsonl that skips and reports bad lines.",
+      "acceptance": [
+        "A repo name containing '/' or '..' raises ValueError",
+        "A crash between temp write and rename leaves the old file intact (simulated)",
+        "Two processes appending 200 rows each to one jsonl lose none"
+      ]
+    },
+    {
+      "id": "T02",
+      "wave": 1,
+      "depends_on": [],
+      "title": "Read flow3 state for one repo, read-only",
+      "files": [
+        "scripts/tower/reader.py",
+        "tests/test_tower_reader.py"
+      ],
+      "scope": "repos() lists repo names under FLOW3_HOME (skipping names starting with '_' or 'tmp', and 'slots'). snapshot(repo) returns flows, open questions with full cards, merge gates and stops for that repo by calling scripts.flow3.inbox.collect(repo) and normalising to plain dicts. worktree_path(flow) when the flow record names one. Opens nothing for writing. A flow whose state cannot be read becomes an 'unreadable' row, not an exception.",
+      "acceptance": [
+        "snapshot of repo 'alpha' never contains a flow of repo 'beta'",
+        "A corrupt state file yields an unreadable row and the rest of the snapshot",
+        "No file under FLOW3_HOME has a changed mtime after snapshot()"
+      ]
+    },
+    {
+      "id": "T03",
+      "wave": 1,
+      "depends_on": [],
+      "title": "Timeline: record every change of state, time in state, stale",
+      "files": [
+        "scripts/tower/timeline.py",
+        "tests/test_tower_timeline.py"
+      ],
+      "scope": "observe(repo, flows, now) compares each flow's (stage, status) with last-seen (kept in <repo>/timeline-seen.json) and appends {ts, flow, issue, from, to} to events.jsonl on change. in_state_secs(repo, flow, now) from the last row, falling back to the flow's last_activity. is_stale(row, now, cfg): waiting on the human longer than stale.waiting_hours (default 12), or status running with alive false. history(repo, flow) for the app.",
+      "acceptance": [
+        "First observation writes one row per flow with from null",
+        "No change writes nothing",
+        "A flow waiting 13 hours is stale; 11 hours is not",
+        "A running flow with no live process is stale at once"
+      ]
+    },
+    {
+      "id": "T04",
+      "wave": 1,
+      "depends_on": [],
+      "title": "Tickets: priority, dependencies, epic label",
+      "files": [
+        "scripts/tower/tickets.py",
+        "tests/test_tower_tickets.py"
+      ],
+      "scope": "The orchestrator's record in <repo>/tickets.json: issue, title, priority (urgent|high|normal|low), depends_on, epic, added ts, state (queued|launched|done|removed). add(), set_priority(), set_epic(), remove(). next_to_launch(tickets, flows, max_running): ready means every dependency's flow is done; order by priority then added; respects max_running counting only flows that are running (a flow waiting on the human holds no place). cycle detection on add. priority_of(repo, issue) defaults to normal for a flow the tower never added.",
+      "acceptance": [
+        "A dependency cycle is refused with a one-line error",
+        "An urgent ticket added last launches first",
+        "A ticket whose dependency is stopped is reported blocked, with the blocker named",
+        "Flows waiting on the human do not count against max_running"
+      ]
+    },
+    {
+      "id": "T05",
+      "wave": 1,
+      "depends_on": [],
+      "title": "Command queue between the API and the orchestrator",
+      "files": [
+        "scripts/tower/commands.py",
+        "tests/test_tower_commands.py"
+      ],
+      "scope": "Command kinds and their validated payloads: reply {issue, text}, answer_option {issue, card, option}, merge {issue, action: merge|send_back|stop, notes}, resume {issue}, add {issue, title, priority, depends_on, epic}, set_priority {issue, priority}, pause {paused}, retire_precedent {decision_key, retired}. submit(repo, kind, payload) validates, writes commands/<ts>-<id>.json by temp+rename and returns the id. pending(repo) in order. complete(repo, id, result) moves it to commands-done with the result and ts. Unknown kinds and missing fields are refused at submit.",
+      "acceptance": [
+        "A half-written temp file is never returned by pending()",
+        "Commands come back in submit order",
+        "An unknown kind or a bad priority raises ValueError and writes nothing",
+        "complete() is idempotent"
+      ]
+    },
+    {
+      "id": "T06",
+      "wave": 2,
+      "depends_on": [
+        "T01"
+      ],
+      "title": "Flow3 gateway: the only place a flow3 command is run",
+      "files": [
+        "scripts/tower/flow3cli.py",
+        "tests/test_tower_flow3cli.py"
+      ],
+      "scope": "run_detached(repo_root, issue, title, priority), resume(repo, issue), reply(repo, issue, text) (stdin, verbatim, never through a shell string), answer_option(repo, issue, card, option), merge(repo, issue, action, notes). Each builds an argv for `python3 -m scripts.flow3 ...` with --repo, runs it with a timeout and returns {argv, exit, stdout, stderr}. dry_run (default true) returns the argv without running. FLOW3_PRIORITY is set in the child environment from the ticket priority. A command runner can be injected for tests.",
+      "acceptance": [
+        "Reply text containing quotes, backslashes, $ and newlines reaches stdin byte for byte",
+        "dry_run runs nothing",
+        "Every argv carries --repo so one repo's command cannot act on another"
+      ]
+    },
+    {
+      "id": "T07",
+      "wave": 2,
+      "depends_on": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T06"
+      ],
+      "title": "Per-repo orchestrator loop",
+      "files": [
+        "scripts/tower/orchestrator.py",
+        "tests/test_tower_orchestrator.py"
+      ],
+      "scope": "Orchestrator(repo, repo_root, gateway, cfg).tick(now): take the repo lock; read the snapshot; timeline.observe; consume pending commands in order (each through the gateway or the tickets/precedents/control stores) and complete them with a result; when not paused, launch the next ready tickets up to max_running; mark tickets done when their flow is done. A reply command writes a receipt: the cards that were open before, and for each whether it is now answered and with what (re-read after the gateway returns). run_forever(poll_secs=5). One orchestrator per repo, enforced by an flock on <repo>/orchestrator.lock. An exception in one command completes it with an error and the loop goes on.",
+      "acceptance": [
+        "A paused repo consumes commands but launches nothing",
+        "A second orchestrator for the same repo exits with a one-line message",
+        "A failing command does not stop later commands",
+        "The receipt names each card and its outcome, and leaves an unanswered card as open"
+      ]
+    },
+    {
+      "id": "T08",
+      "wave": 2,
+      "depends_on": [
+        "T02",
+        "T03",
+        "T04"
+      ],
+      "title": "Needs-you ordering",
+      "files": [
+        "scripts/tower/needs.py",
+        "tests/test_tower_needs.py"
+      ],
+      "scope": "queue(snapshots, tickets, view, now, top=3): one entry per ticket that needs the human, holding all of its open cards, or its merge gate, or its stop. Order: priority, then merge gates, then fewest open cards (closest to unblocking), then longest waiting. Returns the top N in full and the rest as counts per repo and kind. Hidden repos are left out unless the ticket is urgent.",
+      "acceptance": [
+        "An urgent ticket in a hidden repo is still returned",
+        "A merge gate outranks a question at the same priority",
+        "A ticket with one open card outranks one with four at the same priority and kind"
+      ]
+    },
+    {
+      "id": "T09",
+      "wave": 2,
+      "depends_on": [
+        "T01"
+      ],
+      "title": "Precedents: a repo's decisions, retire overlay, similar decisions",
+      "files": [
+        "scripts/tower/precedents.py",
+        "tests/test_tower_precedents.py"
+      ],
+      "scope": "load(repo) reads that repo's flow3 decisions.jsonl read-only and gives each row a stable key (issue, id, ts). retired overlay in <repo>/precedents-retired.json. similar(repo, card, limit=3): rows of the same kind sharing at least one theme, scored by shared themes and recency (half-life 30 days), retired rows excluded; never for kind risk or purpose beyond display. No model call, and no row of another repo can be returned.",
+      "acceptance": [
+        "A retired decision is never suggested but is still listed",
+        "Between two equal matches the more recent ranks first",
+        "similar() for repo 'alpha' returns nothing from 'beta' even with identical themes"
+      ]
+    },
+    {
+      "id": "T10",
+      "wave": 2,
+      "depends_on": [
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T08",
+        "T09"
+      ],
+      "title": "Loopback API server",
+      "files": [
+        "scripts/tower/server.py",
+        "tests/test_tower_server.py"
+      ],
+      "scope": "http.server on 127.0.0.1 only. Token created on first start (secrets.token_urlsafe, file mode 0600); required as X-Tower-Token on every /api request; Host must be 127.0.0.1 or localhost with the bound port; a present Origin must match. GET /api/snapshot (repos, view, per-repo flows with priority, time in state, stale, epic; the needs-you queue with cards and their similar precedents; counts). GET /api/precedents?repo=. GET /api/timeline?repo=&flow=. GET /api/receipt?repo=&id=. GET /api/disk?repo=. POST /api/command {repo, kind, payload} -> {id}. POST /api/view {repo, shown}. Static files from tower-web/dist: index.html at / and files under /assets/ whose name matches a strict pattern and is present in a listing of that directory taken at start (no path joining from the URL). When dist is missing, / returns a one-line page saying to run `npm run build` in tower-web. JSON errors with one line.",
+      "acceptance": [
+        "A request without the token gets 401",
+        "A request with Host evil.example gets 403",
+        "A request with a foreign Origin gets 403",
+        "GET /../../etc/passwd gets 404",
+        "A command for an unknown repo gets 400 and writes nothing"
+      ]
+    },
+    {
+      "id": "T13",
+      "wave": 2,
+      "depends_on": [
+        "T02"
+      ],
+      "title": "Disk report: worktree size beside ticket state",
+      "files": [
+        "scripts/tower/disk.py",
+        "tests/test_tower_disk.py"
+      ],
+      "scope": "report(repo, flows): for each flow with a worktree, its size (du -sk with a timeout, cached for 10 minutes in <repo>/disk-cache.json), the size of known build directories (target, node_modules, dist, .venv), the flow's state and time in state, and a suggestion: 'remove' when done, 'drop build output' when waiting on the human for over a day, else 'keep'. Deletes nothing.",
+      "acceptance": [
+        "No function in the module removes a file",
+        "A done flow suggests remove",
+        "A missing worktree is reported as gone, not an error"
+      ]
+    },
+    {
+      "id": "T14",
+      "wave": 3,
+      "depends_on": [
+        "T10"
+      ],
+      "title": "App shell, typed API client and the needs-you view",
+      "files": [
+        "tower-web/src/main.tsx",
+        "tower-web/src/App.tsx",
+        "tower-web/src/api.ts",
+        "tower-web/src/types.ts",
+        "tower-web/src/routes/NeedsYou.tsx",
+        "tower-web/src/components/Card.tsx",
+        "tower-web/src/components/RepoChips.tsx",
+        "tower-web/src/components/Receipt.tsx",
+        "tower-web/src/**/*.test.tsx"
+      ],
+      "scope": "TypeScript and React in tower-web/src (function components, TanStack Query for /api/snapshot polling every 5 seconds, TanStack Router for the tabs, Tailwind classes, no `any`, no dangerouslySetInnerHTML). types.ts mirrors the API's JSON shapes; api.ts is the only place that calls fetch and adds the X-Tower-Token header. Token read from the URL fragment on first open and kept in sessionStorage. Tabs: Needs you, Board, Precedents, Disk. Repo chips with show/hide and pause. Needs you: top three tickets; each card in the order ticket, context, question, impact of each option, experts' recommendation, your precedent (similar decisions with date), options as buttons; one dictation textarea per ticket that sends a reply command; the receipt shown when the command completes; merge gate with merge, send back with notes, stop; a stop with its reason and a resume button; a copy button with the command that opens Claude in the ticket's worktree; counts for everything else.",
+      "acceptance": [
+        "A card whose text contains <script> shows it as text",
+        "Sending a reply disables the box until the receipt arrives",
+        "Hiding a repo removes its tickets unless urgent"
+      ]
+    },
+    {
+      "id": "T15",
+      "wave": 3,
+      "depends_on": [
+        "T10"
+      ],
+      "title": "Board view with timers and priority",
+      "files": [
+        "tower-web/src/routes/Board.tsx",
+        "tower-web/src/components/TicketCard.tsx",
+        "tower-web/src/components/Timeline.tsx",
+        "tower-web/src/time.ts",
+        "tower-web/src/**/*.test.tsx"
+      ],
+      "scope": "TypeScript and React in tower-web/src (function components, TanStack Query for /api/snapshot polling every 5 seconds, TanStack Router for the tabs, Tailwind classes, no `any`, no dangerouslySetInnerHTML). Columns by stage in flow order (queued, worktree, plan, spec_tests, implement, review, fix, ship, merge_gate, done) plus a stopped lane. A card shows repo, issue, title, priority, epic, time in state (ticking), a stale mark and cost. Click a card for its timeline and to set priority. Filters: repo, epic, priority, needs-me only. Order: by priority or by arrival. Done cards older than a day are collapsed to a count.",
+      "acceptance": [
+        "Time in state ticks without a new request",
+        "Setting priority sends a set_priority command and the card shows pending until the snapshot agrees"
+      ]
+    },
+    {
+      "id": "T16",
+      "wave": 3,
+      "depends_on": [
+        "T10"
+      ],
+      "title": "Precedents and disk views, notifications",
+      "files": [
+        "tower-web/src/routes/Precedents.tsx",
+        "tower-web/src/routes/Disk.tsx",
+        "tower-web/src/notify.ts",
+        "tower-web/src/**/*.test.tsx"
+      ],
+      "scope": "TypeScript and React in tower-web/src (function components, TanStack Query for /api/snapshot polling every 5 seconds, TanStack Router for the tabs, Tailwind classes, no `any`, no dangerouslySetInnerHTML). Precedents: pick a repo; table of decisions (date, issue, kind, themes, question, answer, who answered) with a text filter and a retire/restore toggle. Disk: the report table, sorted by size, with the suggestion and no delete button. Notifications: ask permission once; notify when the needs-you set gains a key it did not have, for shown repos and for urgent tickets anywhere; the tab title carries the count.",
+      "acceptance": [
+        "Retire sends a retire_precedent command",
+        "No notification on first load",
+        "A new item in a hidden repo notifies only when urgent"
+      ]
+    },
+    {
+      "id": "T17",
+      "wave": 3,
+      "depends_on": [
+        "T07",
+        "T10"
+      ],
+      "title": "CLI: up, add, status, token",
+      "files": [
+        "scripts/tower/cli.py",
+        "scripts/tower/__main__.py",
+        "tests/test_tower_cli.py"
+      ],
+      "scope": "`python3 -m scripts.tower up [--port 8787] [--live] [--repo R --repo-root PATH ...]` starts the server and one orchestrator thread per repo (each confined to its repo directory), prints the URL with the token fragment. Without --live the gateway stays in dry run and the page shows a DRY RUN banner. Repo roots are remembered in <repo>/control.json. `add <issue> --repo R [--priority P] [--after N,...] [--epic E] [--title T]`, `status`, `token`. Exit codes as flow3: 0, 1 with one line on stderr.",
+      "acceptance": [
+        "up without --live never runs a flow3 command",
+        "add writes a command, not tickets.json",
+        "A second `up` on the same port exits 1 with one line"
+      ]
+    },
+    {
+      "id": "T11",
+      "wave": 4,
+      "depends_on": [],
+      "title": "flow3: log the recommendation and the principle pick on each decision",
+      "files": [
+        "scripts/flow3/principles.py",
+        "scripts/flow3/questions.py",
+        "tests/test_flow3_decision_recommendation.py"
+      ],
+      "scope": "When a decision row is written, add `recommended` (the option id the card recommended, or null) and `principle_pick` (the option a principle pointed to, or null). Older rows without the fields read as null. Nothing reads the new fields in flow3. Tower's precedents view shows 'took the recommendation' per row and a hit rate per kind.",
+      "acceptance": [
+        "A decision answered with the recommended option records recommended equal to answer",
+        "Existing decision-log tests pass unchanged",
+        "A row without the fields loads"
+      ]
+    },
+    {
+      "id": "T12",
+      "wave": 4,
+      "depends_on": [],
+      "title": "flow3: a higher-priority flow gets the next free model slot",
+      "files": [
+        "scripts/flow3/runner.py",
+        "tests/test_flow3_slot_priority.py"
+      ],
+      "scope": "FLOW3_PRIORITY (urgent|high|normal|low; unset means normal) in the driver's environment. A waiter records itself in slots/waiters/<pid>.json with its priority and arrival; a waiter takes a free slot only when no live waiter outranks it (priority, then arrival). Dead waiters are ignored by pid check and removed. A running call is never interrupted. With every waiter at normal the order is arrival order, as today.",
+      "acceptance": [
+        "With one slot busy and a normal and an urgent waiter, the urgent one gets the slot when it frees",
+        "A waiter whose process died does not block anyone",
+        "Unset FLOW3_PRIORITY behaves as before"
+      ]
+    },
+    {
+      "id": "T18",
+      "wave": 4,
+      "depends_on": [
+        "T14",
+        "T15",
+        "T16",
+        "T17"
+      ],
+      "title": "End-to-end check on fake flows, and the operator page",
+      "files": [
+        "tests/test_tower_end_to_end.py",
+        "docs/tower/USING.md",
+        "docs/tower/REPORT.md",
+        "mypy.ini"
+      ],
+      "scope": "A test that builds two fake repos under a temporary FLOW3_HOME, starts the server and orchestrators with an injected gateway, and walks: snapshot shows both repos; a reply command produces a receipt; set_priority reorders the queue; pause stops launches; a state change appears in the timeline; repo 'alpha' data never appears in a 'beta' request. Add scripts/tower/ to mypy.ini. USING.md: how to start it, what each tab does, what dry run means. REPORT.md: what was built, what was not, what is unproven, every deviation from PLAN.md, and what to try first on real flows. Also run `npm run check` in tower-web and record the result. USING.md says how to build the web app and how to run it in dev against the Python server.",
+      "acceptance": [
+        "just check-minimum passes",
+        "The end-to-end test runs in under 30 seconds with no network and no model call",
+        "REPORT.md lists every acceptance line that is not met",
+        "npm run check passes in tower-web"
+      ]
+    }
+  ]
+}

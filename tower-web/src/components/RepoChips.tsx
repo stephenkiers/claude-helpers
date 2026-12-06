@@ -1,0 +1,183 @@
+import { Link } from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
+import type { OrchestratorState } from "../types";
+
+/** Orchestrator health for one repo as a short phrase, or null when it is healthy or unknown. */
+function orchestratorNote(state: OrchestratorState | undefined): string | null {
+  if (!state) return null;
+  if (!state.alive) {
+    return state.last_error
+      ? `orchestrator not running (last error: ${state.last_error})`
+      : "orchestrator not running";
+  }
+  return state.last_error ? `orchestrator error: ${state.last_error}` : null;
+}
+
+/** An eye when the repo is shown on every tab, the same eye crossed out when it is hidden. */
+function Eye(props: { shown: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-4 w-4 shrink-0"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+      {!props.shown && <path d="M3 3l18 18" />}
+    </svg>
+  );
+}
+
+/**
+ * One compact row of repo chips. Each chip opens a small menu holding everything per repo:
+ * whether it shows on Needs you and the Board, whether new launches are paused, and the
+ * orchestrator's health. Many repos stay one wrapped line instead of one block of controls each.
+ */
+export function RepoChips(props: {
+  repos: string[];
+  view: { repos: Record<string, { shown?: boolean }> };
+  paused: Record<string, boolean>;
+  orchestrators?: Record<string, OrchestratorState>;
+  onToggleShown: (repo: string, shown: boolean) => void;
+  onTogglePause: (repo: string, paused: boolean) => void;
+  /** Start or stop a repo's orchestrator; omitted when the page cannot. */
+  onControl?: (repo: string, action: "start" | "stop") => void;
+}) {
+  const {
+    repos,
+    view,
+    paused,
+    orchestrators,
+    onToggleShown,
+    onTogglePause,
+    onControl,
+  } = props;
+  const root = useRef<HTMLDivElement>(null);
+
+  // Clicking outside, or pressing Escape, folds any open repo menu.
+  useEffect(() => {
+    const close = (except: EventTarget | null) => {
+      root.current?.querySelectorAll("details[open]").forEach((d) => {
+        if (!(except instanceof Node) || !d.contains(except)) {
+          d.removeAttribute("open");
+        }
+      });
+    };
+    const onClick = (e: MouseEvent) => close(e.target);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close(null);
+    };
+    document.addEventListener("click", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("click", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  return (
+    <div ref={root} className="flex flex-wrap gap-2">
+      {repos.map((repo) => {
+        const shown = view.repos[repo]?.shown !== false;
+        const isPaused = paused[repo] === true;
+        const orch = orchestrators?.[repo];
+        const note = orchestratorNote(orch);
+        return (
+          <div
+            key={repo}
+            className="relative flex items-center rounded-full border border-slate-300"
+          >
+            <button
+              type="button"
+              aria-label={shown ? `Hide ${repo}` : `Show ${repo}`}
+              aria-pressed={shown}
+              title={
+                shown ? `Hide ${repo} on all tabs` : `Show ${repo} on all tabs`
+              }
+              className={`rounded-l-full py-1 pl-3 pr-1 ${shown ? "" : "text-slate-500"}`}
+              onClick={() => onToggleShown(repo, !shown)}
+            >
+              <Eye shown={shown} />
+            </button>
+            <details className="relative">
+              <summary
+                className={`flex cursor-pointer list-none items-center gap-2 rounded-r-full py-1 pl-1 pr-3 text-sm ${
+                  shown ? "" : "text-slate-500"
+                }`}
+                title={note ?? undefined}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-2 w-2 rounded-full ${
+                    note ? "bg-amber-500" : "bg-green-500"
+                  }`}
+                />
+                <span>{repo}</span>
+                {isPaused && (
+                  <span className="text-xs text-slate-500">paused</span>
+                )}
+                <span aria-hidden="true" className="text-xs text-slate-500">
+                  ▾
+                </span>
+              </summary>
+              <div className="absolute left-0 z-10 mt-1 w-72 space-y-2 rounded border border-slate-300 bg-white p-2 text-sm text-slate-700 shadow">
+                <button
+                  type="button"
+                  className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                  title="Hidden repos are left off every tab (Needs you, Board, Precedents, Disk), except urgent items on Needs you"
+                  onClick={() => onToggleShown(repo, !shown)}
+                >
+                  {shown
+                    ? `Hide ${repo} on all tabs`
+                    : `Show ${repo} on all tabs`}
+                </button>
+                <button
+                  type="button"
+                  className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                  title="Running flows continue; pausing only stops new launches"
+                  onClick={() => onTogglePause(repo, !isPaused)}
+                >
+                  {isPaused
+                    ? `Resume launches for ${repo}`
+                    : `Pause new launches for ${repo}`}
+                </button>
+                {onControl && orch?.repo_root && orch.controllable === true && (
+                  <button
+                    type="button"
+                    className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                    onClick={() =>
+                      onControl(repo, orch.alive ? "stop" : "start")
+                    }
+                  >
+                    {orch.alive
+                      ? `Stop orchestrator for ${repo}`
+                      : `Start orchestrator for ${repo}`}
+                  </button>
+                )}
+                <Link
+                  to="/orchestrators"
+                  hash={repo}
+                  className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                  onClick={() =>
+                    root.current
+                      ?.querySelectorAll("details[open]")
+                      .forEach((d) => {
+                        d.removeAttribute("open");
+                      })
+                  }
+                >
+                  Open {repo} orchestrator
+                </Link>
+              </div>
+            </details>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

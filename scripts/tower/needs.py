@@ -1,0 +1,71 @@
+"""Tower needs-you ordering: one entry per ticket that is waiting on the human, sorted.
+
+Order: priority (urgent, high, normal, low), then merge gates before other kinds, then questions
+before stops (a stop is only a "look at this" and sorts after a question at the same priority),
+then fewer open cards first, then longer waiting first. Each entry carries the registry ``epic``.
+With ``with_entries=True`` the result also has ``entries``: every waiting ticket, sorted, sharing the
+dict objects of ``top`` (the snapshot sends all of them as rows; ``top``/``rest`` keep their cap).
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from .util import parse_iso
+
+PRIORITY_RANK = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
+# Within one ticket the most actionable item wins.
+_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"))
+
+
+_parse = parse_iso
+
+
+def _waiting(since: Any, now: datetime) -> float:
+    dt = _parse(since)
+    return max(0.0, (now - dt).total_seconds()) if dt else 0.0
+
+
+def _sort_key(e: dict[str, Any]) -> tuple[int, int, int, int, float]:
+    kind = e["kind"]
+    return (PRIORITY_RANK.get(e["priority"], 2), 0 if kind == "merge_gate" else 1,
+            1 if kind == "stop" else 0, len(e["cards"]), -e["waiting_secs"])
+
+
+def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str, Any]]],
+          view: dict[str, Any], now: datetime, top: int = 3, *,
+          with_entries: bool = False) -> dict[str, Any]:
+    repos_view = (view or {}).get("repos") or {}
+    entries: list[dict[str, Any]] = []
+    for repo, snap in snapshots.items():
+        prio_by_issue = {t.get("issue"): t.get("priority", "normal") for t in tickets.get(repo, [])}
+        epic_by_issue = {t.get("issue"): t.get("epic") for t in tickets.get(repo, [])}
+        hidden = (repos_view.get(repo) or {}).get("shown") is False
+        best: dict[Any, dict[str, Any]] = {}
+        for key, kind in _KIND_SOURCE:
+            for item in snap.get(key) or []:
+                issue = item.get("issue")
+                if issue in best:
+                    continue
+                priority = prio_by_issue.get(issue, "normal")
+                if hidden and priority != "urgent":
+                    continue
+                cards = [c for c in item.get("cards") or [] if c.get("status", "open") == "open"] \
+                    if kind == "question" else []
+                best[issue] = {
+                    "repo": repo, "issue": issue, "kind": kind, "priority": priority, "cards": cards,
+                    "waiting_secs": _waiting(item.get("since"), now), "title": item.get("title"),
+                    "flow": item.get("flow"), "stage": item.get("stage"), "since": item.get("since"),
+                    "reason": item.get("reason"), "epic": epic_by_issue.get(issue),
+                }
+        entries.extend(best.values())
+    entries.sort(key=_sort_key)
+    n = max(0, top)
+    rest: dict[str, dict[str, int]] = {}
+    for e in entries[n:]:
+        by_kind = rest.setdefault(e["repo"], {})
+        by_kind[e["kind"]] = by_kind.get(e["kind"], 0) + 1
+    out: dict[str, Any] = {"top": entries[:n], "rest": rest}
+    if with_entries:  # every waiting ticket, sorted; the same dict objects as "top"
+        out["entries"] = entries
+    return out

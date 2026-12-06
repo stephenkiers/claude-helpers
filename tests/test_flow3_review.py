@@ -33,6 +33,7 @@ from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import common, review  # noqa: E402
 from scripts.flow3.types import StageResult  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 
@@ -521,4 +522,5 @@ h.test_result("a human `fix` on it sends it to fix with the spec test file named
               res.info == {"fix_needed": True} and sorted(doing) == ["r0-1", "r0-2"]
               and doing["r0-1"]["files"] == ["tests/test_spec_a.py"] and review.human_fix_ids(rnd) == ["r0-1"], str(doing))
 
+heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

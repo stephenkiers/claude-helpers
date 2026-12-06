@@ -11,9 +11,10 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
-from typing import IO, Any, Dict, List, Mapping, Optional, Protocol
+from typing import IO, Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from scripts.flow3 import config, schemas
 from scripts.flow3.paths import flow_home
@@ -24,6 +25,9 @@ _sleep = time.sleep
 
 _KILL_GRACE_SECS = 3.0
 _SLOT_POLL_SECS = 0.05
+# A waiter refreshes its record's mtime on every poll; a record untouched this long is ignored and removed,
+# whatever its pid (guards against a dead waiter's pid being reused by a long-lived process).
+_WAITER_STALE_SECS = 30.0
 _OK_LIMIT_STATUSES = ("allowed", "allowed_warning")
 
 
@@ -125,20 +129,224 @@ def _slot_count() -> int:
     return n if n > 0 else config.DEFAULT_SLOTS
 
 
+# Most to least urgent. FLOW3_PRIORITY picks one; unset, empty or unknown means "normal".
+_PRIORITIES = ("urgent", "high", "normal", "low")
+_DEFAULT_PRIORITY = "normal"
+
+# Aging: a waiter's rank improves by one for every _AGING_SECS it has waited (never past "urgent"), so a
+# steady stream of high/urgent calls cannot hold a normal or low waiter back without bound. A "low" waiter
+# ranks as "urgent" after 3 * _AGING_SECS; ties are then broken by arrival, so it beats newer urgent calls.
+_AGING_SECS = 120.0
+
+# A waiter record with no "slots" field (written by an older runner) may use any slot.
+_ANY_SLOT = 1 << 30
+
+# This process's own waiting threads: token -> (rank, arrival, slot count). Threads of one process share one
+# waiter file (<pid>.json) holding the most urgent rank and earliest arrival among them, and the largest
+# slot count any of them may use.
+_waiting_lock = threading.Lock()
+_waiting: Dict[int, Tuple[int, float, int]] = {}
+_next_token = [0]
+
+
+def current_priority() -> str:
+    """FLOW3_PRIORITY read now: one of urgent, high, normal, low. Anything else means normal."""
+    value = os.environ.get("FLOW3_PRIORITY", "").strip().lower()
+    return value if value in _PRIORITIES else _DEFAULT_PRIORITY
+
+
+def _rank(priority: Any) -> int:
+    """0 is most urgent. An unknown name ranks as normal."""
+    return _PRIORITIES.index(priority) if priority in _PRIORITIES else _PRIORITIES.index(_DEFAULT_PRIORITY)
+
+
+def _effective(rank: int, arrival: float, now: float) -> Tuple[int, float]:
+    """(rank after aging, arrival): the key waiters are ordered by, smallest first."""
+    waited = max(0.0, now - arrival)
+    steps = int(waited // _AGING_SECS) if _AGING_SECS > 0 else 0
+    return (max(0, rank - steps), arrival)
+
+
+def _waiters_dir() -> Path:
+    return flow_home() / "slots" / "waiters"
+
+
+def _pid_alive(pid: int) -> bool:
+    """Signal 0 succeeds, or is refused with a permission error: the process exists."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _outranking_reach(priority: str, arrival: float, pid: int) -> int:
+    """
+    How many of the lowest-numbered slots are reserved for live waiters that outrank (priority, arrival):
+    the largest slot count among them, 0 when none outranks. A waiter only tries slots it cannot be beaten
+    to, so a waiter limited to slot-0 (FLOW3_SLOTS=1) does not hold back others from slots 1 and up. A
+    record with no slot count reserves every slot. The record for `pid` itself never counts. Dead or stale
+    waiters' files are removed; unreadable records are ignored. A directory that cannot be listed reserves
+    nothing (ordering is best effort, never a reason to stop).
+    """
+    now = time.time()
+    mine = _effective(_rank(priority), float(arrival), now)
+    try:
+        paths = list(_waiters_dir().glob("*.json"))
+    except OSError:
+        return 0
+    reach = 0
+    for path in paths:
+        try:
+            other = int(path.stem)
+        except ValueError:
+            continue
+        if other == pid:
+            continue
+        try:
+            stale = now - path.stat().st_mtime > _WAITER_STALE_SECS
+        except OSError:
+            continue
+        if stale or not _pid_alive(other):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        try:
+            data = json.loads(path.read_text())
+            theirs = _effective(_rank(data["priority"]), float(data["arrival"]), now)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if theirs < mine:
+            slots = data.get("slots")
+            reach = max(reach, slots if isinstance(slots, int) and slots > 0 else _ANY_SLOT)
+    return reach
+
+
+def may_take_slot(priority: str, arrival: float, pid: int) -> bool:
+    """
+    False only when another live waiter outranks (priority, arrival): more urgent after aging, or as urgent
+    and earlier. The record for `pid` itself never blocks. Dead waiters' files are removed; unreadable
+    records are ignored. `_take_slot` uses the finer `_outranking_reach`, which also lets a waiter take a
+    slot that no outranking waiter could use.
+    """
+    return _outranking_reach(priority, arrival, pid) == 0
+
+
+def _write_own_waiter() -> None:
+    """Rewrite (or remove) this process's waiter file from `_waiting`. Caller holds `_waiting_lock`."""
+    directory = _waiters_dir()
+    path = directory / ("%d.json" % os.getpid())
+    if not _waiting:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    rank, arrival = min((r, a) for r, a, _ in _waiting.values())
+    slots = max(c for _, _, c in _waiting.values())
+    directory.mkdir(parents=True, exist_ok=True)
+    tmp = directory / (".%d.tmp" % os.getpid())
+    tmp.write_text(json.dumps({"priority": _PRIORITIES[rank], "arrival": arrival, "slots": slots}))
+    os.replace(str(tmp), str(path))
+
+
+def _heartbeat_waiter() -> None:
+    """Refresh this process's waiter record mtime; rewrite it if someone removed it as stale."""
+    path = _waiters_dir() / ("%d.json" % os.getpid())
+    try:
+        os.utime(str(path))
+        return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    with _waiting_lock:
+        try:
+            _write_own_waiter()
+        except OSError:
+            pass
+
+
+def _register_waiter(priority: str, arrival: float, count: int) -> Optional[int]:
+    """
+    List this thread as waiting; return its token, or None when the record cannot be written (full disk,
+    unwritable waiters directory). None means "wait unordered": every other waiter-file operation already
+    fails open, and `run` must never raise for a failed call.
+    """
+    with _waiting_lock:
+        _next_token[0] += 1
+        token = _next_token[0]
+        _waiting[token] = (_rank(priority), arrival, count)
+        try:
+            _write_own_waiter()
+        except OSError:
+            del _waiting[token]
+            return None
+        except BaseException:
+            del _waiting[token]
+            raise
+    return token
+
+
+def _unregister_waiter(token: int) -> None:
+    """Never raises an OSError: it runs on the way out of `_take_slot`, possibly holding a slot."""
+    with _waiting_lock:
+        _waiting.pop(token, None)
+        try:
+            _write_own_waiter()
+        except OSError:
+            pass
+
+
 def _take_slot() -> IO[str]:
-    """Block until one of the shared slots is free; return the open, locked file."""
+    """
+    Block until one of the shared slots is free; return the open, locked file.
+
+    While waiting, this process is listed in slots/waiters/<pid>.json with its FLOW3_PRIORITY, arrival time
+    and FLOW3_SLOTS count, and tries only the slots that no live waiter outranking it could use
+    (`_outranking_reach`), so the next free slot goes to the most urgent, then earliest, waiter. Ranks age
+    (`_AGING_SECS`), so lower priorities are delayed, never starved. A held slot is never touched.
+
+    Ordering is between processes only. Threads of one process share one waiter record (and skip their own
+    pid), so they are not ordered among themselves; they still respect the slot cap. If the waiter record
+    cannot be written, this waits unordered (plain polling, the pre-priority behaviour) rather than raise.
+
+    Why not the check queue (scripts/workflow/check_queue.py)? That queue guards a different resource (a
+    repo's check runs), admits by ticket files with its own crash recovery, and is configured per repo.
+    Model slots are machine-wide file locks held for one model call; the waiter files only order who tries
+    a free lock next and never hold or break one, so the two lines stay separate.
+    """
     slots = flow_home() / "slots"
     slots.mkdir(parents=True, exist_ok=True)
     count = _slot_count()
-    while True:
-        for i in range(count):
-            fh = open(slots / ("slot-%d.lock" % i), "a+")
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fh
-            except OSError:
-                fh.close()
-        _sleep(_SLOT_POLL_SECS)
+    priority = current_priority()
+    arrival = time.time()
+    pid = os.getpid()
+    token = _register_waiter(priority, arrival, count)
+    try:
+        while True:
+            if token is None:
+                first = 0
+            else:
+                _heartbeat_waiter()
+                first = _outranking_reach(priority, arrival, pid)
+            for i in range(first, count):
+                fh = open(slots / ("slot-%d.lock" % i), "a+")
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return fh
+                except OSError:
+                    fh.close()
+            _sleep(_SLOT_POLL_SECS)
+    finally:
+        if token is not None:
+            _unregister_waiter(token)
 
 
 def _release_slot(fh: IO[str]) -> None:

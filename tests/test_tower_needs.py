@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Tower needs-you ordering (T08): fake snapshots only.
+
+Assumed interface for scripts/tower/needs.py (the implementer must conform; this file is fixed):
+
+  queue(snapshots, tickets, view, now, top=3) -> {"top": [entry, ...], "rest": {repo: {kind: int}}}
+
+  snapshots  {repo: snapshot} where snapshot is the dict scripts.tower.reader.snapshot(repo) returns:
+             {"repo", "flows", "questions", "merge_gates", "stops"}. Each item in questions / merge_gates /
+             stops carries "flow", "repo", "issue", "title", "stage", "since" (ISO-8601 string, may end in Z);
+             a question item also has "cards" (list of card dicts; only the ones whose "status" is "open" are
+             open cards, but the reader already filters to open ones, so every card listed counts).
+  tickets    {repo: [ticket dict as scripts.tower.tickets.load(repo) returns]}. The priority of an entry is
+             the "priority" of the ticket with the same (repo, issue); no such ticket (or repo missing from
+             the mapping) means "normal". Ticket state is not consulted.
+  view       {"repos": {"alpha": {"shown": False}}}. A repo is hidden only when its entry has "shown" False;
+             a repo absent from view["repos"] (or an empty view {}) is shown. A hidden repo's items are left
+             out of the result entirely (not even counted in "rest") unless the ticket's priority is
+             "urgent", in which case they are treated exactly like a shown repo's.
+  now        a timezone-aware datetime. waiting_secs of an entry = now - the entry's "since", in seconds.
+  top        how many entries are returned in full.
+
+  One entry per (repo, issue), kind in "question" | "merge_gate" | "stop":
+      {"repo": str, "issue": int, "kind": str, "priority": str, "cards": list, "waiting_secs": float, ...}
+  "cards" holds all of the ticket's open cards for a question (the card dicts, in snapshot order) and is []
+  for a merge_gate or a stop. Extra keys (title, flow, stage, since, reason, ...) are allowed and untested.
+
+  Order of "top" (then "rest" is whatever does not fit): priority (urgent, high, normal, low), then merge
+  gates before other kinds, then fewer open cards first, then longer waiting first. Where a stop sorts
+  relative to a question at the same priority is not specified and not tested.
+
+  "rest" counts the entries not in "top" as {repo: {kind: count}}; repos and kinds with a zero count are
+  absent. Entries are counted per ticket (not per card).
+"""
+import os
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+TMP = Path(tempfile.mkdtemp(prefix="tower-needs-")).resolve()
+os.environ["TOWER_HOME"] = str(TMP / "tower")
+os.environ["FLOW3_HOME"] = str(TMP / "flow3")
+os.environ["HOME"] = str(TMP / "userhome")
+(TMP / "userhome").mkdir()
+
+from _test_harness import Harness  # noqa: E402
+
+from scripts.tower import needs  # noqa: E402
+
+h = Harness("Tower needs-you ordering")
+
+NOW = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def ago(hours):
+    return (NOW - timedelta(hours=hours)).isoformat()
+
+
+def base(repo, issue, since):
+    return {"flow": "%d-x-abc" % issue, "repo": repo, "issue": issue, "title": "T%d" % issue,
+            "stage": "implement", "since": since}
+
+
+def question(repo, issue, ncards, hours=1.0):
+    item = base(repo, issue, ago(hours))
+    item.update(cards=[{"id": "q%d" % i, "status": "open", "question": "Q%d?" % i} for i in range(ncards)],
+                markdown="", note="")
+    return item
+
+
+def gate(repo, issue, hours=1.0):
+    item = base(repo, issue, ago(hours))
+    item.update(see="flow3 gate %d" % issue)
+    return item
+
+
+def stop(repo, issue, hours=1.0):
+    item = base(repo, issue, ago(hours))
+    item.update(cls="check", reason="failed", evidence=None, resume_command="")
+    return item
+
+
+def snap(repo, questions=(), gates=(), stops=()):
+    return {"repo": repo, "flows": [], "questions": list(questions), "merge_gates": list(gates),
+            "stops": list(stops)}
+
+
+def tk(issue, priority="normal"):
+    return {"issue": issue, "title": "T%d" % issue, "priority": priority, "depends_on": [], "epic": None,
+            "added": "2026-01-01T00:00:00+00:00", "state": "launched"}
+
+
+def order(res):
+    return [(e["repo"], e["issue"]) for e in res["top"]]
+
+
+def run(snaps, tickets=None, view=None, top=3):
+    return needs.queue(snaps, tickets or {}, view or {}, NOW, top=top)
+
+
+# --- acceptance ------------------------------------------------------------------------------------------
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
+           "beta": snap("beta", questions=[question("beta", 7, 2)])},
+          {"beta": [tk(7, "urgent")]}, {"repos": {"beta": {"shown": False}}})
+h.test_result("an urgent ticket in a hidden repo is still returned",
+              ("beta", 7) in order(res) and order(res)[0] == ("beta", 7), str(res))
+h.test_result("the urgent hidden entry says priority urgent",
+              [e["priority"] for e in res["top"] if e["issue"] == 7] == ["urgent"], str(res))
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1, hours=50)], gates=[gate("alpha", 2, hours=0.1)])})
+h.test_result("a merge gate outranks a question at the same priority (even one with fewer cards, waiting longer)",
+              order(res) == [("alpha", 2), ("alpha", 1)] and res["top"][0]["kind"] == "merge_gate", str(res))
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 4, hours=30), question("alpha", 2, 1, hours=1)])})
+h.test_result("a ticket with one open card outranks one with four at the same priority and kind",
+              order(res) == [("alpha", 2), ("alpha", 1)], str(res))
+
+# --- scope -----------------------------------------------------------------------------------------------
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
+           "beta": snap("beta", questions=[question("beta", 2, 1)])},
+          {}, {"repos": {"beta": {"shown": False}}})
+h.test_result("a hidden repo's non-urgent ticket is excluded entirely (not in top, not in rest)",
+              order(res) == [("alpha", 1)] and res["rest"] == {}, str(res))
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)])}, {"alpha": [tk(1, "high")]},
+          {"repos": {"alpha": {"shown": True}}})
+h.test_result("a repo marked shown is included; an empty view shows everything",
+              order(res) == [("alpha", 1)] and order(run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)])}))
+              == [("alpha", 1)], str(res))
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 2, hours=1), question("alpha", 2, 2, hours=9),
+                                              question("alpha", 3, 2, hours=5)])})
+h.test_result("longest waiting breaks ties", order(res) == [("alpha", 2), ("alpha", 3), ("alpha", 1)], str(res))
+h.test_result("waiting_secs is now minus since, in seconds",
+              abs(res["top"][0]["waiting_secs"] - 9 * 3600) < 1, str(res["top"][0]))
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1), question("alpha", 2, 1), question("alpha", 3, 1)],
+                         gates=[gate("alpha", 4)])},
+          {"alpha": [tk(1, "low"), tk(2, "normal"), tk(3, "high"), tk(4, "low")]})
+h.test_result("priority is the first sort key (high, normal, then the low gate, then the low question)",
+              [e["issue"] for e in res["top"]] == [3, 2, 4], str(res))
+h.test_result("priority beats merge gate and card count: a high 4-card question outranks a normal gate",
+              order(run({"alpha": snap("alpha", questions=[question("alpha", 1, 4)], gates=[gate("alpha", 2)])},
+                        {"alpha": [tk(1, "high")]})) == [("alpha", 1), ("alpha", 2)])
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
+           "beta": snap("beta", questions=[question("beta", 1, 1)])}, {"alpha": [tk(1, "low")]})
+h.test_result("priority is looked up per (repo, issue); the same issue number elsewhere defaults to normal",
+              order(res) == [("beta", 1), ("alpha", 1)] and [e["priority"] for e in res["top"]] == ["normal", "low"],
+              str(res))
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)])}, {"alpha": [tk(99, "urgent")]})
+h.test_result("a ticket the tower never recorded is normal priority", res["top"][0]["priority"] == "normal", str(res))
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 3)])})
+e = res["top"][0]
+h.test_result("one entry per ticket holds all of its open cards",
+              len(res["top"]) == 1 and e["kind"] == "question" and e["issue"] == 1 and e["repo"] == "alpha"
+              and [c["id"] for c in e["cards"]] == ["q0", "q1", "q2"], str(res))
+
+res = run({"alpha": snap("alpha", gates=[gate("alpha", 1)], stops=[stop("alpha", 2)])})
+kinds = {e["issue"]: e["kind"] for e in res["top"]}
+h.test_result("merge gates and stops are entries of kind merge_gate and stop with no cards",
+              kinds == {1: "merge_gate", 2: "stop"} and all(e["cards"] == [] for e in res["top"]), str(res))
+
+# top N and rest counts
+snaps = {
+    "alpha": snap("alpha", questions=[question("alpha", i, 1, hours=i) for i in range(1, 5)],
+                  gates=[gate("alpha", 10)]),
+    "beta": snap("beta", questions=[question("beta", 20, 1)], stops=[stop("beta", 21)]),
+}
+res = run(snaps, top=2)
+h.test_result("top N returns exactly N entries in full", len(res["top"]) == 2 and res["top"][0]["issue"] == 10,
+              str(res))
+rest = res["rest"]
+total = sum(n for kinds_ in rest.values() for n in kinds_.values())
+h.test_result("the rest is counted per repo and kind and adds up to the remaining tickets",
+              total == 5 and set(rest) <= {"alpha", "beta"}, str(rest))
+h.test_result("rest counts name only kinds with a nonzero count",
+              all(n > 0 for kinds_ in rest.values() for n in kinds_.values())
+              and set(k for v in rest.values() for k in v) <= {"question", "merge_gate", "stop"}, str(rest))
+h.test_result("beta's stop and question are counted under beta when they fall outside the top",
+              sum(rest.get("beta", {}).values()) == 2, str(rest))
+
+res = run(snaps, top=100)
+h.test_result("when everything fits, rest is empty and every ticket is returned",
+              res["rest"] == {} and len(res["top"]) == 7, str(res))
+h.test_result("the default top is 3", len(needs.queue(snaps, {}, {}, NOW)["top"]) == 3)
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)])}, top=0)
+h.test_result("top=0 puts everything in rest", res["top"] == [] and res["rest"] == {"alpha": {"question": 1}}, str(res))
+
+h.test_result("nothing to do gives an empty result",
+              run({"alpha": snap("alpha")}) == {"top": [], "rest": {}} and run({}) == {"top": [], "rest": {}})
+
+# a Z-suffixed since parses
+item = question("alpha", 1, 1)
+item["since"] = (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+res = run({"alpha": snap("alpha", questions=[item])})
+h.test_result("a since ending in Z is understood", abs(res["top"][0]["waiting_secs"] - 7200) < 1, str(res))
+
+# purity
+snaps = {"alpha": snap("alpha", questions=[question("alpha", 1, 2), question("alpha", 2, 1)])}
+tickets_in = {"alpha": [tk(1, "high")]}
+import json  # noqa: E402
+
+before = json.dumps([snaps, tickets_in], sort_keys=True)
+run(snaps, tickets_in)
+h.test_result("queue does not mutate its inputs", json.dumps([snaps, tickets_in], sort_keys=True) == before)
+
+# entries and epic (enriched is set by server.snapshot, covered in test_tower_server_extra.py)
+def run_entries(snaps, tickets=None, top=3):
+    return needs.queue(snaps, tickets or {}, {}, NOW, top=top, with_entries=True)
+
+
+res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)])})
+h.test_result("entries list in result contains all waiting tickets",
+              "entries" in res and len(res["entries"]) == 5, str(res))
+h.test_result("entries list is in _sort_key order",
+              [e["issue"] for e in res.get("entries", [])] == [1, 2, 3, 4, 5], str(res))
+h.test_result("top list has 3 items and entries has 5 items", len(res["top"]) == 3 and len(res.get("entries", [])) == 5)
+h.test_result("top entries are the first entries items",
+              res["top"] == res.get("entries", [])[:3]
+              and all(a is b for a, b in zip(res["top"], res.get("entries", []))))
+h.test_result("without with_entries the result keeps only top and rest", set(run(
+    {"alpha": snap("alpha", questions=[question("alpha", 1, 1)])})) == {"top", "rest"})
+
+# hidden repos stay filtered out of entries
+res = needs.queue({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
+                   "beta": snap("beta", questions=[question("beta", 2, 1)])},
+                  {}, {"repos": {"beta": {"shown": False}}}, NOW, with_entries=True)
+h.test_result("a hidden repo's entries are filtered out", [e["repo"] for e in res["entries"]] == ["alpha"], str(res))
+
+# epic field
+res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 3)])},
+                  {"alpha": [dict(tk(1, "normal"), epic="E7")]})
+by_issue = {e["issue"]: e for e in res["entries"]}
+h.test_result("an entry carries its ticket row's epic", by_issue[1]["epic"] == "E7", str(by_issue))
+h.test_result("an entry without a ticket row has epic None", by_issue[2]["epic"] is None, str(by_issue))
+
+h.summarize_and_exit()

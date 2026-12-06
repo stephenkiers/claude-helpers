@@ -15,7 +15,7 @@ card is open and picks up from the saved phase when the answers arrive.
 import json
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, prompts, questions, record, repoconfig, schemas, voice
+from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -79,7 +79,7 @@ def _unit_prompt(ctx: Ctx, plan: Dict[str, Any], unit: Dict[str, Any],
         "implementer", unit_id=str(unit["id"]), title=str(unit.get("title") or ""),
         files=work.list_text(unit["files"]),
         steps="\n".join("%d. %s" % (n, s) for n, s in enumerate(unit.get("steps") or [], 1)) or "(none)",
-        acceptance=_acceptance_text(plan, unit), interfaces=work.interfaces_text(plan),
+        acceptance=_acceptance_text(plan, unit), interfaces=plan_interfaces.interfaces_text(plan),
         protected=work.list_text(work.protected_paths(ctx)), directions=voice.directions_text(ctx.flow),
         handoffs=_handoffs_text(handoffs or [], str(unit["id"])))
 
@@ -115,6 +115,17 @@ def worker_repair(ctx: Ctx, role: str, session: Optional[str], prompt: str, allo
             raise blocked
         return [q for q in (cast(Any, result).output or {}).get("questions") or [] if isinstance(q, dict)]
     return repair
+
+
+def check_revisit(stage: str, answers: Dict[str, Answer]) -> None:
+    """
+    Stop the flow when a human picked the third option, revisit_plan, on a question. Call it before the
+    batch is consumed: the batch stays open, so the stop repeats on every re-run until the human answers again.
+    """
+    a = questions.revisit_requested(answers)
+    if a is not None:
+        raise FlowStop("human", "you asked to revisit the plan at question %s (at %s); the flow stays stopped "
+                                "until the plan is revised" % (a.question_id, stage))
 
 
 def _local_repair(qs: List[Dict[str, Any]]) -> Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]:
@@ -196,7 +207,8 @@ class _Stage:
             pre = gitops.head_sha(wt)
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
             result = heal.write_call(ctx, spec, files, work.protected_paths(ctx),
-                                     "flow3 #%d: edit existing tests" % ctx.issue)
+                                     "flow3 #%d: edit existing tests" % ctx.issue,
+                                     done_when=lambda: work.unit_files_touched(ctx, files, pre))
             if work.needs_answers(result):
                 raise FlowStop("implement", "the implementer asked questions while editing existing tests",
                                evidence=json.dumps((result.output or {}).get("questions"))[:500])
@@ -237,7 +249,7 @@ class _Stage:
             [("apply", "Apply the edit", "The test changes as the implementer wrote it; what it proved before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code must satisfy it as written.")],
             "keep") for p in pending]
-        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs))
+        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs), propose=True)
         if cards:
             self.park("waiting_edits")
             return True
@@ -309,10 +321,14 @@ class _Stage:
         if pend.get("kind") == "judge" and pend.get("unit") == uid:
             return self._after_judge_answers(unit)
         if pend.get("kind") == "worker" and pend.get("unit") == uid:
+            check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
             answers = questions.take_answers(ctx, STAGE)
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", pend.get("session"), prompt,
-                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
+                # done_when reads u['base']; it is set by `u['base'] = gitops.head_sha(self.wt)`
+                # before any park, so it is never empty here.
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked)
             result = cast(CallResult, result)
@@ -333,7 +349,7 @@ class _Stage:
                                tried=["answered %d rounds of questions" % (u["asked"] - 1)])
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(
-                ctx, STAGE, qs, owner=self._owner(unit),
+                ctx, STAGE, qs, owner=self._owner(unit), propose=True,
                 repair=worker_repair(ctx, "implementer", result.session_id, prompt, [str(f) for f in unit["files"]],
                                      message, "implement-unit-%s-repair" % uid))
             if cards:
@@ -342,7 +358,8 @@ class _Stage:
                 return True
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", result.session_id, prompt,
-                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked)
             result = cast(CallResult, result_new)
@@ -552,8 +569,8 @@ class _Stage:
                 "the spec tests could not be run, so their red result says nothing about the code. The judge "
                 "said: %s The command was `%s`. No code or test was changed over it. If that command is wrong "
                 "for these files (%s), save the right one with:\n\n%s\n\nIf the command is right and the test files "
-                "are not part of any test target, tell the flow what to do with `flow3 say <issue> TEXT` and resume."
-                % (reason, run.command, ", ".join(files), hint_lines),
+                "are not part of any test target, tell the flow what to do with `%s say <issue> TEXT` and resume."
+                % (reason, run.command, ", ".join(files), hint_lines, repoconfig.DRIVER),
                 evidence=run.output_path or None, tried=["one judge call; no fixer"])
         if verdict == "code_wrong":
             self._fix_code(unit, failure, "The spec tests are red. A judge found the tests are right and the code is "
@@ -573,7 +590,7 @@ class _Stage:
             [("apply", "Change the test", "The test is edited as the judge describes; what it checked before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again.")],
             "keep")
-        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]))
+        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
         d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure}
         if cards:
             self.park("waiting_judge")

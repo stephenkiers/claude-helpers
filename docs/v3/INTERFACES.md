@@ -28,7 +28,7 @@ class FlowDir:
     path: Path
     def __init__(self, path: Path) -> None
     @classmethod
-    def create(cls, repo: str, issue: int, title: str, repo_root: Path) -> "FlowDir"
+    def create(cls, repo: str, issue: int, title: str, repo_root: Path) -> "FlowDir"  # also tickets.ensure(state="launched", source="flow3"), bounded lock; a registry failure is a stderr warning
     @classmethod
     def find(cls, repo: str, issue: int) -> Optional["FlowDir"]      # <issue>-* under repo_dir
     @classmethod
@@ -53,6 +53,37 @@ class FlowDir:
 `worktree`, `branch`, `base`, `pr` (null or `{number, url}`), `flow` (the `FlowState`, with `stop`
 as a dict or null), `data` (stage name to dict), `directions` (list of `{text, source, ts}`),
 `protected` (list of paths), `created`.
+
+## tickets.py
+
+```python
+Priority = Literal["urgent", "high", "normal", "low"]
+State = Literal["queued", "launched", "launch_failed", "done", "removed"]
+Source = Literal["tower", "flow3", "backfill"]
+SOURCE_STATES: dict[str, tuple[str, ...]]   # states each source may write; ensure rejects other pairs
+@dataclass(frozen=True)
+class FlowInfo: issue: int; status: str; title: str; created: Optional[str]
+def home_dir() -> Path
+def registry_path(repo: str) -> Path
+def load(repo: str) -> List[Ticket]
+def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, epic: Optional[str] = None, depends_on: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
+def add(repo: str, issue: int, title: str = "", priority: str = "normal", depends_on: Iterable[int] = (), epic: Optional[str] = None, now: Optional[str] = None) -> Ticket
+def set_priority(repo: str, issue: int, priority: str) -> Ticket
+def set_epic(repo: str, issue: int, epic: Optional[str]) -> Ticket
+def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
+def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
+def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
+def requeue(repo: str, issue: int) -> Ticket
+def remove(repo: str, issue: int) -> Ticket
+def priority_of(repo: str, issue: int) -> str
+def next_to_launch(tickets: List[Ticket], flows: List[dict], max_running: int, now: Optional[datetime] = None) -> dict
+def backfill(repo: str, legacy_rows: Iterable[Any] = (), flows: Optional[Iterable[FlowInfo]] = None) -> dict[str, List[Any]]  # keys: imported, skipped, merged, invalid, backfilled, failed
+def source_of(row: Ticket) -> Source
+class RegistryBusy(Exception)
+class RegistryCorrupt(ValueError)
+```
+
+The per-repo ticket registry at `$FLOW3_HOME/<repo>/tickets.json` (default `~/.claude/flow3/<repo>/tickets.json`), owned by flow3; Tower writes it only through this module. Reads never create directories.
 
 ## driver.py
 
@@ -139,11 +170,56 @@ with `schemas.validate`, writes `calls/<nnn>-<role>/` (`prompt.md`, `argv.json`,
 (`role`, `label`, `model`, `cost_usd`, `duration_ms`, `num_turns`, `ok`, `subtype`, `session_id`,
 `call_dir`). The child gets `FLOW3_ROLE` and `FLOW3_LABEL` in its environment.
 
+**Slot order (every model call, every flow3 process on the machine).** Who tries a free slot next is
+ordered across processes:
+
+- `$FLOW3_PRIORITY` is read at call time: `urgent`, `high`, `normal` or `low`. Unset, empty or unknown
+  means `normal`, so with nobody setting it the order is arrival order. Tower sets it from a ticket's
+  priority; a terminal-launched run can set it too.
+- While a call waits for a slot, its process is listed in `flow_home()/slots/waiters/<pid>.json`
+  (`{"priority", "arrival", "slots"}`; `slots` is that process's `$FLOW3_SLOTS`). Threads of one process
+  share one record and are not ordered among themselves; they still respect the slot cap.
+- A waiter tries only the slots that no live waiter outranking it could use: it is outranked by a more
+  urgent waiter, or an equally urgent one that arrived earlier. An outranking waiter reserves slots
+  `0..slots-1` (all of them if its record has no `slots`), so a process limited to one slot does not hold
+  back other processes from the slots it cannot use.
+- Aging: a waiter's rank improves by one for every 120 s it has waited (`runner._AGING_SECS`), never past
+  `urgent`, so lower priorities are delayed, never starved.
+- Stale rule: a waiter refreshes its record's mtime on every poll. A record untouched for 30 s
+  (`runner._WAITER_STALE_SECS`), or whose pid is not alive, is ignored and removed. An unreadable record
+  blocks no one.
+- Fail open: if the record cannot be written (full disk, unwritable directory), the call waits unordered,
+  as before priorities existed; it never raises. A running call's slot lock is never broken or signalled.
+- This is separate from the check queue (`scripts/workflow/check_queue.py`, "waiters" in the check-queue
+  docs): that queue admits a repo's check runs by ticket files; this one only orders who tries a
+  machine-wide model-slot lock next.
+
 ## heal.py
 
 ```python
-class Shortfall(Exception):                       # an implementer or fixer did not finish (unit-shortfall)
+class Shortfall(Exception):                       # a writing call ran out of turns (unit-shortfall)
     result: CallResult
+def ran_out_of_turns(result: CallResult) -> bool  # True when the call hit its turn cap, not a crash or a limit
+def in_head(wt: Path, path: str) -> bool        # True when `path` is in the committed tree HEAD (uncommitted = False)
+def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[str], List[str], bool]
+    # (present, missing, concrete), judged on committed HEAD against `since` (the commit the unit started from).
+    # Uncommitted worktree files count as missing. `concrete` is True when `allowed` names plain files (no
+    # directory prefix or glob). Then a path is `present` only when it is in HEAD AND changed by the commits
+    # from `since` to HEAD, so an existing file this unit never edited is `missing`; `missing` is every other
+    # allowed path. Otherwise (directories, globs, or no list) `present` is the changed paths matching `allowed`
+    # and `missing` is [] because it cannot be enumerated.
+def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequence[str], message: str,
+               done_when: Optional[Callable[[], bool]] = None) -> CallResult
+    # writing call with the path rule and commit. A turn-cap stop that committed in-bounds work continues on
+    # the same model (up to SHORTFALL_CONTINUATIONS, within hard_usd). Escalates to the stronger model at most
+    # once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on
+    # that model. `blocked` is never retried. A turn-cap stop with progress whose continuations are used up
+    # stops `unit-shortfall` without escalating. `done_when` is called only after a turn-cap stop and only
+    # after that attempt's partial work is committed. It must judge HEAD (not the working tree) and must not
+    # raise. A directory or glob unit never satisfies it. When it is true the call returns for the stage to
+    # verify. See PROGRESS decision 60.
+    # UnitUnfinished.remaining: the model's remaining, else the missing allowed files as of committed HEAD; for
+    # a directory or glob list, one line saying the paths cannot be enumerated (never an empty list).
 def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]   # None when the call is good
 def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure
 def call(ctx: Ctx, spec: CallSpec) -> CallResult  # healed; raises FlowStop, or Shortfall
@@ -322,8 +398,9 @@ Every stage is `run(ctx: Ctx) -> StageResult` in `scripts/flow3/steps/<stage>.py
 `merge`). Rules every stage follows:
 
 - **Model calls** go through `heal.call(ctx, spec)` (read-only) or
-  `heal.write_call(ctx, spec, allowed, protected, message)` (edits files; reverts out-of-bounds paths,
-  keeps partial work, escalates once, commits). Never `runner.run` directly, never `subprocess` to
+  `heal.write_call(ctx, spec, allowed, protected, message, done_when=None)` (edits files; reverts
+  out-of-bounds paths, keeps partial work, continues on a turn-cap stop that made progress, escalates
+  once otherwise, stops verifying when `done_when()` is true, commits; see PROGRESS decision 60). Never `runner.run` directly, never `subprocess` to
   `claude`. Parallel read-only calls use a `ThreadPoolExecutor` (max 6); writing calls are sequential.
 - **Checks** go through `heal.check(ctx, mode, fixer, raise_on_fail)`; base syncing through
   `heal.sync_base(ctx)`. Git through `gitops`. The PR and issue through `ctx.provider`.
@@ -354,7 +431,7 @@ Stage data (state.json `data.<stage>`), the cross-stage contract:
 | `data.worktree` | worktree | `{"base_sha": <sha the branch was cut from>, "installed": bool, "base_check": "passed"}` |
 | `data.plan` | plan | `{"phase": "done", "plan": <schemas._PLAN object>, "experts": [names], "session": <synthesis session id>, "audit": {...}}` |
 | top-level `protected` | spec_tests | list of spec test paths (in addition to `cfg.protected_paths`) |
-| `data.spec_tests` | spec_tests | `{"files": [paths], "commit": sha or null, "skipped": reason or ""}` |
+| `data.spec_tests` | spec_tests | `{"files": [paths], "commit": sha or null, "skipped": reason or "", "done": {<file>: {"confirmed": bool, "summary": str (optional)}}}`. One test_author call per spec test file. A spec row with no test_file goes to the first per-file author call only, so it is written once. `done[f].confirmed` is true when neither the author call nor the confirm call ended at the turn cap; false when the confirm call itself hit the turn cap, even if the file is present (a self-reported `partial` skips the confirm call and is recorded true). The record gets an `Unconfirmed` row, and a `spec-tests-unconfirmed` event is emitted. While in progress the stage also keeps `start_head`, `rounds`, `phase`, `file` and `session` (the parked question round). Old-format parked state (`phase: waiting` with no `file`) is migrated to the first file not yet done. |
 | `data.implement` | implement | `{"done_units": [ids], "test_edits": [{"file","verdict","reason","applied": bool}], "judgements": [...], "phase": ...}` |
 | `data.review` | review | `{"rounds": [{"round": n, "from": sha, "to": sha, "findings": [finding + "status"], "triage": <schemas.TRIAGE object>, "measurements": [{"finding_id","command","exit_code","output","ran": bool}], "gut_check": str}], "phase": ...}`; a finding's `status` is one of `confirmed`, `refuted`, `needs_measurement` |
 | `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha}]}` |

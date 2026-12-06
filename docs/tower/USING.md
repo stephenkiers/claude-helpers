@@ -1,0 +1,216 @@
+# Using Tower
+
+Tower is a local control panel for flow3. It watches every flow3 ticket in the repos you give it,
+lists what needs a human in one place, and drives flow3 for you: it launches queued tickets,
+forwards your answers, and runs merge, stop and resume commands. It is a proof of concept; read
+[REPORT.md](REPORT.md) before trusting it with real flows.
+
+Tower never writes flow3's state itself. It reads `$FLOW3_HOME` (default `~/.claude/flow3`) and
+changes things only by running `python3 -m scripts.flow3 ...` commands. Its own state lives in
+`$TOWER_HOME` (default `~/.claude/tower`).
+
+Tower sits beside flow3's fleet and global inbox; it does not replace them. It launches each ticket
+with `flow3 run --detach`, not `fleet start`, so a Tower ticket gets no fleet supervisor retry (a
+`limit` or `merge-contended` stop waits for you) and no epic answer reuse between tickets. Do not run
+the same issue under both a fleet and Tower.
+
+## Start it
+
+One command, from the claude-helpers checkout:
+
+```sh
+just tower --repo alpha --repo-root ~/Repositories/alpha/worktrees/main   # first time
+just tower                                                               # later: same repos again
+```
+
+`just tower` runs `npm ci` if `tower-web/node_modules` is missing and rebuilds `tower-web/dist/` if any
+web source is newer than the last build, then runs `python3 -m scripts.tower up` with your arguments
+(`--live`, `--port N` and the rest pass through). The steps it automates:
+
+1. Build the web app once (and after every change to `tower-web/`):
+
+   Node 24.19.0 or later is required (`engines` in `tower-web/package.json`).
+
+   ```sh
+   cd tower-web
+   npm ci          # first time only; never symlink node_modules from another worktree
+   npm run build   # writes tower-web/dist/, which the Python server serves
+   ```
+
+2. Start the server and one orchestrator per repo, from the claude-helpers checkout:
+
+   ```sh
+   python3 -m scripts.tower up --repo alpha --repo-root ~/Repositories/alpha/worktrees/main
+   ```
+
+   Pass `--repo NAME --repo-root PATH` once per repo. The name must match the repo name flow3 uses
+   in `$FLOW3_HOME`. Tower remembers each repo's root in `$TOWER_HOME/<repo>/control.json`, so the
+   next `python3 -m scripts.tower up` with no `--repo` starts the same repos again.
+
+   Other options: `--port N` (default 8787), `--live` (see below), `--poll-secs S` (default 5).
+
+3. Open the address it prints, `http://127.0.0.1:8787/#<token>` (`#token=<token>` works too). The
+   page keeps the token for the browser tab and removes it from the address bar. `python3 -m scripts.tower token` prints the token again.
+
+Stop it with Ctrl-C. Only one Tower may drive a repo at once: a second `up` for the same repo
+fails with one line naming the lock.
+
+## Dry run (the default)
+
+Without `--live`, Tower runs in **dry run**. It reads flows, builds the needs-you list, and accepts
+your commands, but the flow3 gateway only records the command it would have run; no flow3 process
+starts and no flow in `$FLOW3_HOME` changes (the ticket registry still records the tickets you add,
+and the start-up migration does not run). The page shows a dry-run banner. Use dry run to check
+that Tower sees your flows correctly before you let it act.
+
+With `--live`, every command you give runs the real flow3 command, and queued tickets are launched
+as slots free up.
+
+## Add a ticket
+
+```sh
+python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority high --after 40,41
+```
+
+`--priority` is `urgent`, `high`, `normal` (default) or `low`. `--after` lists issues that must
+merge first. `--epic` tags the ticket with an epic name: a label for filtering the board, nothing
+more. It is not a flow3 epic (`docs/v3/EPIC.md`); it starts no fleet and shares no answers between
+tickets. The command is queued in
+`$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
+`python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
+`python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
+
+Adding an issue that a `/flow3 run` started depends on its flow directory. If the flow is still live,
+Tower adopts the row, records its priority, epic and `--after` list, and leaves the running flow alone;
+no second launch is queued. If the flow is done, the add is refused (`issue N is already done`). If
+there is no flow directory (the run was abandoned), the row is replaced with a fresh Tower queued row.
+Adding an issue Tower already recorded is refused.
+
+A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
+`launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
+three failed attempts it stays `launch_failed` until a `requeue` command (`POST /api/command` with
+kind `requeue` and the issue) resets it to queued.
+
+## Upgrading
+
+The first live (`--live`) orchestrator start imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` into `$FLOW3_HOME/<repo>/tickets.json` and renames the legacy file to `tickets.json.migrated` (or `tickets.json.migrated.1` and so on, never overwriting an earlier one). A dry-run start does not migrate. A legacy row for an issue flow3 already recorded is merged into that row; malformed legacy rows are skipped and logged. A rollback means renaming it back. Rows are recorded under Tower's repo key; a `/flow3 run` from a terminal with a different repo name (the last part of the origin URL) writes to a different registry. That mismatch is known and not fixed here.
+
+## Commands and their outcome
+
+Every button in the page, and `tower add`, queues a command for one repo's orchestrator. The page
+refuses a command (HTTP 409) when no orchestrator is running for that repo, so nothing waits on a repo
+nobody is driving. `tower add` is the exception: it queues with no time limit and waits for the next
+`up`.
+
+The orchestrator claims each command before acting on it (`commands-running/`), so a crash
+mid-command is finished as an error on the next start, never replayed. Each command ends in one
+status: `ok`, `error`, `dry_run`, `expired` (no orchestrator claimed it within ten minutes) or
+`rejected` (unreadable or invalid; moved to `commands-rejected/`, never acted on). The page shows
+each command's status, and `GET /api/command?repo=&id=` returns it. A flow3 call that times out is
+reported as an error that says flow3 may still be working, so check the flow before retrying.
+
+The snapshot carries each repo's orchestrator liveness and its last tick error. A tick that raises
+is logged and recorded, and the orchestrator keeps going.
+
+## Running it unattended
+
+`docs/tower/overnight-settings.json` is the Claude Code settings file used for the unattended
+build. Its `deny` rules are advisory: they match command prefixes, and forms such as
+`git -C . push`, `env python3 ...` or a script written and then run get around them. The real
+control is the sandbox (`allowUnsandboxedCommands: false`). Do not reuse the file without the
+sandbox, and do not read its deny list as a guarantee.
+
+## Manage orchestrators
+
+The gear at the start of the top bar opens `/orchestrators`, one card per repo side by side (the row
+scrolls sideways). Each card shows whether the orchestrator is running, stopped or errored, its last
+tick and last error, whether launches are paused, and how many live flows and open commands it has.
+From the card you start and stop it, pause and resume launches, show or hide the repo, edit its
+checkout path (`POST /api/repo`, which writes `repo_root` into `control.json` and starts nothing),
+and pick a colour from the 8-colour palette or clear it (writes through `POST /api/view`, not `POST /api/repo`).
+A path that no longer exists is flagged. The path can't be edited while the orchestrator runs, because
+the running orchestrator keeps the old path in memory: stop it first. **Add repo** registers a repo by
+name and path, even one flow3 has never run. When this Tower was started without start/stop support,
+the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
+actions (hide/show, pause/resume, start/stop once the path is known) and an **Open orchestrator** link
+to that repo's card. Hide is the only way to remove a repo for now.
+
+## The tabs
+
+- **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
+  epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
+  (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
+  Select this option) and similar decisions. Recommended is marked but never pre-selected; Select this option
+  answers in one click. A Re-sort button appears when the order changes. Re-sort orders by priority, then
+  merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
+  writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
+  when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
+  the top hide a repo's items, except urgent ones.
+- **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
+  merge gate, done, stopped), one card per ticket, with the time in its current state counting
+  live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
+  Pause a repo from its chip: that stops new launches but leaves running flows alone.
+- **Flow detail.** Opening a Board card shows a side drawer (also a page at
+  `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
+  state, total time, cost), a per-stage strip with duration, cost and review rounds, the journal
+  newest first, open and answered questions, checks with a viewable log and the check-queue wait,
+  heals and stops (with the resume command), model calls grouped by stage (collapsed), and the
+  worktree, branch, PR and head commit with copy buttons. Times read relative; hover for the
+  exact time. It reads `GET /api/flow?repo=&flow=` and `GET /api/flow-log?repo=&flow=&name=`,
+  both read-only: neither creates anything under `FLOW3_HOME`, and a log is served only from that
+  flow's own `checks/` directory (last 256 KB; any other name is refused). Limits: events carry
+  no check duration, so it is estimated from the previous event and shown with a `~`; the issue
+  link is derived from the PR URL, so a flow with no PR yet shows no link.
+- **Test lineup.** A strip above the Board columns showing the per-repo check queue: running checks
+  first, then waiting checks in the order they will be granted (a merge-gate check, badged `gate`,
+  goes ahead of older normal ones). Each row gives the position, the flow it belongs to (`#issue title`,
+  linking to the flow page) or else the check label and worktree folder, and how long it has waited
+  or run. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
+  or `Tests: waiting, 2nd in line (behind #670)`. It reads `GET /api/check-queue` every 5 seconds,
+  which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
+  when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
+  The answer is cached for about 2 seconds, is separate from `/api/snapshot`, and never includes a
+  pid. Tower writes nothing to the queue; `status` itself removes tickets of dead processes, which is
+  the queue's own housekeeping. Hiding a repo chip hides its checks too; a check with no matching
+  flow is hidden when its `<owner>.<name>` key ends in a hidden repo's name.
+- **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
+  rate per kind of question.
+- **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Each visit
+  measures again (with `du`), and the last result is kept in `disk-cache.json`.
+
+The page can notify you when a new item needs you, if the browser allows notifications.
+
+## Develop the web app against the Python server
+
+Run the Python server as above (dry run is fine), then in another terminal:
+
+```sh
+cd tower-web
+npm run dev
+```
+
+Open `http://127.0.0.1:5173/#<token>`, using the token from `python3 -m scripts.tower token`.
+Vite serves the page with hot reload and forwards `/api` to `127.0.0.1:8787`. The proxy rewrites
+the Host and Origin headers so the server's loopback checks pass. The token check still applies, and
+it is what protects the API in dev mode. If you run the server on another port, change the proxy target in
+`tower-web/vite.config.ts`.
+
+Checks: `just web-check` at the repo root runs `npm run check` in `tower-web/` (lint, typecheck,
+tests, build), and skips with a message when `tower-web/node_modules` is absent. `just check-minimum`
+runs the Python side and also runs `web-check` when `tower-web/` differs from the merge base with
+`origin/main`. `just check` (the full gate) does not run the web check.
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `$TOWER_HOME/token` | the API token (mode 0600) |
+| `$TOWER_HOME/view.json` | which repos are shown |
+| `$FLOW3_HOME/<repo>/tickets.json` | the shared ticket registry (Tower and flow3 rows, priorities); flow3 owns it |
+| `$TOWER_HOME/<repo>/tickets.json.migrated` | the pre-#675 Tower ticket file, renamed after import |
+| `$TOWER_HOME/<repo>/events.jsonl` | the timeline |
+| `$TOWER_HOME/<repo>/commands/`, `commands-running/`, `commands-done/`, `commands-rejected/` | queued, claimed, finished and refused commands |
+| `$TOWER_HOME/<repo>/receipts/` | what each reply, answer, resume and merge did |
+| `$TOWER_HOME/<repo>/control.json` | paused flag and repo root |
+| `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
+| `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error |

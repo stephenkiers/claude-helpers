@@ -1,0 +1,701 @@
+"""Tower's loopback API server: token, Host/Origin checks, snapshot and command endpoints, static files.
+
+The request logic lives in ``TowerApp.handle(method, raw_path, headers, body)``, a pure-ish function that
+returns ``(status, headers, body)`` and needs no socket. ``_Handler`` is a thin ``http.server`` adapter
+over it and ``make_server`` binds 127.0.0.1 and wires the two together.
+
+Writes: the API writes only ``<repo>/commands/*.json`` (through ``commands.submit``), ``view.json``,
+the ``token`` file, and whatever ``disk.report`` caches. It never writes under FLOW3_HOME.
+
+Commands are accepted only while a live orchestrator holds the repo (409 otherwise), and
+``GET /api/command`` reports one command's lifecycle status. Paths outside /api and /assets that look like
+app routes (no dot in the last segment) get index.html, so a reload on a client route works.
+"""
+from __future__ import annotations
+
+import glob
+import hmac
+import json
+import os
+import re
+import logging
+import secrets
+import subprocess
+import threading
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from urllib.parse import parse_qs, urlsplit
+
+from . import colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets, timeline
+from .paths import repo_dir, tower_home
+from .store import atomic_write_json, read_json
+from .supervisor import SupervisorError
+from .util import exc_line, one_line
+from scripts.workflow.repo_identity import config_home
+
+log = logging.getLogger("tower")
+
+Response = Tuple[int, Dict[str, str], bytes]
+PathArg = Union[str, "os.PathLike[str]", None]
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_DIST = REPO_ROOT / "tower-web" / "dist"
+MAX_BODY = 1 << 20  # 1 MiB
+# A served asset name: no '/', no backslash, no '%', no leading dot, no '..'.
+_ASSET_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*$")
+_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,128}$")
+_TYPES = {
+    ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8",
+    ".json": "application/json", ".map": "application/json", ".svg": "image/svg+xml",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".ico": "image/x-icon", ".webp": "image/webp", ".woff": "font/woff", ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
+MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-web, then reload."
+ENRICH_LIMIT = 3  # Enrichment (similar decisions, merge-gate head) is capped at the first 3 entries; also needs.queue's top.
+# Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
+
+
+class ApiError(Exception):
+    """An API failure with its HTTP status and a one-line message."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _one_line(text: str) -> str:
+    return one_line(text)
+
+
+def _json_response(status: int, data: Any) -> Response:
+    body = json.dumps(data).encode("utf-8")
+    return status, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff"}, body
+
+
+def _error(status: int, message: str) -> Response:
+    return _json_response(status, {"error": _one_line(message)})
+
+
+def _not_found_page() -> Response:
+    return _error(404, "not found")
+
+
+def _read_token(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
+def ensure_token(home: Path) -> str:
+    """Return the token in ``home/token``, creating it (mode 0600) on first use.
+
+    Two processes starting at once agree on one token: the new token is published with ``os.link``,
+    which fails if the file already exists, and the loser reads the winner's token.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / "token"
+    existing = _read_token(path)
+    if existing:
+        os.chmod(path, 0o600)
+        return existing
+    token = secrets.token_urlsafe(32)
+    tmp = home / (".token.%d.%s.tmp" % (os.getpid(), secrets.token_hex(4)))
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.write(fd, (token + "\n").encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.chmod(tmp, 0o600)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            winner = _read_token(path)
+            if winner:
+                return winner
+            os.replace(tmp, path)  # an empty token file: take it over
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+    return token
+
+
+def list_assets(dist: Path) -> Dict[str, Path]:
+    """The regular files directly in ``dist/assets`` whose names pass the strict pattern, by name."""
+    out: Dict[str, Path] = {}
+    try:
+        children = list((dist / "assets").iterdir())
+    except OSError:
+        return out
+    for child in children:
+        name = child.name
+        if _ASSET_RE.match(name) and ".." not in name and child.is_file() and not child.is_symlink():
+            out[name] = child
+    return out
+
+
+class TowerApp:
+    """Socket-free request handling. ``port`` must be the bound port (Host/Origin checks use it)."""
+
+    def __init__(self, port: int, dist_dir: PathArg = None, home: PathArg = None) -> None:
+        self.port = int(port)
+        self.home = Path(home) if home is not None else tower_home()
+        self.token = ensure_token(self.home)
+        self.dist = Path(dist_dir) if dist_dir is not None else DEFAULT_DIST
+        index = self.dist / "index.html"
+        self.index: Optional[Path] = index if index.is_file() else None
+        self.assets = list_assets(self.dist)
+        self._view_lock = threading.Lock()
+        self._control_lock = threading.Lock()
+        # Set by `up` (cli.py): True unless --live. The page shows a DRY RUN banner when true.
+        self.dry_run = True
+        # Set by `up`: starts and stops orchestrators from the page. None means the page can only read.
+        self.supervisor: Any = None
+        self._lineup = lineup.Lineup()
+
+    # ---- checks -------------------------------------------------------------------------------
+    def _allowed_hosts(self) -> Tuple[str, str]:
+        return ("127.0.0.1:%d" % self.port, "localhost:%d" % self.port)
+
+    def _check_host_origin(self, headers: Mapping[str, str]) -> None:
+        if headers.get("host", "") not in self._allowed_hosts():
+            raise ApiError(403, "Host not allowed")
+        origin = headers.get("origin")
+        if origin is not None and origin not in tuple("http://" + h for h in self._allowed_hosts()):
+            raise ApiError(403, "Origin not allowed")
+
+    def _check_token(self, headers: Mapping[str, str]) -> None:
+        given = headers.get("x-tower-token", "")
+        if not given or not hmac.compare_digest(given.encode("utf-8"), self.token.encode("utf-8")):
+            raise ApiError(401, "missing or wrong X-Tower-Token")
+
+    def known_repos(self) -> List[str]:
+        names = set(reader.repos())
+        try:
+            for child in self.home.iterdir():
+                if child.is_dir() and self._valid_name(child.name) and (child / "control.json").is_file():
+                    names.add(child.name)
+        except OSError:
+            pass
+        return sorted(n for n in names if self._valid_name(n))
+
+    @staticmethod
+    def _valid_name(name: str) -> bool:
+        try:
+            repo_dir(name)
+        except ValueError:
+            return False
+        return not name.startswith(".")
+
+    def _repo(self, value: Any) -> str:
+        if not isinstance(value, str) or not self._valid_name(value):
+            raise ApiError(400, "invalid repo")
+        if value not in reader.repos() and not (self.home / value).is_dir():
+            raise ApiError(400, "unknown repo: %s" % value)
+        return value
+
+    # ---- entry point --------------------------------------------------------------------------
+    def handle(self, method: str, raw_path: str, headers: Mapping[str, str], body: bytes = b"") -> Response:
+        """Answer one request. ``headers`` may use any case. Never raises."""
+        hdrs = {str(k).lower(): str(v) for k, v in headers.items()}
+        parts = urlsplit(raw_path)
+        path = parts.path
+        try:
+            if path == "/api" or path.startswith("/api/"):
+                self._check_host_origin(hdrs)
+                self._check_token(hdrs)
+                return self._api(method.upper(), path, parse_qs(parts.query, keep_blank_values=True), body)
+            # urlsplit reads "//x/y" as netloc "x"; route static requests on the raw path instead.
+            return self._static(method.upper(), raw_path.split("?", 1)[0].split("#", 1)[0])
+        except ApiError as exc:
+            return _error(exc.status, exc.message)
+        except Exception as exc:  # one bad request must not kill the server
+            return _error(500, "internal error: %s" % type(exc).__name__)
+
+    # ---- static -------------------------------------------------------------------------------
+    def _static(self, method: str, path: str) -> Response:
+        if method not in ("GET", "HEAD"):
+            return _not_found_page()
+        if path == "/" or self._is_app_route(path):
+            if self.index is None:
+                return 503, {"Content-Type": "text/plain; charset=utf-8"}, MISSING_DIST_PAGE
+            try:
+                data = self.index.read_bytes()
+            except OSError:
+                return _not_found_page()
+            return 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}, data
+        prefix = "/assets/"
+        if path.startswith(prefix):
+            name = path[len(prefix):]
+            file = self.assets.get(name) if _ASSET_RE.match(name) else None
+            if file is not None:
+                try:
+                    data = file.read_bytes()
+                except OSError:
+                    return _not_found_page()
+                ctype = _TYPES.get(file.suffix.lower(), "application/octet-stream")
+                return 200, {"Content-Type": ctype, "X-Content-Type-Options": "nosniff"}, data
+        return _not_found_page()
+
+    @staticmethod
+    def _is_app_route(path: str) -> bool:
+        """A client-side route (served index.html): not /api or /assets, and no dot in the last segment."""
+        if path.startswith("/assets/") or path == "/assets" or not path.startswith("/"):
+            return False
+        if "%" in path or "\\" in path or "//" in path:
+            return False
+        segments = path.strip("/").split("/")
+        if any(seg.startswith(".") for seg in segments):  # dotfiles, ".", ".."
+            return False
+        return "." not in segments[-1]
+
+    # ---- api ----------------------------------------------------------------------------------
+    def _api(self, method: str, path: str, query: Dict[str, List[str]], body: bytes) -> Response:
+        gets: Dict[str, Callable[[Dict[str, List[str]]], Any]] = {
+            "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
+            "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
+            "/api/check-queue": self._check_queue, "/api/command": self._command_status}
+        posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {"/api/command": self._command, "/api/view": self._view,
+                                                      "/api/orchestrator": self._orchestrator,
+                                                      "/api/repo": self._register_repo}
+        if method == "GET" and path in gets:
+            return _json_response(200, gets[path](query))
+        if method == "POST" and path in posts:
+            return _json_response(200, posts[path](self._body(body)))
+        if path in gets:
+            raise ApiError(405, "use GET")
+        if path in posts:
+            raise ApiError(405, "use POST")
+        raise ApiError(404, "no such endpoint")
+
+    @staticmethod
+    def _body(body: bytes) -> Dict[str, Any]:
+        if len(body) > MAX_BODY:
+            raise ApiError(400, "body too large")
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ApiError(400, "body is not JSON") from None
+        if not isinstance(data, dict):
+            raise ApiError(400, "body must be a JSON object")
+        return data
+
+    @staticmethod
+    def _param(query: Dict[str, List[str]], name: str) -> str:
+        values = query.get(name) or []
+        if len(values) != 1 or not values[0]:
+            raise ApiError(400, "missing parameter: %s" % name)
+        return values[0]
+
+    def _view_doc(self) -> Dict[str, Any]:
+        try:
+            doc = read_json(self.home / "view.json", None)
+        except OSError:
+            doc = None
+        if not isinstance(doc, dict) or not isinstance(doc.get("repos"), dict):
+            return {"repos": {}}
+        return doc
+
+    def snapshot(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        repos = self.known_repos()
+        view = self._view_doc()
+        snaps: Dict[str, Dict[str, Any]] = {}
+        ticket_rows: Dict[str, List[Dict[str, Any]]] = {}
+        flows: Dict[str, List[Dict[str, Any]]] = {}
+        by_status: Dict[str, int] = {}
+        repo_errors: Dict[str, str] = {}
+        for repo in repos:
+            try:  # one repo's bad state must not take the whole board down
+                snap = reader.snapshot(repo)
+                rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+                by_issue = {t.get("issue"): t for t in rows}
+                out_rows = []
+                for flow in snap.get("flows") or []:
+                    row = dict(flow)
+                    row["worktree"] = reader.worktree_path(row)
+                    ticket = by_issue.get(row.get("issue")) or {}
+                    row["priority"] = ticket.get("priority") or "normal"
+                    row["epic"] = ticket.get("epic")
+                    row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
+                    row["stale"] = bool(timeline.is_stale(row, now, None))
+                    out_rows.append(row)
+            except Exception as exc:
+                log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))
+                repo_errors[repo] = exc_line(exc)
+                snaps[repo], ticket_rows[repo], flows[repo] = {"repo": repo, "flows": []}, [], []
+                continue
+            snaps[repo], ticket_rows[repo], flows[repo] = snap, rows, out_rows
+            for row in out_rows:
+                status = str(row.get("status") or "")
+                by_status[status] = by_status.get(status, 0) + 1
+        queue = needs.queue(snaps, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
+        heads: Dict[Tuple[str, str], Optional[str]] = {}
+        for index, entry in enumerate(queue.get("entries") or []):
+            repo = entry.get("repo")
+            if index < ENRICH_LIMIT:
+                entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
+                                  for card in entry.get("cards") or [] if isinstance(card, dict)]
+                if entry.get("kind") == "merge_gate":
+                    entry["head"] = self._head_of(str(repo), entry.get("flow"), flows, heads)
+                entry["enriched"] = True
+            else:
+                entry["cards"] = [dict(card, similar=[]) for card in entry.get("cards") or [] if isinstance(card, dict)]
+                entry["enriched"] = False
+        rest = queue.get("rest") or {}
+        counts = {
+            "flows": sum(len(v) for v in flows.values()),
+            "by_status": by_status,
+            "needs_top": len(queue.get("top") or []),
+            "needs_rest": sum(n for kinds in rest.values() for n in kinds.values()),
+            "stale": sum(1 for rs in flows.values() for r in rs if r.get("stale")),
+        }
+        paused: Dict[str, bool] = {}
+        orchestrators: Dict[str, Dict[str, Any]] = {}
+        recent: Dict[str, List[Dict[str, Any]]] = {}
+        for repo in repos:
+            try:
+                control = read_json(self.home / repo / "control.json", default={})
+            except OSError:
+                control = {}
+            paused[repo] = bool(control.get("paused")) if isinstance(control, dict) else False
+            root = control.get("repo_root") if isinstance(control, dict) else None
+            orchestrators[repo] = dict(orchestrator.liveness(repo),
+                                       repo_root=root,
+                                       root_exists=Path(root).is_dir() if isinstance(root, str) and root else None,
+                                       suggested_root=self._suggest_root(repo),
+                                       controllable=self.supervisor is not None)
+            try:
+                recent[repo] = commands.recent(repo, 20)
+            except Exception as exc:
+                repo_errors.setdefault(repo, exc_line(exc))
+                recent[repo] = []
+        # R6: strip unknown colours from view copy, do not write
+        view_copy: Dict[str, Any] = dict(view)
+        view_copy["repos"] = {}
+        for repo, entry in view.get("repos", {}).items():
+            if isinstance(entry, dict) and "color" in entry:
+                valid = colors.valid_color(entry.get("color"))
+                if valid is None:
+                    entry_copy = dict(entry)
+                    entry_copy.pop("color")
+                    view_copy["repos"][repo] = entry_copy
+                else:
+                    view_copy["repos"][repo] = dict(entry)
+            else:
+                view_copy["repos"][repo] = dict(entry) if isinstance(entry, dict) else entry
+        # Compute repo_meta
+        try:
+            cfg_home = config_home()
+        except Exception as exc:  # issue links fail closed (plain #N), but say why
+            log.warning("tower: config home for issue links failed: %s", exc_line(exc))
+            cfg_home = None
+        repo_meta = {}
+        for repo in repos:
+            view_entry = view_copy.get("repos", {}).get(repo)
+            view_color = view_entry.get("color") if isinstance(view_entry, dict) else None
+            repo_meta[repo] = {
+                "color": colors.valid_color(view_color),
+                "issue_url_base": issue_links.issue_url_base(repo, cfg_home),
+            }
+        return {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
+                "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
+                "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
+                "repo_meta": repo_meta}
+
+    @staticmethod
+    def _head_of(repo: str, flow_name: Any, flows: Dict[str, List[Dict[str, Any]]],
+                 cache: Dict[Tuple[str, str], Optional[str]]) -> Optional[str]:
+        """The HEAD commit of a merge-gate flow's worktree, sent back with a merge decision (or None)."""
+        name = str(flow_name or "")
+        if (repo, name) in cache:
+            return cache[(repo, name)]
+        head: Optional[str] = None
+        row = next((r for r in flows.get(repo) or [] if r.get("name") == name), None)
+        wt = row.get("worktree") if row else None
+        if isinstance(wt, str) and wt:
+            try:
+                proc = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                      timeout=5, check=False)
+                out = proc.stdout.strip()
+                head = out if proc.returncode == 0 and re.match(r"^[0-9a-f]{7,64}$", out) else None
+            except (OSError, subprocess.TimeoutExpired):
+                head = None
+        cache[(repo, name)] = head
+        return head
+
+    def _check_queue(self, _query: Dict[str, List[str]]) -> Any:
+        """The live check queue as a list of tickets (running first, then waiting), joined to flows. Read-only."""
+        return self._lineup.get(self.known_repos())
+
+    def _precedents(self, query: Dict[str, List[str]]) -> Any:
+        return precedents.load(self._repo(self._param(query, "repo")))
+
+    def _timeline(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        return timeline.history(repo, self._param(query, "flow"))
+
+    def _flow(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        name = self._param(query, "flow")
+        try:
+            detail = reader.flow_detail(repo, name)
+        except reader.FlowDetailError as exc:
+            raise ApiError(exc.status, exc.message) from None
+        now = datetime.now(timezone.utc)
+        rows = [t for t in tickets.load(repo) if isinstance(t, dict) and t.get("issue") == detail["issue"]]
+        ticket = rows[0] if rows else {}
+        detail["priority"] = ticket.get("priority") or "normal"
+        detail["epic"] = ticket.get("epic")
+        detail["in_state_secs"] = round(timeline.in_state_secs(repo, detail, now), 1)
+        detail["head"] = self._head_of(repo, name, {repo: [detail]}, {})
+        return detail
+
+    def _flow_log(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        try:
+            return reader.flow_check_log(repo, self._param(query, "flow"), self._param(query, "name"))
+        except reader.FlowDetailError as exc:
+            raise ApiError(exc.status, exc.message) from None
+
+    def _receipt(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        rid = self._param(query, "id")
+        if not _ID_RE.match(rid):
+            raise ApiError(400, "invalid receipt id")
+        data = read_json(repo_dir(repo) / "receipts" / ("%s.json" % rid), None)
+        if data is None:
+            raise ApiError(404, "no such receipt")
+        return data
+
+    def _disk(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        return disk.report(repo, reader.snapshot(repo).get("flows") or [])
+
+    def _command_status(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        cid = self._param(query, "id")
+        if not _ID_RE.match(cid):
+            raise ApiError(400, "invalid command id")
+        rec = commands.status(repo, cid)
+        if rec is None:
+            raise ApiError(404, "no such command")
+        return rec
+
+    def _command(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        repo = self._repo(data.get("repo"))
+        kind: Any = data.get("kind")
+        payload: Any = data.get("payload")
+        try:
+            commands.validate(kind, payload)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        if not orchestrator.liveness(repo)["alive"]:
+            raise ApiError(409, "no orchestrator running for %s" % repo)
+        try:
+            cid = commands.submit(repo, kind, payload)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {"id": cid}
+
+    @staticmethod
+    def _suggest_root(repo: str) -> Optional[str]:
+        """A checkout that probably belongs to ``repo``; the first directory found, in this order.
+
+        ~/Repositories/<repo>/worktrees/main, ~/Repositories/<repo>-co/<repo>/worktrees/main,
+        ~/Repositories/*/<repo>/worktrees/main (sorted, first match), then ~/Repositories/<repo>.
+        A worktrees/main checkout beats the bare directory, which is only the repo's container.
+        """
+        base = Path.home() / "Repositories"
+        cands: List[Path] = [base / repo / "worktrees" / "main", base / ("%s-co" % repo) / repo / "worktrees" / "main"]
+        try:
+            cands.extend(sorted(base.glob("*/%s/worktrees/main" % glob.escape(repo))))
+        except OSError:
+            pass
+        cands.append(base / repo)
+        for cand in cands:
+            if cand.is_dir():
+                return str(cand)
+        return None
+
+    def _register_repo(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Record a repo's checkout path in its control.json. Starts nothing; refused while it runs."""
+        repo = data.get("repo")
+        if not isinstance(repo, str) or not self._valid_name(repo):
+            raise ApiError(400, "invalid repo")
+        root = data.get("repo_root")
+        if not isinstance(root, str) or not root.strip():
+            raise ApiError(400, "repo_root must be a non-empty string")
+        root = os.path.expanduser(root.strip())
+        if not os.path.isabs(root):
+            raise ApiError(400, "repo_root must be an absolute path: %s" % _one_line(root))
+        if not os.path.isdir(root):
+            raise ApiError(400, "repo_root is not a directory: %s" % _one_line(root))
+        with self._control_lock:
+            if orchestrator.liveness(repo)["alive"]:
+                raise ApiError(409, "stop the orchestrator before changing its path")
+            path = self.home / repo / "control.json"
+            try:
+                current = read_json(path, default={})
+            except OSError:
+                current = {}
+            doc = dict(current) if isinstance(current, dict) else {}
+            doc["repo_root"] = root
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, doc)
+        return {"ok": True, "repo": repo, "repo_root": root}
+
+    def _orchestrator(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Start or stop one repo's orchestrator. A repo Tower has not seen needs ``repo_root`` once."""
+        if self.supervisor is None:
+            raise ApiError(409, "this Tower process cannot start or stop orchestrators")
+        repo = data.get("repo")
+        if not isinstance(repo, str) or not self._valid_name(repo):
+            raise ApiError(400, "invalid repo")
+        action = data.get("action")
+        if action not in ("start", "stop"):
+            raise ApiError(400, "action must be start or stop")
+        try:
+            if action == "stop":
+                self.supervisor.stop(repo)
+            else:
+                root = data.get("repo_root")
+                if root is not None and not isinstance(root, str):
+                    raise ApiError(400, "repo_root must be a string")
+                if not root:
+                    control = read_json(self.home / repo / "control.json", default={})
+                    root = control.get("repo_root") if isinstance(control, dict) else None
+                if not root:
+                    raise ApiError(400, "repo_root is needed the first time a repo is started")
+                self.supervisor.start(repo, root)
+        except SupervisorError as exc:
+            raise ApiError(409, str(exc)) from None
+        return {"ok": True}
+
+    def _view(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        repo = self._repo(data.get("repo"))
+        has_shown = "shown" in data
+        has_color = "color" in data
+        if not has_shown and not has_color:
+            raise ApiError(400, "shown or color is required")
+        if has_shown and not isinstance(data["shown"], bool):
+            raise ApiError(400, "shown must be a boolean")
+        if has_color:
+            color_value = data["color"]
+            if color_value is not None and colors.valid_color(color_value) is None:
+                raise ApiError(400, "color must be one of the palette names or null")
+        with self._view_lock:
+            doc = self._view_doc()
+            entry = dict(doc["repos"].get(repo)) if isinstance(doc["repos"].get(repo), dict) else {}
+            if has_shown:
+                entry["shown"] = data["shown"]
+            if has_color:
+                color_value = data["color"]
+                if color_value is None:
+                    entry.pop("color", None)
+                else:
+                    entry["color"] = color_value
+            doc["repos"][repo] = entry
+            atomic_write_json(self.home / "view.json", doc)
+        return {"ok": True, "view": doc}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """Thin adapter: read the request, call TowerApp.handle, write the response."""
+
+    server: "TowerServer"
+    protocol_version = "HTTP/1.1"
+
+    def _dispatch(self) -> None:
+        body = b""
+        length_raw = self.headers.get("Content-Length")
+        if length_raw:
+            try:
+                length = int(length_raw)
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                # The unread body would be parsed as the next request: drop the connection instead.
+                self.close_connection = True
+                status, hdrs, data = _error(400, "bad Content-Length")
+                self._send((status, dict(hdrs, Connection="close"), data))
+                return
+            body = self.rfile.read(length)
+        headers = {k: v for k, v in self.headers.items()}
+        self._send(self.server.app.handle(self.command, self._raw_target(), headers, body))
+
+    def _raw_target(self) -> str:
+        """The request target exactly as sent. Python 3.12+ ``parse_request`` collapses a leading ``//``
+        to ``/`` in ``self.path`` (gh-87389), which would turn ``//etc/passwd`` into the app route
+        ``/etc/passwd``; TowerApp refuses ``//`` paths itself, so it must see the original."""
+        words = str(getattr(self, "requestline", "")).split()
+        return words[1] if len(words) == 3 else self.path
+
+    def _send(self, resp: Response) -> None:
+        status, headers, body = resp
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _dispatch
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - base class signature
+        return
+
+
+class TowerServer(ThreadingHTTPServer):
+    daemon_threads = True
+    app: TowerApp
+    _saved_home: Optional[Tuple[bool, Optional[str]]] = None
+
+    def server_close(self) -> None:
+        super().server_close()
+        saved, self._saved_home = self._saved_home, None
+        if saved is not None:  # put back the TOWER_HOME make_server replaced
+            had, value = saved
+            if had and value is not None:
+                os.environ["TOWER_HOME"] = value
+            else:
+                os.environ.pop("TOWER_HOME", None)
+
+
+def make_server(port: int = 0, dist_dir: PathArg = None, home: PathArg = None) -> TowerServer:
+    """Bind 127.0.0.1:``port`` (0 = any free port) and return the server, not yet serving.
+
+    When ``home`` is given it is exported as TOWER_HOME so every Tower module agrees on it; the previous
+    value is restored by ``server_close``.
+    """
+    saved: Optional[Tuple[bool, Optional[str]]] = None
+    if home is not None:
+        saved = ("TOWER_HOME" in os.environ, os.environ.get("TOWER_HOME"))
+        os.environ["TOWER_HOME"] = str(home)
+    try:
+        srv = TowerServer(("127.0.0.1", int(port)), _Handler)
+    except BaseException:
+        if saved is not None:
+            if saved[0] and saved[1] is not None:
+                os.environ["TOWER_HOME"] = saved[1]
+            else:
+                os.environ.pop("TOWER_HOME", None)
+        raise
+    srv._saved_home = saved
+    try:
+        srv.app = TowerApp(int(srv.server_address[1]), dist_dir=dist_dir, home=home)
+    except BaseException:
+        srv.server_close()
+        raise
+    return srv

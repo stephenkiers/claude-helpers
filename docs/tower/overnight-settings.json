@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": ["Read", "Edit(*)", "Write(*)", "Bash", "Agent"],
+    "deny": [
+      "Bash(git push:*)",
+      "Bash(gh pr create:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh issue create:*)",
+      "Bash(gh issue comment:*)",
+      "Bash(python3 -m scripts.flow3 run:*)",
+      "Bash(python3 -m scripts.flow3 resume:*)",
+      "Bash(python3 -m scripts.flow3 reply:*)",
+      "Bash(python3 -m scripts.flow3 answer:*)",
+      "Bash(python3 -m scripts.flow3 merge:*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false
+  }
+}

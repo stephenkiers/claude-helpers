@@ -105,11 +105,11 @@ h = Harness("Flow v3 questions")
 # A fact question is answered by the scout and never reaches the human.
 ctx = make_ctx()
 script([{"role": "fact_scout", "label": "f1", "output": {"answers": [
-    {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1"}]}}])
+    {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "quote": "provider: local", "evidence": ".claude/flow.yaml line 1", "source": "repo"}]}}])
 auto, human = questions.resolve(ctx, "plan", [q("f1", "fact")])
 a = auto.get("f1")
 h.test_result("fact question is answered by the scout", a is not None and a.source == "fact" and a.option_id == "b"
-              and a.text == "Option B" and "README.md" in a.reason and human == [], repr(auto))
+              and a.text == "Option B" and "provider: local" in a.reason and human == [], repr(auto))
 h.test_result("fact answer: no batch, no resolver call, read-only tools, cwd is the repo",
               questions.open_batch(ctx.flow) is None and not (ctx.flow.path / "questions.json").exists()
               and invocations("resolver") == []
@@ -122,7 +122,7 @@ h.test_result("auto answer: decision file, decisions.jsonl row and journal line"
               and rows[0]["themes"] == ["reuse"] and rows[0]["flow"] == ctx.flow.name and rows[0]["issue"] == ctx.issue
               and (ctx.flow.path / "journal.md").read_text().count("Question f1") == 1)
 why = record.why(ctx.flow, "f1")
-h.test_result("record.why works for an auto answer", "Decided by: fact" in why and "README.md" in why, why)
+h.test_result("record.why works for an auto answer", "Decided by: fact" in why and "provider: local" in why, why)
 
 # ... even when the scout cannot decide.
 ctx = make_ctx()
@@ -133,11 +133,27 @@ h.test_result("fact the scout cannot decide goes to the human as a card, never a
               and [str(x.get("id")) for x in human] == ["f2"])
 
 # A worktree, when it exists, is the scout's cwd.
+# A repo answer whose quote is nowhere in the repo is the scout's word alone: the fact is not settled.
+ctx = make_ctx()
+script([{"role": "fact_scout", "label": "f1x", "output": {"answers": [
+    {"question_id": "f1x", "found": True, "option_id": "b", "answer": "B", "quote": "text the repo does not hold",
+     "evidence": "README.md line 1", "source": "repo"}]}}])
+auto, human = questions.resolve(ctx, "plan", [q("f1x", "fact")])
+h.test_result("a repo answer with a quote the repo does not hold is not settled as a fact",
+              "f1x" not in auto or auto["f1x"].source != "fact", repr((auto, human)))
+ctx = make_ctx()
+script([{"role": "fact_scout", "label": "f1y", "output": {"answers": [
+    {"question_id": "f1y", "found": True, "option_id": "b", "answer": "B", "source": "repo"}]}}])
+auto, human = questions.resolve(ctx, "plan", [q("f1y", "fact")])
+h.test_result("a repo answer with no quote and no evidence is not settled as a fact",
+              "f1y" not in auto or auto["f1y"].source != "fact", repr((auto, human)))
 ctx = make_ctx()
 wt = TMP / "a-worktree"
 wt.mkdir()
 ctx.flow.set("worktree", str(wt))
-script([{"role": "fact_scout", "output": {"answers": [{"question_id": "f3", "found": True, "answer": "free text"}]}}])
+(wt / "notes.txt").write_text("the worktree note\n")
+script([{"role": "fact_scout", "output": {"answers": [{"question_id": "f3", "found": True, "answer": "free text",
+                                                      "quote": "the worktree note", "source": "repo"}]}}])
 auto, _ = questions.resolve(ctx, "plan", [q("f3", "fact")])
 h.test_result("fact scout runs in the worktree; free-text finding", os.path.realpath(invocations("fact_scout")[0]["cwd"]) == os.path.realpath(str(wt))
               and auto["f3"].option_id == "" and auto["f3"].text == "free text" and auto["f3"].source == "fact")
@@ -226,7 +242,8 @@ h.test_result("no principles: no resolver call; detail assumed, architecture ask
 ctx = make_ctx()
 script([{"role": "resolver", "label": "m1", "output": verdict("m1", "decides", "P-x", "b")},
         {"role": "resolver", "label": "m2", "output": verdict("m2", "none")},
-        {"role": "fact_scout", "label": "m3", "output": {"answers": [{"question_id": "m3", "found": True, "option_id": "a", "answer": "A"}]}}])
+        {"role": "fact_scout", "label": "m3", "output": {"answers": [{"question_id": "m3", "found": True, "option_id": "a", "answer": "A",
+                                                                      "quote": "provider: local", "source": "repo"}]}}])
 auto, human = questions.resolve(ctx, "review", [q("m1", "detail"), q("m2", "behaviour"), q("m3", "fact")])
 batch = json.loads((ctx.flow.path / "questions.json").read_text())
 h.test_result("mixed batch: auto answers returned, human cards listed, batch carries both",
@@ -520,7 +537,7 @@ ctx = make_ctx(with_principles=False)
 script([{"role": "resolver", "label": "o3", "output": driver_verdict("o3", "tooling")},
         {"role": "resolver", "label": "o4", "output": driver_verdict("o4", "fact")},
         {"role": "fact_scout", "label": "o4", "output": {"answers": [
-            {"question_id": "o4", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1"}]}}])
+            {"question_id": "o4", "found": True, "option_id": "b", "answer": "B", "quote": "provider: local", "evidence": ".claude/flow.yaml line 1", "source": "repo"}]}}])
 auto, human = questions.resolve(ctx, "implement", [q("o3", "behaviour"), q("o4", "behaviour")], owner=OWNER)
 h.test_result("a tooling question gets the tooling rule; a checkable fact goes to the scout",
               auto["o3"].source == "driver" and "cannot run commands" in auto["o3"].text
@@ -656,7 +673,7 @@ h.test_result("low trust: a detail with no principles at all is a card too",
 
 ctx_low = make_ctx(trust="low")
 script([{"role": "fact_scout", "label": "l3", "output": {"answers": [
-    {"question_id": "l3", "found": True, "option_id": "a", "answer": "A", "evidence": "README.md"}]}}])
+    {"question_id": "l3", "found": True, "option_id": "a", "answer": "A", "quote": "provider: local", "evidence": ".claude/flow.yaml", "source": "repo"}]}}])
 auto, human = questions.resolve(ctx_low, "plan", [q("l3", "fact")])
 h.test_result("low trust: a fact is checked by a scout and never asked",
               auto["l3"].source == "fact" and human == [] and invocations("resolver") == [], repr((auto, human)))
@@ -707,5 +724,80 @@ h.test_result("F5: at trust low an incomplete worker detail question is repaired
               "err=%r repairs=%d" % (err_wl, len(seen_wl)))
 
 
+# ---- rebuttal-round cards: _panel_missing relied_on checks, _render_card, _round_summary ----
+
+def panel_card(**over):
+    c = {"panel": True, "outcome": "The helper is reused.", "open_point": "Whether the helper grows.",
+         "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
+         "reasoning": {"why_this": "Ada's argument decided it.", "would_change_if": "the helper grows",
+                       "dissent": "Bob still thinks B is safer.",
+                       "relied_on": [{"expert": "Ada", "part": "argument", "option": "a"},
+                                     {"expert": "Bob", "part": "criticism", "option": "a"}]},
+         "experts": [{"who": "Ada", "favours": "a", "why": "simpler", "stance": "hold",
+                      "criticisms": [{"option": "b", "problem": "adds a file"}], "reply": "B is not safer."},
+                     {"who": "Bob", "favours": "b", "why": "safer", "stance": "hold",
+                      "criticisms": [{"option": "a", "problem": "couples modules"}]}]}
+    c.update(over)
+    return c
+
+
+def panel_mut(mutate):
+    c = panel_card()
+    mutate(c)
+    return questions._panel_missing(c)
+
+
+h.test_result("a complete rebuttal card has nothing missing", questions._panel_missing(panel_card()) == [],
+              repr(questions._panel_missing(panel_card())))
+h.test_result("relied_on naming an option not on the card is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"]["relied_on"][0].update(option="zz")))
+h.test_result("relied_on naming an unknown expert is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"]["relied_on"][0].update(expert="Zed")))
+h.test_result("relied_on citing an argument with an empty why is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][0].update(why="")))
+h.test_result("relied_on citing a criticism the expert did not make is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][1].update(criticisms=[])))
+h.test_result("relied_on citing a criticism with an empty problem is missing",
+              "relied_on" in panel_mut(lambda c: c["experts"][1]["criticisms"][0].update(problem=" ")))
+
+
+def cite_reply(c, with_reply):
+    c["reasoning"]["relied_on"][0] = {"expert": "Ada", "part": "reply", "option": ""}
+    if not with_reply:
+        c["experts"][0].pop("reply")
+
+
+h.test_result("relied_on citing a reply that is not there is missing",
+              "relied_on" in panel_mut(lambda c: cite_reply(c, False)))
+h.test_result("relied_on citing a reply that is there is accepted",
+              "relied_on" not in panel_mut(lambda c: cite_reply(c, True)))
+h.test_result("relied_on with no citation at all is missing",
+              "relied_on" in panel_mut(lambda c: c["reasoning"].update(relied_on=[])))
+
+# _render_card: an absent expert gets its own line, with or without a stated reason.
+TICKET = {"issue": 5, "title": "T", "purpose": "P", "stage": "plan"}
+absent_card = {"id": "p1", "kind": "architecture", "ticket": TICKET, "decision": "D?", "why": "W",
+               "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
+               "reversible": True, "panel": True, "before": {}, "recommended": "a", "while_waiting": "ww",
+               "experts": [{"who": "Ada", "favours": "a", "why": "simpler", "stance": "absent", "absent_reason": "call"},
+                           {"who": "Bob", "favours": "b", "why": "safer", "stance": "absent"}]}
+text = "\n".join(questions._render_card(absent_card))
+h.test_result("an absent expert with a reason gets the reason on its line",
+              "- Ada favours `a` (did not answer the rebuttal round): simpler" in text
+              and "Did not answer the rebuttal round (its call failed, so no reply was received), so no criticisms are recorded" in text
+              and "(call)" not in text, text)
+h.test_result("an absent expert with no reason gets the plain absent line",
+              "Did not answer the rebuttal round, so no criticisms are recorded; the earlier view stands." in text, text)
+h.test_result("a card where nobody answered says so in the summary line",
+              "No rebuttal answers were recorded for this question" in text, text)
+
+# _round_summary: the no-answers message, and the moved/held/absent ordering.
+h.test_result("_round_summary with only absent experts gives the no-answers message",
+              questions._round_summary([{"who": "Ada", "stance": "absent"}]).startswith("No rebuttal answers were recorded"))
+h.test_result("_round_summary lists moved, then held, then absent",
+              questions._round_summary([{"who": "Ada", "favours": "a", "stance": "hold"},
+                                        {"who": "Bob", "favours": "b", "was": "a", "stance": "moved"},
+                                        {"who": "Cy", "stance": "absent"}])
+              == "After one rebuttal round: Bob moved from `a` to `b`; Ada holds `a`; Cy did not answer the round.")
 
 h.summarize_and_exit()
