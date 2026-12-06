@@ -44,7 +44,7 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
    ^                  │                          │ consumed by
    └── snapshot <─────┘                  per-repo orchestrator ──CLI──> flow3 (run, resume, reply, merge)
                       reads                      │ writes
-                 flow3 state (read-only)   <repo>/tickets.json, events.jsonl, receipts/
+                 flow3 state (read-only)   <repo>/tickets.json.migrated, events.jsonl, receipts/
 ```
 
 | Part | Module | Job |
@@ -97,6 +97,8 @@ Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the tick
 Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow3` or `backfill`; a missing value means `tower`). The grace check, backoff, requeue, `unseen` count and `next_to_launch` apply to Tower-sourced rows only. The `state` field is authoritative only for `tower` queue handling; every other reader takes status from the flow dir. The `depends_on` field is stored but fleet ordering from it is deferred to #637. At a live (`--live`) orchestrator start, a one-time backfill imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` and auto-discovers any flow directories not yet recorded; a dry-run start skips it. A legacy row that collides with a flow3 or backfill row is merged (Tower's priority, epic and `depends_on` are copied and the row becomes a Tower row, keeping its state); a malformed legacy row is skipped and reported by its position; an unreadable flow directory is reported and the rest are still backfilled. The legacy file is renamed to the first free `tickets.json.migrated[.N]` name, and is left alone when it is the live registry itself.
 
 Tower `add` on a row flow3 started is decided by the flow directory: a live flow is adopted, a done flow is refused, and no flow directory (an abandoned start) means the row is replaced by a fresh Tower queued row. Rows are never pruned; once a repo passes about 1,000 rows, old done and removed rows should be compacted.
+
+If flow3 could not write a registry row when a flow was created (the registry lock was busy or the write failed; flow creation only warns), the flow is missing from the registry until the running orchestrator's periodic backfill records it, within about one minute (every 12 ticks at a 5 s poll, live mode only). Until then the flow gets normal priority and does not appear in registry-based views. Its status still comes from its flow directory `state.json`.
 
 ## Rules that hold everywhere
 

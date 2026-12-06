@@ -86,6 +86,10 @@ no second launch is queued. If the flow is done, the add is refused (`issue N is
 there is no flow directory (the run was abandoned), the row is replaced with a fresh Tower queued row.
 Adding an issue Tower already recorded is refused.
 
+If a flow could not be recorded in the registry when it was created, it is missing from the registry
+until the running orchestrator's periodic backfill records it, within about one minute (live mode only).
+Until then it gets normal priority and does not appear in registry-based views.
+
 A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
 `launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
 three failed attempts it stays `launch_failed` until a `requeue` command (`POST /api/command` with
