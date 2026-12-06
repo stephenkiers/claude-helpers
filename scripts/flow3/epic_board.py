@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from scripts.flow3 import fleet, inbox, questions, record
+from scripts.flow3 import fleet, inbox, principles, questions, record
 from scripts.flow3.epic_matcher import Launch, _open_cards, unchecked
 from scripts.flow3.epic_rulings import _now, active_rulings, epic_dir, fleet_of, read_rulings, ruling_line
 from scripts.flow3.state import FlowDir
@@ -168,7 +168,6 @@ def _panel_decided(flow: FlowDir, issue: int, repo: str) -> List[Dict[str, Any]]
     # Read all overruled decisions once per ticket to skip them
     overruled: Set[Tuple[str, str]] = set()
     try:
-        from scripts.flow3 import principles
         for row in principles.read_decisions(repo):
             if row.get("overruled") and row.get("flow") == flow.name and row.get("id"):
                 overruled.add((str(row.get("flow")), str(row.get("id"))))

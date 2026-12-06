@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Tuple, TypedDict, cast
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
 
 from scripts.flow3 import consensus, gitops, plan_interfaces, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
@@ -1415,7 +1415,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     waiting = [o for o in outcomes if o.answer is None]
     cards = {str(o.question["id"]): card_of(o) for o in waiting}
     incomplete = [{"id": cid, "missing": card_missing(c, owner)} for cid, c in cards.items() if card_missing(c, owner)]
-    repaired: set = set()
+    repaired: Set[str] = set()
     if incomplete and repair is not None:
         replacements = {str(r.get("id")): r for r in repair(incomplete) if isinstance(r, dict)}
         for o in waiting:

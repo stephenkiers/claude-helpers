@@ -217,7 +217,7 @@ def screen(ctx: Ctx) -> str:
     out += _section("Existing tests edited without asking you", _test_edits(ctx))
     panel_lines = _panel_decided(ctx)
     if panel_lines:
-        out += _section("Decided by the panel (%d)" % len([l for l in panel_lines if l.startswith("  - ")]), panel_lines)
+        out += _section("Decided by the panel (%d)" % len([line for line in panel_lines if line.startswith("  - ")]), panel_lines)
     out += _section("Decisions made without you (assumed, by principle, or by a checked fact)", _decisions(ctx))
     out += ["", "Cost: %.2f USD    Elapsed: %s" % (ctx.flow.total_cost(), _elapsed(ctx)), "",
             "Choose one:  merge  |  send back with notes  |  stop"]
