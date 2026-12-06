@@ -351,4 +351,17 @@ h.test_result("apply_reply amends the plan while the saved batch still has the c
 h.test_result("apply_reply then saves the batch with the card answered",
               [c.get("status") for c in questions._load_batch(ctx.flow)["cards"]] == ["answered"])
 
+# ---- a multi-line accepted shape is stored as written, and still renders -----------------------
+
+ctx = make_ctx()
+_multi = "@dataclass\nclass Retry:\n    limit: int  # five\n    delay:  float"
+card = {"id": "q1", "decision": "What shape for retry?", "unit": "u1"}
+questions.amend_plan_interfaces(ctx, "implement", card, Answer("q1", "", "", "fact", shape=_multi))
+_stored = [a.get("signature") for a in addenda(ctx)]
+h.test_result("a multi-line accepted shape keeps its newlines and spacing in the stored signature",
+              _stored == [_multi], repr(_stored))
+_rendered = questions.plan_interfaces.interfaces_text(questions.plan_interfaces.plan_of(ctx))
+h.test_result("a multi-line accepted shape still renders into the interfaces text",
+              ("- What shape for retry?: " + _multi) in _rendered, repr(_rendered))
+
 h.summarize_and_exit()
