@@ -792,7 +792,7 @@ def _fake_run_round(ctx, d, rnd, qs, inp, mode):
     ran_rounds.append(list(rnd["questions"]))
     for q in qs:
         if str(q["id"]) in rnd["questions"]:
-            d["stances"]["final"][q["id"]] = {"fp": plan._fingerprint(q), "views": [{"expert": "N", "favours": "a"}]}
+            d["stances"]["final"][q["id"]] = {"fp": plan._stance_fingerprint(q), "views": [{"expert": "N", "favours": "a"}]}
     rnd["complete"] = True
 
 
