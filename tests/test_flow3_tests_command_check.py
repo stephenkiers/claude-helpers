@@ -108,6 +108,17 @@ h.test_result("a pattern that is there and passes is ok, and still leaves doctor
               good.ok and (doctor_json.read_bytes() if doctor_json.exists() else None) == before_bytes
               and not MARKER.exists(), str(good))
 
+# Skip path: the base has only *.sh files, so *.rs matches nothing and the tests step must be skipped.
+SKIP_MARK = TMP / "skip-command-ran"
+SKIP_MARK.unlink(missing_ok=True)
+rc, out, err = call(["tests-command", "*.rs", "touch %s" % SKIP_MARK, "--repo-root", str(proj)])
+h.test_result("a pattern that matches no base file exits 0 and prints a 'skip tests' line",
+              rc == 0 and any(line.startswith("skip tests") for line in out.splitlines()), out + err)
+h.test_result("the skipped command was not run", not SKIP_MARK.exists(), out + err)
+h.test_result("the skipped command stays saved", ("*.rs", "touch %s" % SKIP_MARK) in repoconfig.load(proj).check_tests_by_pattern,
+              str(repoconfig.load(proj).check_tests_by_pattern))
+h.test_result("the full check did not run for the skip", not MARKER.exists())
+
 # ---- T12 install step and error paths -----------------------------------------------------------------
 INST_MARK = TMP / "install-ran"
 
