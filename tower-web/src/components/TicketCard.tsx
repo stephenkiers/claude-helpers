@@ -52,6 +52,21 @@ export function TicketCard({
             pending
           </span>
         ) : null}
+        {item.status === "stopped" ||
+        item.status === "merge_gate" ||
+        item.status === "waiting_human" ? (
+          <span
+            data-testid={`need-${id}`}
+            className="rounded bg-amber-100 px-1 text-amber-800"
+          >
+            {item.status === "stopped"
+              ? "stopped"
+              : item.status === "merge_gate"
+                ? "merge gate"
+                : "question"}{" "}
+            · {item.stage.replace("_", " ")}
+          </span>
+        ) : null}
         {item.stale ? (
           <span data-testid={`stale-${id}`} className="text-red-600">
             stale
