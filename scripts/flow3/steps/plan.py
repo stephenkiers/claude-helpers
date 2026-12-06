@@ -27,9 +27,10 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Optional, Set, Tuple
 
 from scripts.flow3 import comments as issue_comments, config, heal, principles, prompts, questions, record, schemas, voice
+from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
@@ -52,15 +53,10 @@ READ_ONLY = ("Read", "Grep", "Glob")
 MAX_QUESTION_ROUNDS = 2
 # Rebuttal calls per plan: (MAX_EXPERTS + 2 for Nick and Carl) * rounds.
 MAX_REBUTTAL_CALLS: int = (MAX_EXPERTS + 2) * MAX_QUESTION_ROUNDS
-# A resumable stop lets the expert be called again on resume. Every resumable stop of an expert's call counts as an
-# attempt, whether or not the call used any turns, except a stop about the whole run (RUN_LEVEL_CLASSES). That way a
-# failure that repeats at launch (a broken runner, a bad environment) cannot stall the stage. MAX_RESUMABLE_ATTEMPTS
-# counts attempts, not retries: the first counted stop is retried once, and the second ends that expert as not
-# answering, so a call that keeps being cut off cannot stall the stage. Why 2: 1 would end an expert at its first
-# interruption, and each retry costs one more call, so 2 gives one retry and caps the cost of a call that keeps failing.
-MAX_RESUMABLE_ATTEMPTS = 2
-# Stops about the run, not the call: a usage limit or the budget. They stop the stage but never use up an expert's attempts.
-RUN_LEVEL_CLASSES = ("limit", "budget")
+# The retry policy for an expert's call (MAX_RESUMABLE_ATTEMPTS, RUN_LEVEL_CLASSES) lives in scripts/flow3/retry.py,
+# shared with review's stance pass.
+# What a round of expert calls is: a rebuttal round on split questions, or a stance round on every open question.
+RoundMode = Literal["rebuttal", "stances"]
 _PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
@@ -521,6 +517,15 @@ def _settle(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], tag: str, sou
                 if not questions.card_missing(questions.build_card(ctx, "plan", r)):
                     _store_final(d["rebuttal"], orig, r)
                     _save(ctx, d)
+            elif orig is not None and questions.has_stance_views(orig):
+                # A stance card's views are the driver's: the model's copy is replaced by the stance-pass views,
+                # checked against the options of the repaired question (questions.reattach_stance_views).
+                dropped: List[str] = []
+                stance = [v for v in orig.get("expert_views") or [] if isinstance(v, dict)]
+                r = questions.reattach_stance_views(questions.strip_driver_fields(r), stance, dropped)
+                if dropped:
+                    record.journal(ctx.flow, "Question %s repair: stance views re-attached; dropped %s."
+                                   % (_qid(r.get("id")), _short("; ".join(dropped))))
             else:
                 r = questions.strip_driver_fields(r)
             fixed.append(r)
@@ -586,11 +591,12 @@ def split_question(q: Dict[str, Any]) -> bool:
 
 
 def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
-                failed: Optional[Dict[str, AbsentCode]] = None) -> List[Dict[str, Any]]:
+                failed: Optional[Mapping[str, AbsentCode]] = None) -> List[Dict[str, Any]]:
     """
     The question's views after the rebuttal round. `positions` and `failed` are keyed by
     questions.normalise_name(expert). A view with no position is kept, marked 'absent', with the reason it
-    did not answer when `failed` gives one.
+    did not answer when `failed` gives one. A view's `origin` and `needs_human` (a stance-pass view's) are carried
+    onto the rebuilt view of an expert who answered.
     """
     out: List[Dict[str, Any]] = []
     reasons = failed or {}
@@ -611,7 +617,7 @@ def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
             out.append(dict(v, stance="absent", was=original, absent_reason=reason))
             continue
         before = questions.option_id_named(q, original) or original
-        out.append({
+        rebuilt: Dict[str, Any] = {
             "expert": str(v.get("expert") or ""),
             "favours": now,
             "why": str(pos.get("argument") or ""),
@@ -619,7 +625,11 @@ def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
             "reply": str(pos.get("reply_to_strongest") or ""),
             "stance": "moved" if now != before else "hold",
             "was": original,
-        })
+        }
+        for key in ("origin", "needs_human"):  # absent from a first-synthesis view, so the default path is unchanged
+            if v.get(key):
+                rebuilt[key] = v[key]
+        out.append(rebuilt)
     return out
 
 
@@ -705,11 +715,8 @@ def _is_skip(code: AbsentCode) -> bool:
 
 
 def _counts_as_attempt(exc: FlowStop) -> bool:
-    """
-    True when a resumable stop uses up one of the expert's attempts. Every resumable stop counts, whether or not the
-    call used any turns, except a stop about the run (RUN_LEVEL_CLASSES, typed by `cls`): that never counts.
-    """
-    return exc.cls not in RUN_LEVEL_CLASSES
+    """True when a resumable stop uses up one of the expert's attempts (retry.counts_as_attempt)."""
+    return counts_as_attempt(exc)
 
 
 # Legacy free-text reasons (saves from before absence codes) that name a skip, mapped exactly. These are the strings
@@ -823,27 +830,107 @@ def _checked(out: Dict[str, Any], sent: List[Dict[str, Any]],
     return dict(out, positions=keep) if keep else None
 
 
+def _checked_stances(out: Dict[str, Any], sent: List[Dict[str, Any]],
+                     dropped: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    """
+    An expert's stance output with only the stances that answer a question it was sent, whose `favours` names one of
+    that question's options and whose `why` is text. Criticisms follow the rules of `_checked`: kept only when they are
+    {option, problem} text, name one of the question's options, and are not the favoured option. None when no stance
+    is left. Every wrong-typed stance or criticism that is dropped is described in `dropped` (when given).
+    """
+    wanted = {str(q.get("id")): q for q in sent}
+    keep: List[Dict[str, Any]] = []
+    for st in out.get("stances") or []:
+        if not isinstance(st, dict):
+            if dropped is not None:
+                dropped.append("a stance that is not an object")
+            continue
+        q = wanted.get(str(st.get("question_id")))
+        if q is None:
+            if dropped is not None:
+                dropped.append("a stance on %s, which was not a question sent to this expert"
+                               % _qid(st.get("question_id")))
+            continue
+        fav = questions.option_id_named(q, str(st.get("favours") or ""))
+        why = st.get("why")
+        if fav is None or not (isinstance(why, str) and why.strip()):
+            if dropped is not None:
+                dropped.append("the stance on %s (no usable favour or reason)" % _qid(st.get("question_id")))
+            continue
+        option_ids = {str(o.get("id") or "") for o in q.get("options") or [] if isinstance(o, dict)}
+        crits: List[Dict[str, Any]] = []
+        for c in st.get("criticisms") or []:
+            if not isinstance(c, dict):
+                if dropped is not None:
+                    dropped.append("a criticism on %s that is not an object" % _qid(st.get("question_id")))
+                continue
+            option, problem = c.get("option"), c.get("problem")
+            if not (isinstance(option, str) and isinstance(problem, str)):
+                if dropped is not None:
+                    dropped.append("a criticism on %s with a non-text option or problem" % _qid(st.get("question_id")))
+                continue
+            option = questions.option_id_named(q, option.strip()) or option
+            if option not in option_ids:
+                if dropped is not None:
+                    dropped.append("a criticism on %s of an option that does not exist" % _qid(st.get("question_id")))
+                continue
+            if option == fav:
+                if dropped is not None:
+                    dropped.append("a criticism on %s of the option it favours" % _qid(st.get("question_id")))
+                continue
+            crits.append({"option": option, "problem": problem})
+        keep.append(dict(st, criticisms=crits))
+    return dict(out, stances=keep) if keep else None
+
+
 def _names_on(q: Dict[str, Any]) -> Set[str]:
     """The normalised names of the experts who hold a view on question `q`."""
     return {questions.normalise_name(str(v.get("expert") or "")) for v in _view_names(q)}
 
 
+def _stance_prompt(name: str, entry: Dict[str, Any], d: Dict[str, Any], inp: Dict[str, str],
+                   round_qs: List[Dict[str, Any]]) -> str:
+    """
+    One expert's stance prompt: the open questions with no expert's view in them (each stance is isolated), and
+    without the recommendation, so the stance is the expert's own and not an echo of it.
+    """
+    stage_context = "Ticket: %s\n\n%s\n\nPrinciples:\n%s" % (inp["title"], inp["body"], inp["principles"])
+    shown = [{"id": str(q.get("id")), "question": q.get("question"), "context": q.get("context"),
+              "options": q.get("options") or []} for q in round_qs]
+    return prompts.render(
+        "panel_stances", expert=name, persona=common.persona_text(entry), stage_context=stage_context,
+        own_advice=_dumps(d.get("advice", {}).get(name)), directions=inp["directions"], questions=_dumps(shown))
+
+
 def _prepare_calls(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], split_qs: List[Dict[str, Any]],
-                   inp: Dict[str, str]) -> Tuple[Dict[str, CallSpec], Dict[str, List[Dict[str, Any]]]]:
+                   inp: Dict[str, str], mode: RoundMode = "rebuttal"
+                   ) -> Tuple[Dict[str, CallSpec], Dict[str, List[Dict[str, Any]]]]:
     """
     Build one rebuttal call per expert who holds a view on a split question, and charge the call cap. An expert
     who cannot be called is recorded in `rnd["failed"]` as a skip. Returns (specs, the questions each was sent).
-    `rnd["sent"]` is saved before any call is submitted.
+    `rnd["sent"]` is saved before any call is submitted. In "stances" mode every name in `d["chosen"]` gets one call
+    on all the round's questions, with no cap check: the roster is the bound.
     """
-    rb = d["rebuttal"]
+    stances = mode == "stances"
+    rb = d["stances"] if stances else d["rebuttal"]
     number = rb["rounds"].index(rnd) + 1
+    label = "Stance round" if stances else "Rebuttal round"
+    if stances and not split_qs:
+        # None of the round's questions is in this batch (a resumed round whose questions changed): a call would
+        # ask about nothing, so none is made and nothing is charged.
+        record.journal(ctx.flow, "%s %d: none of its questions is open in this batch; no stance call made."
+                       % (label, number))
+        return {}, {}
     entries = {str(e["name"]): e for e in common.reviewers("plan")}
     # The cap is worked out from what the rounds have saved, not from a counter bumped before each call, so a
     # crash between the bump and the answer cannot use the cap up.
     charged_before = sum(_charged(r) for r in rb["rounds"])
     # Experts already sent on an earlier pass of this round are charged already (see `sent` below).
     already_sent = set(rnd.get("sent") or [])
-    callers = [n for n in d["chosen"] if any(questions.normalise_name(n) in _names_on(q) for q in split_qs)]
+    if stances:
+        callers = list(d["chosen"])
+    else:
+        callers = [n for n in d["chosen"] if any(questions.normalise_name(n) in _names_on(q) for q in split_qs)]
     specs: Dict[str, CallSpec] = {}
     sent: Dict[str, List[Dict[str, Any]]] = {}
     for name in callers:
@@ -852,23 +939,29 @@ def _prepare_calls(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], split_qs: L
         if name not in entries:
             rnd["failed"][name] = ABSENT_ROSTER
             continue
-        new_charge = len([n for n in specs if n not in already_sent]) + (0 if name in already_sent else 1)
-        if charged_before + new_charge > MAX_REBUTTAL_CALLS:
-            rnd["failed"][name] = ABSENT_CAP
-            continue
+        if not stances:
+            new_charge = len([n for n in specs if n not in already_sent]) + (0 if name in already_sent else 1)
+            if charged_before + new_charge > MAX_REBUTTAL_CALLS:
+                rnd["failed"][name] = ABSENT_CAP
+                continue
         try:  # building one expert's prompt is isolated like its call
-            mine = [q for q in split_qs if questions.normalise_name(name) in _names_on(q)]
-            text = prompts.render(
-                "plan_rebuttal", expert=name, persona=common.persona_text(entries[name]), title=inp["title"],
-                body=inp["body"], principles=inp["principles"], directions=inp["directions"],
-                own_advice=_dumps(d.get("advice", {}).get(name)),
-                questions=_dumps([_own_question(q, name) for q in mine]))
-            specs[name] = _spec(ctx, "plan_rebuttal", text, "rebuttal:%s" % name, tools=())
+            if stances:
+                mine = list(split_qs)
+                text = _stance_prompt(name, entries[name], d, inp, mine)
+                specs[name] = _spec(ctx, "plan_stances", text, "stances:%s" % name, tools=())
+            else:
+                mine = [q for q in split_qs if questions.normalise_name(name) in _names_on(q)]
+                text = prompts.render(
+                    "plan_rebuttal", expert=name, persona=common.persona_text(entries[name]), title=inp["title"],
+                    body=inp["body"], principles=inp["principles"], directions=inp["directions"],
+                    own_advice=_dumps(d.get("advice", {}).get(name)),
+                    questions=_dumps([_own_question(q, name) for q in mine]))
+                specs[name] = _spec(ctx, "plan_rebuttal", text, "rebuttal:%s" % name, tools=())
             sent[name] = mine
         except Exception as exc:  # noqa: BLE001 - one expert's prompt failure does not end the round
             rnd["failed"][name] = ABSENT_PROMPT
-            record.journal(ctx.flow, "Rebuttal round %d: %s's request could not be prepared (%s)."
-                           % (number, name, _short(str(exc))))
+            record.journal(ctx.flow, "%s %d: %s's request could not be prepared (%s)."
+                           % (label, number, name, _short(str(exc))))
     # Recorded before any call is submitted: a name here has been (or is about to be) charged.
     rnd["sent"] = sorted(already_sent | set(specs))
     _save(ctx, d)
@@ -876,7 +969,7 @@ def _prepare_calls(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], split_qs: L
 
 
 def _record_reply(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], name: str, result: Any,
-                  asked: List[Dict[str, Any]], number: int) -> None:
+                  asked: List[Dict[str, Any]], number: int, mode: RoundMode = "rebuttal") -> None:
     """Record one expert's finished call in the round: its cost, then its checked positions or why it failed."""
     rnd["turns"] += result.num_turns
     rnd["cost_usd"] += result.cost_usd
@@ -884,14 +977,22 @@ def _record_reply(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], name: str, r
         rnd["failed"][name] = ABSENT_NO_OUTPUT
         return
     dropped: List[str] = []
-    checked = _checked(result.output, asked, dropped)
+    stances = mode == "stances"
+    checked = _checked_stances(result.output, asked, dropped) if stances else _checked(result.output, asked, dropped)
     if dropped:
-        record.journal(ctx.flow, "Rebuttal round %d: dropped from %s's reply: %s."
-                       % (number, name, _short("; ".join(dropped))))
+        record.journal(ctx.flow, "%s %d: dropped from %s's reply: %s."
+                       % ("Stance round" if stances else "Rebuttal round", number, name, _short("; ".join(dropped))))
     if checked is None:
         rnd["failed"][name] = ABSENT_NO_POSITIONS
     else:
         rnd["answers"][name] = checked
+        if stances:
+            for st in checked["stances"]:
+                human = st.get("needs_human")
+                reason = str(human.get("reason") or "").strip() if isinstance(human, dict) else ""
+                if reason:
+                    record.journal(ctx.flow, "Stance pass: %s asks for a human decision on %s: %s."
+                                   % (name, _qid(st.get("question_id")), _short(reason)))
 
 
 def _merged_cards(rnd: Dict[str, Any], split_qs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -909,15 +1010,22 @@ def _merged_cards(rnd: Dict[str, Any], split_qs: List[Dict[str, Any]]) -> List[D
     return merged
 
 
-def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str]) -> None:
-    """Finish one rebuttal round: the expert calls, then the panel resume. Each answer is saved as it lands."""
-    rb = d["rebuttal"]
+def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str],
+               mode: RoundMode = "rebuttal") -> None:
+    """
+    Finish one rebuttal round: the expert calls, then the panel resume. Each answer is saved as it lands. In
+    "stances" mode the round is a stance round: the same calls, then the stance views are saved and there is no
+    panel resume.
+    """
+    stances = mode == "stances"
+    rb = d["stances"] if stances else d["rebuttal"]
     by_id = {str(q.get("id")): q for q in qs}
-    split_qs = [by_id[i] for i in rnd["split"] if i in by_id]
+    split_qs = [by_id[i] for i in rnd["questions" if stances else "split"] if i in by_id]
     lock = threading.Lock()
     number = rb["rounds"].index(rnd) + 1
+    label = "Stance round" if stances else "Rebuttal round"
 
-    specs, sent = _prepare_calls(ctx, d, rnd, split_qs, inp)
+    specs, sent = _prepare_calls(ctx, d, rnd, split_qs, inp, mode)
 
     stop: Optional[FlowStop] = None
     attempts: Dict[str, int] = rnd.setdefault("attempts", {})
@@ -939,17 +1047,17 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                             # stops the expert is recorded as not answering and the round goes on.
                             if _counts_as_attempt(exc):
                                 attempts[name] = attempts.get(name, 0) + 1
-                                record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s) before it gave a "
-                                               "reply, attempt %d of %d." % (number, name, exc.cls, attempts[name],
-                                                                             MAX_RESUMABLE_ATTEMPTS))
+                                record.journal(ctx.flow, "%s %d: %s's call was stopped (%s) before it gave a "
+                                               "reply, attempt %d of %d." % (label, number, name, exc.cls,
+                                                                             attempts[name], MAX_RESUMABLE_ATTEMPTS))
                                 if attempts[name] >= MAX_RESUMABLE_ATTEMPTS:
                                     rnd["failed"][name] = ABSENT_CALL
-                                    record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped on every attempt "
+                                    record.journal(ctx.flow, "%s %d: %s's call was stopped on every attempt "
                                                    "(%d); recorded as not answering, and the round goes on."
-                                                   % (number, name, attempts[name]))
+                                                   % (label, number, name, attempts[name]))
                             else:
-                                record.journal(ctx.flow, "Rebuttal round %d: %s's call was stopped (%s) for the run; "
-                                               "no attempt counted." % (number, name, exc.cls))
+                                record.journal(ctx.flow, "%s %d: %s's call was stopped (%s) for the run; "
+                                               "no attempt counted." % (label, number, name, exc.cls))
                             if name not in rnd["failed"] and stop is None:
                                 stop = exc  # keep the first; let the rest finish
                         else:
@@ -961,15 +1069,28 @@ def _run_round(ctx: Ctx, d: Dict[str, Any], rnd: Dict[str, Any], qs: List[Dict[s
                 except Exception as exc:  # one expert's failure does not end the round
                     with lock:
                         rnd["failed"][name] = ABSENT_CALL
-                        record.journal(ctx.flow, "Rebuttal round %d: %s's call raised (%s)."
-                                       % (number, name, _short(str(exc))))
+                        record.journal(ctx.flow, "%s %d: %s's call raised (%s)."
+                                       % (label, number, name, _short(str(exc))))
                         _save(ctx, d)
                     continue
                 with lock:
-                    _record_reply(ctx, d, rnd, name, result, sent[name], number)
+                    _record_reply(ctx, d, rnd, name, result, sent[name], number, mode)
                     _save(ctx, d)
     if stop is not None:
         raise stop
+
+    if stances:
+        # The stance views are saved by question id and fingerprint; there is no panel resume for a stance round.
+        for q in split_qs:
+            st_views = questions.stance_views(q, rnd["answers"], rnd["failed"], [str(n) for n in d["chosen"]])
+            d["stances"]["final"][str(q.get("id"))] = {"fp": _fingerprint(q), "views": st_views}
+        rnd["complete"] = True
+        _save(ctx, d)
+        skipped = sum(1 for r in rnd["failed"].values() if _is_skip(r))
+        record.journal(ctx.flow, "Stance pass on %s: %d call(s) made, %d not answered, %d skipped, %d turns, $%.4f."
+                       % (", ".join(_qid(i) for i in rnd["questions"]), _charged(rnd),
+                          len(rnd["failed"]) - skipped, skipped, rnd["turns"], rnd["cost_usd"]))
+        return
 
     if not rnd["answers"]:
         # No expert answered: the original cards stand, and no panel resume is spent on them.
@@ -1057,6 +1178,57 @@ def _migrate_legacy(ctx: Ctx, d: Dict[str, Any], rb: Dict[str, Any], qs: List[Di
                    % (kept_seen, dropped, "y" if dropped == 1 else "ies"))
 
 
+def _stance_saved(st: Dict[str, Any], q: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The saved stance views for q, only when its text and options still match what was saved."""
+    entry = (st.get("final") or {}).get(str(q.get("id")))
+    if isinstance(entry, dict) and entry.get("fp") == _fingerprint(q) and isinstance(entry.get("views"), list):
+        return [v for v in entry["views"] if isinstance(v, dict)]
+    return None
+
+
+def _stance_pass(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str],
+                 seen: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    The stance pass for this batch (only called with `questions.panel_stances` on). Finishes any incomplete stance
+    round first, then opens one round over the fresh questions that still have no saved stances (a resumed round may
+    not cover every question of this batch), and runs it. Returns the saved stance views by question id, for every
+    question in `qs` that has an entry matching its text and options.
+    """
+    st = d.get("stances")
+    pending = next((r for r in st["rounds"] if not r.get("complete")), None) if isinstance(st, dict) else None
+    if pending is not None:
+        _run_round(ctx, d, pending, qs, inp, "stances")
+        st = d.get("stances")
+    wanted = [q for q in qs if seen.get(str(q.get("id"))) != _fingerprint(q)
+              and (st is None or _stance_saved(st, q) is None)]
+    if wanted:
+        st = d.setdefault("stances", {"rounds": [], "final": {}})
+        fresh = {"mode": "stances", "questions": [str(q.get("id")) for q in wanted], "answers": {},
+                 "failed": {}, "sent": [], "attempts": {}, "turns": 0, "cost_usd": 0.0, "complete": False}
+        st["rounds"].append(fresh)
+        _save(ctx, d)
+        _run_round(ctx, d, fresh, qs, inp, "stances")
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    st = d.get("stances")
+    if isinstance(st, dict):
+        for q in qs:
+            views = _stance_saved(st, q)
+            if views is not None:
+                out[str(q.get("id"))] = views
+    return out
+
+
+def _party_ids(q: Dict[str, Any]) -> Set[str]:
+    """The options the live stance views favour, plus the recommendation (a party in split detection)."""
+    # Synthesis always sets `recommended` (card_missing rejects a card without one), so the `if rec` guard below
+    # only protects a malformed question; it is not a path a valid batch takes.
+    ids = {str(v.get("favours") or "") for v in questions.live_views(q)}
+    rec = str(q.get("recommended") or "")
+    if rec:
+        ids.add(rec)
+    return ids
+
+
 def _deliberate(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict[str, str]) -> List[Dict[str, Any]]:
     """
     Run the rebuttal round for this synthesis batch's split questions (at most once per question id and content),
@@ -1074,14 +1246,41 @@ def _deliberate(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict
     rb.setdefault("rounds", [])
     if _normalise_rounds(rb):  # a save from before absence codes: its free-text reasons become codes
         _save(ctx, d)
+    stance_on = bool(ctx.cfg.questions_panel_stances)
+    stance_by_id: Dict[str, List[Dict[str, Any]]] = {}
+    if stance_on:
+        # Before any classification, and before `seen` is written, so a crash replays nothing already paid for.
+        stance_by_id = _stance_pass(ctx, d, qs, inp, rb["seen"])
+        for qid in [i for i, views in stance_by_id.items() if not questions.live_views({"expert_views": views})]:
+            # No expert gave a usable stance: the question keeps the synthesis's own views and is classified as with
+            # the flag off, instead of reaching the human with an all-absent panel.
+            del stance_by_id[qid]
+            fell_back = d["stances"].setdefault("fallback", [])
+            if qid not in fell_back:
+                fell_back.append(qid)
+                _save(ctx, d)
+                record.journal(ctx.flow, "Stance pass fell back on %s: no expert gave a usable stance, so the "
+                                         "synthesis's own expert views are kept for it." % _qid(qid))
+        qs = [dict(q, expert_views=stance_by_id[str(q.get("id"))]) if str(q.get("id")) in stance_by_id else q
+              for q in qs]
     pending = next((r for r in rb["rounds"] if not r.get("complete")), None)
     if pending is None:
         # Not fresh only when this id was seen with the same text and options; changed content is a new question.
         fresh = [q for q in qs if rb["seen"].get(str(q.get("id"))) != _fingerprint(q)]
-        split = [str(q.get("id")) for q in fresh if split_question(q)]
-        unanimous = [str(q.get("id")) for q in fresh
-                     if str(q.get("id")) not in split and len(_view_names(q)) >= 2]
-        unchecked = [str(q.get("id")) for q in fresh if len(_view_names(q)) < 2]
+        split: List[str] = []
+        unanimous: List[str] = []
+        unchecked: List[str] = []
+        for q in fresh:
+            qid = str(q.get("id"))
+            if qid in stance_by_id:
+                # The recommendation is one more party; a view with no stance is never a party (decision 61 stays:
+                # agreement never settles a question, so unanimous and unchecked still go to questions.resolve).
+                is_split = bool(questions.live_views(q)) and len(_party_ids(q)) >= 2
+                checked = bool(questions.live_views(q))
+            else:
+                is_split = split_question(q)
+                checked = len(_view_names(q)) >= 2
+            (split if is_split else unanimous if checked else unchecked).append(qid)
         for q in fresh:
             rb["seen"][str(q.get("id"))] = _fingerprint(q)
         if split:
@@ -1090,11 +1289,21 @@ def _deliberate(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dict
             rb["rounds"].append(pending)
         _save(ctx, d)
     if pending is not None:
-        _run_round(ctx, d, pending, qs, inp)
+        # A stance question goes to the rebuttal round with only its live views; the driver's stance views are
+        # re-attached below.
+        round_qs = [dict(q, expert_views=questions.live_views(q)) if str(q.get("id")) in stance_by_id else q
+                    for q in qs]
+        _run_round(ctx, d, pending, round_qs, inp)
     out: List[Dict[str, Any]] = []
     for q in qs:
         saved = _saved_for(rb, q)
         if saved is not None:
+            if str(q.get("id")) in stance_by_id:
+                dropped: List[str] = []
+                saved = questions.reattach_stance_views(saved, stance_by_id[str(q.get("id"))], dropped)
+                if dropped:
+                    record.journal(ctx.flow, "Question %s: stance views re-attached after the rebuttal round; dropped "
+                                             "%s." % (_qid(q.get("id")), _short("; ".join(dropped))))
             out.append(saved)  # a post-round card, with panel set by the driver
         else:
             card = dict(q)
@@ -1414,6 +1623,29 @@ def _rebuttal_text(rb: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _stances_text(d: Dict[str, Any]) -> str:
+    """The "Stance pass" report section: what each stance round asked, who did not answer, and what it cost."""
+    st = d.get("stances") or {}
+    lines: List[str] = []
+    for n, r in enumerate(st.get("rounds") or [], 1):
+        failed = r.get("failed") or {}
+        skipped = sum(1 for why in failed.values() if _is_skip(why))
+        flags = sum(1 for out in (r.get("answers") or {}).values() for s in out.get("stances") or []
+                    if isinstance(s, dict) and isinstance(s.get("needs_human"), dict)
+                    and str(s["needs_human"].get("reason") or "").strip())
+        lines.append("Round %d: questions %s." % (n, ", ".join(r.get("questions") or []) or "none"))
+        lines.append("- calls made: %d; skipped: %d; not answering: %d" % (_charged(r), skipped, len(failed) - skipped))
+        lines.extend("  - %s: %s" % (name, absent_text(why)) for name, why in failed.items())
+        lines.append("- turns: %d; cost_usd: %.4f; asks for a human decision: %d" % (
+            r.get("turns") or 0, float(r.get("cost_usd") or 0.0), flags))
+    fell_back = [str(i) for i in st.get("fallback") or []]
+    if fell_back:
+        lines.append("Fell back to the synthesis's views (no expert gave a usable stance): %s." % ", ".join(fell_back))
+    lines.append("Each batch makes one stance call per seated expert and Carl (the roster is the bound); stance calls "
+                 "are not counted against the %d rebuttal calls allowed." % MAX_REBUTTAL_CALLS)
+    return "\n".join(lines)
+
+
 def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     plan = d["syn"]["plan"]
     audit = d.get("audit") or {}
@@ -1443,6 +1675,8 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     sections.append(("Advised by", "\n".join(
         "- %s: %s" % (n, "; ".join(d["advice"][n].get("advice") or [])) for n in d["chosen"])))
     sections.append(("Rebuttal rounds", _rebuttal_text(d.get("rebuttal") or {})))
+    if "stances" in d:
+        sections.append(("Stance pass", _stances_text(d)))
 
     comments_block = d.get("comments_block")
     if comments_block:

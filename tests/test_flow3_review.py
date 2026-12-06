@@ -31,8 +31,10 @@ from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import config, context, heal, questions, repoconfig, runner  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
+from scripts.flow3 import retry  # noqa: E402
 from scripts.flow3.steps import common, review  # noqa: E402
-from scripts.flow3.types import StageResult  # noqa: E402
+from scripts.flow3.steps import plan as plan_mod  # noqa: E402
+from scripts.flow3.types import FlowStop, StageResult  # noqa: E402
 
 _REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
@@ -50,7 +52,7 @@ def sh(args: List[str], cwd: Path) -> str:
 class Box:
     """A sandbox repo (the clone is the worktree), a flow with a plan and a base sha, and its Ctx."""
 
-    def __init__(self) -> None:
+    def __init__(self, stances: bool = False) -> None:
         _COUNTER[0] += 1
         n = _COUNTER[0]
         origin = TMP / ("o%d.git" % n)
@@ -60,7 +62,8 @@ class Box:
         sh(["git", "config", "user.name", "t"], self.clone)
         sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
         (self.clone / ".claude").mkdir()
-        (self.clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\n")
+        (self.clone / ".claude" / "flow.yaml").write_text(
+            "provider: local\ncheck: {full: 'true'}\n" + ("questions: {panel_stances: true}\n" if stances else ""))
         (self.clone / "README.md").write_text("hi\n")
         sh(["git", "add", "-A"], self.clone)
         sh(["git", "commit", "-q", "-m", "init"], self.clone)
@@ -681,6 +684,182 @@ card_ids = [c["id"] for c in cards]
 h.test_result("F35: deferrals are ordered for presentation despite input order",
               len(cards) >= 1 and (card_ids[0] == "r0-1" if card_ids else False),  # high severity should come first
               repr(card_ids))
+
+# ---- #684: the opt-in stance pass in the review stage ---------------
+CARL_PROMOTED = "Contrarian Carl (after the others)"
+
+
+def stance_reply(favs: Dict[str, str], crit: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    return {"stances": [{"question_id": k, "favours": v, "why": "SWHY-%s-%s" % (k, v), "criticisms": crit or []}
+                        for k, v in favs.items()]}
+
+
+def stance_box(stances: bool = True) -> Tuple[Box, List[Dict[str, Any]]]:
+    sbox = Box(stances=stances)
+    head = sbox.commit("src/a.py", "x = 1\n")
+    fnds = [{"id": "r0-%d" % i, "lens": "Uncle Bob", "file": "src/a.py", "line": 1, "severity": "high",
+             "title": "T%d" % i, "detail": "d", "suggestion": "s"} for i in (1, 2)]
+    sbox.flow.set_data("review", {"rounds": [], "phase": "promoted", "current": {
+        "round": 0, "from": sbox.base, "to": head, "sweep": {"Uncle Bob": [{"note": "n"}]}, "findings": fnds,
+        "promoted": ["Uncle Bob", "Rachel", CARL_PROMOTED]}})
+    return sbox, fnds
+
+
+def stance_cards(sbox: Box) -> Dict[str, Dict[str, Any]]:
+    return {c["id"]: c for c in (questions.open_batch(sbox.flow) or {}).get("cards") or []}
+
+
+def base_script(extra: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [verdicts({"r0-1": "confirmed", "r0-2": "confirmed"}),
+            triage(needs_you=[question("r0-1"), question("r0-2")])] + extra
+
+
+# flag on: one call per promoted reviewer including Carl, views on every card
+sbox, _f = stance_box()
+script(base_script([{"role": "review_stances", "output": stance_reply({"r0-1": "fix", "r0-2": "leave"})}] * 3))
+res = review.run(sbox.ctx)
+sc = stance_cards(sbox)
+h.test_result("stances on: exactly three review_stances calls (two reviewers and Carl)",
+              counts().get("review_stances") == 3 and res.kind == "needs_human", str(counts()))
+h.test_result("stances on: each card carries a view from each of the three experts, Carl included",
+              all(sorted(e["who"] for e in sc[q]["experts"]) == ["Contrarian Carl", "Rachel", "Uncle Bob"] for q in sc),
+              json.dumps([sc[q]["experts"] for q in sc]))
+h.test_result("stances on: views carry the stance and origin, with no single-lens fallback",
+              [e["favours"] for e in sc["r0-2"]["experts"]] == ["leave"] * 3
+              and all(e["origin"] == "stance" for q in sc for e in sc[q]["experts"])
+              and all(e["why"] != "T1" for e in sc["r0-1"]["experts"]), json.dumps(sc["r0-2"]["experts"]))
+h.test_result("stances on: the panel disagreeing with the recommendation keeps the recommendation",
+              sc["r0-2"]["recommended"] == "fix", sc["r0-2"]["recommended"])
+mismatch_line = "**Panel vs recommendation:** The panel favours `leave`; the recommendation is `fix`."
+rendered = questions.render_md({"stage": "review", "cards": [sc["r0-2"]], "auto": {}})
+h.test_result("stances on: a mismatch is shown on the card",
+              mismatch_line in rendered, rendered[-400:])
+h.test_result("stances on: a matching panel shows no mismatch line",
+              "Panel vs recommendation" not in questions.render_md({"stage": "review", "cards": [sc["r0-1"]], "auto": {}}))
+h.test_result("stances on: the journal names the mismatched question",
+              "r0-2" in (sbox.flow.path / "journal.md").read_text() and "recommendation" in (sbox.flow.path / "journal.md").read_text())
+h.test_result("stances on: the cards are complete, so no repair call is made",
+              questions.card_missing(sc["r0-1"]) == [] and counts().get("triage") == 1, str(counts()))
+
+# criticism of the option the expert does not favour is carried
+sbox, _f = stance_box()
+crit = [{"option": "fix", "problem": "CRIT-TEXT-FIX"}]
+script(base_script([{"role": "review_stances", "output": stance_reply({"r0-1": "leave", "r0-2": "leave"}, crit)}] * 3))
+res = review.run(sbox.ctx)
+sc = stance_cards(sbox)
+h.test_result("stances on: a criticism of the option an expert does not favour is carried on its view",
+              "CRIT-TEXT-FIX" in json.dumps(sc["r0-1"]["experts"]), json.dumps(sc["r0-1"]["experts"]))
+
+# failed expert: absent with reason call, not omitted
+sbox, _f = stance_box()
+ok = {"role": "review_stances", "output": stance_reply({"r0-1": "fix", "r0-2": "fix"})}
+script(base_script([dict(ok, label="stances:Contrarian Carl"), dict(ok, label="stances:Uncle Bob"),
+                    {"role": "review_stances", "label": "stances:Rachel", "mode": "api_error"}]))
+res = review.run(sbox.ctx)
+sc = stance_cards(sbox)
+rach = [e for e in sc["r0-1"]["experts"] if e["who"] == "Rachel"]
+h.test_result("stances on: a failed expert's view is absent with reason call, not omitted",
+              len(rach) == 1 and rach[0].get("favours") in (None, "") and rach[0].get("absent_reason") == "call",
+              json.dumps(sc["r0-1"]["experts"]))
+h.test_result("stances on: a card with an absent stance view and no panel is complete and not repaired",
+              questions.card_missing(sc["r0-1"]) == [] and counts().get("triage") == 1, str(counts()))
+
+# resume: a resumable stop after one of three calls, then two more
+sbox, _f = stance_box()
+good = {"role": "review_stances", "output": stance_reply({"r0-1": "fix", "r0-2": "fix"})}
+script(base_script([dict(good, label="stances:Contrarian Carl"), dict(good, label="stances:Uncle Bob"),
+                    {"role": "review_stances", "label": "stances:Rachel", "mode": "limit", "resets_at": 4102444800}]))
+os.environ["FLOW3_LIMIT_CEILING_SECS"] = "0"
+try:
+    res1 = review.run(sbox.ctx)
+except FlowStop as exc:  # a stage signals a resumable stop by raising it
+    res1 = exc
+first = counts().get("review_stances", 0)
+script([dict(good, label="stances:Rachel")])
+res2 = review.run(sbox.ctx)
+os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
+h.test_result("stances on: a resumable stop on one of three calls, then the resume makes only the stopped call",
+              isinstance(res1, FlowStop) and res1.resumable and first == 3 and counts().get("review_stances") == 1
+              and res2.kind == "needs_human", "%s %s %s" % (res1, first, counts()))
+
+# flag off: today's behaviour, single-lens fallback, no stance calls
+sbox, _f = stance_box(stances=False)
+script(base_script([]))
+res = review.run(sbox.ctx)
+sc = stance_cards(sbox)
+h.test_result("stances off: no review_stances calls and no stances key in the round state",
+              counts().get("review_stances") is None and "stances" not in data(sbox)["current"], str(counts()))
+h.test_result("stances off: the card keeps the single-lens fallback view",
+              sc["r0-1"]["experts"] == [{"who": "Uncle Bob", "favours": "fix", "why": "T1"}]
+              or [(e["who"], e["favours"], e["why"]) for e in sc["r0-1"]["experts"]] == [("Uncle Bob", "fix", "T1")],
+              json.dumps(sc["r0-1"]["experts"]))
+
+# ---- #684 review follow-ups: seats, prompt, fallback, typed codes, journal prefix ----
+h.test_result("N3: the mechanical roles get no stance seat and Carl's suffix is stripped by its constant",
+              review._stance_seats({"promoted": ["Uncle Bob", "Code Rot Cody", "Consistency Checker",
+                                                 review.CARL + review.CARL_AFTER_SUFFIX]})
+              == ["Uncle Bob", review.CARL], str(review._stance_seats({"promoted": ["Code Rot Cody"]})))
+h.test_result("D9: review and plan share one retry policy",
+              review.MAX_RESUMABLE_ATTEMPTS == plan_mod.MAX_RESUMABLE_ATTEMPTS == retry.MAX_RESUMABLE_ATTEMPTS
+              and retry.counts_as_attempt(FlowStop("limit", "r")) is False
+              and retry.counts_as_attempt(FlowStop("runner", "r")) is True)
+
+sbox, _f = stance_box()
+data_r = data(sbox)
+for f in data_r["current"]["findings"]:
+    f.update({"detail": "DETAIL-" + f["id"], "suggestion": "SUGGEST-" + f["id"]})
+data_r["current"]["findings"].append({"id": "r0-9", "lens": "Rachel", "file": "src/a.py", "line": 2, "severity": "low",
+                                      "title": "RACHEL-OWN", "detail": "d", "suggestion": "s"})
+sbox.flow.set_data("review", data_r)
+need = {"stances": [{"question_id": "r0-1", "favours": "fix", "why": "w", "criticisms": [],
+                     "needs_human": {"reason": "HUMAN-REASON"}}]}
+script([verdicts({"r0-1": "confirmed", "r0-2": "confirmed", "r0-9": "confirmed"}),
+        triage(needs_you=[question("r0-1"), question("r0-2")]),
+        {"role": "review_stances", "label": "stances:Uncle Bob", "output": need},
+        {"role": "review_stances", "label": "stances:Rachel", "output": stance_reply({"r0-1": "fix"})},
+        {"role": "review_stances", "label": "stances:Contrarian Carl", "output": stance_reply({"r0-1": "fix"})}])
+res = review.run(sbox.ctx)
+sp = {r["label"]: r["prompt"] for r in invocations("review_stances")}
+bob, rach = sp.get("stances:Uncle Bob", ""), sp.get("stances:Rachel", "")
+h.test_result("N2: no review stance prompt shows the recommendation",
+              bool(sp) and all('"recommended"' not in t for t in sp.values()), str(list(sp)))
+h.test_result("D6: the found block carries detail, suggestion and the verifier's status and evidence",
+              all(x in bob for x in ("DETAIL-r0-1", "SUGGEST-r0-1", '"status"', "looked at the code")), bob[-1500:])
+h.test_result("D6: each seat's own advice is its own lens's findings this round",
+              "RACHEL-OWN" in rach and "RACHEL-OWN" not in bob.split("DETAIL-r0-1")[0]
+              and "(you reported no findings this round)" in sp.get("stances:Contrarian Carl", ""), rach[-800:])
+jr = (sbox.flow.path / "journal.md").read_text()
+h.test_result("D11: a stance's needs_human is journaled under the Review stance pass prefix",
+              "Review stance pass: Uncle Bob asks for a human decision on `r0-1`: HUMAN-REASON" in jr, jr[-800:])
+
+# D7: no live stance view on a card: the card keeps its stance-off views and the fallback is journaled
+sbox, _f = stance_box()
+script(base_script([{"role": "review_stances", "mode": "api_error"}] * 3))
+res = review.run(sbox.ctx)
+sc = stance_cards(sbox)
+jr = (sbox.flow.path / "journal.md").read_text()
+h.test_result("D7: every stance call failed: the card keeps the single-lens view, not three absent views",
+              [(e["who"], e["favours"]) for e in sc["r0-1"]["experts"]] == [("Uncle Bob", "fix")],
+              json.dumps(sc["r0-1"]["experts"]))
+h.test_result("D7: the fallback is journaled per question",
+              "Review stance pass fell back on `r0-1`" in jr and "Review stance pass fell back on `r0-2`" in jr, jr[-800:])
+
+# _build_question re-validates supplied views against the card's own options
+fnd = {"id": "x", "lens": "L", "file": "f", "title": "t", "detail": "d"}
+supplied = {"x": [{"expert": "A", "favours": "fix", "why": "wa", "origin": "stance"},
+                  {"expert": "B", "favours": "gone", "why": "wb", "origin": "stance"}]}
+lost: List[str] = []
+qb = review._build_question(question("x"), fnd, supplied, lost)
+byx = {v["expert"]: v for v in qb["expert_views"]}
+h.test_result("_build_question: a supplied favours naming no option of the card becomes no_stance and is noted",
+              byx["A"].get("favours") == "fix" and byx["B"].get("stance") == "no_stance" and not byx["B"].get("favours")
+              and len(lost) == 1 and "B" in lost[0], json.dumps(qb["expert_views"]) + str(lost))
+
+# D10: a free-text saved failure code reads as a failed call
+cur_d10 = {"stances": {"seats": ["Rachel"], "answers": {}, "failed": {"Rachel": "it broke somehow"}}}
+vm = review._stance_view_map(cur_d10, {"needs_you": [question("x")]}, {"x": fnd})
+h.test_result("D10: a saved free-text failure code is normalised to call",
+              vm["x"][0].get("absent_reason") == "call" and vm["x"][0].get("stance") == "no_stance", json.dumps(vm))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

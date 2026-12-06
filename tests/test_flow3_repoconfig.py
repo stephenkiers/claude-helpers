@@ -412,6 +412,23 @@ h.test_result("template round trip keeps questions.confirm_plan false",
 h.test_result("template writes confirm_plan true by default",
               repoconfig.parse(repoconfig.render({"check": {"full": "x"}})).questions_confirm_plan is True)
 
+# questions.panel_stances
+h.test_result("questions.panel_stances defaults to False",
+              repoconfig.parse("check: {full: x}\n").questions_panel_stances is False)
+h.test_result("questions.panel_stances parses true",
+              repoconfig.parse("check: {full: x}\nquestions:\n  panel_stances: true\n").questions_panel_stances is True)
+h.test_result("questions.panel_stances: a string is rejected with the stated message",
+              raises(BASE_YAML + 'questions:\n  panel_stances: "yes"\n', "questions.panel_stances: expected true or false"))
+h.test_result("questions.panel_stance (a typo) is still rejected", raises(BASE_YAML + "questions:\n  panel_stance: true\n", "panel_stance"))
+h.test_result("the template writes panel_stances false by default",
+              "  panel_stances: false" in repoconfig.render({"check": {"full": "x"}}).splitlines())
+h.test_result("the template writes panel_stances true when the values set it",
+              "  panel_stances: true" in repoconfig.render({"check": {"full": "x"}, "questions": {"panel_stances": True}}).splitlines())
+h.test_result("template round trip keeps questions.panel_stances true",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}, "questions": {"panel_stances": True}})).questions_panel_stances is True)
+h.test_result("template round trip keeps questions.panel_stances false by default",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}})).questions_panel_stances is False)
+
 # comments.trust_org_members
 h.test_result("comments.trust_org_members defaults to False",
               repoconfig.parse("check: {full: x}\n").comments_trust_org_members is False)

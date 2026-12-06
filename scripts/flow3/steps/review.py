@@ -16,14 +16,16 @@ import json
 import re
 import shlex
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Set, Tuple
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common
-from scripts.flow3.types import Answer, CallSpec, StageResult
+from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
+from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_PROMPT, ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode,
+                                 Answer, CallSpec, FlowStop, StageResult, absent_code)
 
 STAGE = "review"
 READ_TOOLS = ("Read", "Grep", "Glob")
@@ -38,6 +40,10 @@ ALWAYS_PROMOTED = ("Code Rot Cody", "Consistency Checker", "Security Sage", "Nor
 FOLLOW_UP_ALWAYS = ("Security Sage", "North Star Nick")
 # Contrarian Carl is not a lens in the sweep: he runs after the others, every round, with their findings.
 CARL = "Contrarian Carl"
+# How Carl is listed in a round's `promoted`: written by `run` and stripped by `_stance_seats`.
+CARL_AFTER_SUFFIX = " (after the others)"
+# Mechanical roles that are promoted but hold no judgment on a decision, so they get no stance call.
+NO_STANCE_SEATS = ("Code Rot Cody", "Consistency Checker")
 NICK = "North Star Nick"
 # Deferred findings put to the human as cards in one round, worst first. The rest stay deferred and say so.
 MAX_DEFER_CARDS = 8
@@ -49,6 +55,8 @@ SMALL_PANEL = 3
 BUCKETS = ("needs_you", "doing_it", "needs_measurement", "deferred")
 MEASURE_TIMEOUT_SECS = 120
 MEASURE_OUTPUT_CHARS = 4000
+# A stance call's retry policy (MAX_RESUMABLE_ATTEMPTS, and stops about the run that never count) is shared with
+# plan's rounds: scripts/flow3/retry.py.
 
 Doc = Dict[str, Any]
 
@@ -597,8 +605,15 @@ def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
 
 # -- needs_you -------------------------------------------------------------------------------
 
-def _build_question(item: Doc, f: Doc) -> Doc:
-    """A complete QUESTION for a needs_you item; options always include `fix` and `leave`."""
+def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] = None,
+                    dropped: Optional[List[str]] = None) -> Doc:
+    """
+    A complete QUESTION for a needs_you item; options always include `fix` and `leave`. `views` (given only when
+    the stance pass ran) maps a finding id to its stance views; when the finding has at least one live view, they
+    are the card's expert views in place of the model's views and the single-lens fallback, re-checked against the
+    options of the question built here (questions.reattach_stance_views; what that drops is added to `dropped`).
+    With no live stance view the card keeps the views it would have with the stance pass off.
+    """
     raw = item.get("question") if isinstance(item.get("question"), dict) else {}
     q: Doc = dict(raw or {})
     if not item.get("deferral"):
@@ -624,33 +639,211 @@ def _build_question(item: Doc, f: Doc) -> Doc:
     q["kind"] = q.get("kind") if q.get("kind") in ("purpose", "architecture", "behaviour", "risk", "detail", "fact") \
         else "behaviour"
     q["reversible"] = bool(q.get("reversible", True))
-    views = [v for v in q.get("expert_views") or [] if isinstance(v, dict) and v.get("expert") and v.get("why")]
-    if not views:
-        views = [{"expert": str(f.get("lens")), "favours": "fix", "why": str(f.get("title"))}]
-    q["expert_views"] = [{"expert": str(v["expert"]), "favours": str(v.get("favours") or ""), "why": str(v["why"])}
-                         for v in views]
+    supplied = (views or {}).get(str(f["id"]))
+    if supplied and questions.live_views({"expert_views": supplied}):
+        q.pop("panel", None)  # the driver owns `panel`; a review card never has a rebuttal round
+        q["expert_views"] = questions.reattach_stance_views(q, supplied, dropped)["expert_views"]
+    else:
+        own = [v for v in q.get("expert_views") or [] if isinstance(v, dict) and v.get("expert") and v.get("why")]
+        if not own:
+            own = [{"expert": str(f.get("lens")), "favours": "fix", "why": str(f.get("title"))}]
+        q["expert_views"] = [{"expert": str(v["expert"]), "favours": str(v.get("favours") or ""),
+                              "why": str(v["why"])} for v in own]
     if q["kind"] == "risk" and not str(q.get("risk") or "").strip():
         q["risk"] = str(f.get("detail"))
     q.setdefault("themes", ["review"])
     return q
 
 
-def _ask(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> Tuple[Dict[str, Answer], bool]:
-    """Resolve the needs_you questions. (answers reached, whether cards now wait for the human)."""
-    qs = [_build_question(item, by_id[str(item["finding_id"])]) for item in triage["needs_you"]]
+def _ask(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc],
+         views: Optional[Dict[str, List[Doc]]] = None) -> Tuple[Dict[str, Answer], bool]:
+    """
+    Resolve the needs_you questions. (answers reached, whether cards now wait for the human). `views` is the stance
+    views by finding id (None when the stance pass did not run); both the first build and the repair get them.
+    """
+    dropped: List[str] = []
+    qs = [_build_question(item, by_id[str(item["finding_id"])], views, dropped) for item in triage["needs_you"]]
+    _journal_dropped(ctx, dropped)
+    if views:
+        for q in qs:
+            supplied = views.get(str(q["id"]))
+            if supplied and not questions.live_views({"expert_views": supplied}):
+                record.journal(ctx.flow, "Review stance pass fell back on `%s`: no expert gave a usable stance, so "
+                                         "the card keeps the views it has with the stance pass off." % q["id"])
+                continue
+            mismatch = questions.panel_mismatch(q) if supplied else None
+            if mismatch:
+                record.journal(ctx.flow, "Review question %s: %s" % (q["id"], mismatch))
 
     def repair(incomplete: List[Doc]) -> List[Doc]:
         wanted = {str(i["id"]) for i in incomplete}
         out = []
+        lost: List[str] = []
         for item in triage["needs_you"]:
             fid = str(item["finding_id"])
             if fid in wanted:
                 out.append(_build_question({"deferral": item["deferral"], "question": _deferral_question(
-                    item["deferral"], by_id[fid])} if item.get("deferral") else {}, by_id[fid]))
+                    item["deferral"], by_id[fid])} if item.get("deferral") else {}, by_id[fid], views, lost))
+        _journal_dropped(ctx, lost)
         return out
 
     auto, cards = questions.resolve(ctx, STAGE, qs, repair=repair)
     return auto, bool(cards)
+
+
+def _journal_dropped(ctx: Ctx, dropped: List[str]) -> None:
+    for line in dropped:
+        record.journal(ctx.flow, "Review stance pass: dropped %s." % line)
+
+
+def _stance_seats(cur: Doc) -> List[str]:
+    """
+    The reviewers promoted this round (CARL_AFTER_SUFFIX stripped), Carl included when he ran. The mechanical roles
+    in NO_STANCE_SEATS are left out.
+    """
+    seats: List[str] = []
+    seen: Set[str] = set()
+    skip = {questions.normalise_name(n) for n in NO_STANCE_SEATS}
+    for raw in cur.get("promoted") or []:
+        name = str(raw)
+        if name.endswith(CARL_AFTER_SUFFIX):
+            name = name[:-len(CARL_AFTER_SUFFIX)]
+        name = name.strip()
+        key = questions.normalise_name(name)
+        if name and key not in seen and key not in skip:
+            seen.add(key)
+            seats.append(name)
+    return seats
+
+
+def _found_view(f: Doc) -> Doc:
+    """A finding as a stance prompt shows it: what it says, the suggested fix, and the verifier's ruling."""
+    keys = ("id", "lens", "file", "line", "severity", "title", "detail", "suggestion", "status", "evidence")
+    return {k: f[k] for k in keys if k in f}
+
+
+def _stance_prompt(ctx: Ctx, entry: Doc, name: str, qs: List[Doc], by_id: Dict[str, Doc]) -> str:
+    """
+    One expert's stance prompt: the open questions and the findings behind them (detail, suggestion and the
+    verifier's status and evidence), with no other expert's view and no recommendation. The expert's own advice is
+    the findings its own lens reported this round.
+    """
+    found = json.dumps([_found_view(by_id[str(q["id"])]) for q in qs], indent=2)
+    context = "Ticket: %s\n\nThe findings behind the questions:\n%s" % (ctx.flow.get("title") or "", found)
+    shown = [{"id": str(q["id"]), "question": q.get("question"), "context": q.get("context"),
+              "options": q.get("options") or []} for q in qs]
+    me = questions.normalise_name(name)
+    mine = [_found_view(f) for f in by_id.values() if questions.normalise_name(str(f.get("lens") or "")) == me]
+    own = json.dumps(mine, indent=2) if mine else "(you reported no findings this round)"
+    return prompts.render("panel_stances", expert=name, persona=common.persona_text(entry), stage_context=context,
+                          own_advice=own, directions=voice.directions_text(ctx.flow), questions=json.dumps(shown, indent=2))
+
+
+def _stances(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> None:
+    """
+    The stance pass: one isolated call per seat (the promoted reviewers and Carl) on every needs_you question.
+    The roster is the bound: one call per seat, never repeated on resume, so there is no cap check. State is
+    `cur["stances"]`, saved before the calls are submitted and after each reply (raw output), so a resume calls only
+    the seats with no answer yet. A stance is turned into a view by questions.stance_views, never here.
+    """
+    flow = ctx.flow
+    st = cur.get("stances")
+    if not isinstance(st, dict):
+        st = {"seats": _stance_seats(cur), "sent": [], "answers": {}, "failed": {}, "attempts": {}, "turns": 0,
+              "cost_usd": 0.0, "complete": False}
+        cur["stances"] = st
+    failed: Dict[str, AbsentCode] = {str(n): absent_code(c) or ABSENT_CALL for n, c in (st.get("failed") or {}).items()}
+    st["failed"] = failed  # a saved free-text value reads as a failed call
+    entries = {str(e["name"]): e for e in common.reviewers("review")}
+    qs = [_build_question(item, by_id[str(item["finding_id"])]) for item in triage["needs_you"]]
+    specs: Dict[str, CallSpec] = {}
+    for name in st["seats"]:
+        if name in st["answers"] or name in st["failed"]:
+            continue
+        if name not in entries:
+            st["failed"][name] = ABSENT_ROSTER
+            continue
+        try:
+            text = _stance_prompt(ctx, entries[name], name, qs, by_id)
+            specs[name] = CallSpec(role="review_stances", prompt=text, schema=schemas.BY_ROLE["review_stances"],
+                                   cwd=ctx.worktree, tools=(), allowed_tools=(), label="stances:%s" % name)
+        except Exception as exc:  # noqa: BLE001 - one expert's prompt failure does not end the pass
+            st["failed"][name] = ABSENT_PROMPT
+            record.journal(flow, "Review stance pass: %s's request could not be prepared (%s)."
+                           % (name, " ".join(str(exc).split())[:300]))
+    st["sent"] = sorted(set(st["sent"]) | set(specs))
+    _save(flow, cur, "triaged")
+    stop: Optional[FlowStop] = None
+    attempts: Dict[str, int] = st["attempts"]
+    if specs:
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+            futures = {pool.submit(heal.call, ctx, spec): name for name, spec in specs.items()}
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    result = future.result()
+                except FlowStop as exc:
+                    st["turns"] += int(getattr(exc, "turns", 0) or 0)
+                    st["cost_usd"] += float(getattr(exc, "cost_usd", 0.0) or 0.0)
+                    if exc.resumable:
+                        if counts_as_attempt(exc):
+                            attempts[name] = attempts.get(name, 0) + 1
+                            if attempts[name] >= MAX_RESUMABLE_ATTEMPTS:
+                                st["failed"][name] = ABSENT_CALL
+                        if name not in st["failed"] and stop is None:
+                            stop = exc
+                    else:
+                        st["failed"][name] = ABSENT_CALL
+                    record.journal(flow, "Review stance pass: %s's call stopped (%s, attempt %d)%s."
+                                   % (name, exc.cls, attempts.get(name, 0),
+                                      "; marked absent" if name in st["failed"] else "; will retry on resume"))
+                    _save(flow, cur, "triaged")
+                    continue
+                except Exception as exc:  # noqa: BLE001 - one expert's failure does not end the pass
+                    st["failed"][name] = ABSENT_CALL
+                    record.journal(flow, "Review stance pass: %s's call raised (%s)."
+                                   % (name, " ".join(str(exc).split())[:300]))
+                    _save(flow, cur, "triaged")
+                    continue
+                st["turns"] += result.num_turns
+                st["cost_usd"] += result.cost_usd
+                if result.ok and isinstance(result.output, dict):
+                    st["answers"][name] = result.output
+                else:
+                    st["failed"][name] = ABSENT_NO_OUTPUT
+                _save(flow, cur, "triaged")
+    if stop is not None:
+        raise stop
+    st["complete"] = True
+    _save(flow, cur, "triaged")
+    skipped = sum(1 for c in st["failed"].values() if c in ABSENT_SKIPS)
+    made = len(set(st["sent"]) | set(st["answers"]))
+    record.journal(flow, "Review stance pass: %d call(s) made, %d not answered, %d skipped, %d turns, $%.4f."
+                   % (made, len(st["failed"]) - skipped, skipped, st["turns"], st["cost_usd"]))
+    for name, out in st["answers"].items():
+        for stance in out.get("stances") or []:
+            human = stance.get("needs_human") if isinstance(stance, dict) else None
+            reason = str(human.get("reason") or "").strip() if isinstance(human, dict) else ""
+            if reason:
+                record.journal(flow, "Review stance pass: %s asks for a human decision on `%s`: %s."
+                               % (name, str(stance.get("question_id")).replace("`", "'"), " ".join(reason.split())[:300]))
+    dropped: List[str] = []
+    for item in triage["needs_you"]:
+        questions.stance_views(_build_question(item, by_id[str(item["finding_id"])]), st["answers"], st["failed"],
+                               list(st["seats"]), dropped)
+    _journal_dropped(ctx, dropped)
+
+
+def _stance_view_map(cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> Dict[str, List[Doc]]:
+    """The saved stance answers as views by finding id, one per seat, absent ones typed (never invented)."""
+    st = cur["stances"]
+    out: Dict[str, List[Doc]] = {}
+    for item in triage["needs_you"]:
+        f = by_id[str(item["finding_id"])]
+        q = _build_question(item, f)
+        failed: Dict[str, AbsentCode] = {str(n): absent_code(c) or ABSENT_CALL for n, c in st["failed"].items()}
+        out[str(f["id"])] = cast(List[Doc], questions.stance_views(q, st["answers"], failed, list(st["seats"])))
+    return out
 
 
 def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc]) -> Doc:
@@ -725,6 +918,12 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
         f["id"], f.get("severity"), f.get("status"), f.get("file"), f.get("line", ""), f.get("title"),
         f.get("lens"), (". %s" % f["challenge"]) if f.get("challenge") else "") for f in rnd["findings"]]
     out.append(("Round %d: findings" % rnd["round"], "\n".join(lines) or "none"))
+    st = rnd.get("stances")
+    if isinstance(st, dict):
+        out.append(("Round %d: stance pass" % rnd["round"],
+                    "%d seat(s); %d answered, %d not answering; turns: %d; cost_usd: %.4f." % (
+                        len(st.get("seats") or []), len(st.get("answers") or {}), len(st.get("failed") or {}),
+                        st.get("turns") or 0, float(st.get("cost_usd") or 0.0))))
     for b in BUCKETS:
         items = triage.get(b) or []
         text = "\n".join("- %s: %s" % (i.get("finding_id"), i.get("fix") or i.get("reason") or i.get("command") or "")
@@ -761,6 +960,8 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "gut_check": triage.get("gut_check", ""), "answers": cur.get("answers", {}),
                 "sweep": cur.get("sweep", {}), "promoted": list(cur.get("promoted") or []), "last_round": last,
                 "size": dict(cur.get("size") or {})}
+    if "stances" in cur:
+        rnd["stances"] = cur["stances"]
     data = dict(flow.data(STAGE))
     data["rounds"] = list(data.get("rounds") or []) + [rnd]
     data.pop("current", None)
@@ -842,7 +1043,7 @@ def run(ctx: Ctx) -> StageResult:
             and cur.get("phase") != "waiting_answers" and cur.get("phase") != "answered" \
             and cur.get("phase") != "measured":
         cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
-        cur["promoted"] = list(cur.get("promoted") or []) + ["%s (after the others)" % CARL]
+        cur["promoted"] = list(cur.get("promoted") or []) + [CARL + CARL_AFTER_SUFFIX]
         _save(flow, cur, "carl")
     if "verified" not in cur:
         if findings:
@@ -861,7 +1062,13 @@ def run(ctx: Ctx) -> StageResult:
     by_id = {str(f["id"]): f for f in findings}
 
     if triage["needs_you"] and not cur.get("asked"):
-        auto, waiting = _ask(ctx, triage, by_id)
+        views: Optional[Dict[str, List[Doc]]] = None
+        if ctx.cfg.questions_panel_stances:
+            st = cur.get("stances")
+            if not (isinstance(st, dict) and st.get("complete")):
+                _stances(ctx, cur, triage, by_id)
+            views = _stance_view_map(cur, triage, by_id)
+        auto, waiting = _ask(ctx, triage, by_id, views)
         cur["asked"] = True
         if waiting:
             _save(flow, cur, "waiting_answers")
