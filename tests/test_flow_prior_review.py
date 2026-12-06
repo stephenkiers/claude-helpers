@@ -273,7 +273,7 @@ def t8():
     secret = write(tmpdir() / "secret.md", doc_text())
     (d3 / "steps").mkdir(parents=True, exist_ok=True)
     os.symlink(secret, d3 / "steps" / "05-review.md")
-    d4 = add_flow3(f3, "653-big", good_state, doc_text() + "x" * (1024 * 1024 + 10))
+    add_flow3(f3, "653-big", good_state, doc_text() + "x" * (1024 * 1024 + 10))
     recs = run(mod, repo, f3=f3)
     names = [Path(r["flowDir"]).name for r in recs]
     return names == ["653-good"], repr(names)
@@ -287,7 +287,7 @@ def t9():
     bad = mod.commits_since("--output=x", str(repo))
     full, n = mod.commits_since(c[:10], str(repo))
     head_full, head_n = mod.commits_since(after[-1], str(repo))
-    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-q", "-b", "side", c)
     git(repo, "commit", "-q", "--allow-empty", "-m", "diverged")
     side = git(repo, "rev-parse", "HEAD")
