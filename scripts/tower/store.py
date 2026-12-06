@@ -152,8 +152,10 @@ def _count_newlines(fd: int, start: int, end: int) -> int:
     return total
 
 
-# Per-process cache of line counts, keyed by path: {path: (st_ino, size, line_count)}.
+# Per-process advisory cache of line counts, keyed by path: {path: (st_ino, size, line_count)}.
 # Only trusted while the inode matches and the file has not shrunk; otherwise a full count is done.
+# It is per process: another process trimming the same file can make it drift, so a trim may
+# happen a little early or late. Data is never lost, because a trim always keeps the newest lines.
 _LINE_COUNTS: dict[str, tuple[int, int, int]] = {}
 _CHUNK = 1 << 16
 
@@ -167,9 +169,14 @@ def append_jsonl_bounded(path: PathLike, row: Any, keep: int, high_water: int) -
 
     The trim is best-effort and never truncates first: the kept bytes are written over offset 0
     with ``os.pwrite``, then the file is cut to their length and fsynced. A failed write leaves
-    the old data in place rather than an empty file. A lock-free reader (for example
-    ``read_jsonl``) may briefly see duplicated or partial lines during a trim; ``read_jsonl``
-    skips such lines as bad.
+    the old data in place rather than an empty file.
+
+    Readers that take the shared flock (``read_jsonl`` does) never see the pwrite/ftruncate seam,
+    because the trim runs under the exclusive lock.
+
+    The line count in ``_LINE_COUNTS`` is a per-process advisory cache. Another process trimming
+    the same file can make it drift, so a trim may happen a little early or late. Data is never
+    lost, because the trim always keeps the newest ``keep`` lines.
 
     The trim is done on the same inode, not a temp file plus ``os.replace``: appenders lock the
     inode, so after a replace a concurrent appender would hold the lock on the old inode and its
@@ -219,12 +226,14 @@ def read_jsonl(path: PathLike) -> tuple[list[Any], list[int]]:
     """Return ``(rows, bad_line_numbers)`` for a JSON-lines file.
 
     Blank lines are skipped silently; a line that is not valid JSON is skipped and its 1-based
-    line number reported. A missing file gives ``([], [])``.
+    line number reported. A missing file gives ``([], [])``. The read holds a shared flock for its
+    whole duration, so it never sees a trim in progress from ``append_jsonl_bounded``.
     """
     rows: list[Any] = []
     bad: list[int] = []
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)  # released when the file is closed
             for n, line in enumerate(fh, 1):
                 if not line.strip():
                     continue
