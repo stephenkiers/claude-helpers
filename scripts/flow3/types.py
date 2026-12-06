@@ -44,8 +44,8 @@ QUESTION_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk
 # Kinds that always go to the human unless a principle may decide them (see questions.py).
 HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
-ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic")
-AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic"]
+ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic", "consensus")
+AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic", "consensus"]
 # Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
 # the source a fact scout may name.
 SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
@@ -325,7 +325,7 @@ class Answer:
     question_id: str
     option_id: str  # the chosen option's id, or "" when the answer is free text only
     text: str  # the answer in words (the option label, or what the human said)
-    source: AnswerSource  # who answered: human, principle, assumed, fact, driver, or epic (an earlier answer)
+    source: AnswerSource  # who answered: human, principle, assumed, fact, driver, epic (an earlier answer), or consensus
     principle_id: str = ""  # set when source == "principle"
     reason: str = ""  # why: the principle's statement, the fact found, the human's words (quoted)
     verbatim_path: str = ""  # human/<timestamp>.md when source == "human"
@@ -335,6 +335,8 @@ class Answer:
     # contract recorded in the plan's interfaces. "" means record `text`.
     shape: str = ""
     ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
+    # the voters, when source == "consensus"
+    consensus_experts: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
@@ -344,7 +346,11 @@ class Answer:
         3. a non-empty settled_from is only allowed when source == 'fact'.
         4. source == 'epic' requires a non-empty ruling_id.
         5. a non-empty ruling_id is only allowed when source == 'epic'.
+        6. source == 'consensus' requires len(consensus_experts) >= 3.
+        7. any other source with non-empty consensus_experts is invalid.
         """
+        if isinstance(self.consensus_experts, list):
+            object.__setattr__(self, "consensus_experts", tuple(str(x) for x in self.consensus_experts))
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
         if self.settled_from not in SETTLED_FROM:
@@ -355,3 +361,7 @@ class Answer:
             raise ValueError("an epic answer requires the ruling_id it reuses")
         if self.ruling_id and self.source != "epic":
             raise ValueError("only an epic answer may name a ruling_id")
+        if self.source == "consensus" and len(self.consensus_experts) < 3:
+            raise ValueError(f"a consensus answer requires at least 3 voters, got {len(self.consensus_experts)}")
+        if self.source != "consensus" and self.consensus_experts:
+            raise ValueError(f"only a consensus answer may have consensus_experts, not {self.source!r}")

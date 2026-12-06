@@ -34,12 +34,14 @@ _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
-_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances")
+_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
+_CONSENSUS = ("show", "apply")
 _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
 EpicAnswers = Literal["apply", "suggest", "off"]
+Consensus = Literal["show", "apply"]
 TESTS_PLACEHOLDER = "{files}"
 # For runners that select tests by name and not by path (cargo, go): the files' names without the extension.
 NAMES_PLACEHOLDER = "{names}"
@@ -130,6 +132,8 @@ class RepoConfig:
     # Every seated expert and Carl give a stance on every open question (plan and review). Costs one call per
     # expert per batch.
     questions_panel_stances: bool = False
+    # Whether to show panel consensus on eligible questions (show) or apply it as an answer (apply).
+    questions_consensus: Consensus = "show"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -260,6 +264,15 @@ def check_epic_answers(value: Any) -> str:
     return str(value)
 
 
+def check_consensus(value: Any, panel_stances: bool) -> str:
+    """The one validation of `questions.consensus` (show or apply); used by parse and by init."""
+    if value not in _CONSENSUS:
+        raise ConfigError("questions.consensus: must be show or apply, got %r" % (value,))
+    if value == "apply" and not panel_stances:
+        raise ConfigError("questions.consensus: apply needs questions.panel_stances: true (consensus reads the stance views)")
+    return str(value)
+
+
 def parse(text: str) -> RepoConfig:
     """Parse flow.yaml text. Raises ConfigError naming the bad key."""
     try:
@@ -322,6 +335,7 @@ def parse(text: str) -> RepoConfig:
     panel_stances: Any = qst.get("panel_stances", False)
     if not isinstance(panel_stances, bool):
         raise ConfigError("questions.panel_stances: expected true or false")
+    consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -370,6 +384,7 @@ def parse(text: str) -> RepoConfig:
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
                       questions_confirm_plan=confirm_plan,
                       questions_panel_stances=panel_stances,
+                      questions_consensus=cast(Consensus, consensus),
                       comments_trust_org_members=comments_trust)
 
 
@@ -601,6 +616,7 @@ def render(values: Dict[str, Any]) -> str:
               "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
               "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch.",
               "  panel_stances: %s" % ("true" if (values.get("questions") or {}).get("panel_stances", False) is True else "false"),
+              "  consensus: show   # show (default) | apply: see USING",
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
@@ -797,6 +813,9 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                                                        else "low (default)"))
         if cfg.questions_epic_answers != "suggest":
             lines.append("note questions.epic_answers is %s" % cfg.questions_epic_answers)
+    if ok and cfg.questions_consensus == "apply":
+        lines.append("note questions.consensus is apply: plan questions may be answered by a unanimous panel "
+                     "that includes Carl, listed at the merge gate with an overrule command. Config at %s" % config_file(repo_root))
     if ok and cfg.comments_trust_org_members:
         lines.append("note comments.trust_org_members is on: comments by GitHub organisation members count as "
                      "project members when planning")
