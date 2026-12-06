@@ -64,7 +64,7 @@ def _flow_priority(flow: FlowDir) -> Iterator[None]:
             if not isinstance(repo, str) or not repo:
                 raise ValueError("the flow records no repo")
             priority = tickets.priority_of(repo, issue)
-        except (KeyError, ValueError, TypeError, OSError, tickets.RegistryCorrupt, tickets.RegistryBusy) as e:
+        except Exception as e:  # fail open on any read failure; the warning below makes it visible
             print("flow3: priority for %s falls back to unset: %s: %s" % (flow.name, type(e).__name__, e),
                   file=sys.stderr)
             yield
