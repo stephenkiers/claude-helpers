@@ -71,31 +71,44 @@ def t_bad_args() -> bool:
     return True
 
 
-def _writer(path: str, wid: int, count: int) -> None:
+def _writer(path: str, wid: int, count: int, keep: int, high: int) -> None:
     for i in range(count):
-        store.append_jsonl_bounded(path, {"w": wid, "i": i}, 5, 8)
+        store.append_jsonl_bounded(path, {"w": wid, "i": i}, keep, high)
 
 
-def t_concurrent() -> bool:
-    p = TMP / "conc" / "a.jsonl"
-    p.parent.mkdir(parents=True)
+def _run_writers(p: Path, writers: int, count: int, keep: int, high: int) -> list:
     ctx = multiprocessing.get_context("fork")
-    writers, count, keep = 4, 40, 5
-    procs = [ctx.Process(target=_writer, args=(str(p), w, count)) for w in range(writers)]
+    procs = [ctx.Process(target=_writer, args=(str(p), w, count, keep, high)) for w in range(writers)]
     for pr in procs:
         pr.start()
     for pr in procs:
         pr.join(60)
     if any(pr.exitcode != 0 for pr in procs):
+        raise RuntimeError("writer process failed")
+    return [json.loads(x) for x in p.read_text().splitlines()]  # raises on any corrupt line
+
+
+def t_concurrent() -> bool:
+    writers, count = 4, 40
+    # No loss: bounds larger than total writes, so nothing may be trimmed.
+    p = TMP / "conc-noloss" / "a.jsonl"
+    p.parent.mkdir(parents=True)
+    rows = _run_writers(p, writers, count, 200, 300)
+    if len(rows) != writers * count:
         return False
-    raw = p.read_text().splitlines()
-    rows = [json.loads(x) for x in raw]  # raises on any corrupt line
-    if not (keep <= len(rows) <= 8):
+    if {(r["w"], r["i"]) for r in rows} != {(w, i) for w in range(writers) for i in range(count)}:
         return False
-    present = {(r["w"], r["i"]) for r in rows}
-    # a writer's last row may be missing only if it was trimmed by newer rows
+    # Small bound: survivors must be a suffix of the global order. Any row written after a
+    # surviving row also survives, so each writer's surviving rows are a tail of its sequence.
+    p = TMP / "conc-bound" / "a.jsonl"
+    p.parent.mkdir(parents=True)
+    keep, high = 5, 8
+    rows = _run_writers(p, writers, count, keep, high)
+    if not (keep <= len(rows) <= high):
+        return False
     for w in range(writers):
-        if (w, count - 1) not in present and len(rows) < keep:
+        seq = [r["i"] for r in rows if r["w"] == w]
+        if seq and seq != list(range(seq[0], count)):
             return False
     # per-writer order is preserved
     for w in range(writers):
