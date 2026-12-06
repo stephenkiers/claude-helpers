@@ -224,13 +224,14 @@ class UnitUnfinished(FlowStop):
     remaining: List[str] = []
 
 
-# What a blocked worker may say it needs -> (stop class, how the stop names the need).
+# What a blocked worker may say it needs -> (stop class, how the stop names the need, how to fix it or "").
+# The class routes the stop to who must act, not to the symptom: no worker has a shell, so `shell` is `implement`: its plan or task asked for something outside edit-only work (#699).
 # F14: Derived from schemas.BLOCKED_NEEDS with import-time check to prevent drift.
-BLOCKED_NEEDS: Dict[str, Tuple[str, str]] = {
-    "shell": ("environment", "a shell command to be run, and it has no shell"),
-    "other_file": ("implement", "a change in a file it may not edit"),
-    "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)"),
-    "human": ("human", "a decision from a person"),
+BLOCKED_NEEDS: Dict[str, Tuple[str, str, str]] = {
+    "shell": ("implement", "a command run, which it cannot do", "The plan or task asked it to run something: re-plan or re-scope the step (move it to test_spec, the check stage or a person); the setup is not at fault."),
+    "other_file": ("implement", "a change in a file it may not edit", ""),
+    "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)", ""),
+    "human": ("human", "a decision from a person", ""),
 }
 
 # F14: Import-time check that BLOCKED_NEEDS keys match schemas.BLOCKED_NEEDS
@@ -238,6 +239,7 @@ assert set(BLOCKED_NEEDS.keys()) == set(schemas.BLOCKED_NEEDS), (
     "BLOCKED_NEEDS keys %s do not match schemas.BLOCKED_NEEDS %s; they must stay in sync"
     % (sorted(BLOCKED_NEEDS.keys()), sorted(schemas.BLOCKED_NEEDS))
 )
+assert all(len(v) == 3 and all(isinstance(p, str) for p in v) for v in BLOCKED_NEEDS.values()), "BLOCKED_NEEDS values must be (class, phrase, fix)"
 
 class Blocked(FlowStop):
     """
@@ -245,6 +247,7 @@ class Blocked(FlowStop):
     on a stronger model would say the same thing, so nothing is retried. Work it did inside its
     bounds is committed. `needs` is a key of BLOCKED_NEEDS, `what` names the thing needed (may be
     empty) and `worker_reason` is the worker's own sentence, which the stop text quotes.
+    The stop class records who must act (see BLOCKED_NEEDS), not the symptom.
     """
 
     needs: str = "human"
@@ -268,20 +271,21 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
 
     what = _cap_text(" ".join(str(info.get("what") or "").split()))
     said = _cap_text(" ".join(str(info.get("reason") or output.get("summary") or "").split()) or "(it gave no reason)")
-    cls, phrase = BLOCKED_NEEDS[needs]
+    cls, phrase, fix = BLOCKED_NEEDS[needs]
 
     # Construct the message once
     what_phrase = " (%s)" % what if what else ""
-    full_reason = "the %s cannot finish from here: it needs %s%s. It said: \"%s\"" % (
-        role, phrase, what_phrase, said)
+    fix_phrase = " %s" % fix if fix else ""
+    full_reason = "the %s cannot finish from here: it needs %s%s.%s It said: \"%s\"" % (
+        role, phrase, what_phrase, fix_phrase, said)
     reason = _cap_text(full_reason)
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
     stop.needs, stop.what, stop.worker_reason = needs, what, said
     ctx.flow.event("heal", cls="blocked", action="no retry: the worker is blocked", role=role, needs=needs,
                    what=what, reason=said)
-    record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s. "
-                             "It said: \"%s\"" % (role, phrase, what_phrase, said))
+    record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s.%s "
+                             "It said: \"%s\"" % (role, phrase, what_phrase, fix_phrase, said))
     return stop
 
 
