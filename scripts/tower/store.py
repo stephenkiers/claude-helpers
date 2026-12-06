@@ -7,7 +7,7 @@ Public API:
   append_jsonl_bounded(path, row, keep, high_water)
                                   append under the same flock, then trim in place to the newest
                                   ``keep`` lines once the file holds more than ``high_water``
-  read_jsonl(path)              (rows, bad_line_numbers); skips blank and bad lines
+  read_jsonl(path)                (rows, bad_line_numbers); skips blank and bad lines
   locked(path, blocking=True)     context manager holding an exclusive flock on a lock file
   LockBusy                        raised by locked(..., blocking=False) when already held
 """
@@ -119,15 +119,61 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[n:]
 
 
+def _pwrite_all(fd: int, data: bytes, offset: int) -> None:
+    view = memoryview(data)
+    pos = offset
+    while view:
+        n = os.pwrite(fd, view, pos)
+        view = view[n:]
+        pos += n
+
+
+def _read_range(fd: int, start: int, end: int) -> bytes:
+    chunks = []
+    pos = start
+    while pos < end:
+        chunk = os.pread(fd, min(_CHUNK, end - pos), pos)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        pos += len(chunk)
+    return b"".join(chunks)
+
+
+def _count_newlines(fd: int, start: int, end: int) -> int:
+    total = 0
+    pos = start
+    while pos < end:
+        chunk = os.pread(fd, min(_CHUNK, end - pos), pos)
+        if not chunk:
+            break
+        total += chunk.count(b"\n")
+        pos += len(chunk)
+    return total
+
+
+# Per-process cache of line counts, keyed by path: {path: (st_ino, size, line_count)}.
+# Only trusted while the inode matches and the file has not shrunk; otherwise a full count is done.
+_LINE_COUNTS: dict[str, tuple[int, int, int]] = {}
+_CHUNK = 1 << 16
+
+
 def append_jsonl_bounded(path: PathLike, row: Any, keep: int, high_water: int) -> None:
     """Append ``row`` under the same flock as ``append_jsonl``, then bound the file.
 
-    If the file then holds more than ``high_water`` non-blank lines, it is trimmed to its newest
-    ``keep`` lines, in their original order. The trim is done in place on the same descriptor:
-    read from offset 0, ``os.ftruncate(fd, 0)``, write the kept lines back. It deliberately does
-    NOT use a temp file and ``os.replace``: appenders lock the inode, so after a replace a
-    concurrent appender would hold the lock on the old inode and its row would be lost. Because
-    the trim happens while the lock is held, no concurrent append can land in the middle of it.
+    If the file then holds more than ``high_water`` lines, it is trimmed to its newest ``keep``
+    non-blank lines, in their original order. Line counts are cached per path and only the bytes
+    appended since the last call are counted, so a normal append does not re-read the file.
+
+    The trim is best-effort and never truncates first: the kept bytes are written over offset 0
+    with ``os.pwrite``, then the file is cut to their length and fsynced. A failed write leaves
+    the old data in place rather than an empty file. A lock-free reader (for example
+    ``read_jsonl``) may briefly see duplicated or partial lines during a trim; ``read_jsonl``
+    skips such lines as bad.
+
+    The trim is done on the same inode, not a temp file plus ``os.replace``: appenders lock the
+    inode, so after a replace a concurrent appender would hold the lock on the old inode and its
+    row would be lost.
 
     Raises ``ValueError`` if ``keep < 1`` or ``high_water < keep``.
     """
@@ -137,22 +183,30 @@ def append_jsonl_bounded(path: PathLike, row: Any, keep: int, high_water: int) -
         raise ValueError("high_water (%r) must be >= keep (%r)" % (high_water, keep))
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
+    key = str(p)
     line = (json.dumps(row) + "\n").encode("utf-8")
-    fd = os.open(str(p), os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+    fd = os.open(key, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        _LINE_COUNTS.pop(key, None)  # re-established below; stays absent if this call fails
+        os.lseek(fd, 0, os.SEEK_END)
         _write_all(fd, line)
-        os.lseek(fd, 0, os.SEEK_SET)
-        chunks = []
-        while True:
-            chunk = os.read(fd, 1 << 16)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        lines = [ln for ln in b"".join(chunks).splitlines(keepends=True) if ln.strip()]
-        if len(lines) > high_water:
-            os.ftruncate(fd, 0)  # O_APPEND: the next write lands at the new end, offset 0
-            _write_all(fd, b"".join(lines[-keep:]))
+        st = os.fstat(fd)
+        size, ino = st.st_size, st.st_ino
+        cached = _LINE_COUNTS.get(key)
+        if cached is not None and cached[0] == ino and cached[1] <= size:
+            count = cached[2] + _count_newlines(fd, cached[1], size)
+        else:
+            count = _count_newlines(fd, 0, size)
+        if count > high_water:
+            lines = [ln for ln in _read_range(fd, 0, size).splitlines(keepends=True) if ln.strip()]
+            kept = lines[-keep:]
+            data = b"".join(kept)
+            _pwrite_all(fd, data, 0)  # old data stays intact until the new bytes are down
+            os.ftruncate(fd, len(data))
+            os.fsync(fd)
+            size, count = len(data), len(kept)
+        _LINE_COUNTS[key] = (ino, size, count)
     finally:
         os.close(fd)  # closing releases the flock
 
