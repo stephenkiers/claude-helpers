@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, Optional, Set, Tuple
 
-from scripts.flow3 import comments as issue_comments, config, heal, principles, prompts, questions, record, schemas, voice
+from scripts.flow3 import comments as issue_comments, config, consensus, heal, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
@@ -474,7 +474,7 @@ def _note_answers(d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
         if a.source == "principle":
             who = "principle %s" % a.principle_id
         elif a.source == "consensus":
-            who = "the panel (%s)" % ", ".join(a.consensus_experts)
+            who = consensus.panel_label(a.consensus_experts)
         else:
             who = questions.source_label(a.source)
         d.setdefault("qa", []).append({"id": qid, "question": asked.get(qid, ""), "answer": a.text,

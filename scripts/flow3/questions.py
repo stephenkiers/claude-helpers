@@ -1328,7 +1328,7 @@ def _by_who(answer: Answer) -> str:
     if answer.source == "epic":
         return "your earlier answer in this fleet (ruling %s)" % answer.ruling_id
     if answer.source == "consensus":
-        return "the panel (%s)" % ", ".join(answer.consensus_experts)
+        return consensus.panel_label(answer.consensus_experts)
     return answer.source
 
 
@@ -1727,8 +1727,7 @@ def render_md(batch: Dict[str, Any]) -> str:
             elif who == "epic":
                 who = "your earlier answer in this fleet, ruling %s" % a.get("ruling_id", "")
             elif who == "consensus":
-                voters = a.get("consensus_experts", [])
-                who = "the panel (%s)" % ", ".join(str(v) for v in voters) if voters else "the panel"
+                who = consensus.panel_label(a.get("consensus_experts") or [])
             lines.append("- %s: %s (%s). %s" % (qid, a.get("text", ""), who, a.get("reason", "")))
         lines.append("")
     return "\n".join(lines)

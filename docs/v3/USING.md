@@ -120,7 +120,7 @@ marker ("Panel agrees 3/3") but the question still goes to you. At `apply`, the 
 directly and skips the card, with the answer listed at the merge gate under "Decided by the panel" and on the epic
 board; the answer source is `consensus` and can be overruled with the same command as an epic answer. Apply requires
 `questions.panel_stances: true` and is checked when the config is parsed. To turn on `apply` without `init --set` support (a lane-B follow-up), edit
-`.claude/flow.yaml` by hand and set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. Turn off consensus entirely by setting `questions.consensus: off` (undocumented; for trials only).
+the repo's flow.yaml (the path `doctor` names) by hand and set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options.
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to

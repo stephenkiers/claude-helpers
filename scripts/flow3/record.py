@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from scripts.flow3 import consensus
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import STAGES, Answer, StopInfo
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -194,9 +195,7 @@ def _explain(doc: Dict[str, Any]) -> str:
     elif source == "epic":
         source = f"your earlier answer in this fleet (ruling {answer.get('ruling_id', '')})"
     elif source == "consensus":
-        # Render as "the panel (voters)"; see questions.source_label for consistency
-        voters = answer.get("consensus_experts") or []
-        source = "the panel (%s)" % ", ".join(str(x) for x in voters) if voters else "the panel"
+        source = consensus.panel_label(answer.get("consensus_experts") or [])
     lines.append(f"Decided by: {source}")
     lines.append(f"Reason: {answer.get('reason', '')}")
     if answer.get("verbatim_path"):

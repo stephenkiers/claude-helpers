@@ -70,6 +70,12 @@ class Evaluation:
         return self.agreement is not None
 
 
+def panel_label(voters: Sequence[Any]) -> str:
+    """How a consensus answer names who decided it: "the panel (a, b, c)", or "the panel" with no voters."""
+    names = ", ".join(str(v) for v in voters)
+    return "the panel (%s)" % names if names else "the panel"
+
+
 def evaluate(stage: str, question: Mapping[str, Any], card: Mapping[str, Any],
              views: Sequence[Seat], protected_hit: bool, repaired: bool) -> Evaluation:
     """

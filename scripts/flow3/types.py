@@ -364,4 +364,4 @@ class Answer:
         if self.source == "consensus" and len(self.consensus_experts) < 3:
             raise ValueError(f"a consensus answer requires at least 3 voters, got {len(self.consensus_experts)}")
         if self.source != "consensus" and self.consensus_experts:
-            raise ValueError(f"only a consensus answer may have consensus_experts, not {self.source!r}")
+            raise ValueError(f"only consensus source may have consensus_experts, not {self.source!r}")
