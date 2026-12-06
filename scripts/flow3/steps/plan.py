@@ -1212,8 +1212,11 @@ def _stance_pass(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], inp: Dic
     if pending is not None:
         _run_round(ctx, d, pending, qs, inp, "stances")
         st = d.get("stances")
-    wanted = [q for q in qs if seen.get(str(q.get("id"))) != _fingerprint(q)
-              and (st is None or _stance_saved(st, q) is None)]
+    # A question is asked for stances when it is fresh this batch, or when it already had stances saved that a
+    # changed consequence made stale (its rebuttal fingerprint ignores consequence, so `seen` alone would skip it).
+    wanted = [q for q in qs if (st is None or _stance_saved(st, q) is None)
+              and (seen.get(str(q.get("id"))) != _fingerprint(q)
+                   or (isinstance(st, dict) and str(q.get("id")) in (st.get("final") or {})))]
     if wanted:
         st = d.setdefault("stances", {"rounds": [], "final": {}})
         fresh = {"mode": "stances", "questions": [str(q.get("id")) for q in wanted], "answers": {},
