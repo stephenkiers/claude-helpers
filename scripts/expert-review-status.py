@@ -28,7 +28,11 @@ from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import flow_prior_review  # noqa: E402
+try:
+    import flow_prior_review  # noqa: E402
+except Exception as e:  # fail-open: flow detection is advisory
+    flow_prior_review = None
+    _FLOW_IMPORT_ERR = e
 
 
 def get_git_info() -> Tuple[str, str, str, bool]:
@@ -207,14 +211,18 @@ def main():
     status = compute_status(branch, hash_short, dirty, review)
 
     # Advisory only: flow-recorded reviews never affect reviewed/current/exit code.
-    try:
-        raw_branch = subprocess.check_output(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True
-        ).strip()
-        flow_reviews = flow_prior_review.find_flow_reviews(project_root, raw_branch)
-    except Exception as e:  # fail-open
-        print(f"Warning: failed to detect flow reviews: {e}", file=sys.stderr)
-        flow_reviews = []
+    flow_reviews = []
+    if flow_prior_review is None:
+        print(f"Warning: flow review detection unavailable: {_FLOW_IMPORT_ERR}", file=sys.stderr)
+    else:
+        try:
+            raw_branch = subprocess.check_output(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True
+            ).strip()
+            flow_reviews = flow_prior_review.find_flow_reviews(project_root, raw_branch)
+        except Exception as e:  # fail-open
+            print(f"Warning: failed to detect flow reviews: {e}", file=sys.stderr)
+            flow_reviews = []
     status["flowReviews"] = flow_reviews
 
     # Determine exit code: 0 only if reviewed, current, and not dirty
@@ -229,9 +237,10 @@ def main():
             print(json.dumps(status))
         else:
             print(format_human_readable(status, hash_short))
-            for rec in status["flowReviews"]:
-                for line in flow_prior_review.format_flow_review_lines(rec):
-                    print(line)
+            if flow_prior_review is not None:
+                for rec in status["flowReviews"]:
+                    for line in flow_prior_review.format_flow_review_lines(rec):
+                        print(line)
 
     sys.exit(exit_code)
 
