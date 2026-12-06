@@ -337,6 +337,11 @@ icard = next(iter(ibatch.get("cards") or []), {})
 h.test_result("a plan question's impact sentence is on its card and in the markdown",
               ires.kind == "needs_human" and icard.get("impact") == "IMPACT-TEXT users keep their saved filters"
               and "**Why it matters:** IMPACT-TEXT" in (ictx.flow.path / "questions.md").read_text(), repr(icard)[:400])
+# Every plan prompt that writes questions asks for `impact`, Carl's included (he writes questions in the experts' format).
+for _name in ("plan_expert.md", "plan_carl.md", "plan_synthesis.md"):
+    _text = (ROOT / "prompts" / "flow3" / _name).read_text()
+    h.test_result("%s asks for a question's impact in business terms" % _name,
+                  "`impact`" in _text and "gains or risks" in _text)
 
 # ---- a human question parks, then resumes without redoing experts -----------------------------------
 ctx = make_ctx()
