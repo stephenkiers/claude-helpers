@@ -43,6 +43,10 @@ except Exception as exc:  # expected before the implementation exists
 
 
 class FakeGateway:
+    # acquire() reads this flag (main's #675 registry migration); dry run skips the migration so the test
+    # writes nothing under $FLOW3_HOME. Reading a flag is not a gateway call.
+    dry_run = True
+
     def __getattr__(self, name: str) -> Any:
         raise AssertionError("gateway.%s must not be called" % name)
 
