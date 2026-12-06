@@ -205,16 +205,19 @@ runs the Python side and also runs `web-check` when `tower-web/` differs from th
 Each orchestrator times its ticks and the reads inside them, and the server times each snapshot
 build. Records go to `$TOWER_HOME/<repo>/timings.jsonl`, one JSON line each, with `kind` `tick` or
 `snapshot`, the repo, the duration in milliseconds and the flow count. Tick records also carry
-`read_ms`, the time spent reading flows.
+`read_ms`, the total time spent reading flows in one tick (the tick reads twice, so this is both reads
+summed).
 
 **Footer.** The page footer shows `Snapshot: {n} ms` for the last snapshot build (or `Snapshot: not
 yet measured`), and for each repo `{repo}: tick {n} ms, reads {n} ms`, with `not yet measured` for
 any value not yet recorded.
 
-**Slow-read notice.** A repo's reads are slow when a read takes longer than 10% of `--poll-secs`
-(default 5, so 500 ms). A slow repo shows a status notice: `Reading flows for {repo} took {read_ms}
-ms (limit {threshold_ms} ms, 10% of the {poll_secs} s poll). Run `tower timings` to see recent
-reads.` The comparison is strict: a read exactly at the limit is not slow.
+**Slow-read notice.** A repo's reads are slow when the time spent reading flows in one tick (both
+reads, summed) exceeds 10% of `--poll-secs` (default 5, so 500 ms). A slow repo shows a status notice:
+`Reading flows for {repo} took {read_ms} ms (limit {threshold_ms} ms, 10% of the {poll_secs} s poll).
+Run `tower timings` to see recent reads.` The comparison is strict: a read exactly at the limit is not
+slow. The notice only shows while the repo's orchestrator is running; a stopped orchestrator's last
+read time stays in `orchestrator.json` and in the footer but is not flagged.
 
 **`tower timings`.** Prints the last 100 records per repo and kind, and exits 0:
 
@@ -224,7 +227,8 @@ python3 -m scripts.tower timings
 
 The first line says `recent = last 100 records per repo and kind`. Then one row per repo and kind
 with the columns `repo`, `kind`, `n` (records in the window), `median_ms` and `max_ms`. The `kind`
-column is `tick`, `read` or `snapshot`. When nothing has been recorded yet, it prints `no timings
+column is `tick`, `read` or `snapshot`. `read` is not a stored kind: its rows are the `read_ms` values of
+tick records. When nothing has been recorded yet, it prints `no timings
 recorded yet` instead of rows.
 
 ## Where things live

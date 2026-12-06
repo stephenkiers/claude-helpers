@@ -153,11 +153,17 @@ Run through the check queue: `just lint` passed, `just typecheck` passed, and `j
 - **Rulings written by hand.** `scripts/review-ruling.py` refuses a review directory outside `~/.claude/reviews`, so the rulings were written into `claude-action-plan.md` directly, the documented fallback.
 - **North Star Nick ran blind.** `gh` was unavailable in the sandbox, so there was no in-flight snapshot of open issues and PRs. The report carries `NORTH STAR BLIND: gh-auth, snapshot-unavailable`. Nick judged against the ADRs and docs only.
 
-## Read timing baseline (2026-12-04)
+## Read timing baseline (reported 2026-12-04)
 
-Measured by the ticket's author before the timing change in this branch: 33 flows across 3 repos
-read in 41 ms, about 1.2 ms per flow. flow3 read only. This is the baseline the timings feature
-is compared against; no new measurement is recorded here.
+The figures below are as reported in ticket #664 by its author, with 2026-12-04 as the date the ticket
+reported them. They were not reproduced on this branch. Measured before the timing change: 33 flows
+across 3 repos read in 41 ms, about 1.2 ms per flow. The measurement was one read of the flow3 state,
+with no writes. It is the baseline the timings feature is compared against.
+
+The baseline is a single read. A tick's `read_ms` is the sum of two reads, so for unchanged state it is
+roughly twice the baseline. To take a comparable measurement now, run `python3 -m scripts.tower timings`
+and compare the `read` row's `median_ms` with the baseline, keeping in mind that each value is a
+per-tick total of two reads.
 
 ## First real-socket run (outside the sandbox)
 

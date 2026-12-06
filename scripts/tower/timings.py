@@ -4,6 +4,17 @@ Each record is one JSON line in ``$TOWER_HOME/<repo>/timings.jsonl``:
   {"v": 1, "time": ISO-8601 UTC, "kind": "tick" | "snapshot", "repo": str,
    "ms": float, "flows": int | None, "read_ms": float | None (tick only)}
 
+Field meanings:
+  ms       wall time of the whole tick or snapshot build, in milliseconds.
+  flows    tick: flows that are not 'unreadable' (the flows the tick acted on).
+           snapshot: the same count, the rows the server put in the snapshot.
+  read_ms  tick only: total time spent reading flows in one tick. tick() reads
+           twice (before and after consuming commands), so this is the sum of
+           both reads. The slow-read rule compares it to a poll-interval budget.
+
+Only ``tick`` and ``snapshot`` are stored kinds. ``read`` is a derived group
+(see GROUP_READ), never written as a record.
+
 Writes never raise: an unwritable log is logged once and otherwise ignored.
 """
 from __future__ import annotations
@@ -21,12 +32,22 @@ from .paths import repo_dir
 log = logging.getLogger("tower")
 
 VERSION = 1
+# KEEP: how many lines survive a trim of the log.
 KEEP = 2000
+# HIGH_WATER > KEEP so the file is rewritten only about once per 500 appends, not on every append.
 HIGH_WATER = 2500
+# RECENT: the window `tower timings` summarises (last N records per repo and kind).
 RECENT = 100
+# SLOW_FRACTION: the share of a poll interval that a tick's flow reads may use before the notice shows.
 SLOW_FRACTION = 0.10
 KIND_TICK = "tick"
 KIND_SNAPSHOT = "snapshot"
+# Derived group, not a record kind: read_recent builds it from tick rows' read_ms and never stores it.
+GROUP_READ = "read"
+GROUPS = (KIND_TICK, GROUP_READ, KIND_SNAPSHOT)
+
+# Repos whose unwritable log has already been logged once; later failures log at debug level.
+_warned: set[str] = set()
 
 # Callers must call timings.clock() through the module so tests can patch it.
 clock: Callable[[], float] = time.perf_counter
@@ -62,8 +83,12 @@ def record(
         if kind == KIND_TICK:
             row["read_ms"] = read_ms
         store.append_jsonl_bounded(log_path(repo), row, KEEP, HIGH_WATER)
-    except (OSError, ValueError) as exc:
-        log.warning("tower: could not record timing for %s: %s", repo, exc)
+    except Exception as exc:
+        if repo in _warned:
+            log.debug("tower: could not record timing for %s: %s", repo, exc)
+        else:
+            _warned.add(repo)
+            log.warning("tower: could not record timing for %s: %s", repo, exc)
 
 
 def _is_number(value: Any) -> TypeGuard[float]:
@@ -105,7 +130,7 @@ def read_recent(repo: str, limit: int = RECENT) -> dict[str, list[dict[str, Any]
         if kind == KIND_TICK:
             read_ms = row.get("read_ms")
             if _is_number(read_ms) and read_ms >= 0:
-                groups.setdefault("read", []).append({"ms": read_ms, "time": row.get("time")})
+                groups.setdefault(GROUP_READ, []).append({"ms": read_ms, "time": row.get("time")})
     return {name: items[-limit:] for name, items in groups.items()}
 
 

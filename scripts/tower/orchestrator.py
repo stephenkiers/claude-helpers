@@ -426,8 +426,9 @@ class Orchestrator:
         t0 = timings.clock()
         snap = reader.snapshot(self.repo)
         read_total += timings.clock() - t0
+        self.last_read_ms = timings.elapsed_ms(0.0, read_total)
         flows = [f for f in snap.get("flows") or [] if isinstance(f, dict)]
-        self.last_flow_count = len(flows)
+        self.last_flow_count = len([f for f in flows if f.get("status") != "unreadable"])
         self._flows = flows
         timeline.observe(self.repo, [f for f in flows if f.get("status") != "unreadable"], now)
 
@@ -438,7 +439,7 @@ class Orchestrator:
         t1 = timings.clock()
         second = reader.snapshot(self.repo).get("flows") or []
         read_total += timings.clock() - t1
-        self.last_read_ms = timings.elapsed_ms(0.0, read_total)
+        self.last_read_ms = timings.elapsed_ms(0.0, read_total)  # both reads, summed
         flows = [f for f in second
                  if isinstance(f, dict) and f.get("status") != "unreadable"]
         self._flows = flows
