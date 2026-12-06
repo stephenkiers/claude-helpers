@@ -38,6 +38,7 @@ questions:
   epic_answers: suggest     # suggest (default) | apply | off: see Fleets
   confirm_plan: true        # true (default) | false
   panel_stances: false      # false (default) | true: see Questions
+  consensus: show           # show (default) | apply: see Questions
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -107,12 +108,19 @@ review is triaged, each seated expert and Contrarian Carl gives its own stance o
 shows one view per expert (an expert that gave none is shown as giving no stance, with the reason). The experts
 are not shown the recommendation. A question on which no expert gave a usable stance keeps the views it would
 have with the flag off, and the journal says so. In review, Code Rot Cody and the Consistency Checker give no
-stance. On a plan, a question
-where the stances differ, or none favours the recommendation, goes to the rebuttal round as before; agreement
-among the stances still never settles a question. A `needs_human` reason an expert gives is shown on the card and
-written to the journal. It costs one call per seated expert plus Carl per batch, and the rebuttal round gets larger
+stance. On a plan, a question where the stances differ, or none favours the recommendation, goes to the rebuttal round as before; with `questions.consensus: show`,
+a card with panel agreement shows "Panel agrees N/N[, K gave no stance]" but the question still goes to the human.
+A `needs_human` reason an expert gives is shown on the card and written to the journal. It costs one call per seated expert plus Carl per batch, and the rebuttal round gets larger
 because a split now calls every expert that gave a stance. Turns and cost are in the plan report's "Stance pass"
 section and the journal. Set it with `init --set questions.panel_stances=true`.
+
+`questions.consensus` takes `show` (the default) or `apply` (plan only). At `show`, when every live stance view
+favours one option, Contrarian Carl is included, and no view marks it as needing human review, the card carries a
+marker ("Panel agrees 3/3") but the question still goes to you. At `apply`, the panel answers the question
+directly and skips the card, with the answer listed at the merge gate under "Decided by the panel" and on the epic
+board; the answer source is `consensus` and can be overruled with the same command as an epic answer. Apply requires
+`questions.panel_stances: true` and is checked when the config is parsed. To turn on `apply` without `init --set` support (a lane-B follow-up), edit
+`.claude/flow.yaml` by hand and set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. Turn off consensus entirely by setting `questions.consensus: off` (undocumented; for trials only).
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to

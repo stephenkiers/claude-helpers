@@ -96,6 +96,14 @@ This is deliberately different from `questions.trust`. At `trust: low` a princip
 recommendation never answers for you. An epic ruling is your own answer, given in this epic, to a question
 the matcher judged to be the same one. `suggest` gives the conservative behaviour to anyone who wants it.
 
+**Panel consensus (when `questions.consensus: apply` and `questions.panel_stances: true`):** a question
+is answered by the panel when every live stance view favours one option, Contrarian Carl is included, the
+recommended option is the one the panel favours, and no view marks it as needing human review. The answer is
+recorded like any other answer, shown on the board under *Decided by the panel* with the voters and an
+`overrule` command beside it, and listed at the merge gate with the other answers you did not give by hand.
+An overruled panel answer (via the `overrule` command) drops off the board listings. At the default `questions.consensus: show`,
+agreement is marked on the card but the question still goes to you.
+
 ### The board
 
 `fleet board [id]` prints, in this order: questions grouped by theme (each card in full, with its reply

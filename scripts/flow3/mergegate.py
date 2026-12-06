@@ -149,6 +149,31 @@ def _test_edits(ctx: Ctx) -> List[str]:
             for e in edits if isinstance(e, dict) and e.get("applied")]
 
 
+def _panel_decided(ctx: Ctx) -> List[str]:
+    """Decisions answered by the panel (consensus source)."""
+    lines: List[str] = []
+    for doc in record.read_decisions(ctx.flow):
+        ans = _d(doc.get("answer"))
+        source = str(ans.get("source") or "")
+        if source != "consensus":
+            continue
+        card = _d(doc.get("card"))
+        voters = ans.get("consensus_experts") or []
+        voters_str = ", ".join(str(v) for v in voters)
+        option_id = str(ans.get("option_id") or "")
+        options = card.get("options") or []
+        other_option_ids = [str(o.get("id")) for o in options if isinstance(o, dict) and o.get("id") != option_id]
+        issue = ctx.flow.get("issue")
+        repo = ctx.flow.get("repo") or ctx.repo
+        qid = doc.get("question_id")
+        lines.append("  - [%s] %s -> %s (the panel: %s). Reason: %s" % (
+            qid, card.get("decision") or card.get("question") or "", option_id or "option",
+            voters_str, ans.get("reason") or "none given"))
+        lines.append("    wrong? python3 -m scripts.flow3 overrule %s %s %s --repo %s --reason WHY"
+                     % (issue, qid, "|".join(other_option_ids) or "option", repo))
+    return lines
+
+
 def _decisions(ctx: Ctx) -> List[str]:
     lines: List[str] = []
     for doc in record.read_decisions(ctx.flow):
@@ -190,6 +215,9 @@ def screen(ctx: Ctx) -> str:
     out += _section("Deferred, with reasons", _deferred(ctx))
     out += _section("Measurements not run", _measurements(ctx))
     out += _section("Existing tests edited without asking you", _test_edits(ctx))
+    panel_lines = _panel_decided(ctx)
+    if panel_lines:
+        out += _section("Decided by the panel (%d)" % len([l for l in panel_lines if l.startswith("  - ")]), panel_lines)
     out += _section("Decisions made without you (assumed, by principle, or by a checked fact)", _decisions(ctx))
     out += ["", "Cost: %.2f USD    Elapsed: %s" % (ctx.flow.total_cost(), _elapsed(ctx)), "",
             "Choose one:  merge  |  send back with notes  |  stop"]

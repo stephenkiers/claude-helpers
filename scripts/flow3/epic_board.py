@@ -162,6 +162,38 @@ def _reused_from(flow: FlowDir, issue: int) -> List[Dict[str, Any]]:
     return out
 
 
+def _panel_decided(flow: FlowDir, issue: int, repo: str) -> List[Dict[str, Any]]:
+    """The answers in this ticket that were answered by the panel (consensus source)."""
+    out: List[Dict[str, Any]] = []
+    # Read all overruled decisions once per ticket to skip them
+    overruled: Set[Tuple[str, str]] = set()
+    try:
+        from scripts.flow3 import principles
+        for row in principles.read_decisions(repo):
+            if row.get("overruled") and row.get("flow") == flow.name and row.get("id"):
+                overruled.add((str(row.get("flow")), str(row.get("id"))))
+    except (OSError, ValueError, KeyError):
+        pass
+
+    for d in record.read_decisions(flow):
+        raw_ans, raw_card = d.get("answer"), d.get("card")
+        ans: Dict[str, Any] = raw_ans if isinstance(raw_ans, dict) else {}
+        if ans.get("source") == "consensus":
+            # Skip if overruled
+            qid = str(d.get("question_id") or "")
+            if (flow.name, qid) in overruled:
+                continue
+            card: Dict[str, Any] = raw_card if isinstance(raw_card, dict) else {}
+            option_id = str(ans.get("option_id") or "")
+            other_option_ids = [str(o.get("id")) for o in card.get("options") or []
+                               if isinstance(o, dict) and o.get("id") != option_id]
+            out.append({"issue": issue, "question_id": qid,
+                        "decision": str(card.get("decision") or ""), "answer": option_id or "option",
+                        "voters": list(ans.get("consensus_experts") or []),
+                        "reason": str(ans.get("reason") or ""), "options": other_option_ids})
+    return out
+
+
 def _question_items(issue: int, title: str, cards: List[Dict[str, Any]], created: Any,
                     shown: Set[str]) -> List[Dict[str, Any]]:
     """One item per open card of a ticket waiting on questions."""
@@ -229,6 +261,7 @@ def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str]
         if row is None:
             raise ValueError("the flow for #%d could not be read" % issue)
         out["reused"].extend(_reused_from(flow, issue))
+        out["panel_decided"].extend(_panel_decided(flow, issue, repo))
         status = str(row["status"])
         if status == "waiting_human":
             batch = questions.open_batch(flow) or {}
@@ -272,7 +305,7 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
     repo, fid = str(doc["repo"]), str(doc["id"])
     states = fleet.classify(doc)
     shown = set(read_shown(doc))
-    out: Dict[str, List[Any]] = {"q_items": [], "gates": [], "stops": [], "reused": [], "resuming": []}
+    out: Dict[str, List[Any]] = {"q_items": [], "gates": [], "stops": [], "reused": [], "panel_decided": [], "resuming": []}
     tickets: List[Dict[str, Any]] = []
     for t in doc.get("tickets") or []:
         try:
@@ -280,7 +313,7 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
         except (OSError, ValueError, KeyError) as exc:
             tickets.append(_unreadable_row(t, states.get(int(t["issue"]), ""), exc))
     q_items, gates, stops = out["q_items"], out["gates"], out["stops"]
-    reused, resuming = out["reused"], out["resuming"]
+    reused, panel_decided, resuming = out["reused"], out["panel_decided"], out["resuming"]
     all_rulings = read_rulings(repo, fid)
     in_force = {str(r.get("id")) for r in active_rulings(all_rulings)}
     origin = {str(r.get("id")): r for r in all_rulings if r.get("source") == "answer"}
@@ -300,7 +333,7 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
     dying = int(record_path.get("relaunches") or 0) >= SUPERVISOR_DYING_AFTER and not alive
     epic_error = doc.get("epic_error") or None
     return {"fleet": fid, "repo": repo, "generated": _now(), "themes": themes, "merge_gates": gates,
-            "stops": stops, "reused": reused, "tickets": tickets, "keys": keys,
+            "stops": stops, "reused": reused, "panel_decided": panel_decided, "tickets": tickets, "keys": keys,
             "new": [k for k in keys if k not in shown], "supervisor_alive": alive, "settling": settling,
             "supervisor_dying": dying, "epic_error": epic_error,
             "moving": sorted(set(moving + settling)),
@@ -405,6 +438,20 @@ def _render_reused(data: Dict[str, Any]) -> List[str]:
     return out
 
 
+def _render_panel_decided(data: Dict[str, Any]) -> List[str]:
+    panel_decided = data.get("panel_decided") or []
+    if not panel_decided:
+        return []
+    out: List[str] = ["", "DECIDED BY THE PANEL (%d)" % len(panel_decided)]
+    for p in panel_decided:
+        out.append("  #%d [%s] %s -> %s (the panel: %s)" % (p["issue"], p["question_id"], p["decision"],
+                                                            p["answer"], ", ".join(p.get("voters") or [])))
+        out.append("    %s" % p["reason"])
+        out.append("    wrong? %s overrule %d %s <%s> --repo %s --reason WHY"
+                   % (DRIVER, p["issue"], p["question_id"], "|".join(p["options"]) or "option", data["repo"]))
+    return out
+
+
 def _render_rulings(data: Dict[str, Any]) -> List[str]:
     if not data["rulings"]:
         return []
@@ -451,6 +498,7 @@ def render(data: Dict[str, Any]) -> str:
     out += _render_gates(data)
     out += _render_stops(data)
     out += _render_reused(data)
+    out += _render_panel_decided(data)
     out += _render_rulings(data)
     out += _render_tickets(data)
     return "\n".join(out) + "\n"

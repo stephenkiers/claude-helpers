@@ -265,6 +265,8 @@ If this session restarts: read this file first, then continue from the first uni
     risk and purpose always go to the human. Decision 42's prompt-only rule becomes a driver rule.
     `normal` is the resolver as PLAN.md section 6 first described it. Fewer cards is reached by
     opting in to `normal`, not by default.
+    *Amended by 63: a unanimous panel may answer a judgment question under a separate opt-in
+    (`questions.consensus: apply`, plan only); a mechanically checked consensus is a distinct trust source.*
     *Note (2026-11-29): `questions.trust` scopes only the question resolver. The judge's non-weakening
     `test_wrong` edit is exempt (decision 47): it is applied at `low` too, when the judge self-reports
     `edit_weakens: false`. Reason: it is a correction toward the ticket and is recorded in `test_edits`.
@@ -431,6 +433,8 @@ If this session restarts: read this file first, then continue from the first uni
     answered from that ruling with their `overrule` commands, and the board marks such answers "based on a
     superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
     tickets that may be past that step.
+    *Amended by 63: a consensus answer is never a fleet suggestion; it is answered autonomously and listed
+    separately on the merge gate and the board with its own overrule line.*
 59. **Fact questions are settled from sources, else a proposal card; the accepted shape goes into the
     plan (2026-12-02, from the human, ticket #613; numbered 53 on its branch).** Amends PLAN §6 rule 1
     (the old rule was "a fact is never asked"). Each choice:
@@ -536,6 +540,7 @@ If this session restarts: read this file first, then continue from the first uni
     After the cap, and for any other stop, the expert is recorded as `call` (its call failed). The card
     maps each code to plain words through `types.absent_text`. A saved round that holds the old `skipped:`
     text is normalised to these codes on load. Pattern: blind-first, two-pass (ADR 0002).
+    *Amended by 63: a unanimous panel may answer a plan question under a separate rule and opt-in.*
 
 62. **An opt-in stance pass puts every seated expert's view on every open question (2026-12-05, #684).**
     Behind `questions.panel_stances` (default `false`, one bool for plan and review). With it off nothing
@@ -569,6 +574,27 @@ If this session restarts: read this file first, then continue from the first uni
     with #680: #680 lands first. Review stances are keyed by finding id; #680 merges cards, so whichever of the
     two lands second re-keys the stance views by card id, and `_reason`/`_dissent` read `live_views`. No
     merged-card stance test is added here, because merged cards do not exist on this branch.
+    *Amended by 63: a unanimous panel may answer a plan question under a separate rule and opt-in (consensus
+    is an independent rule that runs before the human, using the stance views as its input).*
+
+63. **Panel consensus answers a plan question (2026-12-06, from the human; the driver's rule and listing #693).**
+    When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions (decision 63) all hold, the
+    panel answers under a separate opt-in (`questions.consensus: apply`, plan only; default `show` marks
+    agreement but does not answer). The rule (decision 1): all live stance views favour one option X;
+    `recommended == X`; the card carries no driver `panel` (no rebuttal round ran); 3+ live views with Carl;
+    no live view criticises X; no view marks `needs_human`. Denominator (D4): live views only; `recommended`
+    is never counted; a `no_stance` view is shown separately ("Panel agrees N/N, K gave no stance").
+    Trust source (D2): a mechanically checked, unanimous, Carl-included panel, independent of `questions.trust`
+    and listed at the merge gate and epic board with an overrule command (the existing generic one; lane B
+    unchanged). Config boundary (D7): fallback to in-repo `.claude/flow.yaml`, which could opt itself into apply
+    (doctor names the path). Trial log (D9): every eligible card's decision row gets `consensus_pick` (option
+    id or null) and `consensus_voters` (list of names), whether the panel agrees or not. Fingerprint (D10):
+    plan uses a stance-only fingerprint (question text, option id/label/consequence) to detect stale saved stances;
+    the shared rebuttal-round fingerprint is unchanged. Residual: correlated injection via planted question text
+    is mitigated by the kind allow-list (architecture/behaviour/detail only) and reversibility (explicit true),
+    with every answer listed at merge (a human backstop). Follow-ups (D12-D13, out of scope): review apply
+    (after #691/#680), grouping cards for fast approval, fallback trust widening, `cli.py` `_apply_set` support.
+    Cross-references: 48, 58, 61, 62.
 
 56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
     audits found one pattern: experts raised the right things and the plan buried them (questions settled
