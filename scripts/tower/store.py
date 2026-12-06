@@ -188,25 +188,29 @@ def append_jsonl_bounded(path: PathLike, row: Any, keep: int, high_water: int) -
     fd = os.open(key, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        _LINE_COUNTS.pop(key, None)  # re-established below; stays absent if this call fails
-        os.lseek(fd, 0, os.SEEK_END)
-        _write_all(fd, line)
-        st = os.fstat(fd)
-        size, ino = st.st_size, st.st_ino
-        cached = _LINE_COUNTS.get(key)
-        if cached is not None and cached[0] == ino and cached[1] <= size:
-            count = cached[2] + _count_newlines(fd, cached[1], size)
-        else:
-            count = _count_newlines(fd, 0, size)
-        if count > high_water:
-            lines = [ln for ln in _read_range(fd, 0, size).splitlines(keepends=True) if ln.strip()]
-            kept = lines[-keep:]
-            data = b"".join(kept)
-            _pwrite_all(fd, data, 0)  # old data stays intact until the new bytes are down
-            os.ftruncate(fd, len(data))
-            os.fsync(fd)
-            size, count = len(data), len(kept)
-        _LINE_COUNTS[key] = (ino, size, count)
+        cached = _LINE_COUNTS.get(key)  # read under the lock; trusted only if inode and size agree
+        try:
+            os.lseek(fd, 0, os.SEEK_END)
+            _write_all(fd, line)
+            st = os.fstat(fd)
+            size, ino = st.st_size, st.st_ino
+            if cached is not None and cached[0] == ino and cached[1] <= size:
+                # Only the bytes since the cached size (including the row just appended) are counted.
+                count = cached[2] + _count_newlines(fd, cached[1], size)
+            else:
+                count = _count_newlines(fd, 0, size)
+            if count > high_water:
+                lines = [ln for ln in _read_range(fd, 0, size).splitlines(keepends=True) if ln.strip()]
+                kept = lines[-keep:]
+                data = b"".join(kept)
+                _pwrite_all(fd, data, 0)  # old data stays intact until the new bytes are down
+                os.ftruncate(fd, len(data))
+                os.fsync(fd)
+                size, count = len(data), len(kept)
+            _LINE_COUNTS[key] = (ino, size, count)
+        except BaseException:
+            _LINE_COUNTS.pop(key, None)  # cache is unknown after a failed write or trim
+            raise
     finally:
         os.close(fd)  # closing releases the flock
 
