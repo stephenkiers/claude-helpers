@@ -973,4 +973,65 @@ h.test_result("mark_epic_checked returns at once and marks nothing while the bat
 questions.mark_epic_checked(flow_k, 7)
 h.test_result("with the lock free it marks the open cards", open_cards(repo_k, 1)[0].get("epic_checked") == 7, "")
 
+# -- Consensus tests (spec-blind Round 2) --
+# Test 34: epic board's output data and rendered text include "DECIDED BY THE PANEL" section
+# with consensus rows, overrule line, and overruled rows are not listed
+
+proj_cons, repo_cons, fid_cons = _fresh_epic("epic-consensus", "1")
+flow_cons = FlowDir.find(repo_cons, 1)
+# Write a consensus decision to the flow
+dec_file = flow_cons.path / "decisions" / "q_cons.json"
+dec_file.parent.mkdir(parents=True, exist_ok=True)
+dec_file.write_text(json.dumps({
+    "question_id": "q_cons",
+    "question": "Should we use consensus?",
+    "outcome": "auto",
+    "answer": "yes",
+    "source": "consensus",
+    "voters": ["alice", "bob", "carol"],
+    "themes": ["architecture"],
+    "flow": flow_cons.name,
+    "issue": 1,
+    "downstream": "",
+    "overruled": False
+}))
+
+# Load the fleet and get the board data
+board_data = epic.board(fleet.load_fleet(fid_cons))
+h.test_result("Test 34: epic board data includes panel_decided key",
+              "panel_decided" in board_data, str(board_data.keys()))
+h.test_result("Test 34: panel_decided contains consensus rows",
+              any(row.get("source") == "consensus" for row in board_data.get("panel_decided", [])),
+              str(board_data.get("panel_decided", [])))
+
+# Check that the rendered output includes the section
+rendered = epic.render(board_data)
+h.test_result("Test 34: rendered board includes 'DECIDED BY THE PANEL' section",
+              "DECIDED BY THE PANEL" in rendered, rendered)
+h.test_result("Test 34: rendered board includes overrule command for consensus rows",
+              "overrule" in rendered, rendered)
+
+# Test that overruled consensus rows are not listed
+dec_overruled = flow_cons.path / "decisions" / "q_overr.json"
+dec_overruled.write_text(json.dumps({
+    "question_id": "q_overr",
+    "question": "Overruled consensus?",
+    "outcome": "auto",
+    "answer": "yes",
+    "source": "consensus",
+    "voters": ["alice", "bob", "carol"],
+    "themes": ["architecture"],
+    "flow": flow_cons.name,
+    "issue": 1,
+    "downstream": "",
+    "overruled": True
+}))
+
+board_data2 = epic.board(fleet.load_fleet(fid_cons))
+rendered2 = epic.render(board_data2)
+h.test_result("Test 34: overruled consensus rows are not listed in DECIDED BY THE PANEL",
+              not any(row.get("question_id") == "q_overr" and not row.get("overruled")
+                      for row in board_data2.get("panel_decided", [])),
+              str(board_data2.get("panel_decided", [])))
+
 h.summarize_and_exit()

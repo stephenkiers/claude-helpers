@@ -49,6 +49,35 @@ def test_valid_answers():
     assert make("human").source == "human"
 
 
+def test_consensus_fewer_than_three_experts():
+    expect_error("at least 3", "consensus", consensus_experts=("a", "b"))
+
+
+def test_consensus_zero_experts():
+    expect_error("at least 3", "consensus", consensus_experts=())
+
+
+def test_non_consensus_with_consensus_experts():
+    expect_error("only consensus", "human", consensus_experts=("a", "b", "c"))
+
+
+def test_consensus_experts_serialized_as_tuple():
+    import json
+    ans = make("consensus", consensus_experts=("a", "b", "c"))
+    assert ans.consensus_experts == ("a", "b", "c")
+    # Simulate JSON round-trip
+    data = json.loads(json.dumps({
+        "question_id": "q1",
+        "option_id": "a",
+        "text": "yes",
+        "source": "consensus",
+        "consensus_experts": ["alice", "bob", "carol"]
+    }))
+    ans2 = Answer(**data)
+    assert ans2.consensus_experts == ("alice", "bob", "carol")
+    assert isinstance(ans2.consensus_experts, tuple)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

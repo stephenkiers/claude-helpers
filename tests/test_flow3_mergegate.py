@@ -383,4 +383,43 @@ h.test_result("data.merge keeps the warnings and merged is true",
 h.test_result("the merge itself landed", "x.txt" in b.main_files())
 
 heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
+
+# -- Consensus tests (spec-blind Round 2) --
+# Test 33: merge gate screen lists each consensus answer under "Decided by the panel"
+# with an overrule command naming the issue, the question id and the other option ids
+
+# This test verifies that:
+# - The merge gate screen includes "Decided by the panel" section for consensus rows
+# - Consensus answers are not dropped by the source filter
+# - Consensus answers are not repeated under "Decisions made without you"
+# - The overrule command is formatted correctly
+
+# Create a minimal box with a consensus decision in the decisions file
+b_consensus = Box("g-consensus")
+# Write a decision with source "consensus"
+decision_file = b_consensus.flow.path / "decisions" / "q_consensus.json"
+decision_file.parent.mkdir(parents=True, exist_ok=True)
+decision_file.write_text(json.dumps({
+    "question_id": "q_consensus",
+    "question": "Should we use consensus?",
+    "outcome": "auto",
+    "answer": "yes",
+    "source": "consensus",
+    "voters": ["alice", "bob", "carol"],
+    "themes": ["architecture"],
+    "flow": b_consensus.flow.name,
+    "issue": b_consensus.flow.issue,
+    "downstream": "",
+    "overruled": False
+}))
+
+# Check that screen contains the consensus decision
+screen_text = mergegate.screen(b_consensus.ctx)
+h.test_result("Test 33: merge gate lists consensus answer under 'Decided by the panel'",
+              "Decided by the panel" in screen_text and "q_consensus" in screen_text
+              and "overrule" in screen_text, screen_text)
+h.test_result("Test 33: consensus answer not repeated in 'Decisions made without you'",
+              screen_text.count("q_consensus") == 1,  # Should appear once in "Decided by the panel", not twice
+              screen_text)
+
 h.summarize_and_exit()

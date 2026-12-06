@@ -822,5 +822,34 @@ h.test_result("flow.yaml 2 against a repo file of 3: the note names 2 for flow.y
               rep.ok and want in rep.lines and "note check limit is 2 (from flow.yaml)" in rep.lines,
               "\n".join(rep.lines))
 
+# questions.consensus
+h.test_result("questions.consensus defaults to show",
+              repoconfig.parse("check: {full: x}\n").questions_consensus == "show")
+h.test_result("questions.consensus: apply with panel_stances: true parses",
+              repoconfig.parse("check: {full: x}\nquestions:\n  panel_stances: true\n  consensus: apply\n").questions_consensus == "apply")
+h.test_result("questions.consensus: apply without panel_stances raises ConfigError naming both keys",
+              raises("check: {full: x}\nquestions:\n  consensus: apply\n", "consensus") and raises("check: {full: x}\nquestions:\n  consensus: apply\n", "panel_stances"))
+h.test_result("questions.consensus: apply with panel_stances: false raises ConfigError",
+              raises("check: {full: x}\nquestions:\n  panel_stances: false\n  consensus: apply\n", "consensus"))
+h.test_result("questions.consensus with invalid value raises ConfigError",
+              raises("check: {full: x}\nquestions:\n  consensus: invalid\n", "consensus"))
+h.test_result("the template contains a commented consensus: show line",
+              "consensus: show" in repoconfig.render({"check": {"full": "x"}}) and "# show (default)" in repoconfig.render({"check": {"full": "x"}}))
+# consensus doctor note
+green_consensus = limit_repo("green_consensus")
+(green_consensus / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n  consensus: apply\n')
+sh(["git", "add", "-A"], green_consensus)
+sh(["git", "commit", "-q", "-m", "consensus"], green_consensus)
+sh(["git", "push", "-q", "origin", "main"], green_consensus)
+rep = repoconfig.doctor(green_consensus)
+h.test_result("doctor notes consensus: apply and names the config file path",
+              rep.ok and any("consensus" in x and "apply" in x and ".claude/flow.yaml" in x for x in rep.lines),
+              "\n".join(rep.lines))
+green_no_consensus = limit_repo("green_no_consensus")
+rep_no = repoconfig.doctor(green_no_consensus)
+h.test_result("doctor does not note consensus when it is show (default)",
+              rep_no.ok and not any(x.startswith("note") and "consensus" in x for x in rep_no.lines),
+              "\n".join(rep_no.lines))
+
 
 h.summarize_and_exit()
