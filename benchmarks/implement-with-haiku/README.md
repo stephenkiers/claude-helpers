@@ -130,10 +130,13 @@ The runner uses these Claude CLI flags for all calls:
 claude -p \
   --output-format json \
   --permission-mode bypassPermissions \
-  --model sonnet
+  --model sonnet \
+  --append-system-prompt "<BENCH_STEER>"
 ```
 
 The orchestrator model is pinned to Sonnet so an account default change cannot shift the measurement; the units the command spawns keep their own pinned models.
+
+`BENCH_STEER` (in `scripts/bench-implement.py`) tells the orchestrator to run the full pipeline whatever the plan's size. On 2026-12-06 Sonnet began implementing the small fixture directly and skipping the pipeline, even on code that ran it 8/8 two days earlier, so no stage was measured. Both sides of a comparison get the same text. It is part of `claude_flags`, so `report` refuses to compare runs made with it against runs made without it.
 
 The runner records these exact flags in each run record for auditing.
 

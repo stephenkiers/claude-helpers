@@ -451,6 +451,7 @@ def test_build_claude_command_exact_flags():
     expected = [
         "claude", "-p", "/implement-with-haiku /tmp/x/plan.md",
         "--output-format", "json", "--permission-mode", "bypassPermissions", "--model", "sonnet",
+        "--append-system-prompt", mod.BENCH_STEER,
     ]
     if cmd != expected:
         return False, f"got {cmd}"
@@ -670,7 +671,7 @@ def test_run_batch_end_to_end_with_fake_claude():
             return False, f"claude should be called once per run, got {len(fake.calls)}"
         for call in fake.calls:
             if call["cmd"][3:] != ["--output-format", "json", "--permission-mode", "bypassPermissions",
-                                   "--model", "sonnet"]:
+                                   "--model", "sonnet", "--append-system-prompt", mod.BENCH_STEER]:
                 return False, f"wrong flags: {call['cmd']}"
             if Path(call["cwd"]).exists():
                 return False, f"worktree {call['cwd']} was not removed"
@@ -686,7 +687,7 @@ def test_run_batch_end_to_end_with_fake_claude():
                 return False, f"stages should come from this run's telemetry only, got {rec['stages']}"
             if not (rec["wall_seconds"] > 0 and rec["units"] == 3 and rec["outcome"] == "success"):
                 return False, f"bad record fields: {rec}"
-            if rec["base_sha"] != base_sha or rec["claude_flags"][-1] != "sonnet":
+            if rec["base_sha"] != base_sha or rec["claude_flags"] != list(mod.CLAUDE_FLAGS):
                 return False, f"record missing provenance: {rec}"
         listed = subprocess.run(
             ["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True

@@ -38,9 +38,20 @@ METRIC_NAMES = frozenset({"ledger_calls_seconds", "serial_test_loop_seconds", "j
 
 COMMAND_NAME = "implement-with-haiku"
 
+# Appended to the system prompt of every run. Without it the orchestrator may judge the small
+# fixture "too small for the pipeline" and implement it directly (seen 2026-12-06 on code that
+# ran the pipeline 8/8 two days earlier), which measures nothing. Both sides of a comparison get
+# the same text, and it is part of claude_flags, so the fingerprint keeps old and new runs apart.
+BENCH_STEER = (
+    "This is a benchmark run of /implement-with-haiku. Run the command's full pipeline exactly as "
+    "written, whatever the plan's size: Haiku units, every round, every telemetry stage marker, the "
+    "ledger, and finish. Do not implement the plan directly or skip any step."
+)
+
 # Flags passed to every `claude -p` call; recorded verbatim in each run record. The
 # orchestrator model is pinned so a settings.json change cannot move it between batches.
-CLAUDE_FLAGS = ("--output-format", "json", "--permission-mode", "bypassPermissions", "--model", "sonnet")
+CLAUDE_FLAGS = ("--output-format", "json", "--permission-mode", "bypassPermissions", "--model", "sonnet",
+                "--append-system-prompt", BENCH_STEER)
 
 # A push URL no git transport can reach: a run can commit, but never publish.
 BLOCKED_PUSH_URL = "file:///dev/null/bench-push-blocked"
