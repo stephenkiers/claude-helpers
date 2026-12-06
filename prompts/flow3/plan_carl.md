@@ -69,8 +69,10 @@ If your advice follows a comment, name the comment by its number.
   human without saying so. Same format as the other experts used: `id` (prefix it with `carl-`),
   `question`, `context`, `options` (at least two, each with `id`, `label`, `consequence`),
   `recommended`, `kind` (purpose, architecture, behaviour, risk, detail or fact), `reversible`, and
-  your own entry in `expert_views` with `criticisms` of the options you reject. Return an empty list
-  when you have none.
+  your own entry in `expert_views` with `criticisms` of the options you reject. Add `outcome` (a line
+  or two on what the human gets under the recommended option) and `impact`: one sentence, in business
+  terms, on what the human gains or risks depending on the answer, not what the code does (why it
+  matters); do not restate the question. Return an empty list when you have none.
 - `beyond_ticket`: anything you found that the ticket does not ask for, each with `finding`, `where`,
   `same_bug_sibling` (true when it is the ticket's own bug in a sibling place) and `why` it matters.
   Report it. Do not decide whether it is in scope: that is the human's call.

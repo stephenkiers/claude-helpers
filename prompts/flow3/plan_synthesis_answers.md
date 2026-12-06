@@ -16,5 +16,5 @@ The same output as before: `status` and `plan` (or `questions`). Honour every an
 not contradict one. Return `status: "done"` with the full plan unless an answer has opened a new
 decision that a human must make, in which case return `status: "needs_answers"` with only the new
 questions, each complete (`id`, `question`, `context`, `options` with `consequence`, `recommended`,
-`kind`, `reversible`, `expert_views`, `themes`, `risk` for risks). Do not ask again what was just
+`kind`, `reversible`, `expert_views`, `themes`, `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does; `risk` for risks). Do not ask again what was just
 answered.

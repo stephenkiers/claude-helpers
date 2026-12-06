@@ -230,8 +230,12 @@ resumed once to supply it):
 - **Ticket and stage:** which ticket, one line on what it is for, and where the flow is.
 - **The decision:** one sentence, in plain words.
 - **Why it has come up:** what the step was doing when it hit this, with the file or behaviour concerned.
+- **Why it matters:** the card's `impact`, one sentence in business terms on what changes for the human
+  depending on the answer. Every card-writing prompt asks for it, but it is not required yet: a card
+  without one is still shown. A reader that needs one line (`questions.card_impact`) falls back to the
+  card's `risk`, then its `outcome`, and labels which one it used.
 - **What you get under the recommendation:** the short summary a reader needs first, before the options.
-- **Impact:** what changes in the app or codebase under each option, what it costs, and whether it
+- **What changes under each option:** what changes in the app or codebase under each option, what it costs, and whether it
   can be undone later.
 - **What the experts think:** opens with a post-round summary (who moved, who still dissents, and the
   open point). Then each expert's argument for the option it favours, its criticisms of each option it

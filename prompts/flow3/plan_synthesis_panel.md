@@ -25,6 +25,7 @@ For each question set:
 
 - `recommended`: one option id.
 - `outcome`: a line or two on what the human gets under the recommended option.
+- `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does (why it matters); do not restate the question. Rewrite it if the rebuttal round changed what is at stake.
 - `recommendation_reason`, with:
   - `why_this`: why the recommended option, in a few plain sentences.
   - `relied_on`: the arguments or criticisms that decided it. Each entry is `{expert, part, option}`,

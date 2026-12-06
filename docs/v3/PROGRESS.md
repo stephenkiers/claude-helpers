@@ -666,6 +666,16 @@ If this session restarts: read this file first, then continue from the first uni
     real, not that the non-goal or principle truly covers the finding; the quoted words are there so the
     human can judge that.
 
+62. **A card carries an `impact` line: why the answer matters (2026-12-05, from the human; #676).** Every
+    card-writing prompt asks for `impact`, one sentence in business terms on what the human gains or risks
+    depending on the answer, not what the code does. `build_card` copies it, the markdown card shows it as
+    "Why it matters", the rebuttal round may rewrite it (`_MODEL_FIELDS`), and a repair reply that leaves it
+    out keeps the original's. The driver-built spec-test card carries a fixed impact line. It is optional:
+    `card_missing` does not require it yet, so a card without it is still shown. For readers that show one
+    impact line (Tower), `questions.card_impact` falls back to the card's `risk`, then its `outcome`, and
+    labels the source; the markdown card shows only a real `impact`, since it already shows risk and outcome.
+    Per-option business impact and merging overlapping cards are #639, not this decision.
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |

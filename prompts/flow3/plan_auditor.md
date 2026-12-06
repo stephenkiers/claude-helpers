@@ -84,7 +84,7 @@ Check that the plan took account of them: a comment from a project member that c
   sentence), `context` (what the plan does now and why it matters, naming the file or behaviour),
   `options` (at least two, each with `id`, `label`, `consequence`), `recommended`, `kind` (purpose,
   architecture, behaviour, risk, detail or fact), `reversible`, `expert_views` (you may list
-  yourself), `themes`, and `risk` for kind risk. If a fact can be checked by reading the code, check
+  yourself), `themes`, `impact` (one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does), and `risk` for kind risk. If a fact can be checked by reading the code, check
   it yourself instead of asking.
 
 Do not nitpick style. Report only what would make the result wrong, incomplete, or an unmade decision.

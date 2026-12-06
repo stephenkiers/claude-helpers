@@ -107,7 +107,8 @@ def worker_repair(ctx: Ctx, role: str, session: Optional[str], prompt: str, allo
         notes = "\n".join("- %s lacks: %s" % (i["id"], ", ".join(i["missing"])) for i in incomplete)
         text = ("Some of your questions came back incomplete, so no card can be shown for them:\n%s\n"
                 "Restate each of those questions in full: a ticket title and purpose, the decision, why it "
-                "matters, a risk if it matters, and at least two options, each with an id, a label and a "
+                "has come up, a risk if it matters, an impact (one sentence, in business terms: what the "
+                "human gains or risks depending on the answer), and at least two options, each with an id, a label and a "
                 "consequence. Put them in the questions field and do not edit any file." % notes)
         result, blocked = work.guard_blocked(work.resume_worker, ctx, role, session, prompt, text, allowed,
                                              message, label)

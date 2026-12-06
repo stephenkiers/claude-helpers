@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
+from typing import Any, Callable, Dict, Final, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
 
 from scripts.flow3 import consensus, gitops, panel_decided, plan_interfaces, principles, prompts, record, runner, schemas, voice
 from scripts.flow3.context import Ctx
@@ -472,6 +472,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "while_waiting": "This ticket is parked at %s; other tickets continue." % stage,
         "risk": str(question.get("risk") or ""),
         "outcome": str(question.get("outcome") or ""),
+        "impact": str(question.get("impact") or ""),
         "open_point": str(question.get("open_point") or ""),
         "panel": bool(question.get("panel")),
         "reasoning": _reasoning(question),
@@ -484,6 +485,33 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "status": "open",
         "answer": None,
     }
+
+
+# Where card_impact found the text, in fallback order, and the label a reader shows beside it.
+ImpactSource = Literal["impact", "risk", "outcome"]
+IMPACT_SOURCES: Final[Dict[ImpactSource, str]] = {
+    "impact": "", "risk": "from the risk", "outcome": "from what you get under the recommendation"}
+
+
+class CardImpact(TypedDict):
+    text: str
+    source: str  # an ImpactSource, or "" when the card has none
+    label: str
+
+
+def card_impact(card: Mapping[str, Any]) -> CardImpact:
+    """
+    Why the card matters, for a reader: {"text", "source", "label"}. `impact` when the card has one; a card written
+    before the field existed falls back to its `risk`, then its `outcome`, and `label` names that source so the
+    reader can tell the fallback from a real impact line. All three are "" when the card has none of them.
+    The markdown card (`_render_card`) shows only a real `impact`, on purpose: it already renders `risk` and
+    `outcome` in their own sections, so the fallback is for readers that show a single impact line (Tower).
+    """
+    for source, label in IMPACT_SOURCES.items():
+        text = card.get(source)
+        if _filled(text):
+            return {"text": str(text).strip(), "source": source, "label": label}
+    return {"text": "", "source": "", "label": ""}
 
 
 def _card_option(o: Dict[str, Any]) -> Dict[str, Any]:
@@ -507,7 +535,8 @@ def unhonourable(card: Dict[str, Any], owner: Optional[Owner] = None) -> List[st
 
 def _glossary(card: Dict[str, Any], owner: Optional[Owner]) -> str:
     """Plain words for any driver vocabulary the card uses, or "" when it uses none."""
-    parts = [str(card.get("decision") or ""), str(card.get("why") or ""), str(card.get("risk") or "")]
+    parts = [str(card.get("decision") or ""), str(card.get("why") or ""), str(card.get("risk") or ""),
+             str(card.get("impact") or "")]
     for opt in card.get("options") or []:
         if isinstance(opt, dict):
             parts += [str(opt.get("label") or ""), str(opt.get("consequence") or "")]
@@ -1424,7 +1453,11 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         for o in waiting:
             cid = str(o.question["id"])
             if cid in replacements and card_missing(cards[cid], owner):
-                o.question = replacements[cid]
+                replacement = dict(replacements[cid])
+                # A repair reply restates the gaps; an impact the original already had is kept, not dropped.
+                if not _filled(replacement.get("impact")) and _filled(o.question.get("impact")):
+                    replacement["impact"] = o.question["impact"]
+                o.question = replacement
                 o.earlier = None
                 o.epic_checked = 0
                 cards[cid] = card_of(o)
@@ -1599,6 +1632,8 @@ def _render_card(card: Dict[str, Any]) -> List[str]:
                                                      ticket.get("purpose", ""), ticket.get("stage", "")), ""]
     lines += ["**Decision:** %s" % card.get("decision", ""), ""]
     lines += ["**Why it has come up:** %s" % card.get("why", ""), ""]
+    if _filled(card.get("impact")):
+        lines += ["**Why it matters:** %s" % card["impact"], ""]
     if card.get("glossary"):
         lines += ["**Terms:** %s" % card["glossary"], ""]
     if _filled(card.get("outcome")):

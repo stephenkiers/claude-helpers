@@ -81,11 +81,12 @@ behaviour, risk, detail or fact), `reversible` (can it be undone later), and, wh
 `expert_views` (who favours what and why, with yourself as one entry) and `themes` (short tags).
 For `risk`, also say in `risk` what would no longer be protected or proven.
 
-Two optional fields make the card useful to the human:
+Three optional fields make the card useful to the human:
 
 - In your own `expert_views` entry, add `criticisms`: a list of `{option, problem}` for each option you
   reject, where `problem` says what goes wrong under that option. Give one for every rejected option you
   can name a problem for.
 - On each question, add `outcome`: a line or two on what the human gets under the recommended option.
+- On each question, add `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does (why it matters); do not restate the question.
 
-Both may be left out.
+All three may be left out, but a card without `impact` is harder for the human to answer.

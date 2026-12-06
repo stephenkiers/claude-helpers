@@ -295,6 +295,39 @@ nr = copy.deepcopy(card)
 nr["risk"] = ""
 h.test_result("only a risk card needs the risk", questions.card_missing(nr) == [])
 
+# impact: copied by build_card, rendered, never required; older cards fall back to risk, then outcome.
+icard = questions.build_card(ctx, "plan", q("c4", impact="IMPACT-TEXT customers see the new price a day sooner"))
+h.test_result("build_card copies impact", icard["impact"] == "IMPACT-TEXT customers see the new price a day sooner")
+h.test_result("a card without impact is still complete (impact is not required yet)",
+              card["impact"] == "" and questions.card_missing(card) == [], repr(questions.card_missing(card)))
+both = dict(icard, risk="RISK-TEXT retries would be unproven", outcome="OUTCOME-TEXT the price ships")
+h.test_result("card_impact: impact wins over a filled risk and outcome, with no label",
+              questions.card_impact(both) == {"text": "IMPACT-TEXT customers see the new price a day sooner",
+                                              "source": "impact", "label": ""}, repr(questions.card_impact(both)))
+old = copy.deepcopy(rcard)
+old.pop("impact", None)
+old["outcome"] = "OUTCOME-TEXT"
+h.test_result("card_impact: an old card without impact falls back to risk, labelled",
+              questions.card_impact(old) == {"text": "Retries would be unproven.", "source": "risk",
+                                             "label": "from the risk"}, repr(questions.card_impact(old)))
+old["risk"] = " "
+h.test_result("card_impact: then to outcome, labelled",
+              questions.card_impact(old)["source"] == "outcome" and questions.card_impact(old)["text"] == "OUTCOME-TEXT"
+              and questions.card_impact(old)["label"])
+old["outcome"] = ""
+h.test_result("card_impact: nothing to show gives empty strings",
+              questions.card_impact(old) == {"text": "", "source": "", "label": ""})
+imd = questions.render_md({"stage": "plan", "status": "open", "cards": [icard]})
+h.test_result("render: 'Why it matters' sits after 'Why it has come up' and before the options",
+              "**Why it matters:** IMPACT-TEXT" in imd
+              and imd.index("Why it has come up") < imd.index("Why it matters") < imd.index("What changes under each option"),
+              imd)
+h.test_result("render: a card without impact has no 'Why it matters' line",
+              "Why it matters" not in questions.render_md({"stage": "plan", "status": "open", "cards": [card]}))
+h.test_result("schema: QUESTION accepts a string impact and rejects a non-string one",
+              schemas.validate(q("s1", impact="x"), schemas.QUESTION) == []
+              and schemas.validate(q("s2", impact=3), schemas.QUESTION) != [])
+
 # repair: called once, fixes the card.
 ctx = make_ctx()
 bad = q("w1", "behaviour", context="")
@@ -311,6 +344,16 @@ auto, human = questions.resolve(ctx, "plan", [bad], repair=fix)
 h.test_result("repair is called once with the missing parts and fixes the card",
               len(seen) == 1 and seen[0] == [{"id": "w1", "missing": ["why", "experts"]}] and len(human) == 1
               and questions.card_missing(human[0]) == [] and human[0]["why"].startswith("While editing"))
+
+# repair keeps an impact the original had when the restated question leaves it out.
+ctx = make_ctx()
+script([{"role": "resolver", "output": verdict("w1", "none")}], default={"output": verdict("w1", "none")})
+auto, human = questions.resolve(ctx, "plan", [q("w1", "behaviour", context="", impact="IMPACT-KEPT buyers wait a day")],
+                                repair=lambda items: [q("w1", "behaviour")])
+h.test_result("repair: a restated question without impact keeps the original's impact, and it renders",
+              len(human) == 1 and human[0]["impact"] == "IMPACT-KEPT buyers wait a day"
+              and "IMPACT-KEPT" in questions.render_md({"stage": "plan", "status": "open", "cards": human}),
+              repr(human[0].get("impact") if human else None))
 
 # still missing after repair, or no repair: a stop, and nothing half-recorded.
 ctx = make_ctx()

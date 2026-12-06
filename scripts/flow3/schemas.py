@@ -70,6 +70,8 @@ QUESTION: Schema = _obj(
         "themes": _arr(_STR),  # short tags used to find earlier decisions on the same theme
         "risk": _STR,  # for kind "risk": what would no longer be protected or proven
         "outcome": _STR,  # what the human gets under the recommended option
+        # Why the answer matters, in business terms: what changes for the human depending on the answer.
+        "impact": _STR,
         "open_point": _STR,  # what is still unsettled after the rebuttal round
         # Why the recommendation was made: which expert arguments, criticisms or replies decided it.
         "recommendation_reason": _obj(

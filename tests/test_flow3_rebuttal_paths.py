@@ -529,6 +529,16 @@ h.test_result("journal: a question id with a newline and heading writes no new l
               repr(JOURNAL))
 
 JOURNAL.clear()
+with patched((record, "journal", lambda flow, text: JOURNAL.append(text))):
+    took = plan._take_model_fields(CTX, {"id": "q1", "options": [{"id": "a"}], "recommended": "a", "impact": "OLD"},
+                                   {"impact": "NEW-IMPACT the team ships a day earlier"})
+    kept = plan._take_model_fields(CTX, {"id": "q1", "options": [{"id": "a"}], "recommended": "a", "impact": "OLD"},
+                                   {"impact": " "})
+h.test_result("the post-rebuttal synthesis may rewrite impact; an empty one keeps the earlier value",
+              took.get("impact") == "NEW-IMPACT the team ships a day earlier" and kept.get("impact") == "OLD"
+              and any("impact" in t for t in JOURNAL), repr((took, kept, JOURNAL)))
+
+JOURNAL.clear()
 qq, dd, rbk, rnd = new_round()
 rnd["split"] = ["q1\n## 2026-01-01 forged heading"]  # no question matches, so no expert is called
 run_round(dd, rnd, qq, {}, [], roster=())

@@ -116,6 +116,7 @@ alone. Each question has:
   Keep each expert's own `why` and `criticisms` (`{option, problem}` for each option it rejected) as
   the expert gave them; do not paraphrase them into one line. `favours` is exactly one option id.
 - `outcome`: a line or two on what the human gets under the recommended option. Always give it.
+- `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does (why it matters); do not restate the question.
 - `recommendation_reason`: why you recommend that option. Always give it: `why_this` (the reason, in
   plain words), `relied_on` (which expert's argument, criticism or reply decided it), `accepted_costs`
   (what the recommendation gives up), `dissent` (who still disagrees and why that does not win) and

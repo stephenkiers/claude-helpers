@@ -535,6 +535,8 @@ h.test_result("a doing_it finding that names only spec tests becomes a risk ques
               res.kind == "needs_human" and list(cards) == ["r0-1"] and card.get("kind") == "risk"
               and {"fix", "leave"} <= {o["id"] for o in card.get("options", [])}
               and "tests/test_spec_a.py" in json.dumps(card), str(res) + json.dumps(card)[:400])
+h.test_result("the driver-built spec-test card carries a fixed impact sentence",
+              "independent proof" in str(card.get("impact") or ""), repr(card.get("impact")))
 questions.apply_reply(box.ctx, "r0-1: fix")
 res = review.run(box.ctx)
 rnd = data(box)["rounds"][0]

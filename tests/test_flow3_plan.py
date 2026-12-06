@@ -326,6 +326,23 @@ res = plan.run(ctx)
 h.test_result("an assumed detail does not park", res.kind == "done" and len(invocations("plan_synthesis")) == 2
               and questions.open_batch(ctx.flow) is None)
 
+
+# ---- the impact sentence reaches the card ------------------------------------------------------------
+ictx = make_ctx()
+script([router()] + experts() + [synth_asks(q("i1", "architecture", impact="IMPACT-TEXT users keep their saved filters")),
+                                  verdict("i1")])
+ires = plan.run(ictx)
+ibatch = questions.open_batch(ictx.flow) or {}
+icard = next(iter(ibatch.get("cards") or []), {})
+h.test_result("a plan question's impact sentence is on its card and in the markdown",
+              ires.kind == "needs_human" and icard.get("impact") == "IMPACT-TEXT users keep their saved filters"
+              and "**Why it matters:** IMPACT-TEXT" in (ictx.flow.path / "questions.md").read_text(), repr(icard)[:400])
+# Every plan prompt that writes questions asks for `impact`, Carl's included (he writes questions in the experts' format).
+for _name in ("plan_expert.md", "plan_carl.md", "plan_synthesis.md"):
+    _text = (ROOT / "prompts" / "flow3" / _name).read_text()
+    h.test_result("%s asks for a question's impact in business terms" % _name,
+                  "`impact`" in _text and "gains or risks" in _text)
+
 # ---- a human question parks, then resumes without redoing experts -----------------------------------
 ctx = make_ctx()
 script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
