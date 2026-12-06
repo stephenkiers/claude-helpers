@@ -20,6 +20,13 @@ and you must respect them).
   in one sentence, why it came up, options with consequences, your recommendation, kind, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). One option
   must have the id `fix` (do what the reviewer suggests) and one must have the id `leave` (leave it
   as it is, with what that costs); leaving as-is must always be a real option. Other options are fine.
+  Every option also gets `impact`: one sentence, in business terms, on what the human gets or risks by
+  picking it (not what the code does). This includes `leave`. The question also gets
+  `recommendation_reason`: `why_this` (why the recommended option), `relied_on` (at least one
+  `{expert, part, option}`, where `part` is `argument`, `criticism` or `reply`, and `expert` is a reviewer
+  lens named in the expert views), `accepted_costs`, `dissent` (the strongest argument for a different
+  option from the findings; an empty string when no reviewer disagreed; never invent dissent) and
+  `would_change_if`.
 - **needs_measurement** is for a finding nobody can rule on without running something and reading the
   result. Give the exact `command`, whether it is `read_only` (it reads files or git history and
   changes nothing; never a test run or a build), and what result would confirm the finding

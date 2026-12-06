@@ -62,7 +62,20 @@ QUESTION: Schema = _obj(
         "id": _TEXT,
         "question": _TEXT,  # the decision, one sentence, plain words
         "context": _TEXT,  # what the step was doing when this came up, naming the file or behaviour
-        "options": _arr(_obj({"id": _TEXT, "label": _TEXT, "consequence": _TEXT}), 2),
+        "options": _arr(
+            _obj(
+                {
+                    "id": _TEXT,
+                    "label": _TEXT,
+                    "consequence": _TEXT,
+                    # impact: what the human gets or risks under this option, in business terms; optional, so
+                    # older cards validate
+                    "impact": _STR,
+                },
+                required=["id", "label", "consequence"],
+            ),
+            2,
+        ),
         "recommended": _TEXT,  # an option id
         "kind": {"type": "string", "enum": _KINDS},
         "reversible": _BOOL,  # can the choice be undone later
@@ -94,6 +107,8 @@ QUESTION: Schema = _obj(
         "panel": _BOOL,  # set by the driver; stripped from model output (plan._deliberate, plan._run_round)
         "must_ask": _BOOL,  # set by the driver: only the human answers this one; stripped from model output
         "from": _arr(_STR),  # ids of the experts' questions this question covers (plan synthesis)
+        # set by the driver for a merged review card; stripped from model output
+        "covers": _arr(_obj({"finding_id": _TEXT, "title": _STR, "lens": _STR}, required=["finding_id"])),
     },
     required=["id", "question", "context", "options", "recommended", "kind", "reversible"],
 )
@@ -437,6 +452,20 @@ EPIC_MATCHER: Schema = _obj(
     required=["ruling_id", "option_id", "confidence"],
 )
 
+# Proposes review cards that one answer settles together (review_merge.py). A group names finding ids that
+# describe the same underlying gap; no groups (the fake provider's default) means no merge.
+CARD_MATCHER: Schema = _obj(
+    {
+        "groups": _arr(
+            _obj(
+                {"finding_ids": _arr(_TEXT, 2), "same_because": _STR},
+                required=["finding_ids"],
+            )
+        ),
+    },
+    required=["groups"],
+)
+
 PRINCIPLE_RESOLVER: Schema = _obj(
     {
         "results": _arr(
@@ -518,6 +547,7 @@ BY_ROLE: Dict[str, Schema] = {
     "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
+    "card_matcher": CARD_MATCHER,
     "voice": VOICE,
     "pr_text": PR_TEXT,
 }
