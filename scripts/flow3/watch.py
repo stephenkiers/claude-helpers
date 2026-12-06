@@ -18,7 +18,8 @@ from scripts.flow3.paths import flow_home, watch_file
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
-__all__ = ["touch", "read_entry", "verdict", "wait_flow", "heartbeat", "render", "LAUNCH_FILE"]
+__all__ = ["touch", "read_entry", "verdict", "wait_flow", "heartbeat", "render", "mark_launched", "LAUNCH_FILE",
+           "LAUNCH_GRACE_SECS"]
 
 # touch() gives up on the watch lock after this many seconds, so a driver event never blocks long on it.
 LOCK_WAIT_SECS = 1.0  # caps how long a driver event can block on watch.json
@@ -36,8 +37,12 @@ WAIT_GRACE_SECS = 30.0
 WAIT_POLL_SECS = 5.0  # seconds between polls while waiting
 
 # Written by the detach launcher (`{"pid", "ts"}`) so verdict can see a driver that is starting but has not
-# yet taken the run lock.
+# yet taken the run lock. verdict deletes it once the lock is seen.
 LAUNCH_FILE = ".launch.json"
+# The time a detached driver may take to grab .run.lock. The launch file is trusted only this long after its
+# ts, which bounds how long a reused pid can mask a dead driver. There is a short gap after spawn, before
+# mark_launched writes the file, in which neither the lock nor the file is visible; wait_flow's grace covers it.
+LAUNCH_GRACE_SECS = 60.0
 
 
 def _now_iso() -> str:
@@ -63,13 +68,24 @@ def _say(line: str) -> None:
 
 
 def _load_for_write(path: Path) -> Dict[str, Any]:
-    """The map to add to. A file that exists but does not parse is moved aside, not erased."""
-    doc = read_json_object(path)
-    if doc is not None:
+    """
+    The map to add to. A read error (OSError) is raised, so touch drops this update and leaves the file in
+    place. Only a file that reads but is not a JSON object is moved aside, under a timestamped name so an
+    earlier .corrupt file is never overwritten.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = None
+    if isinstance(doc, dict):
         return doc
-    if path.is_file():
-        path.replace(path.with_name("watch.json.corrupt"))  # replaces any older one
-        _say("flow3: watch.json was corrupt; moved it to watch.json.corrupt and started a new one")
+    aside = path.with_name("watch.json.corrupt.%d" % time.time_ns())
+    path.replace(aside)
+    _say("flow3: watch.json was corrupt; moved it to %s and started a new one" % aside.name)
     return {}
 
 
@@ -145,27 +161,56 @@ def _pid_alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
+        return True  # EPERM: the process exists but belongs to another user, so it is alive
+    except OSError:
         return False
     return True
 
 
 def _launch_pending(flow: FlowDir) -> bool:
-    """True when a detached driver was launched recently and its process is still alive, so it may not have taken the lock yet."""
+    """True when a detached driver was launched within LAUNCH_GRACE_SECS and its process is still alive, so it may not have taken the lock yet."""
     doc = read_json_object(flow.path / LAUNCH_FILE) or {}
     pid, ts = doc.get("pid"), doc.get("ts")
-    if not isinstance(pid, int) or pid <= 0 or not isinstance(ts, (int, float)):
+    # A JSON true is an int in Python, and pid 1 is alive, so bools are rejected explicitly.
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(ts, (int, float)):
         return False
-    if not 0 <= time.time() - ts <= WAIT_TIMEOUT_SECS:
+    if not 0 <= time.time() - ts <= LAUNCH_GRACE_SECS:
         return False
     return _pid_alive(pid)
 
 
+def _clear_launch(flow: FlowDir) -> None:
+    """Best-effort: delete the launch marker once the driver holds the run lock. Never raises."""
+    try:
+        (flow.path / LAUNCH_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def mark_launched(flow: FlowDir, pid: int) -> None:
+    """
+    Record a just-launched detached driver as {pid, ts} in LAUNCH_FILE. Never raises.
+
+    A failed write is not fatal: a driver that is starting, with no lock and no launch file, can read as
+    'died' until it takes the lock. wait then falls back on the run lock and its grace period alone.
+    """
+    try:
+        atomic_write_text(flow.path / LAUNCH_FILE, json.dumps({"pid": pid, "ts": time.time()}))
+    except OSError as exc:
+        _say("flow3: could not record the launch in %s (%s); wait will use the run lock and its grace period alone"
+             % (LAUNCH_FILE, exc))
+
+
 def verdict(flow: FlowDir) -> str:
     """'' while a live process holds the run lock; else what the flow needs: stopped, waiting, merge-gate, done or died."""
-    if inbox.is_running(flow) or _launch_pending(flow):
+    if inbox.is_running(flow):
+        _clear_launch(flow)
+        return ""
+    if _launch_pending(flow):
         return ""
     status = flow.flow_state().status
     if inbox.is_running(flow):  # the driver may have taken the lock while the status was being read
+        _clear_launch(flow)
         return ""
     if status == "stopped":
         return "stopped"
@@ -234,11 +279,11 @@ def render(flow: FlowDir, what: str) -> str:
     if what == "waiting":
         batch = questions.open_batch(flow)
         body = questions.render_md(batch) if batch else ""
-        return "%s\nAnswer with: python3 -m scripts.flow3 answer %s --repo %s   (your words on stdin)\n" % (
-            body, issue, repo)
+        return "%s\nAnswer with: %s answer %s --repo %s   (your words on stdin)\n" % (
+            body, inbox.DRIVER, issue, repo)
     if what == "merge-gate":
-        return ("%s: ready to merge. Run `python3 -m scripts.flow3 gate %s --repo %s`, then `python3 -m scripts.flow3 "
-                "merge %s --repo %s --merge|--send-back NOTES|--stop`.\n" % (flow.name, issue, repo, issue, repo))
+        return ("%s: ready to merge. Run `%s gate %s --repo %s`, then `%s merge %s --repo %s --merge|--send-back NOTES|--stop`.\n"
+                % (flow.name, inbox.DRIVER, issue, repo, inbox.DRIVER, issue, repo))
     if what == "done":
         return "%s: merged and done.\n" % flow.name
     if what == "died":
@@ -249,6 +294,6 @@ def render(flow: FlowDir, what: str) -> str:
         else:
             head = ("%s: the driver is gone (last stage %s, status %s) and the flow did not finish"
                     % (flow.name, state.stage, state.status))
-        return ("%s. Resume with `%s resume %s %s --detach`. Last log lines: %s\n"
+        return ("%s. Resume with `%s resume %s %s --detach`. Log: %s\n"
                 % (head, inbox.DRIVER, repo, issue, flow.path / "driver.log"))
     return heartbeat(flow) + "\n"

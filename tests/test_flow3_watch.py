@@ -21,7 +21,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import watch  # noqa: E402
+from scripts.flow3 import cli, fleet, inbox, watch  # noqa: E402
 from scripts.flow3.paths import flow_home, watch_file  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState  # noqa: E402
@@ -80,9 +80,9 @@ watch_file().write_text("{ not json")
 err = io.StringIO()
 with contextlib.redirect_stderr(err):
     watch.touch(REPO, "after", 4, "call", "plan", "running")
-aside = watch_file().with_name("watch.json.corrupt")
-h.test_result("a corrupt watch.json is kept as watch.json.corrupt",
-              aside.is_file() and aside.read_text() == "{ not json", str(aside))
+asides = sorted(watch_file().parent.glob("watch.json.corrupt.*"))
+h.test_result("a corrupt watch.json is kept as watch.json.corrupt.<epoch>",
+              len(asides) == 1 and asides[0].read_text() == "{ not json", str(asides))
 h.test_result("the corrupt case prints one stderr line and the new entry is written",
               "corrupt" in err.getvalue() and watch.read_entry(REPO, "after") is not None, err.getvalue())
 
@@ -118,5 +118,182 @@ answered.set_flow_state(FlowState(stage="plan", status="waiting_human"))
 text = watch.render(answered, "died")
 h.test_result("a died screen with every card answered says the answers are saved",
               "your answers are saved but no driver picked them up" in text, text)
+
+# ---- T6: a read error on watch.json drops the touch and leaves the file alone; a second corrupt file keeps the first
+os.environ["FLOW3_HOME"] = str(TMP / "readerr")
+flow_home()
+watch_file().write_text(json.dumps({"%s/keep" % REPO: {"ts": "2026-01-01T00:00:00+00:00", "issue": 9,
+                                                        "kind": "call", "stage": "plan", "status": "running",
+                                                        "pid": 1}}))
+real_read_text = Path.read_text
+
+
+def read_text_eio(self, *args, **kwargs):
+    if self.name == "watch.json":
+        raise OSError(5, "simulated read error")
+    return real_read_text(self, *args, **kwargs)
+
+
+err = io.StringIO()
+Path.read_text = read_text_eio
+try:
+    with contextlib.redirect_stderr(err):
+        watch.touch(REPO, "io", 6, "call", "plan", "running")
+finally:
+    Path.read_text = real_read_text
+h.test_result("a read error on watch.json does not move it aside and keeps its entries",
+              not list(watch_file().parent.glob("watch.json.corrupt.*"))
+              and "%s/keep" % REPO in json.loads(watch_file().read_text()), str(list(watch_file().parent.iterdir())))
+h.test_result("a read error drops the touch with one stderr line",
+              "dropped for %s/io" % REPO in err.getvalue(), err.getvalue())
+
+os.environ["FLOW3_HOME"] = str(TMP / "corrupt2")
+flow_home()
+watch_file().write_text("{ first")
+with contextlib.redirect_stderr(io.StringIO()):
+    watch.touch(REPO, "c1", 7, "call", "plan", "running")
+watch_file().write_text("{ second")
+with contextlib.redirect_stderr(io.StringIO()):
+    watch.touch(REPO, "c2", 8, "call", "plan", "running")
+kept_asides = sorted(p.read_text() for p in watch_file().parent.glob("watch.json.corrupt.*"))
+h.test_result("a second corrupt watch.json never overwrites the first aside",
+              kept_asides == ["{ first", "{ second"], str(kept_asides))
+
+# ---- T7: pid liveness: EPERM means alive; ESRCH means gone; a JSON true launch pid is never trusted ------
+real_kill = os.kill
+
+
+def kill_eperm(pid, sig):
+    raise PermissionError(1, "Operation not permitted")
+
+
+def kill_esrch(pid, sig):
+    raise ProcessLookupError(3, "No such process")
+
+
+os.kill = kill_eperm
+try:
+    eperm_alive = watch._pid_alive(os.getpid())
+finally:
+    os.kill = real_kill
+os.kill = kill_esrch
+try:
+    esrch_alive = watch._pid_alive(os.getpid())
+finally:
+    os.kill = real_kill
+h.test_result("EPERM from kill(pid, 0) means the process is alive", eperm_alive is True, repr(eperm_alive))
+h.test_result("ESRCH from kill(pid, 0) means the process is gone", esrch_alive is False, repr(esrch_alive))
+
+eperm = FlowDir.create(REPO, 51, "Eperm", TMP)
+eperm.set_flow_state(FlowState(stage="plan", status="running"))
+atomic_write_text(eperm.path / watch.LAUNCH_FILE, json.dumps({"pid": os.getpid(), "ts": time.time()}))
+os.kill = kill_eperm
+try:
+    eperm_verdict = watch.verdict(eperm)
+finally:
+    os.kill = real_kill
+h.test_result("a launch pid that raises EPERM is a live driver: verdict ''", eperm_verdict == "",
+              repr(eperm_verdict))
+
+truepid = FlowDir.create(REPO, 52, "TruePid", TMP)
+truepid.set_flow_state(FlowState(stage="plan", status="running"))
+atomic_write_text(truepid.path / watch.LAUNCH_FILE, json.dumps({"pid": True, "ts": time.time()}))
+h.test_result("a JSON true launch pid is rejected (true would read as pid 1)",
+              watch._launch_pending(truepid) is False and watch.verdict(truepid) == "died",
+              repr(watch._launch_pending(truepid)))
+
+# ---- T8: the launch file is trusted only for LAUNCH_GRACE_SECS; the lock clears it ----------------------
+stale = FlowDir.create(REPO, 53, "Stale", TMP)
+stale.set_flow_state(FlowState(stage="plan", status="running"))
+atomic_write_text(stale.path / watch.LAUNCH_FILE,
+                  json.dumps({"pid": os.getpid(), "ts": time.time() - watch.LAUNCH_GRACE_SECS - 5}))
+h.test_result("a launch file older than LAUNCH_GRACE_SECS is ignored even with a live pid",
+              watch.verdict(stale) == "died", watch.verdict(stale))
+
+locked = FlowDir.create(REPO, 54, "Locked", TMP)
+locked.set_flow_state(FlowState(stage="plan", status="running"))
+locked_launch = locked.path / watch.LAUNCH_FILE
+atomic_write_text(locked_launch, json.dumps({"pid": os.getpid(), "ts": time.time()}))
+with nonblocking_flock(locked.path / ".run.lock"):
+    locked_verdict = watch.verdict(locked)
+h.test_result("a driver holding the run lock gives '' and the launch file is removed",
+              locked_verdict == "" and not locked_launch.exists(), repr(locked_verdict))
+
+# ---- T9: a failed launch write prints one stderr line and falls back to the lock-only check -----------
+fallback = FlowDir.create(REPO, 55, "Fallback", TMP)
+fallback.set_flow_state(FlowState(stage="plan", status="running"))
+real_atomic_write = watch.atomic_write_text
+
+
+def write_eio(path, text):
+    raise OSError(28, "simulated write error")
+
+
+watch.atomic_write_text = write_eio
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        watch.mark_launched(fallback, os.getpid())
+finally:
+    watch.atomic_write_text = real_atomic_write
+h.test_result("a failed launch write prints one stderr line and writes no launch file",
+              "could not record the launch" in err.getvalue() and not (fallback.path / watch.LAUNCH_FILE).exists(),
+              err.getvalue())
+h.test_result("with no launch file, verdict falls back to the lock-only check ('died' when no lock is held)",
+              watch.verdict(fallback) == "died", watch.verdict(fallback))
+
+# ---- T10: render names --repo on the waiting and merge-gate screens; the died label is 'Log:' -----------
+waiting = FlowDir.create(REPO, 61, "Waiting", TMP)
+waiting.set_flow_state(FlowState(stage="plan", status="waiting_human"))
+text = watch.render(waiting, "waiting")
+h.test_result("the waiting screen's answer command names --repo and the driver",
+              "%s answer 61 --repo %s" % (inbox.DRIVER, REPO) in text, text)
+
+gate = FlowDir.create(REPO, 62, "Gate", TMP)
+gate.set_flow_state(FlowState(stage="plan", status="merge_gate"))
+text = watch.render(gate, "merge-gate")
+h.test_result("the merge-gate screen's gate and merge commands name --repo",
+              "gate 62 --repo %s" % REPO in text and "merge 62 --repo %s" % REPO in text, text)
+
+text = watch.render(crashed, "died")
+h.test_result("the died screen labels the driver log 'Log:', not 'Last log lines:'",
+              "Log: " in text and "Last log lines" not in text, text)
+
+# ---- T11: verdict re-checks the lock after reading the status ---------------------------------------
+racer = FlowDir.create(REPO, 71, "Racer", TMP)
+racer.set_flow_state(FlowState(stage="plan", status="running"))
+lock_calls = []
+real_is_running = inbox.is_running
+
+
+def racing_is_running(flow):
+    lock_calls.append(flow.name)
+    return len(lock_calls) > 1  # free on the first look, held on the re-check
+
+
+inbox.is_running = racing_is_running
+try:
+    racer_verdict = watch.verdict(racer)
+finally:
+    inbox.is_running = real_is_running
+h.test_result("a driver that takes the lock between the two lock checks gives '' (re-check honoured)",
+              racer_verdict == "" and len(lock_calls) == 2, "%r after %d checks" % (racer_verdict, len(lock_calls)))
+
+# ---- T12: the detach hint names --repo, and the detach writes the launch record -----------------------
+detached = FlowDir.create(REPO, 81, "Detached", TMP)
+detached.set_flow_state(FlowState(stage="plan", status="running"))
+real_launch = fleet.launch_detached
+fleet.launch_detached = lambda args, log: 4242
+out = io.StringIO()
+try:
+    with contextlib.redirect_stdout(out):
+        cli._detach(detached, [])
+finally:
+    fleet.launch_detached = real_launch
+h.test_result("the detach hint names --repo for wait",
+              "wait 81 --repo %s" % REPO in out.getvalue(), out.getvalue())
+h.test_result("detaching writes the launch record with the driver's pid",
+              json.loads((detached.path / watch.LAUNCH_FILE).read_text())["pid"] == 4242,
+              str(detached.path))
 
 h.summarize_and_exit()

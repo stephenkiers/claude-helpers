@@ -21,14 +21,14 @@ from scripts.flow3 import principles, questions, watch
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
 from scripts.flow3.gitops import GitError
+from scripts.flow3.inbox import DRIVER
 from scripts.flow3.provider import ProviderError
 from scripts.flow3.paths import flow_home
 from scripts.flow3.repoconfig import ConfigError
 from scripts.flow3.state import FlowDir
-from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
+from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 from scripts.flow3.types import Event
 
-DRIVER = "python3 -m scripts.flow3"
 BuildCtx = Callable[[FlowDir], Any]
 # A supervisor started by a human resume or merge stays at least this long, so the ticket has taken its run lock.
 KICK_LINGER_SECS = 30.0
@@ -250,10 +250,7 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
 def _detach(flow: FlowDir, args: List[str]) -> int:
     pid = fleet_mod.launch_detached(["drive", str(flow.get("repo")), str(flow.get("issue"))] + args,
                                     flow.path / "driver.log")
-    try:  # lets wait see a driver that is starting but has not taken the run lock yet
-        atomic_write_text(flow.path / watch.LAUNCH_FILE, json.dumps({"pid": pid, "ts": time.time()}))
-    except OSError:
-        pass
+    watch.mark_launched(flow, pid)  # lets wait see a driver that is starting but has not taken the run lock yet
     print("%s: running in the background (pid %d). Log: %s. `%s status` shows progress. Watch it: `%s wait %s --repo %s`."
           % (flow.name, pid, flow.path / "driver.log", DRIVER, DRIVER, flow.get("issue"), flow.get("repo")))
     return 0
@@ -368,8 +365,9 @@ def cmd_tests_command(args: Any) -> int:
     if args.no_check:
         print("The command has not been run yet. Try `flow3 doctor --checks` to validate it, then resume the flow.")
         return 0
-    print("Checking it: running the install command (if set) and %s once on a clean base, with no spec files "
-          "filled in (the full check still runs at the end of the flow)." % args.test_command)
+    print("Checking it: running the install command (if set) and %s once on a clean base, filled in with one "
+          "existing base file that matches %s (the full check still runs at the end of the flow). If no base file "
+          "matches, the command is skipped." % (args.test_command, args.pattern))
     try:
         report = repoconfig.check_tests_command(root, args.pattern)
     except Exception as exc:  # noqa: BLE001 - the saved command must survive a check that cannot run
@@ -379,10 +377,14 @@ def cmd_tests_command(args: Any) -> int:
         return 1
     for line in report.lines:
         print(line)
+    if report.ok and report.tests_skipped:
+        print("The command is saved but was NOT run: no file on the base matches %s, so it is not validated."
+              % args.pattern)
+        return 0
     if report.ok:
-        print("The check passed: the command ran once on a clean base with no spec files filled in, so it starts "
-              "and the base is green; it does not prove it selects your spec tests. Resume the flow with "
-              "`flow3 resume <issue>`.")
+        print("The check passed: the command ran once on a clean base, on the one existing base file %s that "
+              "matches %s, so it starts and the base is green; it does not prove it selects your spec tests. "
+              "Resume the flow with `flow3 resume <issue>`." % (report.sample, args.pattern))
         return 0
     print("The command is saved, but the check FAILED. The command stays saved. Next: fix the command and re-run "
           "`flow3 tests-command`, or fix the base or toolchain and re-run it, or re-run with `--no-check` to save "
