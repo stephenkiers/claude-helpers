@@ -100,6 +100,7 @@ to North Star Nick).
   and five-exception contracts; a closed verb set with a disk-only boundary, single-writer state under a non-blocking flock, and
   driver-side ship and merge checks; v2 flows under `flows-v2` and v1 never adopted; lands with the #477 Layer 0 under parent #456
 - [ADR-0027: Shared ticket registry](0027-shared-ticket-registry.md) — Status Proposed; one `tickets.json` per repo owned by `scripts/flow3/tickets.py`, written under flock with a bounded wait (`RegistryBusy` when it runs out); Tower writes only through it.
+- [ADR-0028: P6 pre-warm round sizing was built and measured, and is not adopted](0028-p6-prewarm-round-sizing-not-adopted.md) — Status Accepted; evidence record: the pre-warm change failed its pre-registered win rule (mean gap 17.7 s vs 11.2 s, 5/8 hits) and is archived at tag `archive/651-p6-prewarm-not-adopted`; do not retry without new headroom evidence.
 
 ## Format
 
