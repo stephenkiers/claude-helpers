@@ -845,7 +845,7 @@ rep = repoconfig.doctor(green_consensus)
 h.test_result("doctor notes consensus: apply and names the config file path",
               rep.ok and any("consensus" in x and "apply" in x and ".claude/flow.yaml" in x for x in rep.lines),
               "\n".join(rep.lines))
-green_no_consensus = limit_repo("green_no_consensus")
+green_no_consensus = limit_repo("green_plain")
 rep_no = repoconfig.doctor(green_no_consensus)
 h.test_result("doctor does not note consensus when it is show (default)",
               rep_no.ok and not any(x.startswith("note") and "consensus" in x for x in rep_no.lines),

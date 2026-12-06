@@ -988,6 +988,12 @@ h.test_result("reattach_stance_views: a no_stance view is carried as is",
 
 # ---- Consensus tests (spec-blind Round 2) ----
 
+def stance_views_of(*picks):
+    """Stance-pass views (origin "stance") for Alice, Contrarian Carl and Bob, favouring `picks` in that order."""
+    return [{"expert": n, "favours": f, "why": "because", "criticisms": [], "origin": "stance"}
+            for n, f in zip(("Alice", "Contrarian Carl", "Bob"), picks)]
+
+
 # Test 22: With panel_stances off, resolver is identical to before this change
 ctx22 = make_ctx(title="Consensus test 22", with_principles=False)
 # Modify the config to ensure panel_stances is off (default)
@@ -996,7 +1002,7 @@ script([])  # Empty script, all human
 auto22, human22 = questions.resolve(ctx22, "plan", [q("q22", "architecture")])
 rows22_no_stances = principles.read_decisions(ctx22.repo)
 h.test_result("Test 22: With panel_stances off, resolved questions don't have consensus_eval or consensus keys in rows",
-              "q22" in human22 or "q22" in auto22,  # Question goes somewhere
+              any(c.get("id") == "q22" for c in human22) or "q22" in auto22,  # Question goes somewhere
               "Should have a resolved outcome")
 h.test_result("Test 22: No consensus keys in rows when panel_stances is off",
               not any("consensus_pick" in row for row in rows22_no_stances if row.get("id") == "q22"),
@@ -1017,12 +1023,13 @@ script([
         ]
     }}
 ])
-auto23, human23 = questions.resolve(ctx23, "plan", [q("q23", "architecture")])
+auto23, human23 = questions.resolve(ctx23, "plan", [q("q23", "architecture", expert_views=stance_views_of("a", "a", "a"))])
 h.test_result("Test 23: With consensus show, card is still asked (not auto-answered)",
               any(card.get("id") == "q23" for card in human23), "Card should be in human questions")
+card23 = next((card for card in human23 if card.get("id") == "q23"), {})
 h.test_result("Test 23: Consensus evaluation sets consensus_eval and consensus keys in card",
-              True,  # Placeholder for card inspection; actual verification requires examining the card object
-              "Card inspection requires card object from questions.py")
+              (card23.get("consensus_eval") or {}).get("pick") == "a"
+              and (card23.get("consensus") or {}).get("option") == "a" and "q23" not in auto23, repr(card23))
 
 # Test 25: Every eligible card's decision row carries consensus_pick and consensus_voters
 ctx25 = make_ctx(title="Consensus test 25", with_principles=False)
@@ -1038,7 +1045,8 @@ script([
         ]
     }}
 ])
-auto25, human25 = questions.resolve(ctx25, "plan", [q("q25", "architecture")])
+auto25, human25 = questions.resolve(ctx25, "plan", [q("q25", "architecture", expert_views=stance_views_of("a", "b", "a"))])
+questions.apply_reply(ctx25, "q25: a\n")
 rows25 = principles.read_decisions(ctx25.repo)
 h.test_result("Test 25: Every eligible card's row carries consensus_pick and consensus_voters",
               any(row.get("id") == "q25" and "consensus_pick" in row and "consensus_voters" in row
@@ -1059,8 +1067,12 @@ script([
         ]
     }}
 ])
-auto27, human27 = questions.resolve(ctx27, "review", [q("q27", "architecture")])
+auto27, human27 = questions.resolve(ctx27, "review", [q("q27", "architecture", expert_views=stance_views_of("a", "a", "a"))])
 h.test_result("Test 27: Review question with agreement is still carded, not auto-answered",
-              any(card.get("id") == "q27" for card in human27), "Review card should stay asked even with consensus apply")
+              any(card.get("id") == "q27" for card in human27) and "q27" not in auto27,
+              "Review card should stay asked even with consensus apply")
+card27 = next((card for card in human27 if card.get("id") == "q27"), {})
+h.test_result("Test 27: the review card carries the consensus marker",
+              (card27.get("consensus") or {}).get("option") == "a", repr(card27))
 
 h.summarize_and_exit()

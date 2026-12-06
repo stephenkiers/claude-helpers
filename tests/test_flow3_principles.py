@@ -138,6 +138,7 @@ h.test_result("suggest: overruling a human answer proposes nothing", principles.
 
 consensus_ans = rec(6, ["architecture"], "a", source="consensus", flow="6-cons", id="q6",
                     voters=["alice", "bob", "carol"], reason="Panel agrees 3/3")
+principles.append_decision(REPO, consensus_ans)
 # Overrule the consensus answer
 principles.mark_overruled(REPO, "6-cons", "q6", "b", "Need different approach")
 rows = principles.read_decisions(REPO)

@@ -394,32 +394,25 @@ heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
 # - Consensus answers are not repeated under "Decisions made without you"
 # - The overrule command is formatted correctly
 
-# Create a minimal box with a consensus decision in the decisions file
-b_consensus = Box("g-consensus")
-# Write a decision with source "consensus"
-decision_file = b_consensus.flow.path / "decisions" / "q_consensus.json"
-decision_file.parent.mkdir(parents=True, exist_ok=True)
-decision_file.write_text(json.dumps({
-    "question_id": "q_consensus",
-    "question": "Should we use consensus?",
-    "outcome": "auto",
-    "answer": "yes",
-    "source": "consensus",
-    "voters": ["alice", "bob", "carol"],
-    "themes": ["architecture"],
-    "flow": b_consensus.flow.name,
-    "issue": b_consensus.flow.issue,
-    "downstream": "",
-    "overruled": False
-}))
+from scripts.flow3 import record  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
 
-# Check that screen contains the consensus decision
+b_consensus = Box("g-consensus")
+# Record a consensus answer through the real decision writer
+card_consensus = {"id": "q_consensus", "decision": "Should we use consensus?", "kind": "architecture",
+                  "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]}
+record.write_decision(b_consensus.flow, card_consensus,
+                      Answer(question_id="q_consensus", option_id="yes", text="Yes", source="consensus",
+                             reason="Panel agrees 3/3", consensus_experts=("alice", "bob", "carol")), "plan")
+
 screen_text = mergegate.screen(b_consensus.ctx)
+panel_part, _, generic_part = screen_text.partition("Decisions made without you")
 h.test_result("Test 33: merge gate lists consensus answer under 'Decided by the panel'",
-              "Decided by the panel" in screen_text and "q_consensus" in screen_text
-              and "overrule" in screen_text, screen_text)
+              "Decided by the panel" in panel_part and "q_consensus" in panel_part
+              and "alice, bob, carol" in panel_part, screen_text)
+h.test_result("Test 33: the overrule command names the issue, the question id and the other option ids",
+              "overrule %s q_consensus no " % b_consensus.flow.get("issue") in panel_part, screen_text)
 h.test_result("Test 33: consensus answer not repeated in 'Decisions made without you'",
-              screen_text.count("q_consensus") == 1,  # Should appear once in "Decided by the panel", not twice
-              screen_text)
+              "q_consensus" not in generic_part, screen_text)
 
 h.summarize_and_exit()
