@@ -14,6 +14,10 @@ Exception handling policy: Read and parse failures (I/O, JSON) warn to stderr an
 with safe defaults (reviewed=false, findings=null), never raising. This preserves idempotency
 on read-after-read failures while allowing the caller to distinguish exit codes (success vs.
 skip review). Missing files are not treated as errors — an empty cache is a valid, common state.
+
+Flow-recorded reviews (from flow v1/v2/flow3 generation dirs, see scripts/flow_prior_review.py)
+are reported under `flowReviews` in --json output. They are advisory only: they never affect
+`reviewed`, `current`, or the exit code, which depend only on the cache.
 """
 
 import argparse
@@ -22,6 +26,9 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import flow_prior_review  # noqa: E402
 
 
 def get_git_info() -> Tuple[str, str, str, bool]:
@@ -199,6 +206,17 @@ def main():
     review = read_review_cache(cache_path)
     status = compute_status(branch, hash_short, dirty, review)
 
+    # Advisory only: flow-recorded reviews never affect reviewed/current/exit code.
+    try:
+        raw_branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True
+        ).strip()
+        flow_reviews = flow_prior_review.find_flow_reviews(project_root, raw_branch)
+    except Exception as e:  # fail-open
+        print(f"Warning: failed to detect flow reviews: {e}", file=sys.stderr)
+        flow_reviews = []
+    status["flowReviews"] = flow_reviews
+
     # Determine exit code: 0 only if reviewed, current, and not dirty
     exit_code = (
         0
@@ -211,6 +229,9 @@ def main():
             print(json.dumps(status))
         else:
             print(format_human_readable(status, hash_short))
+            for rec in status["flowReviews"]:
+                for line in flow_prior_review.format_flow_review_lines(rec):
+                    print(line)
 
     sys.exit(exit_code)
 
