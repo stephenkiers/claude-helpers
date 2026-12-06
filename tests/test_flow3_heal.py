@@ -681,8 +681,8 @@ except FlowStop as exc:
 k1s = caught[0] if caught else None
 h.test_result("blocked: one fixer launch, no retry on a stronger model, no second round",
               len(k1.launches()) == 1 and k1.runs() == 2, "%d launches" % len(k1.launches()))
-h.test_result("blocked: the stop is `environment`, names the need and quotes the fixer",
-              isinstance(k1s, heal.Blocked) and k1s.cls == "environment" and "a shell command" in k1s.reason
+h.test_result("blocked: the stop is `implement`, names the plan as the cause and re-planning as the fix",
+              isinstance(k1s, heal.Blocked) and k1s.cls == "implement" and "re-plan" in k1s.reason
               and "git merge origin/main" in k1s.reason
               and "The branch is behind the base and I have no shell." in k1s.reason, str(k1s))
 h.test_result("blocked: recorded as a heal event and in the journal, not as a shortfall",
