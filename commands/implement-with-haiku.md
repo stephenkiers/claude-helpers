@@ -3035,17 +3035,24 @@ Final summary's Final check line.
   ```bash
   if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
   python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE" --force
+  python3 "$HOME/.claude/scripts/optimistic-check.py" status --scratch "<SCRATCH_PATH>"
   ```
+  If that `status` prints `passed` or `failed`, the runner wrote its result between accept and the mark. Such a file
+  is older than the mark, so wait-files would call it `stale` and sleep a whole slice. Skip Block B and run accept
+  again, then branch on its verdict. Otherwise go to Block B.
 
-  **Block B (repeat):** one 300-second slice per call. The wait anchors on the mark, so it takes no `--since`. Do not
-  use short slices and do not write your own poll loop.
+  **Block B (repeat):** one 300-second slice per call. The wait anchors on the mark, so it takes no `--since`. Before
+  each wait, run `status` first. If it prints `passed` or `failed`, skip the wait and run accept again, then branch on
+  its verdict. This catches a result written between slices, which the wait would otherwise call `stale`. Do not use
+  short slices and do not write your own poll loop.
   ```bash
   if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
+  python3 "$HOME/.claude/scripts/optimistic-check.py" status --scratch "<SCRATCH_PATH>"
   python3 "$HOME/.claude/scripts/wait-files.py" wait --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE" \
     --exists "optimistic=<SCRATCH_PATH>/optimistic/result.json" --deadline <timeout_secs + 300> --timeout 300
   python3 "$HOME/.claude/scripts/optimistic-check.py" status --scratch "<SCRATCH_PATH>"
   ```
-  Branch on the wait's exit code:
+  Branch on the wait's exit code (a `status` of `passed` or `failed` before the wait, above, takes the `0` branch):
   - `0` (result file present): run accept again and branch on its verdict. Its JSON is the Final summary's Final check line.
   - `3` (this slice's 300 seconds ended, the run is not finished): read the `status` line. If it prints `running`, repeat
     Block B. If it prints `dead-without-result`, `killed` or `none`, the run will never write a result: take the
