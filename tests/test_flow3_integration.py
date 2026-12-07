@@ -84,8 +84,12 @@ def sh(args, cwd):
                           stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
 
-def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=False, dep_of=None):
-    """A bare origin, a clone with a tiny project and a real check, flow.yaml, and local-provider issues."""
+def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=False, dep_of=None,
+                 widened_trust=False):
+    """A bare origin, a clone with a tiny project and a real check, flow.yaml, and local-provider issues.
+
+    Only a sandbox that asserts widened trust (widened_trust=True) also writes the outside config;
+    every other sandbox runs on the committed .claude/flow.yaml alone, under the clamp."""
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
     sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
@@ -93,12 +97,14 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    sandbox_text = ("provider: local\nquestions: {confirm_plan: false}\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
+    confirm = "questions: {confirm_plan: false}\n" if widened_trust else ""
+    sandbox_text = ("provider: local\n" + confirm + "check:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
                     "  timeout_secs: 60\n" + yaml_extra)
     (clone / ".claude" / "flow.yaml").write_text(sandbox_text)
-    # trust and confirm_plan only count from the outside file, so the same text goes there too
-    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
-    repoconfig.external_config_file(clone).write_text(sandbox_text)
+    if widened_trust:
+        # trust and confirm_plan only count from the outside file, so the same text goes there too
+        repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+        repoconfig.external_config_file(clone).write_text(sandbox_text)
     (clone / "check.py").write_text(CHECK_PY)
     (clone / "README.md").write_text("calculator\n")
     (clone / ".gitignore").write_text("__pycache__/\n")
@@ -254,7 +260,7 @@ h = Harness("Flow v3 integration")
 t0 = time.time()
 
 # ---- Scenario A: the happy path -------------------------------------------------------------------
-proj, origin, REPO = make_sandbox("proj", issues=range(1, 6))
+proj, origin, REPO = make_sandbox("proj", issues=range(1, 6), widened_trust=True)
 rc, out, err = call(["init", "--repo-root", str(proj), "--force", "--set", "provider=local",
                      "--set", "check.full=python3 check.py", "--set", "check.tests=python3 check.py {files}",
                      "--set", "questions.trust=normal", "--set", "questions.confirm_plan=false"])
