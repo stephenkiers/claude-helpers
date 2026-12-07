@@ -24,11 +24,10 @@ Run with: python3 tests/test_merge_queue_gate_reuse.py
 import sys
 import os
 import json
-import hashlib
 import tempfile
 import subprocess
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import get_args
@@ -74,7 +73,6 @@ from workflow.merge_queue import (
     write_result_json,
 )
 from workflow.models import CHECK_RECORD_SCHEMA_VERSION, CheckRecord, FullKey, MinimumKey
-from workflow.deps import manifest_sha
 
 # Drop any ambient check-queue setting (a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn a
 # merge gate holds): these tests assume no limit unless they set one themselves.
@@ -146,27 +144,6 @@ def _fixture_with_check(root, check_cmd):
     return work
 
 
-def _covered_fixture(root, check_cmd="true"):
-    """
-    _fixture_with_check plus what the deps guard needs for Reuse: a committed JavaScript lockfile (so the
-    tree stays clean) and a deps stamp in the worktree's git dir whose manifest hash matches the tree.
-    """
-    work = _fixture_with_check(root, check_cmd)
-    lockfile = work / "package-lock.json"
-    lockfile.write_text('{"lockfileVersion": 3}\n')
-    _git(work, "add", "-A")
-    _git(work, "commit", "-q", "-m", "lockfile")
-    stamp_dir = Path(_git(work, "rev-parse", "--absolute-git-dir")) / "claude-helpers"
-    stamp_dir.mkdir(parents=True, exist_ok=True)
-    stamp = {
-        "command": "npm ci",
-        "lockfile_sha256": hashlib.sha256(lockfile.read_bytes()).hexdigest(),
-        "manifest_sha256": manifest_sha(work),
-    }
-    (stamp_dir / "deps-stamp.json").write_text(json.dumps(stamp) + "\n")
-    return work
-
-
 def _write_record_file(records_dir, key):
     """Write a real passing record for `key` at its canonical filename, as the cache would."""
     records_dir.mkdir(parents=True, exist_ok=True)
@@ -196,15 +173,8 @@ def _run_phase7(cwd, state_dir, outcome, run_step_mock, append_mock, config):
     real queue state. Git and the tree checks run for real in `cwd`.
     """
     head = _git(cwd, "rev-parse", "HEAD")
-
-    @contextmanager
-    def _no_queue_gate_slot(slot_cwd):
-        # The steps run inside one gate slot; the check queue is not under test here.
-        yield {}
-
     with ExitStack() as stack:
         stack.enter_context(patch("workflow.merge_queue.decide_gate_reuse", return_value=outcome))
-        stack.enter_context(patch("workflow.merge_queue.gate_slot", _no_queue_gate_slot))
         stack.enter_context(patch("workflow.merge_queue.run_step", run_step_mock))
         stack.enter_context(patch("workflow.merge_queue.append_queue_log", append_mock))
         stack.enter_context(patch("workflow.merge_queue.ensure_state_dir", return_value=state_dir))
@@ -624,7 +594,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("[Test 19] decide_gate_reuse: record-unparseable (real invalid record at the expected name)")
 with tempfile.TemporaryDirectory() as tmp:
-    work = _covered_fixture(Path(tmp), "true")
+    work = _fixture_with_check(Path(tmp), "true")
     config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
     tested_sha = _git(work, "rev-parse", "HEAD")
     base_sha = _git(work, "rev-parse", "main")
@@ -643,7 +613,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("[Test 20] decide_gate_reuse: minimum-record-only (real minimum record, same tree and full digest)")
 with tempfile.TemporaryDirectory() as tmp:
-    work = _covered_fixture(Path(tmp), "true")
+    work = _fixture_with_check(Path(tmp), "true")
     config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
     tested_sha = _git(work, "rev-parse", "HEAD")
     base_sha = _git(work, "rev-parse", "main")
@@ -666,7 +636,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("[Test 21] decide_gate_reuse: digest-mismatch (real full record, same tree, other digest)")
 with tempfile.TemporaryDirectory() as tmp:
-    work = _covered_fixture(Path(tmp), "true")
+    work = _fixture_with_check(Path(tmp), "true")
     config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
     tested_sha = _git(work, "rev-parse", "HEAD")
     base_sha = _git(work, "rev-parse", "main")
@@ -684,7 +654,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("[Test 22] decide_gate_reuse: error (exception in classify_full_record)")
 with tempfile.TemporaryDirectory() as tmp:
-    work = _covered_fixture(Path(tmp), "true")
+    work = _fixture_with_check(Path(tmp), "true")
     config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
     tested_sha = _git(work, "rev-parse", "HEAD")
     base_sha = _git(work, "rev-parse", "main")
@@ -700,7 +670,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("[Test 23] decide_gate_reuse: no-record (real repo, no record for the expected key)")
 with tempfile.TemporaryDirectory() as tmp:
-    work = _covered_fixture(Path(tmp), "true")
+    work = _fixture_with_check(Path(tmp), "true")
     config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
     tested_sha = _git(work, "rev-parse", "HEAD")
     base_sha = _git(work, "rev-parse", "main")
@@ -713,7 +683,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("[Test 24] decide_gate_reuse: real round trip, validate writes a record and the gate is reused")
 with tempfile.TemporaryDirectory() as tmp:
-    work = _covered_fixture(Path(tmp), "true")
+    work = _fixture_with_check(Path(tmp), "true")
     config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
     tested_sha = _git(work, "rev-parse", "HEAD")
     base_sha = _git(work, "rev-parse", "main")
@@ -881,9 +851,8 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     for call_idx, call in enumerate(run_step.call_args_list):
         test_result(
-            f"Phase 7 no-scratch guard: call {call_idx + 1} has no scratch env",
-            "SCRATCH_ONLY" not in (call.kwargs.get("env") or {})
-            and call.kwargs.get("settings") is None and len(call.args) <= 5,
+            f"Phase 7 no-scratch guard: call {call_idx + 1} has no env",
+            call.kwargs.get("env") is None and call.kwargs.get("settings") is None and len(call.args) <= 5,
             f"kwargs={sorted(call.kwargs)} args={len(call.args)}",
         )
 
@@ -976,11 +945,6 @@ test_result(
     len(buckets) == len(set(buckets)),
     f"buckets={buckets}",
 )
-test_result(
-    "MissReason: the deps guard reasons (deps-not-covered, deps-unstamped) are named reasons",
-    {"deps-not-covered", "deps-unstamped"} <= set(get_args(MissReason)),
-    f"reasons={get_args(MissReason)}",
-)
 
 print("[Test 33] validate_config_data: int and string kill switch values are rejected; False and absent are accepted")
 with tempfile.TemporaryDirectory() as tmp:
@@ -1013,7 +977,7 @@ print("[Test 34] decide_gate_reuse: kill switch False is not a disable; a malfor
 with tempfile.TemporaryDirectory() as tmp:
     worktree = Path(tmp) / "wt"
     worktree.mkdir()
-    off_work = _covered_fixture(Path(tmp), "true")
+    off_work = _fixture_with_check(Path(tmp), "true")
     off_tested = _git(off_work, "rev-parse", "HEAD")
     off_base = _git(off_work, "rev-parse", "main")
     off_result = _decide(
@@ -1145,7 +1109,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # 39 | overlaps: 8, 10 (lookup-level only; this adds the decide_gate_reuse mapping)
 print("[Test 39] decide_gate_reuse: records-unsafe (the records directory is a symlink, real fixture)")
 with tempfile.TemporaryDirectory() as tmp:
-    work = _covered_fixture(Path(tmp), "true")
+    work = _fixture_with_check(Path(tmp), "true")
     # The fixture's .claude/.gitignore lists check-records/, which is directory-only and does not match a
     # symlink. Exclude the name locally so the symlink leaves the tree clean and the decision reaches the lookup.
     exclude = work / ".git" / "info" / "exclude"

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-gate_slot takes one check-queue turn with the gate priority per run, and its wait line says who it is behind.
+run_gate_step takes its check-queue turn with the gate priority, and its wait line says who it is behind.
 
 The check queue's slot() is replaced on merge_queue's own reference to the check_queue module, so the
-test proves the real call path reached it. run_step is replaced so nothing is executed. The slot wraps
-the whole run (setup plus steps), so steps run inside one slot and the slot is taken once.
+test proves the real call path reached it. run_step is replaced so nothing is executed.
 
 Run with: python3 tests/test_merge_queue_gate_slot.py
 """
@@ -21,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
 from _test_harness import Harness
 from workflow import merge_queue
-from workflow.merge_queue import StepOutcome, gate_slot
+from workflow.merge_queue import StepOutcome, run_gate_step
 
 h = Harness("MERGE QUEUE GATE SLOT")
 
@@ -53,20 +52,13 @@ with tempfile.TemporaryDirectory() as tmp:
             patch.object(merge_queue, "run_step", run_step), \
             patch.object(merge_queue, "append_queue_log", append_log), \
             contextlib.redirect_stderr(stderr):
-        with gate_slot(work) as held_env:
-            # Two steps inside one slot: the slot is taken once for the whole run, not once per step.
-            step_one = run_step("true", work, Path(tmp) / "one.log", timeout_secs=30)
-            step_two = run_step("true", work, Path(tmp) / "two.log", timeout_secs=30)
+        outcome = run_gate_step("true", work, Path(tmp) / "gate.log", timeout_secs=30)
 
-h.test_result("gate_slot called check_queue.slot once for the whole run", len(calls) == 1, repr(calls))
+h.test_result("run_gate_step called check_queue.slot once", len(calls) == 1, repr(calls))
 priority = calls[0].get("priority") if calls else None
-h.test_result("gate_slot asks for the gate priority",
+h.test_result("run_gate_step asks for the gate priority",
               priority == merge_queue.check_queue.PRIORITY_GATE == 1, repr(priority))
-h.test_result("gate_slot asks for the merge-gate label",
-              calls[0].get("label") == "merge-gate" if calls else False, repr(calls))
-h.test_result("gate_slot yields the held check-queue env", held_env == {}, repr(held_env))
-h.test_result("steps inside the slot still run", run_step.call_count == 2
-              and step_one.success and step_two.success, repr(run_step.call_count))
+h.test_result("run_gate_step still runs the step after the turn", run_step.call_count == 1 and outcome.success)
 
 line = next((ln for ln in stderr.getvalue().splitlines() if ln.startswith("merge gate:")), "")
 h.test_result("the merge-gate wait line carries the position and limit",
