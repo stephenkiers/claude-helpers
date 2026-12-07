@@ -63,6 +63,11 @@ def released_paths(flow: FlowDir) -> List[str]:
     return out
 
 
+# The keys of `fix_progress` that hold the release. set_released owns these keys: no other writer may set
+# them in a stage's working state, and a stage that saves its state keeps them only from the stored record.
+RELEASE_KEYS: Tuple[str, ...] = ("released", "released_by", "resume_released", "resume_released_role")
+
+
 def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix", role: Optional[str] = None) -> None:
     """
     Record the released spec test files (an empty list ends the release). Two writers: the fix stage
