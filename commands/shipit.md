@@ -547,7 +547,7 @@ git diff "$DIFF_BASE"...HEAD --stat
 **Non-stacked push (lease-aware).** Read `lease_sha` and `lease_branch` from `$FRESHEN_FILE` (`jq -r '.lease_sha // empty'` and `jq -r '.lease_branch // empty'`):
 
 - **`lease_sha` null:** run `git push -u origin "$BRANCH"`. If it is rejected (non-fast-forward or any other error), stop and report the git error and, when a lease is known, the Lease note; otherwise report `remote has commits not in HEAD; resolve by hand or re-run /shipit --rebase-pushed if this branch was rebased locally`.
-- **`lease_sha` set and `SHIPIT_PUSH_AUTHORIZED=1`:** first run `git rev-parse HEAD` in its own Bash call and keep the 40-hex result as `<HEAD-sha>`. Then, in a separate Bash call, push with the literal 40-hex values and the literal branch name (the guard does not expand `$(...)` or variables): `git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>`.
+- **`lease_sha` set and `SHIPIT_PUSH_AUTHORIZED=1`:** first run `git rev-parse HEAD` in its own Bash call and keep the 40-hex result as `<HEAD-sha>`. Then, in a separate Bash call, push with the literal 40-hex values and the literal branch name (the guard does not expand `$(...)` or variables): git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>.
 - **`lease_sha` set, not authorized, interactive** (`FLOW_DIR` unset): ask the user **once**, with exactly these options: `'Push with force-with-lease'` / `'Stop'`. The first pushes as above; `'Stop'` stops with the Lease note.
 - **`lease_sha` set, not authorized, in a flow** (`FLOW_DIR` set): write the FAILED receipt with Reason `needs human: branch rebased locally, push needs force-with-lease`, include the Lease note, and stop. Do not ask.
 
