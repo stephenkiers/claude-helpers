@@ -463,3 +463,15 @@ Specifically:
 
 **Consequences:** The one delete guard (Amendment 15) now protects only worktrees (the owner), not separate build-dir items. The sibling scan and duplicate listing are gone. A build dir is deleted if and only if its owner worktree is successfully removed. `apply_teardown` refuses every `build_dir` item, including items from plans built before this change, so legacy and forged plans cannot delete anything through the retired kind. Worktree removal uses `git worktree remove` (via `_remove_worktree_and_branch`; guarded trash fallback applies only on git refusal), so a symlinked build dir is unlinked with the worktree, not followed. The `/cleanup` doc pipeline now feeds `cleanup apply` the cleanup plan (the sanctioned remove-set), not discovery output, and handles a stale plan by re-planning and re-asking before applying, enforcing that the human never approves an unseen removal set.
 
+### Amendment 15.2: /cleanup closes flow3 records only through `merged-elsewhere` (2026-12-07, #777)
+
+**Problem:** A flow3 record can stay open after its PR was merged by hand, or after the ticket was taken over before flow3 recorded a PR. `/cleanup` had no safe way to close it, and a worktree-removal path must not decide a flow's fate from the worktree alone.
+
+**Decision:**
+- `/cleanup` may close a flow3 record only through `python3 -m scripts.flow3 merged-elsewhere <issue>`. That command checks the PR itself through the provider (`pr_state`) and closes the flow only when the PR is merged. It does not trust the worktree, the branch name alone, or the caller's word.
+- A flow whose PR is not merged is left alone and `/cleanup` reports that to the human. Closing an unmerged flow is never done on `/cleanup`'s own authority.
+- The command marks the flow `done` in place: `stage` and `status` become `done`, the stop is cleared, and the flow's `merged_elsewhere` data is written. It does not write `merge` data, because flow3 did not merge the PR. It stays in `status` as done. There is no undo command.
+- Flow records are never deleted, moved or edited directly by `/cleanup`. Moving a record is `abandon`'s job, and only the human asks for it.
+
+**Consequences:** One driver command is the only path by which `/cleanup` changes a flow3 record. Its PR check is the same as the merge path's, so a done flow closed this way is backed by a merged PR, and the record says so through `merged_elsewhere` rather than `merge`. Post-merge commands are listed as not run, never run. The rule covers `/cleanup` only; `merge <issue> --merge` remains the only way through a merge gate.
+

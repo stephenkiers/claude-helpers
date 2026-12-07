@@ -354,7 +354,18 @@ A stop written before this check has no recorded worktree state. Its resume goes
 and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
 For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
 (`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
-worktree still exists, and `git branch -D` only if a branch is recorded). Only a stopped flow can be abandoned.
+worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.
+
+`merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged
+outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and
+closes the flow only if that PR is merged. It finds the PR from `--pr N`, else the flow's recorded PR, else the PR for
+`--branch B`, else the flow's branch. Exit codes: 0 closed, already done, or no flow; 3 left in place (it prints the
+reason and the command to run later); 1 error. The flow stays in `status` as done, with its stage unchanged; there is
+no undo command. Post-merge commands are listed as not run, never run. It works when the flow's worktree is already
+gone, so it is the way to clear any flow whose PR was merged by hand. It records a merge that already happened; it
+does not answer a merge gate, so `merge <issue> --merge` is still the only way through the gate. `/cleanup` closes
+flow3 records only through this command, which checks the PR itself, and never deletes or moves them. A flow closed
+this way carries `merged_elsewhere` data, not `merge` data.
 
 ## Fleets
 
