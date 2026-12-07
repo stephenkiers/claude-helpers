@@ -333,7 +333,19 @@ class Orchestrator:
         return out
 
     def _check_merge(self, p: dict[str, Any]) -> None:
-        """Refuse a merge decision that no longer matches the flow it was made for."""
+        """Refuse a merge decision that no longer matches the flow it was made for.
+
+        Both `flow` and `head` in the payload are optional. `flow` is the flow dir name
+        the decision was made for; if it is given and the issue's current flow has a
+        different name, the merge is refused. `head` is the commit the human looked at
+        (flow3's ship.head). A missing head skips the commit check. When present, head
+        matches when the worktree HEAD starts with it (validate requires at least 7 hex
+        chars). The check proves the branch had not moved before the decision was
+        handled. It does not prove the merged commit equals it, since base may be merged in.
+
+        Every refusal raises a ValueError ending in 'decide again', except an unreadable
+        worktree, which says so instead. A refused merge never reaches gateway.merge.
+        """
         issue = p["issue"]
         flow = self._flow_for(issue, refresh=True)
         if flow is None:
