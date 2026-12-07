@@ -619,76 +619,6 @@ If this session restarts: read this file first, then continue from the first uni
       change are re-asked once; a re-ask caused only by a changed consequence is journaled.
     Cross-references: 48, 58, 61, 62.
 
-56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
-    audits found one pattern: experts raised the right things and the plan buried them (questions settled
-    silently, advice turned into a non-goal, findings deferred and never filed). What changed in the plan
-    stage: (a) `plan_router` is replaced by `plan_selector`, which states the ticket's impact first and
-    seats every expert with a strong voice, with no instruction to prefer fewer; floor three, ceiling
-    seven domain experts, Nick and Carl outside the count; the seating and each reason are saved and
-    shown. (b) Contrarian Carl has a real seat again: one `plan_carl` call on opus after the others, with
-    all of their advice. (c) The seed principle `P-smallest-change` is replaced by `P-sibling-fix`:
-    "Fix the same bug in a sibling in the same change. Anything wider is a question for the human.
-    Experts never decide scope themselves." Existing principles files are not rewritten. (d) Each finding
-    wider than the ticket is a driver-built card (fix here, file it, leave it) that nothing but the human
-    may answer; "file it" makes the driver file the issue at once. (e) Cards say who backs the
-    recommendation and who is against it, computed from the experts' favoured options. (f) "Who advised,
-    and why", "Decided without you" and "Worth a look" are always written above the cards and in the step
-    record; the driver itself lists any expert question the synthesis neither asked nor settled, with no
-    extra model call. (g) A plan with no question for the human still stops once and asks whether to
-    continue (`questions.confirm_plan`, default true; single-ticket flow, a fleet may group these later).
-    Not restored yet, said plainly: Nick gets the in-flight snapshot but not his three Haiku scouts;
-    Precedent Pat is not wired in (cards still show earlier decisions from the decision log); the review
-    stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
-    pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
-
-57. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
-    The second half of decision 56. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
-    Nick get a full reviewer call in every first round; the two the index marks haiku run on a new role
-    `reviewer_mech`. Nick gets the in-flight snapshot. (b) Contrarian Carl runs after the others
-    (`review_carl`, opus, the same tier as the plan's `plan_carl`: one rule for Carl in both stages, since he
-    makes one judgment call per stage), sees their findings, adds his own and disputes
-    the ones he thinks are wrong. The verifier is the second pass and rules on his findings too. (c) No
-    silent deferral: every deferred or untriaged finding is a driver-built card (fix, file it, leave) that
-    only the human answers, except kind `non_goal`. "File it" files the issue through the same code the plan
-    stage uses. Cap of eight cards a round, worst first, the rest marked as not asked. (d) The fixer prompts
-    no longer say "smallest change": fix in full, and fix the same mistake in a sibling place in the same
-    files. (e) The PR text is told the counts across all rounds, is forbidden to claim nothing remains, and
-    the driver appends its own list of every finding the change does not fix. Known gaps: a re-ship does
-    not rewrite the body of a pull request that already exists; a small follow-up round keeps only Sage,
-    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 58.) Cost: three more reviewer calls and one Carl call per first
-    round, and more cards.
-58. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
-    triage sees the plan's non-goals numbered (`N1`, `N2`, ...) and a `non_goal` deferral must give that
-    number in `non_goal`. `_check_non_goals` accepts it only when the number is in the plan and puts the
-    non-goal's own words in the reason; otherwise the item becomes `not_worth_it` and gets a card. (b) Plan:
-    a `settled` entry with basis `principle` must name, in `evidence`, the id of a principle in the
-    principles file. One that does not is listed under Worth a look, so the human sees it before the work
-    starts. Both checks are plain Python. Known gap: the driver checks that the label points at something
-    real, not that the non-goal or principle truly covers the finding; the quoted words are there so the
-    human can judge that.
-
-62. **A card carries an `impact` line: why the answer matters (2026-12-05, from the human; #676).** Every
-    card-writing prompt asks for `impact`, one sentence in business terms on what the human gains or risks
-    depending on the answer, not what the code does. `build_card` copies it, the markdown card shows it as
-    "Why it matters", the rebuttal round may rewrite it (`_MODEL_FIELDS`), and a repair reply that leaves it
-    out keeps the original's. The driver-built spec-test card carries a fixed impact line. It is optional:
-    `card_missing` does not require it yet, so a card without it is still shown. For readers that show one
-    impact line (Tower), `questions.card_impact` falls back to the card's `risk`, then its `outcome`, and
-    labels the source; the markdown card shows only a real `impact`, since it already shows risk and outcome.
-    Per-option business impact and merging overlapping cards are #639, not this decision.
-
-63. **Review cards merge overlaps and explain the recommendation (2026-12-05; unattended; #639).** At review, cards
-    that raise the same gap become one card with a `covers` list, and one answer applies to all of them. A
-    matcher call proposes the groups. The driver accepts a group only when the findings share kind, options,
-    recommended option and files, and never merges CRITICAL or security findings. A reply of `split` re-asks
-    each finding. Merged cards are never auto-answered and get one ledger row per card. Each option may carry
-    an `impact` line. Review cards carry `recommendation_reason` with the strongest dissent, or "No expert
-    disagreed with this." Identical "What we decided before" rows collapse to one line with a count, and a
-    risk shared by several cards in a batch is shown once. The round records `cards_before_merge` and
-    `cards_after_merge`. The claim "never merges a distinct decision" is mitigated, not proven: the structural
-    check, the per-finding titles on the card, `split`, and the no-auto-answer rule are the guards. The
-    finding-level "same thing" key is not built here; #667 is where a shared helper should go.
-
 64. **Options name the tickets they affect (2026-12-05; unattended; #679).** An option may carry `affects`, the other
     tickets it would change, shown as `Affects #N: how`. The sibling set (fleet, depends-on, open issues and PRs)
     is saved in flow data, computed once per flow and never refreshed. The open list comes from a new
@@ -713,6 +643,76 @@ If this session restarts: read this file first, then continue from the first uni
     else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
     repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
     amendment has the details (re-entry env, D4 refusal, mixed-version window).
+
+66. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
+    audits found one pattern: experts raised the right things and the plan buried them (questions settled
+    silently, advice turned into a non-goal, findings deferred and never filed). What changed in the plan
+    stage: (a) `plan_router` is replaced by `plan_selector`, which states the ticket's impact first and
+    seats every expert with a strong voice, with no instruction to prefer fewer; floor three, ceiling
+    seven domain experts, Nick and Carl outside the count; the seating and each reason are saved and
+    shown. (b) Contrarian Carl has a real seat again: one `plan_carl` call on opus after the others, with
+    all of their advice. (c) The seed principle `P-smallest-change` is replaced by `P-sibling-fix`:
+    "Fix the same bug in a sibling in the same change. Anything wider is a question for the human.
+    Experts never decide scope themselves." Existing principles files are not rewritten. (d) Each finding
+    wider than the ticket is a driver-built card (fix here, file it, leave it) that nothing but the human
+    may answer; "file it" makes the driver file the issue at once. (e) Cards say who backs the
+    recommendation and who is against it, computed from the experts' favoured options. (f) "Who advised,
+    and why", "Decided without you" and "Worth a look" are always written above the cards and in the step
+    record; the driver itself lists any expert question the synthesis neither asked nor settled, with no
+    extra model call. (g) A plan with no question for the human still stops once and asks whether to
+    continue (`questions.confirm_plan`, default true; single-ticket flow, a fleet may group these later).
+    Not restored yet, said plainly: Nick gets the in-flight snapshot but not his three Haiku scouts;
+    Precedent Pat is not wired in (cards still show earlier decisions from the decision log); the review
+    stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
+    pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
+
+67. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
+    The second half of decision 66. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
+    Nick get a full reviewer call in every first round; the two the index marks haiku run on a new role
+    `reviewer_mech`. Nick gets the in-flight snapshot. (b) Contrarian Carl runs after the others
+    (`review_carl`, opus, the same tier as the plan's `plan_carl`: one rule for Carl in both stages, since he
+    makes one judgment call per stage), sees their findings, adds his own and disputes
+    the ones he thinks are wrong. The verifier is the second pass and rules on his findings too. (c) No
+    silent deferral: every deferred or untriaged finding is a driver-built card (fix, file it, leave) that
+    only the human answers, except kind `non_goal`. "File it" files the issue through the same code the plan
+    stage uses. Cap of eight cards a round, worst first, the rest marked as not asked. (d) The fixer prompts
+    no longer say "smallest change": fix in full, and fix the same mistake in a sibling place in the same
+    files. (e) The PR text is told the counts across all rounds, is forbidden to claim nothing remains, and
+    the driver appends its own list of every finding the change does not fix. Known gaps: a re-ship does
+    not rewrite the body of a pull request that already exists; a small follow-up round keeps only Sage,
+    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 68.) Cost: three more reviewer calls and one Carl call per first
+    round, and more cards.
+68. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
+    triage sees the plan's non-goals numbered (`N1`, `N2`, ...) and a `non_goal` deferral must give that
+    number in `non_goal`. `_check_non_goals` accepts it only when the number is in the plan and puts the
+    non-goal's own words in the reason; otherwise the item becomes `not_worth_it` and gets a card. (b) Plan:
+    a `settled` entry with basis `principle` must name, in `evidence`, the id of a principle in the
+    principles file. One that does not is listed under Worth a look, so the human sees it before the work
+    starts. Both checks are plain Python. Known gap: the driver checks that the label points at something
+    real, not that the non-goal or principle truly covers the finding; the quoted words are there so the
+    human can judge that.
+
+69. **A card carries an `impact` line: why the answer matters (2026-12-05, from the human; #676).** Every
+    card-writing prompt asks for `impact`, one sentence in business terms on what the human gains or risks
+    depending on the answer, not what the code does. `build_card` copies it, the markdown card shows it as
+    "Why it matters", the rebuttal round may rewrite it (`_MODEL_FIELDS`), and a repair reply that leaves it
+    out keeps the original's. The driver-built spec-test card carries a fixed impact line. It is optional:
+    `card_missing` does not require it yet, so a card without it is still shown. For readers that show one
+    impact line (Tower), `questions.card_impact` falls back to the card's `risk`, then its `outcome`, and
+    labels the source; the markdown card shows only a real `impact`, since it already shows risk and outcome.
+    Per-option business impact and merging overlapping cards are #639, not this decision.
+
+70. **Review cards merge overlaps and explain the recommendation (2026-12-05; unattended; #639).** At review, cards
+    that raise the same gap become one card with a `covers` list, and one answer applies to all of them. A
+    matcher call proposes the groups. The driver accepts a group only when the findings share kind, options,
+    recommended option and files, and never merges CRITICAL or security findings. A reply of `split` re-asks
+    each finding. Merged cards are never auto-answered and get one ledger row per card. Each option may carry
+    an `impact` line. Review cards carry `recommendation_reason` with the strongest dissent, or "No expert
+    disagreed with this." Identical "What we decided before" rows collapse to one line with a count, and a
+    risk shared by several cards in a batch is shown once. The round records `cards_before_merge` and
+    `cards_after_merge`. The claim "never merges a distinct decision" is mitigated, not proven: the structural
+    check, the per-finding titles on the card, `split`, and the no-auto-answer rule are the guards. The
+    finding-level "same thing" key is not built here; #667 is where a shared helper should go.
 
 ## Spend (notional USD, real model calls)
 
