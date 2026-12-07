@@ -176,8 +176,8 @@ with the resume release.
 
 **Decision, 2026-12-07 (release ends at a dirty stop; merge-gate re-ship; protected files marked).** A
 spec-file release (`resume --release`) ends at the next dirty stop: when the worktree is dirty between steps,
-the flow stops and asks, and the release does not carry into that stop. `--release` must be given again, and
-it is accepted on that stop. A resume on a dirty worktree is refused until `--commit`. A `resume --commit`
+the flow stops and asks, and the release does not carry into that stop. `--release` must be given again; it is
+accepted on that stop only where the stop is an implement-stage "other file" stop, the same rule as any release. A resume on a dirty worktree is refused until `--commit`. A `resume --commit`
 that creates a commit at the merge stage re-runs ship and returns to the merge gate, so the merge gate always
 judges the committed tree. A spec test whose author call stopped is re-authored on resume. Protected files
 are marked in the commit prompt, never blocked. Tower can commit and release together (`commit_release_resume`).

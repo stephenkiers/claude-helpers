@@ -2,6 +2,7 @@
 """Tests for scripts/flow3/engine.py with fake stage functions (no model calls)."""
 
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -158,15 +159,17 @@ rc = cli.main(["resume", "proj", "10"], stages=make_stages({}), build_ctx=ctx)
 h.test_result("cli resume completes", rc == 0 and record.read_stop(FlowDir.find("proj", 10)) is None)  # type: ignore[arg-type]
 repoconfig.doctor_passed = _REAL_DOCTOR_PASSED
 
-# 8. Release stage and dirty tree interaction (F4: release ends at dirty stop)
+# 8. A dirty worktree at a step boundary stops the flow before any stage runs (a real repo, no model call)
 calls.clear()
-flow = FlowDir.create("proj", 11, "Release test", ROOT)
-stages_with_release = make_stages({"plan": lambda c: StageResult("done"), "spec_tests": lambda c: StageResult("done"),
-                                   "implement": lambda c: StageResult("done"), "review": lambda c: StageResult("done"),
-                                   "fix": lambda c: StageResult("done"), "ship": lambda c: StageResult("done")})
-# Test that a full flow reaches merge gate
-act = engine.run_flow(flow, Event("start"), stages_with_release, ctx)
-h.test_result("flow reaches merge_gate", act.kind == "merge_gate" and flow.flow_state().status == "merge_gate",
-              str((act.kind, flow.flow_state().status)))
+DIRTY_ROOT = Path(tempfile.mkdtemp(prefix="flow3-dirty-"))
+subprocess.run(["git", "init", "-q", str(DIRTY_ROOT)], check=True)
+(DIRTY_ROOT / "stray.txt").write_text("x\n")
+flow = FlowDir.create("proj", 12, "Dirty", ROOT)
+flow.set("worktree", str(DIRTY_ROOT))
+act = engine.run_flow(flow, Event("start"), make_stages({}), ctx)
+stop = record.read_stop(flow)
+h.test_result("a dirty worktree stops at the first step boundary and no stage runs",
+              act.kind == "stop" and calls == [] and flow.flow_state().status == "stopped"
+              and stop is not None and "should they be committed" in stop["reason"], str(calls))
 
 h.summarize_and_exit()

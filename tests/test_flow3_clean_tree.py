@@ -28,7 +28,7 @@ from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import cli, context, engine, gitops, heal, inbox, questions, record, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.steps import implement  # noqa: E402
+from scripts.flow3.steps import implement, work  # noqa: E402
 from scripts.flow3.types import CallSpec, Event, FlowStop, StageResult  # noqa: E402
 from scripts.tower import flow3cli, needs  # noqa: E402
 
@@ -272,5 +272,80 @@ h.test_result("--commit on hand-fixed file commits and succeeds",
               rc == 0, "rc=%s err=%r" % (rc, err))
 h.test_result("the hand fix is committed",
               sh(["git", "show", "HEAD:" + SPEC], clone) == HAND.strip(), str(sh(["git", "show", "HEAD:" + SPEC], clone)))
+
+# -- F3: --commit at the merge stage creates a commit, re-ships it and asks the merge gate again ---------
+clone, flow = box("merge-commit")
+ship_runs = {"n": 0}
+
+
+def counting_ship(c: Any) -> StageResult:
+    ship_runs["n"] += 1
+    return StageResult("done", {"fix_needed": False})
+
+
+merge_stages = dict(stages(), ship=counting_ship)
+log = script([{"write_files": {"src/a.py": "a = 1\n"}, "output": DONE}])
+engine.run_flow(flow, Event("start"), merge_stages, context.build)
+h.test_result("setup: the flow reaches the merge gate with one ship run",
+              flow.flow_state().status == "merge_gate" and ship_runs["n"] == 1 and launches(log) == 1,
+              "%s ships=%d" % (flow.flow_state().status, ship_runs["n"]))
+(clone / "src" / "hand.py").write_text("h = 1\n")
+engine.run_flow(flow, Event("merge_decision", decision="merge"), merge_stages, context.build)
+state = flow.flow_state()
+h.test_result("the merge decision on a dirty tree stops at the merge stage, running no ship",
+              state.status == "stopped" and state.stage == "merge" and ship_runs["n"] == 1, str(state))
+engine.run_flow(flow, Event("resume", commit=True), merge_stages, context.build)
+h.test_result("resume --commit at the merge stage commits the change and re-runs ship exactly once more",
+              ship_runs["n"] == 2 and flow.flow_state().status == "merge_gate"
+              and sh(["git", "show", "HEAD:src/hand.py"], clone) == "h = 1" and gitops.changed_files(clone) == [],
+              "ships=%d status=%s" % (ship_runs["n"], flow.flow_state().status))
+
+# -- F4: on a dirty tree a release is refused until --commit; with --commit it is accepted on that stop -----
+clone, flow = box("release-dirty")
+engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
+h.test_result("setup: the blocked implement stop names the spec file",
+              flow.flow_state().status == "stopped" and (flow.flow_state().stop.blocked or {}).get("files") == [SPEC],
+              str(flow.flow_state().stop))
+(clone / "src" / "hand.py").write_text("h = 1\n")
+refused, _notice = engine.resume_refusal(flow, Event("resume", release=True, release_paths=(SPEC,)), context.build)
+h.test_result("--release on that dirty stop is refused until the tree is committed",
+              refused is not None and "uncommitted" in refused and "--commit" in refused, str(refused))
+accepted, _notice = engine.resume_refusal(flow, Event("resume", release=True, release_paths=(SPEC,), commit=True),
+                                          context.build)
+h.test_result("--release with --commit is accepted on that dirty stop",
+              accepted is None, str(accepted))
+
+# -- F8: no --release hint in a refusal outside the implement stage ---------------------------------
+clone, flow = box("no-hint")
+
+
+def fix_blocks(c: Any) -> StageResult:
+    raise heal.blocked_stop(c, "fixer", BLOCKED, None, [])
+
+
+fix_stages = dict(stages(), implement=lambda c: StageResult("done", {}),
+                  review=lambda c: StageResult("done", {"fix_needed": True}), fix=fix_blocks)
+engine.run_flow(flow, Event("start"), fix_stages, context.build)
+state = flow.flow_state()
+h.test_result("setup: the blocked stop is at the fix stage", state.status == "stopped" and state.stage == "fix",
+              str(state))
+rc, err = run_cli(["resume", "no-hint", "1"])
+h.test_result("an unchanged-tree refusal at fix offers no --release hint",
+              rc == 1 and "nothing changed" in err and "--release" not in err, "%s %r" % (rc, err))
+
+# -- F4/F5: an answered park with a release, on a dirty tree, ends the release and keeps its role ------------
+clone, flow = box("release-park")
+script([{"output": BLOCKED}])
+engine.run_flow(flow, Event("start"), stages(), context.build)
+work.set_released(flow, [SPEC], owner="resume", role="implementer")
+(clone / "src" / "hand.py").write_text("h = 1\n")
+questions.apply_reply(context.build(flow), "blocked-spec-files: fixed")
+engine.run_flow(flow, Event("answered"), stages(), context.build)
+state = flow.flow_state()
+blocked = (state.stop.blocked or {}) if state.stop is not None else {}
+h.test_result("the dirty stop ends the release and records its files and role for a new --release",
+              state.status == "stopped" and not work.resume_release_active(flow)
+              and blocked.get("files") == [SPEC] and blocked.get("role") == "implementer",
+              "%s %s" % (state.status, blocked))
 
 h.summarize_and_exit()

@@ -342,8 +342,14 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                 blocked_here: Optional[Mapping[str, Any]] = None
                 if this_release:
                     released_now = [p for p in this_release if p != "(release)"]
+                    # Read the role before the release ends. An answered park has no earlier stop to copy it from.
+                    role_here = flow.data("fix_progress").get("resume_released_role") or (
+                        (before.stop.blocked or {}).get("role") if before.stop is not None else None)
                     _end_release(flow)
                     blocked_here = {"needs": OTHER_FILE, "files": released_now, "what": ""}
+                    # Keep the original stop's role, so a re-released stop still limits who may edit the files.
+                    if role_here:
+                        blocked_here["role"] = role_here
                 elif before.stop is not None and before.stop.blocked:
                     blocked_here = before.stop.blocked
                 attempt_released = ()

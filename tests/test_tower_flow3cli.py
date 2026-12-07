@@ -548,11 +548,6 @@ def t_commit_release_resume_priority() -> bool:
     g, fake = live()
     g.commit_release_resume("alpha", 12, priority="2")
     assert len(fake.calls) == 1
-    env = fake.calls[0][3]  # Actually it's index 2 (env), let me fix this
-    # The env is passed as the third positional argument to the runner
-    # runner(argv, stdin_bytes, env, timeout, cwd)
-    # So fake.calls[0] = (argv, stdin_bytes, env, timeout, cwd)
-    # env is index 2
     return "FLOW3_PRIORITY" in fake.calls[0][2] and fake.calls[0][2]["FLOW3_PRIORITY"] == "2"
 
 def t_commit_release_resume_no_stdin() -> bool:
