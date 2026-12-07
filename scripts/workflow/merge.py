@@ -6,6 +6,7 @@ Ports the deterministic merge logic from /merge-and-cleanup into a plan/apply pa
 - apply_merge: execute the 3-path merge gate and write cache
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -16,7 +17,9 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import List, Optional, Dict, Any, Tuple, Literal
 
+from . import check_queue
 from . import git
+from . import merge_line
 from . import merge_queue
 from .cache import (
     cached_pr_number, read_repo_cache, trusted_github_cache, verify_pr_head, write_cache
@@ -27,6 +30,9 @@ from .safety import Unknown, fail_closed
 # Default timeout for 'just merge' execution (seconds).
 # Override with MERGE_APPLY_TIMEOUT_SECS environment variable.
 DEFAULT_MERGE_APPLY_TIMEOUT_SECS = 1800
+
+# How long the direct route waits for the shared merge line before giving up (seconds).
+DIRECT_LINE_WAIT_SECS = 30 * 60.0
 
 
 @dataclass
@@ -493,15 +499,70 @@ def plan_merge(
         return None, Unknown(f"plan_merge failed: {e}")
 
 
+def _merge_line_turn(plan: MergePlan) -> Any:
+    """The direct route's turn on the shared merge line for the plan's repo (a context manager yielding a Turn)."""
+    return merge_line.hold(
+        merge_line.state_dir_for(Path(plan.target_worktree)),
+        pr=plan.pr_number,
+        branch=plan.head_ref,
+        worktree=plan.target_worktree,
+        kind="direct",
+        max_wait_secs=DIRECT_LINE_WAIT_SECS,
+    )
+
+
+def _behind_base(target_worktree: Path) -> Optional[str]:
+    """
+    None when origin/<base> is an ancestor of HEAD after a fresh fetch. Otherwise the refusal message.
+
+    A failed fetch and a branch behind the base get different advice. See ADR-0021, 2026-12-03 amendment.
+    """
+    base, err = git.get_default_branch(cwd=target_worktree)
+    if err or not base:
+        return f"could not determine the base branch: {err or 'no default branch found'}"
+    fetch_err = _fetch_base(target_worktree, base)
+    if fetch_err is not None:
+        return f"could not fetch origin/{base}: {fetch_err}; check network/remote access and re-run"
+    try:
+        if git.is_ancestor(f"origin/{base}", "HEAD", cwd=target_worktree):
+            return None
+    except Exception as e:
+        return f"could not compare HEAD with origin/{base} ({e}); check the git state and re-run"
+    return f"branch is behind origin/{base}; merge the base in, push, and run the merge again"
+
+
+def _head_sha(target_worktree: Path) -> str:
+    """The commit HEAD points at in target_worktree (the sha the merge is pinned to)."""
+    return git.run_git_command(["rev-parse", "HEAD"], cwd=target_worktree).strip()
+
+
+def _merge_lock_exists_error(lock_file: Path) -> Unknown:
+    """The 'Merge lock file exists' refusal, including the lock's content when it can be read."""
+    try:
+        existing_content = lock_file.read_text()
+        return Unknown(f"Merge lock file exists at {lock_file} (concurrent merge or prior failure): {existing_content}")
+    except Exception:
+        return Unknown(f"Merge lock file exists at {lock_file} (concurrent merge or prior failure)")
+
+
 @fail_closed
 def apply_merge(plan_json: str, cwd: Optional[Path] = None) -> Tuple[MergeResult, Optional[Unknown]]:
     """
     Apply a merge plan (mutating).
 
-    The full check gate (_run_merge_gate_checks) runs first, for every path. Then:
-    1. Path 1: 'just merge' (if recipe exists)
-    2. Path 2: gh pr merge --squash, when the full check resolved and passed
-    3. Path 3: gh pr merge --squash (no gate, with warning marker), when no full check resolves
+    Direct route, in order:
+    1. Refuse cheaply if the per-worktree merge lock (already merged) exists (see merge_lock_path).
+    2. Take the shared merge line (merge_line.hold, kind 'direct', keyed by the repo path). A line
+       timeout or a duplicate-PR refusal returns an error and runs no fetch and no check.
+    3. Fetch the base branch. Refuse if the fetch fails (see ADR-0021, 2026-12-03 amendment).
+    4. Refuse if origin/<base> is not an ancestor of HEAD, or the ancestry compare fails.
+    5. Run the full check once at gate priority (_run_merge_gate_checks with base_fresh=True).
+    6. Create the per-worktree merge lock file, then merge. Path 1: 'just merge' (if recipe exists).
+       Path 2/3: gh pr merge --squash --match-head-commit <checked HEAD>, when no 'just merge' ran. Path 2
+       when the full check resolved and passed; Path 3 (no gate, with warning marker) when none resolves.
+    The line is released on every exit of the with block, KeyboardInterrupt included.
+    Raises (inside the function, handled): DuplicateTicket from merge_line.hold is returned as a refusal; a
+    RuntimeError from the body propagates to the caller's error handling.
 
     Note: 'just merge' (Path 1) and the check command resolved for the gate are deliberately
     NOT routed through mutations.check_mutation_allowed() — they're already-trusted,
@@ -537,76 +598,104 @@ def apply_merge(plan_json: str, cwd: Optional[Path] = None) -> Tuple[MergeResult
         # from the claude-helpers checkout, and `gh pr merge <N>` resolves <N> against the repo
         # of whatever directory it runs in. `cwd` is accepted for signature compatibility only.
         effective_cwd = Path(plan.target_worktree)
-
-        # The full check gate runs before the lock is taken, and before every path, 'just merge' (Path 1)
-        # included: a merge recipe must not merge a tree the check gate would refuse. The check can run for
-        # minutes, so holding the lock across it would leave it behind if the check or process is
-        # interrupted. Nothing has merged yet at this point, so a refusal needs no cleanup.
-        check_success, gate_applied, check_detail = _run_merge_gate_checks(Path(plan.target_worktree))
-        if not check_success:
-            if check_detail:
-                result.error = Unknown(f"Merge gate check failed: {check_detail}")
-            else:
-                result.error = Unknown("Merge gate check failed")
-            return result, result.error
-
         lock_file = merge_lock_path(plan.target_worktree)
 
-        try:
-            lock_file.parent.mkdir(parents=True, exist_ok=True)
-            os.chmod(lock_file.parent, 0o700)
-            lock_content = f"PR #{plan.pr_number} locked by merge-and-cleanup at {time.time()}\n"
-            lock_fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                os.write(lock_fd, lock_content.encode())
-            finally:
-                os.close(lock_fd)
-        except FileExistsError:
-            try:
-                existing_content = lock_file.read_text()
-                result.error = Unknown(f"Merge lock file exists at {lock_file} (concurrent merge or prior failure): {existing_content}")
-            except Exception:
-                result.error = Unknown(f"Merge lock file exists at {lock_file} (concurrent merge or prior failure)")
-            return result, result.error
-        except OSError as e:
-            result.error = Unknown(f"Failed to create lock file: {e}")
+        # (0) Cheap refusal before the line is taken: this worktree's PR is already marked merged.
+        if lock_file.exists():
+            result.error = _merge_lock_exists_error(lock_file)
             return result, result.error
 
-        merge_gate_used = ""
-        merge_succeeded = False
-
-        if _check_just_merge(plan.target_worktree):
-            success, detail = _run_just_merge(plan.target_worktree)
-            if success:
-                merge_gate_used = "just merge"
-                merge_succeeded = True
-            else:
-                result.error = Unknown(f"'just merge' failed: {detail}")
-                _release_lock_if_still_open(lock_file, plan, effective_cwd)
+        # The direct route takes the shared merge line first, then does everything else inside it. Inside the
+        # line: refuse a branch behind origin/<base> (see ADR-0021, 2026-12-03 amendment), run the full check once
+        # at gate priority, then merge pinned to the HEAD that was checked. The line is released on every exit,
+        # including KeyboardInterrupt. Nothing has merged before the lock file is created, so a refusal before
+        # that point needs no cleanup.
+        with contextlib.ExitStack() as line:
+            # Only entering the line is covered by the refusal handlers. A RuntimeError from the body propagates.
+            try:
+                line.enter_context(_merge_line_turn(plan))
+            except merge_line.LineTimeout as e:
+                ahead = e.ahead or {}
+                ahead_desc = (
+                    f"PR {ahead.get('pr', '?')} (branch {ahead.get('branch', '?')})" if ahead else "an unknown ticket"
+                )
+                result.error = Unknown(f"merge line busy for {int(e.waited_secs)} s behind {ahead_desc}")
+                return result, result.error
+            except merge_line.LineReentry as e:
+                result.error = Unknown(f"merge line already held by this process: {e}")
+                return result, result.error
+            except merge_line.DuplicateTicket:
+                result.error = Unknown(f"PR #{plan.pr_number} is already in the merge line")
                 return result, result.error
 
-        if not merge_succeeded:
-            if gate_applied:
-                merge_gate_used = _resolved_check_label(Path(plan.target_worktree))
-            else:
-                merge_gate_used = "gh pr merge (no gate)"
-            success, detail = _run_gh_pr_merge(plan.pr_number, effective_cwd)
-            if success:
-                merge_succeeded = True
-            else:
-                result.error = Unknown(f"gh pr merge failed: {detail}")
-                _release_lock_if_still_open(lock_file, plan, effective_cwd)
+            behind = _behind_base(Path(plan.target_worktree))
+            if behind:
+                result.error = Unknown(behind)
                 return result, result.error
 
-        if merge_succeeded:
-            cache_success, cache_err = _write_merge_cache(Path(plan.target_worktree))
-            if not cache_success:
-                result.cache_write_failed = str(cache_err) if cache_err else "unknown cache write failure"
-            result.success = True
-            result.pr_merged = True
-            result.merge_gate_used = merge_gate_used
+            check_success, gate_applied, check_detail = _run_merge_gate_checks(
+                Path(plan.target_worktree), base_fresh=True
+            )
+            if not check_success:
+                if check_detail:
+                    result.error = Unknown(f"Merge gate check failed: {check_detail}")
+                else:
+                    result.error = Unknown("Merge gate check failed")
+                return result, result.error
 
-        return result, None
+            head = _head_sha(Path(plan.target_worktree))
+
+            try:
+                lock_file.parent.mkdir(parents=True, exist_ok=True)
+                os.chmod(lock_file.parent, 0o700)
+                lock_content = f"PR #{plan.pr_number} locked by merge-and-cleanup at {time.time()}\n"
+                lock_fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                try:
+                    os.write(lock_fd, lock_content.encode())
+                finally:
+                    os.close(lock_fd)
+            except FileExistsError:
+                result.error = _merge_lock_exists_error(lock_file)
+                return result, result.error
+            except OSError as e:
+                result.error = Unknown(f"Failed to create lock file: {e}")
+                return result, result.error
+
+            merge_gate_used = ""
+            merge_succeeded = False
+
+            if _check_just_merge(plan.target_worktree):
+                success, detail = _run_just_merge(plan.target_worktree)
+                if success:
+                    merge_gate_used = "just merge"
+                    merge_succeeded = True
+                else:
+                    result.error = Unknown(f"'just merge' failed: {detail}")
+                    _release_lock_if_still_open(lock_file, plan, effective_cwd)
+                    return result, result.error
+
+            if not merge_succeeded:
+                if gate_applied:
+                    merge_gate_used = _resolved_check_label(Path(plan.target_worktree))
+                else:
+                    merge_gate_used = "gh pr merge (no gate)"
+                success, detail = _run_gh_pr_merge(plan.pr_number, effective_cwd, head)
+                if success:
+                    merge_succeeded = True
+                else:
+                    result.error = Unknown(f"gh pr merge failed: {detail}")
+                    _release_lock_if_still_open(lock_file, plan, effective_cwd)
+                    return result, result.error
+
+            if merge_succeeded:
+                cache_success, cache_err = _write_merge_cache(Path(plan.target_worktree))
+                if not cache_success:
+                    result.cache_write_failed = str(cache_err) if cache_err else "unknown cache write failure"
+                result.success = True
+                result.pr_merged = True
+                result.merge_gate_used = merge_gate_used
+
+            return result, None
 
     except json.JSONDecodeError as e:
         return MergeResult(success=False, error=Unknown(f"Invalid plan JSON: {e}")), None
@@ -824,17 +913,34 @@ def _base_ancestor_fresh(target_worktree: Path) -> bool:
     base, err = git.get_default_branch(cwd=target_worktree)
     if err or not base:
         return False
-    try:
-        git.run_git_command(
-            ["fetch", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}"],
-            cwd=target_worktree,
-        )
-    except Exception:
+    if _fetch_base(target_worktree, base) is not None:
         return False
     try:
         return git.is_ancestor(f"origin/{base}", "HEAD", cwd=target_worktree)
     except Exception:
         return False
+
+
+def _fetch_base(target_worktree: Path, base: str) -> Optional[str]:
+    """None when the fetch of origin/<base> succeeds; otherwise the git error text, trimmed to one line."""
+    try:
+        git.run_git_command(
+            ["fetch", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}"],
+            cwd=target_worktree,
+        )
+    except Exception as e:
+        detail = str(getattr(e, "stderr", None) or e)
+        # Redact credentials (URL userinfo such as user:token@host, token=, bare token prefixes) before
+        # truncating, so a credential in the remote URL never reaches the refusal text, the console,
+        # logs or the PR/merge result.
+        from .check_diagnostics import _redact
+        from .deps import redact_output
+
+        # redact_output first: it masks URL userinfo but keeps the host, which _redact would swallow.
+        detail = _redact(" ".join(redact_output(detail)))
+        one_line = " ".join(detail.split())[:200]
+        return one_line or "git fetch failed"
+    return None
 
 
 def _resolved_check_label(target_worktree: Path) -> str:
@@ -880,16 +986,18 @@ def _has_cached_commands(worktrees: List[Optional[Path]]) -> bool:
     return False
 
 
-def _run_merge_gate_checks(target_worktree: Path) -> Tuple[bool, bool, Optional[str]]:
+def _run_merge_gate_checks(target_worktree: Path, base_fresh: Optional[bool] = None) -> Tuple[bool, bool, Optional[str]]:
     """
     Run the full check gate before a merge (the only merge gate; a minimum check never satisfies it).
 
     The command resolves through resolve_check_detail (project.yaml, repo-cache, package.json, then
-    the justfile check recipe), so a repo without a repo-cache is still gated (#387). A malformed
+    the justfile check recipe), so a repo without a repo-cache is still gated. A malformed
     repo-cache.json fails closed. The gate runs through checks.validate(mode="full") with the main
     worktree, and under the timeout resolve_check_timeout reports for it, so the command and timeout
     the gate reports are the ones that ran. A stored full record for this tree is reused only when
-    _base_ancestor_fresh holds; otherwise the check is forced to run again.
+    _base_ancestor_fresh holds; otherwise the check is forced to run again. base_fresh=True is the caller's
+    assertion that the base was just verified (the direct route refuses a stale base first), so the
+    fetch is not repeated. The check runs at check_queue.PRIORITY_GATE.
 
     Returns (True, False, None) if no full check resolves and no repo-cache command exists (no gate).
     Returns (False, True, message) if no full check resolves but cached commands exist (fail closed).
@@ -915,9 +1023,10 @@ def _run_merge_gate_checks(target_worktree: Path) -> Tuple[bool, bool, Optional[
         timeout_secs, _timeout_source = resolve_check_timeout(
             target_worktree, main_worktree, resolution.source_file, source_kind, resolution.source_scope,
         )
-        reuse = _base_ancestor_fresh(target_worktree)
+        reuse = _base_ancestor_fresh(target_worktree) if base_fresh is None else base_fresh
         result = validate(
             target_worktree, mode="full", force=not reuse, timeout=timeout_secs, main_worktree=main_worktree,
+            priority=check_queue.PRIORITY_GATE,
         )
     except Exception as e:
         return False, True, f"check gate could not run: {e}"
@@ -934,14 +1043,15 @@ def _run_merge_gate_checks(target_worktree: Path) -> Tuple[bool, bool, Optional[
     return True, True, None
 
 
-def _run_gh_pr_merge(pr_number: int, cwd: Optional[Path]) -> Tuple[bool, Optional[str]]:
+def _run_gh_pr_merge(pr_number: int, cwd: Optional[Path], match_head_commit: Optional[str] = None) -> Tuple[bool, Optional[str]]:
     """
     Run 'gh pr merge --squash' command via the mutation funnel.
 
+    When match_head_commit is given, gh refuses the merge unless the PR head is still that commit.
     Returns (True, None) on success.
     Returns (False, diagnostic_message) on failure.
     """
-    success, err = git.pr_merge_squash(pr_number, cwd=cwd)
+    success, err = git.pr_merge_squash(pr_number, cwd=cwd, match_head_commit=match_head_commit)
     return success, str(err) if err else None
 
 

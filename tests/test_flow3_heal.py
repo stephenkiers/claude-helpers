@@ -473,6 +473,12 @@ h.test_result("failing_text names the failed tests without colour codes or timin
               and "\x1b" not in ft and "more." in ft, ft)
 h.test_result("failing_text is empty for a green run or a red that names no test",
               heal.failing_text(okr) == "" and heal.failing_text(CheckRun(**{**fr.__dict__, "trimmed": "boom\n"})) == "")
+summary_log = ("# t.py\n\u2717 leaker_case.py wrote under the real-telemetry path: x\n"
+               "======\nAGGREGATE SUMMARY\n======\nSuites run:    3\nSuites failed: 1\n  \u2717 test_real_one.py\n")
+h.test_result("failing tests come from the suite summary, not from a self-test's cross-marked line (#717)",
+              heal._failing_tests(summary_log) == ["test_real_one.py"], str(heal._failing_tests(summary_log)))
+h.test_result("without a suite summary every failure line still counts",
+              heal._failing_tests("\u2717 a\nFAIL b\n") == ["a", "b"])
 h.test_result("classify_check: flaky, work, timeout",
               heal.classify_check(fr, okr).cls == "check-flaky"
               and heal.classify_check(fr, None).cls == "check-work"

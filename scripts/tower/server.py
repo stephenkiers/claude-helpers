@@ -22,11 +22,14 @@ import logging
 import secrets
 import subprocess
 import threading
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
+
+from scripts.workflow import check_queue
 
 from . import (colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets,
                timeline, timings)
@@ -167,6 +170,9 @@ class TowerApp:
         # Stored as (finished_at_perf_counter, ms) under _timing_lock so an older build never replaces a newer one.
         self._timing_lock = threading.Lock()
         self._last_snapshot: Optional[Tuple[float, float]] = None
+        self._keys: Dict[str, str] = {}
+        self._keys_at = -1e9
+        self._keys_lock = threading.Lock()
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -269,10 +275,12 @@ class TowerApp:
         gets: Dict[str, Callable[[Dict[str, List[str]]], Any]] = {
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
-            "/api/check-queue": self._check_queue, "/api/command": self._command_status}
-        posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {"/api/command": self._command, "/api/view": self._view,
-                                                      "/api/orchestrator": self._orchestrator,
-                                                      "/api/repo": self._register_repo}
+            "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
+            "/api/command": self._command_status}
+        posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
+            "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
+            "/api/repo": self._register_repo,
+            "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
         if method == "POST" and path in posts:
@@ -468,7 +476,69 @@ class TowerApp:
 
     def _check_queue(self, _query: Dict[str, List[str]]) -> Any:
         """The live check queue as a list of tickets (running first, then waiting), joined to flows. Read-only."""
-        return self._lineup.get(self.known_repos())
+        return self._lineup.get(self.known_repos(), self._repo_for_key)
+
+    def _repo_roots(self) -> Dict[str, str]:
+        """Tower repo name -> the checkout its orchestrator was started on (from control.json)."""
+        out: Dict[str, str] = {}
+        for repo in self.known_repos():
+            control = read_json(self.home / repo / "control.json", default={})
+            root = control.get("repo_root") if isinstance(control, dict) else None
+            if isinstance(root, str) and root:
+                out[repo] = root
+        return out
+
+    def _repo_for_key(self, key: str) -> Optional[str]:
+        """The Tower repo whose checkout owns check queue ``key``, or None. Cached briefly (it runs git)."""
+        now = time.monotonic()
+        with self._keys_lock:
+            if now - self._keys_at > 30.0:
+                keys: Dict[str, str] = {}
+                for repo, root in self._repo_roots().items():
+                    k = check_queue.queue_key(Path(root))
+                    if k is not None:
+                        keys.setdefault(k, repo)
+                self._keys, self._keys_at = keys, now
+            return self._keys.get(key)
+
+    def _check_limits(self, _query: Dict[str, List[str]]) -> Any:
+        """The concurrency limit of every repo Tower has a checkout for, and whether Tower may change it."""
+        out: List[Dict[str, Any]] = []
+        for repo, root in self._repo_roots().items():
+            st = check_queue.limit_state(Path(root))
+            out.append({"repo": repo, "value": st.value, "source": st.source, "editable": st.editable,
+                        "reason": st.reason, "min": 0, "max": commands.CHECK_LIMIT_MAX})
+        return out
+
+    def _submit(self, repo: str, kind: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            commands.validate(kind, payload)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        if not orchestrator.liveness(repo)["alive"]:
+            raise ApiError(409, "no orchestrator running for %s" % repo)
+        try:
+            cid = commands.submit(repo, kind, payload)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {"id": cid, "repo": repo}
+
+    def _check_move(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Queue a move of one waiting check as a command; the repo is the one whose checkout owns the queue key."""
+        payload = {k: data.get(k) for k in ("key", "ticket", "enqueued", "to")}
+        key = payload["key"]
+        if not isinstance(key, str):
+            raise ApiError(400, "check_move: key must be a queue key")
+        with self._keys_lock:
+            self._keys_at = -1e9  # a move acts on what the page showed: look the owner up fresh
+        repo = self._repo_for_key(key)
+        if repo is None:
+            raise ApiError(404, "no Tower repo owns check queue %s" % key)
+        return self._submit(repo, "check_move", payload)
+
+    def _check_limit(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Queue a change of one repo's per-repo check limit as a command."""
+        return self._submit(self._repo(data.get("repo")), "check_limit", {"value": data.get("value")})
 
     def _precedents(self, query: Dict[str, List[str]]) -> Any:
         return precedents.load(self._repo(self._param(query, "repo")))

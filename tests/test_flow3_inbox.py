@@ -118,6 +118,43 @@ h.test_result("a stop shows class, reason, and the resume command",
 h.test_result("a merge gate says how to see and decide it", "gate 5" in text and "merge 5 --merge" in text, text)
 h.test_result("section headers carry counts", "QUESTIONS (2)" in text and "MERGE GATES (2)" in text and "STOPS (2)" in text)
 
+# a stop with commits on the branch after it carries a stale-evidence note; an older or equal HEAD does not (#717)
+class _FakeFlow:
+    def __init__(self, worktree):
+        self._wt = worktree
+
+    def get(self, key, default=None):
+        return self._wt if key == "worktree" else default
+
+
+stale_wt = TMP / "stale-wt"
+sh(["git", "init", "-q", str(stale_wt)], TMP)
+sh(["git", "config", "user.name", "t"], stale_wt)
+sh(["git", "config", "user.email", "t@example.invalid"], stale_wt)
+(stale_wt / "f.txt").write_text("x\n")
+sh(["git", "add", "-A"], stale_wt)
+head_time = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+subprocess.run(["git", "commit", "-q", "-m", "c"], cwd=str(stale_wt), check=True,
+               env={**os.environ, "GIT_COMMITTER_DATE": head_time.isoformat(), "GIT_AUTHOR_DATE": head_time.isoformat()})
+fake = _FakeFlow(str(stale_wt))
+h.test_result("a HEAD commit newer than the stop is stale",
+              inbox._head_moved_since(fake, head_time - timedelta(hours=1)) is True)
+h.test_result("a HEAD commit at the stop time or older is not stale",
+              inbox._head_moved_since(fake, head_time) is False
+              and inbox._head_moved_since(fake, head_time + timedelta(hours=1)) is False)
+h.test_result("no worktree or no stop time is never stale",
+              inbox._head_moved_since(_FakeFlow(""), head_time) is False and inbox._head_moved_since(fake, None) is False)
+def _render_with_stale(flag):
+    d = inbox.collect(REPO)
+    for st in d["stops"]:
+        st["stale"] = flag
+    return inbox.render(d)
+
+
+h.test_result("render notes new commits on a stale stop and not on a fresh one",
+              "new commits since this stop" in _render_with_stale(True)
+              and "new commits since this stop" not in _render_with_stale(False))
+
 # a batch with every card answered but not yet driven is not shown as an open question card
 flow3 = FlowDir.find(REPO, 3)
 cli_rc = call(["answer", "3", "--repo", REPO, "--wait"], "q-3-plan: go\n")[0]
@@ -169,6 +206,11 @@ call(["run", "1", "--repo-root", str(other)])
 rc, out, err = call(["inbox", "--repo", repoconfig.repo_name(other), "--json"])
 h.test_result("--repo narrows the inbox to one repo", json.loads(out)["stops"] == []
               and len(json.loads(out)["merge_gates"]) == 1, out[:200])
+rc, out, err = call(["inbox", "--repo-root", str(other), "--json"])
+h.test_result("--repo-root narrows the inbox to that checkout's repo", rc == 0 and json.loads(out)["stops"] == []
+              and len(json.loads(out)["merge_gates"]) == 1, out[:200])
+rc, out, err = call(["status", "--repo-root", str(other), "--json"])
+h.test_result("--repo-root narrows status the same way", rc == 0 and len(json.loads(out)["flows"]) == 1, out[:200])
 rc, out, err = call(["inbox"])
 h.test_result("all-repos inbox sees both", "MERGE GATES (4)" in out, out)
 
