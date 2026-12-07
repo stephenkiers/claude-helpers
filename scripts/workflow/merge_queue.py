@@ -33,7 +33,7 @@ from typing import Iterator, List, Mapping, Optional, Dict, Any, Tuple, Sequence
 
 from . import check_queue, git, worktrees
 from .checks import full_record_seen_for_tree
-from .gate_reuse import GateReuse, Miss, MissReason, Reuse, decide_gate_reuse, effective_gate_timeout
+from .gate_reuse import GateReuse, Miss, MissReason, Reuse, decide_gate_reuse, diagnose_gate_step, effective_gate_timeout
 from .git import abs_git_common_dir
 from . import merge_line
 
@@ -3000,11 +3000,38 @@ def _cmd_status(argv: List[str]) -> int:
         for line in _gate_reuse_status_lines(state_dir, since):
             print(line)
 
+        _print_gate_reuse_config_lines()
+
         return 0
 
     except Exception as e:
         print(f"Status check failed: {e}", file=sys.stderr)
         return 1
+
+
+def _print_gate_reuse_config_lines() -> None:
+    """
+    Print where the reuse check was resolved from, and whether reuse can hit for the configured queue (#609).
+
+    Read-only and advisory: never changes the exit code. Prints nothing when the config cannot load.
+    """
+    try:
+        config = load_and_validate_config(resolve_config_path())
+    except Exception:
+        return
+    try:
+        cwd = Path.cwd().resolve()
+        main_worktree = _main_worktree_of(cwd)
+        print(f"Gate reuse check resolved from: worktree {cwd}; main worktree {main_worktree or 'unresolved'}")
+        problems = diagnose_gate_step(config, cwd, main_worktree)
+    except Exception as e:
+        print(f"Gate reuse config warning: {type(e).__name__}: {e}")
+        return
+    if not problems:
+        print("Gate reuse config: reuse can hit for this step")
+        return
+    for problem in problems:
+        print(f"Gate reuse config warning: {problem.reason}: {problem.detail}")
 
 
 def _cmd_reverify(argv: List[str]) -> int:
