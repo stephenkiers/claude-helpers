@@ -534,7 +534,7 @@ def _unchanged716(flow):
 
 
 def _released_none716(flow):
-    return (flow.data("fix_progress") or {}).get("released") in (None, [])
+    return _work716.released_paths(flow) == [] and not _work716.resume_release_active(flow)
 
 
 _popen716 = []
