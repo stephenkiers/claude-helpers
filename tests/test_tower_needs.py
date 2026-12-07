@@ -126,6 +126,10 @@ res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
 h.test_result("a hidden repo's non-urgent ticket is excluded entirely (not in top, not in rest)",
               order(res) == [("alpha", 1)] and res["rest"] == {}, str(res))
 
+res = run({"alpha": snap("alpha", stops=[stop("alpha", 5)])}, {}, {"repos": {"alpha": {"shown": False}}})
+h.test_result("a stop in a hidden repo is still returned (a failed ticket is never hidden)",
+              order(res) == [("alpha", 5)], str(res))
+
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)])}, {"alpha": [tk(1, "high")]},
           {"repos": {"alpha": {"shown": True}}})
 h.test_result("a repo marked shown is included; an empty view shows everything",

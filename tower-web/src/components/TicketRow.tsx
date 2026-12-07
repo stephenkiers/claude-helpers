@@ -167,7 +167,21 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   const cmd = useCommand(entry.repo);
   return (
     <div className="space-y-2">
-      <p className="text-sm text-red-700">{entry.reason ?? "stopped"}</p>
+      <p className="text-sm text-amber-800">
+        Stopped at {entry.stage.replace("_", " ")}
+        {entry.cls ? ` (${entry.cls})` : ""}: {entry.reason ?? "stopped"}
+      </p>
+      {entry.evidence ? (
+        <details className="text-xs text-slate-600">
+          <summary>Evidence</summary>
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
+            {(typeof entry.evidence === "string"
+              ? entry.evidence
+              : JSON.stringify(entry.evidence, null, 2)
+            ).slice(0, 4000)}
+          </pre>
+        </details>
+      ) : null}
       <button
         type="button"
         className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
