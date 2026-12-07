@@ -658,12 +658,12 @@ minimum check, and it is the only freshen path:
 **Saving.** The saving is one minimum check, plus avoiding #608's direct-route refusal (`merge._behind_base`) for a branch
 that is behind its base.
 
-**Follow-up issues.** These are filed as follow-ups and not built in this change:
+**Follow-up issues.** These are follow-ups to be filed (or already filed) and not built in this change:
 
-- F1: [title to confirm from the plan; not in the repo]
-- F2: [title to confirm from the plan; not in the repo]
-- F3: [title to confirm from the plan; not in the repo]
-- F4: [title to confirm from the plan; not in the repo]
-- F5: [title to confirm from the plan; not in the repo]
-- F6: [title to confirm from the plan; not in the repo]
-- F7: [title to confirm from the plan; not in the repo]
+- F1: flow3: sync with the base before checks (reuse checks freshen)
+- F2: /merge-and-cleanup direct-route deadline is shorter than line wait plus check; warn on long durations
+- F3: Flows: never rebase between a check and its fix; rebase before checks and after fixes
+- F4: /queued-merge: report a PR still in the merge line as waiting, not FAILED, when the wait deadline passes
+- F5: /queued-merge: allow only one queued merge per PR
+- F6: merge-queue status counts dead tickets as queued
+- F7: Merge line: report wait and phase events from the waiting process
