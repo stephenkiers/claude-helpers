@@ -45,7 +45,9 @@ afterEach(() => {
 test("StopSummary shows the worktree and blocked files as text, never as markup", () => {
   wrap(
     <StopSummary
-      stop={stop}
+      stage={stop.stage}
+      cls={stop.cls}
+      reason={stop.reason}
       repo="alpha"
       flow="7-alpha-aaaa"
       worktree="/w/t"
@@ -99,7 +101,9 @@ test("Release spec files and resume shows only for other_file with files, and po
 test("the check log is fetched only when Check log (tail) is opened; log_tail shows with no request", async () => {
   wrap(
     <StopSummary
-      stop={stop}
+      stage={stop.stage}
+      cls={stop.cls}
+      reason={stop.reason}
       repo="alpha"
       flow="7-alpha-aaaa"
       blocked={{ needs: "other_file", what: "x", files: [], log: "001-fast-aaaa.log" }}
@@ -115,7 +119,9 @@ test("the check log is fetched only when Check log (tail) is opened; log_tail sh
 test("a log_tail in the stop is shown directly with no request", () => {
   wrap(
     <StopSummary
-      stop={stop}
+      stage={stop.stage}
+      cls={stop.cls}
+      reason={stop.reason}
       repo="alpha"
       flow="7-alpha-aaaa"
       blocked={{ needs: "other_file", what: "x", files: [], log_tail: "tail text here" }}
