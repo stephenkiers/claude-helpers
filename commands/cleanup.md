@@ -753,8 +753,6 @@ fi
 python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage check-merge-status --outcome success 2>/dev/null || true
 python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage discover-and-teardown >/dev/null 2>&1 || true
 
-source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo "ERROR: could not resolve claude-helpers scripts directory — run /setup-local to (re)install claude-helpers symlinks" >&2; exit 1; }
-
 # Literals from Steps 1 and 2b (substitute them; a new Bash call does not keep variables).
 # ISSUE_NUM is empty when there is no issue number.
 # Text values go through quoted heredocs, so the shell never expands $, backticks or parentheses in them.
@@ -781,6 +779,8 @@ flow3_later() {
   fi
   printf 'To close the flow3 record later: python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${L_PR:+ --pr $L_PR}"
 }
+
+source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo "ERROR: could not resolve claude-helpers scripts directory — run /setup-local to (re)install claude-helpers symlinks" >&2; flow3_later; exit 1; }
 
 # Discover ticket resources (run with --in-flow when FLOW_DIR is non-empty)
 IN_FLOW_ARG=""
