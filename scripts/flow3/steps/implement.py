@@ -207,7 +207,7 @@ class _Stage:
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
             pre = gitops.head_sha(wt)
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
-            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files), work.protected_paths(ctx),
+            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx),
                                      "flow3 #%d: edit existing tests" % ctx.issue,
                                      done_when=lambda: work.unit_files_touched(ctx, files, pre))
             if work.needs_answers(result):
@@ -648,7 +648,7 @@ class _Stage:
         uid = str(unit["id"])
         base = config.model_for("fixer", ctx.cfg.models)
         task = "%s\n\nCheck output (trimmed):\n%s" % (lead, failure or "(none)")
-        allowed = work.allowed_with_released(ctx, self._fix_files(unit, final=True))
+        allowed = work.allowed_with_released(ctx, self._fix_files(unit, final=True), role="fixer")
         protected = work.protected_paths(ctx)
         fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))

@@ -262,11 +262,8 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                     # N1: Extract the blocked role from the stop record for least privilege
                     blocked_role: Optional[str] = None
                     if event.kind == "resume" and before.stop and before.stop.blocked:
-                        # Infer the blocked role from the stage where the stop occurred
-                        blocked_stage = before.stop.stage
-                        # Map stage to role: implement has "implementer", fix has "fixer", etc.
-                        blocked_role = "implementer" if blocked_stage == "implement" else (
-                            "fixer" if blocked_stage == "fix" else None)
+                        # Read the real role from the stop record
+                        blocked_role = before.stop.blocked.get("role") or None
                     work.set_released(flow, list(this_release), owner="resume", role=blocked_role)
                     flow.event("release", paths=list(this_release), stage=action.stage)
                     record.journal(flow, "Released for one attempt: %s." % ", ".join(this_release))

@@ -108,6 +108,7 @@ def allowed_with_released(ctx: Ctx, allowed: Sequence[str], role: Optional[str] 
     is not reverted as out of bounds. An empty `allowed` (a unit with no file limit) stays empty.
 
     N1: When a role is passed, only include the resume release if it matches the role that released them.
+    When role is None, never include the resume release (least privilege).
     """
     out = [str(f) for f in allowed]
     if not out:
@@ -117,10 +118,10 @@ def allowed_with_released(ctx: Ctx, allowed: Sequence[str], role: Optional[str] 
     for path in progress.get("released") or []:
         if str(path) not in out:
             out.append(str(path))
-    # Include resume release only if the role matches (N1: least privilege)
+    # Include resume release only when role is passed and it matches or is not recorded (N1: least privilege)
     resume_released = progress.get("resume_released") or []
     resume_role = progress.get("resume_released_role")
-    if resume_released and (role is None or role == resume_role):
+    if resume_released and role is not None and (not resume_role or role == resume_role):
         for path in resume_released:
             if str(path) not in out:
                 out.append(str(path))
@@ -152,7 +153,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
     model with the trimmed failure; round 2 is the same on the next model up. Both edit only `allowed`
     and never protected paths, and are committed by heal.write_call.
     """
-    allowed_list = allowed_with_released(ctx, allowed)
+    allowed_list = allowed_with_released(ctx, allowed, role="fixer")
 
     def fix(run: CheckRun, rnd: int) -> None:
         base = config.model_for("fixer", ctx.cfg.models)
@@ -239,6 +240,7 @@ def blocked_record(ctx: Ctx, stop: Any) -> Dict[str, Any]:
         "needs": str(getattr(stop, "needs", "") or "human"),
         "what": what,
         "said": str(getattr(stop, "worker_reason", "") or ""),
+        "role": str(getattr(stop, "role", "") or ""),
         "files": blocked_files(what, check_text, [str(f) for f in ctx.flow.get("protected") or []],
                                ctx.cfg.protected_paths),
     }
@@ -426,7 +428,7 @@ def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, mes
     files = [str(f) for f in unit["files"]]
     spec = worker_spec(ctx, role, prompt, "unit-%s" % unit.get("id"), resume_session=resume_session)
     unit_start = gitops.head_sha(ctx.worktree)
-    result = heal.write_call(ctx, spec, allowed_with_released(ctx, files), protected_paths(ctx), message,
+    result = heal.write_call(ctx, spec, allowed_with_released(ctx, files, role=role), protected_paths(ctx), message,
                              done_when=lambda: unit_files_touched(ctx, files, unit_start))
     if needs_answers(result) or not check:
         return result, None
