@@ -10,7 +10,6 @@ The behavioural cases run the bash that actually ships: the whole Phase 1 block 
 Run with: python3 tests/test_merge_and_cleanup_repo_scoped_state.py
 """
 
-import json
 import os
 import random
 import re
