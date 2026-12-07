@@ -16,6 +16,7 @@ from workflow.merge_queue import (
     run_step,
     _scratch_step_env,
     _verify_base_in_scratch,
+    gate_setup_env,
     _phase_run_gate_and_assertions,
     MergeQueueConfig,
     Step,
@@ -118,62 +119,80 @@ with tempfile.TemporaryDirectory() as tmp:
                                 f"KEPT_VAR={env_kwarg.get('KEPT_VAR')}",
                             )
 
-# Test (d): _phase_run_gate_and_assertions passes the ambient env unchanged to run_step (the gate slot,
-# patched here to add nothing, is its only addition; the scratch-env strip never applies)
+# Test (d): _phase_run_gate_and_assertions gives the Phase 7 gate steps exactly the ambient env plus the held
+# gate-slot env, with the leaked vars still present (the scratch-env strip never applies here). The gate_setup
+# command gets gate_setup_env over the same base. Runs under the leaked env so a strip or a dropped held env is caught.
 with tempfile.TemporaryDirectory() as tmp:
     pr_worktree = Path(tmp) / "pr"
     pr_worktree.mkdir()
 
-    config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
+    config = MergeQueueConfig(base="main", steps=[Step(cmd="true")], gate_setup=["setup-cmd"])
 
     run_step_mock = MagicMock(return_value=MagicMock(success=True))
 
     @contextmanager
-    def _no_queue_gate_slot(cwd):
-        yield {}
+    def _held_gate_slot(cwd):
+        yield {"HELD_SENTINEL": "1"}
 
-    with patch("workflow.merge_queue.run_step", run_step_mock):
-        with patch("workflow.merge_queue.gate_slot", _no_queue_gate_slot):
-          with patch("workflow.merge_queue.Runner.run_git", return_value="dummy_sha\n"):
-            with patch("workflow.merge_queue.ensure_state_dir", return_value=Path(tmp) / "state"):
-                with patch("workflow.merge_queue.is_tree_clean", return_value=True):
-                    result, tested_sha, gate_reuse_data = _phase_run_gate_and_assertions(
-                        pr=1,
-                        branch="test-branch",
-                        worktree=str(pr_worktree),
-                        orig_head="orig_sha",
-                        config=config,
-                        lock_fd_to_inherit=None,
-                        cwd=pr_worktree,
-                        base_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                        main_worktree=pr_worktree,
-                    )
-                    test_result(
-                        "(d) _phase_run_gate_and_assertions completes",
-                        True,
-                        f"result={result}, tested_sha={tested_sha}, gate_reuse_data={gate_reuse_data}",
-                    )
-
-                    # Check that run_step was called at least once
-                    test_result(
-                        "(d) run_step called at least once",
-                        run_step_mock.call_count >= 1,
-                        f"call_count={run_step_mock.call_count}",
-                    )
-
-                    # Check that every call gets exactly the ambient env (nothing stripped), not passed positionally
-                    for call_idx, call in enumerate(run_step_mock.call_args_list):
-                        env_kwarg = call.kwargs.get("env")
-                        test_result(
-                            f"(d) Call {call_idx+1} env is the ambient env unchanged",
-                            env_kwarg == dict(os.environ),
-                            f"env keys differ: {sorted(set(env_kwarg or {}) ^ set(os.environ))}",
+    with patch.dict(os.environ, leaked_env):
+        with patch("workflow.merge_queue.run_step", run_step_mock):
+            with patch("workflow.merge_queue.gate_slot", _held_gate_slot):
+              with patch("workflow.merge_queue.Runner.run_git", return_value="dummy_sha\n"):
+                with patch("workflow.merge_queue.ensure_state_dir", return_value=Path(tmp) / "state"):
+                    with patch("workflow.merge_queue.is_tree_clean", return_value=True):
+                        result, tested_sha, gate_reuse_data = _phase_run_gate_and_assertions(
+                            pr=1,
+                            branch="test-branch",
+                            worktree=str(pr_worktree),
+                            orig_head="orig_sha",
+                            config=config,
+                            lock_fd_to_inherit=None,
+                            cwd=pr_worktree,
+                            base_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            main_worktree=pr_worktree,
                         )
                         test_result(
-                            f"(d) Call {call_idx+1} env not passed positionally",
-                            len(call.args) < 6,
-                            f"args length={len(call.args)}",
+                            "(d) _phase_run_gate_and_assertions completes",
+                            True,
+                            f"result={result}, tested_sha={tested_sha}, gate_reuse_data={gate_reuse_data}",
                         )
+
+                        # Expect the gate_setup command plus the one gate step
+                        test_result(
+                            "(d) run_step called for gate_setup and the gate step",
+                            run_step_mock.call_count == 2,
+                            f"call_count={run_step_mock.call_count}",
+                        )
+
+                        expected_steps_env = {**os.environ, "HELD_SENTINEL": "1"}
+                        expected_setup_env = gate_setup_env(expected_steps_env, pr_worktree)
+                        for call_idx, call in enumerate(run_step_mock.call_args_list):
+                            env_kwarg = call.kwargs.get("env")
+                            is_setup = call.args and call.args[0] == "setup-cmd"
+                            expected_env = expected_setup_env if is_setup else expected_steps_env
+                            label = "gate_setup" if is_setup else "gate step"
+                            test_result(
+                                f"(d) Call {call_idx+1} ({label}) env is exactly the intended env",
+                                env_kwarg == expected_env,
+                                f"env keys differ: {sorted(set(env_kwarg or {}) ^ set(expected_env))}",
+                            )
+                            test_result(
+                                f"(d) Call {call_idx+1} ({label}) keeps leaked COMPOSE_PROJECT_NAME and DATABASE_URL",
+                                env_kwarg is not None
+                                and env_kwarg.get("COMPOSE_PROJECT_NAME") == "leaked"
+                                and env_kwarg.get("DATABASE_URL") == "leaked",
+                                f"env={ {k: env_kwarg.get(k) for k in ('COMPOSE_PROJECT_NAME', 'DATABASE_URL')} if env_kwarg else env_kwarg }",
+                            )
+                            test_result(
+                                f"(d) Call {call_idx+1} ({label}) carries the held gate-slot env",
+                                env_kwarg is not None and env_kwarg.get("HELD_SENTINEL") == "1",
+                                f"HELD_SENTINEL={env_kwarg.get('HELD_SENTINEL') if env_kwarg else None}",
+                            )
+                            test_result(
+                                f"(d) Call {call_idx+1} ({label}) env not passed positionally",
+                                len(call.args) < 6,
+                                f"args length={len(call.args)}",
+                            )
 
 # Verify constant and default values
 test_result(
