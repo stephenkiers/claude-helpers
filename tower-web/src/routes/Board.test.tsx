@@ -606,3 +606,166 @@ test("opening a card moves focus to its detail", async () => {
   const detail = screen.getByTestId("ticket-detail");
   expect(detail.contains(document.activeElement)).toBe(true);
 });
+
+// Search box tests
+test("a searchbox labelled Search is present in the filters row and is not focused on mount", async () => {
+  await show(snap({ alpha: [flow({ issue: 12 })] }));
+  const filters = screen.getByTestId("filters");
+  const searchbox = within(filters).getByRole("searchbox", { name: /search/i });
+  expect(searchbox).toBeInTheDocument();
+  expect(searchbox).not.toBe(document.activeElement);
+});
+
+test("typing #12 leaves only the card for issue 12 and other cards disappear", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 12, title: "Ticket twelve" }),
+        flow({ issue: 13, title: "Ticket thirteen" }),
+        flow({ issue: 14, title: "Ticket fourteen" }),
+      ],
+    }),
+  );
+  const filters = screen.getByTestId("filters");
+  const searchbox = within(filters).getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "#12" } });
+  expect(cardsIn("implement")).toEqual(["card-alpha-12"]);
+  expect(screen.queryByTestId("card-alpha-13")).toBeNull();
+  expect(screen.queryByTestId("card-alpha-14")).toBeNull();
+});
+
+test("a ticket in a hidden repo does not appear for a query that matches it", async () => {
+  const s = snap({
+    alpha: [flow({ issue: 12, title: "Ticket in alpha" })],
+    beta: [
+      flow({
+        repo: "beta",
+        issue: 99,
+        title: "Ticket in beta hidden",
+      }),
+    ],
+  });
+  s.view = { repos: { beta: { shown: false } } };
+  await show(s);
+  const filters = screen.getByTestId("filters");
+  const searchbox = within(filters).getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "ticket" } });
+  expect(
+    screen
+      .queryAllByTestId(/^card-/)
+      .map((e) => e.dataset.testid)
+      .sort(),
+  ).toEqual(["card-alpha-12"]);
+});
+
+test("a done ticket older than a day is collapsed with empty query and shown with its number", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({
+          issue: 100,
+          stage: "done",
+          status: "done",
+          in_state_secs: 86401,
+          title: "Old done ticket",
+        }),
+      ],
+    }),
+  );
+  expect(screen.getByTestId("done-collapsed")).toHaveTextContent("1");
+  expect(screen.queryByTestId("card-alpha-100")).toBeNull();
+
+  const filters = screen.getByTestId("filters");
+  const searchbox = within(filters).getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "#100" } });
+
+  expect(screen.queryByTestId("done-collapsed")).toBeNull();
+  expect(screen.getByTestId("card-alpha-100")).toBeInTheDocument();
+});
+
+test("while searching, a role=status element reads Showing N of M", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1, title: "Alpha" }),
+        flow({ issue: 2, title: "Beta" }),
+        flow({ issue: 3, title: "Gamma" }),
+      ],
+    }),
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+
+  const filters = screen.getByTestId("filters");
+  const searchbox = within(filters).getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "Beta" } });
+
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("Showing 1 of 3");
+});
+
+test("a non-matching query shows Showing 0 of N and clicking Clear empties the input", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1 }),
+        flow({ issue: 2 }),
+        flow({ issue: 3 }),
+      ],
+    }),
+  );
+  const filters = screen.getByTestId("filters");
+  const searchbox = within(filters).getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "nonexistent" } });
+
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("Showing 0 of 3");
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(0);
+
+  fireEvent.click(within(status).getByRole("button", { name: /clear/i }));
+  expect(searchbox).toHaveValue("");
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(3);
+});
+
+test("with an empty query, no role=status search line is rendered", async () => {
+  await show(snap({ alpha: [flow({ issue: 1 })] }));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("search ANDs with the existing epic and priority selects", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({
+          issue: 1,
+          epic: "e1",
+          priority: "urgent",
+          title: "Title one",
+        }),
+        flow({
+          issue: 2,
+          epic: "e1",
+          priority: "high",
+          title: "Title one",
+        }),
+        flow({
+          issue: 3,
+          epic: "e2",
+          priority: "urgent",
+          title: "Title one",
+        }),
+      ],
+    }),
+  );
+  const f = within(screen.getByTestId("filters"));
+  fireEvent.change(f.getByLabelText("Epic"), { target: { value: "e1" } });
+  fireEvent.change(f.getByLabelText("Priority"), { target: { value: "urgent" } });
+  expect(cardsIn("implement")).toEqual(["card-alpha-1"]);
+
+  const searchbox = f.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "Title" } });
+  expect(cardsIn("implement")).toEqual(["card-alpha-1"]);
+
+  fireEvent.change(searchbox, { target: { value: "nonexistent" } });
+  expect(cardsIn("implement")).toEqual([]);
+});

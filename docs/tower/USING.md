@@ -156,13 +156,13 @@ to that repo's card. Hide is the only way to remove a repo for now.
   Pause a repo from its chip: that stops new launches but leaves running flows alone. Search a ticket by number or text; old done tickets appear while searching.
 
 **Search syntax (Needs you and Board):**
-- `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not).
-- `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match one field exactly (no substring).
+- `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
+- `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
   Needs you has no `status` field; use `kind:stop` to find a stopped ticket. Board has no `kind` field.
 - Other words match title, stage, priority, repo and epic; Needs you also searches kind and reason.
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
-- Search never shows a hidden repo. The status line shows how many items match and how many urgent items are hidden.
+- Search never shows a hidden repo, except that on Needs you urgent entries from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
 - Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
