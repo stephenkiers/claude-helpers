@@ -118,7 +118,8 @@ with tempfile.TemporaryDirectory() as tmp:
                                 f"KEPT_VAR={env_kwarg.get('KEPT_VAR')}",
                             )
 
-# Test (d): _phase_run_gate_and_assertions passes no env to run_step
+# Test (d): _phase_run_gate_and_assertions passes the ambient env unchanged to run_step (the gate slot,
+# patched here to add nothing, is its only addition; the scratch-env strip never applies)
 with tempfile.TemporaryDirectory() as tmp:
     pr_worktree = Path(tmp) / "pr"
     pr_worktree.mkdir()
@@ -160,13 +161,13 @@ with tempfile.TemporaryDirectory() as tmp:
                         f"call_count={run_step_mock.call_count}",
                     )
 
-                    # Check that all calls have no env kwarg or env is None, and env not passed positionally
+                    # Check that every call gets exactly the ambient env (nothing stripped), not passed positionally
                     for call_idx, call in enumerate(run_step_mock.call_args_list):
                         env_kwarg = call.kwargs.get("env")
                         test_result(
-                            f"(d) Call {call_idx+1} has no env or env is None",
-                            env_kwarg is None,
-                            f"env={env_kwarg}",
+                            f"(d) Call {call_idx+1} env is the ambient env unchanged",
+                            env_kwarg == dict(os.environ),
+                            f"env keys differ: {sorted(set(env_kwarg or {}) ^ set(os.environ))}",
                         )
                         test_result(
                             f"(d) Call {call_idx+1} env not passed positionally",
