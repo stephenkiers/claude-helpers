@@ -107,13 +107,7 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
 
 
 def _dirty_files(flow: FlowDir) -> List[str]:
-    worktree = str(flow.get("worktree") or "")
-    if not worktree or not Path(worktree).is_dir():
-        return []
-    try:
-        return gitops.changed_files(Path(worktree))
-    except (GitError, OSError):
-        return []
+    return record.uncommitted(str(flow.get("worktree") or ""))
 
 
 def _dirty_refusal(flow: FlowDir, event: Event) -> Optional[str]:
@@ -128,21 +122,31 @@ def _dirty_refusal(flow: FlowDir, event: Event) -> Optional[str]:
         return None
     flags = " --release" if event.release else ""
     flags += "".join(" --path=%s" % p for p in event.release_paths)
+    protected = set(record.protected_dirty(flow, files))
+    listing = "\n".join("  %s%s" % (f, " (protected)" if f in protected else "") for f in files)
     return ("resume refused: the worktree %s has uncommitted changes. Should they be committed?\n%s\n"
             "Commit them and resume: %s%s --commit"
-            % (wt, "\n".join("  %s" % f for f in files), resume_command(flow), flags))
+            % (wt, listing, resume_command(flow), flags))
 
 
-def _commit_by_hand(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> None:
+def _commit_by_hand(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
+    """Commit the uncommitted changes. True only when a commit was actually made."""
     files = _dirty_files(flow)
     if not files:
-        return
+        return False
     try:
         sha = heal.commit(build_ctx(flow), "flow3 #%s: commit uncommitted changes (resume --commit)"
                           % flow.get("issue"))
     except (GitError, OSError) as exc:
         raise ResumeRefused("resume refused: could not commit the uncommitted changes: %s" % exc) from None
+    remaining = _dirty_files(flow)
+    if remaining:
+        raise ResumeRefused("resume refused: uncommitted changes remain after the commit: %s"
+                            % heal.files_summary(remaining))
+    if not sha:
+        return False
     record.journal(flow, "Committed %s before resuming: %s." % (sha, heal.files_summary(files)))
+    return True
 
 
 def _stop_refusal(flow: FlowDir, event: Event,
@@ -153,6 +157,8 @@ def _stop_refusal(flow: FlowDir, event: Event,
         return (RELEASE_ONLY_MSG, None) if event.release else (None, None)
     blocked = stop.blocked if isinstance(stop.blocked, dict) else None
     other_file = blocked is not None and blocked.get("needs") == OTHER_FILE
+    # D4: a commit requested now that has uncommitted changes to commit counts as a change to the worktree.
+    committing = bool(event.commit) and bool(_dirty_files(flow))
     if event.release:
         if not other_file or stop.stage != IMPLEMENT:
             return RELEASE_ONLY_MSG, None
@@ -160,13 +166,13 @@ def _stop_refusal(flow: FlowDir, event: Event,
         requested = [str(p) for p in event.release_paths] or files
         if not requested:
             # Nothing to release: this is a plain resume, so the unchanged-tree refusal applies (#716 item 2).
-            if _same_worktree(flow, stop):
-                return _nothing_changed_refusal(flow, []), None
+            if not committing and _same_worktree(flow, stop):
+                return _nothing_changed_refusal(flow, [], stop.stage), None
             return None, None
         refusal = work.release_refusal(build_ctx(flow), requested, files)
         if refusal is not None:
             return refusal, None
-        if files and set(files) <= set(stop.released) and _same_worktree(flow, stop):
+        if files and set(files) <= set(stop.released) and not committing and _same_worktree(flow, stop):
             return ("resume refused: the release already applied to this stop's files and nothing changed in "
                     "the worktree since. Edit the blocked file(s) in %s, or resume without --release: %s"
                     % (flow.get("worktree"), ", ".join(files))), None
@@ -177,16 +183,19 @@ def _stop_refusal(flow: FlowDir, event: Event,
     if not stop.head or not stop.tree:
         return None, NOTE_NO_WORKTREE_STATE
     # Whether or not a spec file is named: an unchanged tree would only reproduce the stop (#716 item 2).
-    if _same_worktree(flow, stop):
-        return _nothing_changed_refusal(flow, files), None
+    if not committing and _same_worktree(flow, stop):
+        return _nothing_changed_refusal(flow, files, stop.stage), None
     return None, None
 
 
-def _nothing_changed_refusal(flow: FlowDir, files: Sequence[str]) -> str:
-    if files:
+def _nothing_changed_refusal(flow: FlowDir, files: Sequence[str], stage: str) -> str:
+    if files and stage == IMPLEMENT:
         return ("resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). "
                 "Edit the blocked file(s) in %s, or resume with --release to let the fixer edit: %s"
                 % (flow.get("worktree"), ", ".join(files)))
+    if files:
+        return ("resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). "
+                "Edit the blocked file(s) in %s, then resume: %s" % (flow.get("worktree"), ", ".join(files)))
     return ("resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). "
             "Make the change the fixer asked for in %s, then resume." % flow.get("worktree"))
 
@@ -286,15 +295,14 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         if notice is not None:
             record.journal(flow, notice)
             print(notice, file=sys.stderr)
-        if event.commit:
-            _commit_by_hand(flow, build_ctx)
+        if event.commit and not _commit_by_hand(flow, build_ctx):
+            # Nothing was committed, so the resume goes on as a plain one.
+            event = dataclasses.replace(event, commit=False)
         if event.release:
             stop_now = flow.flow_state().stop
             pending_release = tuple(str(p) for p in event.release_paths) or (
                 tuple(_blocked_files(stop_now.blocked)) if stop_now is not None else ())
-    # A release held by a "should I commit this?" stop belongs to the attempt that has not run yet.
-    held = bool(flow.data("commit_hold").get("release"))
-    if (event.kind == "answered" or held) and work.resume_release_active(flow):
+    if event.kind == "answered" and work.resume_release_active(flow):
         # The human answered a parked, released attempt: the same attempt continues with its release (N2), and
         # the continued stage ends it. A sweep here would take it away from the worker the answer is for.
         continued_release = tuple(str(x) for x in flow.data("fix_progress").get("resume_released") or []) or ("(release)",)
@@ -325,17 +333,25 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         continued_release = ()
 
         if action.kind == "run_stage":
+            # The step boundary: uncommitted changes are never run over. This check passes when git cannot
+            # say what is dirty (_dirty_files gives []); that is intentional, because heal.require_clean still
+            # raises before any revert or reset.
             dirty = _dirty_files(flow)
             if dirty:
-                # The step boundary: ask before the stage runs. Answers and any release are left as they are.
-                flow.set_data("commit_hold", {"release": bool(this_release)})
-                if this_release and not already_set:
-                    work.set_released(flow, list(this_release), owner="resume")
+                # The stop ends a spec-file release: the attempt that held it does not run.
+                blocked_here: Optional[Mapping[str, Any]] = None
+                if this_release:
+                    released_now = [p for p in this_release if p != "(release)"]
+                    _end_release(flow)
+                    blocked_here = {"needs": OTHER_FILE, "files": released_now, "what": ""}
+                elif before.stop is not None and before.stop.blocked:
+                    blocked_here = before.stop.blocked
+                attempt_released = ()
                 asked = heal.dirty_stop(dirty)
                 event = Event("stage_failed", stage=action.stage, stop_cls=asked.cls, reason=asked.reason,
-                              tried=tuple(asked.tried))
+                              tried=tuple(asked.tried),
+                              blocked=dict(blocked_here) if blocked_here is not None else None)
                 continue
-            flow.set_data("commit_hold", {})
             flow.event("stage_start", stage=action.stage)
             flow.set_data("card_release", {})
             attempt_released = this_release

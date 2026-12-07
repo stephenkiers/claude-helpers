@@ -141,7 +141,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--path", dest="paths", action="append", default=[], metavar="P",
                    help="with --release: a spec file to release (repeatable; default: the blocked files)")
     p.add_argument("--commit", action="store_true",
-                   help="commit the uncommitted changes in the worktree, then resume")
+                   help="commit the uncommitted changes in the worktree, then resume. At the merge stage this "
+                        "re-ships the commit, and the merge gate asks again")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)

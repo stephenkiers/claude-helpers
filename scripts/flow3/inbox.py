@@ -186,8 +186,7 @@ def render(data: Dict[str, Any]) -> str:
         out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
         if s.get("stale"):
-            out.append("    note: the branch has new commits since this stop, so the evidence may describe an "
-                       "earlier state")
+            out.append("    note: %s" % record.STALE_NOTE)
         out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")

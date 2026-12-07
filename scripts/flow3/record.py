@@ -8,7 +8,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts.flow3 import consensus, gitops
 from scripts.flow3.state import FlowDir
@@ -180,13 +180,29 @@ def head_moved_since(flow: FlowDir, since: Optional[datetime]) -> bool:
 
 
 def uncommitted(worktree: str) -> List[str]:
-    """The uncommitted paths in a worktree; empty when there is none or git cannot say."""
+    """The uncommitted paths in a worktree; empty when there is none or git cannot say.
+    Intentionally empty when `git status` fails: callers that would revert or reset files still go through
+    heal.require_clean, which does raise, so a git error never lets a revert past a dirty tree."""
     if not worktree or not Path(worktree).is_dir():
         return []
     try:
         return gitops.changed_files(Path(worktree))
     except (gitops.GitError, OSError):
         return []
+
+
+def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
+    """The subset of `files` that is protected: the flow's spec tests and the repo's flow.yaml
+    `protected_paths`. Never raises: when flow.yaml cannot be read, only the spec tests are matched."""
+    patterns: List[str] = []
+    try:
+        patterns = [str(p) for p in flow.get("protected") or []]
+        # Lazy import: repoconfig is not needed by the rest of this module.
+        from scripts.flow3 import repoconfig
+        patterns += list(repoconfig.load(Path(str(flow.get("repo_root")))).protected_paths)
+    except Exception:
+        pass  # fall back to whatever could be determined
+    return [f for f in files if gitops.match_any(str(f), patterns)]
 
 
 def stop_screen(flow: FlowDir) -> str:
@@ -202,6 +218,7 @@ def stop_screen(flow: FlowDir) -> str:
     worktree = str(stop.get("worktree") or "")
     if worktree:
         extra += f"Worktree:  {worktree}\n"
+    dirty = uncommitted(str(flow.get("worktree") or ""))
     blocked = stop.get("blocked")
     if isinstance(blocked, dict):
         needs = str(blocked.get("needs") or "")
@@ -210,10 +227,13 @@ def stop_screen(flow: FlowDir) -> str:
         extra += f"Blocked:   needs {needs}" + (f": {what}" if what else "") + "\n"
         extra += f"Files:     {', '.join(files) if files else 'none found'}\n"
         if needs == "other_file" and files and stop.get("stage") == "implement":
-            extra += f"Release:   {stop.get('resume_command', '')} --release\n"
-    dirty = uncommitted(str(flow.get("worktree") or ""))
+            # A dirty tree needs the commit too, or the release command stops again to ask about it.
+            commit_flag = " --commit" if dirty else ""
+            extra += f"Release:   {stop.get('resume_command', '')} --release{commit_flag}\n"
     if dirty:
-        extra += "Uncommitted (commit these?):\n" + "".join(f"  {f}\n" for f in dirty)
+        protected = set(protected_dirty(flow, dirty))
+        extra += "Uncommitted (commit these?):\n" + "".join(
+            f"  {f}{' (protected)' if f in protected else ''}\n" for f in dirty)
         extra += f"Commit:    {stop.get('resume_command', '')} --commit\n"
     stopped_at = next((str(r["ts"]) for r in reversed(flow.events()) if r.get("kind") == "stop" and r.get("ts")), "")
     if head_moved_since(flow, parse_ts(stopped_at)):
