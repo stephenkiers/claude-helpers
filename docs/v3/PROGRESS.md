@@ -174,6 +174,7 @@ If this session restarts: read this file first, then continue from the first uni
     there is no install; `shell` stops as `environment` naming the command; `human` stops as `human`.
     Every stop quotes the worker's reason. In the fix stage a blocked fix does not stop the flow: the
     finding stays open and reaches the merge gate, because the other fixes are still worth landing.
+    *Amended by #699: `shell` now stops as `implement` — the plan or task asked for a run; the fix is to re-plan or re-scope the step.*
 41. **Only a question a person alone can answer becomes a card (#570).** The resolver now returns
     `who` (`human` or `driver`) and, for `driver`, a kind: ownership, ordering, tooling or fact.
     Ownership and ordering are settled by a fixed rule (the worker stays inside its unit and describes
