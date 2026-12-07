@@ -1221,11 +1221,11 @@ def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Map
                         rb["failed"][name] = ABSENT_NO_POSITIONS
                 _save(flow, cur, "rebutting")
 
-    for name, exc in stopped:
+    for name, stop_err in stopped:
         record.journal(flow, "Review rebuttal round %d: %s's call stopped (%s, attempt %d)%s."
-                       % (n, name, exc.cls, attempts.get(name, 0),
+                       % (n, name, stop_err.cls, attempts.get(name, 0),
                           "; marked absent" if name in rb["failed"] else "; will retry on resume"))
-    retry = [exc for name, exc in stopped if name not in rb["failed"]]
+    retry = [stop_err for name, stop_err in stopped if name not in rb["failed"]]
     if retry:
         raise retry[0]
 
