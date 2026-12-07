@@ -698,10 +698,11 @@ h.test_result("716-23 --release is refused on a limit stop and on a human blocke
 # 24. an other_file stop with no files and no --path
 _c24 = _repo716("f716-24")
 _fl24 = _start716("f716-24", 25, _c24, _blocked716("the fixer needs a product decision"))
-_rc24, _err24 = _resume716(["resume", "f716-24", "25", "--release"], _c24, [], _done716)
-h.test_result("716-24 --release on an other_file stop with no blocked files is refused",
-              _rc24 == 1 and "resume refused: --release found no files to release on this stop" in _err24
-              and _released_none716(_fl24), "rc=%s err=%r" % (_rc24, _err24))
+_calls24 = []
+_rc24, _err24 = _resume716(["resume", "f716-24", "25", "--release"], _c24, _calls24, _done716)
+h.test_result("716-24 --release on an other_file stop with no blocked files is a plain resume that releases nothing",
+              _rc24 == 0 and "implement" in _calls24 and _released_none716(_fl24),
+              "rc=%s err=%r calls=%r" % (_rc24, _err24, _calls24))
 
 # 25. --path without --release
 _c25 = _repo716("f716-25")
@@ -727,7 +728,7 @@ _seen27 = {}
 
 def _impl27(c):
     _seen27["protected"] = list(_work716.protected_paths(c))
-    _seen27["allowed"] = _work716.allowed_with_released(c, ["src/a.py"])
+    _seen27["allowed"] = _work716.allowed_with_released(c, ["src/a.py"], role="implementer")
     return _StageResult716("done")
 
 
@@ -745,8 +746,11 @@ for _label28, _impl28 in (
     _c28 = _repo716("f716-28-" + _label28)
     _fl28 = _start716("f716-28-" + _label28, 29, _c28, _blocked716("cannot edit tests/test_a.py"))
     _rc28, _err28 = _resume716(["resume", "f716-28-" + _label28, "29", "--release"], _c28, [], _impl28)
-    h.test_result("716-28 the release is cleared when the released attempt ends by %s" % _label28,
-                  _released_none716(_fl28), "rc=%s err=%r data=%r" % (_rc28, _err28, _fl28.data("fix_progress")))
+    # a park keeps the release (the human answers and the same attempt continues); every other end clears it
+    _ok28 = (not _released_none716(_fl28)) if _label28 == "park" else _released_none716(_fl28)
+    h.test_result("716-28 the release %s when the released attempt ends by %s"
+                  % ("persists" if _label28 == "park" else "is cleared", _label28),
+                  _ok28, "rc=%s err=%r data=%r" % (_rc28, _err28, _fl28.data("fix_progress")))
 
 # 29. a released attempt that stops again records the release on the new stop
 _c29 = _repo716("f716-29")
