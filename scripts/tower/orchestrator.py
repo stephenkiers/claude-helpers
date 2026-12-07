@@ -56,7 +56,7 @@ LAUNCH_GRACE_SECS = 300
 # In live mode, record any flow dir that has no registry row every this many ticks (about 1 min at a
 # 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
 BACKFILL_EVERY_TICKS = 12
-GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "reply", "answer_option", "merge")
+GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge")
 log = logging.getLogger("tower")
 
 
@@ -419,6 +419,8 @@ class Orchestrator:
                     out = self._gw(self.gateway.commit_resume, repo, issue, priority=prio)
                 elif kind == "release_resume":
                     out = self._gw(self.gateway.release_resume, repo, issue, priority=prio)
+                elif kind == "commit_release_resume":
+                    out = self._gw(self.gateway.commit_release_resume, repo, issue, priority=prio)
                 elif kind == "answer_option":
                     out = self._gw(self.gateway.answer_option, repo, issue, p["card"], p["option"], priority=prio)
                 else:

@@ -191,6 +191,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         stage={entry.stage}
         blocked={entry.blocked ?? null}
         dirty={entry.dirty}
+        dirtyProtected={entry.dirty_protected}
         disabled={disabled}
       />
     </div>

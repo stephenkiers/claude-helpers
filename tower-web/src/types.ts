@@ -7,6 +7,7 @@ export type CommandKind =
   | "resume"
   | "release_resume"
   | "commit_resume"
+  | "commit_release_resume"
   | "add"
   | "set_priority"
   | "pause"
@@ -110,6 +111,8 @@ export interface NeedsEntry {
   worktree?: string | null;
   /** Uncommitted files in a stopped ticket's worktree. */
   dirty?: string[] | null;
+  /** The subset of `dirty` that is protected (marked in the commit prompt, not blocked). */
+  dirty_protected?: string[] | null;
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;
@@ -200,6 +203,7 @@ export interface CommandPayloads {
   resume: { issue: number };
   release_resume: { issue: number };
   commit_resume: { issue: number };
+  commit_release_resume: { issue: number };
   add: {
     issue: number;
     title: string;
@@ -501,6 +505,7 @@ export interface FlowDetail {
     blocked?: StopBlocked | null;
     worktree?: string | null;
     dirty?: string[] | null;
+    dirty_protected?: string[] | null;
   } | null;
   open_questions: {
     id: string;

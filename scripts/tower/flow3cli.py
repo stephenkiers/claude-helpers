@@ -85,6 +85,10 @@ class Gateway:
         return self._go(["resume", repo, str(issue), "--release", "--detach"],
                         env_extra=self._prio(priority))
 
+    def commit_release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+        return self._go(["resume", repo, str(issue), "--commit", "--release", "--detach"],
+                        env_extra=self._prio(priority))
+
     def reply(self, repo: str, issue: int, text: str, priority: Optional[str] = None) -> Dict[str, Any]:
         stdin = ("#%d:\n" % issue).encode() + text.encode("utf-8")
         return self._go(["reply", "--repo", repo], stdin_bytes=stdin, env_extra=self._prio(priority),
