@@ -3038,7 +3038,7 @@ Final summary's Final check line.
   python3 "$HOME/.claude/scripts/optimistic-check.py" status --scratch "<SCRATCH_PATH>"
   ```
   If that `status` prints `passed` or `failed`, the runner wrote its result between accept and the mark. Such a file
-  is older than the mark, so wait-files would call it `stale` and sleep a whole slice. Skip Block B and run accept
+  is older than the mark, so wait-files would call it `stale` and wait out a whole slice. Skip Block B and run accept
   again, then branch on its verdict. Otherwise go to Block B.
 
   **Block B (repeat):** one 300-second slice per call. The wait anchors on the mark, so it takes no `--since`. Before
