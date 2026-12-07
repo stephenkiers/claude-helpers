@@ -896,7 +896,8 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
         return new_run, True
     tried.append("re-ran the check after the install")
     # A red that names failing tests is a test red, even when its output mentions a missing tool: the install worked.
-    if classify_check(new_run, None).cls == "environment" and not _failing_tests(_read_output(new_run)):
+    # A timeout is never a test red, whatever its log holds.
+    if classify_check(new_run, None).cls == "environment" and (new_run.timed_out or not _failing_tests(_read_output(new_run))):
         raise _stop_check(ctx, "environment", new_run, "the check still fails the same way after install", tried)
     return new_run, True
 
