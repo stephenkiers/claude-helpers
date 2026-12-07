@@ -435,6 +435,26 @@ def main() -> None:
         help="Main worktree path (command and timeout sources; default: none)"
     )
 
+    checks_freshen_parser = checks_subparsers.add_parser(
+        "freshen",
+        help="Bring a stale branch up to its base before checks (prints JSON; FRESHEN line on stderr)"
+    )
+    checks_freshen_parser.add_argument(
+        "--worktree",
+        default=".",
+        help="Worktree directory (default: cwd)"
+    )
+    checks_freshen_parser.add_argument(
+        "--rebase-pushed",
+        action="store_true",
+        help="Allow rebasing a stale pushed branch (requires force-with-lease publish)"
+    )
+    checks_freshen_parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Interactive run: a stale pushed branch is reported as needs_human"
+    )
+
     deps_parser = subparsers.add_parser("deps", help="Dependency install precondition")
     deps_subparsers = deps_parser.add_subparsers(dest="deps_action")
 
@@ -989,6 +1009,16 @@ def main() -> None:
                 requested = parse_mode(args.mode) if isinstance(args.mode, str) else None
                 print(json.dumps(checks.validate_error_result(str(e), requested or "full")))
                 sys.exit(2)
+        elif args.checks_action == "freshen":
+            from . import freshen as freshen_mod
+            freshen_result = freshen_mod.freshen(
+                Path(args.worktree).resolve(),
+                rebase_pushed=args.rebase_pushed,
+                interactive=args.interactive,
+            )
+            print(json.dumps(freshen_result.to_dict()))
+            print(freshen_mod.freshen_line(freshen_result), file=sys.stderr)
+            sys.exit(freshen_result.exit_code)
         else:
             checks_parser.print_help()
             sys.exit(1)
