@@ -541,4 +541,16 @@ def t21():
 
 check("T21 steps dir resolving outside the flow dir is not read", t21)
 
+def t22():
+    # a symlinked .git must not move the main checkout, so flow3 branch matching still works
+    repo, c, _ = make_repo(1)
+    moved = tmpdir() / "repo.git"
+    os.rename(Path(repo) / ".git", moved)
+    os.symlink(moved, Path(repo) / ".git")
+    got = mod._main_checkout(str(repo))
+    return got == os.path.realpath(repo), repr(got)
+
+
+check("T22 symlinked .git keeps the main checkout", t22)
+
 h.summarize_and_exit()
