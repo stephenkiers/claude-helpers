@@ -278,7 +278,7 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
     fix_phrase = " %s" % fix if fix else ""
     full_reason = "the %s cannot finish from here: it needs %s%s.%s It said: \"%s\"" % (
         role, phrase, what_phrase, fix_phrase, said)
-    reason = _cap_text(full_reason)
+    reason = full_reason  # `said` and `what` are capped above; capping the whole would cut the worker's quote
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
     stop.needs, stop.what, stop.worker_reason = needs, what, said
