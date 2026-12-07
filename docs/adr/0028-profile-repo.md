@@ -1,0 +1,133 @@
+# ADR-0028: Profile repo — a private, per-user principles store
+
+**Status:** Accepted
+
+## Context
+
+Each person's working principles (the rules they want Claude to apply across projects) are personal
+data. They should follow the person from machine to machine, but they must not land in a public code
+repository, and they must not be scattered across machines by hand.
+
+This ADR records a dedicated **profile repo**: a git repository the user owns and keeps private, holding
+the principles store. The claude-helpers tooling reads it through local links and writes to it through a
+single gate. The design was agreed in planning for ticket #700 ("profile repo, private, per user
+principles"). Placeholder names are used throughout (`<owner>`, `<name>`, `<key>`, `<config_home>`).
+
+## Decision
+
+### 1. Layout v1
+
+The profile repo is a plain git repository with this layout:
+
+```
+principles.md              # personal principles (shared across all projects)
+projects/<owner>.<name>.md # one principles file per project, keyed by repo
+evidence/                  # the quotes behind each principle (one file per principle id)
+sources.yaml               # per-project source modes, one `key: mode` per line
+VERSION                    # layout version, content "1\n"
+```
+
+- `LAYOUT_VERSION` is `1`. `read_version` reads `VERSION`; a repo with an unknown version is refused.
+- `sources.yaml` holds one `key: include|principles-only|exclude` line per project key. It is the
+  record of the human's answer for each key (see §4).
+- Principle ids and source keys are validated before use (`validate_principle_id`, `validate_key`), so
+  they cannot escape the layout.
+
+### 2. Links into the local config
+
+Claude reads principles from fixed local paths. The profile repo feeds them through symbolic links:
+
+- Personal: `~/.claude/principles.md` → `<profile>/principles.md`.
+- Per project: `<config_home>/<key>.principles.md` → `<profile>/projects/<key>.md`.
+  `<config_home>` honours `FLOW3_CONFIG_HOME`.
+
+Rules:
+
+- **The in-repo file wins.** A link is only ever created where there is no real file. If a real file
+  already exists at the link path, the link is not made silently.
+- **The add path creates the project link.** Adding a project principle creates its link if it is
+  missing.
+- **Adopting existing real files.** `profile setup --adopt` (through `apply_links(..., adopt=True)`)
+  moves an existing real file into the profile repo and replaces it with a link. Without `--adopt`, a
+  real file or a foreign link in the way is an error that names `setup --adopt`.
+- Links are created atomically and non-destructively; a link that points elsewhere is reported, not
+  overwritten.
+
+`check_links` reports each link as `ok`, `missing`, `wrong-link`, `dangling` or `not-a-link`.
+
+### 3. The single write gate and its modes
+
+All writes to the profile repo go through one function, `add_principle`. Nothing else writes principle
+files or `sources.yaml`.
+
+Each project key has one of three modes:
+
+| Mode | Meaning |
+|---|---|
+| `include` | The principle is written, and its evidence (quotes, source session, date) is stored under `evidence/`. This is the default. |
+| `principles-only` | The principle is written; no quotes or evidence are stored. |
+| `exclude` | Nothing is written for this key. |
+
+Rules for mode resolution:
+
+- **Unset key.** When a key has no entry in `sources.yaml`, an interactive add asks once (`ask`); an empty
+  answer means `include`. The answer is recorded in `sources.yaml`, so it is never asked again.
+- **Unset key, no terminal or failed prompt.** If there is no terminal (`interactive=False`), or the
+  prompt raises or returns an invalid value, the add falls back to `principles-only` and records nothing.
+- **Invalid or unreadable key entry.** `source_mode` returns `exclude` for an entry that is invalid or
+  unreadable. Failing closed means no quotes leak from a damaged file.
+- **The `--key` default.** `profile mode` and `profile add` take `--key`; when it is omitted, the key is
+  `repoconfig.repo_key(<git toplevel of cwd>)`. Outside a git repo without `--key`, the command exits 1
+  with `needs --key outside a git repo`.
+
+Scope is `personal` or `project`. A project add checks the project link first and raises before writing
+if a real file is in the way.
+
+### 4. Commit and push are separate steps
+
+`add_principle` commits locally when it writes (`committed` in the result). Pushing is a separate command,
+`profile push`, and is never run as part of an add.
+
+Push fails closed. Before pushing, `remote_visibility` must return `private` for the resolved push URL of
+the remote. Anything else (`public`, `unknown`, `none`) refuses the push with a message starting
+`refusing to push:`; for a public repo the message says it `is public`. There is no override flag.
+
+### 5. GitHub only; other hosts by hand
+
+Visibility is checked with `gh repo view <owner>/<name> --json visibility`, using the `gh` on PATH, with a
+timeout (`GH_TIMEOUT_S = 20`). Only GitHub URLs are parsed. A non-GitHub remote gives `unknown` without
+calling `gh`, so the push is refused.
+
+Self-hosted and GitLab remotes are **not supported** for now. The user pushes those by hand until the
+gap becomes a real problem; this is to be revisited then. The refusal is the safe default, not a bug.
+
+### 6. Drift: `--check`
+
+`profile check` and `./install.sh --check` report profile drift as lines beginning:
+
+- `profile-missing:` — a link that should exist does not;
+- `profile-wrong-link:` — a link points somewhere other than the profile repo;
+- `profile-dangling:` — a link whose target is gone;
+- `profile-not-a-link:` — a real file sits where a link should be.
+
+Drift makes the check exit 1. With no profile configured (no `profile_repo` in
+`~/.claude/preferences.yaml`), no profile lines are added and the check is unchanged.
+
+The profile path is stored as `profile_repo: <abs path>` in `~/.claude/preferences.yaml`.
+
+### 7. Public-repo guard
+
+The profile repo must never be a public code repository, and the tooling must not treat it as one. The
+push gate in §4 is the enforcement point: the visibility check runs against the live remote on every
+push, so a repo made public after setup still cannot be pushed. Tests in
+`tests/test_profile_public_repo_guard.py` pin this behaviour.
+
+## Consequences
+
+- **Gains:** principles follow the user across machines, stay out of public repos, and every write is
+  one reviewable, committed step. Unset or damaged settings fail toward less data, not more.
+- **Costs:** the user must have a `gh`-authenticated GitHub account for pushes to work; other hosts need
+  a manual push. Links depend on local paths, so `install.sh --check` must be run after moving a machine.
+- **Limits:** modes are per project key, not per principle. The one-time mode prompt is recorded in
+  `sources.yaml`; changing a mode later goes through `profile mode`, not by editing the file by hand.
+- **Revisit:** GitLab and self-hosted remotes, once the manual push becomes a pain point.
