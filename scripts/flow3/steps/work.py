@@ -30,9 +30,16 @@ def protected_paths(ctx: Ctx) -> List[str]:
     """
     The repo's protected paths plus the spec tests recorded by the spec_tests stage, less any spec test
     the human released for the fix unit now running (`data.fix_progress.released`, set and cleared by
-    the fix stage). A path from the repo's flow.yaml is never released.
+    the fix stage). `.claude/flow.yaml` and the principles file are always protected and never released.
+    A path from the repo's flow.yaml is never released.
     """
-    out: List[str] = list(ctx.cfg.protected_paths)
+    out: List[str] = []
+    for always in (repoconfig.CONFIG_RELPATH, ctx.cfg.principles):
+        if always not in out:
+            out.append(always)
+    for path in ctx.cfg.protected_paths:
+        if path not in out:
+            out.append(path)
     released = set(released_paths(ctx.flow))
     for path in ctx.flow.get("protected") or []:
         if str(path) not in out and str(path) not in released:
