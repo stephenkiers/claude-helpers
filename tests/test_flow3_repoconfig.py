@@ -111,6 +111,9 @@ h.test_result("wrong type: commit_hooks", raises("check: {full: x}\ncommit_hooks
 h.test_result("wrong type: format", raises("check: {full: x}\nformat: [a]\n", "format"))
 h.test_result("wrong type: check.base", raises("check: {full: x, base: sometimes}\n", "check.base"))
 h.test_result("wrong type: timeout bool", raises("check: {full: x, timeout_secs: true}\n", "check.timeout_secs"))
+h.test_result("budget.hard_usd .nan is rejected", raises("check: {full: x}\nbudget: {hard_usd: .nan}\n", "budget.hard_usd"))
+h.test_result("budget.soft_usd .nan is rejected", raises("check: {full: x}\nbudget: {soft_usd: .nan}\n", "budget.soft_usd"))
+h.test_result("budget.hard_usd .inf is rejected", raises("check: {full: x}\nbudget: {hard_usd: .inf}\n", "budget.hard_usd"))
 
 # check.per_unit and check.confirm_red (#571)
 h.test_result("check.per_unit defaults off and check.confirm_red defaults on",

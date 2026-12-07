@@ -627,8 +627,8 @@ If this session restarts: read this file first, then continue from the first uni
     `questions.trust` → low; `questions.epic_answers` apply → suggest; `questions.confirm_plan` → true;
     `questions.consensus` → show; `comments.trust_org_members` → false; `budget.soft_usd` and `budget.hard_usd`
     capped at the defaults. Still open, filed as follow-ups: command keys and `protected_paths` still read from
-    the in-repo file; the doctor re-check on resume; config audit in the flow record; and the RepoConfig consensus
-    invariant.
+    the in-repo file (#729); the doctor re-check on resume (#741); config audit in the flow record (#734); and the
+    RepoConfig consensus invariant (#738).
 
 56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
     audits found one pattern: experts raised the right things and the plan buried them (questions settled

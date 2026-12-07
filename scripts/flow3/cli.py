@@ -361,9 +361,11 @@ def cmd_init(args: Any) -> int:
     if in_repo and not missing:
         ignored = repoconfig.clamp_in_repo(repoconfig.parse(text)).ignored
         if ignored:
-            print("NOTE: %s sets %s, which an in-repo flow.yaml cannot widen; they are ignored. Put them in %s "
-                  "(init without --in-repo)." % (target, ", ".join(key for key, _ in ignored),
-                                                 repoconfig.external_config_file(root)))
+            print("NOTE: %s sets %s, which an in-repo flow.yaml cannot widen; they are ignored. To use them, copy "
+                  "the whole %s to %s and edit it there. The outside file replaces the in-repo one entirely, and "
+                  "`init` writes a fresh file from detection that cannot set questions.consensus or "
+                  "comments.trust_org_members." % (target, ", ".join(key for key, _ in ignored),
+                                                   repoconfig.CONFIG_RELPATH, repoconfig.external_config_file(root)))
     print("Detected: %s" % detected)
     if missing:
         print("NOTE: no check command was found or given, so `check.full` is a comment. Set it "

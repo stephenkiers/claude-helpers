@@ -34,7 +34,7 @@ def protected_paths(ctx: Ctx) -> List[str]:
     A path from the repo's flow.yaml is never released.
     """
     out: List[str] = []
-    for always in (repoconfig.CONFIG_RELPATH, ctx.cfg.principles):
+    for always in repoconfig.always_protected(ctx.cfg):
         if always not in out:
             out.append(always)
     for path in ctx.cfg.protected_paths:

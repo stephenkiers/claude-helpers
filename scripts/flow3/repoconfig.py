@@ -10,6 +10,8 @@ whole: the two are never merged. So a repo needs nothing checked in or ignored t
 import dataclasses
 import hashlib
 import json
+import math
+import posixpath
 import re
 import shlex
 import shutil
@@ -50,7 +52,7 @@ TRUST_WIDENING: Dict[str, str] = {
     "hard_usd": "budget.hard_usd",
 }
 # Every other RepoConfig field (except source and ignored). The command keys and protected_paths are an open gap:
-# a repo's in-repo file can still set them, filed as a follow-up (#709 beyond-command-keys).
+# a repo's in-repo file can still set them, tracked in #729.
 NOT_WIDENING: Tuple[str, ...] = (
     "base", "provider", "install", "check_fast", "check_full", "check_timeout_secs", "check_base",
     "merge_method", "merge_command", "pre_merge", "post_merge", "protected_paths", "principles", "models",
@@ -276,8 +278,8 @@ def _string_list(d: Dict[str, Any], key: str, where: str) -> Tuple[str, ...]:
 
 
 def _number(value: Any, where: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        raise ConfigError("%s: expected a positive number" % where)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ConfigError("%s: expected a finite positive number" % where)
     return float(value)
 
 
@@ -427,6 +429,23 @@ def config_source(repo_root: Path) -> ConfigSource:
     return "external" if external_config_file(repo_root).is_file() else "in_repo"
 
 
+def always_protected(cfg: RepoConfig) -> List[str]:
+    """
+    Paths an agent may never edit, whatever the unit allows: the driver's own config, then the principles
+    file as written and, when it differs, in normalised repo-relative form (so `./docs/p.md` and `docs//p.md`
+    protect `docs/p.md`, the path git reports). An absolute path is left as written.
+    """
+    raw = cfg.principles
+    normal = posixpath.normpath(raw.replace("\\", "/"))
+    if normal.startswith("./"):
+        normal = normal[2:]
+    out: List[str] = []
+    for path in (CONFIG_RELPATH, raw, normal):
+        if path not in out:
+            out.append(path)
+    return out
+
+
 def config_file(repo_root: Path) -> Path:
     """The flow.yaml in force: the one outside the repo when it exists, else <repo_root>/.claude/flow.yaml."""
     return external_config_file(repo_root) if config_source(repo_root) == "external" else repo_root / CONFIG_RELPATH
@@ -467,24 +486,28 @@ def clamp_in_repo(cfg: RepoConfig) -> RepoConfig:
 
 def load(repo_root: Path) -> RepoConfig:
     """Read the flow.yaml in force (see config_file). Raises ConfigError when it is missing or invalid."""
-    path = config_file(repo_root)
+    # The source is decided once, so the file read and the clamp decision always agree.
+    source = config_source(repo_root)
+    path = external_config_file(repo_root) if source == "external" else repo_root / CONFIG_RELPATH
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         raise ConfigError("no flow.yaml at %s or %s (run `%s init`)"
                           % (external_config_file(repo_root), CONFIG_RELPATH, DRIVER))
     cfg = parse(text)
-    return clamp_in_repo(cfg) if config_source(repo_root) == "in_repo" else cfg
+    return clamp_in_repo(cfg) if source == "in_repo" else cfg
 
 
 def ignored_lines(cfg: RepoConfig, repo_root: Path) -> List[str]:
     """WARN lines for trust-widening keys an in-repo flow.yaml asked for and was not given. [] when none."""
     if not cfg.ignored:
         return []
+    outside = external_config_file(repo_root)
     lines = ["WARN in-repo config: %d trust-widening key(s) ignored; the config in force is the in-repo %s, "
-             "which cannot widen trust" % (len(cfg.ignored), CONFIG_RELPATH)]
+             "which cannot widen trust; to use them, copy the whole %s to %s and edit it there (that file "
+             "replaces the in-repo one entirely)" % (len(cfg.ignored), CONFIG_RELPATH, CONFIG_RELPATH, outside)]
     for key, value in cfg.ignored:
-        lines.append("WARN ignored %s: %s; put it in %s to use it" % (key, value, external_config_file(repo_root)))
+        lines.append("WARN ignored %s: %s; put it in %s to use it" % (key, value, outside))
     return lines
 
 
