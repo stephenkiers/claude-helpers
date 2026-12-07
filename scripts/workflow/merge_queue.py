@@ -2597,6 +2597,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     Subcommands:
       enqueue (default) [--no-claude] [--config PATH] -- queue a PR
       status -- show queue status
+      position --pr N -- show this PR's position in the merge line (read-only)
       reverify [SHA] -- clear base-failed record
       bootstrap [--yes] -- anchor base history
       resume [--pr N] -- resume a failed Claude hand-off
@@ -2618,6 +2619,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _cmd_enqueue(enqueue_argv)
     elif argv[0] == "status":
         return _cmd_status(argv[1:])
+    elif argv[0] == "position":
+        return _cmd_position(argv[1:])
     elif argv[0] == "reverify":
         return _cmd_reverify(argv[1:])
     elif argv[0] == "bootstrap":
@@ -2824,6 +2827,26 @@ def _gate_reuse_status_lines(state_dir: Path, since: Optional[datetime]) -> List
         f"unexpected: {_fmt_counts(seen_misses, _UNEXPECTED_MISSES)}"
     )
     return lines
+
+
+def _cmd_position(argv: List[str]) -> int:
+    """
+    Print this PR's merge-line position as one line. Read-only; exit 0 after a successful parse.
+    A missing or invalid --pr is an argparse usage error (non-zero).
+    """
+    parser = argparse.ArgumentParser(description="Show this PR's merge-line position")
+    parser.add_argument("--pr", type=int, required=True, help="PR number")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 1
+
+    try:
+        state_dir = get_state_dir()
+        print(merge_line.format_position(merge_line.line_position(state_dir, args.pr)))
+    except Exception as e:
+        print(f"merge line: queue position unavailable ({type(e).__name__}: {e})")
+    return 0
 
 
 def _cmd_status(argv: List[str]) -> int:
