@@ -372,8 +372,18 @@ def cmd_doctor(args: Any) -> int:
     report = repoconfig.doctor(_root(args), run_checks=bool(getattr(args, "checks", False)))
     for line in report.lines:
         print(line)
-    print("Doctor %s." % ("passed: `%s run <issue>` is allowed" % DRIVER if report.ok else "FAILED"))
+    ignored = sum(1 for line in report.lines if line.startswith("WARN ignored "))
+    if report.ok and ignored:
+        print("Doctor passed with %d trust-widening key(s) ignored from the in-repo config (see WARN above): `%s run "
+              "<issue>` is allowed" % (ignored, DRIVER))
+    else:
+        print("Doctor %s." % ("passed: `%s run <issue>` is allowed" % DRIVER if report.ok else "FAILED"))
     return 0 if report.ok else 1
+
+
+def _warn_ignored_config(root: Path) -> None:
+    for line in repoconfig.ignored_lines(repoconfig.load(root), root):
+        print(line, file=sys.stderr)
 
 
 def cmd_tests_command(args: Any) -> int:
@@ -462,6 +472,7 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
     root = _root(args)
     if not repoconfig.doctor_passed(root):
         raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first" % DRIVER)
+    _warn_ignored_config(root)
     title = _title_for(args, root)
     flow = FlowDir.create(_repo_of(args), args.issue, title, root)
     return _drive(flow, Event("resume") if args.detach else Event("start"), args.detach, stages, build_ctx)
@@ -787,6 +798,7 @@ def cmd_fleet(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
             if not repoconfig.doctor_passed(root):
                 raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first"
                                % DRIVER)
+            _warn_ignored_config(root)
             tickets = fleet_mod.parse_specs(args.spec)
             fid = fleet_mod.start(_repo_of(args), root, tickets, args.max, rules=list(args.rules))
             print("Fleet %s started: %d ticket(s), at most %d running at once%s.\nWatch: `%s fleet board %s --wait` "
