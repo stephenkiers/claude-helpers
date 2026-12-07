@@ -1,11 +1,16 @@
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 
-/** The evidence of a stop as text: a string as is, anything else as indented JSON. Never cut short. */
+/** Far past any real stop's evidence; a bound for a runaway string, not a display limit. */
+export const EVIDENCE_MAX_CHARS = 100_000;
+
+/** The evidence of a stop as text: a string as is, anything else as indented JSON; cut, with a note, only past EVIDENCE_MAX_CHARS. */
 export function evidenceText(evidence: unknown): string {
-  return typeof evidence === "string"
-    ? evidence
-    : JSON.stringify(evidence, null, 2);
+  const text =
+    typeof evidence === "string" ? evidence : JSON.stringify(evidence, null, 2);
+  return text.length > EVIDENCE_MAX_CHARS
+    ? `${text.slice(0, EVIDENCE_MAX_CHARS)}\n[truncated: ${text.length - EVIDENCE_MAX_CHARS} more characters]`
+    : text;
 }
 
 /** Where a stop's flow is shown in full. */

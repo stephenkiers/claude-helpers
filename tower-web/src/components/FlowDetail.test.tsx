@@ -274,7 +274,7 @@ test("a stopped flow shows the stop, its resume command and the heal", async () 
   );
 });
 
-test("a stopped flow has a Resume button that sends resume, and a running flow has none", async () => {
+test("a stopped flow has a Resume button that sends resume", async () => {
   current = detail({
     status: "stopped",
     stop: { cls: "conflict", reason: "check fails", resume_command: "x" },
