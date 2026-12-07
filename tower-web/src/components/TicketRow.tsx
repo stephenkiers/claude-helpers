@@ -6,6 +6,7 @@ import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
 import { Receipt } from "./Receipt";
+import { flowHref, ResumeButton, StopSummary } from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
 
 function useReplyFlow(entry: NeedsEntry) {
@@ -164,35 +165,23 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
 
 function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
-  const cmd = useCommand(entry.repo);
   return (
     <div className="space-y-2">
-      <p className="text-sm text-amber-800">
-        Stopped at {entry.stage.replace("_", " ")}
-        {entry.cls ? ` (${entry.cls})` : ""}: {entry.reason ?? "stopped"}
-      </p>
-      {entry.evidence ? (
-        <details className="text-xs text-slate-600">
-          <summary>Evidence</summary>
-          <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
-            {(typeof entry.evidence === "string"
-              ? entry.evidence
-              : JSON.stringify(entry.evidence, null, 2)
-            ).slice(0, 4000)}
-          </pre>
-        </details>
+      <StopSummary
+        stage={entry.stage}
+        cls={entry.cls}
+        reason={entry.reason}
+        evidence={entry.evidence}
+      />
+      {entry.flow ? (
+        <a
+          className="text-sm text-blue-700 underline"
+          href={flowHref(entry.repo, entry.flow)}
+        >
+          Open flow
+        </a>
       ) : null}
-      <button
-        type="button"
-        className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
-        disabled={disabled || cmd.busy || cmd.sent}
-        onClick={() =>
-          cmd.send({ kind: "resume", payload: { issue: entry.issue } })
-        }
-      >
-        Resume
-      </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <ResumeButton repo={entry.repo} issue={entry.issue} disabled={disabled} />
     </div>
   );
 }

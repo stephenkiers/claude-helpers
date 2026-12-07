@@ -4,6 +4,7 @@ import { getFlow, getFlowLog } from "../api";
 import { formatAgo, formatDuration, formatExact } from "../time";
 import type { FlowDetail as Detail, FlowCall, FlowCheck } from "../types";
 import { flowTestsLine, useCheckQueue } from "./CheckLineup";
+import { ResumeButton } from "./StopDetail";
 
 function Ago({ iso }: { iso: string | null | undefined }) {
   if (!iso) return null;
@@ -294,6 +295,7 @@ export function FlowDetail({
               <strong>{s.cls}</strong>: {s.reason} <Ago iso={s.ts} />
             </p>
           ))}
+          {stop ? <ResumeButton repo={d.repo || repo} issue={d.issue} /> : null}
           {stop?.resume_command ? (
             <p className="flex items-center gap-2">
               <code data-testid="resume-command">{stop.resume_command}</code>

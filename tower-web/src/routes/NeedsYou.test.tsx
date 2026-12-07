@@ -563,12 +563,21 @@ test("a stop shows its reason and a Resume button that sends resume", async () =
           cards: [],
           issue: 30,
           reason: "check failed twice",
+          cls: "check",
+          flow: "30-alpha-thirty-aaaa",
+          evidence: "x".repeat(5000),
         }),
       ]),
     ),
   );
   const t = within(screen.getByTestId("ticket-alpha-30"));
-  expect(t.getByText(/check failed twice/)).toBeInTheDocument();
+  expect(t.getByText(/\(check\): check failed twice/)).toBeInTheDocument();
+  expect(t.getByRole("link", { name: "Open flow" })).toHaveAttribute(
+    "href",
+    "/flow/alpha/30-alpha-thirty-aaaa",
+  );
+  // The evidence is shown whole, not cut at 4000 characters.
+  expect(t.getByText("x".repeat(5000))).toBeInTheDocument();
   await userEvent.click(t.getByRole("button", { name: "Resume" }));
   await waitFor(() => expect(commandsPosted()).toHaveLength(1));
   expect(commandsPosted()[0]).toEqual({
@@ -578,9 +587,20 @@ test("a stop shows its reason and a Resume button that sends resume", async () =
   });
 });
 
-test("every entry is a row, beyond the top tickets, and there is no counts block", () => {
+test("every entry is a row, beyond the top tickets, and there is no counts block", async () => {
   const top = [entry({ issue: 1 }), entry({ issue: 2 }), entry({ issue: 3 })];
-  const all = [...top, entry({ repo: "beta", issue: 4 }), entry({ issue: 5 })];
+  const stop = entry({
+    issue: 6,
+    kind: "stop",
+    cards: [],
+    reason: "late stop",
+  });
+  const all = [
+    ...top,
+    entry({ repo: "beta", issue: 4 }),
+    entry({ issue: 5 }),
+    stop,
+  ];
   render(
     ui(
       snap(top, {
@@ -598,6 +618,13 @@ test("every entry is a row, beyond the top tickets, and there is no counts block
     ).toBeInTheDocument();
   }
   expect(screen.queryByTestId("needs-rest")).toBeNull();
+  // A stop past the top tickets still has its Resume button.
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-6")));
+  expect(
+    within(screen.getByTestId("ticket-alpha-6")).getByRole("button", {
+      name: "Resume",
+    }),
+  ).toBeInTheDocument();
 });
 
 // The row's header toggle: the one button with aria-expanded and aria-controls.
