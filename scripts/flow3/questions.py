@@ -1462,6 +1462,10 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
         # Whether the card the human saw carried the "Panel agrees" marker: False for a held-out agreement, a split,
         # or a question the panel answered itself. Rows written before this field existed are anchored data.
         row["consensus_shown"] = bool(card["consensus_eval"].get("shown"))
+        # Added in #708. Rows written before it lack both fields: a missing `answered_in_group` reads as false,
+        # and before #708 a split always logged a null pick, so a missing `consensus_split` is not a split.
+        row["consensus_split"] = card["consensus_eval"].get("split")
+        row["answered_in_group"] = bool(answer.in_group)
     if answer.source == "consensus":
         row["voters"] = list(answer.consensus_experts)
     return row
@@ -1618,7 +1622,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
                                bool(_protected_named(ctx, o.question)), cid in repaired)
         if not ev.eligible:
             continue
-        card["consensus_eval"] = {"pick": ev.pick, "voters": list(ev.voters), "shown": False}
+        card["consensus_eval"] = {"pick": ev.pick, "voters": list(ev.voters), "shown": False, "split": ev.split}
         if ev.agreement is None:
             continue
         c = ev.agreement

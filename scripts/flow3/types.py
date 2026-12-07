@@ -337,6 +337,8 @@ class Answer:
     ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
     # the voters, when source == "consensus"
     consensus_experts: Tuple[str, ...] = ()
+    # True when the human answered through `approve-panel` (#708): the answer is still the human's.
+    in_group: bool = False
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
