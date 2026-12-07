@@ -753,6 +753,16 @@ python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage discover-and-
 
 source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo "ERROR: could not resolve claude-helpers scripts directory — run /setup-local to (re)install claude-helpers symlinks" >&2; exit 1; }
 
+# Literals from Steps 1 and 2b (substitute them; a new Bash call does not keep variables).
+# ISSUE_NUM is empty when there is no issue number.
+ISSUE_NUM="<ISSUE_NUM from 2b, or empty>"
+CURRENT_BRANCH="<CURRENT_BRANCH printed by Step 1>"
+MAIN_WORKTREE="<MAIN_WORKTREE printed by Step 1>"
+
+# Prints the exact command to close the flow3 record later. Never fails.
+# Used only on exits where the run really ends without step 2.5b.
+flow3_later() { [ -n "$ISSUE_NUM" ] || return 0; L_PR=$(cd "$MAIN_WORKTREE" && gh pr view "$CURRENT_BRANCH" --json number -q .number 2>/dev/null || true); echo "To close the flow3 record later: python3 -m scripts.flow3 merged-elsewhere $ISSUE_NUM --repo-root '$MAIN_WORKTREE' --branch '$CURRENT_BRANCH'${L_PR:+ --pr $L_PR}"; }
+
 # Discover ticket resources (run with --in-flow when FLOW_DIR is non-empty)
 IN_FLOW_ARG=""
 if [ -n "$FLOW_DIR" ]; then
@@ -855,6 +865,7 @@ else
   echo "No items to remove."
   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome interrupted 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command cleanup --outcome interrupted 2>/dev/null || true
+  # Step 2.5b still runs before the command stops (this is a normal end, not an abort).
   exit 0
 fi
 
@@ -864,6 +875,7 @@ if [ -z "$SELECTED_GROUPS" ]; then
   echo "No items selected. Exiting without removal."
   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome interrupted 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command cleanup --outcome interrupted 2>/dev/null || true
+  # Step 2.5b still runs before the command stops (this is a normal end, not an abort).
   exit 0
 fi
 
@@ -908,6 +920,7 @@ if [ $SIGNAL_CODE -ne 0 ]; then
   echo "ERROR: Failed to signal sessions"
   printf '%s\n' "$SIGNAL_RESULT"
   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome failure --failure-class other 2>/dev/null || true
+  flow3_later
   exit 1
 fi
 
@@ -985,6 +998,7 @@ if [ "$PR_SIGNAL_STATE" = "merged" ]; then
         echo "Abort: removed nothing"
         [ -n "${REPLAN_FILE:-}" ] && rm -f "$REPLAN_FILE"
         python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome interrupted 2>/dev/null || true
+        flow3_later
         exit 1
         ;;
       true)
@@ -993,6 +1007,7 @@ if [ "$PR_SIGNAL_STATE" = "merged" ]; then
           echo "ERROR: re-plan was not carried into re-entry; removed nothing"
           [ -n "${REPLAN_FILE:-}" ] && rm -f "$REPLAN_FILE"
           python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome failure --failure-class other 2>/dev/null || true
+          flow3_later
           exit 1
         fi
         APPLY_PLAN=$(cat "$REPLAN_FILE")
@@ -1003,6 +1018,7 @@ if [ "$PR_SIGNAL_STATE" = "merged" ]; then
           echo "ERROR: Invalid REPLAN_CONFIRM value: ${REPLAN_CONFIRM}"
           [ -n "${REPLAN_FILE:-}" ] && rm -f "$REPLAN_FILE"
           python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome failure --failure-class other 2>/dev/null || true
+          flow3_later
           exit 1
         fi
         APPLY_PLAN="$PLAN_JSON"
@@ -1036,6 +1052,7 @@ if [ "$PR_SIGNAL_STATE" = "merged" ]; then
           printf '%s\n' "$FRESH_PLAN"
           [ -n "${REPLAN_FILE:-}" ] && rm -f "$REPLAN_FILE"
           python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome failure --failure-class other 2>/dev/null || true
+          flow3_later
           exit 1
         fi
 
@@ -1078,12 +1095,15 @@ PY_DIFF
         # confirmed apply succeeds.
         printf '%s\n' "REPLAN_FILE=$REPLAN_FILE"
         printf '%s\n' "Confirm re-planned cleanup?"
+        # This is a pause, not an end. Do NOT run flow3 here (no flow3_later, no 2.5b). After re-entry
+        # with REPLAN_CONFIRM="true" and a successful apply, the run continues normally and step 2.5b runs.
         exit 0
       else
         echo "ERROR: Merged-path apply failed"
         printf '%s' "$APPLY_RESULT" | PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli cleanup render-validation -
         [ -n "${REPLAN_FILE:-}" ] && rm -f "$REPLAN_FILE"
         python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome failure --failure-class other 2>/dev/null || true
+        flow3_later
         exit 1
       fi
     fi
@@ -1143,6 +1163,7 @@ else
     echo "ERROR: Teardown-only path failed"
     printf '%s\n' "$FINAL_RESULT"
     python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome failure --failure-class other 2>/dev/null || true
+    flow3_later
     exit 1
   fi
 fi
@@ -1158,6 +1179,7 @@ RSS_GB=$(python3 -c "import sys; print(f'{int(sys.argv[1]) / (1024**3):.1f}')" "
 
 echo ""
 echo "=== Cleanup Complete ==="
+# Repeat the step 2.5b output (the flow3 line or lines) here, in the summary.
 echo "Disk freed: ~$BYTES_GB GB (filesystem delta, approximate)"
 echo "Memory freed: ~$RSS_GB GB RSS (approximate)"
 
@@ -1170,7 +1192,44 @@ python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-te
 python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage restack-children >/dev/null 2>&1 || true
 ```
 
+### 2.5b. Close the flow3 record
+
+Running `/cleanup` means the ticket's work is merged and its flow should be closed for tidiness.
+The driver checks this itself: it closes the flow only when the PR is merged, and when the PR is not
+merged it leaves the flow alone and says so. This step never fails `/cleanup`.
+
+Run this step whenever the 2.5 block ended successfully: the normal end, the two "nothing" exits
+(`No items to remove.` and `No items selected`), and a successful apply after a confirmed re-plan
+re-entry. It does **not** run at the stale-plan relay pause; it runs only after the re-entry completes.
+Repeat its output in the final `=== Cleanup Complete ===` summary.
+
+This is a new Bash call, so substitute the literals `MAIN_WORKTREE`, `CURRENT_BRANCH` and `ISSUE_NUM`
+(empty when there is no issue number) from Steps 1 and 2b:
+
+```bash
+ISSUE_NUM="<ISSUE_NUM or empty>"
+if [ -z "$ISSUE_NUM" ]; then exit 0; fi
+
+PR_NUM=$(cd "<MAIN_WORKTREE>" && gh pr view "<CURRENT_BRANCH>" --json number -q .number 2>/dev/null || true)
+
+source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo 'flow3 step skipped: helpers not found'; exit 0; }
+
+FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere <ISSUE_NUM> --repo-root "<MAIN_WORKTREE>" --branch "<CURRENT_BRANCH>" ${PR_NUM:+--pr "$PR_NUM"} --quiet 2>&1); FLOW3_CODE=$?
+if [ "$FLOW3_CODE" -ne 0 ] && [ "$FLOW3_CODE" -ne 3 ]; then
+  echo "flow3 step failed (exit $FLOW3_CODE); the flow was left as it was:"
+  printf '%s\n' "$FLOW3_OUT"
+elif [ -n "$FLOW3_OUT" ]; then
+  printf '%s\n' "$FLOW3_OUT"
+fi
+exit 0
+```
+
+Exit 0 means closed, already done, or no flow. Exit 3 means the flow was left in place (the PR is not
+merged, or the state is unknown); the output then gives the reason and the later command.
+
 ### 2.6. Detect Stacked Children & Sync/Restack
+
+In your final summary (the `=== Cleanup Complete ===` report), repeat the 2.5b output.
 
 **Only when `PR_STATE = "MERGED"`.** If the merged PR was the base of a stacked chain, detect
 child branches and restack them. When the `claude` binary is on PATH (the Skill harness is
@@ -1495,6 +1554,10 @@ python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command cleanup --o
 | Stacked children detected | Auto-execute restack via /stack-sync when the Skill harness is available and `STACK_SYNC_MANUAL` is unset; the fully-substituted restack runbook is always emitted (abort = deferral, not a dead end); on the emit-only path the user runs it manually |
 | No stacked children | Continue to worktree removal (unchanged flow) |
 | Worktree removal fails | Report error, suggest manual `git worktree remove --force` |
+| flow3 driver running (step 2.5b) | Leave the flow as it is and print the `merged-elsewhere` command to run later; cleanup still succeeds |
+| PR not merged or unknown (step 2.5b) | Report that the flow was left in place and why; cleanup still succeeds |
+| flow3 command errored (step 2.5b) | Report the `flow3 step failed` line with its output; cleanup still succeeds (never fails because of this step) |
+| Cleanup aborted or failed before 2.5b | Print the later command (with `--pr N` when gh finds the branch's PR); the flow is not closed |
 | **Shell stuck in deleted dir** | See recovery section below |
 
 ### Recovery: Shell Stuck in Deleted Directory
