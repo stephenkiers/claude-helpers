@@ -1919,19 +1919,24 @@ def render_md(batch: Dict[str, Any]) -> str:
     cards = [c for c in batch.get("cards") or [] if isinstance(c, dict)]
     lines = ["# Questions waiting for you at %s" % batch.get("stage", ""), "",
              "Reply in your own words, or one line per card as `<card id>: <option id>`.", ""]
-    if str(batch.get("preface") or "").strip():
-        lines += [str(batch["preface"]).rstrip(), "", "# The questions", ""]
-    group = set(panel_group(cards))
+    group_ids = panel_group(cards)
+    group = set(group_ids)
     if group:
         open_count = sum(1 for c in cards if c.get("status") == "open")
         lines += ["%d the panel agreed on, %d need you." % (len(group), open_count - len(group)), ""]
+    if str(batch.get("preface") or "").strip():
+        lines += [str(batch["preface"]).rstrip(), "", "# The questions", ""]
     if len(group) >= 2:
         lines += ["## The panel agreed on these", "",
-                  "Reply `%s` to approve all of these with the panel's pick, or `%s except <card id>` to leave one open."
+                  "Reply `%s` to take the panel's pick on all of them as your answer, `%s except <id> ...` to leave some open, or answer any card alone below."
                   % (GROUP_TOKEN, GROUP_TOKEN), ""]
-        for card in cards:
-            if str(card.get("id")) in group:
-                lines.append("- [%s] %s" % (card["id"], _pick_label(card, _pick_of(card))))
+        by_id = {str(c.get("id")): c for c in cards}
+        for gid in group_ids:
+            card = by_id[gid]
+            pick = _pick_of(card)
+            marker = consensus.marker(consensus.from_card(card["consensus"]))
+            lines.append("- [%s] %s: `%s` %s (%s)" % (gid, card.get("decision", ""), pick,
+                                                      _pick_label(card, pick), marker))
         lines.append("")
     risk_ids: Dict[str, List[str]] = {}
     for card in cards:
