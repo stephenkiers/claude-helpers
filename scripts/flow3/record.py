@@ -173,8 +173,13 @@ def stop_screen(flow: FlowDir) -> str:
         files = [f for f in blocked.get("files") or [] if isinstance(f, str)]
         extra += f"Blocked:   needs {needs}" + (f": {what}" if what else "") + "\n"
         extra += f"Files:     {', '.join(files) if files else 'none found'}\n"
-        if needs == "other_file" and files:
-            extra += f"Release:   {stop.get('resume_command', '')} --release\n"
+        released = {str(f) for f in stop.get("released") or []}
+        stage = str(stop.get("stage") or "")
+        if needs == "other_file" and files and stage == "implement":
+            if set(files) <= released:
+                extra += "Release:   already applied for these files; edit them in the worktree, then resume\n"
+            else:
+                extra += f"Release:   {stop.get('resume_command', '')} --release\n"
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"
