@@ -105,21 +105,28 @@ def t15_cached_current_with_flow():
 def t15_malformed_state():
     repo, home, f3 = make_repo(), tmpdir(), tmpdir()
     add_flow3(f3, repo, name="653-bad", state_text="{not json")
+    good = add_flow3(f3, repo, name="653-good")
     r = run_status(repo, home, f3)
     data = json.loads(r.stdout)
-    ok = r.returncode in (0, 1) and "Traceback" not in r.stderr and isinstance(data["flowReviews"], list)
+    flows = data.get("flowReviews")
+    ok = (r.returncode in (0, 1) and "Traceback" not in r.stderr and isinstance(flows, list)
+          and len(flows) == 1 and Path(flows[0].get("flowDir", "")) == good)
     return ok, repr((r.returncode, r.stdout, r.stderr))
 
 
 def prior_review_section():
     text = (REPO_ROOT / "commands" / "expert-review.md").read_text()
     start = text.index("**Prior-review fast-path:**")
-    return text[start:start + 12000]
+    end = text.find("\n## ", start)
+    return text[start:end if end != -1 else len(text)]
 
 
 def t16_command_doc():
     sec = prior_review_section()
-    return "flowReviews" in sec and ".banner[]" in sec, "flowReviews/.banner[] missing in prior-review section"
+    guard = (r'if \[ -z "\$\{FLOW_DIR:-\}" \]; then\s*\n\s*'
+             r"printf '%s' \"\$STATUS_JSON\" \| jq -r '\(\.flowReviews // \[\]\)\[\]\.banner\[\]'")
+    ok = re.search(guard, sec) is not None
+    return ok, "guarded banner jq call (if [ -z \"${FLOW_DIR:-}\" ] ... .flowReviews // [] ... .banner[]) missing in prior-review section"
 
 
 def t16_flow_reference_gate():
