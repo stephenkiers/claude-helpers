@@ -342,6 +342,12 @@ class FlowDir:
             pass
 
     def events(self) -> List[Dict[str, Any]]:
+        """Every event row in events.jsonl, oldest first; [] when the file does not exist.
+
+        Raises json.JSONDecodeError (a ValueError) on any malformed line, such as a half-written last
+        line after a crash, and UnicodeDecodeError on bytes that are not UTF-8. It does not skip bad
+        lines; callers that must survive a torn file (the inbox, `status`) catch it per flow.
+        """
         path = self.path / "events.jsonl"
         if not path.exists():
             return []

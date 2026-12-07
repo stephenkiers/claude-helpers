@@ -214,4 +214,55 @@ h.test_result("--repo-root narrows status the same way", rc == 0 and len(json.lo
 rc, out, err = call(["inbox"])
 h.test_result("all-repos inbox sees both", "MERGE GATES (4)" in out, out)
 
+# one unreadable flow must not hide the others
+bad = FlowDir.find(REPO, 1)
+good_before = {r["issue"]: r for r in inbox.collect(REPO)["flows"] if r["issue"] != 1}
+with open(str(bad.path / "events.jsonl"), "a") as fh:
+    fh.write('{"ts": "2026-01-01T00:00:00+00:00", "kind": "ca')  # a half-written last line
+data = inbox.collect(REPO)
+rows = {r["issue"]: r for r in data["flows"]}
+h.test_result("a corrupt events.jsonl marks that flow unreadable and lists it",
+              rows[1].get("unreadable") == "JSONDecodeError reading events.jsonl" and rows[1]["status"] == "unreadable",
+              str(rows.get(1)))
+h.test_result("every other flow is reported unchanged",
+              all(rows[i] == good_before[i] for i in good_before) and not any(
+                  r.get("unreadable") for i, r in rows.items() if i != 1))
+h.test_result("the unreadable flow contributes no question card", [q["issue"] for q in data["questions"]] == [])
+h.test_result("status text carries a one-line note",
+              "UNREADABLE: JSONDecodeError reading events.jsonl" in inbox.status_table(data))
+rc, out, err = call(["status", "--repo", REPO])
+h.test_result("status CLI still succeeds and shows the other flows", rc == 0 and "UNREADABLE" in out
+              and "%s/%s" % (REPO, flow_of(REPO, 5).name) in out, out)
+rc, out, err = call(["inbox", "--repo", REPO, "--json"])
+h.test_result("inbox --json succeeds with the marker",
+              rc == 0 and [r["issue"] for r in json.loads(out)["flows"] if r.get("unreadable")] == [1], out[:200])
+(bad.path / "state.json").write_text("{not json")
+rows = {r["issue"]: r for r in inbox.collect(REPO)["flows"]}
+h.test_result("a corrupt state.json is isolated too",
+              rows[1]["unreadable"].startswith("JSONDecodeError") and rows[5]["status"] == "merge_gate")
+
+# state.json alone, and the records behind an inbox item, are each isolated and named
+(flow_of(REPO, 2).path / "state.json").write_text("{not json")
+(flow_of(REPO, 4).path / "stop.json").write_text("{}")
+real_read_stop = record.read_stop
+
+
+def broken_read_stop(flow: FlowDir):
+    if flow.name == flow_of(REPO, 4).name:
+        raise ValueError("bad stop record")
+    return real_read_stop(flow)
+
+
+record.read_stop = broken_read_stop
+try:
+    data = inbox.collect(REPO)
+finally:
+    record.read_stop = real_read_stop
+rows = {r["issue"]: r for r in data["flows"]}
+h.test_result("a corrupt state.json alone is named",
+              rows[2].get("unreadable") == "JSONDecodeError reading state.json", str(rows.get(2)))
+h.test_result("a failure building the inbox item is isolated and not blamed on state.json",
+              rows[4].get("unreadable") == "ValueError reading its question, stop or ship records"
+              and 4 not in [s["issue"] for s in data["stops"]] and rows[5]["status"] == "merge_gate", str(rows.get(4)))
+
 h.summarize_and_exit()
