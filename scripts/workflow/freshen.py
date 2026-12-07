@@ -12,6 +12,7 @@ All decisions are made here in Python. Outcomes:
 
 A pushed branch that was rebased locally gets a per-worktree lease record so a later run can
 still publish it with `--force-with-lease=<branch>:<lease_sha>` instead of stranding it.
+The record is written before the rebase (rebased_head null) and rewritten after it succeeds.
 """
 
 import json
@@ -19,13 +20,15 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import git
 from . import merge
 
 
 LEASE_FILE_NAME = "shipit-freshen-lease.json"
+REBASE_MARKERS = ("rebase-merge", "rebase-apply")
+REBASE_TIMEOUT = 600
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,7 @@ def write_lease_record(
     worktree: Path,
     branch: str,
     lease_sha: str,
-    rebased_head: str,
+    rebased_head: Optional[str],
     base: str,
 ) -> None:
     """Atomically write {branch, lease_sha, rebased_head, base} to the lease record."""
@@ -101,11 +104,31 @@ def _remove_lease(worktree: Path) -> None:
         pass
 
 
+def _read_record_raw(worktree: Path, branch: str) -> Optional[dict]:
+    """The lease record for this branch as written, without validation and without deleting it."""
+    try:
+        path = lease_record_path(worktree)
+        if not path.exists():
+            return None
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if (
+        isinstance(record, dict)
+        and record.get("branch") == branch
+        and isinstance(record.get("lease_sha"), str)
+    ):
+        return record
+    return None
+
+
 def read_valid_lease(worktree: Path, branch: str, remote_sha: Optional[str]) -> Optional[dict]:
     """
     Return the lease record only while it still describes this branch: same branch, the remote
-    still sits at lease_sha, and lease_sha is not an ancestor of HEAD (i.e. the local rebase is
-    still in effect). Any other record is deleted. Missing or unreadable records return None.
+    still sits at lease_sha, lease_sha is not an ancestor of HEAD (the local rebase is still in
+    effect), and rebased_head (missing counts as invalid) is an ancestor of HEAD (HEAD still
+    descends from the rebased history). Any other record is deleted. Missing or unreadable
+    records return None.
     """
     try:
         path = lease_record_path(worktree)
@@ -118,12 +141,15 @@ def read_valid_lease(worktree: Path, branch: str, remote_sha: Optional[str]) -> 
         return None
 
     lease_sha = record.get("lease_sha")
+    rebased_head = record.get("rebased_head")
     valid = (
         record.get("branch") == branch
         and remote_sha is not None
         and isinstance(lease_sha, str)
         and remote_sha == lease_sha
         and not git.is_ancestor(lease_sha, "HEAD", cwd=Path(worktree))
+        and isinstance(rebased_head, str)
+        and git.is_ancestor(rebased_head, "HEAD", cwd=Path(worktree))
     )
     if valid:
         return record
@@ -135,8 +161,24 @@ def read_valid_lease(worktree: Path, branch: str, remote_sha: Optional[str]) -> 
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _skip(reason: str, base: Optional[str]) -> FreshenResult:
-    return FreshenResult("skipped", reason, base, None, None)
+def _skip(
+    reason: str,
+    base: Optional[str],
+    lease_branch: Optional[str] = None,
+    lease_sha: Optional[str] = None,
+) -> FreshenResult:
+    return FreshenResult("skipped", reason, base, lease_branch, lease_sha)
+
+
+def _carry(rec: Optional[dict], branch: str) -> Tuple[Optional[str], Optional[str]]:
+    """(lease_branch, lease_sha) to report for a known lease record, else (None, None)."""
+    if rec is None:
+        return None, None
+    return branch, rec["lease_sha"]
+
+
+def _err_text(e: BaseException) -> str:
+    return str(e) or type(e).__name__
 
 
 def _ls_remote_sha(worktree: Path, branch: str) -> Tuple[bool, Optional[str]]:
@@ -158,8 +200,91 @@ def _git_path_exists(worktree: Path, name: str) -> bool:
     return (Path(worktree) / out).exists()
 
 
-def _stash_count(worktree: Path) -> int:
-    return len(git.run_git_command(["stash", "list"], cwd=Path(worktree)).splitlines())
+def _stash_snapshot(worktree: Path) -> Dict[str, str]:
+    """{commit sha: reflog subject} for every stash entry. The stash stack is shared by worktrees."""
+    out = git.run_git_command(["stash", "list", "--format=%H %gs"], cwd=Path(worktree))
+    snap: Dict[str, str] = {}
+    for line in out.splitlines():
+        sha, _, subject = line.partition(" ")
+        if sha:
+            snap[sha] = subject
+    return snap
+
+
+def _new_autostash_entries(worktree: Path, before: Dict[str, str]) -> List[str]:
+    """Commit shas of autostash entries that were not in the snapshot taken before the rebase."""
+    after = _stash_snapshot(worktree)
+    return [sha for sha, subject in after.items() if sha not in before and "autostash" in subject]
+
+
+def _cached_stack_parent(worktree: Path) -> Tuple[bool, Optional[str]]:
+    """(is_stacked, parent) from .claude/github-cache.json. A missing cache means not stacked."""
+    path = Path(worktree) / ".claude" / "github-cache.json"
+    if not path.exists():
+        return False, None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    stack = data.get("stack") if isinstance(data, dict) else None
+    if not isinstance(stack, dict) or stack.get("isStacked") is not True:
+        return False, None
+    parent = stack.get("parentBranch")
+    return True, parent if isinstance(parent, str) and parent else "?"
+
+
+def _rebase_failed(
+    worktree: Path,
+    base: str,
+    branch: str,
+    pushed: bool,
+    remote_sha: Optional[str],
+    prior: Optional[dict],
+    stash_before: Dict[str, str],
+) -> FreshenResult:
+    """The rebase we started raised. Abort it, verify the abort, and restore the lease state."""
+    abort_err: Optional[str] = None
+    try:
+        git.run_git_command(["rebase", "--abort"], cwd=worktree)
+    except Exception as e:
+        abort_err = _err_text(e)
+
+    verified = abort_err is None
+    if verified:
+        try:
+            verified = (
+                not any(_git_path_exists(worktree, m) for m in REBASE_MARKERS)
+                and git.get_current_branch(cwd=worktree) == branch
+            )
+        except Exception:
+            verified = False
+
+    if verified:
+        if prior is not None:
+            # HEAD is back where it was before this run, so the earlier lease still holds.
+            write_lease_record(worktree, branch, prior["lease_sha"], prior["rebased_head"], base)
+            return _skip(
+                "rebase failed and was aborted; run /expert-rebase before merge",
+                base,
+                *_carry(prior, branch),
+            )
+        _remove_lease(worktree)
+        return _skip("rebase failed and was aborted; run /expert-rebase before merge", base)
+
+    try:
+        entries = _new_autostash_entries(worktree, stash_before)
+    except Exception:
+        entries = []
+    stash_note = f"; your changes are in autostash stash commit {entries[0]}" if entries else ""
+    detail = f" ({abort_err})" if abort_err else ""
+    reason = (
+        f"rebase failed and abort did not complete; finish or abort the rebase by hand{detail}"
+        f"{stash_note}"
+    )
+    return FreshenResult(
+        "stop",
+        reason,
+        base,
+        branch if pushed else None,
+        remote_sha if pushed else None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -172,10 +297,24 @@ def freshen(
     rebase_pushed: bool = False,
     interactive: bool = False,
 ) -> FreshenResult:
-    state: Dict[str, Optional[str]] = {"base": None}
+    state: Dict[str, Any] = {
+        "base": None,
+        "rebase_started": False,
+        "lease_branch": None,
+        "lease_sha": None,
+    }
     try:
         return _freshen(Path(worktree), rebase_pushed, interactive, state)
     except Exception as e:
+        if state["rebase_started"]:
+            # HEAD may already be rewritten; a skip would promise an untouched tree.
+            return FreshenResult(
+                "stop",
+                f"internal error after rebase: {_err_text(e)}",
+                state["base"],
+                state["lease_branch"],
+                state["lease_sha"],
+            )
         return _skip(f"internal error: {type(e).__name__}", state["base"])
 
 
@@ -183,7 +322,7 @@ def _freshen(
     worktree: Path,
     rebase_pushed: bool,
     interactive: bool,
-    state: Dict[str, Optional[str]],
+    state: Dict[str, Any],
 ) -> FreshenResult:
     # (a) base branch
     try:
@@ -213,7 +352,10 @@ def _freshen(
     if git.is_ancestor(f"origin/{base}", "HEAD", cwd=worktree):
         lease: Optional[dict] = None
         if lease_record_path(worktree).exists():
-            _ok, remote_sha = _ls_remote_sha(worktree, branch)
+            ok, remote_sha = _ls_remote_sha(worktree, branch)
+            if not ok:
+                # Unknown remote state: keep the record on disk and report the skip.
+                return _skip("ls-remote failed", base, *_carry(_read_record_raw(worktree, branch), branch))
             lease = read_valid_lease(worktree, branch, remote_sha)
         reason = f"up to date with origin/{base}"
         if lease is not None:
@@ -221,24 +363,32 @@ def _freshen(
             return FreshenResult("fresh", reason, base, branch, lease["lease_sha"])
         return FreshenResult("fresh", reason, base, None, None)
 
-    # (f) stacked branch (ancestry-only, ported from shipit.md step 3)
-    listing = git.run_git_command(["worktree", "list", "--porcelain"], cwd=worktree)
-    prefix = "branch refs/heads/"
-    for line in listing.splitlines():
-        if not line.startswith(prefix):
-            continue
-        other = line[len(prefix):]
-        if other in (base, branch):
+    # (f) stacked branch (ancestry-only, ported from shipit.md step 3). Scans every local branch,
+    # not only the ones checked out in a worktree.
+    names = git.run_git_command(
+        ["for-each-ref", "--format=%(refname:short)", "refs/heads"], cwd=worktree
+    )
+    for other in names.splitlines():
+        other = other.strip()
+        if not other or other in (base, branch):
             continue
         if git.is_ancestor(other, "HEAD", cwd=worktree) and not git.is_ancestor(
             other, f"origin/{base}", cwd=worktree
         ):
             return _skip(f"stacked on {other}; use /stack-sync", base)
 
+    # (f2) the stack cache says this branch is stacked (fail closed on an unreadable cache)
+    try:
+        is_stacked, parent = _cached_stack_parent(worktree)
+    except Exception:
+        return _skip("internal error: stack cache unreadable", base)
+    if is_stacked:
+        return _skip(f"stacked on {parent}; use /stack-sync", base)
+
     # (g) pushed state
     ok, remote_sha = _ls_remote_sha(worktree, branch)
     if not ok:
-        return _skip("ls-remote failed", base)
+        return _skip("ls-remote failed", base, *_carry(_read_record_raw(worktree, branch), branch))
 
     pushed = False
     rec: Optional[dict] = None
@@ -259,38 +409,62 @@ def _freshen(
             reason += "; ask the user"
         if rec is not None:
             reason += f"; already rebased locally once, remote still at {rec['lease_sha']}"
-        return FreshenResult("needs_human", reason, base, branch, None)
+        return FreshenResult("needs_human", reason, base, branch, rec["lease_sha"] if rec else None)
 
     # (i) rebase
-    stash_before = _stash_count(worktree)
+    for marker in REBASE_MARKERS:
+        if _git_path_exists(worktree, marker):  # re-check right before we start our own rebase
+            return _skip("rebase or merge in progress", base)
+
+    stash_before = _stash_snapshot(worktree)
+    if pushed and remote_sha is not None:
+        # Record the remote sha before history changes. rebased_head is null until the rebase
+        # succeeds, so an interrupted run never looks like a finished rebase.
+        write_lease_record(worktree, branch, remote_sha, None, base)
+
+    state["rebase_started"] = True
+    if pushed:
+        state["lease_branch"] = branch
+        state["lease_sha"] = remote_sha
     try:
-        git.run_git_command(["rebase", "--autostash", f"origin/{base}"], cwd=worktree)
+        git.run_git_command(
+            ["rebase", "--autostash", f"origin/{base}"], cwd=worktree, timeout=REBASE_TIMEOUT
+        )
     except Exception:
-        try:
-            git.run_git_command(["rebase", "--abort"], cwd=worktree)
-        except Exception:
-            pass
-        return _skip("rebase failed and was aborted; run /expert-rebase before merge", base)
+        return _rebase_failed(worktree, base, branch, pushed, remote_sha, rec, stash_before)
 
-    unmerged = git.run_git_command(["ls-files", "-u"], cwd=worktree).strip()
-    stash_after = _stash_count(worktree)
-    new_head = git.get_head_sha(worktree)
+    # Post-rebase: HEAD has been rewritten, so nothing here may report a plain skip.
+    try:
+        unmerged = git.run_git_command(["ls-files", "-u"], cwd=worktree).strip()
+        new_autostash = _new_autostash_entries(worktree, stash_before)
+        new_head = git.get_head_sha(worktree)
 
-    if unmerged or stash_after > stash_before:
-        stash_entry = git.run_git_command(
-            ["stash", "list", "-1", "--format=%gd %H"], cwd=worktree
-        ).strip()
-        reason = f"autostash did not re-apply cleanly; your changes are in {stash_entry}"
+        if unmerged or new_autostash:
+            if new_autostash:
+                reason = (
+                    "autostash did not re-apply cleanly; your changes are in autostash "
+                    f"stash commit {new_autostash[0]}"
+                )
+            else:
+                reason = "autostash did not re-apply cleanly; no stash entry was found"
+            if pushed and remote_sha is not None:
+                write_lease_record(worktree, branch, remote_sha, new_head, base)
+                reason += f"; branch was rebased locally, remote still at {remote_sha}"
+                return FreshenResult("stop", reason, base, branch, remote_sha)
+            return FreshenResult("stop", reason, base, None, None)
+
         if pushed and remote_sha is not None:
             write_lease_record(worktree, branch, remote_sha, new_head, base)
-            reason += f"; branch was rebased locally, remote still at {remote_sha}"
-            return FreshenResult("stop", reason, base, branch, remote_sha)
-        return FreshenResult("stop", reason, base, None, None)
-
-    if pushed and remote_sha is not None:
-        write_lease_record(worktree, branch, remote_sha, new_head, base)
-        return FreshenResult("rebased", f"rebased onto origin/{base}", base, branch, remote_sha)
-    return FreshenResult("rebased", f"rebased onto origin/{base}", base, None, None)
+            return FreshenResult("rebased", f"rebased onto origin/{base}", base, branch, remote_sha)
+        return FreshenResult("rebased", f"rebased onto origin/{base}", base, None, None)
+    except Exception as e:
+        return FreshenResult(
+            "stop",
+            f"internal error after rebase: {_err_text(e)}",
+            base,
+            branch if pushed else None,
+            remote_sha if pushed else None,
+        )
 
 
 def freshen_line(result: FreshenResult) -> str:
