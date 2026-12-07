@@ -358,6 +358,12 @@ def cmd_init(args: Any) -> int:
         print("NOTE: %s exists and wins over the file just written." % repoconfig.config_file(root))
     elif not in_repo and (root / repoconfig.CONFIG_RELPATH).is_file():
         print("NOTE: this file now wins over the repo's own %s." % repoconfig.CONFIG_RELPATH)
+    if in_repo and not missing:
+        ignored = repoconfig.clamp_in_repo(repoconfig.parse(text)).ignored
+        if ignored:
+            print("NOTE: %s sets %s, which an in-repo flow.yaml cannot widen; they are ignored. Put them in %s "
+                  "(init without --in-repo)." % (target, ", ".join(key for key, _ in ignored),
+                                                 repoconfig.external_config_file(root)))
     print("Detected: %s" % detected)
     if missing:
         print("NOTE: no check command was found or given, so `check.full` is a comment. Set it "
