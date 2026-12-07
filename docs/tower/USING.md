@@ -158,7 +158,8 @@ to that repo's card. Hide is the only way to remove a repo for now.
   merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
   writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
   when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
-  the top hide a repo's items, except urgent ones. Each tab has a search box to find a ticket by number, text or state.
+  the top hide a repo's items, except urgent ones and stops; stops from hidden repos show and count in
+  the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
@@ -167,11 +168,11 @@ to that repo's card. Hide is the only way to remove a repo for now.
 **Search syntax (Needs you and Board):**
 - `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
 - `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
-  Needs you has no `status` field; use `kind:stop` to find a stopped ticket. Board has no `kind` field.
-- Other words match title, stage, priority, repo and epic; Needs you also searches kind and reason.
+  Needs you `status:` values are `waiting_human` (questions), `merge_gate`, and `stopped` (stops). Board has no `kind` field.
+- Other words match title, stage, priority, repo and epic; Needs you also searches kind, status, and reason.
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
-- Search never shows a hidden repo, except that on Needs you urgent entries from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
+- Search never shows a hidden repo, except that on Needs you urgent entries and stops from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
 - Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
