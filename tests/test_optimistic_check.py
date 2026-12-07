@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from unittest import mock
 
@@ -251,7 +252,8 @@ finally:
     leader.kill()
     leader.wait()
 h.test_result("kill_and_confirm: empty start time for a live leader sends no signal and returns False",
-              out_e is False and signalled == [], "ret=%r signalled=%r" % (out_e, signalled))
+              # Signal 0 only asks whether the group exists, so it is not counted.
+              out_e is False and all(sig == 0 for _, sig in signalled), "ret=%r signalled=%r" % (out_e, signalled))
 
 # ---- kill_and_confirm: an empty start time with the leader gone and members left is signalled ----
 leader = subprocess.Popen(["sh", "-c", "sleep 60 & exit 0"], start_new_session=True)
@@ -289,6 +291,8 @@ survivor_start = oc.check_queue._start_time(survivor.pid)
 killed_state = make_state(survivor.pid, survivor_start, state_dir / "wt", ticket)
 killed_state["status"] = "killed"
 write_state(state_dir, killed_state)
+# The survivor is our child, so reap it as it dies: an unreaped zombie still counts as a live group.
+threading.Thread(target=survivor.wait, daemon=True).start()
 try:
     code_cn, out_cn = capture(oc.contend, scratch, ticket, ["tests/test_serial.py"])
     survivor_gone = survivor.wait(timeout=10) is not None
