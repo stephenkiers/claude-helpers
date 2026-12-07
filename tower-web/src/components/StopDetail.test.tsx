@@ -77,6 +77,7 @@ test("StopActions offers I fixed it, resume when blocked, and plain Resume other
     <StopActions
       repo="alpha"
       issue={7}
+      stage="implement"
       blocked={{ needs: "other_file", what: "x", files: ["tests/test_a.py"] }}
       disabled={false}
     />,
@@ -86,7 +87,15 @@ test("StopActions offers I fixed it, resume when blocked, and plain Resume other
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
   unmount();
-  wrap(<StopActions repo="alpha" issue={7} blocked={null} disabled={false} />);
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      stage="implement"
+      blocked={null}
+      disabled={false}
+    />,
+  );
   expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
 });
 
@@ -95,6 +104,7 @@ test("Release spec files and resume shows only for other_file with files, and po
     <StopActions
       repo="alpha"
       issue={7}
+      stage="implement"
       blocked={{ needs: "other_file", what: "x", files: ["tests/test_a.py"] }}
       disabled={false}
     />,
@@ -116,6 +126,7 @@ test("Release spec files and resume shows only for other_file with files, and po
     <StopActions
       repo="alpha"
       issue={7}
+      stage="implement"
       blocked={{ needs: "human", what: "x", files: [] }}
       disabled={false}
     />,
@@ -171,4 +182,40 @@ test("a log_tail in the stop is shown directly with no request", () => {
     fetchMock.mock.calls.filter((c) => String(c[0]).startsWith("/api/flow-log"))
       .length,
   ).toBe(0);
+});
+
+test("StopActions offers release only for a stop at the implement stage", () => {
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      stage="fix"
+      blocked={{ needs: "other_file", what: "x", files: ["tests/test_a.py"] }}
+    />,
+  );
+  expect(
+    screen.getByRole("button", { name: "I fixed it, resume" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Release spec files and resume" }),
+  ).toBeNull();
+});
+
+test("StopActions asks to commit and lists the files when the worktree is dirty", () => {
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      stage="implement"
+      blocked={{ needs: "other_file", what: "x", files: ["tests/test_a.py"] }}
+      dirty={["src/hand_fix.py"]}
+    />,
+  );
+  expect(screen.getByTestId("stop-dirty-files").textContent).toContain(
+    "src/hand_fix.py",
+  );
+  expect(
+    screen.getByRole("button", { name: "Commit and resume" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Release|Resume$/ })).toBeNull();
 });

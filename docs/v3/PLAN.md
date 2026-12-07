@@ -156,7 +156,8 @@ covers a path in `protected_paths`, which stays protected:
   spec files for the one stage attempt that the resume starts. The flag is applied and cleared under the
   run lock, and it is cleared when that attempt ends (done, stop or error), but persists across a park
   so the blocked worker can resume with the file still released (stored in `fix_progress.resume_released`,
-  separate from the fix-stage release). Only the blocked unit or role may edit the released files (N1).
+  separate from the fix-stage release). The release ends at the next dirty stop (decision of 2026-12-07 below).
+  Only the blocked unit or role may edit the released files (N1).
 
 **Decision, 2026-12-07 (blocked-fixer recovery, #716).** A blocked `other_file` implement stop
 can be left in a loop: the human resumes without an edit, and the same fixer block recurs. So a resume
@@ -172,6 +173,14 @@ the release is one attempt, not a stored state. Item 4 (least-privilege scope) r
 unit or role may edit the released files, never other workers in the stage or the check fixer; this is tracked
 in the separate `fix_progress.resume_released_role` key so the fix-stage release (if any) is never confused
 with the resume release.
+
+**Decision, 2026-12-07 (release ends at a dirty stop; merge-gate re-ship; protected files marked).** A
+spec-file release (`resume --release`) ends at the next dirty stop: when the worktree is dirty between steps,
+the flow stops and asks, and the release does not carry into that stop. `--release` must be given again; it is
+accepted on that stop only where the stop is an implement-stage "other file" stop, the same rule as any release. A resume on a dirty worktree is refused until `--commit`. A `resume --commit`
+that creates a commit at the merge stage re-runs ship and returns to the merge gate, so the merge gate always
+judges the committed tree. A spec test whose author call stopped is re-authored on resume. Protected files
+are marked in the commit prompt, never blocked. Tower can commit and release together (`commit_release_resume`).
 
 Each automatic response is bounded as written and recorded in `events.jsonl` with what it did. A stop
 writes `stop.json` and prints one screen: what failed, the evidence file, what was already tried,

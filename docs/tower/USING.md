@@ -150,6 +150,12 @@ to that repo's card. Hide is the only way to remove a repo for now.
   The release button stays visible in that case too. If flow3 refuses the release (the files were already
   released for this stop and the tree is unchanged, or a file is protected), the refusal is shown in the
   Tower receipt; the server decides, not the button.
+  A worktree with uncommitted changes is refused by a plain resume until the changes are committed:
+  the stop shows **Commit and resume** (flow3 `resume --commit`). When the stop also qualifies for release,
+  the same prompt offers **Commit, release and resume**, which commits the changes and releases the named
+  spec files for one attempt; the button text names those files. A release ends at the next dirty stop, so
+  it must be asked for again there. Protected files in the dirty list are marked "(protected)"; they are
+  shown, never blocked.
 - **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
