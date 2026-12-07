@@ -126,8 +126,16 @@ board; the answer source is `consensus` and can be overruled with the same comma
 the repo's flow.yaml (the path `doctor` names) by hand and set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. An
 overrule is keyed on the flow and question id, so the panel never answers that question again in the flow; an
 overruled answer drops off the gate and the board. If the decision log cannot be read, the gate and the board say so,
-and the panel's agreements are shown, not applied. Note that a committed `.claude/flow.yaml` on a branch can opt that
-branch into `apply` when no outside config exists (#709).
+and the panel's agreements are shown, not applied. Trust-widening keys take effect only from the outside file
+`<config home>/<owner>.<name>.flow.yaml`. These keys are `questions.trust`, `questions.epic_answers`,
+`questions.confirm_plan`, `questions.consensus`, `comments.trust_org_members`, `budget.soft_usd` and
+`budget.hard_usd`. An in-repo `.claude/flow.yaml` (on a branch you check out, or one a ticket merged) is
+reset to the safe value for each of them: trust goes to `low`, `epic_answers` `apply` becomes `suggest`
+(`off` stays), `confirm_plan` is forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
+the budgets are capped at the defaults. `doctor`, `run` and `fleet start` print a `WARN` naming each key
+that was ignored. Move a key with `init` (without `--in-repo`) or by hand in the outside file. Agents can never
+edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
+written; that gap is open (#709 follow-up).
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to
