@@ -172,8 +172,9 @@ class _Stage:
         self._red_spec_files: Optional[List[str]] = None
         # A protected path is never a unit's to change, and never an "existing test edit": the spec
         # tests there are already written. Without this a plan that lists one sends a worker a unit
-        # that contradicts its own protected list.
-        guarded = work.protected_paths(ctx)
+        # that contradicts its own protected list. A released spec file reaches a worker only through
+        # `allowed_with_released` for its role, so the plan filter ignores releases (guarded_paths).
+        guarded = work.guarded_paths(ctx)
         for unit in self.plan.get("units") or []:
             if isinstance(unit, dict):
                 unit["files"] = [f for f in unit.get("files") or [] if not gitops.match_any(str(f), guarded)]

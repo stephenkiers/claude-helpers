@@ -50,6 +50,20 @@ def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     return out
 
 
+def guarded_paths(ctx: Ctx) -> List[str]:
+    """
+    The repo's protected paths plus every path in flow.yaml's `protected`, with nothing subtracted for
+    releases. Used to decide plan contents (which files a unit may name), not enforcement: a released
+    spec test reaches a worker only through `allowed_with_released` for its role, and `protected_paths`
+    is the list enforcement reads.
+    """
+    out: List[str] = list(ctx.cfg.protected_paths)
+    for path in ctx.flow.get("protected") or []:
+        if str(path) not in out:
+            out.append(str(path))
+    return out
+
+
 def released_paths(flow: FlowDir) -> List[str]:
     """The spec test files released now: the fix unit's release (`fix_progress.released`) and the one-attempt
     `resume --release` (`fix_progress.resume_released`), as a union. Owned here, so no other stage reads the
