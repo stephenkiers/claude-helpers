@@ -700,6 +700,31 @@ h.test_result("choosing fix here sends the answer back to the synthesis, and not
               res.kind == "done" and len(syn) == 1 and "beyond-b1" in syn[0]["prompt"]
               and not ctx.flow.data("plan").get("filed"), repr((res, len(syn))))
 
+# A finding the human answered is not asked again when the resumed synthesis re-lists it with the same id.
+def synth_relist():
+    out = synth_beyond()
+    lst = out["output"]["beyond_ticket"]
+    lst[0] = dict(lst[0], finding="WIDER-FINDING reworded on the re-list", reason="The human chose leave it")
+    lst.append({"id": "b2", "finding": "NEW-FINDING a second, different problem.", "where": "src/other.py",
+                "raised_by": ["Rachel"], "same_bug_sibling": False, "recommended": "leave_it", "reason": "REASON-B2",
+                "fix_cost": "COST-B2", "leave_risk": "RISK-B2"})
+    return out
+
+ctx = make_ctx()
+script([router()] + experts() + [synth_beyond()])
+plan.run(ctx)
+questions.apply_reply(ctx, "beyond-b1: leave")
+script([synth_relist(), AUDIT_PASS])
+res = plan.run(ctx)
+data = ctx.flow.data("plan")
+cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+h.test_result("a finding answered in round 1 and re-listed with the same id is not asked again; a new one is",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b2"]
+              and sorted(data["beyond"]) == ["b1", "b2", "s1"] and "b1-1" not in data["beyond"], repr((res, cards))[:600])
+h.test_result("the re-listed finding keeps its recorded answer and its original text",
+              data["beyond_out"]["b1"]["choice"] == "leave" and "reworded" not in data["beyond"]["b1"]["finding"],
+              repr(data.get("beyond_out")))
+
 ctx = make_ctx(trust="normal")
 script([router()] + experts() + [synth_asks_with_draft(q("d1", "detail", must_ask=True)), AUDIT_PASS])
 res = plan.run(ctx)
