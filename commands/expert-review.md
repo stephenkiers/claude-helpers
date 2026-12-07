@@ -202,7 +202,12 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
    python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage prior-review-shortcircuit >/dev/null 2>&1 || true
    set -euo pipefail
    # Query prior-review cache for this branch/commit; outputs JSON with reviewed/current/dirty/findings/etc.
-   STATUS_JSON=$(python3 "$HOME/.claude/scripts/expert-review-status.py" --json)
+   # The status script exits 1 unless the cache review is reviewed, current and clean (flow-only hits always exit 1),
+   # so its exit code must not abort the block; validate the payload instead.
+   STATUS_JSON=$(python3 "$HOME/.claude/scripts/expert-review-status.py" --json) || true
+   if ! printf '%s' "$STATUS_JSON" | jq -e 'has("reviewed")' >/dev/null 2>&1; then
+     STATUS_JSON='{"reviewed":false,"flowReviews":[]}'
+   fi
    REVIEWED=$(printf '%s' "$STATUS_JSON" | jq -r '.reviewed')
    FLOW_REVIEW_COUNT=$(printf '%s' "$STATUS_JSON" | jq -r '(.flowReviews // []) | length')
    ```
@@ -221,7 +226,7 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
      BRANCH=$(printf '%s' "$STATUS_JSON" | jq -r '.branch')
      REVIEWERS=$(printf '%s' "$STATUS_JSON" | jq -r '.reviewers | join(", ")')
      FINDINGS=$(printf '%s' "$STATUS_JSON" | jq -r '.findings')
-     REVIEWDIR=$(printf '%s' "$STATUS_JSON" | jq -r '.reviewDir')
+     REVIEWDIR=$(printf '%s' "$STATUS_JSON" | jq -r '.reviewDir // .flowReviews[0].reviewDir // .flowReviews[0].stepFile // empty')
      HASH=$(git rev-parse --short HEAD)
      FINDINGS_STR=$(printf '%s' "$FINDINGS" | jq -r 'to_entries | map("\(.value)\(.key|.[0:1]|ascii_upcase)") | join(" / ")')
      CURRENT_STR=$([ "$CURRENT" = "true" ] && echo " (current)" || echo " — HEAD is now $HASH")
@@ -229,7 +234,7 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
        echo "ℹ️  Already reviewed at commit $COMMIT$CURRENT_STR."
        echo "  Last run: $LASTRUN  ·  Reviewers: $REVIEWERS"
        echo "  Findings: $FINDINGS_STR"
-       echo "  Checkpoint: $REVIEWDIR"
+       [ -n "$REVIEWDIR" ] && echo "  Checkpoint: $REVIEWDIR"
      fi
      if [ -z "${FLOW_DIR:-}" ]; then
        printf '%s' "$STATUS_JSON" | jq -r '(.flowReviews // [])[].banner[]'
@@ -257,15 +262,17 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
      ```
 
      If `--force`/`-y` was NOT present, print the confirmation prompt and present it to the user via
-     `AskUserQuestion`, applying the Ask block from `prompts/flow-reference.md` (`context_path` = `$REVIEWDIR/claude-action-plan.md`,
-     or, when `REVIEWDIR` is null or empty (flow-only hit), the first flow record's reviewDir if non-null, else its stepFile:
-     `jq -r '.flowReviews[0].reviewDir // .flowReviews[0].stepFile'`;
+     `AskUserQuestion`, applying the Ask block from `prompts/flow-reference.md` (`context_path` = `$REVIEWDIR/claude-action-plan.md`
+     when `REVIEWDIR` is set. `REVIEWDIR` already falls back to the first flow record's reviewDir, else its stepFile
+     (`jq -r '.reviewDir // .flowReviews[0].reviewDir // .flowReviews[0].stepFile // empty'`), so on a flow-only hit it is
+     that path. When `REVIEWDIR` is empty, leave out `context_path` and the "never overwriting …" clause, and print no Checkpoint line;
      the open `prior-review-shortcircuit` stage is ended `--outcome interrupted` before the ask and
      re-opened on resume). The flow passes `--force`, so this site is normally skipped in a flow:
 
      ```
      Re-run anyway? (prior results are preserved — this run writes to a new timestamped dir, never overwriting $REVIEWDIR)
      ```
+     When `REVIEWDIR` is empty, drop the clause ", never overwriting $REVIEWDIR" and keep the rest of the prompt.
 
      If the user chooses "no", emit the telemetry markers and stop:
      ```bash
