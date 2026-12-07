@@ -652,7 +652,7 @@ def push(root: Path, remote: str = 'origin') -> str:
         raise ProfileRefused(
             f'refusing to push: {url} is public. Make it private, then push again.'
         )
-    if state != 'private':
+    if state != 'private' or url is None:
         raise ProfileRefused(f'refusing to push: cannot confirm {url} is private ({reason})')
 
     ahead = _git(root, ['rev-list', '--count', f'{remote}/{branch}..HEAD'])
