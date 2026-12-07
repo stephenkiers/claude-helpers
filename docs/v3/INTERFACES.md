@@ -316,7 +316,7 @@ def record_pass(repo: str, tree: str, command: str) -> None
 class GitError(Exception)
 def git(args: List[str], cwd: Path, check: bool = True) -> str
 def head_sha(cwd: Path) -> str
-def worktree_fingerprint(cwd: Path) -> str   # sha256 of HEAD, `git status --porcelain=v1 -z` and `git diff HEAD --binary`; no index or object writes; GitError; callers fail soft to ""
+def worktree_fingerprint(cwd: Path) -> str   # sha256 of HEAD, `git --no-optional-locks status --porcelain=v1 -z --untracked-files=all`, `git --no-optional-locks diff HEAD --binary`, and the bytes of each untracked file; no index or object writes (no `git add`, no temporary index) and no optional locks taken; GitError; callers fail soft to ""
 def tree_id(cwd: Path, ref: str = "HEAD") -> str
 def worktree_path_for(repo_root: Path, issue: int, slug: str) -> Path   # a sibling of repo_root
 def create_worktree(repo_root: Path, path: Path, branch: str, base_ref: str) -> None

@@ -336,7 +336,8 @@ Either edit the blocked file yourself and resume, or release the files for one a
     resume <repo> <issue> --release [--path=<file>]...
 
 `--release` releases the stop's blocked spec files (or only the `--path` files you name, each of which must be
-one of those). It is refused for a `protected_paths` file in `flow.yaml`, for a path outside the flow's spec
+one of those). `--release` is refused unless the flow is stopped at the implement stage with an `other_file`
+block. It is also refused for a `protected_paths` file in `flow.yaml`, for a path outside the flow's spec
 files or the stop's blocked files, for an absolute or `..` path, and for any stop other than `other_file`. The
 release lasts that one stage attempt and is cleared when it ends. `--path` needs `--release`.
 

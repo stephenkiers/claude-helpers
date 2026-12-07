@@ -122,14 +122,21 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
 
 
 def _end_release(flow: FlowDir) -> None:
-    work.set_released(flow, [], owner="resume")
-    flow.event("release", paths=[], ended=True)
-    record.journal(flow, "The one-attempt release ended with that stage attempt.")
+    """End the one-attempt release. Never raises: this runs in a `finally`, and an I/O error here must not
+    replace the stage's outcome or the exception already in flight. A release that could not be ended is
+    swept by the next run (`_sweep_leftover_release`)."""
+    try:
+        work.set_released(flow, [], owner="resume")
+        flow.event("release", paths=[], ended=True)
+        record.journal(flow, "The one-attempt release ended with that stage attempt.")
+    except Exception as exc:
+        print("flow3: could not end the one-attempt release (it is swept on the next run): %s" % exc,
+              file=sys.stderr)
 
 
 def _sweep_leftover_release(flow: FlowDir) -> None:
     """A release a killed process left behind. Only a resume-owned release is swept; a fix-owned one is not."""
-    if flow.data("fix_progress").get("released_by") == "resume":
+    if work.resume_release_active(flow):
         work.set_released(flow, [], owner="resume")
         flow.event("release", paths=[], swept=True)
         record.journal(flow, "Cleared a release left by an attempt that did not finish.")
@@ -236,11 +243,11 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         if action.kind == "run_stage":
             flow.event("stage_start", stage=action.stage)
             attempt_released = this_release
-            if this_release:
-                work.set_released(flow, list(this_release), owner="resume")
-                flow.event("release", paths=list(this_release), stage=action.stage)
-                record.journal(flow, "Released for one attempt: %s." % ", ".join(this_release))
             try:
+                if this_release:
+                    work.set_released(flow, list(this_release), owner="resume")
+                    flow.event("release", paths=list(this_release), stage=action.stage)
+                    record.journal(flow, "Released for one attempt: %s." % ", ".join(this_release))
                 event = _run_one(flow, action.stage, stages, build_ctx)
             finally:
                 if this_release:

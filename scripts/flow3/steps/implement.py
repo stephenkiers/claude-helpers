@@ -207,7 +207,7 @@ class _Stage:
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
             pre = gitops.head_sha(wt)
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
-            result = heal.write_call(ctx, spec, files, work.protected_paths(ctx),
+            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files), work.protected_paths(ctx),
                                      "flow3 #%d: edit existing tests" % ctx.issue,
                                      done_when=lambda: work.unit_files_touched(ctx, files, pre))
             if work.needs_answers(result):

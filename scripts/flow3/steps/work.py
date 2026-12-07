@@ -43,33 +43,56 @@ def protected_paths(ctx: Ctx) -> List[str]:
 
 
 def released_paths(flow: FlowDir) -> List[str]:
-    """The spec test files the human released for the fix unit now running. Owned here, so no other stage
-    reads the fix stage's record by its key."""
-    return [str(x) for x in (flow.data("fix_progress").get("released") or [])]
+    """The spec test files released now: the fix unit's release (`fix_progress.released`) and the one-attempt
+    `resume --release` (`fix_progress.resume_released`), as a union. Owned here, so no other stage reads the
+    fix stage's record by its key."""
+    progress = flow.data("fix_progress")
+    out: List[str] = []
+    for key in ("released", "resume_released"):
+        for x in progress.get(key) or []:
+            if str(x) not in out:
+                out.append(str(x))
+    return out
 
 
 def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix") -> None:
     """
     Record the released spec test files (an empty list ends the release). Two writers: the fix stage
     (owner "fix", the default, which persists across a park) and a `resume --release` attempt (owner
-    "resume", which lasts one stage attempt). The owner is stored as `fix_progress.released_by`.
+    "resume", which lasts one stage attempt). The fix release is stored as `fix_progress.released` with
+    `released_by` "fix"; the resume release is stored under its own key, `fix_progress.resume_released`, so
+    neither writer clobbers the other.
 
-    A resume-owned release that ends (`set_released(flow, [], owner="resume")`) removes the keys the
-    resume path added, and the whole `fix_progress` record when nothing else is left in it, so the fix
-    stage's fresh start is not skipped. A fix-owned release is never cleared by this path.
+    A resume-owned release that ends (`set_released(flow, [], owner="resume")`) removes only its own key,
+    and the whole `fix_progress` record when nothing else is left in it, so the fix stage's fresh start is
+    not skipped. A fix-owned release is never cleared by this path. A record a previous version wrote with
+    `released_by` "resume" is still ended by this path.
     """
     progress = dict(flow.data("fix_progress"))
     if not paths and owner == "resume":
-        if progress.get("released_by") != "resume":
+        if "resume_released" not in progress and progress.get("released_by") != "resume":
             return
-        progress.pop("released", None)
-        progress.pop("released_by", None)
+        progress.pop("resume_released", None)
+        if progress.get("released_by") == "resume":
+            # A record written before the separate key: its `released` list was the resume release.
+            progress.pop("released", None)
+            progress.pop("released_by", None)
         # An empty record reads as "no fix progress": the fix stage then starts fresh.
+        flow.set_data("fix_progress", progress)
+        return
+    if owner == "resume":
+        progress["resume_released"] = [str(p) for p in paths]
         flow.set_data("fix_progress", progress)
         return
     progress["released"] = [str(p) for p in paths]
     progress["released_by"] = owner
     flow.set_data("fix_progress", progress)
+
+
+def resume_release_active(flow: FlowDir) -> bool:
+    """True when a `resume --release` attempt left its release on the record (not yet ended or swept)."""
+    progress = flow.data("fix_progress")
+    return "resume_released" in progress or progress.get("released_by") == "resume"
 
 
 def allowed_with_released(ctx: Ctx, allowed: Sequence[str]) -> List[str]:

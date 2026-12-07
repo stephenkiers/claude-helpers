@@ -52,16 +52,19 @@ def tree_id(cwd: Path, ref: str = "HEAD") -> str:
 
 def worktree_fingerprint(cwd: Path) -> str:
     """
-    A hex sha256 over HEAD, the porcelain status, and the binary diff against HEAD. It changes when a
-    tracked file is edited, an untracked file appears, or HEAD moves. It writes no objects and uses no
-    temporary index. Raises GitError when git fails; callers fail soft to "".
+    A hex sha256 over HEAD, the porcelain status, the binary diff against HEAD, and the bytes of every
+    untracked file (so an edit to an untracked file changes it too). It changes when a tracked file is
+    edited, an untracked file appears or is edited, or HEAD moves. It writes no objects and no index (no
+    temporary index, no `git add`), and git runs with no optional locks, so it never takes the index lock
+    or refreshes the index. Raises GitError when git fails; callers fail soft to "".
     """
     head = head_sha(cwd)
-    status = subprocess.run(["git", "status", "--porcelain=v1", "-z"], cwd=str(cwd),
+    status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain=v1", "-z",
+                            "--untracked-files=all"], cwd=str(cwd),
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if status.returncode != 0:
         raise GitError("git status failed: %s" % status.stderr.decode("utf-8", "replace").strip())
-    patch = subprocess.run(["git", "diff", "HEAD", "--binary"], cwd=str(cwd),
+    patch = subprocess.run(["git", "--no-optional-locks", "diff", "HEAD", "--binary"], cwd=str(cwd),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if patch.returncode != 0:
         raise GitError("git diff failed: %s" % patch.stderr.decode("utf-8", "replace").strip())
@@ -69,7 +72,30 @@ def worktree_fingerprint(cwd: Path) -> str:
     for part in (head.encode("utf-8"), status.stdout, patch.stdout):
         digest.update(part)
         digest.update(b"\0")
+    for entry in status.stdout.split(b"\0"):
+        if not entry.startswith(b"?? "):
+            continue
+        rel = entry[3:]
+        path = cwd / os.fsdecode(rel)
+        digest.update(rel)
+        digest.update(b"\0")
+        digest.update(_untracked_bytes(path))
+        digest.update(b"\0")
     return digest.hexdigest()
+
+
+def _untracked_bytes(path: Path) -> bytes:
+    """The content of an untracked file for the fingerprint: a symlink's target text, a regular file's
+    bytes, and nothing for anything that vanished between git status and here."""
+    try:
+        if os.path.islink(str(path)):
+            return os.fsencode(os.readlink(str(path)))
+        if os.path.isfile(str(path)):
+            with open(str(path), "rb") as fh:
+                return hashlib.sha256(fh.read()).digest()
+    except OSError:
+        return b"unreadable"
+    return b""
 
 
 def worktree_path_for(repo_root: Path, issue: int, slug: str) -> Path:

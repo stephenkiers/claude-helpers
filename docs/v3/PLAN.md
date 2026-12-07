@@ -162,7 +162,9 @@ of such a stop is refused when HEAD and the worktree fingerprint (tracked and un
 unchanged since the stop, and the refusal is shown in flow3, Tower and the CLI. The refusal does not
 apply to `limit`, `merge-contended`, `environment` or `human` stops. A stop without recorded state (written
 before this change) resumes with a notice. `--release` is the way forward when the fixer itself must edit
-the file, and the release is the change: a `--release` resume is never refused for an unchanged tree. Only
+the file, and the release is the change: a plain resume is refused when HEAD and the tree are unchanged, but a
+`--release` resume is not refused for an unchanged tree. It is refused only when the same files were already
+released for this stop and nothing changed in the worktree since. Only
 the flow's spec files named by the stop can be released, a `protected_paths` match is always refused, and
 the release is one attempt, not a stored state.
 
