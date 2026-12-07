@@ -28,6 +28,8 @@ RELEASE_ONLY_MSG = ("resume refused: --release applies only to a stop where the 
                     "on another file")
 NOTE_NO_WORKTREE_STATE = ("note: this stop has no recorded worktree state, so resume cannot tell whether "
                           "anything changed")
+NOTE_RELEASED_NOTHING = ("note: --release released nothing: this stop names no files to release, so this runs "
+                         "as a plain resume")
 
 
 def resume_command(flow: FlowDir) -> str:
@@ -67,6 +69,16 @@ def _same_worktree(flow: FlowDir, stop: StopInfo) -> bool:
         return False
     _, head, tree = _worktree_state(flow)
     return head == stop.head and tree == stop.tree
+
+
+def _no_state_notice(stop: StopInfo) -> Optional[str]:
+    """The notice for a stop with no recorded worktree state, else None."""
+    return NOTE_NO_WORKTREE_STATE if not stop.head or not stop.tree else None
+
+
+def _join_notices(*notes: Optional[str]) -> Optional[str]:
+    kept = [n for n in notes if n is not None]
+    return "\n".join(kept) if kept else None
 
 
 def _stop_with_state(flow: FlowDir, stop: StopInfo, released: Tuple[str, ...]) -> StopInfo:
@@ -115,7 +127,7 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
             # Nothing to release: this is a plain resume, so the unchanged-tree refusal applies (#716 item 2).
             if _same_worktree(flow, stop):
                 return _nothing_changed_refusal(flow, []), None
-            return None, None
+            return None, _join_notices(NOTE_RELEASED_NOTHING, _no_state_notice(stop))
         refusal = work.release_refusal(build_ctx(flow), requested, files)
         if refusal is not None:
             return refusal, None
@@ -123,12 +135,13 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
             return ("resume refused: the release already applied to this stop's files and nothing changed in "
                     "the worktree since. Edit the blocked file(s) in %s, or resume without --release: %s"
                     % (flow.get("worktree"), ", ".join(files))), None
-        return None, None
+        return None, _no_state_notice(stop)
     if not other_file:
         return None, None
     files = _blocked_files(blocked)
-    if not stop.head or not stop.tree:
-        return None, NOTE_NO_WORKTREE_STATE
+    note = _no_state_notice(stop)
+    if note is not None:
+        return None, note
     # Whether or not a spec file is named: an unchanged tree would only reproduce the stop (#716 item 2).
     if _same_worktree(flow, stop):
         return _nothing_changed_refusal(flow, files), None
