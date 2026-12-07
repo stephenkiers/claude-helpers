@@ -34,11 +34,13 @@ the user's config, or any other environment variable beyond CHECK_BASE and CHECK
 """
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -273,8 +275,24 @@ def build_plan(check_base: Optional[str], changed_files: List[str]) -> Dict[str,
     }
 
 
-def _run(argv: List[str]) -> Any:
-    return subprocess.run(argv, cwd=str(REPO_ROOT))
+def _run(argv: List[str], env: Optional[Dict[str, str]] = None) -> Any:
+    if env is None:
+        return subprocess.run(argv, cwd=str(REPO_ROOT))
+    return subprocess.run(argv, cwd=str(REPO_ROOT), env=env)
+
+
+def _suite_env_builder() -> Any:
+    """tests/run_all.py's suite_env, so a module run here gets the same isolated child environment
+    as under run_all: temp HOME, the check queue off (CLAUDE_CHECK_MAX_CONCURRENT=0, a temp
+    CLAUDE_CHECK_QUEUE_DIR) and no ambient CLAUDE_CHECK_* variables. Without it, a suite that runs
+    a check joins the machine's real check queue while this check holds a slot in it, and waits
+    behind other checks until the outer timeout kills it."""
+    spec = importlib.util.spec_from_file_location("_check_minimum_run_all", REPO_ROOT / "tests" / "run_all.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load tests/run_all.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.suite_env
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -323,10 +341,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     print(f"[minimum] Running {len(test_modules)} test modules: {', '.join(test_modules)}")
     # Each suite is a standalone script (repo convention; pytest is not a dependency)
+    # Each module gets run_all's isolated environment and its own temp HOME, as it would under run_all
+    suite_env = _suite_env_builder()
     rc = 0
     for m in test_modules:
         print(f"[minimum] Running: python3 tests/{m}")
-        result = _run(["python3", f"tests/{m}"])
+        with tempfile.TemporaryDirectory() as tmp_home:
+            result = _run(["python3", f"tests/{m}"], env=suite_env(tmp_home))
         if result.returncode != 0:
             rc = result.returncode
             break

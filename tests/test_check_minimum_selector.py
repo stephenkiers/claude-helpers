@@ -564,6 +564,40 @@ def main():
         and "select no test modules" not in buf.getvalue(),
         f"rc={rc_none} out={buf.getvalue()!r}",
     )
+
+    print("[Section 3d] mapped module runs get run_all's isolated environment (check queue off)")
+    env_calls = []
+
+    def _fake_env_run(argv, **kwargs):
+        env_calls.append((list(argv), kwargs.get("env")))
+        return _Done(0)
+
+    prev = os.getcwd()
+    os.chdir(REPO)
+    try:
+        with _with_env(CLAUDE_CHECK_MAX_CONCURRENT="2", CLAUDE_CHECK_QUEUE_HELD="1",
+                       CLAUDE_CHECK_QUEUE_DIR="/nonexistent/real-queue"), \
+                mock.patch.object(selector, "get_check_base_and_files",
+                                  return_value=("b", ["tests/test_workflow_checks_cli.py"])), \
+                mock.patch.object(selector.subprocess, "run", side_effect=_fake_env_run), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc_env = selector.main([])
+    finally:
+        os.chdir(prev)
+    module_runs = [(a, e) for a, e in env_calls if a == ["python3", "tests/test_workflow_checks_cli.py"]]
+    menv = module_runs[0][1] if module_runs else None
+    real_home = os.path.expanduser("~")
+    test_result(
+        "a mapped module runs with the check queue off, a temp queue dir and a temp HOME, "
+        "ignoring the ambient queue limit",
+        rc_env == 0 and len(module_runs) == 1 and isinstance(menv, dict)
+        and menv.get("CLAUDE_CHECK_MAX_CONCURRENT") == "0"
+        and "CLAUDE_CHECK_QUEUE_HELD" not in menv
+        and menv.get("CLAUDE_CHECK_QUEUE_DIR") not in (None, "/nonexistent/real-queue")
+        and menv.get("HOME") not in (None, real_home)
+        and menv["CLAUDE_CHECK_QUEUE_DIR"].startswith(menv["HOME"]),
+        f"rc={rc_env} runs={module_runs}",
+    )
     print()
     h.summarize_and_exit()
 
