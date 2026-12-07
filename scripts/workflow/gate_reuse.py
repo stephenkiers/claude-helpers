@@ -69,7 +69,12 @@ _GUARDED_PATHS = (".claude/repo-cache.json", ".claude/project.yaml")
 _GUARDED_PREFIX = ".claude/check-record"
 
 # The one documented invocation that installs a PR worktree's dependencies through deps.py (used in fix texts).
-GATE_SETUP_DEPS_ENSURE = 'PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli deps ensure --worktree . --main-worktree "$MERGE_QUEUE_MAIN_WORKTREE"'
+# It runs from the claude-helpers dir so the target repo's cwd is never on sys.path (a target `scripts/` or a
+# PR's `scripts/workflow` would otherwise shadow the installed package); the PR worktree is passed by path.
+GATE_SETUP_DEPS_ENSURE = (
+    'cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli deps ensure '
+    '--worktree "$OLDPWD" --main-worktree "$MERGE_QUEUE_MAIN_WORKTREE"'
+)
 
 
 @dataclass(frozen=True)
@@ -279,7 +284,10 @@ def _deps_guard(worktree: Path) -> Optional[Miss]:
     if state is None:
         return Miss("deps-not-covered", "the deps stamp could not be read, so it cannot prove an install")
     if state == {"stamp": "absent"}:
-        return Miss("deps-unstamped", "no deps stamp in this worktree: dependencies were not installed through deps ensure")
+        return Miss(
+            "deps-unstamped",
+            "no deps stamp in this worktree: dependencies were not installed through deps ensure; run deps ensure",
+        )
     if state["lockfile_sha256"] == "none":
         return Miss("deps-not-covered", "the deps stamp records no lockfile")
     current = manifest_sha(worktree)
