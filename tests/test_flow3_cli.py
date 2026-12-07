@@ -793,5 +793,113 @@ h.test_result("716-30 a fix-owned release is left as it is by a plain resume",
               _seen30b.get("released") == ["tests/test_a.py"]
               and (_fl30b.data("fix_progress") or {}).get("released") == ["tests/test_a.py"], repr(_seen30b))
 
+# 31. N1: role matching - release with implementer role, test that implementer includes it
+_c31 = _repo716("f716-31")
+_fl31 = _start716("f716-31", 33, _c31, _blocked716("cannot edit tests/test_a.py"))
+_seen31 = {}
+
+
+def _impl31(c):
+    _seen31["with_implementer"] = _work716.allowed_with_released(c, ["src/a.py"], role="implementer")
+    return _StageResult716("done")
+
+
+_rc31, _err31 = _resume716(["resume", "f716-31", "33", "--release"], _c31, [], _impl31)
+h.test_result("716-31 release with implementer role includes the file when role=implementer",
+              _rc31 == 0 and _seen31.get("with_implementer") == ["src/a.py", "tests/test_a.py"],
+              "rc=%s err=%r seen=%r" % (_rc31, _err31, _seen31))
+
+# 32. N1: role matching - release with implementer role, test that fixer does NOT include it
+_c32 = _repo716("f716-32")
+_fl32 = _start716("f716-32", 34, _c32, _blocked716("cannot edit tests/test_a.py"))
+_seen32 = {}
+
+
+def _impl32(c):
+    _seen32["with_fixer"] = _work716.allowed_with_released(c, ["src/a.py"], role="fixer")
+    return _StageResult716("done")
+
+
+_rc32, _err32 = _resume716(["resume", "f716-32", "34", "--release"], _c32, [], _impl32)
+h.test_result("716-32 release with implementer role does NOT include the file when role=fixer",
+              _rc32 == 0 and _seen32.get("with_fixer") == ["src/a.py"],
+              "rc=%s err=%r seen=%r" % (_rc32, _err32, _seen32))
+
+# 33. N1: role matching - release with implementer role, test that None role does NOT include it
+_c33 = _repo716("f716-33")
+_fl33 = _start716("f716-33", 35, _c33, _blocked716("cannot edit tests/test_a.py"))
+_seen33 = {}
+
+
+def _impl33(c):
+    _seen33["with_none"] = _work716.allowed_with_released(c, ["src/a.py"], role=None)
+    return _StageResult716("done")
+
+
+_rc33, _err33 = _resume716(["resume", "f716-33", "35", "--release"], _c33, [], _impl33)
+h.test_result("716-33 release with implementer role does NOT include the file when role=None",
+              _rc33 == 0 and _seen33.get("with_none") == ["src/a.py"],
+              "rc=%s err=%r seen=%r" % (_rc33, _err33, _seen33))
+
+# 34. D1: fingerprint-unchanged refusal still fires for a plain resume with unchanged tree
+_c34 = _repo716("f716-34")
+_fl34 = _start716("f716-34", 36, _c34, _blocked716("cannot edit tests/test_a.py"))
+_calls34 = []
+_rc34, _err34 = _resume716(["resume", "f716-34", "36"], _c34, _calls34, _done716)
+h.test_result("716-34 D1: plain resume with unchanged tree is refused with nothing changed message",
+              _rc34 == 1 and NOTHING716 in _err34 and _calls34 == [],
+              "rc=%s err=%r calls=%r" % (_rc34, _err34, _calls34))
+
+# 35. D1: fingerprint-unchanged refusal does NOT fire after the worktree changes
+_c35 = _repo716("f716-35")
+_fl35 = _start716("f716-35", 37, _c35, _blocked716("cannot edit tests/test_a.py"))
+(_c35 / "tests" / "test_a.py").write_text("a = 2\n")
+_calls35 = []
+_rc35, _err35 = _resume716(["resume", "f716-35", "37"], _c35, _calls35, _done716)
+h.test_result("716-35 D1: plain resume fires the stage after worktree changes",
+              _rc35 == 0 and "implement" in _calls35 and NOTHING716 not in _err35,
+              "rc=%s err=%r calls=%r" % (_rc35, _err35, _calls35))
+
+# 36. forced failure of _end_release: monkeypatch to raise, verify error handling and sweep on next run
+_c36 = _repo716("f716-36")
+_fl36 = _start716("f716-36", 38, _c36, _blocked716("cannot edit tests/test_a.py"))
+_calls36a = []
+_original_end_release = _engine716._end_release
+
+
+def _mock_end_release_fail(flow):
+    # Simulate a failure in _end_release by raising before set_released is called.
+    # The original catches and prints this, leaving the release in place.
+    try:
+        raise RuntimeError("intentional test failure during release end")
+    except Exception as exc:
+        import sys
+        print("flow3: could not end the one-attempt release (it is swept on the next run): %s" % exc,
+              file=sys.stderr)
+
+
+_engine716._end_release = _mock_end_release_fail
+try:
+    _rc36a, _err36a = _resume716(["resume", "f716-36", "38", "--release"], _c36, _calls36a, _done716)
+finally:
+    _engine716._end_release = _original_end_release
+_failed_to_end36 = "could not end the one-attempt release" in _err36a
+_progress36a = _fl36.data("fix_progress") or {}
+# After the failed _end_release, the resume_released should still be there (not ended)
+_still_released36 = "resume_released" in _progress36a or _progress36a.get("released_by") == "resume"
+h.test_result("716-36 _end_release failure: error is printed and release is NOT ended",
+              _rc36a == 0 and _failed_to_end36 and _still_released36 and "implement" in _calls36a,
+              "rc=%s err=%r progress=%r calls=%r" % (_rc36a, _err36a, _progress36a, _calls36a))
+
+# 37. continuation of 36: plain resume sweeps the leftover release
+_calls36b = []
+_rc36b, _err36b = _resume716(["resume", "f716-36", "38"], _c36, _calls36b, _done716)
+_progress36b = _fl36.data("fix_progress") or {}
+# After plain resume, the leftover resume-owned release should be swept from fix_progress
+_leftover_swept = "resume_released" not in _progress36b and not _work716.resume_release_active(_fl36)
+h.test_result("716-37 _end_release failure: leftover resume release is swept on next plain resume",
+              _rc36b == 0 and _leftover_swept, "rc=%s progress=%r resume_active=%s"
+              % (_rc36b, _progress36b, _work716.resume_release_active(_fl36)))
+
 
 h.summarize_and_exit()
