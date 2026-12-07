@@ -42,7 +42,7 @@ def sh(args, cwd):
                           stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
 
-def make_repo(name, extra_yaml=""):
+def make_repo(name, extra_yaml="", outside_yaml=None):
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
     sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
@@ -58,6 +58,10 @@ def make_repo(name, extra_yaml=""):
     cfg.parent.mkdir(parents=True)
     cfg_text = 'provider: "local"\ncheck:\n  full: "true"\n' + extra_yaml
     cfg.write_text(cfg_text)
+    if outside_yaml is not None:
+        # Trust-widening values (epic_answers "apply") count only from the outside file.
+        repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+        repoconfig.external_config_file(clone).write_text(outside_yaml)
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     for n in range(1, 10):
@@ -161,7 +165,8 @@ def open_cards(repo, issue):
 
 h = Harness("Flow v3 epic layer")
 
-proj = make_repo("house", 'questions:\n  epic_answers: "apply"\n')
+APPLY_YAML = 'questions:\n  epic_answers: "apply"\n'
+proj = make_repo("house", APPLY_YAML, outside_yaml='provider: "local"\ncheck:\n  full: "true"\n' + APPLY_YAML)
 REPO = repoconfig.repo_name(proj)
 rc, out, err = call(["doctor", "--repo-root", str(proj)])
 h.test_result("doctor passes in the sandbox", rc == 0, out + err)
@@ -469,7 +474,7 @@ import threading  # noqa: E402
 
 
 def _fresh_epic(name, spec):
-    proj_n = make_repo(name, 'questions:\n  epic_answers: "apply"\n')
+    proj_n = make_repo(name, APPLY_YAML, outside_yaml='provider: "local"\ncheck:\n  full: "true"\n' + APPLY_YAML)
     repo_n = repoconfig.repo_name(proj_n)
     call(["doctor", "--repo-root", str(proj_n)])
     fid_n = fleet.start(repo_n, proj_n, fleet.parse_specs(spec), 3, launch=record_launch)
