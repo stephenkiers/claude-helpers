@@ -461,7 +461,7 @@ top of the base allowlist.
 
 **Decision 3 note.** The gate still covers the base plus the PR. Reuse is sound because the tested tree is exactly that content, so a record written for that tree proves the same gate. A branch that replays a rebase (Phase 6 did not skip) changes the tree, so its lookup misses and the steps run. This amendment neither closes nor pre-empts #431 (the older-base replaying rebase).
 
-**The six guards.** Every guard is unconditional, and no config can relax them. They run in this order, and the first failure wins:
+**The guards.** Every guard is unconditional, and no config can relax them. They run in this order, and the first failure wins:
 
 1. **Kill switch.** `gate_reuse_disabled` in `merge-queue.json` forces a miss for any value other than the exact boolean `false` (absent counts as `false`). A non-boolean value such as `"yes"` is rejected when `merge-queue.json` loads (`validate_config_data`), so the config load fails and the queue does not run with it; the forced miss in `decide_gate_reuse` is the second line of defence for a config built without that validation. The kill switch can only force a miss. It is not a second path: a miss always runs the gate steps.
 2. **Single step.** The queue must have exactly one step, checked against the raw config count with no entries dropped while loading (`steps_dropped == 0`). Multi-step queues always run their steps.
@@ -470,7 +470,7 @@ top of the base allowlist.
 5. **Clean tree and tree equality.** The PR worktree must be clean, and `worktree_tree == tested_sha^{tree}`. Both are checked inside the decision (guards 5 and 6), after the rebase-or-skip decision. After the gate, or the skipped gate, Phase 7 re-asserts that HEAD equals `tested_sha` and the tree is clean; on a reuse it also re-checks `HEAD^{tree}` against the record's tree. All of this runs before the push.
 6. **Fail closed.** Any exception is a miss (`error`), never a skip. A fetch failure of `origin/<base>` is `error`, an unexpected-bucket event under the correctness rule below. A symlinked records directory or record file is `records-unsafe`, which is a miss.
 
-The reasons are the closed `MissReason` set in `gate_reuse.py`: `disabled`, `steps-unmappable`, `command-mismatch`, `tracked-state`, `dirty-tree`, `tree-mismatch`, `stale-base`, `digest-uncomputable`, `records-unsafe`, `record-unparseable`, `minimum-record-only`, `digest-mismatch`, `no-record`, `audit-write-failed` and `error`. The tests cover one case per reason, including a PR that ships a forged tracked record.
+The reasons are the closed `MissReason` set in `gate_reuse.py`: `disabled`, `steps-unmappable`, `command-mismatch`, `tracked-state`, `dirty-tree`, `tree-mismatch`, `stale-base`, `digest-uncomputable`, `records-unsafe`, `record-unparseable`, `minimum-record-only`, `digest-mismatch`, `no-record`, `audit-write-failed` and `error`, and (amended by #609) `deps-not-covered` and `deps-unstamped`. The tests cover one case per reason, including a PR that ships a forged tracked record.
 
 **Audit before skip.** On `Reuse`, the queue appends a `gate_reused` event to `queue.jsonl` (record name, `written_at`, tree, `full_digest`, `tested_sha`) and prints a stderr line before the step loop is skipped. If that append raises, the decision becomes `miss:audit-write-failed` and the steps run. Phase 8 (push), Phase 9 (base unchanged) and the post-gate HEAD and clean-tree assertions run on both paths. On the reuse path the queue also re-checks `HEAD^{tree}` against the record's tree before pushing; a failure kicks back and never pushes. On a miss, a `gate_reuse_miss` event is appended best-effort; if that append fails, the reason goes to stderr and the steps still run.
 
@@ -516,9 +516,9 @@ Passing `--main-worktree` from shipit and the stacked-child validates is a separ
 
 **Measurement and rollback.** All actions below are human actions; there is no auto-remediation. The result file and `merge_queue status` report two signals: whether a full record existed for the tested tree (opportunity, `gate_reuse_full_record_seen`), and what happened when one did (correctness: the `reused` count and the guard-refusal and unexpected buckets). `merge_queue status --since <ISO-8601>` restricts the counts to decisions at or after a time. The rules are:
 
-- **Correctness rule (applies from the first merge, transition included).** Every run with `gate_reuse_full_record_seen: true` must end `reused`, or be refused by a guard whose reason explains it (`stale-base`, `dirty-tree`, `disabled`, `steps-unmappable`, `command-mismatch`, `tracked-state`, or a `digest-mismatch` where a human can name the input that changed). Any such run in the unexpected bucket (`error`, `digest-uncomputable`, `records-unsafe`, `tree-mismatch`, `record-unparseable`, `audit-write-failed`) means: set `gate_reuse_disabled: true` in `merge-queue.json` and open an issue to find the fault. The fix is a repair, not removal.
+- **Correctness rule (applies from the first merge, transition included).** Every run with `gate_reuse_full_record_seen: true` must end `reused`, or be refused by a guard whose reason explains it (`stale-base`, `dirty-tree`, `disabled`, `steps-unmappable`, `command-mismatch`, `tracked-state`, `deps-not-covered` or `deps-unstamped` (amended by #609), or a `digest-mismatch` where a human can name the input that changed). Any such run in the unexpected bucket (`error`, `digest-uncomputable`, `records-unsafe`, `tree-mismatch`, `record-unparseable`, `audit-write-failed`) means: set `gate_reuse_disabled: true` in `merge-queue.json` and open an issue to find the fault. The fix is a repair, not removal.
 - **Safety trigger.** If a merge whose result shows `gate_reuse: reused` is followed by a failing base verification of that merged commit, set the kill switch at once and open an issue.
-- **Opportunity rule: a removal schedule.** After the first 20 post-cutoff runs that carry a `gate_reuse` value, read `merge_queue status --since <transition cutoff>`. If fewer than 2 of those 20 had a full record for the tested tree, reuse has no hit source in this repo. Set the kill switch and open an issue to remove the queue-side reuse code, and quote any `minimum-record-only` count in that issue. This rule is expected to trip once `check_minimum` resolves in every checkout, because shipit and implement/fix then write only minimum records. Tripping it is a scheduled removal ("nothing to reuse here"), not evidence that reuse is broken, and it is an acceptable outcome. If opportunity is 2 or more and the correctness rule is clean, reuse stays.
+- **Opportunity rule: a removal schedule.** After the first 20 post-cutoff runs that carry a `gate_reuse` value, read `merge_queue status --since <transition cutoff>`. If fewer than 2 of those 20 had a full record for the tested tree, reuse has no hit source in this repo. Set the kill switch and open an issue to remove the queue-side reuse code, and quote any `minimum-record-only` count in that issue. This rule is expected to trip once `check_minimum` resolves in every checkout, because shipit and implement/fix then write only minimum records. Tripping it is a scheduled removal ("nothing to reuse here"), not evidence that reuse is broken, and it is an acceptable outcome. If opportunity is 2 or more and the correctness rule is clean, reuse stays. (Amended by #609) Runs that end `deps-not-covered` cannot hit, so they do not count as opportunity; a repo where every run ends `deps-not-covered` has no hit source, and the rule is judged there on runs that could hit.
 - **Rollback scope.** Rollback removes `gate_reuse.py`, the Phase 7 hunk, the config keys (including `gate_setup`, see the #609 amendment), the result and status fields, and this amendment (marked superseded). It does not revert the toolchain/lockfile digest in ADR-0013 Amendment 14, which is a separate change to the shared record cache and stands on its own. Reverting it would need its own amendment.
 - **Transition cutoff:** the merge of this amendment (the #609 amendment below, the PR that merges it). Runs before the cutoff count for the correctness rule and the safety trigger, but not for the opportunity rule. The 20-run opportunity count starts with the first run that carries a `gate_reuse` value after that merge.
 
@@ -560,7 +560,7 @@ unchanged, and so is the queue's own pinned push, which still runs only after th
 
 **Status:** Accepted (2026-11-30); amended (2026-12-02): every repo queues at limit 1 by default. Gate steps take turns in the per-repo check queue.
 
-Each `run_gate_step` call acquires a turn in the per-repo check queue before running the merge-gate step command. No
+One `gate_slot` turn in the per-repo check queue covers `gate_setup` and every gate step, in both Phase 7 and scratch base verification; the gate takes it once before its first merge-gate command. No
 setting is needed: with no source set, the limit is 1, so every repo's gate steps queue. The limit comes from, in order,
 `CLAUDE_CHECK_MAX_CONCURRENT`, then `check.max_concurrent` in the repo's flow3 `flow.yaml`, then the per-repo file
 `<config home>/<owner>.<name>.repo.json` (`{"check": {"max_concurrent": N}}`), then 1. A source that cannot be used
@@ -610,8 +610,10 @@ The per-repo check queue also has a convenience PreToolUse hook (`scripts/check-
 
 ## Amendment (#609, 2026-12): gate_setup and reachable reuse
 
-**Status:** Accepted (2026-12, #609). Extends the #491 amendment above. It does not change the #491 guards, the
-correctness and opportunity rules, or the Decision 3 reasoning. It makes reuse reachable in JavaScript repos that
+**Status:** Accepted (2026-12, #609). Extends the #491 amendment above. It does not change the #491 guards or the
+Decision 3 reasoning. The two deps reasons join the explained-refusal list of the #491 correctness rule
+(`deps-not-covered` and `deps-unstamped`, matching `_GUARD_REFUSALS` in `merge_queue.py`), so a refusal with one of
+them does not count as unexpected. It makes reuse reachable in JavaScript repos that
 install dependencies in the gate, and it adds `gate_setup`, a config key that runs dependency setup only on a miss.
 
 ### gate_setup contract
@@ -672,20 +674,24 @@ as `Path.home()/.claude/merge-queue-scratch/<sha256(resolved common dir)[:16]>/s
 - `merge_queue status` prints `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning:
   <detail>` line per problem.
 - A miss writes `merge-queue: PR #<pr>: gate reuse miss (<reason>): <detail>; running gate` to stderr.
-- With `require-stamp`, `init`, `status` and `doctor` warn when a repo installs outside `deps.py`, because reuse can
-  never hit there.
+- Because a reuse hit requires a deps stamp covering a JavaScript lockfile, `init`, `status` and `doctor` warn when a
+  repo installs outside `deps.py`, because reuse can never hit there. The doctor warning is a note (`flow3 doctor`);
+  it never changes the doctor's pass or fail result.
 
 ### Digest-uncomputable findings (#609 ticket)
 
-- The ticket's pointer to `merge_queue.py:2118` is stale. The sources are `merge_queue.py:1914`, which is the
-  main-worktree-unresolved cause, and `gate_reuse.py` guard 8, which emits `digest-uncomputable`.
+- The ticket's pointer to `merge_queue.py:2118` is stale. The sources are the `main_worktree is None` branch of the
+  Phase 7 gate (`_phase_run_gate_and_assertions`), which is the main-worktree-unresolved cause, and `gate_reuse.py`
+  guard 8, which emits `digest-uncomputable`.
 - The detail is now `expected full key could not be computed for this tree; cause: <cause>: <detail>`. Causes:
   `no-tree`, `deps-stamp-unreadable`, `manifest-unreadable`, `python3-probe-failed`, `python3-probe-timeout`,
-  `node-probe-failed`, `node-probe-timeout`, `key-invalid`, `main-worktree-unresolved` (`merge_queue.py:1914`,
-  `main worktree could not be resolved; cause: main-worktree-unresolved`) and `tree-changed` (the tree was re-checked
+  `node-probe-failed`, `node-probe-timeout`, `key-invalid`, `main-worktree-unresolved` (the `main_worktree is None` branch of the
+  Phase 7 gate, `_phase_run_gate_and_assertions`; detail `main worktree could not be resolved; cause: main-worktree-unresolved`) and `tree-changed` (the tree was re-checked
   and differs).
-- The 322 `digest-uncomputable` misses were **not reproduced** in this change. Guard 8 runs only after guards 1 to 7
-  pass, so each of those misses had a matching gate step. Their cause is still open.
+- The 322 `digest-uncomputable` misses were **not reproduced** in this change. Any of those misses that came from guard
+  8 had a matching gate step, because guard 8 runs only after guards 1 to 7 pass. The main-worktree-unresolved branch
+  emits `digest-uncomputable` before guards 1 to 7 run, so the 322 misses may have come from it. Their source is
+  unknown.
 - **Tool-version memo fix.** `checks.py` memoises python3 and node version probes per process and worktree. Only
   definitive answers are memoised. Errors, empty answers and timeouts are not, so a later call in the same process
   re-probes.

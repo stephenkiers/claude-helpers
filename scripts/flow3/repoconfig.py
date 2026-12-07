@@ -752,6 +752,26 @@ def _merge_line_notes(repo_root: Path) -> List[str]:
         return []
 
 
+def _gate_reuse_notes(repo_root: Path) -> List[str]:
+    """
+    One doctor note per reason the merge queue's gate reuse can never hit here (#609), e.g. a repo that installs
+    outside deps.py, so no JavaScript lockfile is covered. A note only, never a failure: no merge-queue.json means
+    no notes, and any exception also gives no notes, so a broken lookup never changes the doctor's result.
+    """
+    try:
+        from scripts.workflow import merge_queue
+        from scripts.workflow.gate_reuse import diagnose_gate_step
+        config_path = merge_queue.resolve_config_path(cwd=repo_root)
+        if not config_path.exists():
+            return []
+        config = merge_queue.load_and_validate_config(config_path)
+        main_worktree = merge_queue._main_worktree_of(repo_root)
+        return ["note gate reuse: %s" % problem.detail
+                for problem in diagnose_gate_step(config, repo_root, main_worktree)]
+    except Exception:  # noqa: BLE001 - a broken lookup must not fail the doctor
+        return []
+
+
 # Test-file kinds a repo may mix; one `check.tests` command cannot run more than one of them.
 _TEST_KINDS = (
     ("Python", re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$")),
@@ -870,6 +890,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     if ok:
         lines.extend(_limit_notes(cfg, repo_root))
         lines.extend(_merge_line_notes(repo_root))
+        lines.extend(_gate_reuse_notes(repo_root))
     kinds = _test_kinds(repo_root, ref) if ok and not cfg.check_tests_by_pattern else []
     if len(kinds) > 1:
         lines.append("WARN tests: this repo has %s test files, but check.tests %s. One command cannot run both; make "

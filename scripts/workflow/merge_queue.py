@@ -708,28 +708,6 @@ def gate_setup_env(base_env: Mapping[str, str], main_worktree: Optional[Path]) -
     return env
 
 
-def run_gate_step(
-    cmd: str,
-    cwd: Path,
-    log_path: Path,
-    timeout_secs: Optional[int] = None,
-    lock_fd_to_inherit: Optional[int] = None,
-    env: Optional[Dict[str, str]] = None,
-) -> StepOutcome:
-    """
-    Run one gate step through run_step after taking a turn in the repo's check queue (see gate_slot).
-
-    A gate step is the repo's check, so it counts against check.max_concurrent like any other check.
-    The wait while the caller holds merge.lock means lock order is merge.lock first, then the check slot.
-    With no limit set this is run_step unchanged.
-    """
-    with gate_slot(cwd) as held:
-        if held:
-            env = {**(os.environ if env is None else env), **held}
-        return run_step(cmd, cwd, log_path, timeout_secs=timeout_secs,
-                        lock_fd_to_inherit=lock_fd_to_inherit, env=env)
-
-
 # ============================================================================
 # Git/gh Runner Seam and Force-Push (Step 4)
 # ============================================================================
@@ -2009,6 +1987,13 @@ def _phase_run_gate_and_assertions(
     run_gate = isinstance(outcome, Miss)
     setup_cmds = list(config.gate_setup) if run_gate else []
     steps_to_run = config.steps if run_gate else []
+    if setup_cmds and main_worktree is None:
+        # Without the main worktree, deps ensure would read the PR's own project.yaml. This is an infrastructure
+        # fault, not a PR failure, so it is retried later instead of kicking the PR back.
+        return MergeResult(
+            outcome=MergeOutcome.INTERNAL_ERROR, pr=pr, branch=branch, worktree=worktree, orig_head=orig_head,
+            reason="main worktree could not be resolved; gate_setup needs it; retry later",
+        ), tested_sha, gate_fields
     slot = gate_slot(cwd) if (setup_cmds or steps_to_run) else nullcontext({})
     with slot as held:
         run_env = {**os.environ, **held}
@@ -2499,6 +2484,9 @@ def _verify_base_in_scratch(
     step_env = _scratch_step_env(config)
     if main_worktree is None:
         main_worktree = _main_worktree_of(Path.cwd())
+    if config.gate_setup and main_worktree is None:
+        # Checked before the scratch is touched and before the slot is taken, so no scratch_setup runs first.
+        return VerifyBaseOutcome.INFRA_ERROR
 
     try:
         # Create or update scratch worktree
@@ -2559,8 +2547,6 @@ def _verify_base_in_scratch(
                     return VerifyBaseOutcome.GATE_FAILED
 
             # Run gate_setup commands (same env as Phase 7, scratch step env underneath)
-            if config.gate_setup and main_worktree is None:
-                return VerifyBaseOutcome.INFRA_ERROR
             for i, setup_cmd in enumerate(config.gate_setup):
                 log_path = state_dir / "logs" / f"base-verify-gate-setup-{i}.log"
                 outcome = run_step(setup_cmd, scratch_dir, log_path, timeout_secs=config.mutation_timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=gate_setup_env(run_env, main_worktree))
@@ -3020,7 +3006,7 @@ def _print_gate_reuse_config_lines() -> None:
     except Exception:
         return
     try:
-        cwd = Path.cwd().resolve()
+        cwd = _worktree_root_or_cwd()
         main_worktree = _main_worktree_of(cwd)
         print(f"Gate reuse check resolved from: worktree {cwd}; main worktree {main_worktree or 'unresolved'}")
         problems = diagnose_gate_step(config, cwd, main_worktree)
@@ -3031,7 +3017,19 @@ def _print_gate_reuse_config_lines() -> None:
         print("Gate reuse config: reuse can hit for this step")
         return
     for problem in problems:
-        print(f"Gate reuse config warning: {problem.reason}: {problem.detail}")
+        print(f"Gate reuse config warning: {problem.detail}")
+
+
+def _worktree_root_or_cwd() -> Path:
+    """
+    The top-level directory of the worktree that holds the current directory, so a status run from a subdirectory
+    diagnoses the worktree root (where the lockfile and .claude files are). Falls back to the cwd (#609).
+    """
+    try:
+        top = Runner.run_git(["rev-parse", "--show-toplevel"], cwd=Path.cwd()).strip()
+        return Path(top).resolve()
+    except Exception:
+        return Path.cwd().resolve()
 
 
 def _cmd_reverify(argv: List[str]) -> int:
