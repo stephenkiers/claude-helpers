@@ -204,7 +204,7 @@ class _Stage:
                              for i in unit["ids"])
         allowed = work.list_text(unit["files"], "Any file except the protected paths below.")
         return prompts.render("fix_unit", items=body, allowed=allowed,
-                              protected=work.list_text(work.protected_paths(self.ctx)),
+                              protected=work.list_text(work.protected_paths(self.ctx, role="fixer")),
                               interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(self.ctx)),
                               directions=voice.directions_text(self.ctx.flow))
 

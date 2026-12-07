@@ -80,7 +80,7 @@ def _unit_prompt(ctx: Ctx, plan: Dict[str, Any], unit: Dict[str, Any],
         files=work.list_text(unit["files"]),
         steps="\n".join("%d. %s" % (n, s) for n, s in enumerate(unit.get("steps") or [], 1)) or "(none)",
         acceptance=_acceptance_text(plan, unit), interfaces=plan_interfaces.interfaces_text(plan),
-        protected=work.list_text(work.protected_paths(ctx)), directions=voice.directions_text(ctx.flow),
+        protected=work.list_text(work.protected_paths(ctx, role="implementer")), directions=voice.directions_text(ctx.flow),
         handoffs=_handoffs_text(handoffs or [], str(unit["id"])))
 
 
@@ -670,7 +670,7 @@ class _Stage:
         task = ("The spec test file(s) %s are wrong, not the code. Make this change to the test and nothing else: %s\n"
                 "Why: %s" % (", ".join(files), row["test_edit"] or "correct the test so it matches the ticket",
                              row["reason"]))
-        protected = [p for p in work.protected_paths(ctx) if p not in files]
+        protected = [p for p in work.protected_paths(ctx, role="fixer") if p not in files]
         spec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, files, protected),
                                 "fix-test-%s" % row["unit"])
         before = gitops.head_sha(self.wt)

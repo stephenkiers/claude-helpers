@@ -34,9 +34,9 @@ def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     and cleared by the fix stage and by a `resume --release` attempt). A path from the repo's flow.yaml is
     never released.
 
-    With a `role` (the worker about to write), a `resume --release` file stays protected for every role but
-    the one it was released to (N1); a fix-owned release applies to any role. Without a role (a prompt
-    listing), every released file is left out.
+    Callers pass the worker's role, both for the prompt listing and for enforcement: a `resume --release` file
+    stays protected for every role but the one it was released to (N1); a fix-owned release applies to any
+    role. The role-less form leaves out every released file, so it is not what a worker prompt should use.
     """
     out: List[str] = list(ctx.cfg.protected_paths)
     progress = ctx.flow.data("fix_progress")
@@ -176,9 +176,10 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
         model = base if rnd <= 1 else config.stronger(base)
         task = ("The %s check failed. Fix the code so it passes. This is fixer round %d."
                 "\n\nCheck output (trimmed):\n%s" % (run.mode, rnd, run.trimmed or "(no output was captured)"))
-        prompt = fixer_prompt(ctx, task, allowed_list, protected_paths(ctx))
+        protected = protected_paths(ctx, role="fixer")
+        prompt = fixer_prompt(ctx, task, allowed_list, protected)
         spec = worker_spec(ctx, "fixer", prompt, "fix-r%d" % rnd, model=model)
-        heal.write_call(ctx, spec, allowed_list, protected_paths(ctx, role="fixer"),
+        heal.write_call(ctx, spec, allowed_list, protected,
                         "flow3 #%d: fix the %s check (round %d)" % (ctx.issue, run.mode, rnd))
 
     return fix
