@@ -2,7 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { getFlow } from "../api";
 import { formatAgo, formatDuration, formatExact } from "../time";
-import type { FlowDetail as Detail, FlowCall, FlowCheck } from "../types";
+import type {
+  FlowDetail as Detail,
+  FlowCall,
+  FlowCheck,
+  TicketLink,
+} from "../types";
 import { flowTestsLine, useCheckQueue } from "./CheckLineup";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
 
@@ -74,6 +79,56 @@ function issueUrl(pr: string | null, issue: number): string | null {
     ? /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pull\//.exec(pr)
     : null;
   return m ? `${m[1]}/issues/${issue}` : null;
+}
+
+/** The linked ticket's flow page, else its GitHub issue when the repo key is <owner>.<name>. */
+function linkHref(repo: string, link: TicketLink): string | null {
+  if (link.has_flow)
+    return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(link.flow ?? String(link.issue))}`;
+  const m = /^([^.]+)\.(.+)$/.exec(repo);
+  return m ? `https://github.com/${m[1]}/${m[2]}/issues/${link.issue}` : null;
+}
+
+function LinkList({
+  repo,
+  kind,
+  title,
+  links,
+}: {
+  repo: string;
+  kind: "requires" | "required-by" | "related";
+  title: string;
+  links: (TicketLink & { met?: boolean })[];
+}) {
+  if (links.length === 0) return null;
+  return (
+    <Section title={title} testid={`links-${kind}`}>
+      <ul>
+        {links.map((l) => {
+          const href = linkHref(repo, l);
+          return (
+            <li
+              key={l.issue}
+              data-testid={`link-${kind}-${l.issue}`}
+              className={l.met ? "line-through" : undefined}
+            >
+              {href ? (
+                <a className="text-blue-700 underline" href={href}>
+                  #{l.issue}
+                </a>
+              ) : (
+                <span>#{l.issue}</span>
+              )}{" "}
+              {l.title}
+              {l.stage ? (
+                <span className="text-slate-500"> ({l.stage})</span>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
+  );
 }
 
 function Checks({
@@ -257,6 +312,25 @@ export function FlowDetail({
         ) : null}
         {actions}
       </header>
+
+      <LinkList
+        repo={d.repo || repo}
+        kind="requires"
+        title="Requires"
+        links={d.requires ?? []}
+      />
+      <LinkList
+        repo={d.repo || repo}
+        kind="required-by"
+        title="Required by"
+        links={d.required_by_links ?? []}
+      />
+      <LinkList
+        repo={d.repo || repo}
+        kind="related"
+        title="Related"
+        links={d.related_links ?? []}
+      />
 
       {stop || (d.stops ?? []).length > 0 ? (
         <Section title="Stops" testid="section-stops">

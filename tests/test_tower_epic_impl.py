@@ -25,7 +25,7 @@ for _d in ("flow3", "tower", "userhome", "root"):
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3.provider import LocalProvider, ProviderError  # noqa: E402
-from scripts.tower import addplan, cli, commands, tickets  # noqa: E402
+from scripts.tower import addplan, cli, commands, server, tickets  # noqa: E402
 from scripts.tower.orchestrator import Orchestrator  # noqa: E402
 
 h = Harness("Tower epic tickets (#637)")
@@ -189,6 +189,29 @@ def test_epic_add_shows_the_plan_queues_it_and_never_launches_the_epic():
     eq(close_command(repo, o, 100)["status"], "ok")
     eq(row(repo, 100)["state"], "done")
     assert 100 not in launched
+
+
+@scenario
+def test_linked_ticket_details_prefer_a_done_flow():
+    rows = [{"issue": 2, "title": "Two", "state": "queued"}, {"issue": 4, "title": "Gone", "state": "removed"}]
+    flows = [{"issue": 3, "name": "3-b", "title": "Three", "stage": "plan", "status": "running", "created": "2"},
+             {"issue": 3, "name": "3-a", "title": "Three", "stage": "done", "status": "done", "created": "1"}]
+    info = server._link_infos(rows, flows)
+    eq(info(2), {"issue": 2, "title": "Two", "stage": "queued", "has_flow": False, "flow": None})
+    eq(info(3), {"issue": 3, "title": "Three", "stage": "done", "has_flow": True, "flow": "3-a"})
+    eq(info(4), {"issue": 4, "title": None, "stage": None, "has_flow": False, "flow": None})
+
+
+@scenario
+def test_rows_carry_link_details():
+    repo = "links"
+    tickets.add(repo, 1, "One", requires=[2], related=[3])
+    tickets.add(repo, 2, "Two")
+    one, two = server._with_links(repo, tickets.load(repo), [])
+    eq((one["requires"][0]["title"], one["requires"][0]["stage"], one["requires"][0]["has_flow"]),
+       ("Two", "queued", False))
+    eq(one["related_links"], [{"issue": 3, "title": None, "stage": None, "has_flow": False, "flow": None}])
+    eq((two["required_by"], [x["title"] for x in two["required_by_links"]]), ([1], ["One"]))
 
 
 if __name__ == "__main__":

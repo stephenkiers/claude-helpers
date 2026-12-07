@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { formatDuration } from "../time";
 import type { Priority, RequirementLink } from "../types";
 import { useCommand } from "../useCommand";
@@ -18,8 +19,10 @@ export interface BoardItem {
   baseSecs: number | null;
   /** A ticket that requires others and never runs a flow. */
   isEpic?: boolean;
-  /** Queued tickets only: what this one waits for; a met requirement is struck through. */
+  /** What this one waits for; a met requirement is struck through. */
   requires?: RequirementLink[];
+  /** Issues that require this one (search only). */
+  requiredBy?: number[];
 }
 
 export function TicketCard({
@@ -35,10 +38,12 @@ export function TicketCard({
 }) {
   const id = `${item.repo}-${item.issue}`;
   const ready = item.status === "ready_to_close";
+  const requires = item.requires ?? [];
+  const blocked = requires.some((r) => !r.met);
   const card = (
     <button
       type="button"
-      data-testid={ready ? undefined : `card-${id}`}
+      data-testid={ready || blocked ? undefined : `card-${id}`}
       onClick={onOpen}
       className="block w-full rounded border border-slate-200 bg-white p-2 text-left text-sm shadow-sm hover:border-slate-400"
     >
@@ -92,7 +97,7 @@ export function TicketCard({
       {item.epic ? (
         <div className="text-xs text-slate-500">{item.epic}</div>
       ) : null}
-      {item.requires && item.requires.length > 0 ? (
+      {item.flow === null && item.requires && item.requires.length > 0 ? (
         <div data-testid={`requires-${id}`} className="text-xs text-slate-500">
           requires{" "}
           {item.requires.map((r, i) => (
@@ -119,12 +124,59 @@ export function TicketCard({
       ) : null}
     </button>
   );
-  if (!ready) return card;
-  // A button cannot nest in the card's button, so the card wraps both.
+  const badge = blocked ? <BlockedBadge id={id} requires={requires} /> : null;
+  // A button cannot nest in the card's button (the badge takes focus itself, and
+  // Close is a button), so a card with either one is a wrapper around them.
+  if (!ready && !badge) return card;
   return (
-    <div data-testid={`card-${id}`} className="space-y-1">
+    <div data-testid={`card-${id}`} className="relative space-y-1">
       {card}
-      <CloseEpic repo={item.repo} issue={item.issue} />
+      {badge}
+      {ready ? <CloseEpic repo={item.repo} issue={item.issue} /> : null}
+    </div>
+  );
+}
+
+function BlockedBadge({
+  id,
+  requires,
+}: {
+  id: string;
+  requires: RequirementLink[];
+}) {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="absolute top-1 right-1">
+      <button
+        type="button"
+        data-testid={`blocked-${id}`}
+        aria-label="Blocked: show requirements"
+        onMouseEnter={() => setShown(true)}
+        onMouseLeave={() => setShown(false)}
+        onFocus={() => setShown(true)}
+        onBlur={() => setShown(false)}
+        className="rounded bg-red-600 px-1.5 text-xs font-bold text-white"
+      >
+        B
+      </button>
+      {shown ? (
+        <ul
+          data-testid={`blocked-list-${id}`}
+          className="absolute right-0 z-20 w-52 rounded border border-slate-300 bg-white p-2 text-xs shadow-lg"
+        >
+          {requires.map((r) => (
+            <li
+              key={r.issue}
+              data-testid={`blocked-item-${id}-${r.issue}`}
+              className={r.met ? "line-through" : undefined}
+            >
+              #{r.issue} {r.title}
+              {r.stage ? ` (${r.stage})` : ""}
+              {!r.met && r.queued === false ? ", not queued" : ""}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }

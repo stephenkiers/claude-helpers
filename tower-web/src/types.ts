@@ -285,9 +285,19 @@ export interface Snapshot {
   timings?: Timings;
 }
 
-/** One requirement of a ticket row. `why`: merged, closed, stopped, open or unknown. */
-export interface RequirementLink {
+/** A linked ticket as the server describes it (#785). */
+export interface TicketLink {
   issue: number;
+  title?: string | null;
+  /** The flow's stage when it has a flow, else the registry state, else null. */
+  stage?: string | null;
+  has_flow?: boolean;
+  /** The flow's directory name, for the flow page link. */
+  flow?: string | null;
+}
+
+/** One requirement of a ticket row. `why`: merged, closed, stopped, open or unknown. */
+export interface RequirementLink extends TicketLink {
   met: boolean;
   why: "merged" | "closed" | "stopped" | "open" | "unknown";
   /** Whether Tower holds a ticket for it. */
@@ -328,6 +338,8 @@ export interface TicketRow {
   /** Issues whose rows require this one; computed on read, never stored. */
   required_by: number[];
   related: number[];
+  required_by_links?: TicketLink[];
+  related_links?: TicketLink[];
   /** The epics requiring this ticket ("#N title, ..."), or null. */
   epic: string | null;
   /** "epic" for a ticket that requires others and never runs a flow. */
@@ -547,6 +559,8 @@ export interface FlowDetail {
   requires?: RequirementLink[];
   required_by?: number[];
   related?: number[];
+  required_by_links?: TicketLink[];
+  related_links?: TicketLink[];
   worktree: string | null;
   branch: string | null;
   base: string | null;

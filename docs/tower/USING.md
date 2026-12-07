@@ -157,7 +157,10 @@ part of the cycle check; adding a ticket whose requirements would form a cycle i
 The snapshot API returns, for each ticket row, `requires` as
 `[{issue, met, why, queued, source, label}]` (`why` is `merged`, `closed`, `stopped`, `open` or
 `unknown`; `label` is `requires #N, not queued` for an unmet requirement Tower does not hold), `required_by` (the issues whose rows require this one,
-computed on read and never stored) and `related`; `/api/flow` carries the same three fields. A row
+computed on read and never stored) and `related`; `/api/flow` carries the same three fields. Each
+`requires` entry also has `title`, `stage` (the flow's stage, else the ticket's state, else null),
+`has_flow` and `flow` (the flow name or null), and `required_by_links` and `related_links` list the same
+five (with `issue`) for the other two. A row
 written before #783 with `depends_on` loads as `requires` and is rewritten in the new shape on the next
 change to the registry.
 
@@ -251,11 +254,16 @@ to that repo's card. Hide is the only way to remove a repo for now.
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
   Pause a repo from its chip: that stops new launches but leaves running flows alone. Search a ticket by number or text; old done tickets appear while searching.
+  A card with an unmet requirement has a red **B** in its corner; hover or focus it to list every
+  requirement with number, title and stage. Met ones are struck through, and an unmet one Tower does not
+  hold says "not queued". An epic whose requirements are all met says **ready to close**.
 
 **Search syntax (Needs you and Board):**
 - `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
 - `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
   Needs you `status:` values are `waiting_human` (questions), `merge_gate`, and `stopped` (stops). Board has no `kind` field.
+- `requires:N` finds tickets that require #N; `required-by:N` finds tickets that #N requires. The number
+  is exact (`#N` also works). Board only.
 - Other words match title, stage, priority, repo and epic; Needs you also searches kind, status, and reason.
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
@@ -263,7 +271,9 @@ to that repo's card. Hide is the only way to remove a repo for now.
 - Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
-  state, total time, cost), a per-stage strip with duration, cost and review rounds, the journal
+  state, total time, cost), **Requires**, **Required by** and **Related** lists (number, title and stage,
+  linking to the linked ticket's flow page, else its GitHub issue; met requirements are struck through;
+  an empty list is not shown), a per-stage strip with duration, cost and review rounds, the journal
   newest first, open and answered questions, checks with a viewable log and the check-queue wait,
   heals and stops (with the resume command), model calls grouped by stage (collapsed), and the
   worktree, branch, PR and head commit with copy buttons. Times read relative; hover for the

@@ -48,6 +48,23 @@ const columnOf = (i: BoardItem) =>
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
   const running = new Set<string>();
+  // Links come from the ticket rows; a flow card borrows its ticket's.
+  const links = (repo: string, issue: number) => {
+    const rows = snap.tickets?.[repo] ?? [];
+    const own = rows.find((t) => t.issue === issue && t.state !== "removed");
+    return {
+      requires: own?.requires ?? [],
+      requiredBy:
+        own?.required_by ??
+        rows
+          .filter(
+            (t) =>
+              t.state !== "removed" &&
+              t.requires?.some((r) => r.issue === issue),
+          )
+          .map((t) => t.issue),
+    };
+  };
   for (const [repo, rows] of Object.entries(snap.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
@@ -67,6 +84,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         flow: r.name,
         stale: r.stale === true,
         baseSecs: r.in_state_secs ?? 0,
+        ...links(rrepo, r.issue),
       });
     }
   }
@@ -90,6 +108,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         stale: false,
         baseSecs: null,
         requires: t.requires ?? [],
+        requiredBy: t.required_by ?? [],
       });
     }
   }
@@ -125,6 +144,8 @@ function boardFields(i: BoardItem): SearchFields {
     repo: i.repo,
     status: i.status,
     epic: i.epic,
+    requires: i.requires?.map((r) => r.issue),
+    required_by: i.requiredBy,
   };
 }
 

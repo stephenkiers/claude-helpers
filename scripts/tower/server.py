@@ -63,9 +63,33 @@ ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entr
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 
 
+def _link_infos(rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> Callable[[int], Dict[str, Any]]:
+    """issue -> ``{issue, title, stage, has_flow, flow}`` for showing a linked ticket (#785).
+
+    A done flow wins over any other flow of the issue, else the newest. ``stage`` is the flow's stage, else the
+    registry state, else None. ``flow`` is the flow's directory name (for the page link).
+    """
+    best: Dict[int, Dict[str, Any]] = {}
+    for f in sorted(flows, key=lambda f: (f.get("status") == "done", str(f.get("created") or ""))):
+        n = f.get("issue")
+        if isinstance(n, int) and f.get("name"):
+            best[n] = f
+    held = {t.get("issue"): t for t in rows if t.get("state") != "removed"}
+
+    def info(n: int) -> Dict[str, Any]:
+        flow = best.get(n)
+        ticket = held.get(n) or {}
+        return {"issue": n, "title": ticket.get("title") or (flow or {}).get("title") or None,
+                "stage": (flow.get("stage") if flow else ticket.get("state")) or None,
+                "has_flow": flow is not None, "flow": flow.get("name") if flow else None}
+
+    return info
+
+
 def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Copies of ``rows`` with ``requires`` as ``[{issue, met, why, queued, source, label}]``, ``required_by``,
-    ``related``, ``kind`` and ``epic`` (the epics requiring the ticket, or None).
+    ``related``, ``kind`` and ``epic`` (the epics requiring the ticket, or None). Each ``requires`` entry also has
+    ``title``, ``stage``, ``has_flow`` and ``flow``; ``required_by_links`` and ``related_links`` carry the same.
 
     Issue states come from the orchestrator's saved lookup; the server never asks GitHub (#783).
     """
@@ -73,6 +97,7 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
     reverse = tickets.required_by(rows)
     epics = tickets.epic_labels(rows)
     queued = {t.get("issue") for t in rows if t.get("state") != "removed"}
+    info = _link_infos(rows, flows)
     out = []
     for t in rows:
         row = dict(t)
@@ -81,12 +106,15 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
         origins = t.get("requires_source")
         for link in row["requires"]:
             n = link["issue"]
+            link.update(info(n))
             link["queued"] = n in queued
             link["source"] = origins.get(str(n)) if isinstance(origins, dict) else None
             link["label"] = None if link["met"] or n in queued else "requires #%d, not queued" % n
         issue = t.get("issue")
         row["required_by"] = reverse.get(issue, []) if isinstance(issue, int) else []
         row["related"] = [n for n in (t.get("related") or []) if isinstance(n, int)]
+        row["required_by_links"] = [info(n) for n in row["required_by"]]
+        row["related_links"] = [info(n) for n in row["related"]]
         row["kind"] = t.get("kind")
         row["epic"] = epics.get(issue) if isinstance(issue, int) else None
         out.append(row)
@@ -610,15 +638,21 @@ class TowerApp:
         now = datetime.now(timezone.utc)
         all_rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
         epic = tickets.epic_labels(all_rows).get(detail["issue"])
-        if any(t.get("issue") == detail["issue"] for t in all_rows):
-            all_rows = _with_links(repo, all_rows, reader.snapshot(repo).get("flows") or [])
+        required_by = tickets.required_by(all_rows).get(detail["issue"], [])
+        held = any(t.get("issue") == detail["issue"] for t in all_rows)
+        flows = reader.snapshot(repo).get("flows") or [] if held or required_by else []
+        info = _link_infos(all_rows, flows)
+        if held:
+            all_rows = _with_links(repo, all_rows, flows)
         rows = [t for t in all_rows if t.get("issue") == detail["issue"]]
         ticket = rows[0] if rows else {}
         detail["priority"] = ticket.get("priority") or "normal"
         detail["epic"] = epic
         detail["requires"] = ticket.get("requires") or []
-        detail["required_by"] = ticket.get("required_by") or []
+        detail["required_by"] = required_by  # also for a flow the registry holds no ticket for
         detail["related"] = ticket.get("related") or []
+        detail["required_by_links"] = [info(n) for n in required_by]
+        detail["related_links"] = ticket.get("related_links") or []
         detail["in_state_secs"] = round(timeline.in_state_secs(repo, detail, now), 1)
         detail["head"] = self._head_of(repo, name, {repo: [detail]}, {})
         return detail
