@@ -85,7 +85,7 @@ def _stop_with_state(flow: FlowDir, stop: StopInfo, released: Tuple[str, ...]) -
     worktree, head, tree = _worktree_state(flow)
     card = flow.data("card_release")
     card_files = tuple(str(f) for f in (card.get("files") or [])) if isinstance(card, dict) else ()
-    return dataclasses.replace(stop, worktree=worktree, head=head, tree=tree, released=tuple(released) or card_files)
+    return dataclasses.replace(stop, worktree=worktree, head=head, tree=tree, released=tuple(dict.fromkeys([*map(str, released), *card_files])))
 
 
 def _blocked_of(ctx: Any, stop: FlowStop) -> Optional[dict]:
@@ -256,10 +256,11 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             stop_now = flow.flow_state().stop
             pending_release = tuple(str(p) for p in event.release_paths) or (
                 tuple(_blocked_files(stop_now.blocked)) if stop_now is not None else ())
-    if event.kind == "answered" and work.resume_release_active(flow):
+    continuing = event.kind == "answered" and work.resume_release_active(flow)
+    if continuing:
         # The human answered a parked, released attempt: the same attempt continues with its release (N2), and
         # the continued stage ends it. A sweep here would take it away from the worker the answer is for.
-        continued_release = tuple(str(x) for x in flow.data("fix_progress").get("resume_released") or []) or ("(release)",)
+        continued_release = tuple(str(x) for x in flow.data("fix_progress").get("resume_released") or [])
     else:
         continued_release = ()
         # A parked flow keeps its release for the answer; a plain resume on it must not sweep it (N2).
@@ -282,9 +283,11 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                    status=state.status)
         # A release lasts for the one stage attempt it was requested for, and only if a stage runs.
         this_release = pending_release or continued_release
-        already_set = not pending_release and bool(continued_release)
+        this_continuing = continuing
+        already_set = not pending_release and this_continuing
         pending_release = None
         continued_release = ()
+        continuing = False
 
         if action.kind == "run_stage":
             flow.event("stage_start", stage=action.stage)
@@ -304,7 +307,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             finally:
                 # N2: End the release only on done/error, not on park (stage_needs_human).
                 # A park leaves it in place so the worker can resume with the file still released.
-                if this_release and event.kind != "stage_needs_human":
+                if (this_release or this_continuing) and event.kind != "stage_needs_human":
                     _end_release(flow)
             outcome = {"stage_done": "done", "stage_needs_human": "needs_human",
                        "stage_failed": "failed"}[event.kind]
