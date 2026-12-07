@@ -6,7 +6,11 @@ import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
 import { Receipt } from "./Receipt";
-import { flowHref, ResumeButton, StopSummary } from "./StopDetail";
+import {
+  flowHref,
+  StopActions,
+  StopSummary,
+} from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
 
 function useReplyFlow(entry: NeedsEntry) {
@@ -172,6 +176,10 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         cls={entry.cls}
         reason={entry.reason}
         evidence={entry.evidence}
+        repo={entry.repo}
+        flow={entry.flow}
+        worktree={entry.worktree ?? null}
+        blocked={entry.blocked ?? null}
       />
       {entry.flow ? (
         <a
@@ -181,7 +189,12 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
           Open flow
         </a>
       ) : null}
-      <ResumeButton repo={entry.repo} issue={entry.issue} disabled={disabled} />
+      <StopActions
+        repo={entry.repo}
+        issue={entry.issue}
+        blocked={entry.blocked ?? null}
+        disabled={disabled}
+      />
     </div>
   );
 }
