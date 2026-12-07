@@ -69,7 +69,9 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
     return [{ key, entry, readOnly: !serverSet.has(key) }];
   });
 
-  const shown = listed.filter(({ entry }) => matchesQuery(needsFields(entry), query));
+  const shown = listed.filter(({ entry }) =>
+    matchesQuery(needsFields(entry), query),
+  );
 
   const top = listed[0]?.key;
   useEffect(() => {

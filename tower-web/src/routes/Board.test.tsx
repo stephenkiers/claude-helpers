@@ -706,11 +706,7 @@ test("while searching, a role=status element reads Showing N of M", async () => 
 test("a non-matching query shows Showing 0 of N and clicking Clear empties the input", async () => {
   await show(
     snap({
-      alpha: [
-        flow({ issue: 1 }),
-        flow({ issue: 2 }),
-        flow({ issue: 3 }),
-      ],
+      alpha: [flow({ issue: 1 }), flow({ issue: 2 }), flow({ issue: 3 })],
     }),
   );
   const filters = screen.getByTestId("filters");
@@ -759,7 +755,9 @@ test("search ANDs with the existing epic and priority selects", async () => {
   );
   const f = within(screen.getByTestId("filters"));
   fireEvent.change(f.getByLabelText("Epic"), { target: { value: "e1" } });
-  fireEvent.change(f.getByLabelText("Priority"), { target: { value: "urgent" } });
+  fireEvent.change(f.getByLabelText("Priority"), {
+    target: { value: "urgent" },
+  });
   expect(cardsIn("implement")).toEqual(["card-alpha-1"]);
 
   const searchbox = f.getByRole("searchbox", { name: /search/i });

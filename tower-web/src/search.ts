@@ -63,8 +63,6 @@ export function parseQuery(q: string): readonly Token[] {
       if (/^\d+$/.test(digits)) {
         tokens.push({ t: "number", prefix: digits });
       } else if (digits === "") {
-        // Bare `#` is dropped
-        continue;
       } else {
         // `#12abc` or similar: treat as text
         tokens.push({ t: "text", value: part });
@@ -99,7 +97,7 @@ export function parseQuery(q: string): readonly Token[] {
 
 export function matchesTokens(
   fields: SearchFields,
-  tokens: readonly Token[]
+  tokens: readonly Token[],
 ): boolean {
   if (tokens.length === 0) return true;
 

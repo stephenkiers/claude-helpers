@@ -3,8 +3,8 @@
 //               repo: "acme", status: "merge_gate", epic: "Tower Search", kind: null, reason: null }
 
 import { expect, test } from "vitest";
-import { matchesQuery } from "./search";
 import type { SearchFields } from "./search";
+import { matchesQuery } from "./search";
 
 function baseFields(): SearchFields {
   return {
