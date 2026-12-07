@@ -4,6 +4,7 @@ shell). Nothing here ever force-pushes: Flow v3 merges base into the branch rath
 """
 
 import fnmatch
+import hashlib
 import os
 import shutil
 import subprocess
@@ -47,6 +48,28 @@ def head_sha(cwd: Path) -> str:
 def tree_id(cwd: Path, ref: str = "HEAD") -> str:
     """The git tree id of ref (what a check ran against)."""
     return git(["rev-parse", ref + "^{tree}"], cwd)
+
+
+def worktree_fingerprint(cwd: Path) -> str:
+    """
+    A hex sha256 over HEAD, the porcelain status, and the binary diff against HEAD. It changes when a
+    tracked file is edited, an untracked file appears, or HEAD moves. It writes no objects and uses no
+    temporary index. Raises GitError when git fails; callers fail soft to "".
+    """
+    head = head_sha(cwd)
+    status = subprocess.run(["git", "status", "--porcelain=v1", "-z"], cwd=str(cwd),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if status.returncode != 0:
+        raise GitError("git status failed: %s" % status.stderr.decode("utf-8", "replace").strip())
+    patch = subprocess.run(["git", "diff", "HEAD", "--binary"], cwd=str(cwd),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if patch.returncode != 0:
+        raise GitError("git diff failed: %s" % patch.stderr.decode("utf-8", "replace").strip())
+    digest = hashlib.sha256()
+    for part in (head.encode("utf-8"), status.stdout, patch.stdout):
+        digest.update(part)
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 def worktree_path_for(repo_root: Path, issue: int, slug: str) -> Path:
