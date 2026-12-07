@@ -1014,6 +1014,16 @@ res = implement.run(b.ctx)
 h.test_result("answering fixed after editing the file continues the stage, with nothing released",
               res.kind == "done" and work.released_paths(b.flow) == [], "%s %s" % (res.kind, labels(b)))
 
+b = blocked_fixer_box("i-card-release-blocks-again", "cannot edit tests/test_a.py")
+implement.run(b.ctx)
+b.results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py", "x = 3\n"),
+          {"role": "fixer", "label": "fix-r1", "output": blocked("other_file", "cannot edit tests/test_a.py", "Still stuck.")}])
+questions.apply_reply(b.ctx, "blocked-spec-files: release")
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("a card release that blocks again is a stop that remembers the release (so --release on the unchanged tree is refused)",
+              stop is not None and (b.flow.data("card_release") or {}).get("files") == ["tests/test_a.py"], "%s %s" % (stop, b.flow.data("card_release")))
+
 # never a card for a protected path, a source file, or a mix
 for tag, what, prot in (("cfg-protected", "cannot edit tests/test_a.py", ["docs/", "tests/test_a.py"]),
                         ("glob-protected", "cannot edit tests/test_a.py", ["docs/", "tests/*"]),

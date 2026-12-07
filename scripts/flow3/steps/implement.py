@@ -207,7 +207,7 @@ class _Stage:
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
             pre = gitops.head_sha(wt)
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
-            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx),
+            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx, role="implementer"),
                                      "flow3 #%d: edit existing tests" % ctx.issue,
                                      done_when=lambda: work.unit_files_touched(ctx, files, pre))
             if work.needs_answers(result):
@@ -649,7 +649,7 @@ class _Stage:
         base = config.model_for("fixer", ctx.cfg.models)
         task = "%s\n\nCheck output (trimmed):\n%s" % (lead, failure or "(none)")
         allowed = work.allowed_with_released(ctx, self._fix_files(unit, final=True), role="fixer")
-        protected = work.protected_paths(ctx)
+        protected = work.protected_paths(ctx, role="fixer")
         fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
         _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
@@ -813,6 +813,8 @@ def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, 
         files = [str(f) for f in pend["files"] if not gitops.match_any(str(f), ctx.cfg.protected_paths)]
         if files:
             work.set_released(ctx.flow, files, owner="resume", role=str(pend["record"].get("role") or "") or None)
+            # The stop built if this attempt blocks again records it, so a repeat --release is refused (#716).
+            ctx.flow.set_data("card_release", {"files": files})
             ctx.flow.event("release", paths=files, stage=STAGE, via="card")
             record.journal(ctx.flow, "Released for one attempt (card): %s." % ", ".join(files))
             return True

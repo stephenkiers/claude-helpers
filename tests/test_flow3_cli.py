@@ -810,7 +810,7 @@ h.test_result("716-27 the fixer that was blocked may edit the released file at t
               _rc27 == 0 and _f27.get("allowed") == ["src/a.py", "tests/test_a.py"]
               and "tests/test_a.py" not in _f27.get("protected", ["x"]), "rc=%s err=%r %r" % (_rc27, _err27, _seen27))
 h.test_result("716-27 the release is the blocked role's only: an implementer call site does not get it",
-              _i27.get("allowed") == ["src/a.py"] and "tests/test_a.py" not in _i27.get("protected", ["x"]),
+              _i27.get("allowed") == ["src/a.py"] and "tests/test_a.py" in _i27.get("protected", []),
               repr(_seen27))
 
 # 28. the release lasts one attempt: done, stop, crash end it; a park keeps it for the answer (below)

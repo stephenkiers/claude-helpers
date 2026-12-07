@@ -397,6 +397,15 @@ h.test_result("716-27 during a release protected_paths does not list the release
               "tests/test_a.py" not in work.protected_paths(_ctx716b))
 h.test_result("716-27 the fixer allowed list gains the released file",
               work.allowed_with_released(_ctx716b, ["src/a.py"]) == ["src/a.py", "tests/test_a.py"])
+work.set_released(_b716.flow, [])
+work.set_released(_b716.flow, ["tests/test_a.py"], owner="resume", role="implementer")
+_ctx716c = context.build(_b716.flow)
+h.test_result("716-37 a resume release stays protected for a role it was not released to",
+              "tests/test_a.py" in work.protected_paths(_ctx716c, role="fixer")
+              and "tests/test_a.py" not in work.protected_paths(_ctx716c, role="implementer")
+              and "tests/test_a.py" not in work.protected_paths(_ctx716c),
+              str(work.protected_paths(_ctx716c, role="fixer")))
+work.set_released(_b716.flow, [], owner="resume")
 
 
 if __name__ == "__main__":

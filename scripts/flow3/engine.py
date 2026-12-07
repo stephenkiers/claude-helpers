@@ -71,7 +71,9 @@ def _same_worktree(flow: FlowDir, stop: StopInfo) -> bool:
 
 def _stop_with_state(flow: FlowDir, stop: StopInfo, released: Tuple[str, ...]) -> StopInfo:
     worktree, head, tree = _worktree_state(flow)
-    return dataclasses.replace(stop, worktree=worktree, head=head, tree=tree, released=tuple(released))
+    card = flow.data("card_release")
+    card_files = tuple(str(f) for f in (card.get("files") or [])) if isinstance(card, dict) else ()
+    return dataclasses.replace(stop, worktree=worktree, head=head, tree=tree, released=tuple(released) or card_files)
 
 
 def _blocked_of(ctx: Any, stop: FlowStop) -> Optional[dict]:
@@ -88,7 +90,9 @@ def _blocked_of(ctx: Any, stop: FlowStop) -> Optional[dict]:
         except (AttributeError, OSError, KeyError):
             pass  # ctx.flow may not exist or fail to write
         print(f"flow3: {reason} while extracting blocked record: {exc}", file=sys.stderr)
-        return None
+        # Keep the block's kind so the unchanged-tree refusal still applies; only the file list is lost.
+        needs = getattr(stop, "needs", None)
+        return {"needs": needs, "files": [], "what": str(getattr(stop, "what", "") or "")} if needs == OTHER_FILE else None
 
 
 def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], Any]) -> Tuple[Optional[str], Optional[str]]:
@@ -245,7 +249,9 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         continued_release = tuple(str(x) for x in flow.data("fix_progress").get("resume_released") or []) or ("(release)",)
     else:
         continued_release = ()
-        _sweep_leftover_release(flow)
+        # A parked flow keeps its release for the answer; a plain resume on it must not sweep it (N2).
+        if flow.flow_state().status != "waiting_human":
+            _sweep_leftover_release(flow)
     attempt_released: Tuple[str, ...] = ()
     while True:
         before = flow.flow_state()
@@ -269,6 +275,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
 
         if action.kind == "run_stage":
             flow.event("stage_start", stage=action.stage)
+            flow.set_data("card_release", {})
             attempt_released = this_release
             try:
                 if this_release and not already_set:

@@ -27,15 +27,23 @@ WRITE_TOOLS: Tuple[str, ...] = ("Read", "Edit", "Write", "Grep", "Glob")
 READ_TOOLS: Tuple[str, ...] = ("Read", "Grep", "Glob")
 
 
-def protected_paths(ctx: Ctx) -> List[str]:
+def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     """
     The repo's protected paths plus the spec tests recorded by the spec_tests stage, less any spec test
     the human released for the unit or the stage attempt now running (`data.fix_progress.released`, set
     and cleared by the fix stage and by a `resume --release` attempt). A path from the repo's flow.yaml is
     never released.
+
+    With a `role` (the worker about to write), a `resume --release` file stays protected for every role but
+    the one it was released to (N1); a fix-owned release applies to any role. Without a role (a prompt
+    listing), every released file is left out.
     """
     out: List[str] = list(ctx.cfg.protected_paths)
+    progress = ctx.flow.data("fix_progress")
     released = set(released_paths(ctx.flow))
+    resume_role = progress.get("resume_released_role")
+    if role is not None and resume_role and role != resume_role:
+        released -= {str(x) for x in progress.get("resume_released") or []} - {str(x) for x in progress.get("released") or []}
     for path in ctx.flow.get("protected") or []:
         if str(path) not in out and str(path) not in released:
             out.append(str(path))
@@ -165,7 +173,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
                 "\n\nCheck output (trimmed):\n%s" % (run.mode, rnd, run.trimmed or "(no output was captured)"))
         prompt = fixer_prompt(ctx, task, allowed_list, protected_paths(ctx))
         spec = worker_spec(ctx, "fixer", prompt, "fix-r%d" % rnd, model=model)
-        heal.write_call(ctx, spec, allowed_list, protected_paths(ctx),
+        heal.write_call(ctx, spec, allowed_list, protected_paths(ctx, role="fixer"),
                         "flow3 #%d: fix the %s check (round %d)" % (ctx.issue, run.mode, rnd))
 
     return fix
@@ -447,7 +455,7 @@ def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, mes
     files = [str(f) for f in unit["files"]]
     spec = worker_spec(ctx, role, prompt, "unit-%s" % unit.get("id"), resume_session=resume_session)
     unit_start = gitops.head_sha(ctx.worktree)
-    result = heal.write_call(ctx, spec, allowed_with_released(ctx, files, role=role), protected_paths(ctx), message,
+    result = heal.write_call(ctx, spec, allowed_with_released(ctx, files, role=role), protected_paths(ctx, role=role), message,
                              done_when=lambda: unit_files_touched(ctx, files, unit_start))
     if needs_answers(result) or not check:
         return result, None
@@ -501,7 +509,7 @@ def resume_worker(ctx: Ctx, role: str, session_id: Optional[str], original_promp
     prompt = body if session_id else original_prompt + "\n\n" + body
     spec = worker_spec(ctx, role, prompt, label, resume_session=session_id)
     # N1: Pass role to allowed_with_released to restrict resume release to this role only
-    return heal.write_call(ctx, spec, allowed_with_released(ctx, list(allowed), role=role), protected_paths(ctx), message,
+    return heal.write_call(ctx, spec, allowed_with_released(ctx, list(allowed), role=role), protected_paths(ctx, role=role), message,
                            done_when=done_when)
 
 
