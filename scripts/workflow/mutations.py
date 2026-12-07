@@ -56,6 +56,7 @@ MUTATION_ALLOWLIST: Dict[str, Dict[Tuple[str, ...], str]] = {
     },
     "pr": {
         ("merge", "--squash", "<pr_number>"): "gh pr merge --squash <pr_number>",
+        ("merge", "--squash", "--match-head-commit", "<sha>", "<pr_number>"): "gh pr merge --squash --match-head-commit <sha> <pr_number>",
         ("create", "--title", "<title>", "--body-file", "<path>"): "gh pr create --title <title> --body-file <path>",
         ("create", "--title", "<title>", "--base", "<branch>", "--body-file", "<path>"): "gh pr create --title <title> --base <branch> --body-file <path>",
         ("edit", "<pr_number>", "--title", "<title>", "--body-file", "<path>"): "gh pr edit <pr_number> --title <title> --body-file <path>",
