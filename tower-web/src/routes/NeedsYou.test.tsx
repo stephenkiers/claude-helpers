@@ -20,7 +20,7 @@
 //     button with aria-expanded whose name contains the title (#681). A collapsed row's body stays mounted
 //     but hidden.
 //   - Entries of a repo that the view hides (view.repos[repo].shown === false) are NOT rendered unless the
-//     entry's priority is "urgent". The component filters itself; it does not rely on the server having done it.
+//     entry's priority is "urgent" or it is a stop. The component filters itself; it does not rely on the server having done it.
 //   - Question entry: one textbox with accessible name /reply/i and a button named "Send reply". Sending POSTs
 //     /api/command {repo, kind: "reply", payload: {issue, text}} via api.postCommand. From the send until the
 //     receipt exists, the textbox and the Send button are disabled. The receipt is fetched with
@@ -289,6 +289,12 @@ test("hiding a repo removes its tickets unless urgent", () => {
   expect(screen.queryByTestId("ticket-alpha-1")).toBeNull();
   expect(screen.getByTestId("ticket-alpha-2")).toBeInTheDocument();
   expect(screen.getByTestId("ticket-beta-3")).toBeInTheDocument();
+});
+
+test("a non-urgent stop in a hidden repo is still shown", () => {
+  const top = [entry({ repo: "alpha", issue: 4, kind: "stop", cards: [] })];
+  render(ui(snap(top, { view: { repos: { alpha: { shown: false } } } })));
+  expect(screen.getByTestId("ticket-alpha-4")).toBeInTheDocument();
 });
 
 test("a repo that is shown keeps all its tickets", () => {
@@ -1230,7 +1236,7 @@ test("when the search hides an entry with priority urgent, the status line inclu
   expect(status).toHaveTextContent("2 urgent hidden");
 });
 
-test("kind:merge_gate filters by kind, and status:stopped shows no rows on Needs you", () => {
+test("kind:merge_gate filters by kind, and status: matches the Board vocabulary", () => {
   const entries = [
     entry({
       issue: 1,
@@ -1259,9 +1265,14 @@ test("kind:merge_gate filters by kind, and status:stopped shows no rows on Needs
   expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 
   fireEvent.change(searchbox, { target: { value: "status:stopped" } });
-  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toEqual([]);
-  const status = screen.getByRole("status");
-  expect(status).toHaveTextContent("Showing 0 of 3");
+  expect(rowOrder()).toEqual(["ticket-alpha-3"]);
+  expect(screen.getByRole("status")).toHaveTextContent("Showing 1 of 3");
+
+  fireEvent.change(searchbox, { target: { value: "status:waiting_human" } });
+  expect(rowOrder()).toEqual(["ticket-alpha-2"]);
+
+  fireEvent.change(searchbox, { target: { value: "status:merge_gate" } });
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 });
 
 test("an urgent entry in a hidden repo stays visible with an empty query and search can filter it out", () => {
