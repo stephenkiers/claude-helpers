@@ -62,11 +62,11 @@ scripts.flow3 tests-command '*.rs' 'cd crate && cargo test -- {names}' --repo-ro
 keeps a one-command `check.tests` as the `*` entry, leaves the rest of the file alone and keeps an existing doctor
 pass. When the flow.yaml is a committed `.claude/flow.yaml` in the repo, `tests-command` edits it in place and leaves
 the working tree dirty; commit the change. When a ticket plans a spec test file that no pattern matches, the flow
-stops before any test is written and prints that command with the pattern filled in; save the command and resume. With
+stops before any test is written and prints that command with the pattern filled in; save the command and resume. `tests-command` then runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern (the first one in git's order); it never runs `check.fast` or `check.full`. If no base file matches the pattern, the tests command is skipped and the output says it was NOT run and not validated; the save still succeeds and the exit code is 0. It exits 1 if a run fails. A pass shows only that the command starts on that file and the base is green; it does not prove the command selects your spec tests. The command stays saved either way. `--no-check` skips that run. With
 the one-command form the driver cannot make that comparison, so a ticket in a second language is only caught later,
 when the judge reports that the tests could not be run. Known limits: a name filter that matches no test still exits
 green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the
-saved command is not run by `doctor` until you run `doctor --checks`.
+saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
 red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
@@ -264,8 +264,8 @@ Comments are read when the plan is made, so a later comment does not reach a run
 
 ## Seeing what is going on
 
-- `status [--repo R] [--json]`: every flow, its stage, running or not, and today's cost.
-- `inbox [--repo R] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
+- `status [--repo R | --repo-root PATH] [--json]`: every flow, its stage, running or not, and today's cost.
+- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
   flows in progress.
 
 ## Answering
@@ -276,7 +276,7 @@ settled by the driver and written to the journal. A fact is settled from the rep
 comments, then the plan; a design decision none of those settle is a proposal card, with accept, accept with
 changes, and leave untested (spec tests) or revisit plan (implement and fix). An accepted shape is written into
 the plan's interfaces and reaches the test author, implementer, fixers and reviewers. Every option on a card is
-one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin:
+one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin. A reply with no header goes to the only waiting flow in the repo given by `--repo-root` (default: the current directory); if more than one flow is waiting, head each block with `#<issue>:`:
 
 ```
 python3 -m scripts.flow3 reply <<'EOF'
@@ -285,7 +285,7 @@ EOF
 ```
 
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
-does the same for one flow. Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
+does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
 
 The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session, but the front door does not watch it; check `status`, or use `/flow3 watch` for a fleet.
