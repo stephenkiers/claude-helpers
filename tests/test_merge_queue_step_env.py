@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
@@ -60,18 +61,37 @@ with tempfile.TemporaryDirectory() as tmp:
     scratch_dir.mkdir()
     (scratch_dir / ".git").mkdir()
 
+    slot_entries = []
+
+    @contextmanager
+    def _counting_gate_slot(cwd):
+        slot_entries.append(cwd)
+        yield {}
+
     run_step_mock = MagicMock(return_value=MagicMock(success=True))
     with patch("workflow.merge_queue.run_step", run_step_mock):
-        with patch("workflow.merge_queue.get_scratch_dir", return_value=scratch_dir):
-            with patch("workflow.merge_queue.Runner.run_git", return_value="dummy_sha\n"):
-                with patch.dict(os.environ, leaked_env):
-                    verify_outcome = _verify_base_in_scratch("dummy_sha", config)
-                    test_result("(c) _verify_base_in_scratch succeeds", verify_outcome == VerifyBaseOutcome.VERIFIED)
-                    test_result(
-                        "(c) run_step called twice",
-                        run_step_mock.call_count == 2,
-                        f"call_count={run_step_mock.call_count}",
-                    )
+        with patch("workflow.merge_queue.gate_slot", _counting_gate_slot):
+            with patch("workflow.merge_queue.get_scratch_dir", return_value=scratch_dir):
+                with patch("workflow.merge_queue.Runner.run_git", return_value="dummy_sha\n"):
+                    with patch.dict(os.environ, leaked_env):
+                        verify_outcome = _verify_base_in_scratch("dummy_sha", config)
+                        test_result("(c) _verify_base_in_scratch succeeds", verify_outcome == VerifyBaseOutcome.VERIFIED)
+                        test_result(
+                            "(c) setup and steps take one gate slot",
+                            len(slot_entries) == 1,
+                            f"slot entries={len(slot_entries)}",
+                        )
+                        test_result(
+                            "(c) run_step called twice",
+                            run_step_mock.call_count == 2,
+                            f"call_count={run_step_mock.call_count}",
+                        )
+                        test_result(
+                            "(c) every run_step call has a positive effective timeout",
+                            all(isinstance(call.kwargs.get("timeout_secs"), int) and call.kwargs["timeout_secs"] > 0
+                                for call in run_step_mock.call_args_list),
+                            f"timeouts={[c.kwargs.get('timeout_secs') for c in run_step_mock.call_args_list]}",
+                        )
 
                     # Check that both calls have env kwarg without COMPOSE_PROJECT_NAME/DATABASE_URL and with KEPT_VAR
                     for call_idx, call in enumerate(run_step_mock.call_args_list):
@@ -106,8 +126,14 @@ with tempfile.TemporaryDirectory() as tmp:
     config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
 
     run_step_mock = MagicMock(return_value=MagicMock(success=True))
+
+    @contextmanager
+    def _no_queue_gate_slot(cwd):
+        yield {}
+
     with patch("workflow.merge_queue.run_step", run_step_mock):
-        with patch("workflow.merge_queue.Runner.run_git", return_value="dummy_sha\n"):
+        with patch("workflow.merge_queue.gate_slot", _no_queue_gate_slot):
+          with patch("workflow.merge_queue.Runner.run_git", return_value="dummy_sha\n"):
             with patch("workflow.merge_queue.ensure_state_dir", return_value=Path(tmp) / "state"):
                 with patch("workflow.merge_queue.is_tree_clean", return_value=True):
                     result, tested_sha, gate_reuse_data = _phase_run_gate_and_assertions(

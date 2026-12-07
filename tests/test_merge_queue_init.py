@@ -58,7 +58,9 @@ if __name__ == "__main__":
             r = queue_init(wt)
         t("dry run: config proposed",
           r["config"] == {"base": "main", "steps": ["make ci"]}, str(r))
-        t("dry run: steps_source repo-cache", r["steps_source"] == "repo-cache", str(r))
+        t("dry run: steps_source is the resolved repo-cache source",
+          r["steps_source"] == "resolved:repo-cache", str(r))
+        t("dry run: warnings is a list", isinstance(r.get("warnings"), list), str(r))
         t("dry run: nothing written", not cfg.exists() and r["written"] is False)
 
     print("[Test 3] justfile with merge + check recipes proposes `just check`, never `just merge`")
@@ -69,7 +71,7 @@ if __name__ == "__main__":
         fake = mock.Mock(returncode=0, stdout="check merge test\n")
         with mock.patch("workflow.merge.subprocess.run", return_value=fake):
             steps, src = merge._propose_queue_steps(wt)
-        t("justfile: just check", steps == ["just check"] and src == "justfile", f"{steps} {src}")
+        t("justfile: just check", steps == ["just check"] and src == "resolved:justfile", f"{steps} {src}")
 
     print("[Test 4] no detectable gate → empty steps on dry run, error on write")
     with tempfile.TemporaryDirectory() as tmp:
