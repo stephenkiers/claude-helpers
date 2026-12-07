@@ -1145,3 +1145,167 @@ test("hiding a repo while mounted hides its rows without marking them read-only 
   expect(screen.queryByText(/No longer waiting here/)).toBeNull();
   expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
 });
+
+// Search tests
+test("all 4 entries render as rows with an empty query", () => {
+  const entries = [
+    entry({ issue: 1, title: "First" }),
+    entry({ issue: 2, title: "Second" }),
+    entry({ issue: 3, title: "Third" }),
+    entry({ issue: 4, title: "Fourth" }),
+  ];
+  render(ui(snapEntries(entries)));
+  expect(rowOrder()).toEqual([
+    "ticket-alpha-1",
+    "ticket-alpha-2",
+    "ticket-alpha-3",
+    "ticket-alpha-4",
+  ]);
+});
+
+test("typing a query that matches one entry renders only that row with Showing 1 of N", () => {
+  const entries = [
+    entry({ issue: 1, title: "Alpha ticket" }),
+    entry({ issue: 2, title: "Beta ticket" }),
+    entry({ issue: 3, title: "Gamma ticket" }),
+    entry({ issue: 4, title: "Delta ticket" }),
+  ];
+  render(ui(snapEntries(entries)));
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "Beta" } });
+
+  expect(rowOrder()).toEqual(["ticket-alpha-2"]);
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("Showing 1 of 4");
+});
+
+test("typing a query does not make the Re-sort button appear when server order is unchanged", () => {
+  const entries = [
+    entry({ issue: 1, title: "First" }),
+    entry({ issue: 2, title: "Second" }),
+  ];
+  render(ui(snapEntries(entries)));
+  expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
+
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "Second" } });
+
+  expect(rowOrder()).toEqual(["ticket-alpha-2"]);
+  expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
+});
+
+test("a query that matches no entries shows Showing 0 of N and not the Nothing message", () => {
+  const entries = [
+    entry({ issue: 1 }),
+    entry({ issue: 2 }),
+    entry({ issue: 3 }),
+    entry({ issue: 4 }),
+  ];
+  render(ui(snapEntries(entries)));
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "nonexistent" } });
+
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("Showing 0 of 4");
+  expect(screen.queryByText(/Nothing is waiting on you/)).toBeNull();
+});
+
+test("with zero entries and an empty query, Nothing is waiting message is shown", () => {
+  render(ui(snapEntries([])));
+  expect(screen.getByText(/Nothing is waiting on you/)).toBeInTheDocument();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("when the search hides an entry with priority urgent, the status line includes N urgent hidden", () => {
+  const entries = [
+    entry({ issue: 1, priority: "urgent", title: "Critical" }),
+    entry({ issue: 2, priority: "normal", title: "Normal" }),
+    entry({ issue: 3, priority: "urgent", title: "Another critical" }),
+  ];
+  render(ui(snapEntries(entries)));
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "Normal" } });
+
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("2 urgent hidden");
+});
+
+test("kind:merge_gate filters by kind, and status:stopped shows no rows on Needs you", () => {
+  const entries = [
+    entry({
+      issue: 1,
+      kind: "merge_gate",
+      title: "MG ticket",
+    }),
+    entry({
+      issue: 2,
+      kind: "question",
+      title: "Q ticket",
+    }),
+    entry({
+      issue: 3,
+      kind: "stop",
+      title: "Stop ticket",
+    }),
+  ];
+  render(ui(snapEntries(entries)));
+
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "kind:merge_gate" } });
+
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
+
+  fireEvent.change(searchbox, { target: { value: "kind:merge gate" } });
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
+
+  fireEvent.change(searchbox, { target: { value: "status:stopped" } });
+  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toEqual([]);
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("Showing 0 of 3");
+});
+
+test("an urgent entry in a hidden repo stays visible with an empty query and search can filter it out", () => {
+  const entries = [
+    entry({ issue: 1, priority: "urgent", title: "Urgent visible" }),
+    entry({
+      repo: "beta",
+      issue: 99,
+      priority: "urgent",
+      title: "Urgent hidden",
+    }),
+  ];
+  render(
+    ui(
+      snapEntries(entries, {
+        view: { repos: { beta: { shown: false } } },
+      }),
+    ),
+  );
+
+  expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-beta-99"]);
+
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "Urgent visible" } });
+
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
+});
+
+test("clearing the query restores every row in the same order as before typing", () => {
+  const entries = [
+    entry({ issue: 1, title: "Alpha" }),
+    entry({ issue: 2, title: "Beta" }),
+    entry({ issue: 3, title: "Gamma" }),
+  ];
+  render(ui(snapEntries(entries)));
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+
+  fireEvent.change(searchbox, { target: { value: "Beta" } });
+  expect(rowOrder()).toEqual(["ticket-alpha-2"]);
+
+  fireEvent.change(searchbox, { target: { value: "" } });
+  expect(rowOrder()).toEqual([
+    "ticket-alpha-1",
+    "ticket-alpha-2",
+    "ticket-alpha-3",
+  ]);
+});

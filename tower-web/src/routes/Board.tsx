@@ -4,9 +4,11 @@ import { getSnapshot } from "../api";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { PrioritySelect } from "../components/PrioritySelect";
+import { SearchBox } from "../components/SearchBox";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import { PRIORITIES, toPriority } from "../priority";
+import { matchesQuery, type SearchFields } from "../search";
 import {
   isReadable,
   type Priority,
@@ -104,6 +106,18 @@ function sortItems(items: BoardItem[], order: string): BoardItem[] {
   });
 }
 
+function boardFields(i: BoardItem): SearchFields {
+  return {
+    issue: i.issue,
+    title: i.title,
+    stage: i.stage,
+    priority: i.priority,
+    repo: i.repo,
+    status: i.status,
+    epic: i.epic,
+  };
+}
+
 function Select({
   label,
   value,
@@ -148,6 +162,7 @@ export function Board() {
     return () => clearInterval(t);
   }, []);
 
+  const [query, setQuery] = useState("");
   const [epic, setEpic] = useState("");
   const [priority, setPriority] = useState("");
   const [needsMe, setNeedsMe] = useState(false);
@@ -186,21 +201,30 @@ export function Board() {
 
   const hiddenRepo = (r: string) => snap.view?.repos?.[r]?.shown === false;
   const epics = [...new Set(all.map((i) => i.epic).filter((e) => e !== null))];
-  const visible = all.filter(
+
+  // Pre-search visible: filters without the search predicate
+  const preSearchVisible = all.filter(
     (i) =>
       !hiddenRepo(i.repo) &&
       (epic === "" || i.epic === epic) &&
       (priority === "" || i.priority === priority) &&
       (!needsMe || (i.status !== null && NEEDS_ME.has(i.status))),
   );
+
+  // Apply search to the pre-search visible list
+  const visible = preSearchVisible.filter((i) =>
+    matchesQuery(boardFields(i), query),
+  );
+
   const elapsed = Math.max(
     0,
     Math.floor((Date.now() - snapQ.dataUpdatedAt) / 1000),
   );
   const isOld = (i: BoardItem) => i.stage === "done" && (i.baseSecs ?? 0) > DAY;
-  const collapsed = visible.filter(isOld).length;
+  const searching = query.trim() !== "";
+  const collapsed = !searching ? visible.filter(isOld).length : 0;
   const sorted = sortItems(
-    visible.filter((i) => !isOld(i)),
+    visible.filter((i) => !isOld(i) || searching),
     order,
   );
   const open = all.find((i) => i.key === selected) ?? null;
@@ -213,6 +237,12 @@ export function Board() {
   return (
     <div className="space-y-3">
       <div data-testid="filters" className="flex flex-wrap items-center gap-3">
+        <SearchBox
+          query={query}
+          onChange={setQuery}
+          shown={visible.length}
+          total={preSearchVisible.length}
+        />
         <Select
           label="Epic"
           value={epic}
