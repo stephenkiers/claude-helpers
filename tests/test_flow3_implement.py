@@ -1008,6 +1008,8 @@ h.test_result("answering fixed with nothing changed in the worktree is a stop, n
 b = blocked_fixer_box("i-card-fixed", "cannot edit tests/test_a.py")
 implement.run(b.ctx)
 (b.clone / "tests" / "test_a.py").write_text("def test_one():\n    assert 5 == 5\n")
+# the hand fix is committed first (`resume --commit`): a worker is never launched over uncommitted files
+sh(["git", "commit", "-q", "-am", "hand fix"], b.clone)
 b.script([w("unit-u1", "src/a.py", "x = 3\n")])
 questions.apply_reply(b.ctx, "blocked-spec-files: fixed")
 res = implement.run(b.ctx)
