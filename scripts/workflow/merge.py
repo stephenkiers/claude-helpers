@@ -921,7 +921,7 @@ def _base_ancestor_fresh(target_worktree: Path) -> bool:
         return False
 
 
-def _fetch_base(target_worktree: Path, base: str) -> Optional[str]:
+def fetch_base(target_worktree: Path, base: str) -> Optional[str]:
     """None when the fetch of origin/<base> succeeds; otherwise the git error text, trimmed to one line."""
     try:
         git.run_git_command(
@@ -941,6 +941,9 @@ def _fetch_base(target_worktree: Path, base: str) -> Optional[str]:
         one_line = " ".join(detail.split())[:200]
         return one_line or "git fetch failed"
     return None
+
+
+_fetch_base = fetch_base  # backward-compatible alias; internal callers use this name so tests can patch it
 
 
 def _resolved_check_label(target_worktree: Path) -> str:
