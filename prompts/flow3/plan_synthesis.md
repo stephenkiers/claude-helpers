@@ -147,7 +147,7 @@ alone. Each question has:
   (the criterion ids it satisfies) and `after` (ids of units that must finish first). Two units may
   list the same file only if one is `after` the other. Keep units small enough that a cheap model can
   finish one.
-  Steps are file edits only. Running a command, timing it, looping a test N times, injecting a temporary error to confirm a gate fails, or inspecting the built environment (symlinks, artifacts) is never a unit step. Behaviour that needs proving goes in `test_spec`, which the driver's check stage runs; what only a person can judge goes in `non_goals` or a verification note for the human.
+  Steps are file edits only. Running a command, timing it, looping a test N times, injecting a temporary error to confirm a gate fails, or inspecting the built environment (symlinks, artifacts) is never a unit step. Behaviour that needs proving goes in `test_spec`, which the driver's check stage runs; what only a person can judge goes in `worth_a_look`, as an item saying what the human must run or judge (never in `non_goals`: those are left out on purpose).
   Why: the implementer can only read and edit files and has no shell, so a unit that asks it to run something stops as blocked and the ticket waits on a re-plan.
 - `interfaces`: the public signatures the tests will be written against.
   When the ticket, or a project member's comment, spells out a shape (field names, a type, CLI flag
