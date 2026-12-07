@@ -88,10 +88,10 @@ def decide_accept(
         return Verdict("no-record", "tree-differs")
     if current_digest is None or current_digest != state["digest"]:
         return Verdict("no-record", "digest-differs")
-    if not worktree_clean:
-        return Verdict("no-record", "dirty")
     if live and result is None:
         return Verdict("running", "live")
+    if not worktree_clean:
+        return Verdict("no-record", "dirty")
     if result is None:
         return Verdict("no-record", "no-result")
     if result["install_exit"] not in INSTALL_OK_CODES:
@@ -180,9 +180,10 @@ def kill_and_confirm(pgid: int, pid_start: str, term_wait: float = 5.0, kill_wai
     if not _group_exists(pgid):
         return True
     current = check_queue._start_time(pgid)
-    if current != pid_start:
-        # A recycled pid is a different process, so the recorded group is gone. An unknown start is not.
-        return bool(current)
+    if current and current != pid_start:
+        # A recycled pid is a different process, so the recorded group is gone.
+        # An empty start means the leader has exited while members remain: the group id is still ours.
+        return True
     try:
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
@@ -237,9 +238,10 @@ def _read_result(state_dir: Path) -> Optional[OptimisticResult]:
 
 
 @contextmanager
-def _locked(state_dir: Path) -> Iterator[None]:
-    """Hold the exclusive flock on <state_dir>/lock for the whole body."""
-    state_dir.mkdir(parents=True, exist_ok=True)
+def _locked(state_dir: Path, create: bool = False) -> Iterator[None]:
+    """Hold the exclusive flock on <state_dir>/lock for the whole body. Only start may create the directory."""
+    if create:
+        state_dir.mkdir(parents=True, exist_ok=True)
     with open(str(state_dir / LOCK_FILE), "a") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
@@ -257,7 +259,10 @@ def _finished_state(result: OptimisticResult) -> str:
 
 
 def status(state_dir: Path) -> int:
-    """Print {"state": ...} and return 0."""
+    """Print {"state": ...} and return 0. Read-only: a missing state directory is 'none' and is not created."""
+    if not state_dir.is_dir():
+        print(json.dumps({"state": "none"}))
+        return 0
     with _locked(state_dir):
         state = _read_state(state_dir)
         payload: Dict[str, object]
@@ -303,16 +308,21 @@ def run_digest(worktree: Path, plan: checks.CheckRunPlan) -> Optional[str]:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _verdict_for(state: Optional[OptimisticState], result: Optional[OptimisticResult]) -> Verdict:
+def _verdict_for(state_dir: Path, state: Optional[OptimisticState]) -> Verdict:
     if state is None:
-        return decide_accept(None, result, False, None, None, False)
+        return decide_accept(None, None, False, None, None, False)
     ticket = Path(state["ticket_worktree"])
     pinned = Path(state["pinned_worktree"])
     current_tree = checks.worktree_tree(ticket)
     plan = checks.plan_check_run(ticket, "minimum", Path(state["main_worktree"]))
     current_digest = run_digest(ticket, plan) if isinstance(plan, checks.CheckRunPlan) else None
     clean = _is_clean(ticket) and _is_clean(pinned)
+    # Liveness is read before result.json, so a runner that writes its result and exits during the slow
+    # checks above is seen: if it is no longer alive here, its result is already on disk.
     live = is_alive(state["pgid"], state["pid_start"])
+    result = _read_result(state_dir)
+    if result is None and not live:
+        result = _read_result(state_dir)
     return decide_accept(state, result, live, current_tree, current_digest, clean)
 
 
@@ -336,15 +346,19 @@ def _write_accepted(scratch: Path, state: OptimisticState) -> None:
 
 def accept(state_dir: Path) -> int:
     """Print {"verdict", "reason", "install_secs", "check_secs"} and return 0. Any error is a no-record."""
-    with _locked(state_dir):
-        state = _read_state(state_dir)
-        result = _read_result(state_dir)
-        try:
-            verdict = _verdict_for(state, result)
-            if verdict.verdict == "accepted" and state is not None:
-                _write_accepted(state_dir.parent, state)
-        except Exception as exc:  # any failure fails closed
-            verdict = Verdict("no-record", "error: %s" % type(exc).__name__)
+    if not state_dir.is_dir():
+        verdict = Verdict("no-record", "no-state")
+        result: Optional[OptimisticResult] = None
+    else:
+        with _locked(state_dir):
+            state = _read_state(state_dir)
+            try:
+                verdict = _verdict_for(state_dir, state)
+                if verdict.verdict == "accepted" and state is not None:
+                    _write_accepted(state_dir.parent, state)
+            except Exception as exc:  # any failure fails closed
+                verdict = Verdict("no-record", "error: %s" % type(exc).__name__)
+            result = _read_result(state_dir)
     payload = {
         "verdict": verdict.verdict,
         "reason": verdict.reason,
@@ -398,7 +412,9 @@ def _remove_pinned(state_dir: Path, state: Optional[OptimisticState]) -> None:
 
 
 def _cancel_body(state_dir: Path) -> Tuple[bool, bool, str]:
-    """Kill, remove and forget the run. Caller holds the lock. Returns (cancelled, confirmed, reason)."""
+    """Kill, remove and forget the run. Caller holds the lock. Returns (cancelled, confirmed, reason).
+    When the kill is not confirmed, the record and the pinned worktree are kept (status killed), so a retry
+    still knows the group and nothing is started beside a survivor."""
     state = _read_state(state_dir)
     cancelled = False
     confirmed = True
@@ -407,7 +423,11 @@ def _cancel_body(state_dir: Path) -> Tuple[bool, bool, str]:
         was_alive = is_alive(state["pgid"], state["pid_start"])
         confirmed = kill_and_confirm(state["pgid"], state["pid_start"])
         cancelled = was_alive
-        reason = ("killed" if was_alive else "not-running") if confirmed else "kill-unconfirmed"
+        if not confirmed:
+            state["status"] = "killed"
+            write_atomic(state_dir / STATE_FILE, json.dumps(state, indent=2) + "\n")
+            return cancelled, False, "kill-unconfirmed"
+        reason = "killed" if was_alive else "not-running"
     _remove_pinned(state_dir, state)
     for name in (STATE_FILE, RESULT_FILE):
         try:
@@ -418,9 +438,13 @@ def _cancel_body(state_dir: Path) -> Tuple[bool, bool, str]:
 
 
 def cancel(state_dir: Path) -> int:
-    """Kill the recorded group, remove the pinned worktree and state, and print the outcome."""
-    with _locked(state_dir):
-        cancelled, confirmed, reason = _cancel_body(state_dir)
+    """Kill the recorded group, remove the pinned worktree and state, and print the outcome.
+    A missing state directory is a no-op that creates nothing."""
+    if not state_dir.is_dir():
+        cancelled, confirmed, reason = False, True, "no-state"
+    else:
+        with _locked(state_dir):
+            cancelled, confirmed, reason = _cancel_body(state_dir)
     print(json.dumps({"cancelled": cancelled, "confirmed": confirmed, "reason": reason}))
     return 0 if confirmed else 1
 
@@ -460,10 +484,19 @@ def _discard_pinned(ticket: Path, pinned: Path) -> None:
         shutil.rmtree(pinned, ignore_errors=True)
 
 
+def _kill_new_group(proc: subprocess.Popen) -> None:
+    """SIGKILL the group of a runner we just spawned (its pgid is its pid), then reap it."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
 def start(scratch: Path, ticket: Path, main_worktree: Path) -> int:
     """Start the detached runner for the clean ticket. Prints 'started' or 'not-started: <reason>'."""
     state_dir = scratch / OPTIMISTIC_DIR
-    with _locked(state_dir):
+    with _locked(state_dir, create=True):
         _cancelled, confirmed, _reason = _cancel_body(state_dir)
         if not confirmed:
             # A run that cannot be killed would share the scratch dir with a new one, so refuse.
@@ -486,6 +519,12 @@ def start(scratch: Path, ticket: Path, main_worktree: Path) -> int:
                                          "--state-dir", str(state_dir)],
                                         stdin=log, stdout=log, stderr=log, start_new_session=True)
             pid_start = check_queue._start_time(proc.pid)
+            if not pid_start:
+                # Without a start time the run could never be killed or confirmed, so it must not be recorded.
+                _kill_new_group(proc)
+                _discard_pinned(ticket, pinned)
+                print("not-started: spawn-failed")
+                return 3
             state: OptimisticState = {
                 "version": STATE_VERSION, "status": "running", "ticket_worktree": str(ticket),
                 "main_worktree": str(main_worktree), "pinned_worktree": str(pinned), "head": head,
@@ -496,7 +535,7 @@ def start(scratch: Path, ticket: Path, main_worktree: Path) -> int:
             write_atomic(state_dir / STATE_FILE, json.dumps(state, indent=2) + "\n")
         except Exception:
             if proc is not None:
-                kill_and_confirm(proc.pid, check_queue._start_time(proc.pid))
+                _kill_new_group(proc)
             _discard_pinned(ticket, pinned)
             print("not-started: spawn-failed")
             return 3
@@ -593,6 +632,9 @@ def _run(state_dir: Path) -> int:
                 exit_code = None
                 check_secs = time.monotonic() - started
                 _write_result(state_dir, _result(exit_code, install_exit, install_secs, check_secs, timed_out))
+                # _stop_check may SIGKILL this runner's own group, which skips the finally block below.
+                if changed_file:
+                    Path(changed_file).unlink(missing_ok=True)
                 _stop_check(check)
                 return 0
             check_secs = time.monotonic() - started
@@ -618,6 +660,9 @@ def contend(scratch: Path, ticket: Path, paths: List[str]) -> int:
     """Cancel a live run when a Round 4 path is a serial-only suite; print 'cancelled' or 'ok'."""
     state_dir = scratch / OPTIMISTIC_DIR
     names = {Path(path).name for path in paths}
+    if not state_dir.is_dir():
+        print("ok")
+        return 0
     with _locked(state_dir):
         state = _read_state(state_dir)
         live = (state is not None and state["status"] != "killed" and _read_result(state_dir) is None
@@ -687,6 +732,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_parser = sub.add_parser("_run")
     run_parser.add_argument("--state-dir", required=True, type=Path, help="the optimistic state directory")
     args = parser.parse_args(argv)
+    scratch_arg = getattr(args, "scratch", None)
+    if scratch_arg is not None:
+        raw = str(scratch_arg)
+        # A placeholder such as <SCRATCH_PATH> or a relative path must not create directories anywhere.
+        if not Path(raw).is_absolute() or "<" in raw or ">" in raw:
+            print("optimistic-check: --scratch must be an absolute path without '<' or '>': %s" % raw,
+                  file=sys.stderr)
+            return 2
     try:
         return _dispatch(args)
     except Exception as exc:  # every subcommand ends fail-safe

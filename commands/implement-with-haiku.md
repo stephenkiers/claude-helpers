@@ -252,7 +252,7 @@ escalation, so none of them is classified `implementer-shortfall`, even on a sin
 
 ## Step 0: Resume check
 
-First, reap any optimistic final check left by a dead driver. Run cancel against the scratch path of the run being resumed (when one is known). It exits 0 and changes nothing when no optimistic state exists, so a fresh run passes through it:
+First, reap any optimistic final check left by a dead driver. Run cancel against the scratch path of the run being resumed (when one is known). It exits 0 and changes nothing when no optimistic state exists, so a fresh run passes through it. If no scratch path exists yet (fresh run), skip this command; never run it with the literal <SCRATCH_PATH> placeholder.
 
 ```bash
 python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
@@ -3026,27 +3026,36 @@ python3 "$HOME/.claude/scripts/optimistic-check.py" accept --scratch "<SCRATCH_P
 Accept always exits `0` and prints JSON with `verdict`, `reason`, `install_secs` and `check_secs`. Keep that JSON for the
 Final summary's Final check line.
 
-- **`running`:** record the wait mark, then wait for the run to finish, then accept again. Issue the wait's Bash
-  call with `timeout: 600000` (milliseconds), with the same `WAIT_STATE` as step 2:
+- **`running`:** record the wait mark once, then wait for the run in bounded slices, checking its state after each
+  slice. The overall deadline is the resolver's `timeout_secs` plus 300 seconds, computed as a literal (`<timeout_secs + 300>`).
+  Issue each wait's Bash call with `timeout: 600000` (milliseconds), with the same `WAIT_STATE` as step 2:
   ```bash
   if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
   python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE"
   python3 "$HOME/.claude/scripts/wait-files.py" wait --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE" \
-    --deadline <timeout_secs + 300> --exists "optimistic=<SCRATCH_PATH>/optimistic/result.json"
+    --deadline 60 --exists "optimistic=<SCRATCH_PATH>/optimistic/result.json"
+  python3 "$HOME/.claude/scripts/optimistic-check.py" status --scratch "<SCRATCH_PATH>"
   ```
-  `<timeout_secs + 300>` is the resolver's `timeout_secs` plus 300, computed as a literal. Exit 3: re-issue at once.
-  Exit 2 or a killed call: re-issue once. Then run accept again. A second `running` verdict counts as the deadline.
+  Repeat the wait and status slice until one of these holds:
+  - `status` prints `passed` or `failed`: the result is written. Run accept again and branch on its verdict.
+  - `status` prints `dead-without-result`, `killed` or `none`: the run will never write a result. Stop waiting and take
+    the `no-record` branch below now, without a second accept.
+  - the elapsed time since the mark reaches `<timeout_secs + 300>`: the deadline. Run accept once more; a `running`
+    verdict counts as the deadline and takes the `no-record` branch.
+
+  A wait slice that exits 3, exits 2 or is killed is not an error: run the next status check and continue the loop.
 - **`accepted`:** accept has written `<SCRATCH_PATH>/check-exit`, `check-sha.txt` and `full-check.json` (cache:
   `"optimistic"`). Run cancel to remove the pinned worktree, ignoring its output, then go straight to step 3 and the
   outcome mapping, which read those three files. Step 2 is skipped for this run. The optimistic result never writes
   a check record and never satisfies the merge gate (#596 W5); the Final summary's OK receipt still rests on this
-  step's own mapping.
+  step's own mapping. Skip this command if no scratch path exists yet.
   ```bash
   python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
   ```
 - **`no-record`, or the wait reached its deadline:** run cancel. If cancel exits `1`, the run is not confirmed
   stopped: hard stop, FAILED, Reason `check-not-run: optimistic run not confirmed stopped`, `FAILURE_CLASS: check_not_run`,
   `CHECK_EXIT: none`, recorded as in "Recording a hard stop". Otherwise continue with step 2 as today.
+  Skip this command if no scratch path exists yet.
   ```bash
   python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>"
   ```
@@ -3122,7 +3131,7 @@ python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-w
 python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome failure --failure-class check_not_configured 2>/dev/null || true
 python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
 ```
-Use only the telemetry line that matches the outcome; the cancel line always runs. A not-run hard stop appends no `full-check` ledger row, so the
+Use only the telemetry line that matches the outcome; the cancel line always runs. Skip this command if no scratch path exists yet. A not-run hard stop appends no `full-check` ledger row, so the
 render shows the step as `NOT RUN`.
 
 **Final check fix loop (real failure only).** The `exit 1 otherwise` row. This loop has its own bound of
@@ -3251,6 +3260,7 @@ it comes back as the answer, write the FAILED receipt with Reason
 - **Abort** — stop the flow entirely. Emit interrupted telemetry:
   ```bash
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command implement-with-haiku --outcome interrupted 2>/dev/null || true
+  # Skip this command if no scratch path exists yet.
   python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
   ```
   When `FLOW_DIR` is set, write the FAILED receipt with Reason `aborted: incomplete report
@@ -3312,7 +3322,7 @@ orchestrator's own verification — never trust round self-reports.
 
 ## Final summary
 
-Before anything else in this section, cancel any optimistic run still live (ignoring its output; it is a no-op when none exists):
+Before anything else in this section, cancel any optimistic run still live (ignoring its output; it is a no-op when none exists). Skip this command if no scratch path exists yet.
 
 ```bash
 python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
