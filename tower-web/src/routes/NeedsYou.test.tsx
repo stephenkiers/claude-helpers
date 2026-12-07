@@ -1188,8 +1188,9 @@ test("typing a query does not make the Re-sort button appear when server order i
   expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
 
   const searchbox = screen.getByRole("searchbox", { name: /search/i });
-  fireEvent.change(searchbox, { target: { value: "First" } });
+  fireEvent.change(searchbox, { target: { value: "Second" } });
 
+  expect(rowOrder()).toEqual(["ticket-alpha-2"]);
   expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
 });
 

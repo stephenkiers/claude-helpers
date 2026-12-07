@@ -769,3 +769,21 @@ test("search ANDs with the existing epic and priority selects", async () => {
   fireEvent.change(searchbox, { target: { value: "nonexistent" } });
   expect(cardsIn("implement")).toEqual([]);
 });
+
+test("kind:x yields zero ticket rows on the Board since Board has no kind field", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1, title: "Ticket one" }),
+        flow({ issue: 2, title: "Ticket two" }),
+      ],
+    }),
+  );
+  const filters = screen.getByTestId("filters");
+  const searchbox = within(filters).getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "kind:stop" } });
+
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent("Showing 0 of 2");
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(0);
+});

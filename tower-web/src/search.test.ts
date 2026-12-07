@@ -143,6 +143,7 @@ test("a token does not match across field boundaries: parseracme does not match"
 });
 
 test("kind and reason are searched as plain text", () => {
-  const fields = { ...baseFields(), reason: "check timeout" };
+  const fields = { ...baseFields(), kind: "stop", reason: "check timeout" };
+  expect(matchesQuery(fields, "stop")).toBe(true);
   expect(matchesQuery(fields, "timeout")).toBe(true);
 });
