@@ -334,7 +334,7 @@ push with: git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:re
 - **Unauthorized flow**: write a FAILED receipt with
   `Reason: needs human: branch rebased locally, push needs force-with-lease`, plus the push form above.
 
-A rejected plain push stops with a report. It is **never** retried with `--force` or any force flag.
+A rejected plain push stops with a report. It is **never** retried with `--force` or `-f`, or any other force flag.
 
 ---
 
