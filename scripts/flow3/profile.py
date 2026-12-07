@@ -18,8 +18,9 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple
 
+from scripts.flow3 import principles
 from scripts.flow3.paths import config_home
 
 LAYOUT_VERSION = 1
@@ -668,3 +669,123 @@ def push(root: Path, remote: str = 'origin') -> str:
     if result.returncode != 0:
         raise ProfileError(f'git push failed in {root}: {result.stderr.strip()}')
     return url
+
+
+# ---------------------------------------------------------------- add (the write gate)
+
+@dataclass(frozen=True)
+class Evidence:
+    quote: str
+    session: str
+    date: str
+
+
+@dataclass(frozen=True)
+class AddResult:
+    mode: str
+    written: List[Path]
+    committed: bool
+
+
+def _default_ask(prompt: str) -> str:
+    sys.stderr.write(prompt + ' ')
+    sys.stderr.flush()
+    return input()
+
+
+def resolve_mode(root: Path, key: str, interactive: bool,
+                 ask: Optional[Callable[[str], str]] = None) -> str:
+    """Return the mode for key, asking once and recording the answer when possible.
+
+    Caller must hold the lock. Never takes it.
+    """
+    validate_key(key)
+    stored = source_mode(root, key)
+    if stored is not None:
+        return stored
+    if not interactive:
+        print(f'note: {key} has no mode set; treating as principles-only', file=sys.stderr)
+        return 'principles-only'
+    prompt = f'Mode for {key} [include/principles-only/exclude] (default include):'
+    try:
+        answer = (ask or _default_ask)(prompt)
+        answer = (answer or '').strip() or 'include'
+        if answer not in MODES:
+            raise ValueError(f'invalid mode {answer!r}')
+        _write_source_mode(root, key, answer)
+    except (Exception, KeyboardInterrupt):
+        print(f'note: could not record a mode for {key}; treating this write as principles-only',
+              file=sys.stderr)
+        return 'principles-only'
+    return answer
+
+
+def _append_text(path: Path, block: str) -> None:
+    text = path.read_text(encoding='utf-8') if path.exists() else ''
+    if text and not text.endswith('\n'):
+        text += '\n'
+    if text.strip():
+        text += '\n'
+    _atomic_write(path, text + block)
+
+
+def add_principle(root: Path, principle: principles.Principle, scope: str, source_key: str,
+                  evidence: Optional[Evidence] = None, interactive: bool = False,
+                  ask: Optional[Callable[[str], str]] = None) -> AddResult:
+    """The only function that writes principle or evidence content."""
+    root = validate_root(root)
+    read_version(root)
+    validate_key(source_key)
+    if scope not in ('personal', 'project'):
+        raise ProfileError(f'invalid scope {scope!r}; expected personal or project')
+
+    with lock(root):
+        mode = resolve_mode(root, source_key, interactive, ask)
+        if mode == 'exclude':
+            return AddResult('exclude', [], False)
+
+        if scope == 'project':
+            blocker = project_link_blocker(root, source_key)
+            if blocker is not None:
+                raise ProfileError(blocker)
+            target = root / 'projects' / (source_key + '.md')
+        else:
+            target = root / 'principles.md'
+
+        text = target.read_text(encoding='utf-8') if target.exists() else ''
+        _goal, existing = principles.parse(text, scope)
+        if any(p.id == principle.id for p in existing):
+            raise ProfileError(f'principle {principle.id!r} already exists in {target}')
+
+        if evidence is not None and mode == 'principles-only':
+            quote = evidence.quote.strip()
+            haystack = ' '.join(
+                (principle.statement, principle.spirit, principle.revisit_if)
+            ).lower()
+            if len(quote) >= 20 and quote.lower() in haystack:
+                raise ProfileError(
+                    'principle text contains the source quote; principles-only repos may not carry quotes'
+                )
+            evidence = None
+
+        written: List[Path] = []
+        _append_text(target, principles.as_text('', [principle]))
+        written.append(target)
+
+        if evidence is not None and mode == 'include':
+            pid = validate_principle_id(principle.id)
+            quote_lines = '\n'.join('> ' + line for line in evidence.quote.strip().splitlines())
+            block = (f'## {evidence.date} {evidence.session}\n'
+                     f'source: {source_key}\n\n{quote_lines}\n')
+            evid_path = root / 'evidence' / (pid + '.md')
+            evid_path.parent.mkdir(parents=True, exist_ok=True)
+            _append_text(evid_path, block)
+            written.append(evid_path)
+
+        rel = [str(p.relative_to(root)) for p in written]
+        committed = _commit(root, rel, f'profile: add {principle.id} ({scope})')
+
+        if scope == 'project':
+            link_project(root, source_key)
+
+        return AddResult(mode, written, committed)
