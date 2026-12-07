@@ -277,7 +277,14 @@ def _propose_queue_steps(target_worktree: Path) -> Tuple[List[str], Optional[str
     Prefers repo-cache `commands.check`, then a justfile `check` recipe. Never proposes
     `just merge`: that recipe may itself merge the PR, which the queue does on its own.
     Returns (steps, source) — ([], None) when nothing is detectable.
+    The check resolves through resolve_check_detail(mode="full") first, so the proposed step is
+    byte-equal to the command the gate itself runs.
     """
+    from .checks import resolve_check_detail
+
+    resolution = resolve_check_detail(target_worktree, _main_worktree_of(target_worktree), mode="full")
+    if resolution.command and resolution.command != "just merge":
+        return [resolution.command], f"resolved:{resolution.source}"
     cache_file = target_worktree / ".claude" / "repo-cache.json"
     if cache_file.exists():
         cache_data, err = read_repo_cache(cache_file)
@@ -343,6 +350,7 @@ def queue_init(
         "config": config,
         "steps_source": steps_source,
         "written": False,
+        "warnings": [],
     }
     if not chosen:
         if write:
@@ -353,6 +361,15 @@ def queue_init(
         merge_queue.validate_config_data(config, cwd=target_worktree)
     except ValueError as e:
         raise RuntimeError(f"Proposed config is invalid: {e}") from e
+
+    from .gate_reuse import diagnose_gate_step
+    try:
+        proposed = merge_queue.MergeQueueConfig.from_dict(config)
+        result["warnings"] = [
+            p.detail for p in diagnose_gate_step(proposed, target_worktree, _main_worktree_of(target_worktree))
+        ]
+    except Exception as e:
+        result["warnings"] = [f"gate reuse diagnosis failed: {type(e).__name__}: {e}"]
 
     if write:
         try:
