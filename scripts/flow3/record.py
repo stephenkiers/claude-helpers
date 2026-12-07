@@ -166,18 +166,17 @@ def parse_ts(ts: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def head_moved_since(flow: FlowDir, since: str) -> bool:
+def head_moved_since(flow: FlowDir, since: Optional[datetime]) -> bool:
     """True when the flow's worktree has a HEAD commit made after `since` (the stop). False when unknown."""
     wt = str(flow.get("worktree") or "")
-    stopped = parse_ts(since)
-    if not wt or stopped is None:
+    if not wt or since is None:
         return False
     try:
         out = gitops.git(["log", "-1", "--format=%cI", "HEAD"], Path(wt), check=False)
     except (gitops.GitError, OSError):
         return False
     committed = parse_ts(out)
-    return committed is not None and committed > stopped
+    return committed is not None and committed > since
 
 
 def uncommitted(worktree: str) -> List[str]:
@@ -217,7 +216,7 @@ def stop_screen(flow: FlowDir) -> str:
         extra += "Uncommitted (commit these?):\n" + "".join(f"  {f}\n" for f in dirty)
         extra += f"Commit:    {stop.get('resume_command', '')} --commit\n"
     stopped_at = next((str(r["ts"]) for r in reversed(flow.events()) if r.get("kind") == "stop" and r.get("ts")), "")
-    if head_moved_since(flow, stopped_at):
+    if head_moved_since(flow, parse_ts(stopped_at)):
         extra += f"Note:      {STALE_NOTE}\n"
     return (
         f"STOPPED  {flow.name}\n"

@@ -28,6 +28,7 @@ def is_running(flow: FlowDir) -> bool:
 
 
 _parse = record.parse_ts
+_head_moved_since = record.head_moved_since
 
 
 def fmt_secs(secs: float) -> str:
@@ -118,7 +119,7 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
             stop = record.read_stop(flow) or {}
             item = dict(base)
             stopped_at = _last_ts(events, "stop") or row["last_activity"]
-            item.update(since=stopped_at, stale=record.head_moved_since(flow, stopped_at),
+            item.update(since=stopped_at, stale=record.head_moved_since(flow, record.parse_ts(stopped_at)),
                         cls=str(stop.get("cls") or ""),
                         reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
                         resume_command=str(stop.get("resume_command") or ""))
