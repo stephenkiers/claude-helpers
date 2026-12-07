@@ -29,12 +29,12 @@ SCRIPT = TMP / "fake-script.json"
 LOG = TMP / "fake-log.jsonl"
 os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
-for _name in ("FLOW3_FLEET_COOLOFF", "FLOW3_FLEET_GRACE", "FLOW3_STAGES", "FLOW3_CONFIG_HOME"):
+for _name in ("FLOW3_STAGES", "FLOW3_CONFIG_HOME"):
     os.environ.pop(_name, None)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, context, epic_rulings, fleet, questions, repoconfig, siblings  # noqa: E402
+from scripts.flow3 import cli, context, detach, epic_rulings, questions, repoconfig, siblings  # noqa: E402
 from scripts.flow3.provider import OpenItem, Provider  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState, StageResult  # noqa: E402
@@ -54,7 +54,7 @@ def record_launch(args, log):
     return _gone.pid
 
 
-fleet.launch_detached = record_launch
+detach.launch_detached = record_launch
 
 
 def scenario(name, fn):
@@ -157,7 +157,7 @@ def resumed(repo, issue):
     (flow.path / "stop.json").unlink()
 
 
-# ---- stop heals (docs/v3/EPIC.md "Self-healing") -------------------------------------------------
+# ---- stop heals (docs/tower/USING.md "Self-healing") -------------------------------------------------
 
 def limit_after_15_minutes():
     repo, gw = "limit-repo", FakeGateway()
@@ -291,15 +291,6 @@ def slots():
     orch(repo, gw, max_running=1).tick(now())
     check("max_running: a heal and a launch never take the same slot",
           len(gw.named("resume")) + len(gw.named("run_detached")) == 1, gw.calls)
-
-
-def fleet_tickets_are_skipped():
-    repo, gw = "fleeted-repo", FakeGateway()
-    stop(repo, 1, "limit", 901)
-    fleet.start(repo, TMP / "root", fleet.parse_specs("1"), 1, launch=record_launch)
-    orch(repo, gw).tick(now())
-    check("fleet: a ticket an unfinished flow3 fleet lists is left to the fleet",
-          bool(heals(repo)) and gw.named("resume") == [], (gw.calls, heals(repo)))
 
 
 # ---- answered but not resumed --------------------------------------------------------------------
@@ -511,8 +502,6 @@ def reuse_in_suggest_mode():
     check("group: the tickets one epic ticket requires", isinstance(group, dict) and group.get("id") == "epic-100"
           and group.get("epic") == 100 and group.get("repo") == repo and numbers(group) == [1, 2, 4], group)
     check("group: a ticket outside the epic has none", group_of(repo, 3) is None)
-    check("group: fleet_of answers with the group", (epic_rulings.fleet_of(repo, 2) or {}).get("id") == "epic-100",
-          epic_rulings.fleet_of(repo, 2))
     tickets.add(repo, 200, "Later epic", requires=[1], kind="epic")
     check("group: a ticket in several epics uses the lowest-numbered",
           isinstance(group_of(repo, 1), dict) and group_of(repo, 1).get("epic") == 100)
@@ -640,7 +629,6 @@ def sibling_set():
     tickets.add(repo, 2, "Item 2")
     tickets.add(repo, 8, "Item 8")
     tickets.add(repo, 100, "Epic", requires=[1, 2], kind="epic")
-    fleet.start(repo, proj, fleet.parse_specs("1,8"), 1, launch=record_launch)
     ctx = context.build(flows[1])
     ctx.provider = FakeProvider()
     got = siblings.build(ctx, [])["issues"]
@@ -652,7 +640,7 @@ def sibling_set():
     check("siblings: a required ticket", relation(3) == "requires", got)
     check("siblings: a ticket that requires this one", relation(4) == "required_by", got)
     check("siblings: a related ticket", relation(5) == "related", got)
-    check("siblings: a flow3 fleet is not what makes a sibling", relation(8) not in ("fleet", "epic"), got)
+    check("siblings: an unlinked ticket outside the epic is not an epic sibling", relation(8) != "epic", got)
     dep = siblings.build(ctx, [7])["issues"]
     check("siblings: the depends_on parameter still works", "7" in dep, dep)
 
@@ -664,12 +652,10 @@ def docs():
     for term in ("merge-contended", "15 min", "answered but not resumed", "rule for epic", "group by epic",
                  "suggest", "related"):
         check("docs: USING.md covers %r" % term, term in using)
-    top = (ROOT / "docs" / "v3" / "EPIC.md").read_text().splitlines()[:15]
-    check("docs: EPIC.md says near the top that the behaviour is moving to Tower", "Tower" in "\n".join(top), top[:5])
 
 
 for _fn in (limit_after_15_minutes, merge_contended_after_2_minutes, twice_per_class, hand_resume_not_counted,
-            other_classes_never_retried, pause_dry_failure_and_staleness, slots, fleet_tickets_are_skipped,
+            other_classes_never_retried, pause_dry_failure_and_staleness, slots,
             answered_not_resumed, answered_guards, reuse_in_suggest_mode, reuse_apply_is_opt_in, sibling_set,
             docs):
     scenario(_fn.__name__, _fn)

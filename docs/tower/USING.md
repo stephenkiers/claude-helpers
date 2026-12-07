@@ -9,10 +9,7 @@ Tower never writes flow3's state itself. It reads `$FLOW3_HOME` (default `~/.cla
 changes things only by running `python3 -m scripts.flow3 ...` commands. Its own state lives in
 `$TOWER_HOME` (default `~/.claude/tower`).
 
-Tower sits beside flow3's fleet and global inbox; it does not replace them. It launches each ticket
-with `flow3 run --detach`, not `fleet start`, so a Tower ticket gets no fleet supervisor retry (a
-`limit` or `merge-contended` stop waits for you) and no epic answer reuse between tickets. Do not run
-the same issue under both a fleet and Tower.
+Tower is the way to run linked tickets. It launches each ticket with `flow3 run --detach`.
 
 ## Start it
 
@@ -136,7 +133,7 @@ closes an issue on its own; an epic whose issue is closed elsewhere is marked do
 Close closes nothing, and a failed close leaves the epic ready.
 
 A ticket's `epic` field is the epics that require it (`#100 Title`), so the `epic:` search and filter
-match by number or title. An epic starts no flow3 fleet, but its tickets share answers (see
+match by number or title. The tickets an epic requires share answers (see
 [Epic groups](#epic-groups-shared-answers-and-rules)). The earlier free-text epic label is gone.
 
 ### Requires and related
@@ -182,17 +179,44 @@ kind `requeue` and the issue) resets it to queued.
 ### Epic groups: shared answers and rules
 
 An epic's group is the tickets it requires directly. A ticket required by several live epics belongs to
-the lowest-numbered one. Everything flow3's fleet epic layer did (`docs/v3/EPIC.md`) now works on this
-group, with the same bounds:
+the lowest-numbered one; a done or removed member drops out. An epic is normally several tickets about one
+topic, where one decision ("wood or brick?") would otherwise be asked once per ticket. A model is paid only
+for judgment (are these two questions the same decision, and what does a free-text reply mean); the rest is
+plain code. This layer was built on purpose before the v3 trial tracked in epic #582 and is not on the
+single-ticket trial path; `questions.epic_answers: off` turns the matcher off. The trial would justify
+keeping it with two kinds of evidence: groups where the same question really is asked in several tickets,
+and reused answers that you did not overrule.
 
-- **Rulings.** An answer you give in one ticket of the group is written to the epic's ledger,
-  `$FLOW3_HOME/<repo>/epics/epic-<N>/rulings.jsonl`. An answer is never reused outside its epic.
-- **Reuse.** Before a question in another ticket of the group becomes a card, one matcher call (made by
-  flow3, never by Tower) checks it against the ledger. `questions.epic_answers` in the repo's `flow.yaml`
-  sets what happens: `suggest` (the default) puts the earlier answer on the card and applies nothing;
-  `apply` (opt-in) answers a high-confidence match for you; `off` makes no call. A `risk` or `purpose`
-  question is never answered this way, and neither is a card the driver marks for you alone (a plan
-  confirmation or a review deferral, for example): it only ever gets the suggestion.
+- **Rulings.** The ledger is `$FLOW3_HOME/<repo>/epics/epic-<N>/rulings.jsonl`, append-only. A row is
+  written when you answer a card in a ticket of the group (`source: answer`) and when you state a rule
+  (`source: stated`). Rows carry the question, the options offered, the option you chose, your words, the
+  ticket and the batch of questions. An answer is never reused outside its epic. A line that is not JSON, or
+  a row with no valid ruling id or source, is skipped and named on stderr; its id is not given to a later
+  ruling.
+- **Overruling.** Question ids repeat from one batch to the next, so an overrule is tied to the answer it
+  replaces. When you gave that answer, the overrule appends a row that replaces that batch's ruling and no
+  other. When the matcher gave it, the overrule changes that ticket only: it adds no ruling and does not
+  withdraw the one the matcher used.
+- **Reuse.** Before a question in another ticket of the group becomes a card, and again for open cards when
+  the ledger grows, one matcher call (made by flow3, never by Tower) is given the question and the active
+  rulings, and returns the ruling that decides it, the option, and `high` or `low` confidence. There is no
+  call when there are no rulings. A call is shown every stated rule and at most 20 answered rulings, oldest
+  first; a card with more is shown the rest on the next pass, so none is skipped. `questions.epic_answers`
+  in the repo's `flow.yaml` sets what happens: `suggest` (the default) puts the earlier answer on the card
+  and applies nothing, as does a `low` match; `apply` (opt-in) answers a `high` match for you; `off` makes
+  no call. An applied answer has source `epic` and is listed at the merge gate with the other answers you
+  did not give by hand.
+- **Limits on applying.** A `risk` or `purpose` question (so any question about a protected path) is never
+  answered this way; it gets the earlier answer as a note only. The same holds for a card the driver marks
+  for you alone (a plan confirmation or a review deferral, for example). A match is applied only to an
+  `architecture`, `behaviour`, `detail` or `fact` question, and only when the ruling is a rule you stated,
+  or its kind is the question's kind and the option it chose is the one being applied (same id or label).
+  An answer in your own words with no option chosen is never applied, only shown; state it as a rule to
+  have it applied. Unlike `questions.trust`, which stops a principle or recommendation answering for you,
+  an epic ruling is your own answer; `suggest` is the conservative setting.
+- **Failures.** A failed matcher call is not a stop: the question becomes a card. The sweep retries after 60
+  seconds, at most 5 times for one state of the ledger; a new ruling starts the count again. The first and
+  fifth failures are logged and journaled.
 - **Sweep.** Each tick, for each group whose ledger has a ruling that some parked card has not been checked
   against, the orchestrator starts one detached `python3 -m scripts.flow3 epic sweep <repo> <N>`. At most
   one sweep runs per epic (a lock), and Tower starts one at most every 30 seconds per epic unless the
@@ -208,11 +232,31 @@ group, with the same bounds:
 - **Group by epic.** Needs you has a **Group by epic** toggle that puts its rows under their epic, and rows
   no epic requires under *No epic*.
 
-A ticket that an unfinished flow3 fleet lists is left to that fleet until the fleet is removed.
+- **Panel consensus.** With `questions.consensus: apply` and `questions.panel_stances: true`, a question is
+  answered by the panel when every live stance view favours one option, Contrarian Carl is included, the
+  recommended option is that one, and no view marks it as needing a human. It is listed at the merge gate
+  with the other answers you did not give by hand, and `overrule` changes it. At the default
+  `consensus: show`, agreement is marked on the card but the question still comes to you.
+
+Without a running orchestrator there is no sweep: run `python3 -m scripts.flow3 epic sweep <repo> <N>`
+yourself, and `epic rule <repo> <N> TEXT` to state a rule.
+
+Known limits:
+
+- The matcher is a model judging that two questions are the same decision. A wrong `high` applies your
+  earlier answer where it did not fit; the merge gate lists every such answer.
+- Tickets that plan at the same moment all ask before any answer exists. Answer one and the sweep checks
+  the rest.
+- The `earlier` note is a third advisory line on a card, beside the recommendation and the principle pick.
+  #613 and #614 rework that layout; the note's rendering should follow whichever lands first.
+
+Not built: a model pre-pass that asks cross-cutting questions before any ticket starts; rulings in the
+planners' prompts (today a settled question is raised, then answered by one small call); one epic across
+repos; a notification for terminal-only use.
 
 ### Self-healing
 
-Each tick the orchestrator heals the stops the flow3 fleet supervisor used to heal, for every ticket it
+Each tick the orchestrator heals some stops itself, for every ticket it
 holds (not done, removed or an epic, on the issue's newest flow). Each heal is bounded, each send takes one
 of the `max_running` slots, and nothing is sent while the repo is paused.
 

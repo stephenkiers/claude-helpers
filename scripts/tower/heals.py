@@ -1,6 +1,6 @@
 """Tower's bounded self-healing, run once per orchestrator tick (docs/tower/USING.md "Self-healing").
 
-What the flow3 fleet supervisor did for a fleet, Tower does for every registry ticket:
+For every registry ticket:
 
 - Stop heal: a flow stopped with class ``limit`` is resumed once its stop is 15 minutes old, one stopped
   with ``merge-contended`` once it is 2 minutes old. Each stop is resumed at most once, and each ticket at
@@ -13,8 +13,7 @@ What the flow3 fleet supervisor did for a fleet, Tower does for every registry t
 - Epic sweep: for each epic group whose ledger exists and has parked cards not checked against its newest
   ruling, ``gateway.epic_sweep`` starts one detached sweep (throttled per epic). Tower makes no model call.
 
-Eligible tickets: a registry row that is not done, removed or an epic, on the issue's newest flow, and not
-listed by an unfinished flow3 fleet (that fleet's supervisor heals it; the guard goes when the fleet does).
+Eligible tickets: a registry row that is not done, removed or an epic, on the issue's newest flow.
 Paused: nothing is sent and nothing is listed pending. Heals and launches share ``max_running``: the
 caller passes the room left and takes the number sent off its launch slots.
 
@@ -123,14 +122,6 @@ def group_of(repo: str, issue: int) -> Optional[dict[str, Any]]:
 
 # ---- eligibility --------------------------------------------------------------------------------------
 
-def _in_flow3_fleet(repo: str, issue: int) -> bool:
-    """True when an unfinished flow3 fleet lists the issue (its supervisor heals it). False on any error."""
-    try:
-        return epic_rulings.flow3_fleet_of(repo, issue) is not None
-    except Exception:  # a broken fleet file must not stop Tower healing
-        return False
-
-
 def _newest(flows: list[dict[str, Any]]) -> dict[int, str]:
     """issue -> the name of its newest readable flow."""
     best: dict[int, tuple[str, str]] = {}
@@ -144,19 +135,14 @@ def _newest(flows: list[dict[str, Any]]) -> dict[int, str]:
     return {issue: key[1] for issue, key in best.items()}
 
 
-def _eligible(repo: str, rows: list[dict[str, Any]], flows: list[dict[str, Any]]) -> Callable[[dict[str, Any]], bool]:
+def _eligible(rows: list[dict[str, Any]], flows: list[dict[str, Any]]) -> Callable[[dict[str, Any]], bool]:
     live = {r["issue"] for r in rows if isinstance(r.get("issue"), int)
             and r.get("state") not in ("done", "removed") and r.get("kind") != "epic"}
     newest = _newest(flows)
-    fleeted: dict[int, bool] = {}
 
     def ok(item: dict[str, Any]) -> bool:
         issue = item.get("issue")
-        if not isinstance(issue, int) or issue not in live or newest.get(issue) != item.get("flow"):
-            return False
-        if issue not in fleeted:
-            fleeted[issue] = _in_flow3_fleet(repo, issue)
-        return not fleeted[issue]
+        return isinstance(issue, int) and issue in live and newest.get(issue) == item.get("flow")
     return ok
 
 
@@ -367,7 +353,7 @@ def run(repo: str, snap: dict[str, Any], rows: list[dict[str, Any]], gateway: An
     """
     doc = _clean(_load(repo))
     flows = [f for f in snap.get("flows") or [] if isinstance(f, dict)]
-    ok = _eligible(repo, rows, flows)
+    ok = _eligible(rows, flows)
     effective = tickets.effective_priorities(rows)
 
     def prio(issue: int) -> str:

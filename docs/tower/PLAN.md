@@ -5,21 +5,10 @@ Status: proof of concept, built on the `tower-poc` branch, not validated on real
 like everything else there; nothing else (no command, hook or ADR) is wired up. The ticket list is `issues.json`
 beside this file; this page is the design they share.
 
-## Beside flow3's fleet and inbox, not instead of them
-
-Tower sits beside flow3's own fleet (`fleet start`, `fleet board`, the supervisor) and global inbox; it does
-not replace them, and both keep working. A Tower ticket is launched with `flow3 run --detach`, not through
-`fleet start`, so it gets none of the fleet's behaviour: no supervisor retry of a `limit` or
-`merge-contended` stop, and no epic answer reuse (`questions.epic_answers`). A stopped Tower ticket waits for
-the human. Do not run the same issue under both a fleet and Tower.
-
-Tower's **epic** is a label only: a free-text tag on a Tower ticket, used to filter the board. It is not a
-flow3 epic (`docs/v3/EPIC.md`): it starts no fleet, shares no rulings between tickets, and flow3 never sees it.
-
 ## The problem
 
 The human is the limit. With many flows in flight across several repos, almost all of them are waiting for an
-answer, a merge decision or a look at a stop. Today those items are spread over fleet boards, a global inbox
+answer, a merge decision or a look at a stop. Today those items are spread over a global inbox
 and many open Claude sessions, with no priority, no timers and no single view.
 
 ## The goal
@@ -199,8 +188,7 @@ The machine this is built on has real flows in flight.
 ## Not in the proof of concept
 
 Deleting worktrees or build output; a model-based precedent matcher across the repo; auto-applying
-precedent; replacing the fleet supervisor's heals (the orchestrator leaves a stopped flow for the human);
-removing the fleet commands; any cross-repo sharing.
+precedent; any cross-repo sharing.
 
 ## Build order
 

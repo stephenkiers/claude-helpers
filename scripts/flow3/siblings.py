@@ -3,7 +3,7 @@ The sibling set (#679, PROGRESS.md decision 70): the tickets a plan question's o
 
 The driver reads its sources once per flow, on the first plan entry, and saves them in flow data under
 `questions.SIBLINGS_KEY`: the ticket's registry links (the tickets it requires, the tickets that require it, and
-related tickets either way), the other tickets of its epic group (`epic_rulings.group_of`, never a flow3 fleet),
+related tickets either way), the other tickets of its epic group (`epic_rulings.group_of`),
 the tickets it depends on (`depends_on`), and the repository's open issues and pull requests
 (`Provider.list_open`). When a ticket has several relations the first of requires, required_by, related and
 epic wins. A resumed plan never reads them again, and
@@ -26,12 +26,12 @@ UNLOADED_TITLE: Final = "(closed or not loaded)"
 # The longest degraded reason the prompt shows; reasons quote gh output, which is untrusted.
 REASON_MAX: Final = 160
 
-# "depends_on" is the `depends_on` argument (the issue's own list); "fleet" is kept for sets saved before #786.
-_ORDER = {"requires": 0, "depends_on": 0, "required_by": 1, "related": 2, "epic": 3, "fleet": 3, "issue": 4,
+# "depends_on" is the `depends_on` argument (the issue's own list).
+_ORDER = {"requires": 0, "depends_on": 0, "required_by": 1, "related": 2, "epic": 3, "issue": 4,
           "pr": 5}
 _LABEL = {"requires": "this ticket depends on it", "depends_on": "this ticket depends on it",
           "required_by": "depends on this ticket", "related": "related ticket", "epic": "same epic",
-          "fleet": "same fleet", "issue": "open issue", "pr": "open pull request"}
+          "issue": "open issue", "pr": "open pull request"}
 
 
 def _registry_links(repo: str, me: int) -> List[Tuple[int, str]]:

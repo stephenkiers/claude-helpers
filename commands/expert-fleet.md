@@ -1,10 +1,13 @@
 ---
-description: Run a whole epic — one headless /expert-flow per sub-issue, independent tickets in parallel, every question parked in one inbox and asked in batches while the other tickets keep moving. Optional big-stones pre-pass settles direction before any ticket starts.
+description: "Deprecated: use Tower (docs/tower/USING.md). Run a whole epic — one headless /expert-flow per sub-issue, independent tickets in parallel, every question parked in one inbox and asked in batches while the other tickets keep moving. Optional big-stones pre-pass settles direction before any ticket starts."
 argument-hint: <epic-url|number> [--max K] [--only N,N,...] [--prepass] | --resume [fleet-dir|epic#] | --status [fleet-dir|epic#]
 allowed-tools: Bash(python3 "$HOME/.claude/scripts/fleet.py":*), Bash(python3 "$HOME/.claude/scripts/flow-render-questions.py":*), Bash(gh issue view:*), Bash(gh issue edit:*), Bash(gh repo view:*), Bash(git rev-parse:*), Bash(git worktree list:*), Bash(ls:*), Bash(cat:*), Bash(jq:*), Bash(date:*), Bash(printf:*), Bash(mkdir:*), Bash(python3 -m scripts.workflow.cli checks ensure-check:*), Bash(python3 -m scripts.workflow.cli checks record-check-answer:*), Bash(source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh"), Read, Write, Task, AskUserQuestion
 ---
 
 # Expert Fleet
+
+> **Deprecated.** Use Tower to run an epic or any linked tickets (`docs/tower/USING.md`, "Epics"). This
+> command and `scripts/fleet.py` still work but get no new features; their removal is a separate change.
 
 Point it at an epic and it runs the epic. Each sub-issue is its own `/expert-flow` run, executed as a
 **headless background process** (`claude -p "/expert-flow <N> --fleet"`), up to `--max` at once

@@ -502,11 +502,6 @@ def sweep_skips_a_ticket_that_left_the_group():
         answers[:] = ["epic-100", "epic-200"]
         epic_matcher.sweep(doc, build_ctx, lambda *a: None)
         check("sweep member: a ticket that left while the matcher ran takes no ruling", seen["apply"] == 0, seen)
-        answers[:] = ["epic-999"]
-        seen.update(ctx=0, apply=0)
-        epic_matcher.sweep({"repo": repo, "id": "20261207-fleet", "tickets": [{"issue": 1}]}, build_ctx,
-                           lambda *a: None)
-        check("sweep member: a flow3 fleet doc is not re-checked against epic groups", seen["apply"] == 1, seen)
 
 
 for fn in (overlay_cases, sweep_throttle, make_rule_refusals, lock_and_siblings,

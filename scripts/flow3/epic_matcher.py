@@ -1,19 +1,18 @@
 """
-The epic matcher and sweep (docs/v3/EPIC.md): one model call that says whether a ruling already decides
-a new question (`judge`, `consult`), and the sweep that re-checks a fleet's parked cards after a new
+The epic matcher and sweep (docs/tower/USING.md "Epic groups"): one model call that says whether a ruling already decides
+a new question (`judge`, `consult`), and the sweep that re-checks an epic group's parked cards after a new
 ruling. Cards are re-checked only against rulings they have not seen. The ledger it reads lives in epic_rulings.
 """
 
 import json
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import inbox, prompts, questions, record, schemas
 from scripts.flow3.context import Ctx
-from scripts.flow3.epic_rulings import (GROUP_PREFIX, RULING_ID, EpicNote, Ruling, active_rulings, fleet_of,
-                                        group_of, ledger_version, read_rulings)
+from scripts.flow3.epic_rulings import (RULING_ID, EpicNote, Ruling, active_rulings, group_of,
+                                        ledger_version, read_rulings)
 from scripts.flow3.repoconfig import EpicAnswers
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer, CallSpec, FlowStop
@@ -29,6 +28,8 @@ MAX_PROMPT_RULINGS = 20
 # version. After that it is left for the human until a new ruling arrives.
 MATCHER_RETRY_SECS = 60.0
 MATCHER_MAX_TRIES = 5
+# The most matcher calls one `epic sweep` pass makes.
+SWEEP_CALLS_PER_PASS = 8
 
 BuildCtx = Callable[[FlowDir], Ctx]
 Launch = Callable[[List[str], Path], int]
@@ -187,7 +188,7 @@ def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: E
     except (FlowStop, OSError, ValueError) as exc:
         if journal:
             why_not = exc.reason if isinstance(exc, FlowStop) else "%s: %s" % (type(exc).__name__, exc)
-            record.journal(ctx.flow, "Could not check question %s against the fleet's earlier answers (%s); "
+            record.journal(ctx.flow, "Could not check question %s against the epic's earlier answers (%s); "
                                      "it is left for you and will be checked again." % (qid, why_not))
         return None, None, False
     confidence = str(out.get("confidence") or "none")
@@ -222,8 +223,8 @@ def judge(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: EpicAnswe
 def consult(ctx: Ctx, q: Dict[str, Any]) -> Tuple[Optional[Answer], Optional[EpicNote], int]:
     """
     For the resolver, before a question becomes a card: the verdict, and the ledger version it was
-    checked against (0 when the ticket is in no fleet, reuse is off, or the check could not run; a failed
-    check is retried on a later pass). Never raises for ledger or fleet read trouble: that is journaled
+    checked against (0 when the ticket is in no epic group, reuse is off, or the check could not run; a failed
+    check is retried on a later pass). Never raises for ledger or registry read trouble: that is journaled
     and the question goes to the human.
     """
     qid = str(q.get("id") or "")
@@ -231,7 +232,7 @@ def consult(ctx: Ctx, q: Dict[str, Any]) -> Tuple[Optional[Answer], Optional[Epi
         mode = _mode(ctx)
         if mode == "off":
             return None, None, 0
-        doc = fleet_of(ctx.repo, ctx.issue)
+        doc = group_of(ctx.repo, ctx.issue)
         if doc is None:
             return None, None, 0
         rows = read_rulings(str(doc["repo"]), str(doc["id"]))
@@ -240,11 +241,11 @@ def consult(ctx: Ctx, q: Dict[str, Any]) -> Tuple[Optional[Answer], Optional[Epi
         active = active_rulings(rows)
         answer, note, checked = judge_checked(ctx, active, _view_of_question(q), mode)
         # When the prompt could not hold every ruling, the question is checked only up to the last one
-        # shown; the fleet's sweep checks the card against the rest.
+        # shown; the sweep checks the card against the rest.
         return answer, note, (_window(active)[1] or ledger_version(rows)) if checked else 0
     except (OSError, ValueError) as exc:
         try:
-            record.journal(ctx.flow, "epic_consult_failed: could not check question %s against the fleet's "
+            record.journal(ctx.flow, "epic_consult_failed: could not check question %s against the epic's "
                                      "earlier answers (%s); it is left for you." % (qid, exc))
         except OSError:
             pass  # the journal itself is unwritable; the question still goes to the human
@@ -281,16 +282,14 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
                     for c in _open_cards(flow)):
                 out.append(issue)
         except (OSError, ValueError, KeyError):
-            continue  # an unreadable flow is shown as unreadable on the board; the other tickets still settle (D29)
+            continue  # an unreadable flow is skipped here; the other tickets still settle (D29)
     return out
 
 
-def _member(repo: str, fid: str, issue: int) -> bool:
+def _member(repo: str, gid: str, issue: int) -> bool:
     """An epic group's ticket is swept only while it is still in that group: a ticket moved to another epic,
-    or whose epic closed, while a sweep ran must never take this group's rulings. A fleet doc is not re-checked."""
-    if not fid.startswith(GROUP_PREFIX):
-        return True
-    return (group_of(repo, issue) or {}).get("id") == fid
+    or whose epic closed, while a sweep ran must never take this group's rulings."""
+    return (group_of(repo, issue) or {}).get("id") == gid
 
 
 def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
@@ -303,12 +302,12 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
     and the last are journaled and logged, the ones between are not. A card with more unseen rulings than
     one prompt holds is marked checked only up to the last ruling shown, and the next pass shows it the
     rest. When `max_calls` is given, at most that many matcher calls are made; the cards beyond stay
-    unchecked for the next pass. Returns one line per thing done, for the fleet log. One ticket's failure
+    unchecked for the next pass. Returns one line per thing done, for the sweep log. One ticket's failure
     never stops the others. `now` is the current time in epoch seconds (a test seam).
     """
     moment = time.time() if now is None else now
-    repo, fid = str(doc["repo"]), str(doc["id"])
-    rows = read_rulings(repo, fid)
+    repo, gid = str(doc["repo"]), str(doc["id"])
+    rows = read_rulings(repo, gid)
     version = ledger_version(rows)
     lines: List[str] = []
     if not version:
@@ -320,7 +319,7 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
         if max_calls is not None and calls >= max_calls:
             break
         flow = FlowDir.find(repo, issue)
-        if flow is None or not _member(repo, fid, issue):
+        if flow is None or not _member(repo, gid, issue):
             continue
         try:
             ctx = build_ctx(flow)
@@ -360,7 +359,7 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
                 else:
                     # Left out of results: its epic_checked stays, so it is retried.
                     tries[cid] = {"version": version, "count": failures + 1, "last": moment}
-            if not _member(repo, fid, issue):  # left the group while the matcher ran
+            if not _member(repo, gid, issue):  # left the group while the matcher ran
                 continue
             done = questions.apply_epic(ctx, results, version, created, texts, active_ids, versions, tries)
             for cid in done["answered"]:
@@ -368,9 +367,9 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
             for cid, tried in tries.items():
                 said = ""
                 if tried["count"] == 1:
-                    said = "could not be checked against the fleet's earlier answers; will retry"
+                    said = "could not be checked against the epic's earlier answers; will retry"
                 if tried["count"] == MATCHER_MAX_TRIES:
-                    said = ("could not be checked against the fleet's earlier answers after %d tries; it is "
+                    said = ("could not be checked against the epic's earlier answers after %d tries; it is "
                             "left for you until a new ruling arrives" % MATCHER_MAX_TRIES)
                 if said:
                     lines.append("#%d %s %s" % (issue, cid, said))
@@ -385,37 +384,3 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
             except OSError:
                 pass
     return lines
-
-
-def _answered_epoch(batch: Dict[str, Any]) -> float:
-    """When the batch's last open card was closed (its answered_at), as epoch seconds; 0 when it has none."""
-    raw = batch.get("answered_at")
-    if not raw:
-        return 0.0
-    try:
-        return datetime.fromisoformat(str(raw)).timestamp()
-    except ValueError:
-        return 0.0
-
-
-def stalled_answered(doc: Dict[str, Any], grace_secs: float, now: Optional[float] = None) -> List[FlowDir]:
-    """Parked tickets whose batch is fully answered but that no driver has picked up for `grace_secs`."""
-    moment = time.time() if now is None else now
-    out: List[FlowDir] = []
-    for t in doc.get("tickets") or []:
-        flow = FlowDir.find(str(doc["repo"]), int(t["issue"]))
-        if flow is None or not _parked_on_questions(flow):
-            continue
-        batch = questions.open_batch(flow)
-        if batch is None or not batch.get("cards") or _open_cards(flow):
-            continue
-        try:
-            since = (flow.path / "questions.json").stat().st_mtime
-        except OSError:
-            continue
-        # The grace period runs from the later of the last card closing and the file's last change, so a
-        # resend (which touches the file) starts it again and an old answer does not block one.
-        since = max(since, _answered_epoch(batch))
-        if moment - since >= grace_secs:
-            out.append(flow)
-    return out

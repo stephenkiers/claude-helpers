@@ -170,7 +170,7 @@ def _decisions(ctx: Ctx) -> List[str]:
             continue
         who = "principle %s" % ans.get("principle_id") if source == "principle" else source
         if source == "epic":
-            who = "your earlier answer in this fleet, ruling %s" % ans.get("ruling_id")
+            who = "your earlier answer in this epic, ruling %s" % ans.get("ruling_id")
         card = _d(doc.get("card"))
         lines.append("  - [%s] %s -> %s (%s). Reason: %s" % (
             doc.get("question_id"), card.get("decision") or card.get("question") or "", ans.get("text")

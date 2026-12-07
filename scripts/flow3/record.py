@@ -327,7 +327,7 @@ def _explain(doc: Dict[str, Any]) -> str:
     if source == "principle":
         source += f" ({answer.get('principle_id', '')})"
     elif source == "epic":
-        source = f"your earlier answer in this fleet (ruling {answer.get('ruling_id', '')})"
+        source = f"your earlier answer in this epic (ruling {answer.get('ruling_id', '')})"
     elif source == "consensus":
         source = consensus.panel_label(answer.get("consensus_experts") or [])
     lines.append(f"Decided by: {source}")
