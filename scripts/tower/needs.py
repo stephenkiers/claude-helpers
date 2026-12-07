@@ -5,6 +5,7 @@ before stops (a stop is only a "look at this" and sorts after a question at the 
 then fewer open cards first, then longer waiting first. Each entry carries the registry ``epic``.
 With ``with_entries=True`` the result also has ``entries``: every waiting ticket, sorted, sharing the
 dict objects of ``top`` (the snapshot sends all of them as rows; ``top``/``rest`` keep their cap).
+Merge-gate entries also carry ``head`` (the flow's recorded ship head, or None); other kinds have no ``head`` key.
 """
 from __future__ import annotations
 
@@ -58,6 +59,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     "flow": item.get("flow"), "stage": item.get("stage"), "since": item.get("since"),
                     "reason": item.get("reason"), "epic": epic_by_issue.get(issue),
                 }
+                if kind == "merge_gate":
+                    best[issue]["head"] = item.get("head")
         entries.extend(best.values())
     entries.sort(key=_sort_key)
     n = max(0, top)
