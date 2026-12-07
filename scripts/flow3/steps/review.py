@@ -19,15 +19,16 @@ import re
 import shlex
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, cast
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
-from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_PROMPT, ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode,
-                                 Answer, CallSpec, FlowStop, StageResult, absent_code)
+from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT, ABSENT_ROSTER,
+                                 ABSENT_SKIPS, ABSENT_WITHDRAWN, AbsentCode, Answer, CallSpec, FlowStop, StageResult,
+                                 absent_code)
 
 STAGE = "review"
 READ_TOOLS = ("Read", "Grep", "Glob")
@@ -61,6 +62,22 @@ MEASURE_OUTPUT_CHARS = 4000
 # plan's rounds: scripts/flow3/retry.py.
 
 Doc = Dict[str, Any]
+
+
+class ReviewRebuttalState(TypedDict):
+    """cur['rebuttal']: the review rebuttal round on the split needs_you questions (kept apart from cur['stances'])."""
+    split: List[str]  # question ids the stance pass split
+    unanimous: List[str]  # question ids with live views that are not split
+    fp: Dict[str, str]  # split id -> stance_fingerprint when the round started
+    asked: Dict[str, List[str]]  # seat -> the split ids it holds a live view on
+    sent: List[str]  # seats whose call was submitted (charged once)
+    answers: Dict[str, Doc]  # seat -> its raw reply (positions are checked when the views are built)
+    failed: Dict[str, AbsentCode]  # seat -> why it did not answer (or was skipped)
+    attempts: Dict[str, int]  # seat -> counted resumable stops
+    turns: int
+    cost: float
+    done: bool
+    summary: str  # the round summary line, once done (also shown in the review report)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -661,9 +678,13 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
     q["kind"] = q.get("kind") if q.get("kind") in ("purpose", "architecture", "behaviour", "risk", "detail", "fact") \
         else "behaviour"
     q["reversible"] = bool(q.get("reversible", True))
+    q.pop("panel", None)  # the driver owns `panel`; set below only for a question the rebuttal round split
     supplied = (views or {}).get(str(f["id"]))
-    if supplied and questions.live_views({"expert_views": supplied}):
-        q.pop("panel", None)  # the driver owns `panel`; a review card never has a rebuttal round
+    rebutted = bool(supplied) and any(questions._kept_on_panel(v) for v in supplied or [])
+    if supplied and (rebutted or questions.live_views({"expert_views": supplied})):
+        if rebutted:
+            q["panel"] = True
+            q["expert_views"] = [dict(v) for v in supplied or []]  # the card's views are the rebuttal's
         q["expert_views"] = questions.reattach_stance_views(q, supplied, dropped)["expert_views"]
     else:
         own = [v for v in q.get("expert_views") or [] if isinstance(v, dict) and v.get("expert") and v.get("why")]
@@ -674,7 +695,16 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
     if q["kind"] == "risk" and not str(q.get("risk") or "").strip():
         q["risk"] = str(f.get("detail"))
     q.setdefault("themes", ["review"])
-    q["recommendation_reason"] = _reason(q.get("recommendation_reason"), q)
+    if rebutted:
+        # The triage's outcome and reasoning were written before the rebuttal round; the panel's own replace them.
+        reason = _panel_reason(q)
+        q["outcome"] = reason["outcome"]
+        q["recommendation_reason"] = reason["recommendation_reason"]
+        q.pop("open_point", None)
+        if reason.get("open_point"):
+            q["open_point"] = reason["open_point"]
+    else:
+        q["recommendation_reason"] = _reason(q.get("recommendation_reason"), q)
     return q
 
 
@@ -715,6 +745,53 @@ def _reason(given: Any, q: Doc) -> Doc:
             "would_change_if": "A reviewer shows the finding is wrong, or that fixing it costs more than leaving it."}
 
 
+def _panel_reason(q: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The outcome, reasoning and (when the experts still disagree) open point of a card the rebuttal round split, from its
+    expert views after the round. With no live view, every expert withdrew (or gave none): the reasoning cites a
+    withdrawn expert's argument with no option, and the outcome names who withdrew.
+    """
+    views = [v for v in q.get("expert_views") or [] if isinstance(v, dict)]
+    live = questions.live_views(q)
+    if not live:
+        gone = [v for v in views if v.get("absent_reason") == ABSENT_WITHDRAWN]
+        names = ", ".join(str(v.get("expert") or "") for v in gone) or "the experts"
+        all_gone = bool(views) and len(gone) == len(views)
+        first = gone[0] if gone else (views[0] if views else {"expert": ""})
+        lead = "Every expert withdrew from its view on this question" if all_gone else (
+            "No expert holds a view on this question after the rebuttal round")
+        return {"outcome": "%s (%s)." % (lead, names),
+                "recommendation_reason": {
+                    "why_this": "No expert view supports an option after the rebuttal round, so the recommendation "
+                                "rests on the triage alone.",
+                    "relied_on": [{"expert": str(first.get("expert") or ""), "part": "argument", "option": ""}],
+                    "accepted_costs": [], "dissent": "",
+                    "would_change_if": "An expert names an option on this question and can defend it."}}
+    favoured: List[str] = []
+    for v in live:
+        f = str(v.get("favours") or "")
+        if f and f not in favoured:
+            favoured.append(f)
+    first = live[0]
+    other = next((v for v in live if str(v.get("favours") or "") != str(first.get("favours") or "")), None)
+    open_point = ("The experts still disagree on this question: %s." % ", ".join("`%s`" % f for f in favoured)
+                  if len(favoured) >= 2 else "")
+    out: Dict[str, Any] = {
+        "outcome": "After the rebuttal round the experts favour %s." % ", ".join("`%s`" % f for f in favoured),
+        "recommendation_reason": {
+            "why_this": "%s favours `%s` after reading the others: %s" % (
+                first.get("expert"), first.get("favours"), first.get("why")),
+            "relied_on": [{"expert": str(first.get("expert") or ""), "part": "argument",
+                           "option": str(first.get("favours") or "")}],
+            "accepted_costs": [],
+            "dissent": ("%s favours `%s`: %s" % (other.get("expert"), other.get("favours"), other.get("why"))
+                        if other is not None else ""),
+            "would_change_if": "A reviewer shows the finding is wrong, or that fixing it costs more than leaving it."}}
+    if open_point:
+        out["open_point"] = open_point
+    return out
+
+
 def _repair_item(item: Doc, f: Doc) -> Doc:
     """The triage item a repaired card is rebuilt from: a deferral card keeps its deferral, others start clean."""
     return {"deferral": item["deferral"], "question": _deferral_question(item["deferral"], f)} \
@@ -736,7 +813,8 @@ def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[D
     if views:
         for q, _, _ in built:
             supplied = views.get(str(q["id"]))
-            if supplied and not questions.live_views({"expert_views": supplied}):
+            if supplied and not questions.live_views({"expert_views": supplied}) \
+                    and not any(questions._kept_on_panel(v) for v in supplied):
                 record.journal(ctx.flow, "Review stance pass fell back on `%s`: no expert gave a usable stance, so "
                                          "the card keeps the views it has with the stance pass off." % q["id"])
                 continue
@@ -923,6 +1001,231 @@ def _stance_view_map(cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> Dict[str, 
     return out
 
 
+def _card_views(cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> Optional[Dict[str, List[Doc]]]:
+    """The views the cards are built from: the stance views, with the rebuttal round's views on top once it is done."""
+    st = cur.get("stances")
+    if not (isinstance(st, dict) and st.get("complete")):
+        return None
+    views = _stance_view_map(cur, triage, by_id)
+    rb = cur.get("rebuttal")
+    if isinstance(rb, dict) and rb.get("done"):
+        views = _rebuttal_view_map(cast(ReviewRebuttalState, rb), by_id, views, _stance_questions(triage, by_id, views))
+    return views
+
+
+# -- review rebuttal round -------------------------------------------------------------------
+
+def _stance_questions(triage: Doc, by_id: Dict[str, Doc], views: Mapping[str, List[Doc]]) -> Dict[str, Doc]:
+    """Each needs_you question, with its stance-pass views as `expert_views`: the rebuttal round's input."""
+    out: Dict[str, Doc] = {}
+    for item in triage["needs_you"]:
+        fid = str(item["finding_id"])
+        out[fid] = dict(_build_question(item, by_id[fid]), expert_views=list(views.get(fid) or []))
+    return out
+
+
+def _usable_position(pos: Any, asked: List[str]) -> bool:
+    """A rebuttal position on one of the questions the expert was asked, with a non-blank reason."""
+    return (isinstance(pos, dict) and str(pos.get("question_id") or "") in asked
+            and isinstance(pos.get("why"), str) and bool(pos["why"].strip()))
+
+
+def _positions_for(rb: ReviewRebuttalState, fid: str) -> Dict[str, Dict[str, Any]]:
+    """The usable rebuttal positions on question `fid`, keyed by normalise_name(seat). Pure: nothing is journaled."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for seat, reply in rb["answers"].items():
+        if fid not in (rb["asked"].get(seat) or []):
+            continue
+        for pos in reply.get("positions") or []:
+            key = questions.normalise_name(seat)
+            if _usable_position(pos, [fid]) and key not in out:
+                out[key] = pos
+    return out
+
+
+def _failed_by_key(failed: Mapping[str, AbsentCode]) -> Dict[str, AbsentCode]:
+    """A failed map keyed by normalise_name(seat), as questions.rebuttal_views reads it."""
+    return {questions.normalise_name(str(k)): v for k, v in failed.items()}
+
+
+def _rebuttal_view_map(rb: ReviewRebuttalState, by_id: Dict[str, Doc], views: Mapping[str, List[Doc]],
+                       qs: Mapping[str, Doc]) -> Dict[str, List[Doc]]:
+    """
+    The views by finding id after the rebuttal round. A split question whose stance fingerprint still matches the saved
+    one gets its rebuttal views; any other question keeps its stance-pass views. Pure: it makes no calls and journals
+    nothing. `by_id` is kept for the callers' shape; the questions come from `qs`.
+    """
+    out: Dict[str, List[Doc]] = {fid: list(vs) for fid, vs in views.items()}
+    failed = _failed_by_key(rb.get("failed") or {})
+    for fid in rb.get("split") or []:
+        q = qs.get(fid)
+        if q is None or (rb.get("fp") or {}).get(fid) != questions.stance_fingerprint(q):
+            continue
+        out[fid] = questions.rebuttal_views(cast(Dict[str, Any], q), _positions_for(rb, fid), failed)
+    return out
+
+
+def _rebuttal_prompt(ctx: Ctx, name: str, fids: List[str], qs: Mapping[str, Doc], by_id: Dict[str, Doc]) -> str:
+    """
+    One expert's rebuttal prompt: its own stance and the other experts' stances and criticisms on each split question
+    it holds a view on, with the findings behind them. The triage recommendation is never shown.
+    """
+    me = questions.normalise_name(name)
+    own: List[Doc] = []
+    others: List[Doc] = []
+    for fid in fids:
+        q = qs[fid]
+        views = questions.live_views(q)
+        mine = [v for v in views if questions.normalise_name(str(v.get("expert") or "")) == me]
+        theirs = [v for v in views if questions.normalise_name(str(v.get("expert") or "")) != me]
+        own.append({"id": fid, "question": q.get("question"), "options": q.get("options") or [],
+                    "your_stance": ({"favours": mine[0].get("favours"), "why": mine[0].get("why"),
+                                     "criticisms": mine[0].get("criticisms") or []} if mine else None)})
+        others.append({"id": fid, "views": [{"expert": v.get("expert"), "favours": v.get("favours"),
+                                              "why": v.get("why"), "criticisms": v.get("criticisms") or []}
+                                             for v in theirs]})
+    found = [_found_view(by_id[fid]) for fid in fids]
+    return prompts.render(
+        "review_rebuttal", title=str(ctx.flow.get("title") or ""),
+        body="Goal: %s" % str((ctx.flow.data("plan").get("plan") or {}).get("goal") or "(no goal recorded)"),
+        findings=json.dumps(found, indent=2),
+        own=json.dumps({"you": name, "questions": own}, indent=2),
+        others=json.dumps(others, indent=2))
+
+
+def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Mapping[str, List[Doc]]
+              ) -> ReviewRebuttalState:
+    """
+    The review rebuttal round, run after the stance pass on the needs_you questions it split: each seat with a live view
+    on a split question is called once, on all of its split questions. State is `cur["rebuttal"]`, saved before the calls
+    go out and after each reply; a resume calls only the seats with no answer and no failure. A seat stopped by a
+    resumable stop is called again on resume until its attempts run out, then it is absent with code `call`. The
+    journal gets one stop line per stopped seat, the round summary, and the dropped lines.
+    """
+    flow = ctx.flow
+    n = int(cur["round"])
+    saved = cur.get("rebuttal")
+    if isinstance(saved, dict) and saved.get("done"):
+        return cast(ReviewRebuttalState, saved)
+    qs = _stance_questions(triage, by_id, views)
+    if isinstance(saved, dict):
+        rb = cast(ReviewRebuttalState, saved)
+    else:
+        split = [fid for fid, q in qs.items() if questions.stance_split(q)]
+        asked: Dict[str, List[str]] = {}
+        for fid in split:
+            for v in questions.live_views(qs[fid]):
+                asked.setdefault(str(v.get("expert") or ""), []).append(fid)
+        rb = {"split": split, "unanimous": [fid for fid, q in qs.items() if fid not in split and questions.live_views(q)],
+              "fp": {fid: questions.stance_fingerprint(qs[fid]) for fid in split}, "asked": asked, "sent": [],
+              "answers": {}, "failed": {}, "attempts": {}, "turns": 0, "cost": 0.0, "done": False, "summary": ""}
+        cur["rebuttal"] = rb
+        if not split:
+            rb["done"] = True
+            rb["summary"] = "no split question; no call made."
+            _save(flow, cur, "rebutted")
+            record.journal(flow, "Review rebuttal round %d: no split question; no call made." % n)
+            return rb
+        _save(flow, cur, "rebutting")
+
+    entries = {str(e["name"]): e for e in common.reviewers("review")}
+    specs: Dict[str, CallSpec] = {}
+    for name, fids in rb["asked"].items():
+        if name in rb["answers"] or name in rb["failed"]:
+            continue
+        if name not in entries:
+            rb["failed"][name] = ABSENT_ROSTER
+            continue
+        try:
+            text = _rebuttal_prompt(ctx, name, fids, qs, by_id)
+            specs[name] = CallSpec(role="review_rebuttal", prompt=text, schema=schemas.BY_ROLE["review_rebuttal"],
+                                   cwd=ctx.worktree, tools=(), allowed_tools=(), label="rebuttal:%s" % name)
+        except Exception as exc:  # noqa: BLE001 - one expert's prompt failure does not end the round
+            rb["failed"][name] = ABSENT_PROMPT
+            record.journal(flow, "Review rebuttal round %d: %s's request could not be prepared (%s)."
+                           % (n, name, " ".join(str(exc).split())[:300]))
+    rb["sent"] = sorted(set(rb["sent"]) | set(specs))
+    _save(flow, cur, "rebutting")
+
+    stopped: List[Tuple[str, FlowStop]] = []
+    attempts: Dict[str, int] = rb["attempts"]
+    if specs:
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+            futures = {pool.submit(heal.call, ctx, spec): name for name, spec in specs.items()}
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    result = future.result()
+                except FlowStop as exc:
+                    rb["turns"] += int(getattr(exc, "turns", 0) or 0)
+                    rb["cost"] += float(getattr(exc, "cost_usd", 0.0) or 0.0)
+                    stopped.append((name, exc))
+                    if not exc.resumable:
+                        rb["failed"][name] = ABSENT_CALL
+                    elif counts_as_attempt(exc):
+                        attempts[name] = attempts.get(name, 0) + 1
+                        if attempts[name] >= MAX_RESUMABLE_ATTEMPTS:
+                            rb["failed"][name] = ABSENT_CALL
+                    _save(flow, cur, "rebutting")
+                    continue
+                except Exception as exc:  # noqa: BLE001 - one expert's failure does not end the round
+                    rb["failed"][name] = ABSENT_CALL
+                    record.journal(flow, "Review rebuttal round %d: %s's call raised (%s)."
+                                   % (n, name, " ".join(str(exc).split())[:300]))
+                    _save(flow, cur, "rebutting")
+                    continue
+                rb["turns"] += result.num_turns
+                rb["cost"] += result.cost_usd
+                if not (result.ok and isinstance(result.output, dict)):
+                    rb["failed"][name] = ABSENT_NO_OUTPUT
+                elif any(_usable_position(p, rb["asked"].get(name) or []) for p in result.output.get("positions") or []):
+                    rb["answers"][name] = result.output
+                else:
+                    rb["failed"][name] = ABSENT_NO_POSITIONS
+                _save(flow, cur, "rebutting")
+
+    for name, exc in stopped:
+        record.journal(flow, "Review rebuttal round %d: %s's call stopped (%s, attempt %d)%s."
+                       % (n, name, exc.cls, attempts.get(name, 0),
+                          "; marked absent" if name in rb["failed"] else "; will retry on resume"))
+    retry = [exc for name, exc in stopped if name not in rb["failed"]]
+    if retry:
+        raise retry[0]
+
+    rb["done"] = True
+    dropped: List[str] = []
+    for fid in rb["split"]:
+        questions.rebuttal_views(cast(Dict[str, Any], qs[fid]), _positions_for(rb, fid), _failed_by_key(rb["failed"]),
+                                 dropped)
+    for seat, reply in rb["answers"].items():
+        for pos in reply.get("positions") or []:
+            if not _usable_position(pos, rb["asked"].get(seat) or []):
+                qid = pos.get("question_id") if isinstance(pos, dict) else None
+                dropped.append("%s's position on `%s` (not a question this expert was asked, or no reason given)"
+                               % (seat, str(qid).replace("`", "'")))
+    rview = _rebuttal_view_map(rb, by_id, views, qs)
+    moved: List[str] = []
+    withdrawn: List[str] = []
+    for fid in rb["split"]:
+        for v in rview.get(fid) or []:
+            label = "%s (`%s`)" % (v.get("expert"), fid)
+            if v.get("stance") == "moved":
+                moved.append(label)
+            elif v.get("absent_reason") == ABSENT_WITHDRAWN:
+                withdrawn.append(label)
+    skipped = sum(1 for c in rb["failed"].values() if c in ABSENT_SKIPS)
+    made = len(set(rb["sent"]) | set(rb["answers"]))
+    rb["summary"] = ("%d split, %d unanimous; %d call(s) made, %d not answered, %d skipped, %d turns, $%.4f; "
+                     "moved: %s; withdrawn: %s." % (
+                         len(rb["split"]), len(rb["unanimous"]), made, len(rb["failed"]) - skipped, skipped,
+                         rb["turns"], rb["cost"], ", ".join(moved) or "none", ", ".join(withdrawn) or "none"))
+    _save(flow, cur, "rebutted")
+    record.journal(flow, "Review rebuttal round %d: %s" % (n, rb["summary"]))
+    for line in dropped:
+        record.journal(flow, "Review rebuttal round %d: dropped %s." % (n, line))
+    return rb
+
+
 def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc],
                    groups: Optional[Dict[str, List[str]]] = None) -> Tuple[Doc, List[str]]:
     """
@@ -1012,6 +1315,9 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
                     "%d seat(s); %d answered, %d not answering; turns: %d; cost_usd: %.4f." % (
                         len(st.get("seats") or []), len(st.get("answers") or {}), len(st.get("failed") or {}),
                         st.get("turns") or 0, float(st.get("cost_usd") or 0.0))))
+    rb = rnd.get("rebuttal")
+    if isinstance(rb, dict) and rb.get("summary"):
+        out.append(("Round %d: rebuttal" % rnd["round"], str(rb["summary"])))
     for b in BUCKETS:
         items = triage.get(b) or []
         text = "\n".join("- %s: %s" % (i.get("finding_id"), i.get("fix") or i.get("reason") or i.get("command") or "")
@@ -1063,6 +1369,8 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "split_groups": dict(cur.get("split_groups") or {})}
     if "stances" in cur:
         rnd["stances"] = cur["stances"]
+    if "rebuttal" in cur:
+        rnd["rebuttal"] = cur["rebuttal"]
     data = dict(flow.data(STAGE))
     data["rounds"] = list(data.get("rounds") or []) + [rnd]
     data.pop("current", None)
@@ -1171,6 +1479,8 @@ def run(ctx: Ctx) -> StageResult:
             if not (isinstance(st, dict) and st.get("complete")):
                 _stances(ctx, cur, triage, by_id)
             views = _stance_view_map(cur, triage, by_id)
+            rb = _rebuttal(ctx, cur, triage, by_id, views)
+            views = _rebuttal_view_map(rb, by_id, views, _stance_questions(triage, by_id, views))
         auto, waiting, groups = _ask(ctx, n, triage, by_id, views)
         cur["asked"] = True
         cur["groups"] = groups
@@ -1207,9 +1517,7 @@ def run(ctx: Ctx) -> StageResult:
                 cur["split_pending"] = True
                 _save(flow, cur, "split")
         if cur.get("split_pending"):
-            st = cur.get("stances")
-            views = _stance_view_map(cur, triage, by_id) if isinstance(st, dict) and st.get("complete") \
-                else None
+            views = _card_views(cur, triage, by_id)
             auto, waiting, _ = _ask(ctx, n, triage, by_id, views, merge=False)
             cur.pop("split_pending", None)
             if waiting:
