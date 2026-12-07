@@ -46,6 +46,7 @@ from workflow.gate_reuse import (
     effective_gate_timeout,
 )
 from workflow.checks import (
+    KeyUnavailable,
     classify_full_record,
     full_record_seen_for_tree,
     ExpectedFullKey,
@@ -606,15 +607,16 @@ with tempfile.TemporaryDirectory() as tmp:
             f"result={result}"
         )
 
-print("[Test 18] decide_gate_reuse: digest-uncomputable (expected_full_key returns None)")
+print("[Test 18] decide_gate_reuse: digest-uncomputable (expected_full_key_detail returns KeyUnavailable)")
 with tempfile.TemporaryDirectory() as tmp:
     work = _fixture_with_check(Path(tmp), "true")
     config = MergeQueueConfig(base="main", steps=[Step(cmd="true")])
     tested_sha = _git(work, "rev-parse", "HEAD")
     base_sha = _git(work, "rev-parse", "main")
 
-    # Patched: the real None path needs an unreadable deps stamp, which this fixture does not create.
-    with patch("workflow.gate_reuse.expected_full_key", return_value=None):
+    # Patched: the real KeyUnavailable path needs an unreadable deps stamp, which this fixture does not create.
+    with patch("workflow.gate_reuse.expected_full_key_detail",
+               return_value=KeyUnavailable("deps-stamp-unreadable", "patched")):
         result = _decide(config, work, tested_sha, base_sha)
         test_result(
             "decide_gate_reuse: digest-uncomputable",
