@@ -388,7 +388,12 @@ def cmd_doctor(args: Any) -> int:
 
 
 def _warn_ignored_config(root: Path) -> None:
-    for line in repoconfig.ignored_lines(repoconfig.load(root), root):
+    """Print a line for each in-repo key that was ignored. This is advisory only: an unreadable config prints nothing."""
+    try:
+        cfg = repoconfig.load(root)
+    except repoconfig.ConfigError:
+        return
+    for line in repoconfig.ignored_lines(cfg, root):
         print(line, file=sys.stderr)
 
 
