@@ -128,7 +128,11 @@ if [ -n "$MC_ORIGIN_URL" ]; then
 else
   # No origin: a short hash of the git common dir, which is identical for the main checkout
   # and every linked worktree of the same repo.
-  MC_REPO_SLUG="nogit-$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | shasum | cut -c1-12)"
+  # Check for empty output before hashing: empty input still hashes, which would give every
+  # repo that hit this the same state dir.
+  MC_COMMON_DIR="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  [ -n "$MC_COMMON_DIR" ] || { echo "ERROR: could not derive a repo slug for '$WT'" >&2; exit 1; }
+  MC_REPO_SLUG="nogit-$(printf '%s\n' "$MC_COMMON_DIR" | shasum | cut -c1-12)"
 fi
 case "$MC_REPO_SLUG" in
   ''|*[!A-Za-z0-9._-]*) echo "ERROR: could not derive a valid repo slug for '$WT'" >&2; exit 1 ;;
