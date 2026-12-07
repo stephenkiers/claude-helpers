@@ -7,6 +7,9 @@ files only and never probes a package manager. An install runs from a closed loc
 or immutable modes only) or from an explicit commands.install read from the MAIN worktree's
 project.yaml. The worktree's own copy is ignored, because a flow agent can write it.
 
+The worktree must sit under the worktree parent, or be the repo's merge-queue scratch checkout
+(ADR-0021 #609). Any other path is refused.
+
 Result categories and exit codes (distinct per category; argparse keeps 2 for usage errors):
   current 0, installed 0, failed 1, ambiguous 3, manifest-changed 4, skipped 5
 
@@ -303,11 +306,35 @@ def _is_within(path: Path, root: Path) -> bool:
     return True
 
 
+def _scratch_checkout(main_worktree: Path) -> Optional[Path]:
+    """
+    The realpath of this repo's merge-queue scratch checkout, or None when the git common dir cannot be resolved.
+
+    The common dir comes from git run in the main worktree; a relative answer is made absolute against it.
+    """
+    try:
+        result = _git(["rev-parse", "--git-common-dir"], main_worktree)
+    except OSError:
+        return None
+    text = result.stdout.strip()
+    if result.returncode != 0 or not text:
+        return None
+    common_dir = Path(text)
+    if not common_dir.is_absolute():
+        common_dir = main_worktree / common_dir
+    return Path(os.path.realpath(str(worktrees.merge_queue_scratch_path(common_dir))))
+
+
 def _validated_worktree(worktree: Path, main_worktree: Path) -> Tuple[Optional[Path], Optional[str]]:
-    """The realpath of the worktree, or an error when it is not a directory under the worktree parent."""
+    """
+    The realpath of the worktree, or an error when it is neither a directory under the worktree parent
+    nor the exact realpath of this repo's merge-queue scratch checkout (ADR-0021 #609).
+    """
     real_worktree = Path(os.path.realpath(str(worktree)))
     if not real_worktree.is_dir():
         return None, f"worktree {real_worktree} is not a directory"
+    if real_worktree == _scratch_checkout(main_worktree):
+        return real_worktree, None
     try:
         parent_text = worktrees.detect_worktree_parent(cwd=main_worktree)
     except (worktrees.WorktreeParentError, OSError) as e:
@@ -807,7 +834,8 @@ def deps_currency(worktree: Path, main_worktree: Path, base: Optional[str] = Non
     Read-only check whether an install is needed for the worktree, never raising.
 
     Args:
-        worktree: The step's worktree (must sit under the worktree parent).
+        worktree: The step's worktree (must sit under the worktree parent, or be the queue's scratch
+            checkout, ADR-0021 #609).
         main_worktree: The main worktree whose project.yaml supplies commands.install.
         base: Flow base ref (e.g. origin/main). When given, the manifest gate runs against
             merge-base(base, HEAD). Omitted at worktree time, where the branch equals its base.
@@ -858,7 +886,8 @@ def ensure_deps(
     Make dependencies current for the worktree's lockfile, installing only when needed.
 
     Args:
-        worktree: The step's worktree (must sit under the worktree parent).
+        worktree: The step's worktree (must sit under the worktree parent, or be the queue's scratch
+            checkout, ADR-0021 #609).
         main_worktree: The main worktree whose project.yaml supplies commands.install.
         base: Flow base ref (e.g. origin/main). When given, the manifest gate runs against
             merge-base(base, HEAD). Omitted at worktree time, where the branch equals its base.
