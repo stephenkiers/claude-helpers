@@ -41,6 +41,7 @@ This repo has no GitHub Actions CI (the only configured workflow is "Copilot Cod
 own PR bot — not a lint/test gate). The `justfile` at the repo root is the actual CI:
 
 - `just check` — the full gate: `lint` + `typecheck` + `test`. Run this before shipping.
+  - When sending check output to a file, use `mktemp` or a name that includes the worktree, never a fixed name like `check.log` in a scratch directory shared by parallel agents. Before acting on a log, confirm its `Checkout:` line names your worktree.
 - `just check-minimum` — the minimum gate for PR-level steps and force-push gates: `lint` + `typecheck` +
   changed-file tests. The selector (`scripts/check-minimum.py`) maps changed files to the test suites covering
   them. The merge gate runs the full check and is the authoritative gate; a minimum pass never satisfies it.
