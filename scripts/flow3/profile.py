@@ -13,9 +13,13 @@ import fcntl
 import os
 import re
 import subprocess
+import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, List, Optional, Tuple
+
+from scripts.flow3.paths import config_home
 
 LAYOUT_VERSION = 1
 MODES = ('include', 'principles-only', 'exclude')
@@ -335,3 +339,224 @@ def lock(root: Path) -> Iterator[None]:
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+# ---------------------------------------------------------------- links
+
+@dataclass(frozen=True)
+class LinkStatus:
+    link: Path
+    target: Path
+    state: str  # 'ok', 'missing', 'wrong-link', 'dangling', 'not-a-link'
+
+
+_PRINCIPLES_SUFFIX = '.principles.md'
+
+
+def project_link_path(key: str) -> Path:
+    """Where repoconfig.external_principles_file points for the repo with this key."""
+    return config_home() / (validate_key(key) + _PRINCIPLES_SUFFIX)
+
+
+def _personal_link() -> Path:
+    return Path.home() / '.claude' / 'principles.md'
+
+
+def _warn(message: str) -> None:
+    print(f'warning: {message}', file=sys.stderr)
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _link_points_into(link: Path, root: Path) -> bool:
+    """True when the existing symlink at link points inside root."""
+    old = Path(os.readlink(link))
+    if not old.is_absolute():
+        old = link.parent / old
+    return _is_within(old, root)
+
+
+def plan_links(root: Path) -> List[Tuple[Path, Path]]:
+    """Return (link, target) pairs that setup should maintain for this profile."""
+    root = Path(root)
+    pairs: List[Tuple[Path, Path]] = [(_personal_link(), root / 'principles.md')]
+    covered: set = set()
+
+    projects = root / 'projects'
+    if projects.is_dir():
+        for entry in sorted(projects.iterdir()):
+            if not entry.name.endswith('.md'):
+                continue
+            key = entry.name[:-len('.md')]
+            try:
+                validate_key(key)
+            except ProfileError:
+                continue
+            if entry.is_symlink():
+                _warn(f'skipping symlink {entry}; profile files must be regular files')
+                continue
+            if not entry.is_file():
+                continue
+            if not _is_within(entry, root):
+                _warn(f'skipping {entry}: resolves outside {root}')
+                continue
+            link = project_link_path(key)
+            covered.add(link)
+            pairs.append((link, entry))
+
+    cfg = config_home()
+    if cfg.is_dir():
+        for entry in sorted(cfg.iterdir()):
+            if not entry.name.endswith(_PRINCIPLES_SUFFIX):
+                continue
+            key = entry.name[:-len(_PRINCIPLES_SUFFIX)]
+            try:
+                validate_key(key)
+            except ProfileError:
+                continue
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry in covered:
+                continue
+            if source_mode(root, key) == 'exclude':
+                continue
+            pairs.append((entry, projects / (key + '.md')))
+    return pairs
+
+
+def _status(link: Path, target: Path) -> LinkStatus:
+    if link.is_symlink():
+        if os.readlink(link) != str(target):
+            state = 'wrong-link'
+        elif not target.exists():
+            state = 'dangling'
+        else:
+            state = 'ok'
+    elif link.exists():
+        state = 'not-a-link'
+    else:
+        state = 'missing'
+    return LinkStatus(link=link, target=target, state=state)
+
+
+def check_links(root: Path) -> List[LinkStatus]:
+    """Report link state for every planned pair. Writes nothing."""
+    return [_status(link, target) for link, target in plan_links(root)]
+
+
+def _make_link(link: Path, target: Path) -> None:
+    """Create or replace link with a symlink to target, atomically."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    tmp = link.with_name(f'.{link.name}.tmp-{os.getpid()}')
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+        os.symlink(str(target), tmp)
+        os.replace(tmp, link)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise ProfileError(f'cannot link {link} -> {target}: {exc}') from exc
+
+
+def _adopt(root: Path, link: Path, target: Path) -> None:
+    """Move the real file at link into the profile at target, committing only that path."""
+    with lock(root):
+        if target.exists() and target.stat().st_size > 0:
+            raise ProfileError(
+                f'{link} and {target} both have content; merge by hand, then rerun '
+                '`flow3 profile setup --adopt`'
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(link, target)
+        except OSError as exc:
+            raise ProfileError(f'cannot move {link} to {target}: {exc}') from exc
+        _commit(root, [str(target.relative_to(root))], f'profile: adopt {target.name}')
+
+
+def apply_links(root: Path, adopt: bool = False) -> List[LinkStatus]:
+    """Bring every planned link into place without destroying real files."""
+    root = Path(root)
+    for link, target in plan_links(root):
+        status = _status(link, target)
+        if status.state == 'ok':
+            continue
+        if status.state in ('missing', 'dangling'):
+            _make_link(link, target)
+        elif status.state == 'wrong-link':
+            if _link_points_into(link, root):
+                _make_link(link, target)
+            else:
+                raise ProfileError(
+                    f'{link} points to {os.readlink(link)}, not {target}; '
+                    'remove or repoint it by hand'
+                )
+        elif status.state == 'not-a-link':
+            if not adopt:
+                raise ProfileError(
+                    f'{link} is a real file, not a profile link; rerun with --adopt to move '
+                    'it into the profile, or merge by hand'
+                )
+            _adopt(root, link, target)
+            _make_link(link, target)
+    return [_status(link, target) for link, target in plan_links(root)]
+
+
+def _blocker_for(root: Path, key: str) -> Optional[str]:
+    link = project_link_path(key)
+    target = Path(root) / 'projects' / (key + '.md')
+    status = _status(link, target)
+    if status.state in ('ok', 'missing', 'dangling'):
+        return None
+    if status.state == 'wrong-link' and _link_points_into(link, Path(root)):
+        return None
+    return (
+        f'{link} already exists and is not a profile link; '
+        'run `flow3 profile setup --adopt` to move it into the profile first'
+    )
+
+
+def project_link_blocker(root: Path, key: str) -> Optional[str]:
+    """Read-only: the message link_project would raise, or None when it would succeed."""
+    validate_key(key)
+    return _blocker_for(root, key)
+
+
+def link_project(root: Path, key: str) -> LinkStatus:
+    """Ensure the project principles link for key points into the profile."""
+    validate_key(key)
+    blocker = _blocker_for(root, key)
+    if blocker is not None:
+        raise ProfileError(blocker)
+    link = project_link_path(key)
+    target = Path(root) / 'projects' / (key + '.md')
+    if _status(link, target).state != 'ok':
+        _make_link(link, target)
+    return _status(link, target)
+
+
+def check_report(prefs: Optional[Path] = None) -> Tuple[List[str], bool]:
+    """Read-only drift report. Returns (lines, drift)."""
+    try:
+        path = profile_path(prefs)
+    except ProfileError as exc:
+        return [f'profile-missing: {prefs or prefs_file()} ({exc})'], True
+    if path is None:
+        return [], False
+    try:
+        root = validate_root(path)
+    except ProfileError as exc:
+        return [f'profile-missing: {path} ({exc})'], True
+    lines = [
+        f'profile-{st.state}: {st.link}'
+        for st in check_links(root)
+        if st.state != 'ok'
+    ]
+    return lines, bool(lines)
