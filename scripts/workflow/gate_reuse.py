@@ -276,6 +276,8 @@ def _deps_guard(worktree: Path) -> Optional[Miss]:
             "so reuse cannot hit",
         )
     state = installed_state(worktree)
+    if state is None:
+        return Miss("deps-not-covered", "the deps stamp could not be read, so it cannot prove an install")
     if state == {"stamp": "absent"}:
         return Miss("deps-unstamped", "no deps stamp in this worktree: dependencies were not installed through deps ensure")
     if state["lockfile_sha256"] == "none":
