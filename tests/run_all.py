@@ -25,6 +25,8 @@ assert on a fixed path shared with other suites (the system temp dir, a fixed na
 own temp HOME, a ``mkdtemp`` name, or a per-pid name instead. A suite that cannot meet this goes in
 SERIAL_ONLY. Each suite is killed after SUITE_TIMEOUT_SECS and counted as a failure (exit 124).
 
+Suites are found in this file's own directory, and the Checkout line names the checkout a log came from.
+
 Run with: python3 tests/run_all.py
 """
 
@@ -46,7 +48,7 @@ REAL_USER_BASE = os.environ.get("PYTHONUSERBASE") or site.getuserbase()
 # Wall-clock-bounded suites (timing asserts, or waits on real child processes); run alone after the pool.
 SERIAL_ONLY = frozenset({"test_flow_guard_fail_closed.py", "test_fleet.py", "test_flow3_fleet.py", "test_flow3_integration.py",
                          "test_flow3_slot_priority.py", "test_flow3_slot_priority_extra.py",
-                         "test_tower_end_to_end.py"})
+                         "test_tower_end_to_end.py", "test_run_all_worktree_isolation.py"})
 
 # A suite that runs longer than this is killed and counted as a failure (exit 124).
 SUITE_TIMEOUT_SECS = 900
@@ -87,6 +89,27 @@ def telemetry_leak(tmp_home):
     if not root.exists():
         return []
     return sorted(str(p.relative_to(tmp_home)) for p in root.rglob("*") if p.is_file())
+
+
+def checkout_line(root: Path) -> str:
+    """One line naming the git checkout a run came from; never raises.
+
+    ``Checkout: <toplevel> (HEAD <sha>)`` when git answers, else ``Checkout: <root> (HEAD unknown)``."""
+    fallback = f"Checkout: {root} (HEAD unknown)"
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=10)
+        sha = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=10)
+        if top.returncode != 0 or sha.returncode != 0:
+            return fallback
+        toplevel = top.stdout.strip()
+        short = sha.stdout.strip()
+        if not toplevel or not short:
+            return fallback
+        return f"Checkout: {toplevel} (HEAD {short})"
+    except Exception:  # git missing, timeout, OSError: report, never raise
+        return fallback
 
 
 def _run_one(suite):
@@ -195,6 +218,8 @@ def main():
 
     print("Note: each suite runs under a temporary HOME (PYTHONUSERBASE pinned); "
           "telemetry writes under it fail the run.")
+    checkout = checkout_line(TESTS_DIR.parent)
+    print(checkout)
 
     timings = {}
     failures = run_suites(suites, jobs=args.jobs, timings=timings)
@@ -205,6 +230,7 @@ def main():
         print(f"  {secs:7.1f}s  {name}")
 
     print(f"\n{'=' * 70}\nAGGREGATE SUMMARY\n{'=' * 70}")
+    print(checkout)
     print(f"Suites run:    {len(suites)}")
     print(f"Suites failed: {len(failures)}")
     for name in failures:
