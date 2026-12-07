@@ -169,7 +169,8 @@ if phase1_text and phase4_text:
                           "$COMMON_DIR" in phase4_text or "queued-merge-state" in phase4_text
 
     consistent = (phase1_uses_git_dir and phase4_uses_git_dir) or \
-                 ("$MC_STATE_DIR" in phase1_text and "$MC_STATE_DIR" in phase4_text)
+                 (("$MC_STATE_DIR" in phase1_text or "<state dir printed in Phase 1>" in phase1_text)
+                  and ("$MC_STATE_DIR" in phase4_text or "<state dir printed in Phase 1>" in phase4_text))
 
     t("Phase 1 and Phase 4 use consistent state directory pattern",
       consistent,
