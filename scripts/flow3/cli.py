@@ -704,7 +704,9 @@ def cmd_abandon(args: Any) -> int:
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
     leaves `status` and the inbox. Nothing is deleted: the record stays readable there, and the ticket's
     worktree and branch are left as they are. A new `run` for the issue reuses that worktree and branch,
-    so the output says how to remove them for a fresh start.
+    so the output says how to remove them for a fresh start. The hint lists only what still exists: the
+    worktree if its directory exists, the branch if `refs/heads/<branch>` exists in the flow's repo root
+    (or git cannot say). For a flow merged by hand, use `merged-elsewhere` instead.
     Only a stopped flow can be abandoned; one that is waiting, running or at the merge gate still has a
     decision open. The status is checked again under the run lock, so a resume cannot slip in between.
     """
@@ -718,6 +720,8 @@ def cmd_abandon(args: Any) -> int:
     worktree = flow.get("worktree")
     worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
     branch = flow.get("branch")
+    repo_root = flow.get("repo_root")
+    branch_state = _branch_state(repo_root, str(branch)) if branch else "absent"
     dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
     # The timestamp keeps abandoned records of the same issue apart and sortable.
     dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
@@ -740,7 +744,7 @@ def cmd_abandon(args: Any) -> int:
                        % (flow.path, dest, e, flow.path)) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
     print("To undo: mv %s %s" % (shlex.quote(str(dest)), shlex.quote(str(flow.path))))
-    show_branch = bool(branch) and _branch_exists(flow.get("repo_root"), str(branch))
+    show_branch = branch_state in ("exists", "unknown")
     if worktree_path or show_branch:
         print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
               "abandoned work. For a fresh start from the base, first run:" % (DRIVER, args.issue))
@@ -751,16 +755,20 @@ def cmd_abandon(args: Any) -> int:
     return 0
 
 
-def _branch_exists(repo_root: Any, branch: str) -> bool:
-    """Whether refs/heads/<branch> exists in the repo checkout. True when the check cannot run."""
+def _branch_state(repo_root: Any, branch: str) -> str:
+    """'exists' or 'absent' for refs/heads/<branch> in the repo checkout; 'unknown' when git cannot say."""
     if not repo_root:
-        return True
+        return "unknown"
     try:
         rc = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", "refs/heads/" + branch],
-                            capture_output=True, timeout=30).returncode
+                            capture_output=True, timeout=30, check=False).returncode
     except (OSError, subprocess.SubprocessError):
-        return True
-    return rc != 1  # 1: the ref is absent; 0: present; anything else: git could not answer
+        return "unknown"
+    if rc == 0:
+        return "exists"
+    if rc == 1:
+        return "absent"
+    return "unknown"
 
 
 def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
