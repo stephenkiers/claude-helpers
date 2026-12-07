@@ -216,9 +216,7 @@ export function ReleaseResumeButton(props: {
         type="button"
         className="rounded border border-amber-600 px-3 py-1 text-amber-800 disabled:opacity-50"
         disabled={disabled || cmd.busy || cmd.sent}
-        onClick={() =>
-          cmd.send({ kind: "release_resume", payload: { issue } })
-        }
+        onClick={() => cmd.send({ kind: "release_resume", payload: { issue } })}
       >
         Release spec files and resume
       </button>

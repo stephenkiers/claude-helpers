@@ -6,11 +6,7 @@ import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
 import { Receipt } from "./Receipt";
-import {
-  flowHref,
-  StopActions,
-  StopSummary,
-} from "./StopDetail";
+import { flowHref, StopActions, StopSummary } from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
 
 function useReplyFlow(entry: NeedsEntry) {

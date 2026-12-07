@@ -12,8 +12,12 @@ function reply(body: unknown, status = 200) {
 }
 
 function wrap(ui: ReactElement) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
+  );
 }
 
 const stop = {
@@ -30,7 +34,11 @@ beforeEach(() => {
   fetchMock.mockImplementation(async (url: unknown) => {
     const u = String(url);
     if (u.startsWith("/api/flow-log"))
-      return reply({ name: "001-fast-aaaa.log", text: "FAILED test_x", truncated: false });
+      return reply({
+        name: "001-fast-aaaa.log",
+        text: "FAILED test_x",
+        truncated: false,
+      });
     return reply({ id: "c1" });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -51,7 +59,11 @@ test("StopSummary shows the worktree and blocked files as text, never as markup"
       repo="alpha"
       flow="7-alpha-aaaa"
       worktree="/w/t"
-      blocked={{ needs: "other_file", what: "cannot edit tests/test_a.py", files: ["tests/test_a.py", "<b>x</b>"] }}
+      blocked={{
+        needs: "other_file",
+        what: "cannot edit tests/test_a.py",
+        files: ["tests/test_a.py", "<b>x</b>"],
+      }}
     />,
   );
   expect(screen.getAllByText(/\/w\/t/).length).toBeGreaterThan(0);
@@ -69,7 +81,9 @@ test("StopActions offers I fixed it, resume when blocked, and plain Resume other
       disabled={false}
     />,
   );
-  expect(screen.getByRole("button", { name: "I fixed it, resume" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "I fixed it, resume" }),
+  ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
   unmount();
   wrap(<StopActions repo="alpha" issue={7} blocked={null} disabled={false} />);
@@ -85,17 +99,30 @@ test("Release spec files and resume shows only for other_file with files, and po
       disabled={false}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Release spec files and resume" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Release spec files and resume" }),
+  );
   await waitFor(() => {
-    const post = fetchMock.mock.calls.find((c) => String(c[0]) === "/api/command");
+    const post = fetchMock.mock.calls.find(
+      (c) => String(c[0]) === "/api/command",
+    );
     if (!post) throw new Error("no command posted");
     const body = JSON.parse(String((post[1] as RequestInit).body));
     expect(body.kind).toBe("release_resume");
     expect(body.payload).toEqual({ issue: 7 });
   });
   unmount();
-  wrap(<StopActions repo="alpha" issue={7} blocked={{ needs: "human", what: "x", files: [] }} disabled={false} />);
-  expect(screen.queryByRole("button", { name: "Release spec files and resume" })).toBeNull();
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      blocked={{ needs: "human", what: "x", files: [] }}
+      disabled={false}
+    />,
+  );
+  expect(
+    screen.queryByRole("button", { name: "Release spec files and resume" }),
+  ).toBeNull();
 });
 
 test("the check log is fetched only when Check log (tail) is opened; log_tail shows with no request", async () => {
@@ -106,10 +133,17 @@ test("the check log is fetched only when Check log (tail) is opened; log_tail sh
       reason={stop.reason}
       repo="alpha"
       flow="7-alpha-aaaa"
-      blocked={{ needs: "other_file", what: "x", files: [], log: "001-fast-aaaa.log" }}
+      blocked={{
+        needs: "other_file",
+        what: "x",
+        files: [],
+        log: "001-fast-aaaa.log",
+      }}
     />,
   );
-  const logCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).startsWith("/api/flow-log")).length;
+  const logCalls = () =>
+    fetchMock.mock.calls.filter((c) => String(c[0]).startsWith("/api/flow-log"))
+      .length;
   expect(logCalls()).toBe(0);
   fireEvent.click(screen.getByText("Check log (tail)"));
   expect(await screen.findByText(/FAILED test_x/)).toBeTruthy();
@@ -124,9 +158,17 @@ test("a log_tail in the stop is shown directly with no request", () => {
       reason={stop.reason}
       repo="alpha"
       flow="7-alpha-aaaa"
-      blocked={{ needs: "other_file", what: "x", files: [], log_tail: "tail text here" }}
+      blocked={{
+        needs: "other_file",
+        what: "x",
+        files: [],
+        log_tail: "tail text here",
+      }}
     />,
   );
   expect(screen.getByText("tail text here")).toBeTruthy();
-  expect(fetchMock.mock.calls.filter((c) => String(c[0]).startsWith("/api/flow-log")).length).toBe(0);
+  expect(
+    fetchMock.mock.calls.filter((c) => String(c[0]).startsWith("/api/flow-log"))
+      .length,
+  ).toBe(0);
 });
