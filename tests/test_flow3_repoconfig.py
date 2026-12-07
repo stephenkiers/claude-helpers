@@ -834,7 +834,7 @@ h.test_result("questions.consensus: apply with panel_stances: false raises Confi
 h.test_result("questions.consensus with invalid value raises ConfigError",
               raises("check: {full: x}\nquestions:\n  consensus: invalid\n", "consensus"))
 h.test_result("the template contains a commented consensus: show line",
-              "consensus: show" in repoconfig.render({"check": {"full": "x"}}) and "# show (default)" in repoconfig.render({"check": {"full": "x"}}))
+              "consensus: show" in repoconfig.render({"check": {"full": "x"}}) and "# consensus: show (default)" in repoconfig.render({"check": {"full": "x"}}))
 # consensus doctor note
 green_consensus = limit_repo("green_consensus")
 CONSENSUS_APPLY = 'provider: local\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n  consensus: apply\n'
