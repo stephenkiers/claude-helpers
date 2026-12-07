@@ -124,7 +124,27 @@ StageFn = Callable[[Any], StageResult]          # takes the Ctx built by build_c
 def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
              build_ctx: Callable[[FlowDir], Any]) -> Action
 def resume_command(flow: FlowDir) -> str        # "python3 -m scripts.flow3 resume <repo> <issue>"
+def resume_refusal(flow: FlowDir, event: Event, build_ctx) -> Tuple[Optional[str], Optional[str]]
+    # (refusal, notice). Read-only. Called under .run.lock before anything is cleared.
+class ResumeRefused(Exception)                  # message is the refusal text; nothing in the flow has changed
 ```
+
+`StopInfo` (types.py) gains defaulted fields after its existing ones: `blocked` (dict or None: `needs`, `what`,
+`said`, `files`, and `log` or `log_tail`), `worktree` (str), `head` (str), `tree` (str, the `worktree_fingerprint`,
+not a git tree id) and `released` (tuple of paths released for the attempt that produced the stop). `Event`
+gains `blocked` (set on `stage_failed`), `release` (bool) and `release_paths` (tuple). Old stop.json and state.json
+files load with these defaults.
+
+`resume_refusal` refuses, on a stopped flow, `--release` unless the stop is `other_file` at `implement` and the
+requested paths pass `work.release_refusal`. Without release, an `other_file` stop whose `head` and `tree` equal the
+current values is refused. A stop with empty `head`/`tree` resumes with a notice. `run_flow` stores `worktree`,
+`head` and `tree` on the stop before `write_stop`. Release is set with `work.set_released(flow, paths, owner="resume")`
+and cleared when that attempt ends. A leftover `resume`-owned release is swept at the start of the next `run_flow`.
+
+`cli.py` `resume <repo> <issue> [--release] [--path=P]...` (`--path` needs `--release`) runs `resume_refusal` before
+the kick and before any detached driver starts. A refusal prints to stderr and exits 1. The detached `drive`
+subcommand forwards both flags, and the engine re-checks under the lock. Tower runs `resume --release --detach`
+through `flow3cli.Gateway.release_resume`, which never passes `--path`.
 
 Feeds `event` to `driver.step`, saves the state, performs the action, and loops while the action is
 `run_stage`. Returns the action that ended the loop. A `FlowStop` from a stage becomes a
@@ -296,6 +316,7 @@ def record_pass(repo: str, tree: str, command: str) -> None
 class GitError(Exception)
 def git(args: List[str], cwd: Path, check: bool = True) -> str
 def head_sha(cwd: Path) -> str
+def worktree_fingerprint(cwd: Path) -> str   # sha256 of HEAD, `git --no-optional-locks status --porcelain=v1 -z --untracked-files=all`, `git --no-optional-locks diff HEAD --binary`, and the bytes of each untracked file; no index or object writes (no `git add`, no temporary index) and no optional locks taken; GitError; callers fail soft to ""
 def tree_id(cwd: Path, ref: str = "HEAD") -> str
 def worktree_path_for(repo_root: Path, issue: int, slug: str) -> Path   # a sibling of repo_root
 def create_worktree(repo_root: Path, path: Path, branch: str, base_ref: str) -> None

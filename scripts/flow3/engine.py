@@ -5,22 +5,164 @@ It loops while the action is `run_stage`, turning each stage's outcome into the 
 other action ends the loop and is returned to the caller.
 """
 
+import dataclasses
+import sys
 import traceback
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from pathlib import Path
+from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import checks, driver, record
+from scripts.flow3 import checks, driver, gitops, record
+from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
-from scripts.flow3.types import Action, Event, FlowStop, StageResult
+from scripts.flow3.steps import work
+from scripts.flow3.types import Action, Event, FlowStop, StageResult, StopInfo
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
-__all__ = ["StageFn", "run_flow", "resume_command"]
+__all__ = ["StageFn", "ResumeRefused", "resume_refusal", "run_flow", "resume_command"]
+
+OTHER_FILE = "other_file"
+IMPLEMENT = "implement"
+RELEASE_ONLY_MSG = ("resume refused: --release applies only to a stop where the implement fixer is blocked "
+                    "on another file")
+NOTE_NO_WORKTREE_STATE = ("note: this stop has no recorded worktree state, so resume cannot tell whether "
+                          "anything changed")
 
 
 def resume_command(flow: FlowDir) -> str:
     """The exact command that resumes this flow."""
     return f"python3 -m scripts.flow3 resume {flow.get('repo')} {flow.get('issue')}"
+
+
+class ResumeRefused(Exception):
+    """A resume that the flow's own stop record refuses. Nothing in the flow was changed."""
+
+
+def _blocked_files(blocked: Optional[Mapping[str, Any]]) -> List[str]:
+    raw = (blocked or {}).get("files")
+    return [str(x) for x in raw] if isinstance(raw, list) else []
+
+
+def _worktree_state(flow: FlowDir) -> Tuple[str, str, str]:
+    """(worktree, HEAD sha, fingerprint) now. Each part fails soft to an empty string."""
+    worktree = str(flow.get("worktree") or "")
+    if not worktree:
+        return "", "", ""
+    path = Path(worktree)
+    try:
+        head = gitops.head_sha(path)
+    except (GitError, OSError):
+        head = ""
+    try:
+        tree = gitops.worktree_fingerprint(path)
+    except (GitError, OSError):
+        tree = ""
+    return worktree, head, tree
+
+
+def _same_worktree(flow: FlowDir, stop: StopInfo) -> bool:
+    """True when HEAD and the fingerprint are the ones recorded at the stop. An empty record is never the same."""
+    if not stop.head or not stop.tree:
+        return False
+    _, head, tree = _worktree_state(flow)
+    return head == stop.head and tree == stop.tree
+
+
+def _stop_with_state(flow: FlowDir, stop: StopInfo, released: Tuple[str, ...]) -> StopInfo:
+    worktree, head, tree = _worktree_state(flow)
+    card = flow.data("card_release")
+    card_files = tuple(str(f) for f in (card.get("files") or [])) if isinstance(card, dict) else ()
+    return dataclasses.replace(stop, worktree=worktree, head=head, tree=tree, released=tuple(released) or card_files)
+
+
+def _blocked_of(ctx: Any, stop: FlowStop) -> Optional[dict]:
+    """The structured block for a worker-level stop (one with `needs`). A failure here never loses the stop."""
+    if not hasattr(stop, "needs"):
+        return None
+    try:
+        return work.blocked_record(ctx, stop)
+    except Exception as exc:
+        # D4: Log exception to distinguish "legacy stop" from "fingerprint failed"
+        reason = "fingerprint failed" if "fingerprint" in str(exc).lower() else "blocked_record failed"
+        try:
+            ctx.flow.event("error", stage="blocked_record", reason=reason, error=str(exc))
+        except (AttributeError, OSError, KeyError):
+            pass  # ctx.flow may not exist or fail to write
+        print(f"flow3: {reason} while extracting blocked record: {exc}", file=sys.stderr)
+        # Keep the block's kind so the unchanged-tree refusal still applies; only the file list is lost.
+        needs = getattr(stop, "needs", None)
+        return {"needs": needs, "files": [], "what": str(getattr(stop, "what", "") or "")} if needs == OTHER_FILE else None
+
+
+def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], Any]) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Decide, read-only, whether a resume is refused and whether it carries a notice. Returns (refusal, notice).
+    Takes no action. Only the caller acts on the answer: a refusal stops the resume before anything is cleared.
+    """
+    before = flow.flow_state()
+    stop = before.stop
+    if before.status != "stopped" or stop is None:
+        return (RELEASE_ONLY_MSG, None) if event.release else (None, None)
+    blocked = stop.blocked if isinstance(stop.blocked, dict) else None
+    other_file = blocked is not None and blocked.get("needs") == OTHER_FILE
+    if event.release:
+        if not other_file or stop.stage != IMPLEMENT:
+            return RELEASE_ONLY_MSG, None
+        files = _blocked_files(blocked)
+        requested = [str(p) for p in event.release_paths] or files
+        if not requested:
+            # Nothing to release: this is a plain resume, so the unchanged-tree refusal applies (#716 item 2).
+            if _same_worktree(flow, stop):
+                return _nothing_changed_refusal(flow, []), None
+            return None, None
+        refusal = work.release_refusal(build_ctx(flow), requested, files)
+        if refusal is not None:
+            return refusal, None
+        if files and set(files) <= set(stop.released) and _same_worktree(flow, stop):
+            return ("resume refused: the release already applied to this stop's files and nothing changed in "
+                    "the worktree since. Edit the blocked file(s) in %s, or resume without --release: %s"
+                    % (flow.get("worktree"), ", ".join(files))), None
+        return None, None
+    if not other_file:
+        return None, None
+    files = _blocked_files(blocked)
+    if not stop.head or not stop.tree:
+        return None, NOTE_NO_WORKTREE_STATE
+    # Whether or not a spec file is named: an unchanged tree would only reproduce the stop (#716 item 2).
+    if _same_worktree(flow, stop):
+        return _nothing_changed_refusal(flow, files), None
+    return None, None
+
+
+def _nothing_changed_refusal(flow: FlowDir, files: Sequence[str]) -> str:
+    if files:
+        return ("resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). "
+                "Edit the blocked file(s) in %s, or resume with --release to let the fixer edit: %s"
+                % (flow.get("worktree"), ", ".join(files)))
+    return ("resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). "
+            "Make the change the fixer asked for in %s, then resume." % flow.get("worktree"))
+
+
+def _end_release(flow: FlowDir) -> None:
+    """End the one-attempt release. Never raises: this runs in a `finally`, and an I/O error here must not
+    replace the stage's outcome or the exception already in flight. A release that could not be ended is
+    swept by the next run (`_sweep_leftover_release`)."""
+    try:
+        work.set_released(flow, [], owner="resume")
+        flow.event("release", paths=[], ended=True)
+        record.journal(flow, "The one-attempt release ended with that stage attempt.")
+    except Exception as exc:
+        print("flow3: could not end the one-attempt release (it is swept on the next run): %s" % exc,
+              file=sys.stderr)
+
+
+def _sweep_leftover_release(flow: FlowDir) -> None:
+    """A release a killed process left behind. Only a resume-owned release is swept; a fix-owned one is not."""
+    if work.resume_release_active(flow):
+        work.set_released(flow, [], owner="resume")
+        flow.event("release", paths=[], swept=True)
+        record.journal(flow, "Cleared a release left by an attempt that did not finish.")
 
 
 def _run_one(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
@@ -30,13 +172,15 @@ def _run_one(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
     if fn is None:
         return Event("stage_failed", stage=stage, stop_cls="runner",
                      reason=f"no function is registered for stage {stage!r}")
+    ctx: Any = None
     try:
-        result = fn(build_ctx(flow))
+        ctx = build_ctx(flow)
+        result = fn(ctx)
         if not isinstance(result, StageResult):
             raise TypeError(f"stage {stage!r} returned {type(result).__name__}, not StageResult")
     except FlowStop as stop:
         return Event("stage_failed", stage=stage, stop_cls=stop.cls, reason=stop.reason,
-                     evidence=stop.evidence, tried=tuple(stop.tried))
+                     evidence=stop.evidence, tried=tuple(stop.tried), blocked=_blocked_of(ctx, stop))
     except Exception as exc:  # a stage bug must become a recorded stop, never a lost traceback
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         errors = flow.path / "errors"
@@ -86,9 +230,36 @@ class FlowBusy(Exception):
 
 def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
               build_ctx: Callable[[FlowDir], Any]) -> Action:
+    pending_release: Optional[Tuple[str, ...]] = None
+    if event.kind == "resume":
+        # Decided under the run lock and before anything is cleared: a refusal changes nothing.
+        refusal, notice = resume_refusal(flow, event, build_ctx)
+        if refusal is not None:
+            raise ResumeRefused(refusal)
+        if notice is not None:
+            record.journal(flow, notice)
+            print(notice, file=sys.stderr)
+        if event.release:
+            stop_now = flow.flow_state().stop
+            pending_release = tuple(str(p) for p in event.release_paths) or (
+                tuple(_blocked_files(stop_now.blocked)) if stop_now is not None else ())
+    if event.kind == "answered" and work.resume_release_active(flow):
+        # The human answered a parked, released attempt: the same attempt continues with its release (N2), and
+        # the continued stage ends it. A sweep here would take it away from the worker the answer is for.
+        continued_release = tuple(str(x) for x in flow.data("fix_progress").get("resume_released") or []) or ("(release)",)
+    else:
+        continued_release = ()
+        # A parked flow keeps its release for the answer; a plain resume on it must not sweep it (N2).
+        if flow.flow_state().status != "waiting_human":
+            _sweep_leftover_release(flow)
+    attempt_released: Tuple[str, ...] = ()
     while True:
         before = flow.flow_state()
         state, action = driver.step(before, event, resume_command(flow))
+        if action.kind == "stop" and action.stop is not None:
+            stop = _stop_with_state(flow, action.stop, attempt_released)
+            action = dataclasses.replace(action, stop=stop)
+            state = dataclasses.replace(state, stop=stop)
         if event.kind == "resume" and before.status == "stopped":
             record.clear_stop(flow)
             # The human may have changed the machine while the flow was stopped: measure reds again.
@@ -96,10 +267,32 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         flow.set_flow_state(state)
         flow.event("transition", event=event.kind, stage=event.stage, to_stage=state.stage,
                    status=state.status)
+        # A release lasts for the one stage attempt it was requested for, and only if a stage runs.
+        this_release = pending_release or continued_release
+        already_set = not pending_release and bool(continued_release)
+        pending_release = None
+        continued_release = ()
 
         if action.kind == "run_stage":
             flow.event("stage_start", stage=action.stage)
-            event = _run_one(flow, action.stage, stages, build_ctx)
+            flow.set_data("card_release", {})
+            attempt_released = this_release
+            try:
+                if this_release and not already_set:
+                    # N1: Extract the blocked role from the stop record for least privilege
+                    blocked_role: Optional[str] = None
+                    if event.kind == "resume" and before.stop and before.stop.blocked:
+                        # Read the real role from the stop record
+                        blocked_role = before.stop.blocked.get("role") or None
+                    work.set_released(flow, list(this_release), owner="resume", role=blocked_role)
+                    flow.event("release", paths=list(this_release), stage=action.stage)
+                    record.journal(flow, "Released for one attempt: %s." % ", ".join(this_release))
+                event = _run_one(flow, action.stage, stages, build_ctx)
+            finally:
+                # N2: End the release only on done/error, not on park (stage_needs_human).
+                # A park leaves it in place so the worker can resume with the file still released.
+                if this_release and event.kind != "stage_needs_human":
+                    _end_release(flow)
             outcome = {"stage_done": "done", "stage_needs_human": "needs_human",
                        "stage_failed": "failed"}[event.kind]
             flow.event("stage_end", stage=action.stage, outcome=outcome)

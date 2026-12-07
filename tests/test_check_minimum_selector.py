@@ -93,10 +93,21 @@ def main():
             f"modules={modules} unmapped={unmapped}",
         )
 
+        modules, unmapped = selector.map_files_to_tests(["docs/" + "unnamed-by-any-" + "test.md"])
+        test_result(
+            "a doc that no test names selects nothing and is not unmapped",
+            modules == [] and unmapped == [],
+            f"modules={modules} unmapped={unmapped}",
+        )
+        modules, unmapped = selector.map_files_to_tests(["other/notes.txt"])
+        test_result("a non-Python, non-doc file is unmapped", modules == [] and unmapped == ["other/notes.txt"],
+                    f"modules={modules} unmapped={unmapped}")
+
         modules, unmapped = selector.map_files_to_tests(["commands/merge-and-cleanup.md"])
         test_result(
-            "a non-Python file is unmapped",
-            modules == [] and unmapped == ["commands/merge-and-cleanup.md"],
+            "a command doc maps to the tests that name it plus the doc-convention suites (no full-suite fallback)",
+            "test_command_doc_shell_conventions.py" in modules and "test_merge_and_cleanup.py" in modules
+            and unmapped == [],
             f"modules={modules} unmapped={unmapped}",
         )
 

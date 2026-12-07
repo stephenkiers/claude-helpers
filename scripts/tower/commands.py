@@ -52,14 +52,22 @@ KINDS: dict[str, tuple[str, ...]] = {
     "answer_option": ("issue", "card", "option"),
     "merge": ("issue", "action"),
     "resume": ("issue",),
+    "release_resume": ("issue",),
     "add": ("issue", "title"),
     "set_priority": ("issue", "priority"),
     "pause": ("paused",),
     "retire_precedent": ("decision_key", "retired"),
     "requeue": ("issue",),
+    "check_move": ("key", "ticket", "enqueued", "to"),
+    "check_limit": ("value",),
 }
 
+CHECK_MOVES = ("front", "up", "down")
+CHECK_LIMIT_MAX = 8
+
 _ID_RE = re.compile(r"^[0-9a-f]{1,32}$")
+_QUEUE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_TICKET_RE = re.compile(r"^\d{1,20}\.json$")
 _NAME_RE = re.compile(r"^(\d{1,20})-([0-9a-f]{1,32})\.json$")
 # flow3's reply splitter treats a line starting with `#<n>:` as the start of another ticket's answer.
 _FRAME_RE = re.compile(r"^#\d+:")
@@ -130,6 +138,20 @@ def validate(kind: Any, payload: Any) -> None:
             raise ValueError("add: epic must be a string")
     if kind == "set_priority" and payload["priority"] not in PRIORITIES:
         raise ValueError("set_priority: priority must be one of %s" % ", ".join(PRIORITIES))
+    if kind == "check_move":
+        if not isinstance(payload["key"], str) or not _QUEUE_KEY_RE.match(payload["key"]):
+            raise ValueError("check_move: key must be a queue key")
+        if not isinstance(payload["ticket"], str) or not _TICKET_RE.match(payload["ticket"]):
+            raise ValueError("check_move: ticket must be a ticket file name like 0000000012.json")
+        enq = payload["enqueued"]
+        if isinstance(enq, bool) or not isinstance(enq, (int, float)):
+            raise ValueError("check_move: enqueued must be a number")
+        if payload["to"] not in CHECK_MOVES:
+            raise ValueError("check_move: to must be one of %s" % ", ".join(CHECK_MOVES))
+    if kind == "check_limit":
+        value = payload["value"]
+        if not _is_int(value) or not 0 <= value <= CHECK_LIMIT_MAX:
+            raise ValueError("check_limit: value must be an integer from 0 to %d" % CHECK_LIMIT_MAX)
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":

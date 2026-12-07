@@ -141,6 +141,15 @@ to that repo's card. Hide is the only way to remove a repo for now.
 
 ## The tabs
 
+- **Stop recovery buttons.** A stopped ticket's stop shows the blocked need, the blocked spec files, the
+  worktree and the check log (opened on demand). On an `other_file` stop, the buttons are:
+  **I fixed it, resume** (replaces plain Resume whenever the stop is blocked; refused with the reason
+  when nothing changed in the worktree), and **Release spec files and resume** (shown only when the stop
+  is `other_file` and names at least one spec file; it releases exactly those files for one attempt, and
+  flow3 refuses any `protected_paths` file). Plain **Resume** remains on stops without a block.
+  The release button stays visible in that case too. If flow3 refuses the release (the files were already
+  released for this stop and the tree is unchanged, or a file is protected), the refusal is shown in the
+  Tower receipt; the server decides, not the button.
 - **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
@@ -149,11 +158,21 @@ to that repo's card. Hide is the only way to remove a repo for now.
   merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
   writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
   when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
-  the top hide a repo's items, except urgent ones.
+  the top hide a repo's items, except urgent ones. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
-  Pause a repo from its chip: that stops new launches but leaves running flows alone.
+  Pause a repo from its chip: that stops new launches but leaves running flows alone. Search a ticket by number or text; old done tickets appear while searching.
+
+**Search syntax (Needs you and Board):**
+- `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
+- `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
+  Needs you has no `status` field; use `kind:stop` to find a stopped ticket. Board has no `kind` field.
+- Other words match title, stage, priority, repo and epic; Needs you also searches kind and reason.
+  Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
+- Every word must match (AND). A space works for `_`.
+- Search never shows a hidden repo, except that on Needs you urgent entries from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
+- Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
   state, total time, cost), a per-stage strip with duration, cost and review rounds, the journal
@@ -174,9 +193,26 @@ to that repo's card. Hide is the only way to remove a repo for now.
   which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
   when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
   The answer is cached for about 2 seconds, is separate from `/api/snapshot`, and never includes a
-  pid. Tower writes nothing to the queue; `status` itself removes tickets of dead processes, which is
+  pid. The server never writes ticket files itself; `status` removes tickets of dead processes, which is
   the queue's own housekeeping. Hiding a repo chip hides its checks too; a check with no matching
   flow is hidden when its `<owner>.<name>` key ends in a hidden repo's name.
+  **Moving a waiting check.** A waiting row from a repo Tower has a checkout for shows Move to front, Up
+  and Down. A move is a `check_move` command in Tower's command log (`POST /api/check-queue/move`); the
+  repo's orchestrator runs it by calling `check_queue.move`, which does the whole edit under the queue lock:
+  it checks the ticket still exists with the same enqueue time, is not running, and is not an old-format
+  ticket, then writes only the ticket's `band` and `order` fields (never `priority`, which is shown as
+  `gate`). A check moved past a merge-gate check takes that gate band, so the page asks first, and also warns
+  when the check has waited, or its typical run time is long enough, that moving it behind others could
+  run into the wait ceiling. A moved check shows a `moved` badge. The same edit is available from the
+  terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
+  A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
+  is refused with a plain reason; nothing is ever removed.
+  **Concurrency limit.** The lineup header shows each repo's limit and where it came from. When the limit
+  comes from the per-repo file or the default, you can set it to 0 to 8 (`POST /api/check-queue/limit`, a
+  `check_limit` command that calls `check_queue.write_repo_limit`). It is read-only, with the reason, when
+  `CLAUDE_CHECK_MAX_CONCURRENT` or `flow.yaml` decides it, or when the repo has no `origin` remote. Saving 0
+  warns first that checks then bypass the queue. A new limit applies to checks queued after the change,
+  not to checks already waiting.
 - **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
   rate per kind of question.
 - **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Each visit

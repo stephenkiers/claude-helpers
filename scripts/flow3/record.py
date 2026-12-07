@@ -161,12 +161,27 @@ def stop_screen(flow: FlowDir) -> str:
     tried = [str(t) for t in stop.get("tried") or []]
     tried_text = "\n".join(f"  - {t}" for t in tried) if tried else "  nothing"
     evidence = stop.get("evidence") or "none recorded"
+    # Lines for the fields added with the blocked-fixer record; an old stop.json adds none of them.
+    extra = ""
+    worktree = str(stop.get("worktree") or "")
+    if worktree:
+        extra += f"Worktree:  {worktree}\n"
+    blocked = stop.get("blocked")
+    if isinstance(blocked, dict):
+        needs = str(blocked.get("needs") or "")
+        what = str(blocked.get("what") or "")
+        files = [f for f in blocked.get("files") or [] if isinstance(f, str)]
+        extra += f"Blocked:   needs {needs}" + (f": {what}" if what else "") + "\n"
+        extra += f"Files:     {', '.join(files) if files else 'none found'}\n"
+        if needs == "other_file" and files:
+            extra += f"Release:   {stop.get('resume_command', '')} --release\n"
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"
         f"Class:     {stop.get('cls', '')}\n"
         f"What failed: {stop.get('reason', '')}\n"
         f"Where:     stage {stop.get('stage', '')}\n"
+        f"{extra}"
         f"Evidence:  {evidence}\n"
         f"Already tried:\n{tried_text}\n"
         f"\n"

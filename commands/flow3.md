@@ -34,14 +34,14 @@ PROJECT="${PWD}"
 cd "$(dirname "${D}")" && python3 -m scripts.flow3 <command> ... --repo-root "${PROJECT}"
 ```
 
-The commands that take `--repo-root` are `init`, `doctor`, `tests-command`, `run`, `principles init`, `fleet start` and `fleet board`.
+Every command takes `--repo-root "${PROJECT}"` except `fleet status`, `fleet rulings`, `fleet rule`, `fleet supervise` and `drive` (internal). `status` and `inbox` accept it too, and then show only that checkout's repo (without it, or `--repo NAME`, they cover every repo or the named one).
 
 ## Commands
 
 Pass the human's arguments through to the driver as they typed them. The surface:
 
 - `init`, `doctor`: set up and check the repo. `run` refuses until `doctor` has passed.
-- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it.
+- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. After saving, it runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern; it never runs `check.fast` or `check.full`. If no base file matches, the tests command is skipped and reported as NOT run, so nothing is validated: say so to the human. It does not prove the command selects the spec tests, only that it starts on that file and the base is green. If it exits 1, show the output and do not resume (the command stays saved). Use `--no-check` only when the human asks.
 - `principles init`, `principles suggest`
 - `run <issue> [--detach]`, `resume <issue> [--detach]`
 - `status`, `inbox`: add `--json` for machine output
@@ -62,11 +62,12 @@ With no arguments, run `inbox` and show it.
 Exit codes: 0 fine, 1 error (one line on stderr), 2 the flow stopped for a human.
 
 When the inbox shows open questions, show the driver's rendering unchanged, ask the human with
-AskUserQuestion (or in prose), and pass the reply to `reply` on stdin, exactly as given, through a quoted
-heredoc so nothing is expanded or altered:
+AskUserQuestion (or in prose), and pass the reply on stdin, exactly as given, through a quoted heredoc so nothing is expanded or altered.
+
+For one flow, use `answer <issue>`. It is the safe path:
 
 ```bash
-python3 -m scripts.flow3 reply --wait <<'FLOW3_REPLY'
+python3 -m scripts.flow3 answer <issue> --repo-root "${PROJECT}" --wait <<'FLOW3_REPLY'
 <the human's words, verbatim>
 FLOW3_REPLY
 ```
@@ -74,6 +75,8 @@ FLOW3_REPLY
 Before sending, check whether any line of the human's text is exactly the heredoc delimiter. If one is, use a delimiter that does not appear in the text, for example `FLOW3_REPLY_<random suffix>`. Keep it quoted so the shell expands nothing. This applies to the single reply and to every split block.
 
 Run it in a Bash call with `run_in_background: true`; see "Waiting for a started flow".
+
+Use `reply` only when several flows are waiting, and then every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. `reply` is global: a reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to (default: the current directory, which after the `cd` is the claude-helpers checkout), so it can land on the wrong flow.
 
 A reply is either `<card id>: <option id>` lines or free text. A reply for one ticket needs no header when
 that ticket is the only one with open questions. Otherwise each block starts with `#<issue>:`:
@@ -96,7 +99,7 @@ sending one `reply`), do not send it as one `reply`. Split it first:
   Copy each block's text exactly, except that empty lines (no characters at all) at its start and end are
   removed, as `split_reply` does; a line holding only spaces or tabs is kept. Nothing reworded, merged or
   reordered.
-- Send each block on stdin through a quoted heredoc to its own `answer <issue> --wait`, in its own
+- Send each block on stdin through a quoted heredoc to its own `answer <issue> --repo-root "${PROJECT}" --wait`, in its own
   background Bash call (`run_in_background: true`). Apply the delimiter check from "Relaying a human's
   answer" to every block.
 
@@ -108,7 +111,7 @@ keeps that text as a binding direction, as `reply` does.
 If some starts fail, report which tickets were sent and which were not. Never re-send a block that may
 already have been applied.
 
-When a detached flow stops, or during recovery, run `stop-screen <issue>` and show it. A foreground run
+When a detached flow stops, or during recovery, run `stop-screen <issue> --repo-root "${PROJECT}"` and show it. A foreground run
 already printed it. Do not retry on your own.
 
 ## Watching a fleet
@@ -134,7 +137,7 @@ healing; you wait, show and relay. Repeat these steps until the board says `fini
 4. When the human states something that holds for the whole fleet ("every wall is wood"), record it with
    `fleet rule <fleet id>` and their words on stdin, through a quoted heredoc. Go back to step 1.
 
-For a stop on the board, run `stop-screen <issue>` and show it. Say what you would do and why, and run
+For a stop on the board, run `stop-screen <issue> --repo-root "${PROJECT}"` and show it. Say what you would do and why, and run
 `resume <issue>` only when the human says so. For a merge gate, run `gate <issue>` and show it; the human
 decides. If the human asks to change an answer the board lists as reused, run the `overrule` command shown
 beside it with their choice and their reason.
@@ -152,7 +155,7 @@ beside it with their choice and their reason.
    Example:
 
    ```bash
-   python3 -m scripts.flow3 answer <issue> --wait <<'FLOW3_ANSWER'
+   python3 -m scripts.flow3 answer <issue> --repo-root "${PROJECT}" --wait <<'FLOW3_ANSWER'
    <the human's words, verbatim>
    FLOW3_ANSWER
    ```
