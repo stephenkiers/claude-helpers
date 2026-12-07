@@ -89,6 +89,9 @@ export interface NeedsEntry {
   stage: string;
   since: string;
   reason: string | null;
+  /** Stop class (e.g. check, limit) and the stop record's evidence, for a stop entry. */
+  cls?: string | null;
+  evidence?: unknown;
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;

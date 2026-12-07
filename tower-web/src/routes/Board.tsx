@@ -15,6 +15,7 @@ import {
 } from "../types";
 
 const COLUMNS = [
+  "needs_action",
   "queued",
   "worktree",
   "plan",
@@ -26,11 +27,15 @@ const COLUMNS = [
   "merge_gate",
   "merge",
   "done",
-  "stopped",
 ] as const;
+const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
 /** Flow statuses that wait on the human ("Needs me only"). */
 const NEEDS_ME = new Set(["waiting_human", "merge_gate", "stopped"]);
+
+/** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
+const columnOf = (i: BoardItem) =>
+  i.status !== null && NEEDS_ME.has(i.status) ? "needs_action" : i.stage;
 
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
@@ -50,7 +55,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         priority: toPriority(r.priority),
         created: typeof r.created === "string" ? r.created : "",
         status: r.status,
-        stage: r.status === "stopped" ? "stopped" : r.stage,
+        stage: r.stage,
         flow: r.name,
         stale: r.stale === true,
         baseSecs: r.in_state_secs ?? 0,
@@ -243,13 +248,15 @@ export function Board() {
           <section
             key={col}
             data-testid={`column-${col}`}
-            className="w-56 shrink-0 space-y-2"
+            className={`w-56 shrink-0 space-y-2 ${col === "needs_action" ? "rounded border border-amber-300 bg-amber-50 p-2" : ""}`}
           >
-            <h3 className="text-xs font-semibold uppercase text-slate-500">
-              {col.replace("_", " ")}
+            <h3
+              className={`text-xs font-semibold uppercase ${col === "needs_action" ? "text-amber-800" : "text-slate-500"}`}
+            >
+              {COLUMN_LABEL[col] ?? col.replace("_", " ")}
             </h3>
             {sorted
-              .filter((i) => i.stage === col)
+              .filter((i) => columnOf(i) === col)
               .map((i) => (
                 <TicketCard
                   key={i.key}
