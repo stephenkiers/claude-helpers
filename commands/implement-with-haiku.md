@@ -3028,22 +3028,24 @@ Final summary's Final check line.
 
 - **`running`:** record the wait mark once, then wait for the run in bounded slices, checking its state after each
   slice. The overall deadline is the resolver's `timeout_secs` plus 300 seconds, computed as a literal (`<timeout_secs + 300>`).
+  Each slice is at most 60 seconds long and starts from a fresh `--since`, so every slice gets its own 60-second window.
+  The mark keeps the phase open; the overall deadline is checked by you against the mark's epoch, not by wait.
   Issue each wait's Bash call with `timeout: 600000` (milliseconds), with the same `WAIT_STATE` as step 2:
   ```bash
   if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
   python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE"
   python3 "$HOME/.claude/scripts/wait-files.py" wait --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE" \
-    --deadline 60 --exists "optimistic=<SCRATCH_PATH>/optimistic/result.json"
+    --deadline 60 --since "$(date +%s)" --exists "optimistic=<SCRATCH_PATH>/optimistic/result.json"
   python3 "$HOME/.claude/scripts/optimistic-check.py" status --scratch "<SCRATCH_PATH>"
   ```
-  Repeat the wait and status slice until one of these holds:
+  Each wait slice exits `0` (result file present), `4` (this slice's 60 seconds ran out) or `3` or `2` (not yet present
+  or a usage hiccup). None of these is an error: whatever the exit code, run the `status` line next and decide from its
+  output. Repeat the wait and status slice until one of these holds:
   - `status` prints `passed` or `failed`: the result is written. Run accept again and branch on its verdict.
-  - `status` prints `dead-without-result`, `killed` or `none`: the run will never write a result. Stop waiting and take
-    the `no-record` branch below now, without a second accept.
-  - the elapsed time since the mark reaches `<timeout_secs + 300>`: the deadline. Run accept once more; a `running`
-    verdict counts as the deadline and takes the `no-record` branch.
-
-  A wait slice that exits 3, exits 2 or is killed is not an error: run the next status check and continue the loop.
+  - `status` prints `dead-without-result`, `killed` or `none`: the run will never write a result. Stop waiting right
+    away and take the `no-record` branch below now, without a second accept.
+  - the elapsed time since the mark (now minus the epoch the mark printed) reaches `<timeout_secs + 300>`: the deadline.
+    Run accept once more; a `running` verdict counts as the deadline and takes the `no-record` branch.
 - **`accepted`:** accept has written `<SCRATCH_PATH>/check-exit`, `check-sha.txt` and `full-check.json` (cache:
   `"optimistic"`). Run cancel to remove the pinned worktree, ignoring its output, then go straight to step 3 and the
   outcome mapping, which read those three files. Step 2 is skipped for this run. The optimistic result never writes
