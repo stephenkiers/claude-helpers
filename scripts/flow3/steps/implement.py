@@ -173,13 +173,37 @@ class _Stage:
         # A protected path is never a unit's to change, and never an "existing test edit": the spec
         # tests there are already written. Without this a plan that lists one sends a worker a unit
         # that contradicts its own protected list.
+        # Every dropped path is journaled and named as a change the human must make by hand. A unit left
+        # with no files stops the flow: an empty allow-list means "any file except protected" to heal, so
+        # running it would give the worker the whole repo.
         guarded = work.protected_paths(ctx)
         for unit in self.plan.get("units") or []:
-            if isinstance(unit, dict):
-                unit["files"] = [f for f in unit.get("files") or [] if not gitops.match_any(str(f), guarded)]
-        self.plan["existing_test_edits"] = [
-            e for e in self.plan.get("existing_test_edits") or []
-            if isinstance(e, dict) and not gitops.match_any(str(e.get("file")), guarded)]
+            if not isinstance(unit, dict):
+                continue
+            files = [str(f) for f in unit.get("files") or []]
+            dropped = [f for f in files if gitops.match_any(f, guarded)]
+            unit["files"] = [f for f in files if f not in dropped]
+            for f in dropped:
+                record.journal(ctx.flow, "Unit %s: %s is protected, so the agent will not edit it. The human must "
+                                         "make that change by hand, or replan." % (unit.get("id"), f))
+            if dropped and not unit["files"]:
+                names = ", ".join(dropped)
+                raise FlowStop("implement",
+                               "unit %s names only protected file(s) (%s); an agent cannot edit them"
+                               % (unit.get("id"), names),
+                               tried=["dropped the protected file(s) from the unit"],
+                               evidence="The human must make the change to %s by hand, or replan the ticket "
+                                        "so the unit names a file an agent may change." % names)
+        edits = []
+        for e in self.plan.get("existing_test_edits") or []:
+            if not isinstance(e, dict):
+                continue
+            if gitops.match_any(str(e.get("file")), guarded):
+                record.journal(ctx.flow, "Existing-test edit to %s is protected, so the agent will not make it. "
+                                         "The human must make that change by hand, or replan." % e.get("file"))
+                continue
+            edits.append(e)
+        self.plan["existing_test_edits"] = edits
 
     def save(self) -> None:
         self.ctx.flow.set_data(STAGE, self.d)

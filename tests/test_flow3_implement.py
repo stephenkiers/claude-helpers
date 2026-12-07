@@ -550,6 +550,22 @@ def journal(b: Box) -> str:
     return p.read_text() if p.is_file() else ""
 
 
+# A unit whose only file is protected must stop, not run with an empty allow-list (heal reads an empty
+# allow-list as "any file except protected").
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["docs/principles.md"]
+b = mkbox("i-protonly", pl)
+b.script([w("unit-u1", "src/a.py")])
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("a unit whose only file is protected stops the flow, naming the unit and the file",
+              stop is not None and "u1" in stop.reason and "docs/principles.md" in stop.reason,
+              str(stop and stop.reason))
+h.test_result("no implementer call is made for that unit, so no write call with an empty allow-list",
+              labels(b) == [], str(labels(b)))
+h.test_result("the dropped protected file is journaled for the human",
+              "docs/principles.md" in journal(b) and "by hand" in journal(b), journal(b))
+
+
 def tree(b: Box) -> str:
     return sh(["git", "rev-parse", "HEAD^{tree}"], b.clone)
 
