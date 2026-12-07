@@ -198,6 +198,14 @@ in the first column; waiters show `waiting #N` in grant order; a gate step's lab
 ordinary (`normal`) waiters. Priority orders the waiting line only: a running check is never demoted, and a grant, once
 given, is never revoked. Among equal priority, the earlier arrival goes first.
 
+`python3 ~/.claude/scripts/check-queue.py move <ticket-file> --to front|up|down` moves one waiting check. The ticket
+file name is the `[<file>]` that `status` prints after the label. It runs under the queue lock, refuses a ticket that is
+gone, already running, or an old-format ticket (exit 2 with one line), and writes only the optional `band` and `order`
+fields on the ticket; `priority` is never changed, and a moved ticket is marked `moved` in `status`. A ticket with neither
+field is ordered exactly as before. Moving a check past a gate check puts it in the gate band, and past the last gate check
+out of it. `--enqueued T` guards against a reused file name; without it the time is read from the ticket. Each move is logged
+as a `moved` event, and the queue also logs a `done` event with `ran_secs` when a check finishes.
+
 The limit is the first of these that is set:
 
 1. `CLAUDE_CHECK_MAX_CONCURRENT` in the environment.
