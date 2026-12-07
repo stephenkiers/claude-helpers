@@ -262,17 +262,18 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
      ```
 
      If `--force`/`-y` was NOT present, print the confirmation prompt and present it to the user via
-     `AskUserQuestion`, applying the Ask block from `prompts/flow-reference.md` (`context_path` = `$REVIEWDIR/claude-action-plan.md`
-     when `REVIEWDIR` is set. `REVIEWDIR` already falls back to the first flow record's reviewDir, else its stepFile
-     (`jq -r '.reviewDir // .flowReviews[0].reviewDir // .flowReviews[0].stepFile // empty'`), so on a flow-only hit it is
-     that path. When `REVIEWDIR` is empty, leave out `context_path` and the "never overwriting …" clause, and print no Checkpoint line;
-     the open `prior-review-shortcircuit` stage is ended `--outcome interrupted` before the ask and
-     re-opened on resume). The flow passes `--force`, so this site is normally skipped in a flow:
+     `AskUserQuestion`, applying the Ask block from `prompts/flow-reference.md`. `REVIEWDIR` is the single variable from
+     sub-step 1 (`jq -r '.reviewDir // .flowReviews[0].reviewDir // .flowReviews[0].stepFile // empty'`): a real path or
+     empty, never the string `null`. Set `context_path` = `$REVIEWDIR/claude-action-plan.md` only when `REVIEWDIR` is a
+     directory (`[ -d "$REVIEWDIR" ]`). When `REVIEWDIR` is empty or not a directory (for example a flow-only hit whose
+     stepFile is a file), leave out `context_path` and the "never overwriting …" clause, and print no Checkpoint line.
+     The open `prior-review-shortcircuit` stage is ended `--outcome interrupted` before the ask and
+     re-opened on resume. The flow passes `--force`, so this site is normally skipped in a flow:
 
      ```
      Re-run anyway? (prior results are preserved — this run writes to a new timestamped dir, never overwriting $REVIEWDIR)
      ```
-     When `REVIEWDIR` is empty, drop the clause ", never overwriting $REVIEWDIR" and keep the rest of the prompt.
+     When `REVIEWDIR` is empty or not a directory, drop the clause ", never overwriting $REVIEWDIR" and keep the rest of the prompt.
 
      If the user chooses "no", emit the telemetry markers and stop:
      ```bash
