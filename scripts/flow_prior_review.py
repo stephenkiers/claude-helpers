@@ -254,7 +254,8 @@ def _main_checkout(toplevel: str) -> Optional[str]:
         return None
     if not os.path.isabs(common):
         common = os.path.join(toplevel, common)
-    return os.path.realpath(os.path.dirname(os.path.realpath(common)))
+    # Take the parent before resolving: a symlinked .git must not move the checkout.
+    return os.path.realpath(os.path.dirname(os.path.normpath(common)))
 
 
 def _marker_flow_dir(
