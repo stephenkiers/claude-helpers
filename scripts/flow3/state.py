@@ -12,13 +12,14 @@ released, so the registry stays a leaf lock (#675 Q3, ADR-0027).
 
 import dataclasses
 import fcntl
+import fnmatch
 import json
 import os
 import re
 import shutil
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
@@ -26,7 +27,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from scripts.flow3 import tickets
 from scripts.flow3.paths import flow_home, repo_dir
 from scripts.flow3.types import FlowState, StopInfo
-from scripts.workflow.fsutil import atomic_write_text
+from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
 
 __all__ = ["flow_home", "repo_dir", "slugify", "FlowDir"]
 
@@ -42,27 +43,53 @@ def _create_lock(repo: str, issue: int) -> Iterator[None]:
     base = repo_dir(repo)
     base.mkdir(parents=True, exist_ok=True)
     lockpath = base / f".create-{issue}.lock"
-    fd = os.open(str(lockpath), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     deadline = time.monotonic() + CREATE_LOCK_WAIT_SECS
-    try:
+    with ExitStack() as stack:
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # LockHeld can only come from entering the lock, never from the with-body.
+                stack.enter_context(nonblocking_flock(lockpath))
                 break
-            except BlockingIOError:
+            except LockHeld:
                 if time.monotonic() >= deadline:
                     raise RuntimeError(
                         f"another flow3 start for issue {issue} is in progress (lock held: {lockpath}); "
                         "try again shortly"
                     )
                 time.sleep(CREATE_LOCK_POLL_SECS)
-    except BaseException:
-        os.close(fd)
-        raise
-    try:
         yield
-    finally:
-        os.close(fd)
+
+
+def _clear_killed_skeleton(path: Path, issue: int) -> None:
+    """Remove a directory a killed start left without state.json, if it holds only the skeleton.
+
+    Caller holds the create lock, so no other create for this issue is building it. Anything else
+    inside raises FileExistsError and nothing is removed.
+    """
+    if not path.exists() and not path.is_symlink():
+        return
+    msg = (
+        f"leftover flow directory without state.json for issue {issue}: {path}. "
+        "It is not a resumable flow; inspect and remove it, then start again"
+    )
+    if path.is_symlink() or not path.is_dir():
+        raise FileExistsError(msg)
+    removable: List[Path] = []
+    for entry in path.iterdir():
+        if entry.is_symlink():
+            raise FileExistsError(msg)
+        if entry.is_dir() and entry.name in SUBDIRS and not any(entry.iterdir()):
+            removable.append(entry)
+        elif entry.is_file() and fnmatch.fnmatchcase(entry.name, ".state.json.*.tmp"):
+            removable.append(entry)
+        else:
+            raise FileExistsError(msg)
+    for entry in removable:
+        if entry.is_dir():
+            entry.rmdir()
+        else:
+            entry.unlink()
+    path.rmdir()
 
 
 def slugify(title: str, max_len: int = 40) -> str:
@@ -96,9 +123,14 @@ class FlowDir:
     def create(cls, repo: str, issue: int, title: str, repo_root: Path) -> "FlowDir":
         """Make a new flow directory. Raises FileExistsError when the issue already has one.
 
+        Raises RuntimeError when the create lock is not acquired within CREATE_LOCK_WAIT_SECS (another
+        start for this issue is in progress); nothing is created.
+
         Takes repo_dir(repo)/.create-<issue>.lock across find + mkdir + state.json write (#678), so two
         concurrent starts for one issue cannot both create a flow. The registry upsert runs after the
-        lock is released. A half-made directory is removed if a step after mkdir fails.
+        lock is released. A half-made directory is removed if a step after mkdir fails. A skeleton left
+        by a killed start (no state.json, only SUBDIRS and .state.json.*.tmp) is cleared; any other
+        leftover content raises FileExistsError and is kept.
         """
         with _create_lock(repo, issue):
             existing = cls.find(repo, issue)
@@ -114,6 +146,7 @@ class FlowDir:
                 )
             slug = slugify(title)
             path = repo_dir(repo) / f"{issue}-{slug}"
+            _clear_killed_skeleton(path, issue)
             created = False
             try:
                 path.mkdir(parents=True, exist_ok=False)
