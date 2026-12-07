@@ -158,7 +158,9 @@ def t3():
     repo, c, _ = make_repo(1)
     home = tmpdir()
     short = git(repo, "rev-parse", "--short", c)
-    rd = f"/abs/reviews/k/flow3-653-x-{short}-20261201T101010-00042"
+    review = home / ".claude" / "reviews" / "k" / f"flow3-653-x-{short}-20261201T101010-00042"
+    review.mkdir(parents=True)
+    rd = str(review)
     receipt = f"REVIEW_DIR: {rd}\nCONFIRMED: critical=0 high=1 medium=2 low=3\nDecision: OK\n"
     add_v2(home, "653-x", {"driver_format": 2, "status": "paused", "worktree": str(repo)}, receipt)
     recs = run(mod, repo, home=home)
@@ -324,7 +326,7 @@ def t10():
            f"REVIEW_DIR: {raw}\nDecision: OK\n")
     recs = run(mod, repo, home=home)
     rd = recs[0]["reviewDir"] if recs else None
-    msgs.append(bool(rd) and len(rd) <= 300 and not any(ord(ch) < 32 or ord(ch) == 127 for ch in rd))
+    msgs.append(len(recs) == 1 and rd is None)
     # titles never leak
     f3 = tmpdir()
     add_flow3(f3, "653-x", flow3_state(worktree=repo, branch=BRANCH, repo_root=repo), doc_text())

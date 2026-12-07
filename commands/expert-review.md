@@ -202,7 +202,7 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
    python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage prior-review-shortcircuit >/dev/null 2>&1 || true
    set -euo pipefail
    # Query prior-review cache for this branch/commit; outputs JSON with reviewed/current/dirty/findings/etc.
-   # The status script exits 1 unless the cache review is reviewed, current and clean (flow-only hits always exit 1),
+   # The status script returns non-zero unless the cache review is reviewed, current and clean (flow-only hits are always non-zero),
    # so its exit code must not abort the block; validate the payload instead.
    STATUS_JSON=$(python3 "$HOME/.claude/scripts/expert-review-status.py" --json) || true
    if ! printf '%s' "$STATUS_JSON" | jq -e 'has("reviewed")' >/dev/null 2>&1; then
