@@ -276,7 +276,7 @@ settled by the driver and written to the journal. A fact is settled from the rep
 comments, then the plan; a design decision none of those settle is a proposal card, with accept, accept with
 changes, and leave untested (spec tests) or revisit plan (implement and fix). An accepted shape is written into
 the plan's interfaces and reaches the test author, implementer, fixers and reviewers. Every option on a card is
-one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin. A reply with no header goes to the only waiting flow in the repo given by `--repo-root` (default: the current directory); if more than one flow is waiting, name the card id:
+one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin. A reply with no header goes to the only waiting flow in the repo given by `--repo-root` (default: the current directory); if more than one flow is waiting, head each block with `#<issue>:`:
 
 ```
 python3 -m scripts.flow3 reply <<'EOF'
