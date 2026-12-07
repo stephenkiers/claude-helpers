@@ -443,6 +443,7 @@ import dataclasses as _dc716  # noqa: E402
 from scripts.flow3 import context as _context716, engine as _engine716, record as _record716  # noqa: E402
 from scripts.flow3 import gitops as _gitops716, heal as _heal716  # noqa: E402
 from scripts.flow3.steps import work as _work716  # noqa: E402
+from types import SimpleNamespace as _SimpleNS716  # noqa: E402
 from scripts.flow3.types import Event as _Event716, FlowStop as _FlowStop716, StageResult as _StageResult716  # noqa: E402
 
 NOTHING716 = "resume refused: nothing changed in the worktree since this stop"
@@ -505,6 +506,13 @@ def _blocked716(what, needs="other_file"):
     def impl(c):
         raise _heal716.blocked_stop(c, "implementer", {"status": "blocked", "blocked": {"needs": needs, "what": what},
                                                     "reason": "cannot finish from here"}, None, [])
+    return impl
+
+
+def _blockedrole716(what, role):
+    def impl(c):
+        raise _heal716.blocked_stop(c, role, {"status": "blocked", "blocked": {"needs": "other_file", "what": what},
+                                              "reason": "cannot finish from here"}, None, [])
     return impl
 
 
@@ -682,6 +690,43 @@ h.test_result("716-22 absolute and dot-dot paths are refused as not relative to 
               and "is not a relative path in the worktree" in _err22b and _released_none716(_fl22),
               "a=%r b=%r" % (_err22a, _err22b))
 
+# 22b. protected_paths are never released, whatever their pattern form: a glob, a directory, a ./ prefix
+for _lbl22, _pat22, _spec22 in (("glob", "tests/*", "tests/test_a.py"), ("dir", "tests/", "tests/test_a.py"),
+                                ("dot-slash", "./ci/gate.sh", "ci/gate.sh")):
+    _n22 = "f716-22b-" + _lbl22
+    _c22b = _repo716(_n22, protected=[_pat22])
+    _fl22b = _start716(_n22, 140 + len(_lbl22), _c22b, _blocked716("cannot edit %s" % _spec22), spec=(_spec22,))
+    _calls22b = []
+    _rc22b, _err22b = _resume716(["resume", _n22, str(140 + len(_lbl22)), "--release", "--path=" + _spec22], _c22b,
+                                 _calls22b, _done716)
+    h.test_result("716-22 a %s protected pattern is never released (refused, nothing run or released)" % _lbl22,
+                  _rc22b == 1 and "protected by flow.yaml" in _err22b and _calls22b == []
+                  and _released_none716(_fl22b), "rc=%s err=%r calls=%r" % (_rc22b, _err22b, _calls22b))
+    _stop22b = _fl22b.flow_state().stop
+    h.test_result("716-22 a %s protected pattern is never in the stop's blocked files" % _lbl22,
+                  _stop22b is not None and (_stop22b.blocked or {}).get("files") == [], repr(_stop22b))
+
+# 22c. a protected file planted straight into the resume-release state is still not editable and still protected
+_c22c = _repo716("f716-22c", protected=["ci/gate.sh"])
+_fl22c = _start716("f716-22c", 150, _c22c, _blocked716("cannot edit tests/test_a.py"), spec=("tests/test_a.py", "ci/gate.sh"))
+_fl22c.set_data("fix_progress", {"resume_released": ["ci/gate.sh", "tests/test_a.py"], "resume_released_role": "implementer",
+                                 "released": ["ci/gate.sh"], "released_by": "fix"})
+_ctx22c = _context716.build(_fl22c)
+_allowed22c = _work716.allowed_with_released(_ctx22c, ["src/a.py"], role="implementer")
+h.test_result("716-22 a protected file planted in the release state is not allowed and stays protected",
+              "ci/gate.sh" not in _allowed22c and "tests/test_a.py" in _allowed22c
+              and "ci/gate.sh" in _work716.protected_paths(_ctx22c), "%r %r" % (_allowed22c, _work716.protected_paths(_ctx22c)))
+
+# 22d. the release that already applied is refused when nothing changed since the stop it produced
+_c22d = _repo716("f716-22d")
+_fl22d = _start716("f716-22d", 151, _c22d, _blocked716("cannot edit tests/test_a.py"))
+_rc22d1, _err22d1 = _resume716(["resume", "f716-22d", "151", "--release"], _c22d, [], _blocked716("cannot edit tests/test_a.py"))
+_calls22d = []
+_rc22d2, _err22d2 = _resume716(["resume", "f716-22d", "151", "--release"], _c22d, _calls22d, _done716)
+h.test_result("716-22 a second --release on an unchanged tree is refused: the release already applied",
+              _rc22d1 == 2 and _rc22d2 == 1 and "the release already applied" in _err22d2 and _calls22d == []
+              and _unchanged716(_fl22d) and _released_none716(_fl22d), "%s %r | %s %r" % (_rc22d1, _err22d1, _rc22d2, _err22d2))
+
 # 23. --release on a limit stop and on a human blocked stop
 _c23a = _repo716("f716-23a")
 _fl23a = _start716("f716-23a", 23, _c23a, _always716(lambda c: _FlowStop716("limit", "budget ceiling reached")))
@@ -700,9 +745,22 @@ _c24 = _repo716("f716-24")
 _fl24 = _start716("f716-24", 25, _c24, _blocked716("the fixer needs a product decision"))
 _calls24 = []
 _rc24, _err24 = _resume716(["resume", "f716-24", "25", "--release"], _c24, _calls24, _done716)
-h.test_result("716-24 --release on an other_file stop with no blocked files is a plain resume that releases nothing",
-              _rc24 == 0 and "implement" in _calls24 and _released_none716(_fl24),
+h.test_result("716-24 --release on an unchanged other_file stop with no blocked files is refused, nothing released or run",
+              _rc24 == 1 and NOTHING716 in _err24 and _calls24 == [] and _released_none716(_fl24)
+              and _unchanged716(_fl24),
               "rc=%s err=%r calls=%r" % (_rc24, _err24, _calls24))
+_c24b = _repo716("f716-24b")
+_fl24b = _start716("f716-24b", 125, _c24b, _blocked716("the fixer needs a product decision"))
+_calls24b = []
+_rc24b, _err24b = _resume716(["resume", "f716-24b", "125"], _c24b, _calls24b, _done716)
+h.test_result("716-24 a plain resume of an unchanged other_file stop with no named spec file is refused too",
+              _rc24b == 1 and NOTHING716 in _err24b and _calls24b == [] and _unchanged716(_fl24b),
+              "rc=%s err=%r calls=%r" % (_rc24b, _err24b, _calls24b))
+(_c24b / "src" / "app.py").write_text("x = 2\n")
+_calls24c = []
+_rc24c, _err24c = _resume716(["resume", "f716-24b", "125"], _c24b, _calls24c, _done716)
+h.test_result("716-24 the same stop resumes once the worktree changed",
+              _rc24c == 0 and "implement" in _calls24c, "rc=%s err=%r calls=%r" % (_rc24c, _err24c, _calls24c))
 
 # 25. --path without --release
 _c25 = _repo716("f716-25")
@@ -720,37 +778,83 @@ h.test_result("716-26 an unchanged other_file stop with --release is not refused
               _rc26 == 0 and NOTHING716 not in _err26 and "implement" in _calls26,
               "rc=%s err=%r calls=%r" % (_rc26, _err26, _calls26))
 
-# 27. during the released attempt the spec file is not protected and is allowed for the fixer
+# 27. during the released attempt the spec file is not protected and is allowed for the fixer, through the
+# real call sites (run_unit_checked for the implementer, check_fixer for the fixer), not by calling the helper
 _c27 = _repo716("f716-27")
-_fl27 = _start716("f716-27", 28, _c27, _blocked716("cannot edit tests/test_a.py"))
+_fl27 = _start716("f716-27", 28, _c27, _blockedrole716("cannot edit tests/test_a.py", "fixer"))
 _seen27 = {}
 
 
+def _capture27(key):
+    def write_call(ctx, spec, allowed, protected, message, done_when=None):
+        _seen27[key] = {"allowed": list(allowed), "protected": list(protected), "role": spec.role}
+        return _SimpleNS716(output={}, session_id=None)
+    return write_call
+
+
 def _impl27(c):
-    _seen27["protected"] = list(_work716.protected_paths(c))
-    _seen27["allowed"] = _work716.allowed_with_released(c, ["src/a.py"], role="implementer")
+    real = _heal716.write_call
+    try:
+        _heal716.write_call = _capture27("implementer")
+        _work716.run_unit_checked(c, {"id": "u1", "files": ["src/a.py"]}, "implementer", "prompt", "msg", check=False)
+        _heal716.write_call = _capture27("fixer")
+        _work716.check_fixer(c, ["src/a.py"])(_SimpleNS716(mode="fast", trimmed="E741"), 1)
+    finally:
+        _heal716.write_call = real
     return _StageResult716("done")
 
 
 _rc27, _err27 = _resume716(["resume", "f716-27", "28", "--release"], _c27, [], _impl27)
-h.test_result("716-27 during a release the stage does not see the file as protected and the fixer may edit it",
-              "tests/test_a.py" not in _seen27.get("protected", ["x"])
-              and _seen27.get("allowed") == ["src/a.py", "tests/test_a.py"], repr(_seen27))
+_i27, _f27 = _seen27.get("implementer", {}), _seen27.get("fixer", {})
+h.test_result("716-27 the fixer that was blocked may edit the released file at the real call site and it is not protected",
+              _rc27 == 0 and _f27.get("allowed") == ["src/a.py", "tests/test_a.py"]
+              and "tests/test_a.py" not in _f27.get("protected", ["x"]), "rc=%s err=%r %r" % (_rc27, _err27, _seen27))
+h.test_result("716-27 the release is the blocked role's only: an implementer call site does not get it",
+              _i27.get("allowed") == ["src/a.py"] and "tests/test_a.py" not in _i27.get("protected", ["x"]),
+              repr(_seen27))
 
-# 28. the release lasts one attempt: done, park, stop, crash
+# 28. the release lasts one attempt: done, stop, crash end it; a park keeps it for the answer (below)
 for _label28, _impl28 in (
         ("done", _done716),
-        ("park", lambda c: _StageResult716("needs_human")),
         ("stop", _always716(lambda c: _FlowStop716("runner", "fixer gave up"))),
         ("crash", _always716(lambda c: RuntimeError("boom")))):
     _c28 = _repo716("f716-28-" + _label28)
     _fl28 = _start716("f716-28-" + _label28, 29, _c28, _blocked716("cannot edit tests/test_a.py"))
     _rc28, _err28 = _resume716(["resume", "f716-28-" + _label28, "29", "--release"], _c28, [], _impl28)
-    # a park keeps the release (the human answers and the same attempt continues); every other end clears it
-    _ok28 = (not _released_none716(_fl28)) if _label28 == "park" else _released_none716(_fl28)
-    h.test_result("716-28 the release %s when the released attempt ends by %s"
-                  % ("persists" if _label28 == "park" else "is cleared", _label28),
-                  _ok28, "rc=%s err=%r data=%r" % (_rc28, _err28, _fl28.data("fix_progress")))
+    h.test_result("716-28 the release is cleared when the released attempt ends by %s" % _label28,
+                  _released_none716(_fl28), "rc=%s err=%r data=%r" % (_rc28, _err28, _fl28.data("fix_progress")))
+
+# 28 park: the release survives the park AND the answer; the continued stage still has the file released, and
+# its end clears it. (The answered event must not sweep it as a "leftover".)
+_c28p = _repo716("f716-28-park")
+_fl28p = _start716("f716-28-park", 129, _c28p, _blocked716("cannot edit tests/test_a.py"))
+_seen28p = {}
+
+
+def _park28(c):
+    _seen28p["during_park"] = list(_work716.released_paths(c.flow))
+    return _StageResult716("needs_human")
+
+
+_rc28p, _err28p = _resume716(["resume", "f716-28-park", "129", "--release"], _c28p, [], _park28)
+_after_park28 = list(_work716.released_paths(_fl28p))
+
+
+def _continued28(c):
+    _seen28p["continued"] = list(_work716.released_paths(c.flow))
+    _seen28p["allowed"] = _work716.allowed_with_released(c, ["src/a.py"], role="implementer")
+    _seen28p["protected"] = list(_work716.protected_paths(c))
+    return _StageResult716("done")
+
+
+_engine716.run_flow(_fl28p, _Event716("answered"), _stages716(_c28p, [], _continued28), _context716.build)
+h.test_result("716-28 a park keeps the release, the answered event does not sweep it, and the continued stage still sees it",
+              _after_park28 == ["tests/test_a.py"] and _seen28p.get("continued") == ["tests/test_a.py"]
+              and _seen28p.get("allowed") == ["src/a.py", "tests/test_a.py"]
+              and "tests/test_a.py" not in _seen28p.get("protected", ["x"]),
+              "park=%r after=%r seen=%r err=%r" % (_seen28p.get("during_park"), _after_park28, _seen28p, _err28p))
+h.test_result("716-28 the continued stage's end clears the release",
+              _released_none716(_fl28p), repr(_fl28p.data("fix_progress")))
 
 # 29. a released attempt that stops again records the release on the new stop
 _c29 = _repo716("f716-29")
@@ -841,15 +945,6 @@ h.test_result("716-33 release with implementer role does NOT include the file wh
               _rc33 == 0 and _seen33.get("with_none") == ["src/a.py"],
               "rc=%s err=%r seen=%r" % (_rc33, _err33, _seen33))
 
-# 34. D1: fingerprint-unchanged refusal still fires for a plain resume with unchanged tree
-_c34 = _repo716("f716-34")
-_fl34 = _start716("f716-34", 36, _c34, _blocked716("cannot edit tests/test_a.py"))
-_calls34 = []
-_rc34, _err34 = _resume716(["resume", "f716-34", "36"], _c34, _calls34, _done716)
-h.test_result("716-34 D1: plain resume with unchanged tree is refused with nothing changed message",
-              _rc34 == 1 and NOTHING716 in _err34 and _calls34 == [],
-              "rc=%s err=%r calls=%r" % (_rc34, _err34, _calls34))
-
 # 35. D1: fingerprint-unchanged refusal does NOT fire after the worktree changes
 _c35 = _repo716("f716-35")
 _fl35 = _start716("f716-35", 37, _c35, _blocked716("cannot edit tests/test_a.py"))
@@ -864,25 +959,20 @@ h.test_result("716-35 D1: plain resume fires the stage after worktree changes",
 _c36 = _repo716("f716-36")
 _fl36 = _start716("f716-36", 38, _c36, _blocked716("cannot edit tests/test_a.py"))
 _calls36a = []
-_original_end_release = _engine716._end_release
 
 
-def _mock_end_release_fail(flow):
-    # Simulate a failure in _end_release by raising before set_released is called.
-    # The original catches and prints this, leaving the release in place.
-    try:
-        raise RuntimeError("intentional test failure during release end")
-    except Exception as exc:
-        import sys
-        print("flow3: could not end the one-attempt release (it is swept on the next run): %s" % exc,
-              file=sys.stderr)
+def _set_released_raises36(flow, paths, owner="fix", role=None):
+    if not paths and owner == "resume":
+        raise OSError("intentional test failure while ending the release")
+    return _real_set_released36(flow, paths, owner=owner, role=role)
 
 
-_engine716._end_release = _mock_end_release_fail
+_real_set_released36 = _work716.set_released
+_work716.set_released = _set_released_raises36
 try:
     _rc36a, _err36a = _resume716(["resume", "f716-36", "38", "--release"], _c36, _calls36a, _done716)
 finally:
-    _engine716._end_release = _original_end_release
+    _work716.set_released = _real_set_released36
 _failed_to_end36 = "could not end the one-attempt release" in _err36a
 _progress36a = _fl36.data("fix_progress") or {}
 # After the failed _end_release, the resume_released should still be there (not ended)

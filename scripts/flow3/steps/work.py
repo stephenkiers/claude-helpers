@@ -113,17 +113,20 @@ def allowed_with_released(ctx: Ctx, allowed: Sequence[str], role: Optional[str] 
     out = [str(f) for f in allowed]
     if not out:
         return out
+    # A path from flow.yaml `protected_paths` is never released, whatever the record says: a hand-edited or
+    # stale record must not widen what a worker may edit.
+    cfg_protected = list(ctx.cfg.protected_paths)
     # Include fix-stage released files unconditionally
     progress = ctx.flow.data("fix_progress")
     for path in progress.get("released") or []:
-        if str(path) not in out:
+        if str(path) not in out and not gitops.match_any(str(path), cfg_protected):
             out.append(str(path))
     # Include resume release only when role is passed and it matches or is not recorded (N1: least privilege)
     resume_released = progress.get("resume_released") or []
     resume_role = progress.get("resume_released_role")
     if resume_released and role is not None and (not resume_role or role == resume_role):
         for path in resume_released:
-            if str(path) not in out:
+            if str(path) not in out and not gitops.match_any(str(path), cfg_protected):
                 out.append(str(path))
     return out
 
@@ -226,6 +229,19 @@ def blocked_files(what: str, check_text: str, spec_files: Sequence[str], cfg_pro
     return out
 
 
+def names_other_paths(what: str, spec_files: Sequence[str]) -> bool:
+    """True when `what` names a path-like token that is not one of `spec_files` (by full path or unique basename)."""
+    files = [str(f) for f in spec_files]
+    known = set(files) | {n for n in (PurePosixPath(f).name for f in files)
+                          if sum(1 for f in files if PurePosixPath(f).name == n) == 1}
+    for token in re.findall(r"[\w.\-]+(?:/[\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,5}\b", what or ""):
+        if token.startswith("./"):
+            token = token[2:]
+        if token.rstrip(".") not in known:
+            return True
+    return False
+
+
 def blocked_record(ctx: Ctx, stop: Any) -> Dict[str, Any]:
     """
     The `blocked` block a stop records (D8, D10): `needs`, `what`, `said` and the derived `files`. When the
@@ -233,6 +249,9 @@ def blocked_record(ctx: Ctx, stop: Any) -> Dict[str, Any]:
     basename, for the lazy log route); any other red output is kept as the last 4000 characters in
     `log_tail`. A worker-level block with no red check sets neither.
     """
+    preset = getattr(stop, "preset_record", None)
+    if isinstance(preset, dict):
+        return dict(preset)  # a stop rebuilt from a card keeps the block it recorded
     check_output = str(getattr(stop, "check_output", "") or "")
     check_text = str(getattr(stop, "check_text", "") or "")
     what = str(getattr(stop, "what", "") or "")

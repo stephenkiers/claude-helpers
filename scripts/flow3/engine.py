@@ -10,7 +10,7 @@ import sys
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import checks, driver, gitops, record
 from scripts.flow3.gitops import GitError
@@ -108,9 +108,9 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
         files = _blocked_files(blocked)
         requested = [str(p) for p in event.release_paths] or files
         if not requested:
-            # D2: When there are no derivable files, allow a plain resume or describe what changed counts.
-            # Return no refusal; the resume proceeds as a plain one (without release).
-            # Alternatively we could return a notice, but release_paths==[] means --release was not specified.
+            # Nothing to release: this is a plain resume, so the unchanged-tree refusal applies (#716 item 2).
+            if _same_worktree(flow, stop):
+                return _nothing_changed_refusal(flow, []), None
             return None, None
         refusal = work.release_refusal(build_ctx(flow), requested, files)
         if refusal is not None:
@@ -123,16 +123,21 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
     if not other_file:
         return None, None
     files = _blocked_files(blocked)
-    if not files:
-        # D2: other_file stop with no derivable files: allow a plain resume
-        return None, None
     if not stop.head or not stop.tree:
         return None, NOTE_NO_WORKTREE_STATE
+    # Whether or not a spec file is named: an unchanged tree would only reproduce the stop (#716 item 2).
     if _same_worktree(flow, stop):
+        return _nothing_changed_refusal(flow, files), None
+    return None, None
+
+
+def _nothing_changed_refusal(flow: FlowDir, files: Sequence[str]) -> str:
+    if files:
         return ("resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). "
                 "Edit the blocked file(s) in %s, or resume with --release to let the fixer edit: %s"
-                % (flow.get("worktree"), ", ".join(files))), None
-    return None, None
+                % (flow.get("worktree"), ", ".join(files)))
+    return ("resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). "
+            "Make the change the fixer asked for in %s, then resume." % flow.get("worktree"))
 
 
 def _end_release(flow: FlowDir) -> None:
@@ -234,7 +239,13 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             stop_now = flow.flow_state().stop
             pending_release = tuple(str(p) for p in event.release_paths) or (
                 tuple(_blocked_files(stop_now.blocked)) if stop_now is not None else ())
-    _sweep_leftover_release(flow)
+    if event.kind == "answered" and work.resume_release_active(flow):
+        # The human answered a parked, released attempt: the same attempt continues with its release (N2), and
+        # the continued stage ends it. A sweep here would take it away from the worker the answer is for.
+        continued_release = tuple(str(x) for x in flow.data("fix_progress").get("resume_released") or []) or ("(release)",)
+    else:
+        continued_release = ()
+        _sweep_leftover_release(flow)
     attempt_released: Tuple[str, ...] = ()
     while True:
         before = flow.flow_state()
@@ -251,14 +262,16 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         flow.event("transition", event=event.kind, stage=event.stage, to_stage=state.stage,
                    status=state.status)
         # A release lasts for the one stage attempt it was requested for, and only if a stage runs.
-        this_release = pending_release or ()
+        this_release = pending_release or continued_release
+        already_set = not pending_release and bool(continued_release)
         pending_release = None
+        continued_release = ()
 
         if action.kind == "run_stage":
             flow.event("stage_start", stage=action.stage)
             attempt_released = this_release
             try:
-                if this_release:
+                if this_release and not already_set:
                     # N1: Extract the blocked role from the stop record for least privilege
                     blocked_role: Optional[str] = None
                     if event.kind == "resume" and before.stop and before.stop.blocked:

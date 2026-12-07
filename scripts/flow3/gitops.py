@@ -279,9 +279,11 @@ def match_any(path: str, patterns: Sequence[str]) -> bool:
     True when a pattern equals path, is a directory prefix of it (`docs/` or `docs` matches
     `docs/a/b.md`), or matches by fnmatch (`*` and `**` may span directories).
     """
+    path = path[2:] if path.startswith("./") else path
     for pattern in patterns:
         if not pattern:
             continue
+        pattern = pattern[2:] if pattern.startswith("./") else pattern
         base = pattern.rstrip("/")
         if path == pattern or path == base or path.startswith(base + "/"):
             return True

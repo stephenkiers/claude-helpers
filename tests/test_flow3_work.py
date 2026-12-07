@@ -377,6 +377,13 @@ h.test_result("716-8 a spec file matching a protected pattern is never returned"
                                  ["tests/test_a.py"]) == [])
 h.test_result("716-9 a path named in what that is not a spec file is never returned",
               work.blocked_files("cannot edit src/other.py", "", ["tests/test_a.py"], []) == [])
+h.test_result("716-9 a unique basename in the check text (ruff style `test_a.py:3:1`) returns the full path",
+              work.blocked_files("", "test_a.py:3:1: E741 ambiguous variable name 'l'",
+                                 ["tests/test_a.py", "tests/test_b.py"], []) == ["tests/test_a.py"])
+h.test_result("716-9 a basename shared by two spec files is not enough to name either",
+              work.blocked_files("", "test_a.py:3:1: E741", ["tests/test_a.py", "other/test_a.py"], []) == [])
+h.test_result("716-9 a basename that is only part of a longer name is not a match",
+              work.blocked_files("", "xtest_a.py:3:1", ["tests/test_a.py"], []) == [])
 _b716 = Box("allow716")
 h.test_result("716-31 allowed_with_released with nothing released keeps a no-limit unit no-limit",
               work.allowed_with_released(_b716.ctx, []) == [])

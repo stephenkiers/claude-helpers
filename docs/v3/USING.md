@@ -341,6 +341,11 @@ block. It is also refused for a `protected_paths` file in `flow.yaml`, for a pat
 files or the stop's blocked files, for an absolute or `..` path, and for any stop other than `other_file`. The
 release lasts that one stage attempt and is cleared when it ends. `--path` needs `--release`.
 
+When the fixer's own block names only spec files (none in `protected_paths`, no source files), the driver does
+not stop: it parks a card `blocked-spec-files` with the options `release` (recommended: the fixer may edit
+those files for one attempt), `fixed` (you edited them; refused as a stop if nothing changed) and `stop`
+(raise the stop above). A protected file, a source file or a mix still stops as before.
+
 A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
 `note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.
 
