@@ -83,13 +83,14 @@ class FlowStop(Exception):
 
 # Why an expert did not answer a rebuttal round. plan.py stores one of these codes on the round; the card and
 # the plan report show the plain words in ABSENT_TEXT. The codes are the only contract between the two modules.
-AbsentCode = Literal["cap", "roster", "prompt", "call", "no-positions", "no-output"]
+AbsentCode = Literal["cap", "roster", "prompt", "call", "no-positions", "no-output", "withdrawn"]
 ABSENT_CAP: AbsentCode = "cap"  # the rebuttal call cap was reached; no call was made (a skip)
 ABSENT_ROSTER: AbsentCode = "roster"  # the expert is not in the plan roster; no call was made (a skip)
 ABSENT_PROMPT: AbsentCode = "prompt"  # the request could not be built; no call was made (a skip)
 ABSENT_CALL: AbsentCode = "call"  # the call stopped or raised; no reply was received
 ABSENT_NO_POSITIONS: AbsentCode = "no-positions"  # a reply came back with no usable position
 ABSENT_NO_OUTPUT: AbsentCode = "no-output"  # a reply came back with no usable output
+ABSENT_WITHDRAWN: AbsentCode = "withdrawn"  # the expert withdrew its earlier view after reading the others
 # The codes for an expert that was never called. Only these are skips.
 ABSENT_SKIPS: FrozenSet[AbsentCode] = frozenset({ABSENT_CAP, ABSENT_ROSTER, ABSENT_PROMPT})
 ABSENT_UNKNOWN_TEXT = "its reply could not be used"
@@ -100,6 +101,7 @@ ABSENT_TEXT: Dict[AbsentCode, str] = {
     ABSENT_CALL: "its call failed, so no reply was received",
     ABSENT_NO_POSITIONS: "its reply held no usable position",
     ABSENT_NO_OUTPUT: "its reply held no usable output",
+    ABSENT_WITHDRAWN: "withdrew their earlier view after reading the other experts",
 }
 ABSENT_CODES: FrozenSet[AbsentCode] = frozenset(ABSENT_TEXT)
 

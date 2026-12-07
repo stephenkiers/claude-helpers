@@ -27,7 +27,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
 from scripts.flow3 import (comments as issue_comments, config, consensus, heal, principles, prompts, questions, record,
                            schemas, siblings, voice)
@@ -604,47 +604,8 @@ def split_question(q: Dict[str, Any]) -> bool:
     return len(set(mapped)) >= 2
 
 
-def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
-                failed: Optional[Mapping[str, AbsentCode]] = None) -> List[Dict[str, Any]]:
-    """
-    The question's views after the rebuttal round. `positions` and `failed` are keyed by
-    questions.normalise_name(expert). A view with no position is kept, marked 'absent', with the reason it
-    did not answer when `failed` gives one. A view's `origin` and `needs_human` (a stance-pass view's) are carried
-    onto the rebuilt view of an expert who answered.
-    """
-    out: List[Dict[str, Any]] = []
-    reasons = failed or {}
-    for v in q.get("expert_views") or []:
-        if not isinstance(v, dict):
-            continue
-        original = str(v.get("favours") or "")
-        key = questions.normalise_name(str(v.get("expert") or ""))
-        pos = positions.get(key)
-        reason = str(reasons.get(key) or "")
-        if not pos:
-            out.append(dict(v, stance="absent", was=original, absent_reason=reason))
-            continue
-        # The driver derives hold/moved from the favoured option. The model's own `stance` word is advisory:
-        # where it disagrees with the derived value, the derived one wins (decision 61).
-        now = questions.option_id_named(q, str(pos.get("favours") or ""))
-        if now is None:  # a favours value that names no option is not a position on this question
-            out.append(dict(v, stance="absent", was=original, absent_reason=reason))
-            continue
-        before = questions.option_id_named(q, original) or original
-        rebuilt: Dict[str, Any] = {
-            "expert": str(v.get("expert") or ""),
-            "favours": now,
-            "why": str(pos.get("argument") or ""),
-            "criticisms": [c for c in pos.get("criticisms") or [] if isinstance(c, dict)],
-            "reply": str(pos.get("reply_to_strongest") or ""),
-            "stance": "moved" if now != before else "hold",
-            "was": original,
-        }
-        for key in ("origin", "needs_human"):  # absent from a first-synthesis view, so the default path is unchanged
-            if v.get(key):
-                rebuilt[key] = v[key]
-        out.append(rebuilt)
-    return out
+# Moved to questions.py; the names stay here so plan's callers and tests are unchanged.
+panel_views = questions.panel_views
 
 
 def _own_question(q: Dict[str, Any], name: str) -> Dict[str, Any]:
@@ -711,14 +672,7 @@ def _fingerprint(q: Dict[str, Any]) -> str:
     return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
 
 
-def _stance_fingerprint(q: Dict[str, Any]) -> str:
-    """Stances are given on an option's consequence, so a changed consequence makes a saved stance stale (decision 63).
-    The fingerprint includes question text, option id/label, and option consequence. The consequence is compared with
-    its whitespace collapsed and its case folded, so a re-wording that only reflows or re-cases it keeps the stances."""
-    options = sorted([str(o.get("id") or ""), str(o.get("label") or ""),
-                      " ".join(str(o.get("consequence") or "").split()).lower()]
-                     for o in q.get("options") or [] if isinstance(o, dict))
-    return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
+_stance_fingerprint = questions.stance_fingerprint
 
 
 def _store_final(rb: Dict[str, Any], orig: Dict[str, Any], card: Dict[str, Any]) -> None:
