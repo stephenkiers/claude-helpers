@@ -836,16 +836,21 @@ def run(ctx: Ctx) -> StageResult:
     stage = _Stage(ctx)
     if stage.d.get("phase") == "done":
         return StageResult("done", {})
-    released = False
+    # An active resume release at entry belongs to this attempt: the engine clears leftovers of a killed
+    # attempt before a new one starts, and a card release is written with owner "resume".
+    released = work.resume_release_active(ctx.flow)
     result: Optional[StageResult] = None
     try:
         if stage.d.get("blocked_card"):
-            released = _settle_blocked_card(ctx, stage)
+            released = _settle_blocked_card(ctx, stage) or released
         try:
             result = _body(stage)
         except heal.Blocked as stop:
+            # The one released attempt, whether granted by the card or by `resume --release`, is spent even
+            # across a park: a further spec-file block is a stop, not a new card. A swept leftover from a
+            # killed attempt does not count.
             if released:
-                raise  # the one released attempt is spent: a second block is the stop, not another card
+                raise
             parked, released = _blocked_card(ctx, stage, stop)
             result = parked if parked is not None else _body(stage)
         return result
