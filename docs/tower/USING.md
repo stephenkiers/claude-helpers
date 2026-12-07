@@ -149,11 +149,21 @@ to that repo's card. Hide is the only way to remove a repo for now.
   merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
   writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
   when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
-  the top hide a repo's items, except urgent ones.
+  the top hide a repo's items, except urgent ones. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
-  Pause a repo from its chip: that stops new launches but leaves running flows alone.
+  Pause a repo from its chip: that stops new launches but leaves running flows alone. Search a ticket by number or text; old done tickets appear while searching.
+
+**Search syntax (Needs you and Board):**
+- `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not).
+- `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match one field exactly (no substring).
+  Needs you has no `status` field; use `kind:stop` to find a stopped ticket. Board has no `kind` field.
+- Other words match title, stage, priority, repo and epic; Needs you also searches kind and reason.
+  Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
+- Every word must match (AND). A space works for `_`.
+- Search never shows a hidden repo. The status line shows how many items match and how many urgent items are hidden.
+- Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
   state, total time, cost), a per-stage strip with duration, cost and review rounds, the journal
