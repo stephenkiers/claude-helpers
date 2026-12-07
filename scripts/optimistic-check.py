@@ -170,10 +170,33 @@ def is_alive(pgid: int, pid_start: str) -> bool:
     return check_queue._start_time(pgid) == pid_start
 
 
+def group_still_ours(pgid: int, pid_start: str) -> bool:
+    """
+    True when the recorded group is still ours: its leader start time equals pid_start, or the start time is
+    empty, the leader pid no longer exists, and group members remain. An empty start time for a live leader pid
+    is never treated as ours, because it may be a failed or timed-out ps. A zombie leader still reports a start
+    time through ps, so the match path covers it.
+    """
+    if pgid <= 1 or not pid_start or not _group_exists(pgid):
+        return False
+    current = check_queue._start_time(pgid)
+    if current:
+        return current == pid_start
+    try:
+        os.kill(pgid, 0)
+    except ProcessLookupError:
+        # The leader pid is free while members remain, so the group id cannot be reused by another group.
+        return _group_exists(pgid)
+    except PermissionError:
+        return False
+    return False
+
+
 def kill_and_confirm(pgid: int, pid_start: str, term_wait: float = 5.0, kill_wait: float = 5.0) -> bool:
     """
     SIGTERM the group, wait, then SIGKILL it and wait. True only when the group is gone.
-    Never signals a group whose leader start time does not match the recorded one.
+    Signals only when the leader's start time matches, or the leader pid no longer exists and group members
+    remain; an unreadable start time for a live pid is never signalled.
     """
     if pgid <= 1 or not pid_start:
         return False
@@ -182,8 +205,9 @@ def kill_and_confirm(pgid: int, pid_start: str, term_wait: float = 5.0, kill_wai
     current = check_queue._start_time(pgid)
     if current and current != pid_start:
         # A recycled pid is a different process, so the recorded group is gone.
-        # An empty start means the leader has exited while members remain: the group id is still ours.
         return True
+    if not group_still_ours(pgid, pid_start):
+        return False
     try:
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
@@ -269,13 +293,16 @@ def status(state_dir: Path) -> int:
         if state is None:
             payload = {"state": "none"}
         else:
+            # Liveness is read before result.json: a runner that writes its result and exits in between is then
+            # reported as finished, never as dead-without-result.
+            live = group_still_ours(state["pgid"], state["pid_start"])
             result = _read_result(state_dir)
             if state["status"] == "killed":
                 payload = {"state": "killed"}
             elif result is not None:
                 payload = {"state": _finished_state(result), "install_secs": result["install_secs"],
                            "check_secs": result["check_secs"]}
-            elif is_alive(state["pgid"], state["pid_start"]):
+            elif live:
                 payload = {"state": "running"}
             else:
                 payload = {"state": "dead-without-result"}
@@ -311,18 +338,22 @@ def run_digest(worktree: Path, plan: checks.CheckRunPlan) -> Optional[str]:
 def _verdict_for(state_dir: Path, state: Optional[OptimisticState]) -> Verdict:
     if state is None:
         return decide_accept(None, None, False, None, None, False)
+    if state["status"] == "killed":
+        # An unconfirmed cancel keeps the record because a survivor may still run. A passing result.json it
+        # writes later must never be accepted.
+        return Verdict("no-record", "no-result")
     ticket = Path(state["ticket_worktree"])
     pinned = Path(state["pinned_worktree"])
+    # Order matters: liveness, then result.json, then the tree, digest and cleanliness, so the snapshot is
+    # taken last and cannot describe an earlier moment than the result it is paired with. A runner that writes
+    # its result and exits during the checks below is seen as finished. An orphaned group (leader gone, members
+    # left) is not live here, so with no result the verdict is no-result, which fails closed.
+    live = is_alive(state["pgid"], state["pid_start"])
+    result = _read_result(state_dir)
     current_tree = checks.worktree_tree(ticket)
     plan = checks.plan_check_run(ticket, "minimum", Path(state["main_worktree"]))
     current_digest = run_digest(ticket, plan) if isinstance(plan, checks.CheckRunPlan) else None
     clean = _is_clean(ticket) and _is_clean(pinned)
-    # Liveness is read before result.json, so a runner that writes its result and exits during the slow
-    # checks above is seen: if it is no longer alive here, its result is already on disk.
-    live = is_alive(state["pgid"], state["pid_start"])
-    result = _read_result(state_dir)
-    if result is None and not live:
-        result = _read_result(state_dir)
     return decide_accept(state, result, live, current_tree, current_digest, clean)
 
 
@@ -420,14 +451,14 @@ def _cancel_body(state_dir: Path) -> Tuple[bool, bool, str]:
     confirmed = True
     reason = "no-state"
     if state is not None:
-        was_alive = is_alive(state["pgid"], state["pid_start"])
+        running = group_still_ours(state["pgid"], state["pid_start"])
         confirmed = kill_and_confirm(state["pgid"], state["pid_start"])
-        cancelled = was_alive
+        cancelled = running
         if not confirmed:
             state["status"] = "killed"
             write_atomic(state_dir / STATE_FILE, json.dumps(state, indent=2) + "\n")
             return cancelled, False, "kill-unconfirmed"
-        reason = "killed" if was_alive else "not-running"
+        reason = "killed" if running else "not-running"
     _remove_pinned(state_dir, state)
     for name in (STATE_FILE, RESULT_FILE):
         try:
@@ -665,8 +696,9 @@ def contend(scratch: Path, ticket: Path, paths: List[str]) -> int:
         return 0
     with _locked(state_dir):
         state = _read_state(state_dir)
-        live = (state is not None and state["status"] != "killed" and _read_result(state_dir) is None
-                and is_alive(state["pgid"], state["pid_start"]))
+        # A killed record with a group still alive counts as live, so the survivor is cancelled again.
+        live = (state is not None and group_still_ours(state["pgid"], state["pid_start"])
+                and _read_result(state_dir) is None)
         if live and names & read_serial_only(ticket):
             _cancelled, confirmed, _reason = _cancel_body(state_dir)
             print("cancelled")
@@ -739,7 +771,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not Path(raw).is_absolute() or "<" in raw or ">" in raw:
             print("optimistic-check: --scratch must be an absolute path without '<' or '>': %s" % raw,
                   file=sys.stderr)
-            return 2
+            # accept always prints its JSON verdict and exits 0, so a rejected path still gets a no-record verdict.
+            return _fail_safe("accept") if args.command == "accept" else 2
     try:
         return _dispatch(args)
     except Exception as exc:  # every subcommand ends fail-safe
