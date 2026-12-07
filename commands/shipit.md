@@ -10,6 +10,8 @@ Run CI checks, commit, and create or refresh the PR — every run regenerates th
 from the whole branch, and refreshing an already-open PR is normal, ongoing behavior, not an edge
 case. For edge cases and maintenance, read `~/.claude/prompts/shipit-reference.md`.
 
+**Arguments:** `--rebase-pushed` — authorizes step 2.5 to rebase a stale branch that is already pushed to its remote, and the matching `--force-with-lease` push in step 5. Without it, a stale pushed branch is never rebased silently. It is a `/shipit` CLI flag only, not a `flow.yaml` or `project.yaml` key.
+
 ## 0. Telemetry: mark command start
 
 Telemetry is local, observational, and best-effort — it must never block or fail `/shipit`.
@@ -265,6 +267,51 @@ Reason `no runnable check command detected — add one to .claude/project.yaml c
 
 If `node_modules` missing (or `node_modules/.bun` for bun): run cached install command.
 
+## 2.5. Freshen
+
+Freshen brings a stale branch up to date with `origin/<base>` before checks run, so the check and the PR see current code. It is the deterministic CLI `checks freshen`, which decides everything in Python. A stale, unpushed, unstacked branch is rebased with `git rebase --autostash origin/<base>` and checked once. A stale branch that is already pushed is **not** rebased unless this run is authorized with `--rebase-pushed` or the interactive answer below. Every skip (detached HEAD, stacked branch, unresolvable base, fetch or `ls-remote` failure, rebase or merge in progress, remote ahead of HEAD) prints `FRESHEN: skipped (<reason>)`, exits 0, and runs today's check unchanged.
+
+Resolve `CLAUDE_HELPERS_DIR` (same pattern as step 3), then build the flags and run freshen:
+
+```bash
+source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { printf '%s\n' "ERROR: could not resolve claude-helpers scripts directory — run /setup-local to (re)install claude-helpers symlinks" >&2; exit 1; }
+
+# Flags are an array so each stays a separate word in both zsh and bash.
+# Never pass the flags as one unquoted string variable: zsh does not word-split it, so argparse would exit 2.
+FRESHEN_ARGS=()
+case " $ARGUMENTS " in
+  *" --rebase-pushed "*) FRESHEN_ARGS+=(--rebase-pushed); SHIPIT_PUSH_AUTHORIZED=1 ;;
+  *) SHIPIT_PUSH_AUTHORIZED=0 ;;
+esac
+if [ -z "$FLOW_DIR" ]; then FRESHEN_ARGS+=(--interactive); fi
+FRESHEN_JSON=$(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli checks freshen --worktree "$(pwd)" "${FRESHEN_ARGS[@]}"); FRESHEN_EXIT=$?
+FRESHEN_FILE="$(mktemp).freshen.json"
+echo "FRESHEN_FILE=$FRESHEN_FILE"
+printf '%s\n' "$FRESHEN_JSON" > "$FRESHEN_FILE"
+```
+
+The freshen result is `{action, reason, base, lease_branch, lease_sha}` in `$FRESHEN_FILE`. Read `lease_sha` with `jq -r '.lease_sha // empty' < "$FRESHEN_FILE"`. Exit codes decide what happens next:
+
+- **0** (fresh, rebased or skipped): continue to step 3 unchanged. Repeat the `FRESHEN: ...` line from stderr to the user.
+- **1** (stop): report the reason; it names the stash entry when one was kept. Record the failure with `python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command shipit --outcome failure --failure-class rebase_conflict 2>/dev/null || true`. In a flow, write the FAILED receipt with Reason `freshen stopped: <reason>` and stop.
+- **3** (needs a human: stale pushed branch):
+  - **Interactive** (`FLOW_DIR` unset): ask the user **once**, with exactly three options: `'Rebase + force-with-lease'` / `'Ship on stale base (today)'` / `'Stop'`.
+    - `'Rebase + force-with-lease'`: set `SHIPIT_PUSH_AUTHORIZED=1`, re-run freshen with the flags written literally, `FRESHEN_JSON=$(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli checks freshen --worktree "$(pwd)" --rebase-pushed --interactive); FRESHEN_EXIT=$?`, write the new JSON to `$FRESHEN_FILE`, and apply these same exit rules.
+    - `'Ship on stale base (today)'`: continue to step 3 with nothing changed.
+    - `'Stop'`: exit 1 (the rules for 1 apply).
+  - **In a flow** (`FLOW_DIR` set): write the FAILED receipt with Reason `needs human: stale pushed branch, rebase needs force-push` and stop. Do not ask.
+- **Any other exit** is treated like 1.
+
+`$FRESHEN_FILE` is removed wherever `$EARLY_PLAN_FILE` is removed (step 5).
+
+### Lease note (applies for the rest of the run)
+
+When the freshen file has a non-null `lease_sha`, the branch was rebased locally and the remote still holds the old commit. Every stop after step 2.5 — a failed `checks validate`, any later failure or stop, and every FAILED receipt written in a flow — must include this text, with the literal values filled in (`<base>`, `<branch>`, `<lease_sha>` and `<HEAD-sha>` from `git rev-parse HEAD`):
+
+> branch was rebased locally onto origin/<base>; remote <branch> still at <lease_sha>; publish with: git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>
+
+It must also advise re-running `/shipit --rebase-pushed`. Freshen remembers this lease in the per-worktree git dir (`git rev-parse --git-path shipit-freshen-lease.json`), so a re-run or a re-spawned flow sees `lease_sha` again even though the branch is now fresh.
+
 ## 3. Run Checks
 
 ```bash
@@ -312,6 +359,8 @@ doesn't match, or that fails again after its remedy, falls through to the hard s
 |---|---|
 | `sidecar not built` **and** `scripts/setup-agent-dev.sh` exists | `bash scripts/setup-agent-dev.sh` (one-time per-worktree build; slow is normal). If it exits non-zero, stop and report its output. |
 | `Branch is stale` (from `check-base-fresh.sh`) | Rebase onto the default branch — see below. |
+
+**Step 2.5 normally makes the branch fresh, so this self-heal rarely runs.** It stays as a backstop for repos whose check still emits `Branch is stale` after a freshen skip or a `'Ship on stale base (today)'` answer. The block below is unchanged.
 
 **Stale-base rebase.** Never rebase a stacked branch: a plain rebase onto the default branch would
 orphan the stack, so if another worktree's unmerged branch is an ancestor of `HEAD`, fall through to
@@ -410,17 +459,17 @@ EARLY_PLAN_FILE=$(mktemp)
 echo "EARLY_PLAN_FILE=$EARLY_PLAN_FILE"
 if ! PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli shipit plan /dev/null > "$EARLY_PLAN_FILE"; then
   printf '%s\n' "ERROR: early shipit plan failed" >&2
-  rm -f "$EARLY_PLAN_FILE"
+  rm -f "$EARLY_PLAN_FILE" "$FRESHEN_FILE"
   exit 1
 fi
 if [ ! -s "$EARLY_PLAN_FILE" ]; then
   printf '%s\n' "ERROR: early shipit plan produced empty output" >&2
-  rm -f "$EARLY_PLAN_FILE"
+  rm -f "$EARLY_PLAN_FILE" "$FRESHEN_FILE"
   exit 1
 fi
 if [ -z "$(jq -r '.plan_hash // empty' < "$EARLY_PLAN_FILE")" ]; then
   printf '%s\n' "ERROR: early shipit plan produced no plan_hash" >&2
-  rm -f "$EARLY_PLAN_FILE"
+  rm -f "$EARLY_PLAN_FILE" "$FRESHEN_FILE"
   exit 1
 fi
 [ -s "$EARLY_PLAN_FILE" ] || { printf '%s\n' "ERROR: EARLY_PLAN_FILE lost before reading cache_stale" >&2; exit 1; }
@@ -469,7 +518,8 @@ if [ -z "$ISSUE_NUM" ]; then
 fi
 
 if [ "$STACK_IS_STACKED" != "true" ]; then
-  git push -u origin "$BRANCH"
+  # Non-stacked push: follow the lease-aware rules after this block (lease_sha from $FRESHEN_FILE).
+  # With no lease, that rule is the plain push: git push -u origin "$BRANCH"
 else
   # Run the "Push a stacked branch (new local work)" block from
   # ~/.claude/prompts/worktree-reference.md (routes on STACK_LAYOUT: gh stack sync for
@@ -477,7 +527,7 @@ else
   printf '%s\n' "ERROR: stacked push block not expanded — run the 'Push a stacked branch (new local work)' block from ~/.claude/prompts/worktree-reference.md here." >&2
   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage create-pr --outcome failure --failure-class other 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command shipit --outcome failure --failure-class other 2>/dev/null || true
-  rm -f "$EARLY_PLAN_FILE"
+  rm -f "$EARLY_PLAN_FILE" "$FRESHEN_FILE"
   exit 1
 fi
 
@@ -493,6 +543,15 @@ fi
 git log "$DIFF_BASE"..HEAD --oneline
 git diff "$DIFF_BASE"...HEAD --stat
 ```
+
+**Non-stacked push (lease-aware).** Read `lease_sha` and `lease_branch` from `$FRESHEN_FILE` (`jq -r '.lease_sha // empty'` and `jq -r '.lease_branch // empty'`):
+
+- **`lease_sha` null:** run `git push -u origin "$BRANCH"`. If it is rejected (non-fast-forward or any other error), stop and report the git error and, when a lease is known, the Lease note; otherwise report `remote has commits not in HEAD; resolve by hand or re-run /shipit --rebase-pushed if this branch was rebased locally`.
+- **`lease_sha` set and `SHIPIT_PUSH_AUTHORIZED=1`:** first run `git rev-parse HEAD` in its own Bash call and keep the 40-hex result as `<HEAD-sha>`. Then, in a separate Bash call, push with the literal 40-hex values and the literal branch name (the guard does not expand `$(...)` or variables): `git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>`.
+- **`lease_sha` set, not authorized, interactive** (`FLOW_DIR` unset): ask the user **once**, with exactly these options: `'Push with force-with-lease'` / `'Stop'`. The first pushes as above; `'Stop'` stops with the Lease note.
+- **`lease_sha` set, not authorized, in a flow** (`FLOW_DIR` set): write the FAILED receipt with Reason `needs human: branch rebased locally, push needs force-with-lease`, include the Lease note, and stop. Do not ask.
+
+A rejected push stops the run and is never retried with `--force` or `-f`, nor with any lease the run did not get from freshen.
 
 The stacked push block asks nothing — it pushes or stops. In a flow, each of its stops is a hard stop
 with a FAILED receipt whose Reason quotes the block's own error line: `STACK_LAYOUT="unknown"`
@@ -718,7 +777,7 @@ if [ "$SHIPIT_OK" != "true" ]; then
   exit 1
 fi
 
-rm -f "$TMP_BODY" "$TMP_MSG" "$EARLY_PLAN_FILE"
+rm -f "$TMP_BODY" "$TMP_MSG" "$EARLY_PLAN_FILE" "$FRESHEN_FILE"
 ```
 
 **The CLI's `shipit apply` step already writes `pr` and `stack` (isStacked/parentBranch/parentPr)
@@ -866,3 +925,5 @@ failure still stands, write the FAILED receipt (Step 0.5) with Reason naming wha
 | On main branch | Warn, suggest branching |
 | Branch is stacked | Create PR with `--base "$STACK_PARENT_BRANCH"` (this establishes the chain — do **not** auto-run `gh stack link`, it destructively repoints the bottom PR's base to trunk). Cache stack metadata; push via `gh stack sync` (single-driver) or `--force-with-lease` (per-branch) |
 | Branch not stacked | Create PR with repo default base, mark `stack.isStacked=false` in cache |
+| Stale branch before check | Step 2.5 Freshen: rebase a stale unpushed branch onto `origin/<base>`; a stale pushed branch needs `--rebase-pushed` or the interactive answer, otherwise stop (exit 3) |
+| Push rejected after a local rebase | Stop and report the git error plus the Lease note; never retry with a force flag |
