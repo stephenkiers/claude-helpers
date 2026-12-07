@@ -4,6 +4,10 @@ The flow directory: state.json (atomic, flock-guarded), events.jsonl, and number
 A flow lives at repo_dir(repo)/<issue>-<slug>/. Every mutation of state.json, every event append, and
 every call-directory allocation takes an exclusive flock on <flow>/.lock, so threads and processes
 cannot lose each other's writes. Callbacks given to `update` must not call back into this FlowDir.
+
+FlowDir.create takes repo_dir(repo)/.create-<issue>.lock across find + mkdir + state.json write (#678),
+so two starts for one issue cannot both create a flow. The registry upsert runs after the lock is
+released, so the registry stays a leaf lock (#675 Q3, ADR-0027).
 """
 
 import dataclasses
@@ -11,7 +15,9 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import sys
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +32,37 @@ __all__ = ["flow_home", "repo_dir", "slugify", "FlowDir"]
 
 STATE_VERSION = 1
 SUBDIRS = ("calls", "steps", "human", "decisions", "checks")
+CREATE_LOCK_WAIT_SECS = 10.0
+CREATE_LOCK_POLL_SECS = 0.05
+
+
+@contextmanager
+def _create_lock(repo: str, issue: int) -> Iterator[None]:
+    """Exclusive per-issue lock held while a flow directory is created. Raises RuntimeError on timeout."""
+    base = repo_dir(repo)
+    base.mkdir(parents=True, exist_ok=True)
+    lockpath = base / f".create-{issue}.lock"
+    fd = os.open(str(lockpath), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+    deadline = time.monotonic() + CREATE_LOCK_WAIT_SECS
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"another flow3 start for issue {issue} is in progress (lock held: {lockpath}); "
+                        "try again shortly"
+                    )
+                time.sleep(CREATE_LOCK_POLL_SECS)
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        yield
+    finally:
+        os.close(fd)
 
 
 def slugify(title: str, max_len: int = 40) -> str:
@@ -57,34 +94,55 @@ class FlowDir:
 
     @classmethod
     def create(cls, repo: str, issue: int, title: str, repo_root: Path) -> "FlowDir":
-        """Make a new flow directory. Raises FileExistsError when the issue already has one."""
-        existing = cls.find(repo, issue)
-        if existing is not None:
-            raise FileExistsError(f"flow already exists for issue {issue}: {existing.path}")
-        slug = slugify(title)
-        path = repo_dir(repo) / f"{issue}-{slug}"
-        path.mkdir(parents=True, exist_ok=False)
-        for sub in SUBDIRS:
-            (path / sub).mkdir()
-        doc: Dict[str, Any] = {
-            "version": STATE_VERSION,
-            "repo": repo,
-            "issue": issue,
-            "title": title,
-            "slug": slug,
-            "repo_root": str(repo_root),
-            "worktree": "",
-            "branch": "",
-            "base": "",
-            "pr": None,
-            "flow": dataclasses.asdict(FlowState()),
-            "data": {},
-            "directions": [],
-            "protected": [],
-            "created": _now_iso(),
-        }
+        """Make a new flow directory. Raises FileExistsError when the issue already has one.
+
+        Takes repo_dir(repo)/.create-<issue>.lock across find + mkdir + state.json write (#678), so two
+        concurrent starts for one issue cannot both create a flow. The registry upsert runs after the
+        lock is released. A half-made directory is removed if a step after mkdir fails.
+        """
+        with _create_lock(repo, issue):
+            existing = cls.find(repo, issue)
+            if existing is not None:
+                try:
+                    etitle = str(existing.load().get("title", ""))
+                except Exception:
+                    etitle = ""
+                raise FileExistsError(
+                    f"flow already exists for issue {issue}: {existing.path} (title: {etitle!r}). "
+                    f"Another start may have just created it. Resume it with: "
+                    f"python3 -m scripts.flow3 resume {repo} {issue}"
+                )
+            slug = slugify(title)
+            path = repo_dir(repo) / f"{issue}-{slug}"
+            created = False
+            try:
+                path.mkdir(parents=True, exist_ok=False)
+                created = True
+                for sub in SUBDIRS:
+                    (path / sub).mkdir()
+                doc: Dict[str, Any] = {
+                    "version": STATE_VERSION,
+                    "repo": repo,
+                    "issue": issue,
+                    "title": title,
+                    "slug": slug,
+                    "repo_root": str(repo_root),
+                    "worktree": "",
+                    "branch": "",
+                    "base": "",
+                    "pr": None,
+                    "flow": dataclasses.asdict(FlowState()),
+                    "data": {},
+                    "directions": [],
+                    "protected": [],
+                    "created": _now_iso(),
+                }
+                atomic_write_text(path / "state.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
+            except BaseException:
+                if created:
+                    shutil.rmtree(path, ignore_errors=True)
+                raise
         flow = cls(path)
-        atomic_write_text(path / "state.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
         try:
             tickets.ensure(repo, issue, title, state="launched", source="flow3", lock_retries=tickets.CREATE_LOCK_RETRIES)
         except Exception as exc:
