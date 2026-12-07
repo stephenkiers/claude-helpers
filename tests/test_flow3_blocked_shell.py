@@ -86,9 +86,9 @@ text = (ROOT / "prompts" / "flow3" / "plan_synthesis.md").read_text()
 low = text.lower()
 h.test_result("T7: prompt says unit steps are file edits only", "file edits only" in low or "only file edits" in low)
 h.test_result("T7: prompt mentions 'no shell'", "no shell" in low)
-h.test_result("T7: prompt names `test_spec` for run/verify work",
-              any("`test_spec`" in p and re.search(r"\b(run|verify)", p, re.I) and "shell" in p.lower()
-                  for p in re.split(r"\n\s*\n", text)))
+h.test_result("T7: the 'Steps are file edits only' rule names `test_spec` and the check stage",
+              any("`test_spec`" in ln and "check stage" in ln
+                  for ln in text.splitlines() if "Steps are file edits only" in ln))
 why_ok = any(re.search(r"shell|run", text[m.start():m.start() + 400], re.I)
              for m in re.finditer(r"^\s*(?:[-*]\s*)?Why:", text, re.M)
              if "shell" in text[max(0, m.start() - 600):m.start() + 400].lower())
