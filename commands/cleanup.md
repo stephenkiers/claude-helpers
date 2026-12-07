@@ -519,6 +519,8 @@ if [ -z "$ISSUE_NUM" ]; then
   # Strip any type prefix (feature/, fix/, chore/) before matching the leading number
   ISSUE_NUM=$(echo "$CURRENT_BRANCH" | sed 's|.*/||' | grep -oE '^[0-9]+' || echo "")
 fi
+# ISSUE_NUM is pasted into later commands, so it must be digits only
+case "$ISSUE_NUM" in ''|*[!0-9]*) ISSUE_NUM='' ;; esac
 
 # Check worktree cache for issue state
 CACHED_ISSUE_STATE=$(printf '%s' "$GITHUB_CACHE" | jq -r '.issue.state // empty' 2>/dev/null)
@@ -755,13 +757,30 @@ source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo "ERROR: c
 
 # Literals from Steps 1 and 2b (substitute them; a new Bash call does not keep variables).
 # ISSUE_NUM is empty when there is no issue number.
+# Text values go through quoted heredocs, so the shell never expands $, backticks or parentheses in them.
 ISSUE_NUM="<ISSUE_NUM from 2b, or empty>"
-CURRENT_BRANCH="<CURRENT_BRANCH printed by Step 1>"
-MAIN_WORKTREE="<MAIN_WORKTREE printed by Step 1>"
+case "$ISSUE_NUM" in ''|*[!0-9]*) ISSUE_NUM='' ;; esac
+CURRENT_BRANCH=$(cat <<'FLOW3_EOF'
+<CURRENT_BRANCH printed by Step 1>
+FLOW3_EOF
+)
+MAIN_WORKTREE=$(cat <<'FLOW3_EOF'
+<MAIN_WORKTREE printed by Step 1>
+FLOW3_EOF
+)
 
 # Prints the exact command to close the flow3 record later. Never fails.
 # Used only on exits where the run really ends without step 2.5b.
-flow3_later() { [ -n "$ISSUE_NUM" ] || return 0; L_PR=$(cd "$MAIN_WORKTREE" && gh pr view "$CURRENT_BRANCH" --json number -q .number 2>/dev/null || true); echo "To close the flow3 record later: python3 -m scripts.flow3 merged-elsewhere $ISSUE_NUM --repo-root '$MAIN_WORKTREE' --branch '$CURRENT_BRANCH'${L_PR:+ --pr $L_PR}"; }
+# --pr is included only when the HEAD-SHA check (PR_SIGNAL_STATE) said merged.
+flow3_later() {
+  case "$ISSUE_NUM" in ''|*[!0-9]*) return 0 ;; esac
+  L_PR=""
+  if [ "${PR_SIGNAL_STATE-}" = "merged" ]; then
+    L_PR=$(cd "$MAIN_WORKTREE" && gh pr view "$CURRENT_BRANCH" --json number -q .number 2>/dev/null || true)
+    case "$L_PR" in ''|*[!0-9]*) L_PR='' ;; esac
+  fi
+  printf 'To close the flow3 record later: python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${L_PR:+ --pr $L_PR}"
+}
 
 # Discover ticket resources (run with --in-flow when FLOW_DIR is non-empty)
 IN_FLOW_ARG=""
@@ -775,6 +794,7 @@ if [ $DISCOVER_CODE -ne 0 ]; then
   echo "ERROR: Failed to discover ticket resources"
   printf '%s\n' "$DISCOVER_JSON"
   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage discover-and-teardown --outcome failure --failure-class other 2>/dev/null || true
+  flow3_later
   exit 1
 fi
 
@@ -1179,7 +1199,6 @@ RSS_GB=$(python3 -c "import sys; print(f'{int(sys.argv[1]) / (1024**3):.1f}')" "
 
 echo ""
 echo "=== Cleanup Complete ==="
-# Repeat the step 2.5b output (the flow3 line or lines) here, in the summary.
 echo "Disk freed: ~$BYTES_GB GB (filesystem delta, approximate)"
 echo "Memory freed: ~$RSS_GB GB RSS (approximate)"
 
@@ -1201,20 +1220,42 @@ merged it leaves the flow alone and says so. This step never fails `/cleanup`.
 Run this step whenever the 2.5 block ended successfully: the normal end, the two "nothing" exits
 (`No items to remove.` and `No items selected`), and a successful apply after a confirmed re-plan
 re-entry. It does **not** run at the stale-plan relay pause; it runs only after the re-entry completes.
-Repeat its output in the final `=== Cleanup Complete ===` summary.
+Repeat its output in the final summary to the user.
 
-This is a new Bash call, so substitute the literals `MAIN_WORKTREE`, `CURRENT_BRANCH` and `ISSUE_NUM`
-(empty when there is no issue number) from Steps 1 and 2b:
+This is a new Bash call, so substitute the literals `MAIN_WORKTREE`, `CURRENT_BRANCH`, `ISSUE_NUM`
+(empty when there is no issue number) and `PR_SIGNAL_STATE` (the HEAD-SHA check state printed by
+step 2.5: `merged`, `not_merged` or `unknown`) from the earlier steps. Text values go through quoted
+heredocs, and only the quoted `"$CURRENT_BRANCH"` and `"$MAIN_WORKTREE"` variables are used afterwards:
 
 ```bash
 ISSUE_NUM="<ISSUE_NUM or empty>"
+case "$ISSUE_NUM" in ''|*[!0-9]*) ISSUE_NUM='' ;; esac
 if [ -z "$ISSUE_NUM" ]; then exit 0; fi
 
-PR_NUM=$(cd "<MAIN_WORKTREE>" && gh pr view "<CURRENT_BRANCH>" --json number -q .number 2>/dev/null || true)
+CURRENT_BRANCH=$(cat <<'FLOW3_EOF'
+<CURRENT_BRANCH printed by Step 1>
+FLOW3_EOF
+)
+MAIN_WORKTREE=$(cat <<'FLOW3_EOF'
+<MAIN_WORKTREE printed by Step 1>
+FLOW3_EOF
+)
+PR_SIGNAL_STATE="<HEAD-SHA check state from step 2.5: merged, not_merged or unknown>"
+case "$PR_SIGNAL_STATE" in merged|not_merged|unknown) ;; *) PR_SIGNAL_STATE=unknown ;; esac
+
+# Only a merged HEAD-SHA check may close the flow. Anything else leaves it alone and prints the later command.
+if [ "$PR_SIGNAL_STATE" != "merged" ]; then
+  echo "flow3 record left in place: the branch has work the merged PR does not contain (HEAD-SHA check: $PR_SIGNAL_STATE)"
+  printf 'To close the flow3 record later: python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH"
+  exit 0
+fi
+
+PR_NUM=$(cd "$MAIN_WORKTREE" && gh pr view "$CURRENT_BRANCH" --json number -q .number 2>/dev/null || true)
+case "$PR_NUM" in ''|*[!0-9]*) PR_NUM='' ;; esac
 
 source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo 'flow3 step skipped: helpers not found'; exit 0; }
 
-FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere <ISSUE_NUM> --repo-root "<MAIN_WORKTREE>" --branch "<CURRENT_BRANCH>" ${PR_NUM:+--pr "$PR_NUM"} --quiet 2>&1); FLOW3_CODE=$?
+FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere "$ISSUE_NUM" --repo-root "$MAIN_WORKTREE" --branch "$CURRENT_BRANCH" ${PR_NUM:+--pr "$PR_NUM"} --quiet 2>&1); FLOW3_CODE=$?
 if [ "$FLOW3_CODE" -ne 0 ] && [ "$FLOW3_CODE" -ne 3 ]; then
   echo "flow3 step failed (exit $FLOW3_CODE); the flow was left as it was:"
   printf '%s\n' "$FLOW3_OUT"
@@ -1224,12 +1265,11 @@ fi
 exit 0
 ```
 
-Exit 0 means closed, already done, or no flow. Exit 3 means the flow was left in place (the PR is not
-merged, or the state is unknown); the output then gives the reason and the later command.
+Exit 0 means closed, already done, or no flow. Exit 3 means the flow was left in place. The output gives
+the reason (no PR known, PR not merged or state unknown, branch mismatch, or a driver is running) and the
+command to close it later.
 
 ### 2.6. Detect Stacked Children & Sync/Restack
-
-In your final summary (the `=== Cleanup Complete ===` report), repeat the 2.5b output.
 
 **Only when `PR_STATE = "MERGED"`.** If the merged PR was the base of a stacked chain, detect
 child branches and restack them. When the `claude` binary is on PATH (the Skill harness is
@@ -1557,7 +1597,7 @@ python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command cleanup --o
 | flow3 driver running (step 2.5b) | Leave the flow as it is and print the `merged-elsewhere` command to run later; cleanup still succeeds |
 | PR not merged or unknown (step 2.5b) | Report that the flow was left in place and why; cleanup still succeeds |
 | flow3 command errored (step 2.5b) | Report the `flow3 step failed` line with its output; cleanup still succeeds (never fails because of this step) |
-| Cleanup aborted or failed before 2.5b | Print the later command (with `--pr N` when gh finds the branch's PR); the flow is not closed |
+| Cleanup failed before 2.5b (any `exit 1` in step 2.5) | Print the later command (with `--pr N` only when the HEAD-SHA check said merged and gh finds the branch's PR); the flow is not closed. The `No items` exits are normal ends that go on to 2.5b, so they print nothing here |
 | **Shell stuck in deleted dir** | See recovery section below |
 
 ### Recovery: Shell Stuck in Deleted Directory
