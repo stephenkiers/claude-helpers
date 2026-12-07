@@ -719,7 +719,7 @@ h.test_result("the principles seed carries the sibling rule and no longer the sm
 h.test_result("planning templates share a byte-identical comments block (D15)",
               len(set(_blocks)) == 1)
 
-# A question "settled by a principle" must name a principle that is in the principles file (decision 68)
+# A question "settled by a principle" must name a principle that is in the principles file (decision 67)
 def _settled_by(evidence):
     return {"principle_ids": ["P-reuse"], "syn": {"plan": {"settled": [
         {"question": "Add Z?", "chosen": "yes", "basis": "principle", "evidence": evidence}]}}}

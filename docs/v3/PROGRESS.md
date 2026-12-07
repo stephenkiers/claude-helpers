@@ -619,32 +619,7 @@ If this session restarts: read this file first, then continue from the first uni
       change are re-asked once; a re-ask caused only by a changed consequence is journaled.
     Cross-references: 48, 58, 61, 62.
 
-64. **Options name the tickets they affect (2026-12-05; unattended; #679).** An option may carry `affects`, the other
-    tickets it would change, shown as `Affects #N: how`. The sibling set (fleet, depends-on, open issues and PRs)
-    is saved in flow data, computed once per flow and never refreshed. The open list comes from a new
-    `Provider.list_open`, not `in-flight-snapshot.py --bodies-out`: the script reads the wrong repo, ignores the
-    provider and the fake-gh seam, and the bodies file is about 28k unread tokens. Only the first synthesis prompt
-    gets the block (the auditor is a possible follow-up). `filter_affects` runs in `_card_option`, fails closed, and
-    `resolve` journals the drops once per card. The guarantee is membership only: the ticket is in the saved set and
-    is not this one, not that it is relevant. A malformed `affects` entry is a schema mismatch, so it is resumed
-    once and then stops the step. `_prompt_question` is left unchanged because it feeds only the scout, proposer
-    and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
-    unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
-    needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
-65. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
-    The merge queue, flow3 and the direct route (`/merge-and-cleanup`) take one ticketed line per repo, under
-    `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`), implemented once in `scripts/workflow/merge_line.py`.
-    flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed. This amends decision 20. Lock order is merge
-    line, then check slot, as decision 56 states; checks run inside the line use gate priority. Two human decisions,
-    recorded as given: (a) **no holder limit.** The 30 min deadline covers waiting for the line only; the check, gh
-    and command timeouts and the 1800 s check-slot fail-open bound the holder. (b) **base-verified under the literal
-    rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` for
-    both merge methods. It means flow3's full check passed on the branch tip that merged, and it trusts that nothing
-    else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
-    repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
-    amendment has the details (re-entry env, D4 refusal, mixed-version window).
-
-66. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
+65. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
     audits found one pattern: experts raised the right things and the plan buried them (questions settled
     silently, advice turned into a non-goal, findings deferred and never filed). What changed in the plan
     stage: (a) `plan_router` is replaced by `plan_selector`, which states the ticket's impact first and
@@ -666,8 +641,8 @@ If this session restarts: read this file first, then continue from the first uni
     stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
     pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
 
-67. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
-    The second half of decision 66. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
+66. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
+    The second half of decision 65. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
     Nick get a full reviewer call in every first round; the two the index marks haiku run on a new role
     `reviewer_mech`. Nick gets the in-flight snapshot. (b) Contrarian Carl runs after the others
     (`review_carl`, opus, the same tier as the plan's `plan_carl`: one rule for Carl in both stages, since he
@@ -680,9 +655,9 @@ If this session restarts: read this file first, then continue from the first uni
     files. (e) The PR text is told the counts across all rounds, is forbidden to claim nothing remains, and
     the driver appends its own list of every finding the change does not fix. Known gaps: a re-ship does
     not rewrite the body of a pull request that already exists; a small follow-up round keeps only Sage,
-    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 68.) Cost: three more reviewer calls and one Carl call per first
+    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 67.) Cost: three more reviewer calls and one Carl call per first
     round, and more cards.
-68. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
+67. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
     triage sees the plan's non-goals numbered (`N1`, `N2`, ...) and a `non_goal` deferral must give that
     number in `non_goal`. `_check_non_goals` accepts it only when the number is in the plan and puts the
     non-goal's own words in the reason; otherwise the item becomes `not_worth_it` and gets a card. (b) Plan:
@@ -692,7 +667,7 @@ If this session restarts: read this file first, then continue from the first uni
     real, not that the non-goal or principle truly covers the finding; the quoted words are there so the
     human can judge that.
 
-69. **A card carries an `impact` line: why the answer matters (2026-12-05, from the human; #676).** Every
+68. **A card carries an `impact` line: why the answer matters (2026-12-05, from the human; #676).** Every
     card-writing prompt asks for `impact`, one sentence in business terms on what the human gains or risks
     depending on the answer, not what the code does. `build_card` copies it, the markdown card shows it as
     "Why it matters", the rebuttal round may rewrite it (`_MODEL_FIELDS`), and a repair reply that leaves it
@@ -702,7 +677,7 @@ If this session restarts: read this file first, then continue from the first uni
     labels the source; the markdown card shows only a real `impact`, since it already shows risk and outcome.
     Per-option business impact and merging overlapping cards are #639, not this decision.
 
-70. **Review cards merge overlaps and explain the recommendation (2026-12-05; unattended; #639).** At review, cards
+69. **Review cards merge overlaps and explain the recommendation (2026-12-05; unattended; #639).** At review, cards
     that raise the same gap become one card with a `covers` list, and one answer applies to all of them. A
     matcher call proposes the groups. The driver accepts a group only when the findings share kind, options,
     recommended option and files, and never merges CRITICAL or security findings. A reply of `split` re-asks
@@ -713,6 +688,31 @@ If this session restarts: read this file first, then continue from the first uni
     `cards_after_merge`. The claim "never merges a distinct decision" is mitigated, not proven: the structural
     check, the per-finding titles on the card, `split`, and the no-auto-answer rule are the guards. The
     finding-level "same thing" key is not built here; #667 is where a shared helper should go.
+
+70. **Options name the tickets they affect (2026-12-05; unattended; #679).** An option may carry `affects`, the other
+    tickets it would change, shown as `Affects #N: how`. The sibling set (fleet, depends-on, open issues and PRs)
+    is saved in flow data, computed once per flow and never refreshed. The open list comes from a new
+    `Provider.list_open`, not `in-flight-snapshot.py --bodies-out`: the script reads the wrong repo, ignores the
+    provider and the fake-gh seam, and the bodies file is about 28k unread tokens. Only the first synthesis prompt
+    gets the block (the auditor is a possible follow-up). `filter_affects` runs in `_card_option`, fails closed, and
+    `resolve` journals the drops once per card. The guarantee is membership only: the ticket is in the saved set and
+    is not this one, not that it is relevant. A malformed `affects` entry is a schema mismatch, so it is resumed
+    once and then stops the step. `_prompt_question` is left unchanged because it feeds only the scout, proposer
+    and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
+    unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
+    needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
+71. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
+    The merge queue, flow3 and the direct route (`/merge-and-cleanup`) take one ticketed line per repo, under
+    `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`), implemented once in `scripts/workflow/merge_line.py`.
+    flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed. This amends decision 20. Lock order is merge
+    line, then check slot, as decision 56 states; checks run inside the line use gate priority. Two human decisions,
+    recorded as given: (a) **no holder limit.** The 30 min deadline covers waiting for the line only; the check, gh
+    and command timeouts and the 1800 s check-slot fail-open bound the holder. (b) **base-verified under the literal
+    rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` for
+    both merge methods. It means flow3's full check passed on the branch tip that merged, and it trusts that nothing
+    else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
+    repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
+    amendment has the details (re-entry env, D4 refusal, mixed-version window).
 
 ## Spend (notional USD, real model calls)
 
