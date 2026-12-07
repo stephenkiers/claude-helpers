@@ -206,6 +206,11 @@ call(["run", "1", "--repo-root", str(other)])
 rc, out, err = call(["inbox", "--repo", repoconfig.repo_name(other), "--json"])
 h.test_result("--repo narrows the inbox to one repo", json.loads(out)["stops"] == []
               and len(json.loads(out)["merge_gates"]) == 1, out[:200])
+rc, out, err = call(["inbox", "--repo-root", str(other), "--json"])
+h.test_result("--repo-root narrows the inbox to that checkout's repo", rc == 0 and json.loads(out)["stops"] == []
+              and len(json.loads(out)["merge_gates"]) == 1, out[:200])
+rc, out, err = call(["status", "--repo-root", str(other), "--json"])
+h.test_result("--repo-root narrows status the same way", rc == 0 and len(json.loads(out)["flows"]) == 1, out[:200])
 rc, out, err = call(["inbox"])
 h.test_result("all-repos inbox sees both", "MERGE GATES (4)" in out, out)
 

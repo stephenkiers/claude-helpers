@@ -111,6 +111,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("pattern", help="which test files, e.g. '*.rs'")
     p.add_argument("test_command", metavar="command",
                    help="the command; {files} becomes the file paths, {names} their names without the extension")
+    p.add_argument("--no-check", action="store_true",
+                   help="save the command without running it once on a clean base")
     p.add_argument("--repo-root", default=".")
     pr = sub.add_parser("principles", help="starter principles file; candidate principles")
     psub = pr.add_subparsers(dest="pcommand", parser_class=_Parser)
@@ -137,9 +139,11 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
+    p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("inbox", help="everything waiting for you, oldest first")
     _common(p, root=False)
+    p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("answer", help="answer one flow's open questions (your words on stdin)")
@@ -390,8 +394,35 @@ def cmd_tests_command(args: Any) -> int:
         print("NOTE: the one command was kept under `*` (catch-all). It matches every file, so the fit check "
               "never stops a spec test of another kind. Replace it with real patterns, e.g. `%s tests-command '*.ts' ...`."
               % DRIVER)
-    print("The command has not been run yet. Try `%s doctor --checks` to validate it, then resume the flow." % DRIVER)
-    return 0
+    if args.no_check:
+        print("The command has not been run yet. Try `%s doctor --checks` to validate it, then resume the flow."
+              % DRIVER)
+        return 0
+    print("Checking it: running the install command (if set) and %s once on a clean base, filled in with one "
+          "existing base file that matches %s (the full check still runs at the end of the flow). If no base file "
+          "matches, the command is skipped." % (args.test_command, args.pattern))
+    try:
+        report = repoconfig.check_tests_command(root, args.pattern)
+    except Exception as exc:  # noqa: BLE001 - the saved command must survive a check that cannot run
+        print("The command is saved, but the check could not run: %s." % exc)
+        print("The command stays saved. Next: fix the base or toolchain and re-run `%s tests-command`, or fix the "
+              "command and re-run it, or re-run with `--no-check` to save without validating." % DRIVER)
+        return 1
+    for line in report.lines:
+        print(line)
+    if report.ok and report.tests_skipped:
+        print("The command is saved but was NOT run: no file on the base matches %s, so it is not validated."
+              % args.pattern)
+        return 0
+    if report.ok:
+        print("The check passed: the command ran once on a clean base, on the one existing base file %s that "
+              "matches %s, so it starts and the base is green; it does not prove it selects your spec tests. "
+              "Resume the flow with `%s resume <issue>`." % (report.sample, args.pattern, DRIVER))
+        return 0
+    print("The command is saved, but the check FAILED. The command stays saved. Next: fix the command and re-run "
+          "`%s tests-command`, or fix the base or toolchain and re-run it, or re-run with `--no-check` to save "
+          "without validating." % DRIVER)
+    return 1
 
 
 def _chosen_seeds(args: Any) -> List[principles.Principle]:
@@ -483,14 +514,23 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     return _drive(flow, Event("resume"), args.detach, stages, build_ctx)
 
 
+def _scope_repo(args: Any) -> Optional[str]:
+    """--repo NAME, else the repo of --repo-root when given, else None (every repo)."""
+    if getattr(args, "repo", None):
+        return str(args.repo)
+    if getattr(args, "repo_root", None):
+        return repoconfig.repo_name(_root(args))
+    return None
+
+
 def cmd_status(args: Any) -> int:
-    data = inbox.collect(args.repo)
+    data = inbox.collect(_scope_repo(args))
     print(json.dumps(data, indent=2, sort_keys=True) if args.json else inbox.status_table(data))
     return 0
 
 
 def cmd_inbox(args: Any) -> int:
-    data = inbox.collect(args.repo)
+    data = inbox.collect(_scope_repo(args))
     print(json.dumps(data, indent=2, sort_keys=True) if args.json else inbox.render(data).rstrip("\n"))
     return 0
 

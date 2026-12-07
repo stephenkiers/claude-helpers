@@ -293,7 +293,7 @@ h.test_result("fleet start with a bad spec is one error line", rc == 1 and err.c
 # ---- tests-command ----------------------------------------------------------------------------
 tc = make_repo("testscmd")
 rc, out, err = call(["doctor", "--repo-root", str(tc)])
-rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc)])
+rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc), "--no-check"])
 h.test_result("tests-command saves the entry, prints the list and keeps the doctor pass",
               rc == 0 and "*.rs  ->  cargo test -- {names}" in out
               and repoconfig.load(tc).check_tests_by_pattern == (("*.rs", "cargo test -- {names}"),)
@@ -311,7 +311,7 @@ subprocess.run(["git", "add", "-A"], cwd=str(tc2), check=True, stdout=subprocess
 subprocess.run(["git", "commit", "-q", "-m", "one-cmd"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(tc2), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 rc, out, err = call(["doctor", "--repo-root", str(tc2)])
-rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc2)])
+rc, out, err = call(["tests-command", "*.rs", "cargo test -- {names}", "--repo-root", str(tc2), "--no-check"])
 h.test_result("tests-command over a one-command check.tests notes that the old command was kept under *",
               rc == 0 and "  *.rs  ->  cargo test -- {names}\n  *  ->  bun test {files}\n" in out
               and "NOTE: the one command was kept under `*` (catch-all)." in out, out)
@@ -319,7 +319,7 @@ h.test_result("tests-command ends by suggesting the driver's doctor --checks",
               out.rstrip("\n").splitlines()[-1] == "The command has not been run yet. Try `python3 -m scripts.flow3 "
               "doctor --checks` to validate it, then resume the flow.", out)
 
-rc, out, err = call(["tests-command", "*.rs", "cargo nextest run {names}", "--repo-root", str(tc2)])
+rc, out, err = call(["tests-command", "*.rs", "cargo nextest run {names}", "--repo-root", str(tc2), "--no-check"])
 h.test_result("tests-command on a pattern already there says Replaced and has no NOTE",
               rc == 0 and "Replaced the command for *.rs.\n" in out and "NOTE:" not in out
               and "  *.rs  ->  cargo nextest run {names}\n  *  ->  bun test {files}\n" in out, out)
@@ -330,7 +330,7 @@ tc3 = make_repo("testscmd3")
 subprocess.run(["git", "add", "-A"], cwd=str(tc3), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 subprocess.run(["git", "commit", "-q", "-m", "one-cmd-star"], cwd=str(tc3), check=True, stdout=subprocess.PIPE,
                stderr=subprocess.PIPE)
-rc, out, err = call(["tests-command", "*", "bun test --rerun {files}", "--repo-root", str(tc3)])
+rc, out, err = call(["tests-command", "*", "bun test --rerun {files}", "--repo-root", str(tc3), "--no-check"])
 h.test_result("tests-command '*' over a one-command check.tests is a replace, with no kept-under-* NOTE",
               rc == 0 and "Replaced the command for *.\n" in out and "NOTE:" not in out
               and "  *  ->  bun test --rerun {files}\n" in out and "kept under" not in out, out + err)
