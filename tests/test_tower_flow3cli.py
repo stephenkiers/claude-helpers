@@ -532,4 +532,11 @@ TESTS = [
 for _name, _fn in TESTS:
     check(_name, _fn)
 
+# -- #716: release_resume gateway call (spec-blind round 2) ------------------------------------------
+_rr716 = flow3cli.Gateway(dry_run=True).release_resume("r", 7)
+H.test_result("716-33 release_resume runs resume with --release --detach and never --path",
+              _rr716.get("argv") == ["python3", "-m", "scripts.flow3", "resume", "r", "7", "--release", "--detach"]
+              and not any("--path" in str(a) for a in _rr716.get("argv", [])), repr(_rr716))
+
+
 H.summarize_and_exit()

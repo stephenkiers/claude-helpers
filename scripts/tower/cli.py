@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import threading
+import time
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
 
@@ -132,6 +133,8 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
         serve_started = True
         for t in threads:
             t.start()
+        if args.max_ticks is None:  # a bounded test run never raises a desktop notification
+            threading.Thread(target=_alert_loop, args=(server.app, args.poll_secs), daemon=True).start()
         port = server.server_address[1]
         out.write("Tower: http://127.0.0.1:%d/#%s\n" % (port, server.app.token))
         if dry_run:
@@ -159,6 +162,18 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
                 server.shutdown()
         finally:
             server.server_close()
+
+
+def _alert_loop(app: Any, poll_secs: float) -> None:
+    """Announce each new stop through a macOS notification; never raises."""
+    from .stop_alert import StopAlerter
+    alerter = StopAlerter()
+    while True:
+        try:
+            alerter.poll((app.snapshot().get("needs") or {}).get("entries") or [])
+        except Exception:  # noqa: BLE001 - the alert loop must outlive any one bad snapshot
+            pass
+        time.sleep(max(5.0, float(poll_secs)))
 
 
 def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:

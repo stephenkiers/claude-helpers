@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { getFlow, getFlowLog } from "../api";
+import { getFlow } from "../api";
 import { formatAgo, formatDuration, formatExact } from "../time";
 import type { FlowDetail as Detail, FlowCall, FlowCheck } from "../types";
 import { flowTestsLine, useCheckQueue } from "./CheckLineup";
+import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
 
 function Ago({ iso }: { iso: string | null | undefined }) {
   if (!iso) return null;
@@ -73,36 +74,6 @@ function issueUrl(pr: string | null, issue: number): string | null {
     ? /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pull\//.exec(pr)
     : null;
   return m ? `${m[1]}/issues/${issue}` : null;
-}
-
-function CheckLogView({
-  repo,
-  flow,
-  name,
-}: {
-  repo: string;
-  flow: string;
-  name: string;
-}) {
-  const q = useQuery({
-    queryKey: ["flow-log", repo, flow, name],
-    queryFn: () => getFlowLog(repo, flow, name),
-  });
-  if (q.isError) return <p className="text-red-700">Log unavailable.</p>;
-  if (!q.data) return <p className="text-slate-500">Loading log...</p>;
-  return (
-    <div>
-      {q.data.truncated ? (
-        <p className="text-xs text-slate-500">Showing the end of the log.</p>
-      ) : null}
-      <pre
-        data-testid="check-log"
-        className="max-h-80 overflow-auto rounded bg-slate-900 p-2 text-xs text-slate-100"
-      >
-        {q.data.text}
-      </pre>
-    </div>
-  );
 }
 
 function Checks({
@@ -294,6 +265,25 @@ export function FlowDetail({
               <strong>{s.cls}</strong>: {s.reason} <Ago iso={s.ts} />
             </p>
           ))}
+          {stop ? (
+            <StopSummary
+              stage={stop.stage ?? d.stage}
+              cls={stop.cls}
+              reason={stop.reason}
+              evidence={stop.evidence}
+              repo={d.repo || repo}
+              flow={flow}
+              worktree={stop.worktree ?? d.worktree}
+              blocked={stop.blocked}
+            />
+          ) : null}
+          {stop ? (
+            <StopActions
+              repo={d.repo || repo}
+              issue={d.issue}
+              blocked={stop.blocked}
+            />
+          ) : null}
           {stop?.resume_command ? (
             <p className="flex items-center gap-2">
               <code data-testid="resume-command">{stop.resume_command}</code>

@@ -5,6 +5,7 @@ export type CommandKind =
   | "answer_option"
   | "merge"
   | "resume"
+  | "release_resume"
   | "add"
   | "set_priority"
   | "pause"
@@ -77,6 +78,16 @@ export interface QuestionCard {
   reversible?: boolean;
 }
 
+/** What a blocked implement fixer is stuck on (a protected spec test file), for a stop entry. */
+export interface StopBlocked {
+  needs: string;
+  what?: string;
+  said?: string;
+  files: string[];
+  log?: string | null;
+  log_tail?: string | null;
+}
+
 export interface NeedsEntry {
   repo: string;
   issue: number;
@@ -89,6 +100,13 @@ export interface NeedsEntry {
   stage: string;
   since: string;
   reason: string | null;
+  /** Stop class (e.g. check, limit) and the stop record's evidence, for a stop entry. */
+  cls?: string | null;
+  evidence?: unknown;
+  /** Blocked-fixer detail for a stop entry, when the stop is a blocked fixer. */
+  blocked?: StopBlocked | null;
+  /** The stopped ticket's worktree path, for a stop entry. */
+  worktree?: string | null;
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;
@@ -177,6 +195,7 @@ export interface CommandPayloads {
   answer_option: { issue: number; card: string; option: string };
   merge: { issue: number; action: MergeAction; notes?: string };
   resume: { issue: number };
+  release_resume: { issue: number };
   add: {
     issue: number;
     title: string;
@@ -396,6 +415,47 @@ export interface LineupTicket {
     worktree: string | null;
     issue: number | null;
   } | null;
+  key?: string;
+  /** Ticket file name, e.g. "0000000012.json". */
+  ticket?: string;
+  enqueued?: number | null;
+  /** Effective ordering band: 1 = gate band, 0 = normal. */
+  band?: number;
+  moved?: boolean;
+  /** True only for waiting, non-legacy rows. */
+  movable?: boolean;
+  /** The Tower repo to send commands to; null means no controls. */
+  tower_repo?: string | null;
+  typical_secs?: number | null;
+  /** Wait ceiling in seconds; null = none. */
+  ceiling_secs?: number | null;
+}
+
+export type MoveTo = "front" | "up" | "down";
+
+export interface CheckMoveRequest {
+  key: string;
+  ticket: string;
+  enqueued: number | null;
+  to: MoveTo;
+}
+
+export type CheckLimitSource =
+  | "env"
+  | "flow.yaml"
+  | "repo-file"
+  | "default"
+  | "override";
+
+/** One entry of GET /api/check-queue/limits. */
+export interface CheckLimit {
+  repo: string;
+  value: number;
+  source: CheckLimitSource;
+  editable: boolean;
+  reason: string;
+  min: number;
+  max: number;
 }
 
 /** GET /api/flow: scripts/tower/reader.py `flow_detail` plus the server's priority, epic and head. */
@@ -428,7 +488,15 @@ export interface FlowDetail {
   waits: FlowCheckWait[];
   heals: FlowHeal[];
   stops: FlowStop[];
-  stop: { cls?: string; reason?: string; resume_command?: string } | null;
+  stop: {
+    cls?: string;
+    reason?: string;
+    resume_command?: string;
+    stage?: string | null;
+    evidence?: unknown;
+    blocked?: StopBlocked | null;
+    worktree?: string | null;
+  } | null;
   open_questions: {
     id: string;
     kind: string;

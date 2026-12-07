@@ -10,6 +10,7 @@ a card is open, and resume the worker with `resume_worker`. After the answers ar
 `check_unit` to run the check for the finished unit.
 """
 
+import re
 import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
@@ -26,14 +27,23 @@ WRITE_TOOLS: Tuple[str, ...] = ("Read", "Edit", "Write", "Grep", "Glob")
 READ_TOOLS: Tuple[str, ...] = ("Read", "Grep", "Glob")
 
 
-def protected_paths(ctx: Ctx) -> List[str]:
+def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     """
     The repo's protected paths plus the spec tests recorded by the spec_tests stage, less any spec test
-    the human released for the fix unit now running (`data.fix_progress.released`, set and cleared by
-    the fix stage). A path from the repo's flow.yaml is never released.
+    the human released for the unit or the stage attempt now running (`data.fix_progress.released`, set
+    and cleared by the fix stage and by a `resume --release` attempt). A path from the repo's flow.yaml is
+    never released.
+
+    With a `role` (the worker about to write), a `resume --release` file stays protected for every role but
+    the one it was released to (N1); a fix-owned release applies to any role. Without a role (a prompt
+    listing), every released file is left out.
     """
     out: List[str] = list(ctx.cfg.protected_paths)
+    progress = ctx.flow.data("fix_progress")
     released = set(released_paths(ctx.flow))
+    resume_role = progress.get("resume_released_role")
+    if role is not None and resume_role and role != resume_role:
+        released -= {str(x) for x in progress.get("resume_released") or []} - {str(x) for x in progress.get("released") or []}
     for path in ctx.flow.get("protected") or []:
         if str(path) not in out and str(path) not in released:
             out.append(str(path))
@@ -41,16 +51,92 @@ def protected_paths(ctx: Ctx) -> List[str]:
 
 
 def released_paths(flow: FlowDir) -> List[str]:
-    """The spec test files the human released for the fix unit now running. Owned here, so no other stage
-    reads the fix stage's record by its key."""
-    return [str(x) for x in (flow.data("fix_progress").get("released") or [])]
+    """The spec test files released now: the fix unit's release (`fix_progress.released`) and the one-attempt
+    `resume --release` (`fix_progress.resume_released`), as a union. Owned here, so no other stage reads the
+    fix stage's record by its key."""
+    progress = flow.data("fix_progress")
+    out: List[str] = []
+    for key in ("released", "resume_released"):
+        for x in progress.get(key) or []:
+            if str(x) not in out:
+                out.append(str(x))
+    return out
 
 
-def set_released(flow: FlowDir, paths: Sequence[str]) -> None:
-    """Record the released spec test files (an empty list ends the release). The fix stage is the only writer."""
+def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix", role: Optional[str] = None) -> None:
+    """
+    Record the released spec test files (an empty list ends the release). Two writers: the fix stage
+    (owner "fix", the default, which persists across a park) and a `resume --release` attempt (owner
+    "resume", which lasts one stage attempt). The fix release is stored as `fix_progress.released` with
+    `released_by` "fix"; the resume release is stored under its own key, `fix_progress.resume_released`, so
+    neither writer clobbers the other.
+
+    A resume-owned release that ends (`set_released(flow, [], owner="resume")`) removes only its own key,
+    and the whole `fix_progress` record when nothing else is left in it, so the fix stage's fresh start is
+    not skipped. A fix-owned release is never cleared by this path. A record a previous version wrote with
+    `released_by` "resume" is still ended by this path.
+
+    When owner="resume", an optional `role` parameter (N1) restricts the release to that role only.
+    """
     progress = dict(flow.data("fix_progress"))
+    if not paths and owner == "resume":
+        if "resume_released" not in progress and progress.get("released_by") != "resume":
+            return
+        progress.pop("resume_released", None)
+        progress.pop("resume_released_role", None)
+        if progress.get("released_by") == "resume":
+            # A record written before the separate key: its `released` list was the resume release.
+            progress.pop("released", None)
+            progress.pop("released_by", None)
+        # An empty record reads as "no fix progress": the fix stage then starts fresh.
+        flow.set_data("fix_progress", progress)
+        return
+    if owner == "resume":
+        progress["resume_released"] = [str(p) for p in paths]
+        if role:
+            progress["resume_released_role"] = role
+        elif "resume_released_role" in progress:
+            progress.pop("resume_released_role")
+        flow.set_data("fix_progress", progress)
+        return
     progress["released"] = [str(p) for p in paths]
+    progress["released_by"] = owner
     flow.set_data("fix_progress", progress)
+
+
+def resume_release_active(flow: FlowDir) -> bool:
+    """True when a `resume --release` attempt left its release on the record (not yet ended or swept)."""
+    progress = flow.data("fix_progress")
+    return "resume_released" in progress or progress.get("released_by") == "resume"
+
+
+def allowed_with_released(ctx: Ctx, allowed: Sequence[str], role: Optional[str] = None) -> List[str]:
+    """
+    The files a write call may edit: `allowed` plus the released spec test files, so a released spec file
+    is not reverted as out of bounds. An empty `allowed` (a unit with no file limit) stays empty.
+
+    N1: When a role is passed, only include the resume release if it matches the role that released them.
+    When role is None, never include the resume release (least privilege).
+    """
+    out = [str(f) for f in allowed]
+    if not out:
+        return out
+    # A path from flow.yaml `protected_paths` is never released, whatever the record says: a hand-edited or
+    # stale record must not widen what a worker may edit.
+    cfg_protected = list(ctx.cfg.protected_paths)
+    # Include fix-stage released files unconditionally
+    progress = ctx.flow.data("fix_progress")
+    for path in progress.get("released") or []:
+        if str(path) not in out and not gitops.match_any(str(path), cfg_protected):
+            out.append(str(path))
+    # Include resume release only when role is passed and it matches or is not recorded (N1: least privilege)
+    resume_released = progress.get("resume_released") or []
+    resume_role = progress.get("resume_released_role")
+    if resume_released and role is not None and (not resume_role or role == resume_role):
+        for path in resume_released:
+            if str(path) not in out and not gitops.match_any(str(path), cfg_protected):
+                out.append(str(path))
+    return out
 
 
 def list_text(items: Sequence[Any], empty: str = "(none)") -> str:
@@ -78,7 +164,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
     model with the trimmed failure; round 2 is the same on the next model up. Both edit only `allowed`
     and never protected paths, and are committed by heal.write_call.
     """
-    allowed_list = list(allowed)
+    allowed_list = allowed_with_released(ctx, allowed, role="fixer")
 
     def fix(run: CheckRun, rnd: int) -> None:
         base = config.model_for("fixer", ctx.cfg.models)
@@ -87,7 +173,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
                 "\n\nCheck output (trimmed):\n%s" % (run.mode, rnd, run.trimmed or "(no output was captured)"))
         prompt = fixer_prompt(ctx, task, allowed_list, protected_paths(ctx))
         spec = worker_spec(ctx, "fixer", prompt, "fix-r%d" % rnd, model=model)
-        heal.write_call(ctx, spec, allowed_list, protected_paths(ctx),
+        heal.write_call(ctx, spec, allowed_list, protected_paths(ctx, role="fixer"),
                         "flow3 #%d: fix the %s check (round %d)" % (ctx.issue, run.mode, rnd))
 
     return fix
@@ -122,7 +208,97 @@ def check_unit_or_blocked(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail:
                                  use_fixer=use_fixer)
     if blocked is not None:
         run = heal.check(ctx, "fast", fixer=None, raise_on_fail=False)
+        # The red run the stop is about: its full output (for the log) and its trimmed text (for the files).
+        setattr(blocked, "check_output", run.output_path)
+        setattr(blocked, "check_text", run.trimmed)
     return cast(CheckRun, run), blocked
+
+
+def blocked_files(what: str, check_text: str, spec_files: Sequence[str], cfg_protected: Sequence[str]) -> List[str]:
+    """
+    The spec test files a blocked fixer is stuck on (D10): the entries of `spec_files`, in their order, that
+    `what` or the red check text names, by full path or by basename when the basename is unique among
+    `spec_files`. A file matching a flow.yaml protected pattern is never listed. Pure: no model, no git.
+    """
+    files = [str(f) for f in spec_files]
+    text = "%s\n%s" % (what or "", check_text or "")
+    out: List[str] = []
+    for path in files:
+        if path in out or gitops.match_any(path, cfg_protected):
+            continue
+        base = PurePosixPath(path).name
+        names = [path]
+        if base and sum(1 for f in files if PurePosixPath(f).name == base) == 1:
+            names.append(base)
+        for name in names:
+            if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", text):
+                out.append(path)
+                break
+    return out
+
+
+def names_other_paths(what: str, spec_files: Sequence[str]) -> bool:
+    """True when `what` names a path-like token that is not one of `spec_files` (by full path or unique basename)."""
+    files = [str(f) for f in spec_files]
+    known = set(files) | {n for n in (PurePosixPath(f).name for f in files)
+                          if sum(1 for f in files if PurePosixPath(f).name == n) == 1}
+    for token in re.findall(r"[\w.\-]+(?:/[\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,5}\b", what or ""):
+        if token.startswith("./"):
+            token = token[2:]
+        if token.rstrip(".") not in known:
+            return True
+    return False
+
+
+def blocked_record(ctx: Ctx, stop: Any) -> Dict[str, Any]:
+    """
+    The `blocked` block a stop records (D8, D10): `needs`, `what`, `said` and the derived `files`. When the
+    red check that ended the fixing sits in the flow's `checks/` directory it is named by `log` (the
+    basename, for the lazy log route); any other red output is kept as the last 4000 characters in
+    `log_tail`. A worker-level block with no red check sets neither.
+    """
+    preset = getattr(stop, "preset_record", None)
+    if isinstance(preset, dict):
+        return dict(preset)  # a stop rebuilt from a card keeps the block it recorded
+    check_output = str(getattr(stop, "check_output", "") or "")
+    check_text = str(getattr(stop, "check_text", "") or "")
+    what = str(getattr(stop, "what", "") or "")
+    record: Dict[str, Any] = {
+        "needs": str(getattr(stop, "needs", "") or "human"),
+        "what": what,
+        "said": str(getattr(stop, "worker_reason", "") or ""),
+        "role": str(getattr(stop, "role", "") or ""),
+        "files": blocked_files(what, check_text, [str(f) for f in ctx.flow.get("protected") or []],
+                               ctx.cfg.protected_paths),
+    }
+    if check_output:
+        if Path(check_output).parent == Path(ctx.flow.path) / "checks":
+            record["log"] = Path(check_output).name
+        elif check_text:
+            record["log_tail"] = check_text[-4000:]
+    return record
+
+
+def release_refusal(ctx: Ctx, paths: Sequence[str], recorded: Sequence[str]) -> Optional[str]:
+    """
+    Why a `resume --release` request is refused, or None when every path may be released (D14). The paths
+    are checked in order and the whole request is refused on the first failure: a relative path in the
+    worktree, not protected by flow.yaml, one of the flow's spec test files, and one of the files the stop
+    recorded as blocked.
+    """
+    spec = [str(f) for f in ctx.flow.get("protected") or []]
+    for raw in paths:
+        path = str(raw) if isinstance(raw, str) else ""
+        if (not path or path.startswith("/") or PurePosixPath(path).is_absolute()
+                or ".." in PurePosixPath(path).parts or "\0" in path or "\n" in path):
+            return "resume refused: %s is not a relative path in the worktree" % raw
+        if gitops.match_any(path, ctx.cfg.protected_paths):
+            return "resume refused: %s is protected by flow.yaml and is never released" % path
+        if path not in spec:
+            return "resume refused: %s is not one of this flow's spec test files" % path
+        if path not in [str(f) for f in recorded]:
+            return "resume refused: %s is not one of the files this stop is blocked on" % path
+    return None
 
 
 def tests_command_hint(files: Sequence[str], repo_root: Path) -> List[str]:
@@ -279,7 +455,7 @@ def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, mes
     files = [str(f) for f in unit["files"]]
     spec = worker_spec(ctx, role, prompt, "unit-%s" % unit.get("id"), resume_session=resume_session)
     unit_start = gitops.head_sha(ctx.worktree)
-    result = heal.write_call(ctx, spec, files, protected_paths(ctx), message,
+    result = heal.write_call(ctx, spec, allowed_with_released(ctx, files, role=role), protected_paths(ctx, role=role), message,
                              done_when=lambda: unit_files_touched(ctx, files, unit_start))
     if needs_answers(result) or not check:
         return result, None
@@ -332,7 +508,9 @@ def resume_worker(ctx: Ctx, role: str, session_id: Optional[str], original_promp
     body = prompts.render("work_answers", answers=answers_text, directions=voice.directions_text(ctx.flow))
     prompt = body if session_id else original_prompt + "\n\n" + body
     spec = worker_spec(ctx, role, prompt, label, resume_session=session_id)
-    return heal.write_call(ctx, spec, list(allowed), protected_paths(ctx), message, done_when=done_when)
+    # N1: Pass role to allowed_with_released to restrict resume release to this role only
+    return heal.write_call(ctx, spec, allowed_with_released(ctx, list(allowed), role=role), protected_paths(ctx, role=role), message,
+                           done_when=done_when)
 
 
 def read_text(path: str, fallback: str = "") -> str:

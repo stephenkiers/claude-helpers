@@ -153,8 +153,16 @@ def _read_tail(run: CheckRun) -> str:
     return _read_last(run, _DEP_READ_CAP)
 
 
+# A suite runner's own roll-up. Lines above it are the suites' output, which may hold a self-test's
+# failure lines (a test of the runner prints cross-marked lines on purpose); the roll-up names the real reds.
+_SUMMARY_MARKER = "AGGREGATE SUMMARY"
+
+
 def _failing_tests(output: str) -> List[str]:
     names: List[str] = []
+    head, marker, tail = output.rpartition(_SUMMARY_MARKER)
+    if marker and "Suites failed:" in tail:
+        output = tail
     for line in output.splitlines():
         for pattern in _FAILED_TEST_LINES:
             match = pattern.match(line)
@@ -244,12 +252,14 @@ class Blocked(FlowStop):
     A worker reported that it cannot finish from where it is. This is not a shortfall: the same call
     on a stronger model would say the same thing, so nothing is retried. Work it did inside its
     bounds is committed. `needs` is a key of BLOCKED_NEEDS, `what` names the thing needed (may be
-    empty) and `worker_reason` is the worker's own sentence, which the stop text quotes.
+    empty) and `worker_reason` is the worker's own sentence, which the stop text quotes. `role` is
+    the worker's role (implementer, fixer, etc.) for tracking which role is blocked.
     """
 
     needs: str = "human"
     what: str = ""
     worker_reason: str = ""
+    role: str = ""
 
 
 def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional[str], tried: List[str]) -> Blocked:
@@ -277,7 +287,7 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
     reason = _cap_text(full_reason)
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
-    stop.needs, stop.what, stop.worker_reason = needs, what, said
+    stop.needs, stop.what, stop.worker_reason, stop.role = needs, what, said, role
     ctx.flow.event("heal", cls="blocked", action="no retry: the worker is blocked", role=role, needs=needs,
                    what=what, reason=said)
     record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s. "
@@ -887,7 +897,9 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     if new_run.ok:
         return new_run, True
     tried.append("re-ran the check after the install")
-    if classify_check(new_run, None).cls == "environment":
+    # A red that names failing tests is a test red, even when its output mentions a missing tool: the install worked.
+    # A timeout is never a test red, whatever its log holds.
+    if classify_check(new_run, None).cls == "environment" and (new_run.timed_out or not _failing_tests(_read_output(new_run))):
         raise _stop_check(ctx, "environment", new_run, "the check still fails the same way after install", tried)
     return new_run, True
 

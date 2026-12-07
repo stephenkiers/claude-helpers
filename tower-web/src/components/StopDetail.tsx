@@ -1,0 +1,248 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { getFlowLog } from "../api";
+import type { StopBlocked } from "../types";
+import { useCommand } from "../useCommand";
+import { CommandState } from "./CommandState";
+
+/** Far past any real stop's evidence; a bound for a runaway string, not a display limit. */
+export const EVIDENCE_MAX_CHARS = 100_000;
+
+/** The evidence of a stop as text: a string as is, anything else as indented JSON; cut, with a note, only past EVIDENCE_MAX_CHARS. */
+export function evidenceText(evidence: unknown): string {
+  const text =
+    typeof evidence === "string" ? evidence : JSON.stringify(evidence, null, 2);
+  return text.length > EVIDENCE_MAX_CHARS
+    ? `${text.slice(0, EVIDENCE_MAX_CHARS)}\n[truncated: ${text.length - EVIDENCE_MAX_CHARS} more characters]`
+    : text;
+}
+
+/** Where a stop's flow is shown in full. */
+export function flowHref(repo: string, flow: string): string {
+  return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(flow)}`;
+}
+
+/** One check log of a flow, fetched only when it is mounted. */
+export function CheckLogView({
+  repo,
+  flow,
+  name,
+}: {
+  repo: string;
+  flow: string;
+  name: string;
+}) {
+  const q = useQuery({
+    queryKey: ["flow-log", repo, flow, name],
+    queryFn: () => getFlowLog(repo, flow, name),
+  });
+  if (q.isError) return <p className="text-red-700">Log unavailable.</p>;
+  if (!q.data) return <p className="text-slate-500">Loading log...</p>;
+  return (
+    <div>
+      {q.data.truncated ? (
+        <p className="text-xs text-slate-500">Showing the end of the log.</p>
+      ) : null}
+      <pre
+        data-testid="check-log"
+        className="max-h-80 overflow-auto rounded bg-slate-900 p-2 text-xs text-slate-100"
+      >
+        {q.data.text}
+      </pre>
+    </div>
+  );
+}
+
+/** The blocked fixer: what it is stuck on, the protected spec files, and the check log tail. */
+function BlockedDetail(props: {
+  blocked: StopBlocked;
+  repo?: string;
+  flow?: string;
+}) {
+  const { blocked, repo, flow } = props;
+  const [logOpen, setLogOpen] = useState(false);
+  const canFetchLog = Boolean(blocked.log && flow && repo);
+  return (
+    <div className="space-y-2 text-sm">
+      <p data-testid="stop-blocked">
+        Blocked: needs {blocked.needs}
+        {blocked.what ? ` (${blocked.what})` : ""}
+      </p>
+      {blocked.said ? (
+        <p className="text-xs text-slate-600">{blocked.said}</p>
+      ) : null}
+      {blocked.files.length > 0 ? (
+        <div>
+          <p className="text-xs font-semibold uppercase text-slate-500">
+            Spec files:
+          </p>
+          <ul className="list-disc pl-5 text-xs" data-testid="stop-spec-files">
+            {blocked.files.map((f) => (
+              <li key={f}>
+                <code>{f}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {canFetchLog && repo && flow ? (
+        <details
+          className="text-xs text-slate-600"
+          onToggle={(ev) => setLogOpen(ev.currentTarget.open)}
+        >
+          <summary>Check log (tail)</summary>
+          {logOpen ? (
+            <CheckLogView repo={repo} flow={flow} name={blocked.log ?? ""} />
+          ) : null}
+        </details>
+      ) : blocked.log_tail ? (
+        <details className="text-xs text-slate-600">
+          <summary>Check log (tail)</summary>
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
+            {blocked.log_tail}
+          </pre>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+/** What a stop is: its stage, class, the whole reason and the evidence. Extend here, not per caller. */
+export function StopSummary(props: {
+  stage: string;
+  cls?: string | null;
+  reason?: string | null;
+  evidence?: unknown;
+  repo?: string;
+  flow?: string;
+  worktree?: string | null;
+  blocked?: StopBlocked | null;
+}) {
+  const { stage, cls, reason, evidence, repo, flow, worktree, blocked } = props;
+  return (
+    <div className="space-y-2" data-testid="stop-summary">
+      <p className="text-sm text-amber-800">
+        Stopped at {stage.replace("_", " ")}
+        {cls ? ` (${cls})` : ""}: {reason ?? "stopped"}
+      </p>
+      {worktree ? (
+        <p className="text-xs text-slate-600">
+          Worktree: <code>{worktree}</code>
+        </p>
+      ) : null}
+      {blocked ? (
+        <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
+      ) : null}
+      {evidence ? (
+        <details className="text-xs text-slate-600">
+          <summary>Evidence</summary>
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
+            {evidenceText(evidence)}
+          </pre>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+/** Refresh the flow queries of one repo and the snapshot after a recovery command settles. */
+function useRefreshAfter(repo: string) {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: ["flow", repo] });
+    void qc.invalidateQueries({ queryKey: ["snapshot"] });
+  };
+}
+
+/** The Resume command for one stopped ticket; offered again only after a failure. */
+export function ResumeButton(props: {
+  repo: string;
+  issue: number;
+  disabled?: boolean;
+}) {
+  const { repo, issue, disabled } = props;
+  const cmd = useCommand(repo);
+  return (
+    <div className="space-y-1">
+      <button
+        type="button"
+        className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+        disabled={disabled || cmd.busy || cmd.sent}
+        onClick={() => cmd.send({ kind: "resume", payload: { issue } })}
+      >
+        Resume
+      </button>
+      <CommandState phase={cmd.phase} error={cmd.error} />
+    </div>
+  );
+}
+
+/** Resume after the human fixed the blocked spec problem by hand. */
+export function FixedItResumeButton(props: {
+  repo: string;
+  issue: number;
+  disabled?: boolean;
+}) {
+  const { repo, issue, disabled } = props;
+  const refresh = useRefreshAfter(repo);
+  const cmd = useCommand(repo, { onSettled: refresh });
+  return (
+    <div className="space-y-1">
+      <button
+        type="button"
+        className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+        disabled={disabled || cmd.busy || cmd.sent}
+        onClick={() => cmd.send({ kind: "resume", payload: { issue } })}
+      >
+        I fixed it, resume
+      </button>
+      <CommandState phase={cmd.phase} error={cmd.error} />
+    </div>
+  );
+}
+
+/** Release the protected spec files and resume; sends no paths, the server works them out. */
+export function ReleaseResumeButton(props: {
+  repo: string;
+  issue: number;
+  disabled?: boolean;
+}) {
+  const { repo, issue, disabled } = props;
+  const refresh = useRefreshAfter(repo);
+  const cmd = useCommand(repo, { onSettled: refresh });
+  return (
+    <div className="space-y-1">
+      <button
+        type="button"
+        className="rounded border border-amber-600 px-3 py-1 text-amber-800 disabled:opacity-50"
+        disabled={disabled || cmd.busy || cmd.sent}
+        onClick={() => cmd.send({ kind: "release_resume", payload: { issue } })}
+      >
+        Release spec files and resume
+      </button>
+      <CommandState phase={cmd.phase} error={cmd.error} />
+    </div>
+  );
+}
+
+/** The recovery actions of one stop: the blocked-fixer pair, or the plain Resume. */
+export function StopActions(props: {
+  repo: string;
+  issue: number;
+  blocked?: StopBlocked | null;
+  disabled?: boolean;
+}) {
+  const { repo, issue, blocked, disabled } = props;
+  if (!blocked)
+    return <ResumeButton repo={repo} issue={issue} disabled={disabled} />;
+  const offerRelease =
+    blocked.needs === "other_file" && blocked.files.length > 0;
+  return (
+    <div className="space-y-2">
+      <FixedItResumeButton repo={repo} issue={issue} disabled={disabled} />
+      {offerRelease ? (
+        <ReleaseResumeButton repo={repo} issue={issue} disabled={disabled} />
+      ) : null}
+    </div>
+  );
+}

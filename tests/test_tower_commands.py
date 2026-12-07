@@ -320,4 +320,22 @@ h.test_result("status_of_result maps dry runs, errors and successes",
               and commands.status_of_result({"ok": True})[0] == "ok")
 
 
+# -- #716: release_resume command kind (spec-blind round 2) -------------------------------------------
+def _valerr716(payload):
+    try:
+        commands.validate("release_resume", payload)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+h.test_result("716-32 release_resume with an integer issue validates", _valerr716({"issue": 7}) is None,
+              repr(_valerr716({"issue": 7})))
+h.test_result("716-32 release_resume without an issue is refused",
+              "release_resume: missing field 'issue'" in (_valerr716({}) or ""), repr(_valerr716({})))
+h.test_result("716-32 release_resume with a string issue is refused",
+              "release_resume: issue must be an integer" in (_valerr716({"issue": "7"}) or ""),
+              repr(_valerr716({"issue": "7"})))
+
+
 h.summarize_and_exit()

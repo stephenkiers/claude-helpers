@@ -15,6 +15,9 @@ Selector naming convention (how a changed file finds its tests):
   parenthesised form. A <pkg>/__init__.py maps the same way using the package's dotted path, so tests
   that import the package or any submodule are selected. Non-identifier names get no dotted mapping.
 - tests/test_*.py that exists selects itself. A deleted or renamed tests/ file is unmapped.
+- A Markdown file under docs/, commands/ or prompts/ (or a root *.md) selects every tests/test_*.py that
+  names it by path or file name, plus the suites that glob commands/ or prompts/. A doc no test names selects nothing
+  (the lint and typecheck gates still run), so a docs-only change never falls back to the full suite.
 - Anything else (helpers and fixtures under tests/, non-Python files, unknown scripts) is unmapped,
   which runs the full suite.
 
@@ -163,6 +166,18 @@ def _reference_patterns(file_path: str) -> List["re.Pattern[str]"]:
     return [re.compile(p, re.MULTILINE) for p in patterns]
 
 
+# Suites that read every command or prompt doc (by directory glob, so no test names a given doc), so any
+# commands/*.md or prompts/*.md change runs them. Commands also run the two command-convention suites.
+_GLOB_DOC_SUITES = ("test_implement_ledger.py", "test_flow_receipt_marker_contract.py", "test_flow_driver_loop.py")
+_COMMAND_DOC_SUITES = ("test_command_doc_shell_conventions.py", "test_flow_ask_sites.py")
+
+
+def _is_doc(file_path: str) -> bool:
+    """A Markdown file whose consumers are tests that name it and the suites that glob commands/ or prompts/."""
+    parts = file_path.split("/")
+    return file_path.endswith(".md") and (len(parts) == 1 or parts[0] in ("docs", "commands", "prompts"))
+
+
 def map_files_to_tests(files: list) -> tuple:
     """
     Map changed file paths to test files. Return (test_modules, unmapped_files).
@@ -199,6 +214,15 @@ def map_files_to_tests(files: list) -> tuple:
                 test_files.update(matching)
             else:
                 unmapped.append(file_path)
+        elif _is_doc(file_path):
+            # Tests that name the doc by full path or by file name as a whole token (a path built from parts is
+            # not detected), plus the suites that glob the doc's directory.
+            name_re = re.compile(r"(?<![\w/.-])" + re.escape(Path(file_path).name) + r"(?![\w-])")
+            test_files.update(n for n, text in test_texts.items() if file_path in text or name_re.search(text))
+            if file_path.startswith(("commands/", "prompts/")):
+                test_files.update(n for n in _GLOB_DOC_SUITES if n in test_texts)
+            if file_path.startswith("commands/"):
+                test_files.update(n for n in _COMMAND_DOC_SUITES if n in test_texts)
         elif file_path.startswith("tests/"):
             test_name = Path(file_path).name
             is_top_level_test = (
