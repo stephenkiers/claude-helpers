@@ -241,4 +241,48 @@ with cq.slot(repo, "child_test", limit=1) as held:
 h.test_result("attach_child records a child pid on the ticket", recorded == [child.pid], str(recorded))
 cq.attach_child({cq.HELD_ENV: key}, 1)  # plain dict: documented no-op, must not raise
 
+# Enqueue after moves: newly enqueued ticket must not sort ahead of or tie with an earlier
+# same-band waiter whose order was raised by moves.
+os.environ.pop(cq.HELD_ENV, None)
+repo3 = TMP / "repo3"
+repo3.mkdir()
+subprocess.run(["git", "init", "-q", str(repo3)], check=True)
+key3 = cq.queue_key(repo3)
+q_dir = QUEUE / key3
+q_dir.mkdir(parents=True, exist_ok=True)
+
+# Simulate a scenario: create a ticket with order set by a move.
+# This ticket was enqueued first, then moved to raise its order.
+moved_ticket = q_dir / "0000000001.json"
+moved_ticket.write_text(json.dumps({
+    "pid": 99999,
+    "cwd": str(repo3),
+    "label": "moved",
+    "enqueued": time.time(),
+    "band": "default",
+    "order": 10.0,  # Raised order from a move
+}))
+
+# Now enqueue a new ticket. It should not sort ahead of or tie with the moved ticket.
+# Using cq.slot() to enqueue a new ticket.
+os.environ[cq.LIMIT_ENV] = "1"
+hold_runner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
+try:
+    with cq.slot(repo3, "new_enqueue", limit=1) as extra:
+        new_tickets = [p for p in q_dir.glob("*.json") if "new_enqueue" in p.read_text()]
+        if new_tickets:
+            new_data = json.loads(new_tickets[0].read_text())
+            new_order = new_data.get("order", 0)
+            # The new ticket should have order > moved ticket's order
+            new_order_ok = new_order > 10.0
+        else:
+            new_order_ok = False
+finally:
+    hold_runner.terminate()
+    hold_runner.wait()
+    os.environ.pop(cq.LIMIT_ENV)
+
+h.test_result("newly enqueued ticket does not sort ahead of moved ticket", new_order_ok,
+              f"new_order={new_order if new_tickets else 'missing'}, moved_order=10.0")
+
 h.summarize_and_exit()

@@ -297,6 +297,22 @@ test("a non-urgent stop in a hidden repo is still shown", () => {
   expect(screen.getByTestId("ticket-alpha-4")).toBeInTheDocument();
 });
 
+test("the orchestrator banner is kept for a hidden repo with a stop", async () => {
+  await renderInRouter(
+    ui(
+      snap([entry({ repo: "beta", issue: 7, kind: "stop", cards: [] })], {
+        view: { repos: { beta: { shown: false } } },
+        orchestrators: {
+          beta: { alive: false, last_tick: null, last_error: "lock held" },
+        },
+      }),
+    ),
+  );
+  const notice = screen.getByTestId("orchestrator-notice-beta");
+  expect(notice).toHaveTextContent(/beta: orchestrator not running/);
+  expect(screen.getByTestId("ticket-beta-7")).toBeInTheDocument();
+});
+
 test("a repo that is shown keeps all its tickets", () => {
   const top = [
     entry({ repo: "alpha", issue: 1 }),

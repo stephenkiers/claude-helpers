@@ -199,6 +199,21 @@ test("needsCount includes the counts beyond the top", () => {
   expect(needsCount(s)).toBe(4);
 });
 
+test("needsCount counts hidden-repo stops but not hidden non-stop entries", () => {
+  const s = snap(
+    [
+      entry(),
+      entry({ repo: "beta", issue: 5, kind: "stop" }),
+      entry({ repo: "beta", issue: 6, kind: "question" }),
+    ],
+    ["beta"],
+  );
+  // alpha#1:question (shown, counts)
+  // beta#5:stop (hidden but is a stop, counts)
+  // beta#6:question (hidden non-stop non-urgent, does not count)
+  expect(needsCount(s)).toBe(2);
+});
+
 // ---- side-effecting shell ----
 
 const ctor = vi.fn();
