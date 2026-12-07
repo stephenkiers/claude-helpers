@@ -139,4 +139,51 @@ for source in ANSWER_SOURCES:
                   "Decided by:" in why_text,
                   why_text)
 
+# -- #716: structured stop record, backward compatible (spec-blind round 2) ---------------------------
+import json as _json716  # noqa: E402
+import tempfile as _tempfile716  # noqa: E402
+from pathlib import Path as _Path716  # noqa: E402
+from scripts.flow3 import state as _state716  # noqa: E402
+from scripts.flow3.state import FlowDir as _FlowDir716  # noqa: E402
+
+_LEGACY716 = {"cls": "check", "reason": "lint failed", "stage": "fix", "evidence": "ruff output",
+              "tried": [], "resume_command": "python3 -m scripts.flow3 resume proj 1"}
+_legacy_stop716 = _state716._stop_from_dict(_LEGACY716)
+h.test_result("716-1 an old stop.json loads with the new fields defaulted",
+              _legacy_stop716.reason == "lint failed" and _legacy_stop716.blocked is None
+              and _legacy_stop716.worktree == "" and _legacy_stop716.head == "" and _legacy_stop716.tree == ""
+              and tuple(_legacy_stop716.released) == (), repr(_legacy_stop716))
+_flow716a = _FlowDir716.create("proj716a", 1, "Legacy stop", _Path716(_tempfile716.mkdtemp()))
+(_flow716a.path / "stop.json").write_text(_json716.dumps(_LEGACY716))
+_screen716a = record.stop_screen(_flow716a)
+h.test_result("716-1 an old stop prints no Blocked, Files or Worktree line",
+              not any(line.strip().startswith(("Blocked:", "Files:", "Worktree:")) for line in _screen716a.splitlines()),
+              _screen716a)
+
+_BLOCKED716 = {"needs": "other_file", "what": "tests/test_a.py", "files": ["tests/test_a.py"]}
+_plain716 = make_stop("check", "lint is red", "fix", "rc716")
+h.test_result("716-2 make_stop with no new keywords has the defaults",
+              _plain716.blocked is None and _plain716.worktree == "" and _plain716.head == ""
+              and _plain716.tree == "" and tuple(_plain716.released) == (), repr(_plain716))
+_rt716 = make_stop("human", "held", "implement", "rc716", blocked=_BLOCKED716,
+                   worktree="/w/t", head="abc123", tree="def456")
+_flow716b = _FlowDir716.create("proj716b", 2, "Round trip", _Path716(_tempfile716.mkdtemp()))
+record.write_stop(_flow716b, _rt716)
+_back716 = _state716._stop_from_dict(_json716.loads((_flow716b.path / "stop.json").read_text()))
+h.test_result("716-2 a stop with blocked round-trips through write_stop and _stop_from_dict unchanged",
+              _back716 == _rt716, repr(_back716))
+
+_flow716c = _FlowDir716.create("proj716c", 3, "Two files", _Path716(_tempfile716.mkdtemp()))
+record.write_stop(_flow716c, make_stop(
+    "human", "needs a test decision", "implement", "python3 -m scripts.flow3 resume proj716c 3",
+    blocked={"needs": "other_file", "what": "cannot edit tests/test_a.py or tests/test_b.py",
+             "files": ["tests/test_a.py", "tests/test_b.py"]}, worktree="/w/t"))
+_screen716c = record.stop_screen(_flow716c)
+_lines716c = [line.strip() for line in _screen716c.splitlines()]
+_files716c = [line for line in _lines716c if line.startswith("Files:")]
+h.test_result("716-3 other_file stop screen lists the files and a --release resume line",
+              bool(_files716c) and "tests/test_a.py, tests/test_b.py" in _files716c[0]
+              and any("resume" in line and "--release" in line for line in _lines716c), _screen716c)
+
+
 h.summarize_and_exit()
