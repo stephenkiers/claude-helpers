@@ -58,9 +58,6 @@ def make_repo(name, extra_yaml=""):
     cfg.parent.mkdir(parents=True)
     cfg_text = 'provider: "local"\ncheck:\n  full: "true"\n' + extra_yaml
     cfg.write_text(cfg_text)
-    # epic_answers: "apply" only counts from the outside file, so the same text goes there too
-    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
-    repoconfig.external_config_file(clone).write_text(cfg_text)
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     for n in range(1, 10):
