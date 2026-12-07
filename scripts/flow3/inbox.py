@@ -7,6 +7,10 @@ waiting for the human, grouped as questions, merge gates and stops, oldest first
 Read-only notes: `flow_entry`, `build_row` and `item_for` only read a flow; they never write.
 `is_running` (and so `flow_row` and `collect`) creates `.run.lock` in each flow it probes.
 `collect` walks the flows through `FlowDir.all`, which creates directories under the flow home.
+
+Tower (`scripts/tower/reader.py`) calls `flow_entry` and `build_row` for its rows, so the two never
+disagree; Tower keeps only its own directory walk, read-only liveness probe, tolerant event reader
+and per-flow error handling.
 """
 
 from datetime import datetime, timezone
