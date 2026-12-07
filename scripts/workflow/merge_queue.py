@@ -1987,8 +1987,17 @@ def _phase_run_gate_and_assertions(
     run_gate = isinstance(outcome, Miss)
     setup_cmds = list(config.gate_setup) if run_gate else []
     steps_to_run = config.steps if run_gate else []
-    # Without a main worktree, MERGE_QUEUE_MAIN_WORKTREE is absent from gate_setup. `deps ensure` then refuses an
-    # empty --main-worktree (cli.py), so it cannot install from the PR's own project.yaml; the setup fails closed.
+    # gate_setup needs the main worktree (MERGE_QUEUE_MAIN_WORKTREE). Without one it is an infrastructure fault,
+    # retryable like the base-verify INFRA_ERROR; it must not be blamed on the PR as a setup failure.
+    if setup_cmds and main_worktree is None:
+        return MergeResult(
+            outcome=MergeOutcome.INTERNAL_ERROR,
+            pr=pr,
+            branch=branch,
+            worktree=worktree,
+            orig_head=orig_head,
+            reason="main worktree could not be resolved; gate_setup needs it; retry later",
+        ), tested_sha, gate_fields
     slot =gate_slot(cwd) if (setup_cmds or steps_to_run) else nullcontext({})
     with slot as held:
         run_env = {**os.environ, **held}
@@ -3012,7 +3021,7 @@ def _print_gate_reuse_config_lines() -> None:
         print("Gate reuse config: reuse can hit for this step")
         return
     for problem in problems:
-        print(f"Gate reuse config warning: {problem.reason}: {problem.detail}")
+        print(f"Gate reuse config warning: {problem.detail}")
 
 
 def _worktree_root_or_cwd() -> Path:
