@@ -92,6 +92,7 @@ itself fails closed — raising rather than silently allowing the override throu
   ],
   "scratch_env_strip": ["COMPOSE_PROJECT_NAME", "DATABASE_URL"],
   "scratch_env": {},
+  "gate_setup": [],
   "inherit_lock_fd": false,
   "allow_unverified": [
     "abc123def456...(40-hex SHA)..."
@@ -119,6 +120,7 @@ itself fails closed — raising rather than silently allowing the override throu
   adjusting the dependency's path, or a `[patch]`/path override scoped to the scratch checkout.
 - **`scratch_env_strip`** (optional, list of strings, default `["COMPOSE_PROJECT_NAME", "DATABASE_URL"]`): Environment variables removed — not replaced — from steps run in the scratch checkout (`scratch_setup` and the base-verification gate). These are per-worktree direnv values that would otherwise point the scratch run at the invoking worktree's Compose project or database. Steps run in the PR worktree itself inherit the process environment unchanged. A scratch step that needs a Compose project or database must set its own (`docker compose -p`, a top-level `name:`, an inline `VAR=value cmd`, or `scratch_env`).
 - **`scratch_env`** (optional, object of string → string, default `{}`): Variables laid on top of the scratch step environment after `scratch_env_strip` is applied. Opt-in only; the queue never injects a `COMPOSE_PROJECT_NAME` by itself.
+- **`gate_setup`** (optional, list of non-empty strings, default `[]`): commands run in the PR worktree before the gate, only when gate reuse misses (#609). See the #609 amendment for the contract and env.
 - **`inherit_lock_fd`** (optional, boolean, default `false`): If `true`, pass the `merge.lock` fd
   to step child processes (for repos where real-app E2E needs to hold the lock across steps).
 - **`allow_unverified`** (optional, list of 40-hex SHAs): Shas of commits on the base branch that
@@ -517,8 +519,8 @@ Passing `--main-worktree` from shipit and the stacked-child validates is a separ
 - **Correctness rule (applies from the first merge, transition included).** Every run with `gate_reuse_full_record_seen: true` must end `reused`, or be refused by a guard whose reason explains it (`stale-base`, `dirty-tree`, `disabled`, `steps-unmappable`, `command-mismatch`, `tracked-state`, or a `digest-mismatch` where a human can name the input that changed). Any such run in the unexpected bucket (`error`, `digest-uncomputable`, `records-unsafe`, `tree-mismatch`, `record-unparseable`, `audit-write-failed`) means: set `gate_reuse_disabled: true` in `merge-queue.json` and open an issue to find the fault. The fix is a repair, not removal.
 - **Safety trigger.** If a merge whose result shows `gate_reuse: reused` is followed by a failing base verification of that merged commit, set the kill switch at once and open an issue.
 - **Opportunity rule: a removal schedule.** After the first 20 post-cutoff runs that carry a `gate_reuse` value, read `merge_queue status --since <transition cutoff>`. If fewer than 2 of those 20 had a full record for the tested tree, reuse has no hit source in this repo. Set the kill switch and open an issue to remove the queue-side reuse code, and quote any `minimum-record-only` count in that issue. This rule is expected to trip once `check_minimum` resolves in every checkout, because shipit and implement/fix then write only minimum records. Tripping it is a scheduled removal ("nothing to reuse here"), not evidence that reuse is broken, and it is an acceptable outcome. If opportunity is 2 or more and the correctness rule is clean, reuse stays.
-- **Rollback scope.** Rollback removes `gate_reuse.py`, the Phase 7 hunk, the config keys, the result and status fields, and this amendment (marked superseded). It does not revert the toolchain/lockfile digest in ADR-0013 Amendment 14, which is a separate change to the shared record cache and stands on its own. Reverting it would need its own amendment.
-- **Transition cutoff:** to be recorded when the per-worktree project.yaml copies are complete. Runs before the cutoff count for the correctness rule and the safety trigger, but not for the opportunity rule.
+- **Rollback scope.** Rollback removes `gate_reuse.py`, the Phase 7 hunk, the config keys (including `gate_setup`, see the #609 amendment), the result and status fields, and this amendment (marked superseded). It does not revert the toolchain/lockfile digest in ADR-0013 Amendment 14, which is a separate change to the shared record cache and stands on its own. Reverting it would need its own amendment.
+- **Transition cutoff:** the merge of PR #609 (the #609 amendment below). Runs before the cutoff count for the correctness rule and the safety trigger, but not for the opportunity rule. The 20-run opportunity count starts with the first run that carries a `gate_reuse` value after that merge.
 
 ## Follow-ups
 
@@ -605,5 +607,113 @@ count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` am
 resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.
 
 The per-repo check queue also has a convenience PreToolUse hook (`scripts/check-route-guard.py`) that routes raw heavy check commands through it for all sessions. It is not a guardrail and fails open; see ADR-0008 Amendment 2026-12-03 (#607).
+
+## Amendment (#609, 2026-12): gate_setup and reachable reuse
+
+**Status:** Accepted (2026-12, #609). Extends the #491 amendment above. It does not change the #491 guards, the
+correctness and opportunity rules, or the Decision 3 reasoning. It makes reuse reachable in JavaScript repos that
+install dependencies in the gate, and it adds `gate_setup`, a config key that runs dependency setup only on a miss.
+
+### gate_setup contract
+
+- **Config.** `gate_setup` is an optional list of non-empty strings (`MergeQueueConfig.gate_setup`, default `[]`).
+- **When it runs.** Only on a gate-reuse **Miss**, after the reuse decision and before the gate steps. A hit never runs it.
+- **Where and how.** Each command runs in the PR worktree, inside one check-queue slot (`gate_slot`, label
+  `merge-gate`, priority gate). The slot is held for the setup commands and for the gate steps together, so the
+  check queue is taken once per gate, not once per command.
+- **Timeout.** Each setup command uses `mutation_timeout_secs`, the same Phase 7 timeout as the gate steps.
+- **Failure.** A failing setup command kicks the PR back: `failing_step='setup-<i>'`, log at
+  `<state_dir>/logs/<pr>-setup-<i>.log`, reason `Setup setup-<i> failed`.
+- **Re-check after setup.** Phase 7 re-asserts HEAD and the clean tree after `gate_setup`. A moved HEAD kicks back
+  with `HEAD moved during gate_setup`. A dirty tree kicks back with `Tree became dirty during gate_setup (use a
+  frozen-lockfile install)`.
+- **Scratch.** `gate_setup` also runs in the scratch checkout after `scratch_setup`, in base verification. Its logs are
+  `base-verify-gate-setup-<i>.log`. If `gate_setup` is set and the main worktree does not resolve, scratch returns
+  `INFRA_ERROR`.
+- **Unchanged.** The #491 guards run in their existing order. The post-gate HEAD and tree re-checks, the reuse
+  `HEAD^{tree}` re-check, and the Phase 8 and Phase 9 checks are unchanged.
+
+### gate_setup environment
+
+`gate_setup_env(base_env, main_worktree)` adds two variables, and only for `gate_setup`:
+
+- `CLAUDE_HELPERS_DIR`: the directory containing `scripts/workflow`.
+- `MERGE_QUEUE_MAIN_WORKTREE`: the main worktree. It is removed when the main worktree is `None`.
+
+The gate steps do not receive these variables.
+
+### Deps guard (why)
+
+The Decision 3 note says a reuse hit "proves the same gate". That holds only if dependencies were installed for this
+manifest. Once install leaves the gate steps, a hit must prove that. The `deps` guard (`gate_reuse.py`, guard order
+after the expected-key guard and before the record lookup) therefore checks the deps stamp:
+
+- **`deps-not-covered`:** `find_lockfile` finds no lockfile or an ambiguous one, or the stamp's `lockfile_sha256` is
+  `none`. The stamp's manifest hash covers only JavaScript manifests and lockfiles. Other repos therefore miss with this
+  reason, and `init` and `status` warn about it. This is the reason non-JavaScript repos cannot hit yet.
+- **`deps-unstamped`:** `installed_state == {'stamp': 'absent'}`, or the stamp's `manifest_sha256` differs from
+  `deps.manifest_sha(worktree)`. The detail says to run `deps ensure`.
+
+`deps ensure` accepts the queue's scratch checkout. `deps._validated_worktree` accepts a worktree whose realpath equals
+`merge_queue_scratch_path(git common dir of the main worktree)`, which is the exact path only. Other paths outside the
+worktree parent keep the existing "outside the worktree parent" error. `merge_queue_scratch_path` computes the path
+as `Path.home()/.claude/merge-queue-scratch/<sha256(resolved common dir)[:16]>/scratch` and does not create it.
+`get_scratch_dir` uses that path and keeps its `mkdir(0o700)` of the scratch root.
+
+### Reuse diagnosis
+
+`diagnose_gate_step` returns `StepMatchProblem(reason, detail)` values and never raises. Reasons: `disabled`,
+`steps-unmappable`, `no-resolved-check`, `command-mismatch`, `tracked-state`, `timeout-skew`, `deps-not-covered`,
+`deps-unstamped`, `resolution-error`. `deps-unstamped` details contain the `GATE_SETUP_DEPS_ENSURE` command.
+`deps-not-covered` details do not mention `deps ensure`.
+
+- `queue_init` returns `warnings`. Its `steps_source` is `resolved:<source>` when the step came from
+  `resolve_check_detail`.
+- `merge_queue status` prints `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning:
+  <detail>` line per problem.
+- A miss writes `merge-queue: PR #<pr>: gate reuse miss (<reason>): <detail>; running gate` to stderr.
+- With `require-stamp`, `init`, `status` and `doctor` warn when a repo installs outside `deps.py`, because reuse can
+  never hit there.
+
+### Digest-uncomputable findings (#609 ticket)
+
+- The ticket's pointer to `merge_queue.py:2118` is stale. The sources are `merge_queue.py:1914`, which is the
+  main-worktree-unresolved cause, and `gate_reuse.py` guard 8, which emits `digest-uncomputable`.
+- The detail is now `expected full key could not be computed for this tree; cause: <cause>: <detail>`. Causes:
+  `no-tree`, `deps-stamp-unreadable`, `manifest-unreadable`, `python3-probe-failed`, `python3-probe-timeout`,
+  `node-probe-failed`, `node-probe-timeout`, `key-invalid`, `main-worktree-unresolved` (`merge_queue.py:1914`,
+  `main worktree could not be resolved; cause: main-worktree-unresolved`) and `tree-changed` (the tree was re-checked
+  and differs).
+- The 322 `digest-uncomputable` misses were **not reproduced** in this change. Guard 8 runs only after guards 1 to 7
+  pass, so each of those misses had a matching gate step. Their cause is still open.
+- **Tool-version memo fix.** `checks.py` memoises python3 and node version probes per process and worktree. Only
+  definitive answers are memoised. Errors, empty answers and timeouts are not, so a later call in the same process
+  re-probes.
+
+### Digest-mismatch causes
+
+A `digest-mismatch` has one of these causes. A human can name the input that changed:
+
+- **Explicit step `timeout_secs` differs from `checkTimeoutSecs`.** This is by design (#491 item 17): a pass under a
+  looser limit does not prove a pass under a stricter one. `init` and `status` warn.
+- **`SHIPIT_CHECK_TIMEOUT_SECS` or `validate --timeout` differs between the writing and the reading process.**
+- **`python3` or `node` on PATH differs** between the writing and the reading process.
+- **The deps stamp was written during or after `validate`.** The key then covers a different install.
+
+### Base-verify timeout sibling fix
+
+Base verification in scratch (`_verify_base_in_scratch`) runs `gate_setup` with the setup environment and uses the
+Phase 7 timeout. Before this, base verification used a timeout and environment different from the gate's.
+
+### Scope and residuals
+
+- **Config rule.** `gate_setup` changes the install step only. It does not change `steps`, the single-step rule, or
+  the timeout rule.
+- **Installs.** A `gate_setup` install must use a frozen lockfile and must not rewrite tracked files. The queue
+  detects a dirty tree and kicks back; it does not repair one.
+- **Older claude-helpers.** An installation without this change rejects `gate_setup` as an unknown key. Update every
+  machine before any config adds it.
+- **Follow-up.** Extending the deps stamp to non-JavaScript lockfiles, and treating "nothing to install" as proven, is
+  an extend-manifest follow-up. Its issue is not filed by this change. It is what makes reuse reachable in non-JavaScript repos.
 
 ## Amendment (#608 PR4, 2026-12-03): one merge line
