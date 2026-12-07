@@ -274,6 +274,43 @@ test("a stopped flow shows the stop, its resume command and the heal", async () 
   );
 });
 
+test("a stopped flow has a Resume button that sends resume, and a running flow has none", async () => {
+  current = detail({
+    status: "stopped",
+    stop: { cls: "conflict", reason: "check fails", resume_command: "x" },
+  });
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+  await waitFor(() => {
+    const post = fetchMock.mock.calls.find(
+      (c) => String(c[0]) === "/api/command",
+    );
+    if (!post) throw new Error("no command posted");
+    expect(JSON.parse(String((post[1] as RequestInit).body))).toEqual({
+      repo: "alpha",
+      kind: "resume",
+      payload: { issue: 7 },
+    });
+  });
+});
+
+test("a flow with no current stop offers no Resume", async () => {
+  current = detail({
+    stops: [
+      {
+        ts: "2026-12-04T11:11:00+00:00",
+        cls: "check",
+        reason: "old",
+        stage: "implement",
+      },
+    ],
+    stop: null,
+  });
+  show();
+  await screen.findByTestId("stop-row");
+  expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+});
+
 test("a done flow with a PR links the PR and derives the issue link", async () => {
   current = detail({
     stage: "done",

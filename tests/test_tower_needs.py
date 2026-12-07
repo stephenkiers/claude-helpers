@@ -233,6 +233,19 @@ h.test_result("top entries are the first entries items",
 h.test_result("without with_entries the result keeps only top and rest", set(run(
     {"alpha": snap("alpha", questions=[question("alpha", 1, 1)])})) == {"top", "rest"})
 
+# a stop past the top cut is never dropped: entries keeps every stop with its class, reason and evidence
+stop_item = dict(stop("alpha", 9), cls="check", reason="check failed twice", evidence="tail of the log")
+res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)],
+                                 stops=[stop_item, stop("alpha", 10), stop("alpha", 11)])})
+stops_out = [e for e in res["entries"] if e["kind"] == "stop"]
+h.test_result("every stop is in entries although top is capped at 3",
+              len(res["top"]) == 3 and all(e["kind"] == "question" for e in res["top"])
+              and sorted(e["issue"] for e in stops_out) == [9, 10, 11], str(res))
+h.test_result("a stop entry past the cut keeps its flow, class, reason and evidence",
+              any(e["issue"] == 9 and e["flow"] == "9-x-abc" and e["cls"] == "check"
+                  and e["reason"] == "check failed twice" and e["evidence"] == "tail of the log"
+                  for e in stops_out), str(stops_out))
+
 # hidden repos stay filtered out of entries
 res = needs.queue({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
                    "beta": snap("beta", questions=[question("beta", 2, 1)])},
