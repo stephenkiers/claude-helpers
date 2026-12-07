@@ -10,6 +10,7 @@ a card is open, and resume the worker with `resume_worker`. After the answers ar
 `check_unit` to run the check for the finished unit.
 """
 
+import re
 import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
@@ -29,8 +30,9 @@ READ_TOOLS: Tuple[str, ...] = ("Read", "Grep", "Glob")
 def protected_paths(ctx: Ctx) -> List[str]:
     """
     The repo's protected paths plus the spec tests recorded by the spec_tests stage, less any spec test
-    the human released for the fix unit now running (`data.fix_progress.released`, set and cleared by
-    the fix stage). A path from the repo's flow.yaml is never released.
+    the human released for the unit or the stage attempt now running (`data.fix_progress.released`, set
+    and cleared by the fix stage and by a `resume --release` attempt). A path from the repo's flow.yaml is
+    never released.
     """
     out: List[str] = list(ctx.cfg.protected_paths)
     released = set(released_paths(ctx.flow))
@@ -46,11 +48,42 @@ def released_paths(flow: FlowDir) -> List[str]:
     return [str(x) for x in (flow.data("fix_progress").get("released") or [])]
 
 
-def set_released(flow: FlowDir, paths: Sequence[str]) -> None:
-    """Record the released spec test files (an empty list ends the release). The fix stage is the only writer."""
+def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix") -> None:
+    """
+    Record the released spec test files (an empty list ends the release). Two writers: the fix stage
+    (owner "fix", the default, which persists across a park) and a `resume --release` attempt (owner
+    "resume", which lasts one stage attempt). The owner is stored as `fix_progress.released_by`.
+
+    A resume-owned release that ends (`set_released(flow, [], owner="resume")`) removes the keys the
+    resume path added, and the whole `fix_progress` record when nothing else is left in it, so the fix
+    stage's fresh start is not skipped. A fix-owned release is never cleared by this path.
+    """
     progress = dict(flow.data("fix_progress"))
+    if not paths and owner == "resume":
+        if progress.get("released_by") != "resume":
+            return
+        progress.pop("released", None)
+        progress.pop("released_by", None)
+        # An empty record reads as "no fix progress": the fix stage then starts fresh.
+        flow.set_data("fix_progress", progress)
+        return
     progress["released"] = [str(p) for p in paths]
+    progress["released_by"] = owner
     flow.set_data("fix_progress", progress)
+
+
+def allowed_with_released(ctx: Ctx, allowed: Sequence[str]) -> List[str]:
+    """
+    The files a write call may edit: `allowed` plus the released spec test files, so a released spec file
+    is not reverted as out of bounds. An empty `allowed` (a unit with no file limit) stays empty.
+    """
+    out = [str(f) for f in allowed]
+    if not out:
+        return out
+    for path in released_paths(ctx.flow):
+        if path not in out:
+            out.append(path)
+    return out
 
 
 def list_text(items: Sequence[Any], empty: str = "(none)") -> str:
@@ -78,7 +111,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
     model with the trimmed failure; round 2 is the same on the next model up. Both edit only `allowed`
     and never protected paths, and are committed by heal.write_call.
     """
-    allowed_list = list(allowed)
+    allowed_list = allowed_with_released(ctx, allowed)
 
     def fix(run: CheckRun, rnd: int) -> None:
         base = config.model_for("fixer", ctx.cfg.models)
@@ -122,7 +155,80 @@ def check_unit_or_blocked(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail:
                                  use_fixer=use_fixer)
     if blocked is not None:
         run = heal.check(ctx, "fast", fixer=None, raise_on_fail=False)
+        # The red run the stop is about: its full output (for the log) and its trimmed text (for the files).
+        setattr(blocked, "check_output", run.output_path)
+        setattr(blocked, "check_text", run.trimmed)
     return cast(CheckRun, run), blocked
+
+
+def blocked_files(what: str, check_text: str, spec_files: Sequence[str], cfg_protected: Sequence[str]) -> List[str]:
+    """
+    The spec test files a blocked fixer is stuck on (D10): the entries of `spec_files`, in their order, that
+    `what` or the red check text names, by full path or by basename when the basename is unique among
+    `spec_files`. A file matching a flow.yaml protected pattern is never listed. Pure: no model, no git.
+    """
+    files = [str(f) for f in spec_files]
+    text = "%s\n%s" % (what or "", check_text or "")
+    out: List[str] = []
+    for path in files:
+        if path in out or gitops.match_any(path, cfg_protected):
+            continue
+        base = PurePosixPath(path).name
+        names = [path]
+        if base and sum(1 for f in files if PurePosixPath(f).name == base) == 1:
+            names.append(base)
+        for name in names:
+            if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", text):
+                out.append(path)
+                break
+    return out
+
+
+def blocked_record(ctx: Ctx, stop: "heal.Blocked") -> Dict[str, Any]:
+    """
+    The `blocked` block a stop records (D8, D10): `needs`, `what`, `said` and the derived `files`. When the
+    red check that ended the fixing sits in the flow's `checks/` directory it is named by `log` (the
+    basename, for the lazy log route); any other red output is kept as the last 4000 characters in
+    `log_tail`. A worker-level block with no red check sets neither.
+    """
+    check_output = str(getattr(stop, "check_output", "") or "")
+    check_text = str(getattr(stop, "check_text", "") or "")
+    what = str(getattr(stop, "what", "") or "")
+    record: Dict[str, Any] = {
+        "needs": str(getattr(stop, "needs", "") or "human"),
+        "what": what,
+        "said": str(getattr(stop, "worker_reason", "") or ""),
+        "files": blocked_files(what, check_text, [str(f) for f in ctx.flow.get("protected") or []],
+                               ctx.cfg.protected_paths),
+    }
+    if check_output:
+        if Path(check_output).parent == Path(ctx.flow.path) / "checks":
+            record["log"] = Path(check_output).name
+        elif check_text:
+            record["log_tail"] = check_text[-4000:]
+    return record
+
+
+def release_refusal(ctx: Ctx, paths: Sequence[str], recorded: Sequence[str]) -> Optional[str]:
+    """
+    Why a `resume --release` request is refused, or None when every path may be released (D14). The paths
+    are checked in order and the whole request is refused on the first failure: a relative path in the
+    worktree, not protected by flow.yaml, one of the flow's spec test files, and one of the files the stop
+    recorded as blocked.
+    """
+    spec = [str(f) for f in ctx.flow.get("protected") or []]
+    for raw in paths:
+        path = str(raw) if isinstance(raw, str) else ""
+        if (not path or path.startswith("/") or PurePosixPath(path).is_absolute()
+                or ".." in PurePosixPath(path).parts or "\0" in path or "\n" in path):
+            return "resume refused: %s is not a relative path in the worktree" % raw
+        if gitops.match_any(path, ctx.cfg.protected_paths):
+            return "resume refused: %s is protected by flow.yaml and is never released" % path
+        if path not in spec:
+            return "resume refused: %s is not one of this flow's spec test files" % path
+        if path not in [str(f) for f in recorded]:
+            return "resume refused: %s is not one of the files this stop is blocked on" % path
+    return None
 
 
 def tests_command_hint(files: Sequence[str], repo_root: Path) -> List[str]:
@@ -279,7 +385,7 @@ def run_unit_checked(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, mes
     files = [str(f) for f in unit["files"]]
     spec = worker_spec(ctx, role, prompt, "unit-%s" % unit.get("id"), resume_session=resume_session)
     unit_start = gitops.head_sha(ctx.worktree)
-    result = heal.write_call(ctx, spec, files, protected_paths(ctx), message,
+    result = heal.write_call(ctx, spec, allowed_with_released(ctx, files), protected_paths(ctx), message,
                              done_when=lambda: unit_files_touched(ctx, files, unit_start))
     if needs_answers(result) or not check:
         return result, None
@@ -332,7 +438,8 @@ def resume_worker(ctx: Ctx, role: str, session_id: Optional[str], original_promp
     body = prompts.render("work_answers", answers=answers_text, directions=voice.directions_text(ctx.flow))
     prompt = body if session_id else original_prompt + "\n\n" + body
     spec = worker_spec(ctx, role, prompt, label, resume_session=session_id)
-    return heal.write_call(ctx, spec, list(allowed), protected_paths(ctx), message, done_when=done_when)
+    return heal.write_call(ctx, spec, allowed_with_released(ctx, list(allowed)), protected_paths(ctx), message,
+                           done_when=done_when)
 
 
 def read_text(path: str, fallback: str = "") -> str:
