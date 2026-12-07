@@ -272,7 +272,10 @@ export function CommitResume(props: {
           >
             Commit, release and resume
           </button>
-          <p className="text-xs text-slate-600" data-testid="stop-release-files">
+          <p
+            className="text-xs text-slate-600"
+            data-testid="stop-release-files"
+          >
             Releases for one attempt: {releaseFiles.join(", ")}
           </p>
         </div>
