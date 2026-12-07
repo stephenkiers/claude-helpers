@@ -304,6 +304,7 @@ class Event:
     # stage_failed: the blocked record the stage raised with (None when there is none).
     blocked: Optional[Dict[str, Any]] = None
     # resume: release the blocked spec files for one stage attempt; release_paths narrows the set.
+    commit: bool = False  # resume: commit what is uncommitted in the worktree first
     release: bool = False
     release_paths: Tuple[str, ...] = ()
 

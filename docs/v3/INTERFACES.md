@@ -144,7 +144,17 @@ and cleared when that attempt ends. A leftover `resume`-owned release is swept a
 `cli.py` `resume <repo> <issue> [--release] [--path=P]...` (`--path` needs `--release`) runs `resume_refusal` before
 the kick and before any detached driver starts. A refusal prints to stderr and exits 1. The detached `drive`
 subcommand forwards both flags, and the engine re-checks under the lock. Tower runs `resume --release --detach`
-through `flow3cli.Gateway.release_resume`, which never passes `--path`.
+through `flow3cli.Gateway.release_resume`, which never passes `--path`. Tower's **Commit, release and resume**
+runs `resume --commit --release --detach` through `flow3cli.Gateway.commit_release_resume` (kind
+`commit_release_resume`), offered only where a release is offered.
+
+Current resume behaviour: a resume on a dirty worktree is refused until `--commit` is given. A dirty worktree
+between steps stops and asks; it is never reverted. A spec-file release ends at that dirty stop, so `--release`
+must be given again, and it is accepted on that stop only where the stop is an implement-stage "other file"
+stop, the same rule as any release. A `--commit` that creates a commit at the merge stage re-runs
+ship and returns to the merge gate. A spec test whose author call stopped is re-authored on resume. Protected
+files in the dirty list are marked (`dirty_protected`, from `record.protected_dirty`), never blocked. Tower's
+flow detail and needs view carry that list.
 
 Feeds `event` to `driver.step`, saves the state, performs the action, and loops while the action is
 `run_stage`. Returns the action that ended the loop. A `FlowStop` from a stage becomes a
