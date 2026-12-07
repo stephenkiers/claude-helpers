@@ -210,8 +210,9 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             record.journal(flow, notice)
             print(notice, file=sys.stderr)
         if event.release:
-            pending_release = tuple(str(p) for p in event.release_paths) or tuple(
-                _blocked_files(flow.flow_state().stop.blocked))
+            stop_now = flow.flow_state().stop
+            pending_release = tuple(str(p) for p in event.release_paths) or (
+                tuple(_blocked_files(stop_now.blocked)) if stop_now is not None else ())
     _sweep_leftover_release(flow)
     attempt_released: Tuple[str, ...] = ()
     while True:

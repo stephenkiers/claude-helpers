@@ -184,7 +184,7 @@ def blocked_files(what: str, check_text: str, spec_files: Sequence[str], cfg_pro
     return out
 
 
-def blocked_record(ctx: Ctx, stop: "heal.Blocked") -> Dict[str, Any]:
+def blocked_record(ctx: Ctx, stop: Any) -> Dict[str, Any]:
     """
     The `blocked` block a stop records (D8, D10): `needs`, `what`, `said` and the derived `files`. When the
     red check that ended the fixing sits in the flow's `checks/` directory it is named by `log` (the

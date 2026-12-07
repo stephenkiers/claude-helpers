@@ -648,7 +648,7 @@ class _Stage:
         uid = str(unit["id"])
         base = config.model_for("fixer", ctx.cfg.models)
         task = "%s\n\nCheck output (trimmed):\n%s" % (lead, failure or "(none)")
-        allowed = self._fix_files(unit, final=True)
+        allowed = work.allowed_with_released(ctx, self._fix_files(unit, final=True))
         protected = work.protected_paths(ctx)
         fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
