@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import re
 import subprocess
@@ -25,6 +26,7 @@ LAYOUT_VERSION = 1
 MODES = ('include', 'principles-only', 'exclude')
 
 _GIT_TIMEOUT_S = 60
+GH_TIMEOUT_S = 20
 _LOCK_TIMEOUT_S = 30.0
 _LOCK_POLL_S = 0.1
 _KEY_RE = re.compile(r'[A-Za-z0-9._-]+')
@@ -560,3 +562,109 @@ def check_report(prefs: Optional[Path] = None) -> Tuple[List[str], bool]:
         if st.state != 'ok'
     ]
     return lines, bool(lines)
+
+
+# ---------------------------------------------------------------- visibility
+
+def push_url(root: Path, remote: str = 'origin') -> Optional[str]:
+    """The URL a push to remote would use (pushurl and insteadOf applied), or None."""
+    result = _git(Path(root), ['remote', 'get-url', '--push', remote])
+    if result.returncode != 0:
+        return None
+    url = result.stdout.strip()
+    return url or None
+
+
+_GITHUB_PATTERNS = (
+    re.compile(r'^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'),
+    re.compile(r'^git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'),
+    re.compile(r'^ssh://git@github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'),
+)
+
+
+def parse_github(url: str) -> Optional[Tuple[str, str]]:
+    """Return (owner, name) for a GitHub remote URL, or None for anything else."""
+    text = url.strip().rstrip('/')
+    if text.endswith('.git'):
+        text = text[:-len('.git')]
+    for pattern in _GITHUB_PATTERNS:
+        match = pattern.fullmatch(text)
+        if match:
+            owner, name = match.group(1), match.group(2)
+            if owner in ('.', '..') or name in ('.', '..'):
+                return None
+            return owner, name
+    return None
+
+
+def remote_visibility(root: Path, remote: str = 'origin') -> Tuple[str, Optional[str], str]:
+    """Return (state, url, reason); state is 'private', 'public', 'unknown' or 'none'."""
+    url = push_url(root, remote)
+    if url is None:
+        return 'none', None, f"no remote '{remote}'"
+    parsed = parse_github(url)
+    if parsed is None:
+        return 'unknown', url, 'not a GitHub remote (push it by hand)'
+    owner, name = parsed
+    try:
+        result = subprocess.run(
+            ['gh', 'repo', 'view', f'{owner}/{name}', '--json', 'visibility'],
+            capture_output=True, text=True, timeout=GH_TIMEOUT_S, check=False,
+        )
+    except FileNotFoundError:
+        return 'unknown', url, 'gh is not installed'
+    except subprocess.TimeoutExpired:
+        return 'unknown', url, f'gh timed out after {GH_TIMEOUT_S}s'
+    except OSError as exc:
+        return 'unknown', url, f'cannot run gh: {exc}'
+    if result.returncode != 0:
+        first = (result.stderr or '').strip().splitlines()
+        detail = first[0] if first else f'exit {result.returncode}'
+        return 'unknown', url, f'gh failed: {detail}'
+    try:
+        data = json.loads(result.stdout)
+        visibility = data.get('visibility') if isinstance(data, dict) else None
+    except (ValueError, TypeError):
+        return 'unknown', url, 'gh returned unparsable output'
+    if visibility == 'PRIVATE':
+        return 'private', url, 'private on GitHub'
+    if visibility == 'PUBLIC':
+        return 'public', url, 'public on GitHub'
+    return 'unknown', url, f'visibility is {visibility!r}, not PRIVATE'
+
+
+def push(root: Path, remote: str = 'origin') -> str:
+    """Push the profile to remote, only when gh confirms that remote is PRIVATE."""
+    root = validate_root(root)
+    head = _git(root, ['symbolic-ref', '--short', 'HEAD'])
+    if head.returncode != 0 or not head.stdout.strip():
+        raise ProfileError(f'cannot read the current branch in {root} (detached HEAD?)')
+    branch = head.stdout.strip()
+
+    state, url, reason = remote_visibility(root, remote)
+    if state == 'none':
+        raise ProfileRefused(
+            f"refusing to push: the profile repo has no remote '{remote}' "
+            '(local-only profiles are fine; nothing was pushed)'
+        )
+    if state == 'public':
+        raise ProfileRefused(
+            f'refusing to push: {url} is public. Make it private, then push again.'
+        )
+    if state != 'private':
+        raise ProfileRefused(f'refusing to push: cannot confirm {url} is private ({reason})')
+
+    ahead = _git(root, ['rev-list', '--count', f'{remote}/{branch}..HEAD'])
+    ahead_text = ahead.stdout.strip() if ahead.returncode == 0 and ahead.stdout.strip() else 'all'
+    print(f'pushing to {url} (private): {ahead_text} commit(s) ahead')
+
+    try:
+        result = subprocess.run(
+            ['git', '-C', str(root), 'push', url, f'HEAD:refs/heads/{branch}'],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError as exc:
+        raise ProfileError(f'git push failed in {root}: {exc}') from exc
+    if result.returncode != 0:
+        raise ProfileError(f'git push failed in {root}: {result.stderr.strip()}')
+    return url
