@@ -243,4 +243,34 @@ text = json.dumps(queued)
 h.test_result("Needs you keeps a stop's blocked, worktree and dirty fields",
               '"blocked"' in text and '"worktree": "/w"' in text and '"dirty": ["%s"]' % SPEC in text, text[:600])
 
+# -- commit_release_resume at implement stage (Tower button) ------------------------------------------
+gateway = flow3cli.Gateway(dry_run=True)
+argv = gateway.commit_release_resume("alpha", 7)["argv"]
+h.test_result("tower's commit_release_resume runs `resume --commit --release --detach`",
+              argv[-6:] == ["resume", "alpha", "7", "--commit", "--release", "--detach"], str(argv))
+
+# -- protected file marking in stop screen (F9) -------------------------------------------------------
+clone, flow = box("protected")
+flow.set("protected", [SPEC, "src/keep.py"])
+engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
+# Dirty with one protected and one unprotected file
+(clone / SPEC).write_text("protected edit\n")
+(clone / "src" / "unprotected.py").write_text("u = 1\n")
+screen = record.stop_screen(flow)
+h.test_result("stop screen marks protected dirty files with (protected) suffix",
+              SPEC + " (protected)" in screen and "src/unprotected.py" in screen
+              and "src/unprotected.py (protected)" not in screen, screen)
+
+# -- --commit commits hand fixes (F10 edge case) -------------------------------------------------------
+clone, flow = box("verify-clean")
+log0 = script([{"write_files": {SPEC: "model\n"}, "output": DONE}])
+engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
+(clone / SPEC).write_text(HAND)
+# Resume with --commit should verify the tree is clean after committing
+rc, err = run_cli(["resume", "verify-clean", "1", "--commit"])
+h.test_result("--commit on hand-fixed file commits and succeeds",
+              rc == 0, "rc=%s err=%r" % (rc, err))
+h.test_result("the hand fix is committed",
+              sh(["git", "show", "HEAD:" + SPEC], clone) == HAND.strip(), str(sh(["git", "show", "HEAD:" + SPEC], clone)))
+
 h.summarize_and_exit()

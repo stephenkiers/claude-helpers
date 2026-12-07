@@ -370,6 +370,35 @@ h.test_result("a resumed author that hits its cap with the file written confirms
               res.kind == "done" and len(b.launches()) == 3 and "ran out of turns" in b.launches()[2]["prompt"],
               str([x["prompt"][-120:] for x in b.launches()]))
 
+# -- api_error resume test: half-written spec test is committed, full re-run on resume ----
+# When spec-test authoring is interrupted by an api_error, the half-written spec test should be
+# committed as salvage work. On resume, the full author call must be re-run (not resumed from the
+# half-written state) to produce the finished spec.
+b = Box("s-api-error", plan=PLAN)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": "# half written\n"}, "mode": "api_error"},
+          {"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+# First run causes api_error (may stop or retry internally)
+try:
+    res = spec_tests.run(b.ctx)
+    res_kind = res.kind
+except FlowStop as stop:
+    res_kind = "stopped"
+h.test_result("an api_error on the author call causes a stop",
+              res_kind == "stopped", "res: %s" % (res_kind,))
+h.test_result("salvage commits the half-written test to the branch",
+              "half written" in (b.read("tests/test_a.py") or ""), str(b.read("tests/test_a.py")))
+# Resume re-runs the full author call (not resumed from half-written state)
+launches_before = len(b.launches())
+res = spec_tests.run(b.ctx)
+h.test_result("resume after api_error succeeds",
+              res.kind == "done", "res: %s" % (res,))
+launches_after = len(b.launches())
+h.test_result("resume makes a fresh author call (not resumed session)",
+              launches_after > launches_before and b.launches()[-1].get("resume") is None,
+              "launches %d->%d, last: %s" % (launches_before, launches_after, b.launches()[-1].get("resume")))
+h.test_result("the full test body is written (from successful call, not half-written api_error attempt)",
+              b.read("tests/test_a.py") == TEST_BODY, str(b.read("tests/test_a.py")))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
