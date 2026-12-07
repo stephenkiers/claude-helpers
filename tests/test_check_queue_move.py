@@ -212,11 +212,17 @@ t = threading.Thread(target=mover)
 t.start()
 (state_dir / fname(1)).unlink()
 granted_order = []
-for _ in range(4):
+waits = 0
+while len(granted_order) < 4 and waits < 1000:
     head = cq.next_to_grant(cq._read_tickets(state_dir), 1)
     if head is None:
         break
     res = cq._grant_self(state_dir, head, 1, False)
+    if res != "granted":
+        # A move reordered the line between picking the head and granting it, so the ticket was
+        # correctly told to wait; it is not granted, so pick the head again.
+        waits += 1
+        continue
     granted_order.append((head, res))
     (state_dir / head).unlink()
 stop.set()
