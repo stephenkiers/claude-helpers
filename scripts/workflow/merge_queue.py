@@ -2474,21 +2474,31 @@ def _scratch_step_env(config: MergeQueueConfig) -> Dict[str, str]:
     return env
 
 
-def _verify_base_in_scratch(base_sha: str, config: MergeQueueConfig, lock_fd_to_inherit: Optional[int] = None) -> VerifyBaseOutcome:
+def _verify_base_in_scratch(
+    base_sha: str,
+    config: MergeQueueConfig,
+    lock_fd_to_inherit: Optional[int] = None,
+    main_worktree: Optional[Path] = None,
+) -> VerifyBaseOutcome:
     """
     Verify the base by running the main gate in a scratch worktree.
 
-    Creates or reuses a scratch worktree, checks out base_sha, runs setup commands,
-    and runs all gate steps.
+    Creates or reuses a scratch worktree, checks out base_sha, then runs scratch_setup, gate_setup and
+    all gate steps inside one check-queue slot. gate_setup and the steps get the same timeout Phase 7 gives.
+
+    main_worktree defaults to the main worktree of the process cwd when not passed.
 
     Returns:
     - VERIFIED: base verified (all gates passed)
     - GATE_FAILED: base failed gate (gate step or setup failed)
-    - INFRA_ERROR: infrastructure error (worktree creation, clone, etc. failed)
+    - INFRA_ERROR: infrastructure error (worktree creation, clone, etc. failed, or gate_setup is
+      configured and the main worktree cannot be resolved)
     """
     state_dir = ensure_state_dir()
     scratch_dir = get_scratch_dir()
     step_env = _scratch_step_env(config)
+    if main_worktree is None:
+        main_worktree = _main_worktree_of(Path.cwd())
 
     try:
         # Create or update scratch worktree
@@ -2535,24 +2545,40 @@ def _verify_base_in_scratch(base_sha: str, config: MergeQueueConfig, lock_fd_to_
                 # Infrastructure error (git operations failed)
                 return VerifyBaseOutcome.INFRA_ERROR
 
-        # Run setup commands
-        for setup_cmd in config.scratch_setup:
-            log_path = state_dir / "logs" / "setup.log"
-            # M9: Thread lock_fd_to_inherit through to run_step
-            outcome = run_step(setup_cmd, scratch_dir, log_path, timeout_secs=config.mutation_timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=step_env)
-            if not outcome.success:
-                # Setup failed; this is a gate failure, not infra error
-                return VerifyBaseOutcome.GATE_FAILED
+        # scratch_setup, gate_setup and the gate steps share one check-queue slot, so the gate takes a single turn.
+        with gate_slot(scratch_dir) as held:
+            run_env = {**step_env, **held}
 
-        # Run gate steps
-        for i, step in enumerate(config.steps):
-            log_path = state_dir / "logs" / f"base-verify-step-{i}.log"
-            timeout_secs = step.timeout_secs if step.timeout_secs is not None else config.mutation_timeout_secs
-            # M9: Thread lock_fd_to_inherit through to run_step
-            outcome = run_gate_step(step.cmd, scratch_dir, log_path, timeout_secs=timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=step_env)
-            if not outcome.success:
-                # Gate step failed; this is a gate failure, not infra error
-                return VerifyBaseOutcome.GATE_FAILED
+            # Run setup commands
+            for setup_cmd in config.scratch_setup:
+                log_path = state_dir / "logs" / "setup.log"
+                # M9: Thread lock_fd_to_inherit through to run_step
+                outcome = run_step(setup_cmd, scratch_dir, log_path, timeout_secs=config.mutation_timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=run_env)
+                if not outcome.success:
+                    # Setup failed; this is a gate failure, not infra error
+                    return VerifyBaseOutcome.GATE_FAILED
+
+            # Run gate_setup commands (same env as Phase 7, scratch step env underneath)
+            if config.gate_setup and main_worktree is None:
+                return VerifyBaseOutcome.INFRA_ERROR
+            for i, setup_cmd in enumerate(config.gate_setup):
+                log_path = state_dir / "logs" / f"base-verify-gate-setup-{i}.log"
+                outcome = run_step(setup_cmd, scratch_dir, log_path, timeout_secs=config.mutation_timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=gate_setup_env(run_env, main_worktree))
+                if not outcome.success:
+                    return VerifyBaseOutcome.GATE_FAILED
+
+            # Run gate steps, each with the same timeout Phase 7 gives it
+            for i, step in enumerate(config.steps):
+                log_path = state_dir / "logs" / f"base-verify-step-{i}.log"
+                try:
+                    timeout_secs = effective_gate_timeout(config, step, scratch_dir, main_worktree)
+                except Exception:
+                    timeout_secs = step.timeout_secs if step.timeout_secs is not None else config.mutation_timeout_secs
+                # M9: Thread lock_fd_to_inherit through to run_step
+                outcome = run_step(step.cmd, scratch_dir, log_path, timeout_secs=timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=run_env)
+                if not outcome.success:
+                    # Gate step failed; this is a gate failure, not infra error
+                    return VerifyBaseOutcome.GATE_FAILED
 
         return VerifyBaseOutcome.VERIFIED
 
