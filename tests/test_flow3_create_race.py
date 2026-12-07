@@ -143,7 +143,7 @@ def t6_held_lock_times_out():
     fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        with mock.patch.object(state, "CREATE_LOCK_WAIT_SECS", 0.2, create=True):
+        with mock.patch.object(state, "CREATE_LOCK_WAIT_SECS", 0.2):
             result = run_together([(601, "Title A")])[0]
             assert isinstance(result, RuntimeError), repr(result)
             assert "another flow3 start for issue 601 is in progress" in str(result), str(result)
