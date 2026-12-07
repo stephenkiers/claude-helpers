@@ -3026,26 +3026,37 @@ python3 "$HOME/.claude/scripts/optimistic-check.py" accept --scratch "<SCRATCH_P
 Accept always exits `0` and prints JSON with `verdict`, `reason`, `install_secs` and `check_secs`. Keep that JSON for the
 Final summary's Final check line.
 
-- **`running`:** record the wait mark once, then wait for the run in bounded slices, checking its state after each
-  slice. The overall deadline is the resolver's `timeout_secs` plus 300 seconds, computed as a literal (`<timeout_secs + 300>`).
-  Each slice is at most 60 seconds long and starts from a fresh `--since`, so every slice gets its own 60-second window.
-  The mark keeps the phase open; the overall deadline is checked by you against the mark's epoch, not by wait.
-  Issue each wait's Bash call with `timeout: 600000` (milliseconds), with the same `WAIT_STATE` as step 2:
+- **`running`:** wait for the run with wait-files, which enforces the overall deadline itself. The overall deadline is
+  the resolver's `timeout_secs` plus 300 seconds, written as a literal (`<timeout_secs + 300>`). Issue each Bash call with
+  `timeout: 600000` (milliseconds), with the same `WAIT_STATE` as step 2.
+
+  **Block A (run once):** record the mark and keep its epoch. `--force` re-anchors the phase on every entry, so a retry
+  or resume in the same state directory is not refused.
   ```bash
   if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
-  python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE"
+  python3 "$HOME/.claude/scripts/wait-files.py" mark --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE" --force
+  ```
+
+  **Block B (repeat):** one 300-second slice per call. The wait anchors on the mark, so it takes no `--since`. Do not
+  use short slices and do not write your own poll loop.
+  ```bash
+  if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
   python3 "$HOME/.claude/scripts/wait-files.py" wait --phase "<STEP>:optimistic" --state-dir "$WAIT_STATE" \
-    --deadline 60 --since "$(date +%s)" --exists "optimistic=<SCRATCH_PATH>/optimistic/result.json"
+    --exists "optimistic=<SCRATCH_PATH>/optimistic/result.json" --deadline <timeout_secs + 300> --timeout 300
   python3 "$HOME/.claude/scripts/optimistic-check.py" status --scratch "<SCRATCH_PATH>"
   ```
-  Each wait slice exits `0` (result file present), `4` (this slice's 60 seconds ran out) or `3` or `2` (not yet present
-  or a usage hiccup). None of these is an error: whatever the exit code, run the `status` line next and decide from its
-  output. Repeat the wait and status slice until one of these holds:
-  - `status` prints `passed` or `failed`: the result is written. Run accept again and branch on its verdict.
-  - `status` prints `dead-without-result`, `killed` or `none`: the run will never write a result. Stop waiting right
-    away and take the `no-record` branch below now, without a second accept.
-  - the elapsed time since the mark (now minus the epoch the mark printed) reaches `<timeout_secs + 300>`: the deadline.
-    Run accept once more; a `running` verdict counts as the deadline and takes the `no-record` branch.
+  Branch on the wait's exit code:
+  - `0` (result file present): run accept again and branch on its verdict. Its JSON is the Final summary's Final check line.
+  - `3` (this slice's 300 seconds ended, the run is not finished): read the `status` line. If it prints `running`, repeat
+    Block B. If it prints `dead-without-result`, `killed` or `none`, the run will never write a result: take the
+    `no-record` branch now, without a second accept, and use the reason `ran normally (optimistic: <status state>)`.
+    If it prints `passed` or `failed`, run accept again and branch on its verdict.
+  - `4` (the overall deadline ran out): take the `no-record` branch now, without a second accept, and use the reason
+    `ran normally (optimistic: deadline)`.
+  - `2` (usage error): stop waiting and take the `no-record` branch now, without a second accept, and use the reason
+    `ran normally (optimistic: <status state>)`, with the state from `status`.
+
+  Do not reuse the first accept's `live` reason for any of these ends.
 - **`accepted`:** accept has written `<SCRATCH_PATH>/check-exit`, `check-sha.txt` and `full-check.json` (cache:
   `"optimistic"`). Run cancel to remove the pinned worktree, ignoring its output, then go straight to step 3 and the
   outcome mapping, which read those three files. Step 2 is skipped for this run. The optimistic result never writes
@@ -3054,7 +3065,7 @@ Final summary's Final check line.
   ```bash
   python3 "$HOME/.claude/scripts/optimistic-check.py" cancel --scratch "<SCRATCH_PATH>" >/dev/null 2>&1 || true
   ```
-- **`no-record`, or the wait reached its deadline:** run cancel. If cancel exits `1`, the run is not confirmed
+- **`no-record`, or the wait ended without a result (see the `running` branch for the reason to record):** run cancel. If cancel exits `1`, the run is not confirmed
   stopped: hard stop, FAILED, Reason `check-not-run: optimistic run not confirmed stopped`, `FAILURE_CLASS: check_not_run`,
   `CHECK_EXIT: none`, recorded as in "Recording a hard stop". Otherwise continue with step 2 as today.
   Skip this command if no scratch path exists yet.
@@ -3479,7 +3490,8 @@ TIMING (agent compute per round — self-measured; excludes idle between turns)
 
 The **Final check** line comes from accept's JSON. It reads `reused optimistic run (install <install_secs>s, check <check_secs>s)`
 when the verdict is `accepted`. Otherwise it reads `ran normally (optimistic: <reason>)`, where the reason is accept's
-`reason`, or the start's `not-started: <reason>` when accept was never called, or `skipped: mechanical` / `skipped: round 4 not run`
+`reason`, or, when the wait loop ended the run without a second accept, the reason the wait loop recorded (`<status state>` for
+`dead-without-result`, `killed` or `none`, or `deadline` when wait-files exits 4), or the start's `not-started: <reason>` when accept was never called, or `skipped: mechanical` / `skipped: round 4 not run`
 when no run was started. These timings feed the post-merge benchmark (AC10).
 
 Then a one-line **timing read** naming the long pole (e.g. "Round 1 dominated at 6:12 of 9:40 total
