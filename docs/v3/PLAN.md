@@ -407,7 +407,7 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    (`synthesis-panel`) takes the replies and returns the updated views. The round runs at most once per
    question id and content (text plus option ids) on every synthesis batch. A question whose text or options
    change counts as a new question and may get one new round. It never runs on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
-   (`MAX_EXPERTS * MAX_QUESTION_ROUNDS`). Results are saved by question id and reused on re-entry, so a
+   (`(MAX_EXPERTS + 2) * MAX_QUESTION_ROUNDS`; decision 61). Results are saved by question id and reused on re-entry, so a
    resumed stage does not spend the calls again. Agreement settles nothing by itself; see decision 63. This follows the
    blind-first, two-pass pattern of `docs/adr/0002-blind-first-two-pass-review.md`: independent views first,
    then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
