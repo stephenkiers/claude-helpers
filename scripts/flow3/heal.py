@@ -153,8 +153,16 @@ def _read_tail(run: CheckRun) -> str:
     return _read_last(run, _DEP_READ_CAP)
 
 
+# A suite runner's own roll-up. Lines above it are the suites' output, which may hold a self-test's
+# failure lines (a test of the runner prints cross-marked lines on purpose); the roll-up names the real reds.
+_SUMMARY_MARKER = "AGGREGATE SUMMARY"
+
+
 def _failing_tests(output: str) -> List[str]:
     names: List[str] = []
+    head, marker, tail = output.rpartition(_SUMMARY_MARKER)
+    if marker and "Suites failed:" in tail:
+        output = tail
     for line in output.splitlines():
         for pattern in _FAILED_TEST_LINES:
             match = pattern.match(line)
@@ -887,7 +895,8 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     if new_run.ok:
         return new_run, True
     tried.append("re-ran the check after the install")
-    if classify_check(new_run, None).cls == "environment":
+    # A red that names failing tests is a test red, even when its output mentions a missing tool: the install worked.
+    if classify_check(new_run, None).cls == "environment" and not _failing_tests(_read_output(new_run)):
         raise _stop_check(ctx, "environment", new_run, "the check still fails the same way after install", tried)
     return new_run, True
 

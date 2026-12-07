@@ -747,6 +747,23 @@ def _merge_line_notes(repo_root: Path) -> List[str]:
         return []
 
 
+# Test-file kinds a repo may mix; one `check.tests` command cannot run more than one of them.
+_TEST_KINDS = (
+    ("Python", re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$")),
+    ("JavaScript/TypeScript", re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")),
+    ("Go", re.compile(r"_test\.go$")),
+)
+
+
+def _test_kinds(repo_root: Path, ref: str) -> List[str]:
+    """The kinds of test file tracked at `ref` (see _TEST_KINDS), or [] when the tree cannot be listed."""
+    listing = _git_out(repo_root, ["ls-tree", "-r", "--name-only", ref])
+    if not listing:
+        return []
+    names = listing.splitlines()
+    return [kind for kind, pattern in _TEST_KINDS if any(pattern.search(n) for n in names)]
+
+
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     """
     Prove the repo's flow.yaml works: load it, find the base, make a throwaway worktree of the base,
@@ -844,6 +861,11 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     if ok:
         lines.extend(_limit_notes(cfg, repo_root))
         lines.extend(_merge_line_notes(repo_root))
+    kinds = _test_kinds(repo_root, ref) if ok and not cfg.check_tests_by_pattern else []
+    if len(kinds) > 1:
+        lines.append("WARN tests: this repo has %s test files, but check.tests %s. One command cannot run both; make "
+                     "check.tests a mapping from file pattern to command (`*.py: ...`, `*.test.ts: ...`)."
+                     % (" and ".join(kinds), "is one command" if cfg.check_tests else "is not set"))
     if ok and cfg.check_tests:
         lines.append("note check.tests is one command for every test file. If this repo has tests in more than "
                      "one language, make it a mapping from file pattern to command (`tests-command`), so a "
