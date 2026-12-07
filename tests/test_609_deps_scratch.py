@@ -13,7 +13,7 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from _test_harness import Harness
+from _test_harness import Harness  # noqa: E402
 
 h = Harness("DEPS ENSURE IN THE MERGE-QUEUE SCRATCH (#609) TEST SUITE")
 test_result = h.test_result

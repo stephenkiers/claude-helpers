@@ -23,11 +23,11 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from _test_harness import Harness
-from workflow.checks import validate
-from workflow.deps import ensure_deps
-from workflow.gate_reuse import Miss, Reuse, decide_gate_reuse
-from workflow.merge_queue import MergeQueueConfig, Step
+from _test_harness import Harness  # noqa: E402
+from workflow.checks import validate  # noqa: E402
+from workflow.deps import ensure_deps  # noqa: E402
+from workflow.gate_reuse import Miss, Reuse, decide_gate_reuse  # noqa: E402
+from workflow.merge_queue import MergeQueueConfig, Step  # noqa: E402
 
 # Drop ambient check-queue and config settings; these tests want no queueing and the default config path.
 for _key in [k for k in os.environ if k.startswith("CLAUDE_CHECK_")]:
