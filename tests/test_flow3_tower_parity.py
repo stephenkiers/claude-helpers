@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""inbox.collect and Tower's reader.snapshot agree on one fixture, and collect's value is pinned exactly."""
+import fcntl
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+TMP = Path(tempfile.mkdtemp(prefix="flow3-parity-")).resolve()
+os.environ["FLOW3_HOME"] = str(TMP / "home")
+os.environ["HOME"] = str(TMP / "userhome")
+(TMP / "userhome").mkdir()
+
+from _test_harness import Harness  # noqa: E402
+
+from scripts.flow3 import inbox, questions  # noqa: E402
+from scripts.tower import reader  # noqa: E402
+
+REPO = "proj"
+NOW = datetime(2026, 3, 10, 15, 0, 0, tzinfo=timezone.utc)
+CREATED = "2026-03-01T00:00:00+00:00"
+
+
+def ts(day, hour=0):
+    return "2026-03-%02dT%02d:00:00+00:00" % (day, hour)
+
+
+def ev(day, hour, kind, **fields):
+    return dict({"ts": ts(day, hour), "kind": kind}, **fields)
+
+
+def make_flow(repo, name, issue, stage, status, events, review_round=0, sendbacks=0, **extra):
+    path = TMP / "home" / repo / name
+    path.mkdir(parents=True)
+    doc = {"version": 1, "repo": repo, "issue": issue, "title": "Ticket %d" % issue, "created": CREATED,
+           "flow": {"stage": stage, "status": status, "review_round": review_round, "sendbacks": sendbacks,
+                    "stop": None},
+           "data": {}}
+    doc.update(extra)
+    (path / "state.json").write_text(json.dumps(doc))
+    (path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    return path
+
+
+def card(cid, status):
+    return {"id": cid, "status": status, "kind": "behaviour", "decision": "Decide %s?" % cid,
+            "why": "It came up.", "recommended": "a", "reversible": True,
+            "options": [{"id": "a", "label": "A", "consequence": "does a"},
+                        {"id": "b", "label": "B", "consequence": "does b"}],
+            "answer": {"text": "A"} if status == "answered" else None}
+
+
+def write_batch(path, created, cards):
+    batch = {"stage": "plan", "status": "open", "created": created, "cards": cards}
+    (path / "questions.json").write_text(json.dumps(batch))
+    return batch
+
+
+# -- the fixture: one flow per state ----------------------------------------------------------
+
+running = make_flow(REPO, "1-running", 1, "implement", "running", [
+    ev(9, 1, "call", cost_usd=2.0),
+    ev(10, 1, "call", cost_usd=0.123456),
+    ev(10, 2, "call", cost_usd="not-a-number"),
+    ev(10, 3, "budget_soft", soft_usd=5.0),
+])
+open_flow = make_flow(REPO, "2-open-batch", 2, "plan", "waiting_human", [
+    ev(10, 4, "call", cost_usd=1.0),
+    ev(10, 5, "park"),
+], budget_soft_noted=True)
+open_batch = write_batch(open_flow, ts(4), [card("q-open", "open"), card("q-done", "answered")])
+make_flow(REPO, "3-no-batch", 3, "plan", "waiting_human", [
+    ev(2, 0, "park"),
+    ev(3, 0, "park"),
+    ev(5, 0, "note"),
+])
+answered_flow = make_flow(REPO, "4-all-answered", 4, "plan", "waiting_human", [
+    ev(6, 0, "park"),
+    ev(10, 6, "call", cost_usd="bad"),
+])
+answered_batch = write_batch(answered_flow, ts(2), [card("q-a", "answered")])
+make_flow(REPO, "5-merge-gate", 5, "merge", "merge_gate", [
+    ev(4, 0, "merge_gate"),
+    ev(7, 0, "note"),
+], review_round=2, sendbacks=1)
+stopped = make_flow(REPO, "6-stopped", 6, "implement", "stopped", [
+    ev(5, 0, "stop"),
+    ev(8, 0, "note"),
+])
+(stopped / "stop.json").write_text(json.dumps({
+    "cls": "runner", "reason": "the call failed", "stage": "implement", "evidence": "exit 1", "tried": [],
+    "resume_command": "python3 -m scripts.flow3 resume proj 6"}))
+make_flow(REPO, "7-done", 7, "merge", "done", [])
+
+
+def row(name, issue, stage, status, cost, elapsed, last, alive=False, over=False, soft=None, rr=0, sb=0):
+    return {"name": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
+            "status": status, "review_round": rr, "sendbacks": sb, "cost_usd": cost, "elapsed_secs": elapsed,
+            "created": CREATED, "last_activity": last, "alive": alive, "over_soft_budget": over,
+            "soft_usd": soft}
+
+
+def item(name, issue, stage, since, **extra):
+    out = {"flow": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
+           "since": since}
+    out.update(extra)
+    return out
+
+
+def days(day, hour=0):
+    return float((day - 1) * 86400 + hour * 3600)
+
+
+EXPECTED_FLOWS = [
+    row("1-running", 1, "implement", "running", 2.1235, days(10, 3), ts(10, 3), alive=True, over=True, soft=5.0),
+    row("2-open-batch", 2, "plan", "waiting_human", 1.0, days(10, 5), ts(10, 5), over=True),
+    row("3-no-batch", 3, "plan", "waiting_human", 0.0, days(5), ts(5)),
+    row("4-all-answered", 4, "plan", "waiting_human", 0.0, days(10, 6), ts(10, 6)),
+    row("5-merge-gate", 5, "merge", "merge_gate", 0.0, days(7), ts(7), rr=2, sb=1),
+    row("6-stopped", 6, "implement", "stopped", 0.0, days(8), ts(8)),
+    row("7-done", 7, "merge", "done", 0.0, 0.0, ""),
+]
+EXPECTED_QUESTIONS = [
+    item("4-all-answered", 4, "plan", ts(2), cards=[], markdown=questions.render_md(answered_batch),
+         note="every question is answered; the flow continues when the answer is sent"),
+    item("3-no-batch", 3, "plan", ts(3), cards=[], markdown="",
+         note="parked, but no open question batch is recorded"),
+    item("2-open-batch", 2, "plan", ts(4), cards=[card("q-open", "open")],
+         markdown=questions.render_md(open_batch), note=""),
+]
+EXPECTED_GATES = [item("5-merge-gate", 5, "merge", ts(4), see="python3 -m scripts.flow3 gate 5")]
+EXPECTED_STOPS = [item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
+                       evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6")]
+
+h = Harness("Flow v3 and Tower parity")
+
+lock_fd = os.open(str(running / ".run.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+try:
+    # snapshot first: collect's probe creates .run.lock files, which must not influence the reader
+    snap = reader.snapshot(REPO)
+    data = inbox.collect(REPO, now=NOW)
+finally:
+    os.close(lock_fd)
+
+# -- T1: parity ---------------------------------------------------------------------------------
+
+snap_rows = {r["name"]: r for r in snap["flows"]}
+data_rows = {r["name"]: r for r in data["flows"]}
+h.test_result("T1 flows are equal by name", snap_rows == data_rows, "%r != %r" % (snap_rows, data_rows))
+for key in ("questions", "merge_gates", "stops"):
+    h.test_result("T1 %s are equal and non-empty" % key, bool(data[key]) and snap[key] == data[key],
+                  "%r != %r" % (snap[key], data[key]))
+h.test_result("T1 the running flow is alive on both sides",
+              snap_rows.get("1-running", {}).get("alive") is True
+              and data_rows.get("1-running", {}).get("alive") is True)
+
+# -- T2: collect golden ---------------------------------------------------------------------------
+
+
+def same(label, got, want):
+    h.test_result(label, got == want, "got %r, want %r" % (got, want))
+
+
+same("T2 top-level keys", sorted(data),
+     sorted(["generated", "repo", "flows", "questions", "merge_gates", "stops", "today"]))
+same("T2 generated", data["generated"], NOW.isoformat())
+same("T2 repo", data["repo"], REPO)
+same("T2 flow rows", data["flows"], EXPECTED_FLOWS)
+same("T2 row key order", [list(r) for r in data["flows"]], [list(r) for r in EXPECTED_FLOWS])
+same("T2 questions, sorted by since", data["questions"], EXPECTED_QUESTIONS)
+same("T2 merge gates", data["merge_gates"], EXPECTED_GATES)
+same("T2 stops", data["stops"], EXPECTED_STOPS)
+same("T2 today", data["today"], {"date": "2026-03-10", "cost_usd": 1.1235, "flows": 2})
+
+# with no park, merge_gate or stop event, since falls back to the row's last activity
+OTHER = "fallback"
+make_flow(OTHER, "1-parked", 1, "plan", "waiting_human", [ev(2, 0, "note")])
+make_flow(OTHER, "2-gate", 2, "merge", "merge_gate", [ev(3, 0, "note")])
+make_flow(OTHER, "3-stopped", 3, "implement", "stopped", [ev(4, 0, "note")])
+fallback = inbox.collect(OTHER, now=NOW)
+same("T2 since falls back to last activity",
+     [[i["since"] for i in fallback[k]] for k in ("questions", "merge_gates", "stops")],
+     [[ts(2)], [ts(3)], [ts(4)]])
+same("T2 a stop with no stop.json has empty fields",
+     [(s["cls"], s["reason"], s["evidence"], s["resume_command"]) for s in fallback["stops"]],
+     [("", "", None, "")])
+
+h.summarize_and_exit()
