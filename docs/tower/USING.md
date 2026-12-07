@@ -136,8 +136,8 @@ closes an issue on its own; an epic whose issue is closed elsewhere is marked do
 Close closes nothing, and a failed close leaves the epic ready.
 
 A ticket's `epic` field is the epics that require it (`#100 Title`), so the `epic:` search and filter
-match by number or title. This is not a flow3 epic (`docs/v3/EPIC.md`): it starts no fleet and shares
-no answers between tickets. The earlier free-text epic label is gone.
+match by number or title. An epic starts no flow3 fleet, but its tickets share answers (see
+[Epic groups](#epic-groups-shared-answers-and-rules)). The earlier free-text epic label is gone.
 
 ### Requires and related
 
@@ -178,6 +178,62 @@ A ticket whose launch fails, or that shows no flow within five minutes of launch
 `launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
 three failed attempts it stays `launch_failed` until a `requeue` command (`POST /api/command` with
 kind `requeue` and the issue) resets it to queued.
+
+### Epic groups: shared answers and rules
+
+An epic's group is the tickets it requires directly. A ticket required by several live epics belongs to
+the lowest-numbered one. Everything flow3's fleet epic layer did (`docs/v3/EPIC.md`) now works on this
+group, with the same bounds:
+
+- **Rulings.** An answer you give in one ticket of the group is written to the epic's ledger,
+  `$FLOW3_HOME/<repo>/epics/epic-<N>/rulings.jsonl`. An answer is never reused outside its epic.
+- **Reuse.** Before a question in another ticket of the group becomes a card, one matcher call (made by
+  flow3, never by Tower) checks it against the ledger. `questions.epic_answers` in the repo's `flow.yaml`
+  sets what happens: `suggest` (the default) puts the earlier answer on the card and applies nothing;
+  `apply` (opt-in) answers a high-confidence match for you; `off` makes no call. A `risk` or `purpose`
+  question is never answered this way.
+- **Sweep.** Each tick, for each group whose ledger has a ruling that some parked card has not been checked
+  against, the orchestrator starts one detached `python3 -m scripts.flow3 epic sweep <repo> <N>`. At most
+  one sweep runs per epic (a lock), and Tower starts one at most every 30 seconds per epic unless the
+  ledger has grown. Not while the repo is paused.
+- **Reused answers.** The ticket's flow page lists the answers taken from the ledger, each with the
+  command that overrules it: `python3 -m scripts.flow3 overrule <issue> <question> <option|...> --repo
+  <repo> --reason WHY`.
+- **Make this a rule.** On the flow page, each answered card of a ticket in an epic group has a
+  **Make this a rule for epic #N** button. It sends the `make_rule` command (`{issue, epic, text}`, the
+  text being the card's question and the answer chosen); the orchestrator runs `python3 -m scripts.flow3
+  epic rule <repo> <N> TEXT`, which adds a stated rule to the ledger. The command is refused when the
+  ticket is not in that epic's group or the text is blank.
+- **Group by epic.** Needs you has a **Group by epic** toggle that puts its rows under their epic, and rows
+  no epic requires under *No epic*.
+
+A ticket that an unfinished flow3 fleet lists is left to that fleet until the fleet is removed.
+
+### Self-healing
+
+Each tick the orchestrator heals the stops the flow3 fleet supervisor used to heal, for every ticket it
+holds (not done, removed or an epic, on the issue's newest flow). Each heal is bounded, each send takes one
+of the `max_running` slots, and nothing is sent while the repo is paused.
+
+| Fault | Heal | Bound |
+|---|---|---|
+| A stop of class `limit` | `resume` once the stop is 15 min old | once per stop, twice per ticket for the class |
+| A stop of class `merge-contended` | `resume` once the stop is 2 min old | once per stop, twice per ticket for the class |
+| Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace | twice per batch of questions |
+| The answered heal is used up and the ticket is still parked | shown in Needs you as a stop, `answered but not resumed` | - |
+
+A resume you make by hand is not counted and does not reset the count. A send counts only when flow3
+reports success (a dry run sends nothing). While a retry is pending, Needs you does not show the stop; once
+the retries for that class are used up, the stop is shown with "Tower retried and will not again." Any
+other stop class is shown to you at once. The state is in `$TOWER_HOME/<repo>/heals.json`; when that file
+is more than two minutes old (no orchestrator ticking), Needs you shows every stop.
+
+### Sibling tickets
+
+When flow3 plans a ticket, the sibling list the planner sees (for the `affects` field) comes from the
+ticket's registry row: the tickets it requires, the tickets that require it, its related tickets (either
+direction), and the other tickets of its epic group. Then come the other open issues and pull requests. A
+ticket listed under several relations is shown once, under the closest one.
 
 ## Upgrading
 

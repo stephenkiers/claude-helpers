@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from scripts.flow3 import fleet, inbox, panel_decided, questions, record
 from scripts.flow3.epic_matcher import Launch, _open_cards, unchecked
-from scripts.flow3.epic_rulings import _now, active_rulings, epic_dir, fleet_of, read_rulings, ruling_line
+from scripts.flow3.epic_rulings import _now, active_rulings, epic_dir, flow3_fleet_of, read_rulings, ruling_line
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
 
@@ -87,7 +87,7 @@ def _launched_recently(doc: Dict[str, Any]) -> bool:
 def kick(repo: str, issue: int, force: bool = False) -> None:
     """After the human acts on a ticket: make sure its fleet's supervisor is there. Never raises."""
     try:
-        doc = fleet_of(repo, issue)
+        doc = flow3_fleet_of(repo, issue)  # an epic group has no supervisor: Tower heals it
         if doc is not None:
             ensure_supervisor(doc, force=force)
     except Exception:  # a convenience; the human's own command has already done its work

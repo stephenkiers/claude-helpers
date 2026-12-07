@@ -63,11 +63,13 @@ KINDS: dict[str, tuple[str, ...]] = {
     "close_epic": ("issue",),
     "check_move": ("key", "ticket", "enqueued", "to"),
     "check_limit": ("value",),
+    "make_rule": ("issue", "epic", "text"),
 }
 
 REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
 CHECK_MOVES = ("front", "up", "down")
 CHECK_LIMIT_MAX = 8
+RULE_TEXT_MAX = 2000
 
 _ID_RE = re.compile(r"^[0-9a-f]{1,32}$")
 _QUEUE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -77,6 +79,7 @@ _NAME_RE = re.compile(r"^(\d{1,20})-([0-9a-f]{1,32})\.json$")
 # flow3's reply splitter treats a line starting with `#<n>:` as the start of another ticket's answer.
 _FRAME_RE = re.compile(r"^#\d+:")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_RULE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # a rule may span lines
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _last_ts = [0]
 _ts_lock = threading.Lock()
@@ -166,6 +169,15 @@ def validate(kind: Any, payload: Any) -> None:
         value = payload["value"]
         if not _is_int(value) or not 0 <= value <= CHECK_LIMIT_MAX:
             raise ValueError("check_limit: value must be an integer from 0 to %d" % CHECK_LIMIT_MAX)
+    if kind == "make_rule":
+        if not _is_int(payload["epic"]):
+            raise ValueError("make_rule: epic must be an integer")
+        text = payload["text"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("make_rule: text must be a non-blank string")
+        if len(text) > RULE_TEXT_MAX or _RULE_CONTROL_RE.search(text):
+            raise ValueError("make_rule: text must be at most %d characters with no control characters"
+                             % RULE_TEXT_MAX)
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":

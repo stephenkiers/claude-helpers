@@ -1,5 +1,10 @@
 # Flow v3: the epic layer
 
+> **Moving to Tower (#786).** Tower now runs this layer for the tickets one epic ticket requires: the stop
+> heals, the answered heal, the rulings ledger (`epics/epic-<N>/`), the sweep and stated rules. See
+> `docs/tower/USING.md` ("Epic groups" and "Self-healing"). The flow3 fleet parts below stay until the
+> fleet is removed.
+
 A fleet is normally one epic: several tickets about one topic. This page is the goal for the layer that
 runs an epic as one thing instead of as several unrelated tickets. `PLAN.md` section 10 is the fleet it
 builds on. `USING.md` is the operator's guide.

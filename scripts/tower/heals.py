@@ -1,0 +1,455 @@
+"""Tower's bounded self-healing, run once per orchestrator tick (docs/tower/USING.md "Self-healing").
+
+What the flow3 fleet supervisor did for a fleet, Tower does for every registry ticket:
+
+- Stop heal: a flow stopped with class ``limit`` is resumed once its stop is 15 minutes old, one stopped
+  with ``merge-contended`` once it is 2 minutes old. Each stop is resumed at most once, and each ticket at
+  most ``MAX_PER_CLASS`` times per class. A resume made by hand is not counted and does not reset the
+  count. A send is recorded only when the gateway reports success (exit 0, not a dry run).
+- Answered heal: a flow parked on questions whose batch has cards and none open, with no driver running,
+  is sent on (``gateway.drive_answered``) once the later of the batch's ``answered_at`` (else the
+  questions.json mtime) and the last send is ``ANSWERED_GRACE_SECS`` old, at most ``MAX_ANSWERED`` times per
+  batch. ``ANSWERED_GRACE_SECS`` after the last of those it is listed ``stalled``.
+- Epic sweep: for each epic group whose ledger exists and has parked cards not checked against its newest
+  ruling, ``gateway.epic_sweep`` starts one detached sweep (throttled per epic). Tower makes no model call.
+
+Eligible tickets: a registry row that is not done, removed or an epic, on the issue's newest flow, and not
+listed by an unfinished flow3 fleet (that fleet's supervisor heals it; the guard goes when the fleet does).
+Paused: nothing is sent and nothing is listed pending. Heals and launches share ``max_running``: the
+caller passes the room left and takes the number sent off its launch slots.
+
+State, written every tick: ``$TOWER_HOME/<repo>/heals.json``
+  {"updated", "resumes": {issue: {cls: [stop stamps]}}, "answered": {issue: {batch created: {count, last}}},
+   "pending": [issue], "pending_stops": {issue: stop stamp}, "exhausted": {issue: cls}, "stalled": [issue],
+   "failed": {issue: {stamp, count}}, "inflight": {issue: ISO of the send}, "sweeps": {epic: {last, version}}}
+A malformed field is dropped on load (counts start again rather than healing stopping for good).
+A stop whose resume failed is shown (never ``pending``) while it is still retried, at most ``MAX_FAILED`` times
+per stop; then it is ``exhausted``. Right before a resume the flow is re-read: a stop that a human resumed or
+that changed since the snapshot is not sent. A send whose flow has not yet left the parked or stopped state
+holds its slot for ``INFLIGHT_SECS`` (the detached driver has not taken over yet).
+Tower never writes flow state here.
+
+Public API:
+  group_of(repo, issue) -> the issue's epic group doc, or None
+  run(repo, snap, rows, gateway, now, paused, room) -> number of heals sent (each takes a slot)
+  overlay(repo, snap, now) -> the snapshot as Needs you should see it (never raises)
+"""
+from __future__ import annotations
+
+import fcntl
+import logging
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from scripts.flow3 import epic_matcher, epic_rulings, inbox, record
+from scripts.flow3.state import FlowDir
+
+from . import reader, tickets
+from .paths import repo_dir
+from .store import atomic_write_json, read_json
+from .util import exc_line, parse_iso
+
+COOLOFF_SECS = {"limit": 900, "merge-contended": 120}
+MAX_PER_CLASS = 2
+ANSWERED_GRACE_SECS = 60
+MAX_ANSWERED = 2
+MAX_FAILED = 3  # failed resumes of one stop before Tower gives it to the human for good
+INFLIGHT_SECS = 30  # a send holds its slot this long while its flow still reads stopped or parked
+FRESH_SECS = 120  # Needs you hides a pending stop only while heals.json is this fresh
+SWEEP_EVERY_SECS = 30  # one sweep per epic per this, unless the ledger has a new ruling
+EXHAUSTED_NOTE = "Tower retried and will not again."
+STALLED_REASON = ("answered but not resumed: every question is answered and Tower sent the flow on "
+                  "%d times; nothing picked it up" % MAX_ANSWERED)
+
+log = logging.getLogger("tower")
+
+
+def _path(repo: str) -> Path:
+    return repo_dir(repo) / "heals.json"
+
+
+def _load(repo: str) -> dict[str, Any]:
+    try:
+        doc = read_json(_path(repo), {})
+    except (OSError, ValueError):
+        doc = {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _int(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _clean(doc: dict[str, Any]) -> dict[str, Any]:
+    """The kept state with every malformed part dropped, so one bad field never stops healing for good."""
+    out: dict[str, Any] = {}
+    out["resumes"] = {str(issue): {str(c): [x for x in v if isinstance(x, str)]
+                                   for c, v in by_cls.items() if isinstance(v, list)}
+                      for issue, by_cls in _dict(doc.get("resumes")).items() if isinstance(by_cls, dict)}
+    out["answered"] = {str(issue): {str(k): {"count": _int(e.get("count")) or 0, "last": str(e.get("last") or "")}
+                                    for k, e in by_batch.items() if isinstance(e, dict)}
+                       for issue, by_batch in _dict(doc.get("answered")).items() if isinstance(by_batch, dict)}
+    out["failed"] = {str(k): {"stamp": str(v.get("stamp") or ""), "count": _int(v.get("count")) or 0}
+                     for k, v in _dict(doc.get("failed")).items() if isinstance(v, dict)}
+    out["inflight"] = {str(k): v for k, v in _dict(doc.get("inflight")).items() if isinstance(v, str)}
+    out["sweeps"] = {str(k): v for k, v in _dict(doc.get("sweeps")).items() if isinstance(v, dict)}
+    return out
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat()
+
+
+def _secs_since(stamp: Any, now: datetime) -> Optional[float]:
+    dt = parse_iso(stamp)
+    return (now - dt).total_seconds() if dt is not None else None
+
+
+def _sent(res: Any) -> bool:
+    """True when the gateway really ran the command and it succeeded."""
+    return isinstance(res, dict) and not res.get("dry_run") and res.get("exit") == 0
+
+
+def group_of(repo: str, issue: int) -> Optional[dict[str, Any]]:
+    """The epic group the issue is in (``epic_rulings.group_of``), or None."""
+    return epic_rulings.group_of(repo, issue)
+
+
+# ---- eligibility --------------------------------------------------------------------------------------
+
+def _in_flow3_fleet(repo: str, issue: int) -> bool:
+    """True when an unfinished flow3 fleet lists the issue (its supervisor heals it). False on any error."""
+    try:
+        return epic_rulings.flow3_fleet_of(repo, issue) is not None
+    except Exception:  # a broken fleet file must not stop Tower healing
+        return False
+
+
+def _newest(flows: list[dict[str, Any]]) -> dict[int, str]:
+    """issue -> the name of its newest readable flow."""
+    best: dict[int, tuple[str, str]] = {}
+    for f in flows:
+        issue = f.get("issue")
+        if not isinstance(issue, int) or f.get("status") == "unreadable":
+            continue
+        key = (str(f.get("created") or ""), str(f.get("name") or ""))
+        if issue not in best or key > best[issue]:
+            best[issue] = key
+    return {issue: key[1] for issue, key in best.items()}
+
+
+def _eligible(repo: str, rows: list[dict[str, Any]], flows: list[dict[str, Any]]) -> Callable[[dict[str, Any]], bool]:
+    live = {r["issue"] for r in rows if isinstance(r.get("issue"), int)
+            and r.get("state") not in ("done", "removed") and r.get("kind") != "epic"}
+    newest = _newest(flows)
+    fleeted: dict[int, bool] = {}
+
+    def ok(item: dict[str, Any]) -> bool:
+        issue = item.get("issue")
+        if not isinstance(issue, int) or issue not in live or newest.get(issue) != item.get("flow"):
+            return False
+        if issue not in fleeted:
+            fleeted[issue] = _in_flow3_fleet(repo, issue)
+        return not fleeted[issue]
+    return ok
+
+
+def _flow_path(repo: str, item: dict[str, Any]) -> Optional[Path]:
+    name = str(item.get("flow") or "")
+    if not name or "/" in name or name in (".", ".."):
+        return None
+    return reader._home() / repo / name
+
+
+def _mtime(path: Optional[Path]) -> Optional[float]:
+    if path is None:
+        return None
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _driver_running(flow: Path) -> bool:
+    """True when a live process holds the flow's run lock. Opens it read-only and never creates it.
+
+    Probed only right before a send, so the brief shared lock rarely meets a reply or answer (F25).
+    """
+    try:
+        fd = os.open(str(flow / ".run.lock"), os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def _still_stopped(path: Path, cls: str, since: str) -> bool:
+    """The flow still holds the same stop (status, class and newest stop event unchanged) and no driver runs.
+
+    The snapshot is read before the tick's issue-state lookup, which can take a while: a human may have
+    resumed the flow, or it may have stopped again, since. A resume is sent only on the stop it was judged on,
+    so it is never recorded under an older stop's stamp (which would let the new stop be resumed again).
+    """
+    try:
+        flow = FlowDir(path)
+        stop = record.read_stop(flow) or {}
+        last = inbox._last_ts(flow.events(), "stop")
+        return (flow.flow_state().status == "stopped" and str(stop.get("cls") or "") == cls
+                and (not last or last == since) and not _driver_running(path))
+    except Exception:  # unreadable now: not sent this tick, and shown if it stays that way
+        return False
+
+
+def _stamp(item: dict[str, Any]) -> str:
+    """One stop's identity: its flow and the time of its stop event."""
+    return "%s@%s" % (item.get("flow") or "", item.get("since") or "")
+
+
+# ---- the pass -----------------------------------------------------------------------------------------
+
+def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
+                gateway: Any, prio: Callable[[int], str], now: datetime, paused: bool, room: int) -> int:
+    sent = 0
+    resumes = doc.setdefault("resumes", {})
+    failed: dict[str, dict[str, Any]] = doc.setdefault("failed", {})
+    pending: list[int] = []
+    pending_stops: dict[str, str] = {}
+    exhausted: dict[str, str] = {}
+    kept_failed: dict[str, dict[str, Any]] = {}
+    for item in stops:
+        cls, issue = str(item.get("cls") or ""), item.get("issue")
+        if cls not in COOLOFF_SECS or not ok(item):
+            continue
+        assert isinstance(issue, int)
+        done = resumes.get(str(issue), {}).get(cls) or []
+        stamp = _stamp(item)
+        if stamp in done:
+            continue  # resumed once already; if it did not take, the human sees it
+        if len(done) >= MAX_PER_CLASS:
+            exhausted[str(issue)] = cls
+            continue
+        fail = failed.get(str(issue)) or {}
+        fails = int(fail.get("count") or 0) if fail.get("stamp") == stamp else 0
+        if fails:
+            kept_failed[str(issue)] = {"stamp": stamp, "count": fails}
+        if fails >= MAX_FAILED:
+            exhausted[str(issue)] = cls  # every try failed: the human takes it from here
+            continue
+        if paused:
+            continue
+        if not fails:  # a stop whose resume failed stays visible while it is retried
+            pending.append(issue)
+            pending_stops[str(issue)] = stamp
+        path = _flow_path(repo, item)
+        mtime = _mtime(path / "stop.json") if path is not None else None
+        if path is None or mtime is None or now.timestamp() - mtime < COOLOFF_SECS[cls] or sent >= room:
+            continue
+        if not _still_stopped(path, cls, str(item.get("since") or "")):
+            continue  # changed since the snapshot; the next tick judges it afresh
+        try:
+            res = gateway.resume(repo, issue, priority=prio(issue))
+        except Exception as exc:
+            log.warning("tower: %s: resume of #%d failed: %s", repo, issue, exc_line(exc))
+            res = None
+        if _sent(res):
+            resumes.setdefault(str(issue), {}).setdefault(cls, []).append(stamp)
+            doc.setdefault("inflight", {})[str(issue)] = _iso(now)
+            kept_failed.pop(str(issue), None)
+            if issue in pending:
+                pending.remove(issue)
+                pending_stops.pop(str(issue), None)
+            sent += 1
+        elif not (isinstance(res, dict) and res.get("dry_run")):
+            kept_failed[str(issue)] = {"stamp": stamp, "count": fails + 1}  # shown now; retried next tick
+            if issue in pending:
+                pending.remove(issue)
+                pending_stops.pop(str(issue), None)
+    doc["pending"] = pending
+    doc["pending_stops"] = pending_stops
+    doc["exhausted"] = exhausted
+    doc["failed"] = kept_failed
+    return sent
+
+
+def _answered_batch(path: Path) -> Optional[dict[str, Any]]:
+    try:
+        batch = read_json(path / "questions.json", None)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(batch, dict):
+        return None
+    cards = [c for c in batch.get("cards") or [] if isinstance(c, dict)]
+    if not cards or any(c.get("status") == "open" for c in cards):
+        return None
+    return batch
+
+
+def _heal_answered(repo: str, doc: dict[str, Any], waiting: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
+                   gateway: Any, prio: Callable[[int], str], now: datetime, paused: bool, room: int) -> int:
+    sent = 0
+    answered = doc.setdefault("answered", {})
+    stalled: list[int] = []
+    for item in waiting:
+        issue = item.get("issue")
+        path = _flow_path(repo, item)
+        if path is None or not ok(item):
+            continue
+        assert isinstance(issue, int)
+        batch = _answered_batch(path)
+        if batch is None:
+            continue
+        key = str(batch.get("created") or "")
+        entry = answered.get(str(issue), {}).get(key) or {}
+        count = int(entry.get("count") or 0)
+        start = parse_iso(batch.get("answered_at"))
+        since = start.timestamp() if start is not None else _mtime(path / "questions.json")
+        last = parse_iso(entry.get("last"))
+        if last is not None:
+            since = max(since or 0.0, last.timestamp())
+        if since is None or now.timestamp() - since < ANSWERED_GRACE_SECS:
+            continue
+        if count >= MAX_ANSWERED:
+            stalled.append(issue)
+            continue
+        if paused or sent >= room or _driver_running(path):
+            continue
+        try:
+            res = gateway.drive_answered(repo, issue, priority=prio(issue))
+        except Exception as exc:  # tried again next tick
+            log.warning("tower: %s: sending #%d on failed: %s", repo, issue, exc_line(exc))
+            continue
+        if _sent(res):
+            answered.setdefault(str(issue), {})[key] = {"count": count + 1, "last": _iso(now)}
+            doc.setdefault("inflight", {})[str(issue)] = _iso(now)
+            sent += 1
+    doc["stalled"] = stalled
+    return sent
+
+
+def _sweep_epics(repo: str, doc: dict[str, Any], gateway: Any, now: datetime) -> None:
+    sweeps = doc.setdefault("sweeps", {})
+    for epic in sorted(set(epic_rulings.groups(repo).values())):
+        try:
+            group = epic_rulings.group_doc(repo, epic)
+            if group is None:
+                continue
+            ledger = epic_rulings.epic_dir_path(repo, str(group["id"])) / "rulings.jsonl"
+            if not ledger.is_file() or not epic_matcher.unchecked(group):
+                continue
+            version = epic_rulings.ledger_version(epic_rulings.read_rulings(repo, str(group["id"])))
+            last = sweeps.get(str(epic)) or {}
+            age = _secs_since(last.get("last"), now)
+            if last.get("version") == version and age is not None and 0 <= age < SWEEP_EVERY_SECS:
+                continue
+            res = gateway.epic_sweep(repo, epic)
+            if _sent(res):
+                sweeps[str(epic)] = {"last": _iso(now), "version": version}
+        except Exception as exc:  # one epic's trouble never stops the others
+            log.warning("tower: %s: epic #%d sweep skipped: %s", repo, epic, exc_line(exc))
+
+
+def run(repo: str, snap: dict[str, Any], rows: list[dict[str, Any]], gateway: Any, now: datetime,
+        paused: bool, room: int) -> int:
+    """One heal pass over a fresh reader snapshot. Returns how many heals were sent (each takes a slot).
+
+    Writes heals.json every call. The caller catches and logs whatever this raises.
+    """
+    doc = _clean(_load(repo))
+    flows = [f for f in snap.get("flows") or [] if isinstance(f, dict)]
+    ok = _eligible(repo, rows, flows)
+    effective = tickets.effective_priorities(rows)
+
+    def prio(issue: int) -> str:
+        return effective.get(issue) or "normal"
+
+    busy = _inflight(doc, flows, now)
+    room = max(0, room - busy)
+    stops = [s for s in snap.get("stops") or [] if isinstance(s, dict)]
+    waiting = [q for q in snap.get("questions") or [] if isinstance(q, dict)]
+    sent = _heal_stops(repo, doc, stops, ok, gateway, prio, now, paused, room)
+    sent += _heal_answered(repo, doc, waiting, ok, gateway, prio, now, paused, room - sent)
+    if not paused:
+        _sweep_epics(repo, doc, gateway, now)
+    doc["updated"] = _iso(now)
+    atomic_write_json(_path(repo), doc)
+    return sent + busy
+
+
+def _inflight(doc: dict[str, Any], flows: list[dict[str, Any]], now: datetime) -> int:
+    """Earlier sends whose driver has not taken over yet (newest flow still stopped or parked), for under
+    INFLIGHT_SECS. Each still holds a slot: the flow is not counted as running, so without this the next
+    tick could launch into it. Entries past the window, or whose flow moved on, are dropped."""
+    status: dict[str, tuple[str, str]] = {}
+    for f in flows:
+        issue = f.get("issue")
+        if isinstance(issue, int):
+            key = (str(f.get("created") or ""), str(f.get("status") or ""))
+            if str(issue) not in status or key > status[str(issue)]:
+                status[str(issue)] = key
+    kept: dict[str, str] = {}
+    for issue, at in (doc.get("inflight") or {}).items():
+        age = _secs_since(at, now)
+        if age is not None and 0 <= age < INFLIGHT_SECS and status.get(issue, ("", ""))[1] in ("stopped",
+                                                                                              "waiting_human"):
+            kept[issue] = at
+    doc["inflight"] = kept
+    return len(kept)
+
+
+# ---- Needs you ----------------------------------------------------------------------------------------
+
+def _paused(repo: str) -> bool:
+    try:
+        control = read_json(repo_dir(repo) / "control.json", {})
+    except (OSError, ValueError):
+        return False
+    return isinstance(control, dict) and bool(control.get("paused"))
+
+
+def overlay(repo: str, snap: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """The snapshot as Needs you should see it, given heals.json. Never raises; on trouble, ``snap`` as is.
+
+    A pending stop is hidden while heals.json is fresh and the repo is not paused (so a stop is never lost
+    when no orchestrator runs). An exhausted stop's reason says Tower will not retry. A stalled ticket's
+    question entry becomes a stop entry saying it was answered but not resumed.
+    """
+    try:
+        doc = _load(repo)
+        if not doc:
+            return snap
+        age = _secs_since(doc.get("updated"), now)
+        hide = {int(n) for n in doc.get("pending") or [] if isinstance(n, int)} \
+            if age is not None and age <= FRESH_SECS and not _paused(repo) else set()
+        stamps = doc.get("pending_stops")
+        exhausted = doc.get("exhausted") or {}
+        stalled = {n for n in doc.get("stalled") or [] if isinstance(n, int)}
+        stops: list[dict[str, Any]] = []
+        for item in snap.get("stops") or []:
+            issue = item.get("issue")
+            if issue in hide and (not isinstance(stamps, dict) or stamps.get(str(issue)) == _stamp(item)):
+                continue  # only the stop Tower judged pending: a newer stop or another flow's shows
+            if isinstance(exhausted, dict) and exhausted.get(str(issue)) == item.get("cls"):
+                item = dict(item, reason=("%s %s" % (item.get("reason") or "", EXHAUSTED_NOTE)).strip())
+            stops.append(item)
+        questions: list[dict[str, Any]] = []
+        for item in snap.get("questions") or []:
+            if item.get("issue") in stalled:
+                stops.append(dict(item, cls="answered", reason=STALLED_REASON, cards=[]))
+            else:
+                questions.append(item)
+        stops.sort(key=lambda r: str(r.get("since") or ""))
+        return dict(snap, stops=stops, questions=questions)
+    except Exception as exc:  # Needs you must still render
+        log.warning("tower: %s: heals overlay skipped: %s", repo, exc_line(exc))
+        return snap

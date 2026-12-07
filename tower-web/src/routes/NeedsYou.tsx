@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { SearchBox } from "../components/SearchBox";
 import { TicketRow } from "../components/TicketRow";
+import { groupByEpic } from "../epicGroups";
 import { matchesQuery, type SearchFields } from "../search";
 import type { NeedsEntry, Snapshot } from "../types";
 
@@ -45,6 +46,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const { snapshot } = props;
 
   const [query, setQuery] = useState("");
+  const [byEpic, setByEpic] = useState(false);
 
   // Every waiting ticket is a row: the full list when the server sends it, else the top tickets.
   // "Left the snapshot" (read-only until Re-sort) is judged against this unfiltered list; the repo filter
@@ -110,6 +112,29 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
 
   const isSearching = query.trim() !== "";
 
+  const row = ({ key, entry, readOnly }: (typeof shown)[number]) => (
+    <TicketRow
+      key={key}
+      entry={entry}
+      worktree={worktreeOf(snapshot, entry)}
+      expanded={expanded.has(key)}
+      onToggle={() => {
+        setExpanded((prev) => {
+          const next = new Set(prev);
+          if (next.has(key)) {
+            next.delete(key);
+          } else {
+            next.add(key);
+          }
+          return next;
+        });
+      }}
+      color={snapshot.repo_meta?.[entry.repo]?.color ?? null}
+      issueUrlBase={snapshot.repo_meta?.[entry.repo]?.issue_url_base ?? null}
+      readOnly={readOnly}
+    />
+  );
+
   return (
     <div className="space-y-4">
       {repoNotices.map((repo) => (
@@ -126,6 +151,14 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         total={listed.length}
         urgentHidden={urgentHidden > 0 ? urgentHidden : undefined}
       />
+      <label className="flex items-center gap-1 text-sm">
+        <input
+          type="checkbox"
+          checked={byEpic}
+          onChange={(e) => setByEpic(e.target.checked)}
+        />
+        Group by epic
+      </label>
       {listed.length === 0 && !isSearching && (
         <p className="text-slate-500">Nothing is waiting on you.</p>
       )}
@@ -143,30 +176,20 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
           Re-sort ({changed} changed)
         </button>
       )}
-      {shown.map(({ key, entry, readOnly }) => (
-        <TicketRow
-          key={key}
-          entry={entry}
-          worktree={worktreeOf(snapshot, entry)}
-          expanded={expanded.has(key)}
-          onToggle={() => {
-            setExpanded((prev) => {
-              const next = new Set(prev);
-              if (next.has(key)) {
-                next.delete(key);
-              } else {
-                next.add(key);
-              }
-              return next;
-            });
-          }}
-          color={snapshot.repo_meta?.[entry.repo]?.color ?? null}
-          issueUrlBase={
-            snapshot.repo_meta?.[entry.repo]?.issue_url_base ?? null
-          }
-          readOnly={readOnly}
-        />
-      ))}
+      {byEpic
+        ? groupByEpic(shown, (d) => d.entry.epic).map((g) => (
+            <section
+              key={g.label}
+              data-testid="epic-group"
+              className="space-y-2"
+            >
+              <h2 className="text-xs font-semibold uppercase text-slate-500">
+                {g.label}
+              </h2>
+              {g.items.map(row)}
+            </section>
+          ))
+        : shown.map(row)}
     </div>
   );
 }

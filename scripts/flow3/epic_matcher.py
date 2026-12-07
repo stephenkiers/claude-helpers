@@ -12,8 +12,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import inbox, prompts, questions, record, schemas
 from scripts.flow3.context import Ctx
-from scripts.flow3.epic_rulings import (RULING_ID, EpicNote, Ruling, active_rulings, fleet_of, ledger_version,
-                                        read_rulings)
+from scripts.flow3.epic_rulings import (GROUP_PREFIX, RULING_ID, EpicNote, Ruling, active_rulings, fleet_of,
+                                        group_of, ledger_version, read_rulings)
 from scripts.flow3.repoconfig import EpicAnswers
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer, CallSpec, FlowStop
@@ -279,6 +279,14 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
     return out
 
 
+def _member(repo: str, fid: str, issue: int) -> bool:
+    """An epic group's ticket is swept only while it is still in that group: a ticket moved to another epic,
+    or whose epic closed, while a sweep ran must never take this group's rulings. A fleet doc is not re-checked."""
+    if not fid.startswith(GROUP_PREFIX):
+        return True
+    return (group_of(repo, issue) or {}).get("id") == fid
+
+
 def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
           max_calls: Optional[int] = None, now: Optional[float] = None) -> List[str]:
     """
@@ -306,7 +314,7 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
         if max_calls is not None and calls >= max_calls:
             break
         flow = FlowDir.find(repo, issue)
-        if flow is None:
+        if flow is None or not _member(repo, fid, issue):
             continue
         try:
             ctx = build_ctx(flow)
@@ -346,6 +354,8 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
                 else:
                     # Left out of results: its epic_checked stays, so it is retried.
                     tries[cid] = {"version": version, "count": failures + 1, "last": moment}
+            if not _member(repo, fid, issue):  # left the group while the matcher ran
+                continue
             done = questions.apply_epic(ctx, results, version, created, texts, active_ids, versions, tries)
             for cid in done["answered"]:
                 lines.append("#%d %s answered from an earlier answer" % (issue, cid))

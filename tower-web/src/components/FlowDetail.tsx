@@ -9,6 +9,7 @@ import type {
   TicketLink,
 } from "../types";
 import { flowTestsLine, useCheckQueue } from "./CheckLineup";
+import { isReused, MakeRuleButton, ReusedAnswers } from "./EpicRules";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
 
 function Ago({ iso }: { iso: string | null | undefined }) {
@@ -437,8 +438,21 @@ export function FlowDetail({
         {(d.answered_questions ?? []).map((c, i) => (
           <p key={`${c.id}-${i}`} data-testid="answered-question">
             {c.question || c.id}: <em>{c.answer}</em> <Ago iso={c.ts} />
+            {typeof d.epic_group === "number" && !isReused(c) ? (
+              <MakeRuleButton
+                repo={d.repo || repo}
+                issue={d.issue}
+                epic={d.epic_group}
+                answered={c}
+              />
+            ) : null}
           </p>
         ))}
+        <ReusedAnswers
+          repo={d.repo || repo}
+          issue={d.issue}
+          answered={d.answered_questions ?? []}
+        />
         {(d.open_questions ?? []).length +
           (d.answered_questions ?? []).length ===
         0 ? (

@@ -257,6 +257,18 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--release", action="store_true")
     p.add_argument("--path", dest="paths", action="append", default=[])
     p.add_argument("--commit", action="store_true")
+    p.add_argument("--detach", action="store_true", help=argparse.SUPPRESS)  # Tower: start the driver detached
+
+    ep = sub.add_parser("epic", help="answers reused across one epic ticket's group (what Tower runs)")
+    esub = ep.add_subparsers(dest="ecommand", parser_class=_Parser)
+    p = esub.add_parser("sweep", help="check the group's open cards against the epic's rulings, once")
+    p.add_argument("repo")
+    p.add_argument("epic", type=int, help="the epic ticket's issue number")
+    p.add_argument("--detach", action="store_true", help="run the pass in the background")
+    p = esub.add_parser("rule", help="state a decision that holds for every ticket of the epic")
+    p.add_argument("repo")
+    p.add_argument("epic", type=int, help="the epic ticket's issue number")
+    p.add_argument("text", nargs="*", help="the rule (default: read stdin)")
     return parser
 
 
@@ -1127,10 +1139,50 @@ def cmd_fleet(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     raise CliError("fleet needs a subcommand: start, status, board, rule, rulings or supervise")
 
 
+def cmd_epic(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
+    """`epic sweep` and `epic rule` for the group one epic ticket defines (epic_rulings.group_doc)."""
+    if args.ecommand not in ("sweep", "rule"):
+        raise CliError("epic needs a subcommand: sweep or rule")
+    doc = epic.group_doc(args.repo, args.epic)
+    if doc is None:
+        raise CliError("#%d is not a live epic ticket in %s" % (args.epic, args.repo))
+    if args.ecommand == "rule":
+        text = " ".join(args.text).strip() or _read_stdin("the rule")
+        try:
+            rid = epic.state_rule(doc, text)
+        except fleet_mod.FleetError as exc:
+            raise CliError(str(exc))
+        print("Epic #%d: rule %s recorded. Open questions in its tickets are checked against it." % (args.epic, rid))
+        return 0
+    where = epic.epic_dir(args.repo, str(doc["id"]))
+    if args.detach:
+        pid = fleet_mod.launch_detached(["epic", "sweep", args.repo, str(args.epic)], where / "sweep.log")
+        print("Epic #%d: sweep running in the background (pid %d). Log: %s" % (args.epic, pid, where / "sweep.log"))
+        return 0
+    try:
+        with nonblocking_flock(where / "sweep.lock"):
+            lines = epic.sweep(doc, build_ctx, lambda a, p: fleet_mod.launch_detached(a, p),
+                               max_calls=fleet_mod.SWEEP_CALLS_PER_PASS)
+    except LockHeld:
+        print("Epic #%d: a sweep is already running." % args.epic)
+        return 0
+    for line in lines:
+        print(line)
+    print("Epic #%d: sweep done (%d change(s))." % (args.epic, len(lines)))
+    return 0
+
+
 def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = FlowDir.find(args.repo, args.issue)
     if flow is None:
         raise CliError("no flow for issue %d in %s" % (args.issue, args.repo))
+    if args.detach:
+        extra = [args.event, "--decision", args.decision, "--notes", args.notes]
+        extra += ["--release"] if args.release else []
+        extra += ["--commit"] if args.commit else []
+        for path in args.paths:
+            extra += ["--path", path]
+        return _detach(flow, extra)
     if args.event == "merge_decision":
         event = Event("merge_decision", decision=args.decision, notes=args.notes)
     elif args.event == "resume":
@@ -1193,6 +1245,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_fleet(args, ctx_fn)
         if cmd == "drive":
             return cmd_drive(args, stage_map, ctx_fn)
+        if cmd == "epic":
+            return cmd_epic(args, ctx_fn)
         raise CliError("unknown command %r" % cmd)
     except SystemExit as exc:  # --help
         return int(exc.code or 0) if isinstance(exc.code, int) else 0

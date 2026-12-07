@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, cast
 
-from scripts.flow3 import fleet, record
+from scripts.flow3 import fleet, record, tickets
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer
@@ -75,9 +75,60 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# -- which fleet -----------------------------------------------------------------------------
+# -- which epic group or fleet ----------------------------------------------------------------
+
+GROUP_PREFIX = "epic-"
+
+
+def _live_epic_rows(repo: str) -> List[Dict[str, Any]]:
+    """The registry's epic rows that are not done or removed, lowest issue number first."""
+    try:
+        rows = tickets.load(repo)
+    except ValueError:  # a bad repo name has no registry
+        return []
+    return sorted((r for r in rows if r.get("kind") == "epic" and r.get("state") not in ("done", "removed")),
+                  key=lambda r: int(r["issue"]))
+
+
+def groups(repo: str) -> Dict[int, int]:
+    """Each grouped issue -> the epic that owns it: the lowest-numbered live epic ticket requiring it.
+
+    A requirement whose own row is done or removed is left out; one with no row is in.
+    """
+    try:
+        rows = tickets.load(repo)
+    except ValueError:
+        return {}
+    finished = {int(r["issue"]) for r in rows if r.get("state") in ("done", "removed")}
+    owner: Dict[int, int] = {}
+    for epic in _live_epic_rows(repo):
+        for n in tickets._requires_of(epic):
+            if isinstance(n, int) and not isinstance(n, bool) and n not in finished:
+                owner.setdefault(n, int(epic["issue"]))
+    return owner
+
+
+def group_doc(repo: str, epic: int) -> Optional[Dict[str, Any]]:
+    """The group one live epic ticket defines, shaped like a fleet doc: {repo, id, epic, tickets}; None if no such epic."""
+    if not any(int(r["issue"]) == epic for r in _live_epic_rows(repo)):
+        return None
+    members = sorted(n for n, owner in groups(repo).items() if owner == epic)
+    return {"repo": repo, "id": "%s%d" % (GROUP_PREFIX, epic), "epic": epic,
+            "tickets": [{"issue": n} for n in members]}
+
+
+def group_of(repo: str, issue: int) -> Optional[Dict[str, Any]]:
+    """The epic group the issue belongs to (see `groups`), or None when no live epic ticket requires it."""
+    epic = groups(repo).get(issue)
+    return group_doc(repo, epic) if epic is not None else None
+
 
 def fleet_of(repo: str, issue: int) -> Optional[Dict[str, Any]]:
+    """The ticket's epic group when it has one, else (until the flow3 fleet is removed) its unfinished fleet."""
+    return group_of(repo, issue) or flow3_fleet_of(repo, issue)
+
+
+def flow3_fleet_of(repo: str, issue: int) -> Optional[Dict[str, Any]]:
     """
     The newest fleet in this repo that lists the issue, if that fleet is unfinished (any ticket not
     `done`, by the same test default_fleet uses). A finished fleet is not returned: None.
@@ -101,8 +152,15 @@ def default_fleet(repo: Optional[str]) -> Optional[Dict[str, Any]]:
     return docs[0] if docs else None
 
 
+def epic_dir_path(repo: str, fleet_id: str) -> Path:
+    """Where a group's or fleet's epic files live, never created: an epic group under epics/, a fleet beside it."""
+    if fleet_id.startswith(GROUP_PREFIX):
+        return tickets._repo_dir(repo) / "epics" / fleet_id
+    return tickets._repo_dir(repo) / "fleets" / ("%s.epic" % fleet_id)
+
+
 def epic_dir(repo: str, fleet_id: str) -> Path:
-    path = fleet.fleets_dir(repo) / ("%s.epic" % fleet_id)
+    path = epic_dir_path(repo, fleet_id)
     path.mkdir(parents=True, exist_ok=True)
     return path
 

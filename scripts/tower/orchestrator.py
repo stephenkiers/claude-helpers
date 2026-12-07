@@ -35,6 +35,10 @@ once it has requirements and all are met (back again if one is unmet), and ``don
 seen closed. Only the ``close_epic`` command closes the issue (``close_issue``, by default the repo's
 provider); Tower never closes one on its own.
 
+Heals: each tick ``heals.run`` resumes ``limit`` and ``merge-contended`` stops after their cool-off, sends
+on answered-but-parked flows, and starts epic sweeps (see ``scripts.tower.heals``). A heal takes a launch
+slot. A heal failure is logged and never fails the tick.
+
 Public API:
   Orchestrator(repo, repo_root, gateway, cfg, issue_states, close_issue)
     acquire() / release()            acquire raises store.LockBusy (one-line message) when held
@@ -59,7 +63,7 @@ from typing import Any, Callable, Optional, Union
 
 from scripts.workflow import check_queue
 
-from . import commands, precedents, reader, tickets, timeline, timings
+from . import commands, heals, precedents, reader, tickets, timeline, timings
 from .paths import repo_dir
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .util import exc_line, one_line, parse_iso
@@ -501,6 +505,25 @@ class Orchestrator:
             return {"ok": False, "error": _one_line(exc)}
         return {"ok": True, "error": None, "value": p["value"]}
 
+    def _make_rule(self, cid: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Add a stated rule to an epic group's ledger through flow3, with a receipt.
+
+        Refused (with a receipt) when the issue is not in that epic's group, or the text is blank.
+        """
+        issue, epic, text = p["issue"], p["epic"], str(p["text"]).strip()
+        try:
+            group = heals.group_of(self.repo, issue)
+            if not text:
+                out: dict[str, Any] = {"ok": False, "error": "a rule needs some words"}
+            elif group is None or group.get("epic") != epic:
+                out = {"ok": False, "error": "#%d is not in epic #%d's group" % (issue, epic)}
+            else:
+                out = self._gw(self.gateway.epic_rule, self.repo, epic, text)
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, "make_rule", issue, out)
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
@@ -524,6 +547,8 @@ class Orchestrator:
             return self._check_move(p)
         elif kind == "check_limit":
             return self._check_limit(p)
+        elif kind == "make_rule":
+            return self._make_rule(cid, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)
@@ -644,7 +669,8 @@ class Orchestrator:
 
         # Commands may have changed nothing on disk in flow3, but re-read so done/launch see fresh state.
         t1 = timings.clock()
-        second = reader.snapshot(self.repo).get("flows") or []
+        fresh = reader.snapshot(self.repo)
+        second = fresh.get("flows") or []
         read_total += timings.clock() - t1
         self.last_read_ms = timings.elapsed_ms(0.0, read_total)  # both reads, summed
         flows = [f for f in second
@@ -678,10 +704,18 @@ class Orchestrator:
         # removed a ticket, or added a requirement the lookup was not asked about (unknown, so unmet).
         rows = tickets.load(self.repo)
         done += self._update_epics(rows, flows, states)  # not a launch, so a pause does not hold it
-        if not self._control().get("paused", False):
-            unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue)
+        paused = bool(self._control().get("paused", False))
+        unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue)
+        healed = 0
+        try:  # runs while paused too: it then sends nothing but still writes heals.json
+            running = sum(1 for f in flows if f.get("status") == "running")
+            healed = heals.run(self.repo, fresh, rows, self.gateway, now, paused,
+                               self._max_running() - running - unseen)
+        except Exception as exc:  # a heal failure never fails the tick
+            log.warning("tower: %s: heal pass failed: %s", self.repo, _one_line(exc))
+        if not paused:
             closed = frozenset(n for n, st in states.items() if st == "closed")
-            pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen), now=now,
+            pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen - healed), now=now,
                                           closed=closed)
             effective = tickets.effective_priorities(rows)
             for tk in pick["launch"]:

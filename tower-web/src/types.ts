@@ -12,7 +12,8 @@ export type CommandKind =
   | "close_epic"
   | "set_priority"
   | "pause"
-  | "retire_precedent";
+  | "retire_precedent"
+  | "make_rule";
 
 export type Priority = "urgent" | "high" | "normal" | "low";
 export type NeedsKind = "question" | "merge_gate" | "stop";
@@ -232,6 +233,8 @@ export interface CommandPayloads {
   set_priority: { issue: number; priority: Priority };
   pause: { paused: boolean };
   retire_precedent: { decision_key: string; retired: boolean };
+  /** A stated rule for epic `epic`'s ledger; `issue` must be in that epic's group. */
+  make_rule: { issue: number; epic: number; text: string };
 }
 
 export type MergeAction = "merge" | "send_back" | "stop";
@@ -555,6 +558,8 @@ export interface FlowDetail {
   alive: boolean;
   priority: Priority;
   epic: string | null;
+  /** The epic ticket whose group this ticket shares answers with (the lowest-numbered live epic), or null. */
+  epic_group?: number | null;
   /** From the flow's ticket row; empty when the flow has none. */
   requires?: RequirementLink[];
   required_by?: number[];
@@ -598,7 +603,10 @@ export interface FlowDetail {
     stage: string | null;
     question: string;
     answer: string;
+    /** "epic:<ruling id>" for an answer reused from another ticket of the epic. */
     source: string | null;
+    /** The card's option ids, for the `overrule` command. */
+    options?: string[];
   }[];
 }
 

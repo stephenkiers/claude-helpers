@@ -31,8 +31,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from scripts.workflow import check_queue
 
-from . import (addplan, colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets,
-               timeline, timings)
+from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader,
+               tickets, timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import atomic_write_json, read_json
 from .supervisor import SupervisorError
@@ -422,7 +422,8 @@ class TowerApp:
             for row in out_rows:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
-        queue = needs.queue(snaps, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
+        healed = {repo: heals.overlay(repo, snap, now) for repo, snap in snaps.items()}  # never raises
+        queue = needs.queue(healed, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
         for index, entry in enumerate(queue.get("entries") or []):
             repo = entry.get("repo")
             if index < ENRICH_LIMIT:
@@ -648,6 +649,11 @@ class TowerApp:
         ticket = rows[0] if rows else {}
         detail["priority"] = ticket.get("priority") or "normal"
         detail["epic"] = epic
+        try:  # the epic group the ticket shares rulings with (heals.group_of), for "make this a rule"
+            group = heals.group_of(repo, detail["issue"])
+        except Exception:
+            group = None
+        detail["epic_group"] = int(group["epic"]) if group else None
         detail["requires"] = ticket.get("requires") or []
         detail["required_by"] = required_by  # also for a flow the registry holds no ticket for
         detail["related"] = ticket.get("related") or []

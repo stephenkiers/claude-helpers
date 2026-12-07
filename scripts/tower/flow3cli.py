@@ -81,6 +81,19 @@ class Gateway:
         return self._go(["resume", repo, str(issue), "--commit", "--detach"],
                         env_extra=self._prio(priority))
 
+    def drive_answered(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+        """Send on a parked flow whose questions are all answered (a detached `drive ... answered`)."""
+        return self._go(["drive", repo, str(issue), "answered", "--detach"], env_extra=self._prio(priority))
+
+    def epic_sweep(self, repo: str, epic: int) -> Dict[str, Any]:
+        """Start one detached sweep of an epic group's open cards against its rulings."""
+        return self._go(["epic", "sweep", repo, str(epic), "--detach"])
+
+    def epic_rule(self, repo: str, epic: int, text: str) -> Dict[str, Any]:
+        """Add a stated rule to an epic group's ledger (the text goes on stdin, never as an option)."""
+        return self._go(["epic", "rule", repo, str(epic)], stdin_bytes=text.encode("utf-8"))
+
+
     def release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--release", "--detach"],
                         env_extra=self._prio(priority))
