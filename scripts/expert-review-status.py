@@ -239,7 +239,7 @@ def main():
             print(format_human_readable(status, hash_short))
             if flow_prior_review is not None:
                 for rec in status["flowReviews"]:
-                    for line in flow_prior_review.format_flow_review_lines(rec):
+                    for line in rec["banner"]:
                         print(line)
 
     sys.exit(exit_code)

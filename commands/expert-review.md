@@ -206,6 +206,7 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
    # so its exit code must not abort the block; validate the payload instead.
    STATUS_JSON=$(python3 "$HOME/.claude/scripts/expert-review-status.py" --json) || true
    if ! printf '%s' "$STATUS_JSON" | jq -e 'has("reviewed")' >/dev/null 2>&1; then
+     echo "⚠️  Could not check for a prior review; continuing with a full review." >&2
      STATUS_JSON='{"reviewed":false,"flowReviews":[]}'
    fi
    REVIEWED=$(printf '%s' "$STATUS_JSON" | jq -r '.reviewed')
@@ -226,7 +227,7 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
      BRANCH=$(printf '%s' "$STATUS_JSON" | jq -r '.branch')
      REVIEWERS=$(printf '%s' "$STATUS_JSON" | jq -r '.reviewers | join(", ")')
      FINDINGS=$(printf '%s' "$STATUS_JSON" | jq -r '.findings')
-     REVIEWDIR=$(printf '%s' "$STATUS_JSON" | jq -r '.reviewDir // .flowReviews[0].reviewDir // .flowReviews[0].stepFile // empty')
+     REVIEWDIR=$(printf '%s' "$STATUS_JSON" | jq -r --arg inFlow "${FLOW_DIR:-}" 'if .reviewed then (.reviewDir // empty) elif $inFlow != "" then empty else (.flowReviews[0].reviewDir // .flowReviews[0].stepFile // empty) end')
      HASH=$(git rev-parse --short HEAD)
      FINDINGS_STR=$(printf '%s' "$FINDINGS" | jq -r 'to_entries | map("\(.value)\(.key|.[0:1]|ascii_upcase)") | join(" / ")')
      CURRENT_STR=$([ "$CURRENT" = "true" ] && echo " (current)" || echo " — HEAD is now $HASH")
@@ -234,7 +235,7 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
        echo "ℹ️  Already reviewed at commit $COMMIT$CURRENT_STR."
        echo "  Last run: $LASTRUN  ·  Reviewers: $REVIEWERS"
        echo "  Findings: $FINDINGS_STR"
-       [ -n "$REVIEWDIR" ] && echo "  Checkpoint: $REVIEWDIR"
+       if [ -d "$REVIEWDIR" ]; then echo "  Checkpoint: $REVIEWDIR"; fi
      fi
      if [ -z "${FLOW_DIR:-}" ]; then
        printf '%s' "$STATUS_JSON" | jq -r '(.flowReviews // [])[].banner[]'
@@ -263,7 +264,7 @@ cwd (read `${WORKTREE_PATH}/.claude/project.yaml`, `${WORKTREE_PATH}/CLAUDE.md`,
 
      If `--force`/`-y` was NOT present, print the confirmation prompt and present it to the user via
      `AskUserQuestion`, applying the Ask block from `prompts/flow-reference.md`. `REVIEWDIR` is the single variable from
-     sub-step 1 (`jq -r '.reviewDir // .flowReviews[0].reviewDir // .flowReviews[0].stepFile // empty'`): a real path or
+     sub-step 1 (`jq -r --arg inFlow "${FLOW_DIR:-}" 'if .reviewed then (.reviewDir // empty) elif $inFlow != "" then empty else (.flowReviews[0].reviewDir // .flowReviews[0].stepFile // empty) end'`): a real path or
      empty, never the string `null`. Set `context_path` = `$REVIEWDIR/claude-action-plan.md` only when `REVIEWDIR` is a
      directory (`[ -d "$REVIEWDIR" ]`). When `REVIEWDIR` is empty or not a directory (for example a flow-only hit whose
      stepFile is a file), leave out `context_path` and the "never overwriting …" clause, and print no Checkpoint line.

@@ -196,16 +196,11 @@ def parse_flow3_review(text: str) -> Dict[str, Any]:
             confirmed[m.group(1)] += 1
 
     # The writer emits every bucket heading each round, with 'none' as the body when
-    # empty, so the heading alone proves nothing. Base the flag on the content.
-    def _has_content(section: Optional[str]) -> bool:
-        if section is None:
-            return False
-        body = section.strip()
-        return bool(body) and body.lower() != "none"
-
-    rulings = _has_content(_round_section(text, n, "doing it")) or _has_content(
-        _round_section(text, n, "questions and answers")
-    )
+    # empty, so a heading alone proves nothing. Rulings are recorded when the last round has
+    # answers, or when its 'needs you' section is 'none' (nothing needed ruling).
+    answers = (_round_section(text, n, "questions and answers") or "").strip()
+    needs_you = (_round_section(text, n, "needs you") or "").strip()
+    rulings = answers.lower() not in ("", "none") or needs_you.lower() == "none"
     return {
         "round": n,
         "reviewedCommit": reviewed,
@@ -458,6 +453,8 @@ def _find(
         text: Optional[str] = None
         step: Optional[Path] = None
         for f in reversed(files):
+            if not os.path.realpath(f).startswith(str(real) + os.sep):
+                continue
             t = _read_capped(f)
             if t is not None:
                 text, step = t, f
@@ -476,6 +473,8 @@ def _find(
             review_dir = parsed["reviewDir"]
             if review_dir is not None and not _review_dir_ok(review_dir, home):
                 review_dir = None
+            if review_dir is None and re.search(r"^REVIEW_DIR:[ \t]*\S", text, re.M):
+                _warn(f"ignoring REVIEW_DIR in {sanitize_text(real)}: not a usable review directory")
 
         status = (
             raw_status
@@ -490,15 +489,12 @@ def _find(
         except OSError:
             mtime = 0.0
 
-        step_real = os.path.realpath(step)
-        step_ok = step_real == str(real) or step_real.startswith(str(real) + os.sep)
-
         rec: Dict[str, Any] = {
             "generation": gen,
             "flowDir": sanitize_text(real),
             "status": status,
             "matchedBy": matched_by,
-            "stepFile": sanitize_text(step) if step_ok else None,
+            "stepFile": sanitize_text(step),
             "reviewDir": review_dir,
             "reviewedCommit": reviewed,
             "headCommit": head,
@@ -509,7 +505,9 @@ def _find(
         rec["banner"] = format_flow_review_lines(rec)
         if gen != "flow3" and parsed["decision"] == "FAILED" and rec["banner"]:
             # Keep the agreed line-1 prefix; mark the failure inside the status parentheses.
-            rec["banner"][0] = rec["banner"][0][:-1] + ", review FAILED)"
+            first = rec["banner"][0]
+            if first.endswith(")"):
+                rec["banner"][0] = first[:-1] + ", review FAILED)"
         records.append((rec, mtime))
 
     records.sort(

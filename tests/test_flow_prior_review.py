@@ -466,18 +466,17 @@ check("T17 non-ancestor reviewed commit renders in banner", t17)
 
 
 def t18():
-    # flow3 round with 'doing it' and 'questions and answers' both 'none' -> rulings not recorded
-    none_text = ("## Round 1: findings\nnone\n\n## Round 1: doing it\nnone\n\n"
-                 "## Round 1: questions and answers\nnone\n")
-    # an answers-only round -> rulings recorded
-    answers_text = ("## Round 1: findings\nnone\n\n## Round 1: doing it\nnone\n\n"
-                    "## Round 1: questions and answers\nQ: which?\nA: the first\n")
-    none_val = mod.parse_flow3_review(none_text)["rulingsRecorded"]
-    answers_val = mod.parse_flow3_review(answers_text)["rulingsRecorded"]
-    return none_val is False and answers_val is True, repr((none_val, answers_val))
+    # real writer shape: every heading present, 'none' when the bucket is empty
+    def rnd(needs_you, answers):
+        return mod.parse_flow3_review(
+            "## Round 1: findings\nnone\n\n## Round 1: needs you\n" + needs_you +
+            "\n\n## Round 1: doing it\nnone\n\n## Round 1: questions and answers\n" + answers + "\n"
+        )["rulingsRecorded"]
+    got = (rnd("none", "none"), rnd("- r1-1: which?", "- r1-1: the first"), rnd("- r1-1: which?", "none"))
+    return got == (True, True, False), repr(got)
 
 
-check("T18 flow3 rulings: all-none round is False, answers-only round is True", t18)
+check("T18 flow3 rulings: nothing to rule or answered is True, unanswered is False", t18)
 
 
 def t19():
@@ -528,7 +527,7 @@ check("T20 REVIEW_DIR outside the reviews root, missing, '..' or symlink escape 
 
 
 def t21():
-    # flow3 steps/ is a symlink to a directory outside the flow dir -> stepFile None
+    # flow3 steps/ is a symlink to a directory outside the flow dir -> never read, no record
     repo, c, _ = make_repo(1)
     f3 = tmpdir()
     d = add_flow3(f3, "653-x", flow3_state(worktree=repo, branch=BRANCH, repo_root=repo), None)
@@ -536,10 +535,10 @@ def t21():
     write(outside_steps / "05-review.md", doc_text())
     os.symlink(outside_steps, d / "steps")
     recs = run(mod, repo, f3=f3)
-    ok = len(recs) == 1 and recs[0]["stepFile"] is None
+    ok = recs == []
     return ok, repr(recs)
 
 
-check("T21 steps dir resolving outside the flow dir gives stepFile None", t21)
+check("T21 steps dir resolving outside the flow dir is not read", t21)
 
 h.summarize_and_exit()

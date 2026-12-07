@@ -578,9 +578,9 @@ If this session restarts: read this file first, then continue from the first uni
     is an independent rule that runs before the human, using the stance views as its input).*
 
 63. **Panel consensus answers a plan question (2026-12-06, from the human; the driver's rule and listing #693).**
-    When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions (rule 1) all hold, the
+    When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions below all hold, the
     panel answers under a separate opt-in (`questions.consensus: apply`, plan only; default `show` marks
-    agreement but does not answer). The rule (rule 1): all live stance views favour one option X;
+    agreement but does not answer). The rule: all live stance views favour one option X;
     `recommended == X`; the card carries no driver `panel` (no rebuttal round ran); 3+ live views with Carl;
     no live view criticises X; no view marks `needs_human`. Denominator (D4): live views only; `recommended`
     is never counted; a `no_stance` view is shown separately ("Panel agrees N/N, K gave no stance").
@@ -700,7 +700,7 @@ If this session restarts: read this file first, then continue from the first uni
     and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
     unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
     needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
-65. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
+71. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
     The merge queue, flow3 and the direct route (`/merge-and-cleanup`) take one ticketed line per repo, under
     `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`), implemented once in `scripts/workflow/merge_line.py`.
     flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed. This amends decision 20. Lock order is merge
