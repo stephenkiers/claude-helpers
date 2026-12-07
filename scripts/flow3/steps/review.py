@@ -1213,10 +1213,12 @@ def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Map
                 rb["cost"] += result.cost_usd
                 if not (result.ok and isinstance(result.output, dict)):
                     rb["failed"][name] = ABSENT_NO_OUTPUT
-                elif any(_usable_position(p, rb["asked"].get(name) or []) for p in result.output.get("positions") or []):
-                    rb["answers"][name] = result.output
                 else:
-                    rb["failed"][name] = ABSENT_NO_POSITIONS
+                    # Kept even with no usable position, so its dropped positions are journaled (also after a resume).
+                    rb["answers"][name] = result.output
+                    if not any(_usable_position(p, rb["asked"].get(name) or [])
+                               for p in result.output.get("positions") or []):
+                        rb["failed"][name] = ABSENT_NO_POSITIONS
                 _save(flow, cur, "rebutting")
 
     for name, exc in stopped:
