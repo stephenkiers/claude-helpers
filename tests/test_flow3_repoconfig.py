@@ -837,13 +837,18 @@ h.test_result("the template contains a commented consensus: show line",
               "consensus: show" in repoconfig.render({"check": {"full": "x"}}) and "# show (default)" in repoconfig.render({"check": {"full": "x"}}))
 # consensus doctor note
 green_consensus = limit_repo("green_consensus")
-(green_consensus / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n  consensus: apply\n')
+CONSENSUS_APPLY = 'provider: local\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n  consensus: apply\n'
+(green_consensus / ".claude" / "flow.yaml").write_text(CONSENSUS_APPLY)
 sh(["git", "add", "-A"], green_consensus)
 sh(["git", "commit", "-q", "-m", "consensus"], green_consensus)
 sh(["git", "push", "-q", "origin", "main"], green_consensus)
+# consensus: apply is trust-widening, so it is only honoured from the outside file
+repoconfig.external_config_file(green_consensus).parent.mkdir(parents=True, exist_ok=True)
+repoconfig.external_config_file(green_consensus).write_text(CONSENSUS_APPLY)
 rep = repoconfig.doctor(green_consensus)
-h.test_result("doctor notes consensus: apply and names the config file path",
-              rep.ok and any("consensus" in x and "apply" in x and ".claude/flow.yaml" in x for x in rep.lines),
+h.test_result("doctor notes consensus: apply and names the outside config file path",
+              rep.ok and any("consensus" in x and "apply" in x and str(repoconfig.external_config_file(green_consensus)) in x
+                             for x in rep.lines),
               "\n".join(rep.lines))
 green_no_consensus = limit_repo("green_plain")
 rep_no = repoconfig.doctor(green_no_consensus)

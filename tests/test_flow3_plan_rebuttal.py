@@ -51,8 +51,12 @@ def make_ctx(trust="normal", stances=False):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: false%s}\n"
-        % (trust, ", panel_stances: true" if stances else ""))
+    text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: false%s}\n"
+            % (trust, ", panel_stances: true" if stances else ""))
+    (clone / ".claude" / "flow.yaml").write_text(text)
+    # trust and confirm_plan only count from the outside file
+    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+    repoconfig.external_config_file(clone).write_text(text)
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
