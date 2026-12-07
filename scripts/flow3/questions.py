@@ -2109,12 +2109,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     unplaced: List[str] = []
     notes: List[str] = []
     grouped: Set[str] = set()
+    group_approved: List[str] = []
     fast = _fast_path(text, cards)
     if fast is not None:
         picks = dict(fast.picks)
         if fast.group:
             if fast.unknown_excluded:
-                notes.append("The panel group approval was not applied: not open questions: %s"
+                notes.append("approve-panel was not applied: %s is not an open question here. "
+                             "Nothing was approved through the group."
                              % ", ".join(fast.unknown_excluded))
             else:
                 for cid in panel_group(cards.values()):
@@ -2122,21 +2124,27 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
                         continue
                     picks[cid] = _pick_of(cards[cid])
                     grouped.add(cid)
+                    group_approved.append(cid)
         placed = {cid: {"option_id": oid, "text": _pick_label(cards[cid], oid),
                         "reason": GROUP_REASON if cid in grouped else "", "in_group": cid in grouped}
                   for cid, oid in picks.items()}
-        record.save_interpretation(flow, rel, {
+        interp: Dict[str, Any] = {
             "fast_path": True, "directions": [], "unplaced": [],
             "answers": [{"question_id": cid, "option_id": p["option_id"], "answer": p["text"],
-                         "reason_quote": "", "confidence": "high"} for cid, p in placed.items()]})
+                         "reason_quote": "", "confidence": "high"} for cid, p in placed.items()]}
+        if fast.group:
+            interp["group_approved"] = list(group_approved)
+            interp["excluded"] = list(fast.excluded)
+            interp["unknown_excluded"] = list(fast.unknown_excluded)
+        record.save_interpretation(flow, rel, interp)
     else:
         out = voice.interpret(ctx, text, list(cards.values()))
         record.save_interpretation(flow, rel, out)
         placed, unplaced = _interpret_items(out, cards)
         directions = [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
         if _group_mixed(text):
-            notes.append("The panel group approval was not applied: approve-panel was mixed with lines that are "
-                         "neither approve-panel except ... nor <card id>: <option id>.")
+            notes.append("approve-panel was not applied: the reply mixed it with free text. Reply `approve-panel` "
+                         "alone, or with `<card id>: <option id>` lines.")
 
     _settle_fact_choices(cards, placed, unplaced)
     answered: List[str] = []
@@ -2150,7 +2158,10 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         card["status"] = "answered"
         card["answer"] = dataclasses.asdict(answer)
         _record(ctx, stage, card, answer, batch_id)
-        record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
+        if cid in grouped:
+            record.journal(flow, "Question %s answered by you (approved with the panel group): %s" % (cid, answer.text))
+        else:
+            record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
         if card.get("from_fact") and answer.option_id in _AMEND_OPTIONS:
             amend.append((card, answer))
         answered.append(cid)
@@ -2196,6 +2207,9 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for u in unplaced:
         lines.append("Could not place: %s" % u)
     lines.extend(notes)
+    group_nothing = fast is not None and fast.group and not fast.unknown_excluded and not grouped
+    if group_nothing:
+        lines.append("approve-panel: no open card the panel agreed on, nothing approved.")
     for cid in still_open:
         lines.append("Still open: %s" % cid)
     if not lines:
