@@ -115,8 +115,10 @@ def parse_v12_receipt(text: str) -> Dict[str, Any]:
     review_dir: Optional[str] = None
     m = re.search(r"^REVIEW_DIR:[ \t]*(\S.*)$", text, re.M)
     if m:
-        cleaned = sanitize_text(m.group(1).strip(), _MAX_REVIEW_DIR)
-        if os.path.isabs(cleaned):
+        raw = m.group(1).strip()
+        cleaned = sanitize_text(raw, _MAX_REVIEW_DIR)
+        # Reject rather than shorten: a truncated or altered path may not exist.
+        if len(raw) <= _MAX_REVIEW_DIR and cleaned == raw and os.path.isabs(cleaned):
             review_dir = cleaned
 
     confirmed: Optional[Dict[str, int]] = None
@@ -193,7 +195,17 @@ def parse_flow3_review(text: str) -> Dict[str, Any]:
         ):
             confirmed[m.group(1)] += 1
 
-    rulings = re.search(rf"^## Round {n}: doing it", text, re.M) is not None
+    # The writer emits every bucket heading each round, with 'none' as the body when
+    # empty, so the heading alone proves nothing. Base the flag on the content.
+    def _has_content(section: Optional[str]) -> bool:
+        if section is None:
+            return False
+        body = section.strip()
+        return bool(body) and body.lower() != "none"
+
+    rulings = _has_content(_round_section(text, n, "doing it")) or _has_content(
+        _round_section(text, n, "questions and answers")
+    )
     return {
         "round": n,
         "reviewedCommit": reviewed,
@@ -241,10 +253,13 @@ def commits_since(reviewed: Optional[str], cwd: str) -> Tuple[Optional[str], Opt
 
 def _main_checkout(toplevel: str) -> Optional[str]:
     """Real path of the main checkout (parent of the common git dir)."""
-    common = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], toplevel)
+    common = _git(["rev-parse", "--git-common-dir"], toplevel)
     if not common:
+        _warn("cannot read git common dir; flow3 branch matching is disabled")
         return None
-    return os.path.realpath(os.path.dirname(common))
+    if not os.path.isabs(common):
+        common = os.path.join(toplevel, common)
+    return os.path.realpath(os.path.dirname(os.path.realpath(common)))
 
 
 def _marker_flow_dir(
@@ -361,6 +376,16 @@ def find_flow_reviews(
         return []
 
 
+def _review_dir_ok(path: str, home: Optional[Path]) -> bool:
+    """A receipt's REVIEW_DIR is kept only if it is a real directory under ~/.claude/reviews."""
+    base = Path.home() if home is None else Path(home)
+    root = os.path.realpath(base / ".claude" / "reviews")
+    real = os.path.realpath(path)
+    if real == root or not real.startswith(root + os.sep):
+        return False
+    return os.path.isdir(real)
+
+
 def _find(
     toplevel: str,
     branch: str,
@@ -449,6 +474,8 @@ def _find(
             raw_status = st.get("status")
             parsed = parse_v12_receipt(text)
             review_dir = parsed["reviewDir"]
+            if review_dir is not None and not _review_dir_ok(review_dir, home):
+                review_dir = None
 
         status = (
             raw_status
@@ -463,12 +490,15 @@ def _find(
         except OSError:
             mtime = 0.0
 
+        step_real = os.path.realpath(step)
+        step_ok = step_real == str(real) or step_real.startswith(str(real) + os.sep)
+
         rec: Dict[str, Any] = {
             "generation": gen,
             "flowDir": sanitize_text(real),
             "status": status,
             "matchedBy": matched_by,
-            "stepFile": sanitize_text(step),
+            "stepFile": sanitize_text(step) if step_ok else None,
             "reviewDir": review_dir,
             "reviewedCommit": reviewed,
             "headCommit": head,
@@ -477,6 +507,9 @@ def _find(
             "rulingsRecorded": parsed["rulingsRecorded"],
         }
         rec["banner"] = format_flow_review_lines(rec)
+        if gen != "flow3" and parsed["decision"] == "FAILED" and rec["banner"]:
+            # Keep the agreed line-1 prefix; mark the failure inside the status parentheses.
+            rec["banner"][0] = rec["banner"][0][:-1] + ", review FAILED)"
         records.append((rec, mtime))
 
     records.sort(
