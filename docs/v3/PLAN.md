@@ -147,14 +147,16 @@ Every failure is classified by `heal.py` before anything else happens:
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
 
-Two routes release a spec-test file to a fixer. Each applies to that one attempt only, and neither ever
+These routes release a spec-test file to a fixer. Each applies to that one attempt only, and neither ever
 covers a path in `protected_paths`, which stays protected:
 
 - (a) a "fix" answer on a risk card (section 7.6, decision 53) releases the named file for the one fix
   unit it was released for.
 - (b) `resume --release` on an implement stop whose `blocked.needs` is `other_file` releases the blocked
   spec files for the one stage attempt that the resume starts. The flag is applied and cleared under the
-  run lock, and it is cleared when that attempt ends (done, park, stop or error).
+  run lock, and it is cleared when that attempt ends (done, stop or error), but persists across a park
+  so the blocked worker can resume with the file still released (stored in `fix_progress.resume_released`,
+  separate from the fix-stage release). Only the blocked unit or role may edit the released files (N1).
 
 **Decision, 2026-12-07 (blocked-fixer recovery, #716).** A blocked `other_file` implement stop
 can be left in a loop: the human resumes without an edit, and the same fixer block recurs. So a resume
@@ -166,7 +168,10 @@ the file, and the release is the change: a plain resume is refused when HEAD and
 `--release` resume is not refused for an unchanged tree. It is refused only when the same files were already
 released for this stop and nothing changed in the worktree since. Only
 the flow's spec files named by the stop can be released, a `protected_paths` match is always refused, and
-the release is one attempt, not a stored state.
+the release is one attempt, not a stored state. Item 4 (least-privilege scope) requires that only the blocked
+unit or role may edit the released files, never other workers in the stage or the check fixer; this is tracked
+in the separate `fix_progress.resume_released_role` key so the fix-stage release (if any) is never confused
+with the resume release.
 
 Each automatic response is bounded as written and recorded in `events.jsonl` with what it did. A stop
 writes `stop.json` and prints one screen: what failed, the evidence file, what was already tried,

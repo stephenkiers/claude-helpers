@@ -527,9 +527,13 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     refusal, notice = engine.resume_refusal(flow, event, build_ctx)
     if refusal is not None:
         print(refusal, file=sys.stderr)
+        # D6: Journal the refusal so the caller sees it in the detached child
+        try:
+            record.journal(flow, f"Resume refused: {refusal}")
+        except (OSError, KeyError, AttributeError):
+            pass  # flow may not be accessible yet
         return 1
-    if notice is not None:
-        print(notice, file=sys.stderr)
+    # D7: The notice is printed inside _run via engine._run_flow, so don't print it again here
     _kick(flow, force=True)  # before an in-process run: its fleet should watch for what this unblocks
     return _drive(flow, event, args.detach, stages, build_ctx)
 

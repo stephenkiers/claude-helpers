@@ -80,7 +80,14 @@ def _blocked_of(ctx: Any, stop: FlowStop) -> Optional[dict]:
         return None
     try:
         return work.blocked_record(ctx, stop)
-    except Exception:
+    except Exception as exc:
+        # D4: Log exception to distinguish "legacy stop" from "fingerprint failed"
+        reason = "fingerprint failed" if "fingerprint" in str(exc).lower() else "blocked_record failed"
+        try:
+            ctx.flow.event("error", stage="blocked_record", reason=reason, error=str(exc))
+        except (AttributeError, OSError, KeyError):
+            pass  # ctx.flow may not exist or fail to write
+        print(f"flow3: {reason} while extracting blocked record: {exc}", file=sys.stderr)
         return None
 
 
@@ -101,7 +108,10 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
         files = _blocked_files(blocked)
         requested = [str(p) for p in event.release_paths] or files
         if not requested:
-            return "resume refused: --release found no files to release on this stop", None
+            # D2: When there are no derivable files, allow a plain resume or describe what changed counts.
+            # Return no refusal; the resume proceeds as a plain one (without release).
+            # Alternatively we could return a notice, but release_paths==[] means --release was not specified.
+            return None, None
         refusal = work.release_refusal(build_ctx(flow), requested, files)
         if refusal is not None:
             return refusal, None
@@ -112,12 +122,16 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
         return None, None
     if not other_file:
         return None, None
+    files = _blocked_files(blocked)
+    if not files:
+        # D2: other_file stop with no derivable files: allow a plain resume
+        return None, None
     if not stop.head or not stop.tree:
         return None, NOTE_NO_WORKTREE_STATE
     if _same_worktree(flow, stop):
         return ("resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). "
                 "Edit the blocked file(s) in %s, or resume with --release to let the fixer edit: %s"
-                % (flow.get("worktree"), ", ".join(_blocked_files(blocked)))), None
+                % (flow.get("worktree"), ", ".join(files))), None
     return None, None
 
 
@@ -245,12 +259,22 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             attempt_released = this_release
             try:
                 if this_release:
-                    work.set_released(flow, list(this_release), owner="resume")
+                    # N1: Extract the blocked role from the stop record for least privilege
+                    blocked_role: Optional[str] = None
+                    if event.kind == "resume" and before.stop and before.stop.blocked:
+                        # Infer the blocked role from the stage where the stop occurred
+                        blocked_stage = before.stop.stage
+                        # Map stage to role: implement has "implementer", fix has "fixer", etc.
+                        blocked_role = "implementer" if blocked_stage == "implement" else (
+                            "fixer" if blocked_stage == "fix" else None)
+                    work.set_released(flow, list(this_release), owner="resume", role=blocked_role)
                     flow.event("release", paths=list(this_release), stage=action.stage)
                     record.journal(flow, "Released for one attempt: %s." % ", ".join(this_release))
                 event = _run_one(flow, action.stage, stages, build_ctx)
             finally:
-                if this_release:
+                # N2: End the release only on done/error, not on park (stage_needs_human).
+                # A park leaves it in place so the worker can resume with the file still released.
+                if this_release and event.kind != "stage_needs_human":
                     _end_release(flow)
             outcome = {"stage_done": "done", "stage_needs_human": "needs_human",
                        "stage_failed": "failed"}[event.kind]

@@ -55,7 +55,7 @@ def released_paths(flow: FlowDir) -> List[str]:
     return out
 
 
-def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix") -> None:
+def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix", role: Optional[str] = None) -> None:
     """
     Record the released spec test files (an empty list ends the release). Two writers: the fix stage
     (owner "fix", the default, which persists across a park) and a `resume --release` attempt (owner
@@ -67,12 +67,15 @@ def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix") -> Non
     and the whole `fix_progress` record when nothing else is left in it, so the fix stage's fresh start is
     not skipped. A fix-owned release is never cleared by this path. A record a previous version wrote with
     `released_by` "resume" is still ended by this path.
+
+    When owner="resume", an optional `role` parameter (N1) restricts the release to that role only.
     """
     progress = dict(flow.data("fix_progress"))
     if not paths and owner == "resume":
         if "resume_released" not in progress and progress.get("released_by") != "resume":
             return
         progress.pop("resume_released", None)
+        progress.pop("resume_released_role", None)
         if progress.get("released_by") == "resume":
             # A record written before the separate key: its `released` list was the resume release.
             progress.pop("released", None)
@@ -82,6 +85,10 @@ def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix") -> Non
         return
     if owner == "resume":
         progress["resume_released"] = [str(p) for p in paths]
+        if role:
+            progress["resume_released_role"] = role
+        elif "resume_released_role" in progress:
+            progress.pop("resume_released_role")
         flow.set_data("fix_progress", progress)
         return
     progress["released"] = [str(p) for p in paths]
@@ -95,17 +102,28 @@ def resume_release_active(flow: FlowDir) -> bool:
     return "resume_released" in progress or progress.get("released_by") == "resume"
 
 
-def allowed_with_released(ctx: Ctx, allowed: Sequence[str]) -> List[str]:
+def allowed_with_released(ctx: Ctx, allowed: Sequence[str], role: Optional[str] = None) -> List[str]:
     """
     The files a write call may edit: `allowed` plus the released spec test files, so a released spec file
     is not reverted as out of bounds. An empty `allowed` (a unit with no file limit) stays empty.
+
+    N1: When a role is passed, only include the resume release if it matches the role that released them.
     """
     out = [str(f) for f in allowed]
     if not out:
         return out
-    for path in released_paths(ctx.flow):
-        if path not in out:
-            out.append(path)
+    # Include fix-stage released files unconditionally
+    progress = ctx.flow.data("fix_progress")
+    for path in progress.get("released") or []:
+        if str(path) not in out:
+            out.append(str(path))
+    # Include resume release only if the role matches (N1: least privilege)
+    resume_released = progress.get("resume_released") or []
+    resume_role = progress.get("resume_released_role")
+    if resume_released and (role is None or role == resume_role):
+        for path in resume_released:
+            if str(path) not in out:
+                out.append(str(path))
     return out
 
 
@@ -461,7 +479,8 @@ def resume_worker(ctx: Ctx, role: str, session_id: Optional[str], original_promp
     body = prompts.render("work_answers", answers=answers_text, directions=voice.directions_text(ctx.flow))
     prompt = body if session_id else original_prompt + "\n\n" + body
     spec = worker_spec(ctx, role, prompt, label, resume_session=session_id)
-    return heal.write_call(ctx, spec, allowed_with_released(ctx, list(allowed)), protected_paths(ctx), message,
+    # N1: Pass role to allowed_with_released to restrict resume release to this role only
+    return heal.write_call(ctx, spec, allowed_with_released(ctx, list(allowed), role=role), protected_paths(ctx), message,
                            done_when=done_when)
 
 

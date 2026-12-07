@@ -86,13 +86,23 @@ def worktree_fingerprint(cwd: Path) -> str:
 
 def _untracked_bytes(path: Path) -> bytes:
     """The content of an untracked file for the fingerprint: a symlink's target text, a regular file's
-    bytes, and nothing for anything that vanished between git status and here."""
+    bytes, and nothing for anything that vanished between git status and here.
+
+    D3: Hash in 1 MiB chunks instead of reading the whole file into memory."""
     try:
         if os.path.islink(str(path)):
             return os.fsencode(os.readlink(str(path)))
         if os.path.isfile(str(path)):
+            # D3: Hash in 1 MiB chunks to avoid loading large files into memory
+            digest = hashlib.sha256()
+            chunk_size = 1024 * 1024  # 1 MiB
             with open(str(path), "rb") as fh:
-                return hashlib.sha256(fh.read()).digest()
+                while True:
+                    chunk = fh.read(chunk_size)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+            return digest.digest()
     except OSError:
         return b"unreadable"
     return b""
