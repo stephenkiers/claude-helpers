@@ -147,9 +147,20 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 ## The app
 
 - **Needs you** (default). Every waiting ticket is one collapsible row; the top row starts expanded. Enrichment
-  (similar decisions, merge-gate head) is capped at the first 3 entries; later entries carry `enriched: false` and
+  (similar decisions) is capped at the first 3 entries; later entries carry `enriched: false` and
   the UI says "Similar past decisions load for the 3 highest-priority tickets." The list order is sticky with a
-  "Re-sort (N changed)" button. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
+  "Re-sort (N changed)" button.
+
+  **Merge-gate head.** Every merge-gate entry carries `head`, which is flow3's `ship.head` (the commit the ship
+  stage recorded), present on every merge-gate row and shown as its short sha. Merge sends it with the flow name,
+  and the orchestrator refuses with "decide again" if the branch moved since the decision. A refusal means look
+  again and decide again. If the refusal keeps repeating because the branch no longer matches the shipped commit
+  (for example after a commit added by hand at the gate), deciding again cannot help, because `ship.head` changes
+  only when the ship stage runs; the way forward is Send back, which re-ships and records a new head. Rows without
+  a head merge unchecked, with a visible note. The check proves the branch had not moved before the decision was
+  handled, not that the merged commit equals it, since the merge stage may still merge base into the branch before
+  merging. Send back and Stop are not blocked by a moved branch. The `/api/flow` drawer still reads the live head
+  and logs a warning when it cannot. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
   then option mini-cards (label, Recommended badge, consequence, option impact, affects chips, supporters ✓, opposers ✗,
   others line, Select this option), then similar decisions. Card order: context, "Why it matters" impact line (impact,
   else risk, else outcome), "Hard to undo" when reversible is false, the decision, the option mini-cards, similar decisions.

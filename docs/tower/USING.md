@@ -184,6 +184,21 @@ to that repo's card. Hide is the only way to remove a repo for now.
 
 The page can notify you when a new item needs you, if the browser allows notifications.
 
+## Merge gates
+
+A merge-gate row shows the short sha it will merge (the first 7 characters of the recorded head). Merge
+checks that the branch has not moved since you looked. The check covers moves made before the decision is
+handled; the merge stage may still merge base into the branch before merging, so the merged commit is not
+guaranteed to equal the sha on the card.
+
+- **A refusal says "decide again".** The branch moved. Look again (the card warns "The branch changed since
+  you looked. Review it again.") and decide again.
+- **If it keeps repeating**, the branch no longer matches the shipped commit, for example after a commit you
+  added by hand at the gate. Deciding again will not help, because the recorded head changes only when flow3
+  ships. Use **Send back** with notes instead: it re-runs the flow, re-ships and records a new head.
+- **A row with no recorded head** shows "Not checked: no recorded head" and merges unchecked.
+- **Send back and Stop are not blocked by a moved branch.** They work whatever the branch has done.
+
 ## Develop the web app against the Python server
 
 Run the Python server as above (dry run is fine), then in another terminal:
