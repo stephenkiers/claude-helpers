@@ -201,16 +201,13 @@ test("needsCount includes the counts beyond the top", () => {
 
 test("needsCount counts hidden-repo stops but not hidden non-stop entries", () => {
   const s = snap(
-    [
-      entry(),
-      entry({ repo: "beta", issue: 5, kind: "stop" }),
-      entry({ repo: "beta", issue: 6, kind: "question" }),
-    ],
+    [entry()],
     ["beta"],
+    [
+      flow({ repo: "beta", issue: 5, status: "stopped" }),
+      flow({ repo: "beta", issue: 6, status: "waiting_human" }),
+    ],
   );
-  // alpha#1:question (shown, counts)
-  // beta#5:stop (hidden but is a stop, counts)
-  // beta#6:question (hidden non-stop non-urgent, does not count)
   expect(needsCount(s)).toBe(2);
 });
 

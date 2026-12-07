@@ -298,9 +298,10 @@ test("a non-urgent stop in a hidden repo is still shown", () => {
 });
 
 test("the orchestrator banner is kept for a hidden repo with a stop", async () => {
+  const reason = "orchestrator crashed";
   await renderInRouter(
     ui(
-      snap([entry({ repo: "beta", issue: 7, kind: "stop", cards: [] })], {
+      snap([entry({ repo: "beta", issue: 7, kind: "stop", cards: [], reason })], {
         view: { repos: { beta: { shown: false } } },
         orchestrators: {
           beta: { alive: false, last_tick: null, last_error: "lock held" },
@@ -310,7 +311,16 @@ test("the orchestrator banner is kept for a hidden repo with a stop", async () =
   );
   const notice = screen.getByTestId("orchestrator-notice-beta");
   expect(notice).toHaveTextContent(/beta: orchestrator not running/);
-  expect(screen.getByTestId("ticket-beta-7")).toBeInTheDocument();
+  expect(within(notice).getByRole("status")).toBeVisible();
+
+  const stopRow = screen.getByTestId("ticket-beta-7");
+  expect(stopRow).toBeInTheDocument();
+  expect(stopRow).toBeVisible();
+
+  expect(within(stopRow).getByText(new RegExp(reason))).toBeInTheDocument();
+  const resumeBtn = within(stopRow).getByRole("button", { name: "Resume" });
+  expect(resumeBtn).toBeInTheDocument();
+  expect(resumeBtn).not.toBeDisabled();
 });
 
 test("a repo that is shown keeps all its tickets", () => {
