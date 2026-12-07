@@ -319,14 +319,11 @@ def t10():
         add_flow3(f3, "653-x", flow3_state(worktree=repo, branch=BRANCH, repo_root=repo, status=bad), doc_text())
         recs = run(mod, repo, f3=f3)
         msgs.append(len(recs) == 1 and recs[0]["status"] == "unknown")
-    # REVIEW_DIR sanitising
-    home = tmpdir()
-    raw = "/abs/" + "\x07\x00\x1b[31m" + "a" * 400
-    add_v2(home, "653-x", {"driver_format": 2, "status": "paused", "worktree": str(repo)},
-           f"REVIEW_DIR: {raw}\nDecision: OK\n")
-    recs = run(mod, repo, home=home)
-    rd = recs[0]["reviewDir"] if recs else None
-    msgs.append(len(recs) == 1 and rd is None)
+    # REVIEW_DIR: over-length and control-character values are rejected, not truncated or cleaned
+    over = "/abs/" + "a" * 400
+    ctrl = "/abs/" + "\x07\x00\x1b[31m" + "a"
+    msgs.append(mod.parse_v12_receipt(f"REVIEW_DIR: {over}\nDecision: OK\n")["reviewDir"] is None)
+    msgs.append(mod.parse_v12_receipt(f"REVIEW_DIR: {ctrl}\nDecision: OK\n")["reviewDir"] is None)
     # titles never leak
     f3 = tmpdir()
     add_flow3(f3, "653-x", flow3_state(worktree=repo, branch=BRANCH, repo_root=repo), doc_text())
@@ -466,5 +463,83 @@ def t17():
 
 
 check("T17 non-ancestor reviewed commit renders in banner", t17)
+
+
+def t18():
+    # flow3 round with 'doing it' and 'questions and answers' both 'none' -> rulings not recorded
+    none_text = ("## Round 1: findings\nnone\n\n## Round 1: doing it\nnone\n\n"
+                 "## Round 1: questions and answers\nnone\n")
+    # an answers-only round -> rulings recorded
+    answers_text = ("## Round 1: findings\nnone\n\n## Round 1: doing it\nnone\n\n"
+                    "## Round 1: questions and answers\nQ: which?\nA: the first\n")
+    none_val = mod.parse_flow3_review(none_text)["rulingsRecorded"]
+    answers_val = mod.parse_flow3_review(answers_text)["rulingsRecorded"]
+    return none_val is False and answers_val is True, repr((none_val, answers_val))
+
+
+check("T18 flow3 rulings: all-none round is False, answers-only round is True", t18)
+
+
+def t19():
+    # FAILED v2 receipt: banner line 1 carries ', review FAILED' inside the status parentheses
+    repo, c, _ = make_repo(1)
+    home = tmpdir()
+    add_v2(home, "653-x", {"driver_format": 2, "status": "paused", "worktree": str(repo)},
+           "Decision: FAILED\nCONFIRMED: critical=0 high=0 medium=0 low=0\n")
+    recs = run(mod, repo, home=home)
+    ok = (len(recs) == 1
+          and recs[0]["banner"][0].startswith("ℹ️  Flow review found: v2 flow ")
+          and recs[0]["banner"][0].endswith("(status: paused, review FAILED)"))
+    return ok, repr(recs)
+
+
+check("T19 FAILED receipt adds ', review FAILED' to banner line 1", t19)
+
+
+def t20():
+    # REVIEW_DIR is kept only when it is a real directory under <home>/.claude/reviews
+    repo, c, _ = make_repo(1)
+    home = tmpdir()
+    reviews = home / ".claude" / "reviews"
+    inside = reviews / "k" / "rd-ok"
+    inside.mkdir(parents=True)
+    outside = home / "elsewhere"
+    outside.mkdir()
+    os.symlink(outside, reviews / "link")
+    cases = {
+        "ok": str(inside),
+        "outside": str(outside),
+        "missing": str(reviews / "gone"),
+        "dotdot": str(reviews / "k" / ".." / ".." / ".." / "elsewhere"),
+        "symlink": str(reviews / "link"),
+    }
+    st = {"driver_format": 2, "status": "paused", "worktree": str(repo)}
+    for key, val in cases.items():
+        add_v2(home, f"653-{key}", st, f"REVIEW_DIR: {val}\nDecision: OK\n")
+    recs = run(mod, repo, home=home)
+    by = {Path(r["flowDir"]).name: r for r in recs}
+    ok = (set(by) == {f"653-{k}" for k in cases}
+          and by["653-ok"]["reviewDir"] == str(inside)
+          and all(by[f"653-{k}"]["reviewDir"] is None for k in cases if k != "ok"))
+    return ok, repr({k: by.get(f"653-{k}", {}).get("reviewDir") for k in cases})
+
+
+check("T20 REVIEW_DIR outside the reviews root, missing, '..' or symlink escape is dropped", t20)
+
+
+def t21():
+    # flow3 steps/ is a symlink to a directory outside the flow dir -> stepFile None
+    repo, c, _ = make_repo(1)
+    f3 = tmpdir()
+    d = add_flow3(f3, "653-x", flow3_state(worktree=repo, branch=BRANCH, repo_root=repo), None)
+    outside_steps = tmpdir() / "steps"
+    write(outside_steps / "05-review.md", doc_text())
+    os.symlink(outside_steps, d / "steps")
+    recs = run(mod, repo, f3=f3)
+    ok = len(recs) == 1 and recs[0]["stepFile"] is None
+    return ok, repr(recs)
+
+
+check("T21 steps dir resolving outside the flow dir gives stepFile None", t21)
 
 h.summarize_and_exit()
