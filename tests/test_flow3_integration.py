@@ -93,9 +93,12 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text(
-        "provider: local\nquestions: {confirm_plan: false}\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
-        "  timeout_secs: 60\n" + yaml_extra)
+    sandbox_text = ("provider: local\nquestions: {confirm_plan: false}\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
+                    "  timeout_secs: 60\n" + yaml_extra)
+    (clone / ".claude" / "flow.yaml").write_text(sandbox_text)
+    # trust and confirm_plan only count from the outside file, so the same text goes there too
+    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+    repoconfig.external_config_file(clone).write_text(sandbox_text)
     (clone / "check.py").write_text(CHECK_PY)
     (clone / "README.md").write_text("calculator\n")
     (clone / ".gitignore").write_text("__pycache__/\n")
