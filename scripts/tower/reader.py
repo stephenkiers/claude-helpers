@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import inbox, questions, record
+from scripts.flow3 import inbox, record
 from scripts.flow3.state import FlowDir
 
 
