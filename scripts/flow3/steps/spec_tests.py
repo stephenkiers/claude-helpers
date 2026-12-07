@@ -48,9 +48,14 @@ def _target(ctx: Ctx, path: str) -> str:
 
 
 def _test_files(ctx: Ctx, plan: Dict[str, Any]) -> List[str]:
+    """The spec test files the author writes. A file that is always protected (the driver's config, the
+    principles file) is never handed to the author, whatever the plan names."""
     files: List[str] = []
+    always = repoconfig.always_protected(ctx.cfg)
     for item in plan.get("test_spec") or []:
         path = _target(ctx, str(item.get("test_file") or "") if isinstance(item, dict) else "")
+        if path and gitops.match_any(path, always):
+            continue
         if path and path not in files:
             files.append(path)
     return files
@@ -267,7 +272,7 @@ def run(ctx: Ctx) -> StageResult:
             state.pop("session", None)
     _save(ctx, state)  # persisted before the first call, so a re-entry sees the same start
     start = str(state["start_head"])
-    protected_base = list(ctx.cfg.protected_paths)
+    protected_base = repoconfig.always_protected(ctx.cfg) + list(ctx.cfg.protected_paths)
 
     for i, f in enumerate(files, 1):
         if f in state["done"]:

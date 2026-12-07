@@ -239,6 +239,17 @@ h.test_result("a detail naming a protected path becomes a risk for the human, wi
               and questions.card_missing(human[0]) == [] and "pp1" not in auto, repr((auto, human)))
 h.test_result("a protected path named only in the context does not escalate", "pp2" in auto, repr(auto))
 
+# The driver's own config is always protected, with no entry in the repo's protected list: a question whose
+# option says to edit .claude/flow.yaml reaches the human as a risk.
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+cfg_opts = [{"id": "a", "label": "Edit .claude/flow.yaml", "consequence": "Sets the retry limit in .claude/flow.yaml."},
+            {"id": "b", "label": "Leave it", "consequence": "Keeps the current limit."}]
+auto, human = questions.resolve(ctx, "plan", [q("cf1", "detail", question="Should the retry limit change?", options=cfg_opts)])
+h.test_result("a detail whose option edits .claude/flow.yaml becomes a risk for the human, with no resolver call",
+              [c["id"] for c in human] == ["cf1"] and human[0]["kind"] == "risk" and ".claude/flow.yaml" in human[0]["risk"]
+              and "cf1" not in auto and invocations("resolver") == [], repr((auto, human)))
+
 # With no principles at all, no resolver call is made.
 ctx = make_ctx(with_principles=False)
 script([], default={"output": verdict("whatever", "decides", "P-x", "a")})

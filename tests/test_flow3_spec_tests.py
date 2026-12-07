@@ -199,6 +199,19 @@ spec_tests.run(b.ctx)
 h.test_result("the protected list is merged and sorted", b.flow.get("protected") == ["docs/keep.md", "tests/test_a.py"],
               str(b.flow.get("protected")))
 
+# -- an always-protected file is never authored -----------------------------------------------
+named = copy.deepcopy(PLAN)
+named["test_spec"].append({"id": "t2", "behaviour": "the driver config", "test_file": ".claude/flow.yaml"})
+b = Box("s-cfg", plan=named)
+config_before = b.read(".claude/flow.yaml")
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY, ".claude/flow.yaml": "x: 1\n"},
+           "output": DONE}])
+res = spec_tests.run(b.ctx)
+h.test_result("a plan naming .claude/flow.yaml as a test file does not author it",
+              res.kind == "done" and b.read(".claude/flow.yaml") == config_before
+              and ".claude/flow.yaml" not in (b.flow.data("spec_tests").get("files") or []),
+              str(b.flow.data("spec_tests")))
+
 # -- untestable --------------------------------------------------------------------------------
 untestable = copy.deepcopy(PLAN)
 untestable["test_spec"] = []
