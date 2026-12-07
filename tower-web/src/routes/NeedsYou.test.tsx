@@ -301,12 +301,15 @@ test("the orchestrator banner is kept for a hidden repo with a stop", async () =
   const reason = "orchestrator crashed";
   await renderInRouter(
     ui(
-      snap([entry({ repo: "beta", issue: 7, kind: "stop", cards: [], reason })], {
-        view: { repos: { beta: { shown: false } } },
-        orchestrators: {
-          beta: { alive: false, last_tick: null, last_error: "lock held" },
+      snap(
+        [entry({ repo: "beta", issue: 7, kind: "stop", cards: [], reason })],
+        {
+          view: { repos: { beta: { shown: false } } },
+          orchestrators: {
+            beta: { alive: false, last_tick: null, last_error: "lock held" },
+          },
         },
-      }),
+      ),
     ),
   );
   const notice = screen.getByTestId("orchestrator-notice-beta");
