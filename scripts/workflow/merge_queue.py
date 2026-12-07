@@ -15,7 +15,6 @@ Subcommands:
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -31,7 +30,7 @@ from enum import Enum
 from pathlib import Path
 from typing import List, Optional, Dict, Any, Tuple, Sequence, get_args
 
-from . import check_queue, git
+from . import check_queue, git, worktrees
 from .checks import full_record_seen_for_tree
 from .gate_reuse import GateReuse, Miss, MissReason, Reuse, decide_gate_reuse, effective_gate_timeout
 from .git import abs_git_common_dir
@@ -95,6 +94,7 @@ class MergeQueueConfig:
     steps: List[Step]  # Normalized step definitions
     cleanup: bool = False
     scratch_setup: List[str] = field(default_factory=list)
+    gate_setup: List[str] = field(default_factory=list)  # Commands run in the PR worktree before the gate, only when reuse misses
     inherit_lock_fd: bool = False
     allow_unverified: List[str] = field(default_factory=list)
     mutation_timeout_secs: int = 300  # Timeout for long-running git mutations (default 5 min)
@@ -274,6 +274,7 @@ def load_and_validate_config(config_path: Path) -> MergeQueueConfig:
     - steps: non-empty list of non-empty strings or {cmd: str, timeout_secs?: int}
     - cleanup: bool
     - scratch_setup: list of strings (optional)
+    - gate_setup: list of non-empty strings (optional)
     - scratch_env_strip: list of non-empty strings (optional)
     - scratch_env: object mapping strings to strings (optional)
     - inherit_lock_fd: bool (optional, default false)
@@ -303,7 +304,7 @@ def validate_config_data(data: Any, cwd: Optional[Path] = None) -> MergeQueueCon
         raise ValueError("Config must be a JSON object (dict), not a list or primitive value")
     data = dict(data)
 
-    known_keys = {"base", "steps", "cleanup", "scratch_setup", "scratch_env_strip", "scratch_env", "inherit_lock_fd", "allow_unverified", "mutation_timeout_secs", "pr_merge_poll_secs", "gate_reuse_disabled"}
+    known_keys = {"base", "steps", "cleanup", "scratch_setup", "gate_setup", "scratch_env_strip", "scratch_env", "inherit_lock_fd", "allow_unverified", "mutation_timeout_secs", "pr_merge_poll_secs", "gate_reuse_disabled"}
     unknown = set(data.keys()) - known_keys
     if unknown:
         raise ValueError(f"Unknown config keys: {unknown}")
@@ -340,6 +341,13 @@ def validate_config_data(data: Any, cwd: Optional[Path] = None) -> MergeQueueCon
         for cmd in data["scratch_setup"]:
             if not isinstance(cmd, str) or not cmd:
                 raise ValueError("scratch_setup: each command must be a non-empty string")
+
+    if "gate_setup" in data:
+        if not isinstance(data["gate_setup"], list):
+            raise ValueError("gate_setup must be a list of strings")
+        for cmd in data["gate_setup"]:
+            if not isinstance(cmd, str) or not cmd:
+                raise ValueError("gate_setup: each command must be a non-empty string")
 
     if "scratch_env_strip" in data:
         if not isinstance(data["scratch_env_strip"], list):
@@ -467,10 +475,10 @@ def get_scratch_dir() -> Path:
     scratch location per repo across invocations.
     """
     git_common_dir = Path(git.get_git_common_dir()).resolve()
-    digest = hashlib.sha256(str(git_common_dir).encode()).hexdigest()[:16]
-    scratch_root = Path.home() / ".claude" / "merge-queue-scratch" / digest
+    scratch = worktrees.merge_queue_scratch_path(git_common_dir)
+    scratch_root = scratch.parent
     scratch_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-    return scratch_root / "scratch"
+    return scratch
 
 
 def get_merge_lock_path() -> Path:
