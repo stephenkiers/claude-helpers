@@ -141,6 +141,15 @@ to that repo's card. Hide is the only way to remove a repo for now.
 
 ## The tabs
 
+- **Stop recovery buttons.** A stopped ticket's stop shows the blocked need, the blocked spec files, the
+  worktree and the check log (opened on demand). On an `other_file` stop, the buttons are:
+  **I fixed it, resume** (replaces plain Resume whenever the stop is blocked; refused with the reason
+  when nothing changed in the worktree), and **Release spec files and resume** (shown only when the stop
+  is `other_file` and names at least one spec file; it releases exactly those files for one attempt, and
+  flow3 refuses any `protected_paths` file). Plain **Resume** remains on stops without a block.
+  The release button stays visible in that case too. If flow3 refuses the release (the files were already
+  released for this stop and the tree is unchanged, or a file is protected), the refusal is shown in the
+  Tower receipt; the server decides, not the button.
 - **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,

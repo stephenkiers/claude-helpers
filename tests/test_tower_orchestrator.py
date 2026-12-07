@@ -720,4 +720,40 @@ scenario("eta", eta)
 scenario("theta", theta)
 scenario("iota", iota)
 
+# -- #716: release_resume through the orchestrator (spec-blind round 2) -----------------------------
+class _Refuse716(FakeGateway):
+    def release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+        self.calls.append(("release_resume", repo, issue, priority))
+        return {"argv": [], "exit": 1, "stdout": "",
+                "stderr": "resume refused: nothing changed in the worktree since this stop (same HEAD and working tree).",
+                "dry_run": False}
+
+
+_refuse_gw716 = _Refuse716()
+_orch716 = Orchestrator("beta716", str(TMP / "repos" / "beta716"), _refuse_gw716, {"max_running": 2})
+_cid716 = commands.submit("beta716", "release_resume", {"issue": 7})
+_orch716.tick(NOW)
+_rpath716 = TOWER / "beta716" / "receipts" / (_cid716 + ".json")
+_rec716 = json.loads(_rpath716.read_text()) if _rpath716.exists() else {}
+_done716 = done_row("beta716", _cid716) or {}
+_blob716 = json.dumps({"receipt": _rec716, "done": _done716}, default=str)
+h.test_result("716-34 a refused release_resume ends in an error that carries the refusal",
+              "resume refused" in _blob716 and ('"status": "error"' in _blob716 or _rec716.get("status") == "error"),
+              _blob716[:400])
+
+# 35. no tower source touches fix_progress or writes stop.json / state.json
+_tower_dir716 = Path(__file__).resolve().parent.parent / "scripts" / "tower"
+_bad716 = []
+for _p716 in sorted(_tower_dir716.glob("*.py")):
+    _lines716 = _p716.read_text().splitlines()
+    if any("fix_progress" in line for line in _lines716):
+        _bad716.append(_p716.name + ": fix_progress")
+    for _line716 in _lines716:
+        if ("stop.json" in _line716 or "state.json" in _line716) and any(
+                w in _line716 for w in ("write_text", "write_bytes", "os.replace(", "os.rename(", "json.dump(")):
+            _bad716.append(_p716.name + ": " + _line716.strip())
+h.test_result("716-35 no scripts/tower source touches fix_progress or writes stop.json or state.json",
+              not _bad716, repr(_bad716))
+
+
 h.summarize_and_exit()

@@ -5,6 +5,7 @@ export type CommandKind =
   | "answer_option"
   | "merge"
   | "resume"
+  | "release_resume"
   | "add"
   | "set_priority"
   | "pause"
@@ -77,6 +78,16 @@ export interface QuestionCard {
   reversible?: boolean;
 }
 
+/** What a blocked implement fixer is stuck on (a protected spec test file), for a stop entry. */
+export interface StopBlocked {
+  needs: string;
+  what?: string;
+  said?: string;
+  files: string[];
+  log?: string | null;
+  log_tail?: string | null;
+}
+
 export interface NeedsEntry {
   repo: string;
   issue: number;
@@ -92,6 +103,10 @@ export interface NeedsEntry {
   /** Stop class (e.g. check, limit) and the stop record's evidence, for a stop entry. */
   cls?: string | null;
   evidence?: unknown;
+  /** Blocked-fixer detail for a stop entry, when the stop is a blocked fixer. */
+  blocked?: StopBlocked | null;
+  /** The stopped ticket's worktree path, for a stop entry. */
+  worktree?: string | null;
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;
@@ -180,6 +195,7 @@ export interface CommandPayloads {
   answer_option: { issue: number; card: string; option: string };
   merge: { issue: number; action: MergeAction; notes?: string };
   resume: { issue: number };
+  release_resume: { issue: number };
   add: {
     issue: number;
     title: string;
@@ -472,7 +488,15 @@ export interface FlowDetail {
   waits: FlowCheckWait[];
   heals: FlowHeal[];
   stops: FlowStop[];
-  stop: { cls?: string; reason?: string; resume_command?: string } | null;
+  stop: {
+    cls?: string;
+    reason?: string;
+    resume_command?: string;
+    stage?: string | null;
+    evidence?: unknown;
+    blocked?: StopBlocked | null;
+    worktree?: string | null;
+  } | null;
   open_questions: {
     id: string;
     kind: string;
