@@ -45,6 +45,7 @@ _OUTPUT_READ_CAP = 16 * 1024 * 1024
 _DEP_READ_CAP = 200 * 1024
 _TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
 _BLOCKED_TEXT_CAP = 300
+_MIN_QUOTE = 60  # room kept for the worker's quote in a fixed stop reason, before `what` is sized
 # The start of a `remaining` entry for a unit whose worker listed nothing and whose files cannot be enumerated.
 # Descriptive only: it states what is unknown and gives no next step, since the right next step depends on the stop.
 UNKNOWN_REMAINING = "unknown: the worker did not list what is left"
@@ -271,7 +272,8 @@ def _fixed_reason(role: str, phrase: str, what: str, fix: str, said: str) -> str
     head = "the %s cannot finish from here: it needs %s." % (role, phrase)
     fixed = "%s %s" % (head, fix)
     tail_open = ' It said: "'
-    room_for_what = _BLOCKED_TEXT_CAP - len(fixed) - len(tail_open) - 2
+    reserve = min(len(said), _MIN_QUOTE)  # keep room for the worker's quote before sizing `what`
+    room_for_what = _BLOCKED_TEXT_CAP - len(fixed) - len(tail_open) - 2 - reserve
     avail = room_for_what - 3  # room for the text inside " (" and ")"
     what_phrase = ""
     if what and avail >= 1:
