@@ -2116,6 +2116,7 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     grouped: Set[str] = set()
     group_approved: List[str] = []
     fast = _fast_path(text, cards)
+    placed: Dict[str, Dict[str, Any]]
     if fast is not None:
         picks = dict(fast.picks)
         if fast.group:
