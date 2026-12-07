@@ -3044,7 +3044,8 @@ Final summary's Final check line.
   **Block B (repeat):** one 300-second slice per call. The wait anchors on the mark, so it takes no `--since`. Before
   each wait, run `status` first. If it prints `passed` or `failed`, skip the wait and run accept again, then branch on
   its verdict. This catches a result written between slices, which the wait would otherwise call `stale`. Do not use
-  short slices and do not write your own poll loop.
+  short slices and do not write your own poll loop. Issue each call as a foreground Bash tool call with
+  `timeout: 600000` (milliseconds).
   ```bash
   if [[ -n "${FLOW_DIR}" ]]; then WAIT_STATE="${FLOW_DIR}"; else WAIT_STATE="<SCRATCH_PATH>"; fi
   python3 "$HOME/.claude/scripts/optimistic-check.py" status --scratch "<SCRATCH_PATH>"
