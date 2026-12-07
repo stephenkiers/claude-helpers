@@ -33,8 +33,13 @@ const COLUMNS = [
 ] as const;
 const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
-/** Flow statuses that wait on the human ("Needs me only"). */
-const NEEDS_ME = new Set(["waiting_human", "merge_gate", "stopped"]);
+/** Statuses that wait on the human ("Needs me only"); ready_to_close is an epic's ticket state. */
+const NEEDS_ME = new Set([
+  "waiting_human",
+  "merge_gate",
+  "stopped",
+  "ready_to_close",
+]);
 
 /** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
 const columnOf = (i: BoardItem) =>
@@ -67,7 +72,9 @@ function buildItems(snap: Snapshot): BoardItem[] {
   }
   for (const [repo, rows] of Object.entries(snap.tickets ?? {})) {
     for (const t of rows) {
-      if (t.state !== "queued" || running.has(`${repo}-${t.issue}`)) continue;
+      const ready = t.kind === "epic" && t.state === "ready_to_close";
+      if (!ready && (t.state !== "queued" || running.has(`${repo}-${t.issue}`)))
+        continue;
       items.push({
         key: `${repo}-queued-${t.issue}`,
         repo,
@@ -76,7 +83,8 @@ function buildItems(snap: Snapshot): BoardItem[] {
         epic: t.epic,
         priority: toPriority(t.priority),
         created: t.added,
-        status: null,
+        status: ready ? "ready_to_close" : null,
+        isEpic: t.kind === "epic",
         stage: "queued",
         flow: null,
         stale: false,

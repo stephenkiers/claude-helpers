@@ -165,12 +165,11 @@ def test_cli_decline_waits_and_snapshot_says_not_queued():
 @scenario
 def test_cli_decline_applies_no_imported_link_and_yes_does_not_ask():
     p = provider("p6", {1: "Requires: #2", 2: ""})
-    rc, _out, _err, _ = add("r6.repo", ["1", "--epic", "9"], p)  # EOF declines
+    rc, _out, _err, _ = add("r6.repo", ["1"], p)  # EOF declines
     eq([(c["payload"]["issue"], c["payload"]["requires"]) for c in commands.pending("r6.repo")], [(1, [])])
-    rc, _out, _err, asked = add("r7.repo", ["1", "--yes", "--epic", "9"], p)
+    rc, _out, _err, asked = add("r7.repo", ["1", "--yes"], p)
     eq((rc, asked), (0, 0))
-    eq([(c["payload"]["issue"], c["payload"].get("epic")) for c in commands.pending("r7.repo")],
-       [(2, None), (1, "9")])
+    eq([c["payload"]["issue"] for c in commands.pending("r7.repo")], [2, 1])
     orch("r7.repo", Gateway()).tick(NOW)
     link = snapshot_row("r7.repo", 1)["requires"][0]
     eq((link["queued"], link["source"], link["label"]), (True, "body", None))

@@ -9,6 +9,7 @@ export type CommandKind =
   | "commit_resume"
   | "commit_release_resume"
   | "add"
+  | "close_epic"
   | "set_priority"
   | "pause"
   | "retire_precedent";
@@ -227,6 +228,7 @@ export interface CommandPayloads {
     epic?: string | null;
     requires_source?: Record<string, "github-link" | "body">;
   };
+  close_epic: { issue: number };
   set_priority: { issue: number; priority: Priority };
   pause: { paused: boolean };
   retire_precedent: { decision_key: string; retired: boolean };
@@ -303,11 +305,13 @@ export interface AddPlan {
   links: {
     from: number;
     issue: number;
-    source: "given" | "github-link" | "body";
+    source: "given" | "github-link" | "body" | "sub-issue" | "task-list";
     state: "open" | "closed" | "unknown";
     queued: boolean;
+    /** The stage of the linked ticket's flow, when one is not done. */
+    flow?: string;
   }[];
-  offers: { issue: number; title: string }[];
+  offers: { issue: number; title: string; flow?: string }[];
   /** Add payloads when accepted, requirements first. */
   accept: CommandPayloads["add"][];
   /** The ticket alone. */
@@ -324,9 +328,12 @@ export interface TicketRow {
   /** Issues whose rows require this one; computed on read, never stored. */
   required_by: number[];
   related: number[];
+  /** The epics requiring this ticket ("#N title, ..."), or null. */
   epic: string | null;
+  /** "epic" for a ticket that requires others and never runs a flow. */
+  kind?: "epic" | null;
   added: string;
-  /** "queued", "launched", "launch_failed", ... */
+  /** "queued", "launched", "launch_failed", "ready_to_close", ... */
   state: string;
   attempts?: number;
   last_error?: string;

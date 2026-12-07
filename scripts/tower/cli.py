@@ -52,7 +52,8 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="comma-separated issue numbers this one waits for (each merged or closed)")
     add.add_argument("--related", default=None,
                      help="comma-separated related issue numbers (a hint only; never affects order)")
-    add.add_argument("--epic", default=None)
+    add.add_argument("--epic", action="store_true",
+                     help="add the issue as an epic: it requires its sub-issues and never runs a flow")
     add.add_argument("--title", default=None)
     add.add_argument("--yes", action="store_true",
                      help="queue the open requirements and apply the GitHub links without asking")
@@ -202,8 +203,6 @@ def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
         payload["priority"] = args.priority
     payload["requires"] = _issue_list(args.requires, "--requires")
     payload["related"] = _issue_list(args.related, "--related")
-    if args.epic is not None:
-        payload["epic"] = args.epic
     commands.validate("add", payload)  # refuse bad input before asking the provider anything
     payloads = _planned(args, payload, out)
     for p in payloads:  # all or nothing: refuse before the first one is queued
@@ -219,12 +218,19 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
     user's one answer give."""
     provider = addplan.provider_for(args.repo)
     if provider is None:
-        return [payload]
+        if not args.epic:
+            return [payload]
+        if not payload["requires"]:
+            raise ValueError("--epic needs an issue provider to find sub-issues, or --requires")
+        return [dict(payload, kind="epic")]
     plan = addplan.build(args.repo, args.issue, provider, title=args.title,
                          priority=payload.get("priority") or "normal",
-                         requires=payload["requires"], related=payload["related"])
+                         requires=payload["requires"], related=payload["related"], epic=args.epic)
     for warning in plan["warnings"]:
         out.write("warning: %s\n" % one_line(warning))
+    if args.epic:
+        _show_epic(plan, out)
+        return plan["accept"] if args.yes or _confirmed("Queue the epic and everything listed? [y/N] ", out) else []
     offered = {o["issue"]: o["title"] for o in plan["offers"]}
     shown = [link for link in plan["links"] if link["source"] != "given" or link["issue"] in offered]
     accepted = True
@@ -234,18 +240,46 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
             n = link["issue"]
             what = one_line(offered[n]) if n in offered else (
                 "already queued" if link["queued"] else "%s, not queued" % link["state"])
+            if link.get("flow"):
+                what += ", flow running at %s" % link["flow"]
             out.write("  #%d %s (required by #%d, %s)\n" % (n, what, link["from"], link["source"]))
         if not args.yes:
-            out.write("Apply these links and queue the open ones? [y/N] ")
-            out.flush()
-            try:
-                accepted = input().strip().lower() in ("y", "yes")
-            except EOFError:
-                accepted = False
-    chosen = plan["accept" if accepted else "decline"]
-    if args.epic is not None:  # the epic labels the ticket asked for, not what it pulls in
-        chosen = [dict(p, epic=args.epic) if p["issue"] == args.issue else p for p in chosen]
-    return chosen
+            accepted = _confirmed("Apply these links and queue the open ones? [y/N] ", out)
+    return plan["accept" if accepted else "decline"]
+
+
+def _confirmed(question: str, out: IO[str]) -> bool:
+    out.write(question)
+    out.flush()
+    try:
+        return input().strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def _show_epic(plan: dict[str, Any], out: IO[str]) -> None:
+    """The whole epic plan: each requirement of the epic, then the links between the others."""
+    root = plan["issue"]
+
+    def describe(link: dict[str, Any]) -> str:
+        text = "#%d %s (%s)" % (link["issue"], one_line(link["title"]), link["source"])
+        if link["state"] == "closed":
+            return text + " - closed, met"
+        if link.get("flow"):
+            return text + " - flow running at %s, adopted" % link["flow"]
+        return text + (" - already queued" if link["queued"] else "")
+
+    out.write("Epic #%d %s\n" % (root, one_line(plan["title"])))
+    direct = [link for link in plan["links"] if link["from"] == root]
+    for link in direct:
+        out.write("  %s\n" % describe(link))
+    if not direct:
+        out.write("  no requirements found\n")
+    between = [link for link in plan["links"] if link["from"] != root]
+    if between:
+        out.write("Links between them:\n")
+        for link in between:
+            out.write("  #%d requires %s\n" % (link["from"], describe(link)))
 
 
 def _cmd_status(out: IO[str]) -> int:

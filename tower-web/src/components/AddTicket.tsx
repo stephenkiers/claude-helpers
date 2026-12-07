@@ -17,7 +17,8 @@ function describe(plan: AddPlan, link: AddPlan["links"][number]): string {
     : link.queued
       ? "already queued"
       : `${link.state}, not queued`;
-  return `#${link.issue} ${what} (required by #${link.from}, ${link.source})`;
+  const flow = link.flow ? `, flow running at ${link.flow}` : "";
+  return `#${link.issue} ${what} (required by #${link.from}, ${link.source}${flow})`;
 }
 
 /** Add a ticket by issue number; its open requirements are listed once before anything is queued. */

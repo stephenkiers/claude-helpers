@@ -181,6 +181,14 @@ beside it with their choice and their reason.
 
 6. Detach. If the human types `--detach`, pass it through as typed. Say the run will not be watched and that `status` shows progress. These per-ticket background runs are the interim front-door behaviour; fleets are watched through `watch` and #632's board.
 
+## Tower epics
+
+`python3 -m scripts.tower add N --repo R --epic` queues issue N in Tower as an epic: its sub-issues and
+body task-list issues become its requirements, after one confirmation of the whole plan. The epic is
+never launched; when all requirements are met it is ready to close, and only the human closes it (the
+card's Close button). A Tower epic is not a fleet and shares no answers between tickets. See
+`docs/tower/USING.md`, "Epics".
+
 ## Rules
 
 - Everything the driver prints is for the human; relay it unchanged. The only additions allowed are one headline

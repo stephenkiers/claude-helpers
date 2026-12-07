@@ -60,10 +60,12 @@ KINDS: dict[str, tuple[str, ...]] = {
     "pause": ("paused",),
     "retire_precedent": ("decision_key", "retired"),
     "requeue": ("issue",),
+    "close_epic": ("issue",),
     "check_move": ("key", "ticket", "enqueued", "to"),
     "check_limit": ("value",),
 }
 
+REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
 CHECK_MOVES = ("front", "up", "down")
 CHECK_LIMIT_MAX = 8
 
@@ -140,8 +142,11 @@ def validate(kind: Any, payload: Any) -> None:
                 raise ValueError("add: %s must be a list of integers" % key)
         origins = payload.get("requires_source", {})
         if not isinstance(origins, dict) or not all(
-                isinstance(k, str) and k.isdigit() and v in ("github-link", "body") for k, v in origins.items()):
-            raise ValueError("add: requires_source must map issue numbers to github-link or body")
+                isinstance(k, str) and k.isdigit() and v in REQUIRE_SOURCES for k, v in origins.items()):
+            raise ValueError("add: requires_source must map issue numbers to %s" % ", ".join(REQUIRE_SOURCES))
+        if payload.get("kind") not in (None, "epic"):
+            raise ValueError("add: kind must be epic")
+        # A pending payload written before #637 may carry a free-text epic label; it is ignored.
         epic = payload.get("epic")
         if epic is not None and not isinstance(epic, str):
             raise ValueError("add: epic must be a string")

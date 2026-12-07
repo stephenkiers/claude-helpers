@@ -64,13 +64,14 @@ ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entr
 
 
 def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Copies of ``rows`` with ``requires`` as ``[{issue, met, why, queued, source, label}]``, ``required_by``
-    and ``related``.
+    """Copies of ``rows`` with ``requires`` as ``[{issue, met, why, queued, source, label}]``, ``required_by``,
+    ``related``, ``kind`` and ``epic`` (the epics requiring the ticket, or None).
 
     Issue states come from the orchestrator's saved lookup; the server never asks GitHub (#783).
     """
     states = orchestrator.saved_issue_states(repo)
     reverse = tickets.required_by(rows)
+    epics = tickets.epic_labels(rows)
     queued = {t.get("issue") for t in rows if t.get("state") != "removed"}
     out = []
     for t in rows:
@@ -86,6 +87,8 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
         issue = t.get("issue")
         row["required_by"] = reverse.get(issue, []) if isinstance(issue, int) else []
         row["related"] = [n for n in (t.get("related") or []) if isinstance(n, int)]
+        row["kind"] = t.get("kind")
+        row["epic"] = epics.get(issue) if isinstance(issue, int) else None
         out.append(row)
     return out
 
@@ -369,13 +372,14 @@ class TowerApp:
                 rows = _with_links(repo, [t for t in tickets.load(repo) if isinstance(t, dict)],
                                    snap.get("flows") or [])
                 by_issue = {t.get("issue"): t for t in rows}
+                epics = tickets.epic_labels(rows)
                 out_rows = []
                 for flow in snap.get("flows") or []:
                     row = dict(flow)
                     row["worktree"] = reader.worktree_path(row)
                     ticket = by_issue.get(row.get("issue")) or {}
                     row["priority"] = ticket.get("priority") or "normal"
-                    row["epic"] = ticket.get("epic")
+                    row["epic"] = epics.get(row.get("issue") or 0)
                     row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
                     row["stale"] = bool(timeline.is_stale(row, now, None))
                     out_rows.append(row)
@@ -605,12 +609,13 @@ class TowerApp:
             raise ApiError(exc.status, exc.message) from None
         now = datetime.now(timezone.utc)
         all_rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+        epic = tickets.epic_labels(all_rows).get(detail["issue"])
         if any(t.get("issue") == detail["issue"] for t in all_rows):
             all_rows = _with_links(repo, all_rows, reader.snapshot(repo).get("flows") or [])
         rows = [t for t in all_rows if t.get("issue") == detail["issue"]]
         ticket = rows[0] if rows else {}
         detail["priority"] = ticket.get("priority") or "normal"
-        detail["epic"] = ticket.get("epic")
+        detail["epic"] = epic
         detail["requires"] = ticket.get("requires") or []
         detail["required_by"] = ticket.get("required_by") or []
         detail["related"] = ticket.get("related") or []

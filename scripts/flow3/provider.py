@@ -7,6 +7,7 @@ Layout under the bare remote: flow3/issues/<n>.md (first line `# <title>`, then 
 flow3/issues/<n>.comments.json (optional: a JSON list of objects with author, association, created, body;
 association defaults to owner; read oldest first by created).
 flow3/issues/<n>.blockedby.json (optional: a JSON list of issue numbers, the native blocked-by links).
+flow3/issues/<n>.subissues.json (optional: a JSON list of issue numbers, the issue's sub-issues).
 """
 
 import argparse
@@ -113,6 +114,14 @@ class Provider:
     def issue_states(self, numbers: Sequence[int]) -> Dict[int, str]:
         """{number: "open" | "closed"} for the given issue numbers, in one lookup. Numbers it cannot find
         are omitted. Raises ProviderError when the lookup itself fails."""
+        raise NotImplementedError
+
+    def sub_issues(self, number: int) -> list[int]:
+        """The numbers of this issue's sub-issues in the same repository."""
+        raise NotImplementedError
+
+    def close_issue(self, number: int) -> None:
+        """Close the issue."""
         raise NotImplementedError
 
     def blocked_by(self, number: int) -> List[int]:
@@ -234,6 +243,25 @@ class LocalProvider(Provider):
         if not isinstance(rows, list) or not all(type(n) is int for n in rows):
             raise ProviderError("issue #%d: its blocked-by file is not a list of numbers" % number)
         return list(rows)
+
+    def sub_issues(self, number: int) -> List[int]:
+        """From the optional `<number>.subissues.json` (a JSON list of ints); [] without the file."""
+        path = self.data / "issues" / ("%d.subissues.json" % number)
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            raise ProviderError("issue #%d: its sub-issues file is not readable JSON: %s" % (number, exc)) from exc
+        if not isinstance(rows, list) or not all(type(n) is int for n in rows):
+            raise ProviderError("issue #%d: its sub-issues file is not a list of numbers" % number)
+        return list(rows)
+
+    def close_issue(self, number: int) -> None:
+        """Write `<number>.closed`."""
+        if not (self.data / "issues" / ("%d.md" % number)).is_file():
+            raise ProviderError("issue #%d not found" % number)
+        (self.data / "issues" / ("%d.closed" % number)).write_text("", encoding="utf-8")
 
     # -- pull requests -----------------------------------------------------------------------
     def list_open(self, limit: int) -> List[OpenItem]:
@@ -430,22 +458,41 @@ class GithubProvider(Provider):
                      comments=self._as_comments(rec.get("comments")))
 
     def blocked_by(self, number: int) -> List[int]:
-        """GitHub's issue dependencies. A blocker in another repository is left out. `gh api` takes no `-R`."""
-        argv = [self.gh_bin, "api", "repos/%s/issues/%d/dependencies/blocked_by" % (self.slug, number), "--paginate"]
+        """GitHub's issue dependencies. A blocker in another repository is left out."""
+        return self._linked_issues(number, "dependencies/blocked_by", "blocked_by")
+
+    def sub_issues(self, number: int) -> List[int]:
+        """GitHub's sub-issues. One in another repository is left out."""
+        return self._linked_issues(number, "sub_issues", "sub_issues")
+
+    def close_issue(self, number: int) -> None:
+        argv = [self.gh_bin, "issue", "close", str(number), "-R", self.slug]
         try:
             proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=_GH_STATES_TIMEOUT_SECS)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ProviderError("gh api blocked_by could not run: %s" % exc)
+            raise ProviderError("gh issue close could not run: %s" % exc)
         if proc.returncode != 0:
-            raise ProviderError("gh api blocked_by failed (exit %d): %s" % (
+            raise ProviderError("gh issue close failed (exit %d): %s" % (
                 proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+
+    def _linked_issues(self, number: int, endpoint: str, what: str) -> List[int]:
+        """The same-repo issue numbers an issue's list endpoint returns. `gh api` takes no `-R`."""
+        argv = [self.gh_bin, "api", "repos/%s/issues/%d/%s" % (self.slug, number, endpoint), "--paginate"]
+        try:
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=_GH_STATES_TIMEOUT_SECS)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProviderError("gh api %s could not run: %s" % (what, exc))
+        if proc.returncode != 0:
+            raise ProviderError("gh api %s failed (exit %d): %s" % (
+                what, proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
         try:
             rows = json.loads(proc.stdout.decode("utf-8", "replace"))
         except ValueError:
             rows = None
         if not isinstance(rows, list):
-            raise ProviderError("gh api blocked_by returned something that is not a JSON list")
+            raise ProviderError("gh api %s returned something that is not a JSON list" % what)
         mine = "/repos/" + self.slug.lower()
         return [r["number"] for r in rows if isinstance(r, dict) and type(r.get("number")) is int
                 and str(r.get("repository_url") or mine).lower().endswith(mine)]

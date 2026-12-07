@@ -54,7 +54,7 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       Extra keys are allowed.
 
   Command handling (payloads as validated by scripts.tower.commands):
-      add              -> tickets.add(repo, issue, title, priority (default "normal"), requires, epic)
+      add              -> tickets.add(repo, issue, title, priority (default "normal"), requires, kind)
       set_priority     -> tickets.set_priority(repo, issue, priority)
       pause            -> control.json "paused" set to payload["paused"]
       retire_precedent -> precedents.set_retired(repo, decision_key, retired)
@@ -276,7 +276,7 @@ def alpha() -> None:
     h.test_result("add command creates a queued ticket with its fields",
                   ticket(repo, 10).get("state") == "queued" and ticket(repo, 10).get("title") == "Ten" and
                   ticket(repo, 10).get("priority") == "normal" and ticket(repo, 11).get("priority") == "high"
-                  and ticket(repo, 11).get("epic") == "e1", repr(tickets.load(repo)))
+                  and "epic" not in ticket(repo, 11), repr(tickets.load(repo)))
     h.test_result("completed commands carry ok True and error None",
                   all(result_of(repo, c).get("ok") is True and result_of(repo, c).get("error") is None
                       for c in (c_pause, c_add10, c_add11)),
@@ -549,7 +549,7 @@ def zeta() -> None:
     gw = FakeGateway()
     orch = Orchestrator(repo, root, gw, {"max_running": 0})
     make_flow(repo, 60, "Zeta gate", "merge_gate", "merge_gate")
-    tickets.add(repo, 60, "Zeta gate", "urgent", [], None)
+    tickets.add(repo, 60, "Zeta gate", "urgent", [])
     # A command left running by a crash is finished as interrupted on acquire, never replayed.
     c_stuck = commands.submit(repo, "resume", {"issue": 60})
     claimed = commands.claim_one(repo)

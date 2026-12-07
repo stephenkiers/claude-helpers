@@ -30,8 +30,13 @@ meets, and not at all when there are none. A failed lookup is logged and leaves 
 (fail closed). The result is saved to ``$TOWER_HOME/<repo>/issue_states.json`` for the server, which never
 calls GitHub itself (``saved_issue_states``).
 
+Epics: a row with ``kind: "epic"`` is never launched. Each tick it goes ``queued`` -> ``ready_to_close``
+once it has requirements and all are met (back again if one is unmet), and ``done`` once its own issue is
+seen closed. Only the ``close_epic`` command closes the issue (``close_issue``, by default the repo's
+provider); Tower never closes one on its own.
+
 Public API:
-  Orchestrator(repo, repo_root, gateway, cfg, issue_states)
+  Orchestrator(repo, repo_root, gateway, cfg, issue_states, close_issue)
     acquire() / release()            acquire raises store.LockBusy (one-line message) when held
     tick(now) -> {"consumed", "errors", "expired", "rejected", "launched", "dry_run_launches",
                   "done", "launch_errors"}
@@ -182,6 +187,18 @@ def _default_issue_states(repo_root: str) -> Callable[[list[int]], dict[int, str
     return lookup
 
 
+def _default_close_issue(repo_root: str) -> Callable[[int], None]:
+    """Close an issue through the repo's flow3 provider."""
+
+    def close(number: int) -> None:
+        from scripts.flow3 import provider, repoconfig  # lazy, as _default_issue_states
+
+        root = Path(repo_root)
+        provider.for_repo(root, repoconfig.load(root)).close_issue(number)
+
+    return close
+
+
 def _git_head(worktree: Optional[str]) -> Optional[str]:
     if not worktree:
         return None
@@ -197,13 +214,15 @@ def _git_head(worktree: Optional[str]) -> Optional[str]:
 class Orchestrator:
     def __init__(self, repo: str, repo_root: Union[str, Path], gateway: Any,
                  cfg: Optional[dict[str, Any]] = None,
-                 issue_states: Optional[Callable[[list[int]], dict[int, str]]] = None) -> None:
+                 issue_states: Optional[Callable[[list[int]], dict[int, str]]] = None,
+                 close_issue: Optional[Callable[[int], None]] = None) -> None:
         self.dir = repo_dir(repo)  # validates the name; no I/O
         self.repo = repo
         self.repo_root = str(repo_root)
         self.gateway = gateway
         self.cfg: dict[str, Any] = dict(cfg or {})
         self.issue_states = issue_states if issue_states is not None else _default_issue_states(self.repo_root)
+        self.close_issue = close_issue if close_issue is not None else _default_close_issue(self.repo_root)
         self._lock: Optional[contextlib.ExitStack] = None
         self._flows: list[dict[str, Any]] = []
         self.last_read_ms: Optional[float] = None
@@ -414,6 +433,44 @@ class Orchestrator:
     def _dry(self) -> bool:
         return bool(getattr(self.gateway, "dry_run", False))
 
+    def _close_epic(self, issue: int) -> dict[str, Any]:
+        """Close a ready epic's issue and mark its row done; only on the human's command. A dry run records only."""
+        row = next((t for t in tickets.load(self.repo) if t["issue"] == issue), None)
+        if row is None or row.get("kind") != "epic" or row.get("state") != "ready_to_close":
+            return {"ok": False, "error": "#%d is not an epic that is ready to close" % issue}
+        if self._dry():
+            return {"ok": True, "error": None, "gateway": {"dry_run": True}}
+        try:
+            self.close_issue(issue)
+        except Exception as exc:  # the row stays ready_to_close
+            return {"ok": False, "error": _one_line(exc)}
+        tickets.set_state(self.repo, issue, "done")
+        return {"ok": True, "error": None}
+
+    def _update_epics(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
+                      states: dict[int, str]) -> list[int]:
+        """Move epic rows between queued, ready_to_close and done. Returns the epics now done.
+
+        A requirement whose state could not be looked up counts as unmet.
+        """
+        done: list[int] = []
+        for tk in rows:
+            state = tk.get("state")
+            if tk.get("kind") != "epic" or state in ("done", "removed"):
+                continue
+            issue = tk["issue"]
+            if states.get(issue) == "closed":
+                tickets.set_state(self.repo, issue, "done")
+                done.append(issue)
+                continue
+            links = tickets.requirement_status(tk.get("requires") or [], flows, states)
+            ready = bool(links) and all(link["met"] for link in links)
+            if state == "queued" and ready:
+                tickets.set_state(self.repo, issue, "ready_to_close")
+            elif state == "ready_to_close" and not ready:
+                tickets.set_state(self.repo, issue, "queued")
+        return done
+
     def _check_move(self, p: dict[str, Any]) -> dict[str, Any]:
         """Move one waiting check through ``check_queue.move`` (the queue owns the edit). A dry run records only."""
         if self._dry():
@@ -451,10 +508,12 @@ class Orchestrator:
         if kind == "add":
             requires = p["requires"] if "requires" in p else p.get("depends_on")  # a pre-#783 payload
             tickets.add(repo, p["issue"], p["title"], p.get("priority") or "normal",
-                        requires or [], p.get("epic"), related=p.get("related") or [],
-                        requires_source=p.get("requires_source"))
+                        requires or [], related=p.get("related") or [],
+                        requires_source=p.get("requires_source"), kind=p.get("kind"))
         elif kind == "set_priority":
             tickets.set_priority(repo, p["issue"], p["priority"])
+        elif kind == "close_epic":
+            return self._close_epic(p["issue"])
         elif kind == "requeue":
             tickets.requeue(repo, p["issue"])
         elif kind == "pause":
@@ -540,6 +599,8 @@ class Orchestrator:
                 continue
             wanted.update(n for n in tk.get("requires") or []
                           if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
+            if tk.get("kind") == "epic":
+                wanted.add(tk["issue"])  # an epic closed elsewhere is done
         states: dict[int, str] = {}
         error: Optional[str] = None
         if wanted:
@@ -597,8 +658,8 @@ class Orchestrator:
         done: list[int] = []
         launch_errors: list[dict[str, Any]] = []
         for tk in tickets.load(self.repo):
-            if tk.get("state") in ("done", "removed"):
-                continue
+            if tk.get("state") in ("done", "removed") or tk.get("kind") == "epic":
+                continue  # an epic finishes when its issue closes (_update_epics), not with a flow
             if any(f.get("status") == "done" for f in by_issue.get(tk["issue"], [])):
                 tickets.set_state(self.repo, tk["issue"], "done")
                 done.append(tk["issue"])
@@ -616,6 +677,7 @@ class Orchestrator:
         # Re-read after the lookup (it may take up to its timeout): another writer may have launched or
         # removed a ticket, or added a requirement the lookup was not asked about (unknown, so unmet).
         rows = tickets.load(self.repo)
+        done += self._update_epics(rows, flows, states)  # not a launch, so a pause does not hold it
         if not self._control().get("paused", False):
             unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue)
             closed = frozenset(n for n, st in states.items() if st == "closed")

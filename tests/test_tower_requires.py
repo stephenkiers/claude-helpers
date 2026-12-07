@@ -320,7 +320,7 @@ def test_a6_using_doc_describes_requires_and_related():
 @scenario
 def test_c_add_and_ensure_take_requires_and_related():
     repo = "c1.repo"
-    tickets.add(repo, 1, "a", "normal", [9], None, None, [8])
+    tickets.add(repo, 1, "a", "normal", [9], None, [8])
     tickets.ensure(repo, 2, "b", state="queued", source="tower", requires=[1], related=[3])
     for issue, want in ((1, ([9], [8])), (2, ([1], [3]))):
         got = row(repo, issue)

@@ -72,9 +72,7 @@ as slots free up.
 python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority high --requires 40,41 --related 50
 ```
 
-`--priority` is `urgent`, `high`, `normal` (default) or `low`. `--epic` tags the ticket with an epic name: a label for filtering the board, nothing
-more. It is not a flow3 epic (`docs/v3/EPIC.md`); it starts no fleet and shares no answers between
-tickets. The command is queued in
+`--priority` is `urgent`, `high`, `normal` (default) or `low`. The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
 `python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
@@ -111,6 +109,36 @@ A required ticket launches at no lower a priority than any unfinished ticket tha
 or through a chain. This is worked out when launches are ordered and passed to the launched flow; the
 priority stored on its Tower row does not change.
 
+### Epics
+
+```sh
+python3 -m scripts.tower add 100 --repo alpha --epic
+```
+
+`--epic` is a flag. It queues issue #100 as an epic: a ticket that is never launched and only tracks
+its requirements. Those are its GitHub sub-issues (same repository), the `- [ ] #N` and `- [x] #N`
+task-list lines in its body, any `--requires`, and what an ordinary add would import. Links among the
+sub-issues are imported as for any ticket.
+
+The whole plan is printed once (the epic, each sub-issue with its title, the links between them with
+their source, closed ones marked as met, running flows with their stage) and asked about once. `y`,
+`yes` or `--yes` queues everything; anything else queues nothing. A sub-issue with a running flow is
+adopted and the flow is left alone. An epic whose own issue has a running flow is refused. Without an
+issue provider, `--epic` needs `--requires`. The web **Add ticket** form does not add epics.
+
+Running it again, or on a ticket Tower already holds, marks that ticket an epic and adds the newly
+found requirements; none are removed.
+
+When every requirement is met the epic becomes `ready_to_close` (and goes back to `queued` if one
+stops being met). Its Board card shows **ready to close** and a **Close** button, which sends the
+`close_epic` command: the orchestrator runs `gh issue close` and marks the epic done. Tower never
+closes an issue on its own; an epic whose issue is closed elsewhere is marked done. In a dry run,
+Close closes nothing, and a failed close leaves the epic ready.
+
+A ticket's `epic` field is the epics that require it (`#100 Title`), so the `epic:` search and filter
+match by number or title. This is not a flow3 epic (`docs/v3/EPIC.md`): it starts no fleet and shares
+no answers between tickets. The earlier free-text epic label is gone.
+
 ### Requires and related
 
 `--requires` lists the issues that must be finished before this one launches. A requirement is met
@@ -134,7 +162,7 @@ written before #783 with `depends_on` loads as `requires` and is rewritten in th
 change to the registry.
 
 Adding an issue that a `/flow3 run` started depends on its flow directory. If the flow is still live,
-Tower adopts the row, records its priority, epic, `--requires` and `--related` lists, and leaves the running flow alone;
+Tower adopts the row, records its priority, `--requires` and `--related` lists, and leaves the running flow alone;
 no second launch is queued. If the flow is done, the add is refused (`issue N is already done`). If
 there is no flow directory (the run was abandoned), the row is replaced with a fresh Tower queued row.
 Adding an issue Tower already recorded is refused.

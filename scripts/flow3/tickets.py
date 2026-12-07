@@ -1,4 +1,4 @@
-"""The per-repo ticket registry that flow3 owns: priority, requirements, related links, epic label, state, source.
+"""The per-repo ticket registry that flow3 owns: priority, requirements, related links, kind, state, source.
 
 Persisted at ``$FLOW3_HOME/<repo>/tickets.json`` (a JSON list, written atomically with fsync under an
 flock on ``$FLOW3_HOME/<repo>/tickets.lock``). The registry is an index and intent record; the flow
@@ -13,7 +13,11 @@ list. ``related`` is a hint for the human and the planner and never affects orde
 ``requires`` may not. ``required_by`` (the reverse of ``requires``) is computed on read and never stored.
 ``requires_source`` (optional) maps an imported requirement to where it came from (``github-link`` or ``body``).
 Rows written before #783 carry ``depends_on``: reads treat it as ``requires`` and the next write converts the
-row. Fleet ordering from ``requires`` belongs to #637.
+row.
+
+A row with ``kind: "epic"`` is a ticket that requires others and never runs a flow: ``next_to_launch`` skips
+it, and the orchestrator moves it between ``queued`` and ``ready_to_close``. ``epic_labels`` names, on read,
+the epics requiring each issue. The free-text ``epic`` label of older rows is dropped.
 
 A ``backfill``-sourced ``done`` row carries no merge evidence (for #663).
 
@@ -41,7 +45,7 @@ from scripts.workflow.fsutil import atomic_write_text
 log = logging.getLogger("flow3")
 
 Priority = Literal["urgent", "high", "normal", "low"]
-State = Literal["queued", "launched", "launch_failed", "done", "removed"]
+State = Literal["queued", "launched", "launch_failed", "done", "removed", "ready_to_close"]
 Source = Literal["tower", "flow3", "backfill"]
 
 PRIORITIES: tuple[str, ...] = get_args(Priority)
@@ -59,7 +63,7 @@ BACKOFF_BASE_SECS = 30
 BACKOFF_MAX_SECS = 600
 # FlowDir.create waits about 250 ms (5 retries x 50 ms) for the registry lock, then warns and goes on
 # without a row: a flow must never fail to start because Tower holds the lock. The miss is recovered
-# later, because set_priority, set_epic and backfill record any flow dir that has no row.
+# later, because set_priority and backfill record any flow dir that has no row.
 CREATE_LOCK_RETRIES = 5
 CREATE_LOCK_RETRY_SECS = 0.05
 # Mutators wait this long for the registry lock, then raise RegistryBusy. The sections under the lock
@@ -206,6 +210,7 @@ def _normalize(row: Ticket) -> Ticket:
     if "requires" not in row:
         row["requires"] = _int_list(legacy)
     row.setdefault("related", [])
+    row.pop("epic", None)  # the pre-#637 free-text label
     return row
 
 
@@ -336,14 +341,13 @@ def _iso(now: datetime.datetime) -> str:
 
 
 def _new_row(issue: int, title: str, *, state: str, source: str, priority: Optional[str],
-             epic: Optional[str], requires: list[int], related: list[int], stamp: str) -> Ticket:
+             requires: list[int], related: list[int], stamp: str) -> Ticket:
     return {
         "issue": issue,
         "title": title,
         "priority": priority or "normal",
         "requires": requires,
         "related": related,
-        "epic": epic,
         "added": stamp,
         "state": state,
         "source": source,
@@ -366,7 +370,7 @@ def _ensure_locked(
     state: str,
     source: str,
     priority: Optional[str] = None,
-    epic: Optional[str] = None,
+    kind: Optional[str] = None,
     requires: Optional[list[int]] = None,
     related: Optional[list[int]] = None,
     stamp: str,
@@ -388,13 +392,20 @@ def _ensure_locked(
         raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
 
     def fresh() -> Ticket:
-        row = _new_row(issue, title, state=state, source=source, priority=priority, epic=epic,
+        row = _new_row(issue, title, state=state, source=source, priority=priority,
                        requires=deps, related=links, stamp=stamp)
+        if kind == "epic":
+            row["kind"] = kind
         if origins:
             row["requires_source"] = origins
         return row
 
     idx = next((i for i, r in enumerate(rows) if r["issue"] == issue), None)
+    tower_add = source == "tower" and state == "queued"
+
+    # An epic never runs a flow, so an issue with a live flow cannot become one.
+    if tower_add and kind == "epic" and flow_status is not None and flow_status(issue) not in (None, "done"):
+        raise ValueError(f"issue {issue} has a running flow and cannot be an epic")
 
     # Rule 1: no row -> append one.
     if idx is None:
@@ -403,7 +414,6 @@ def _ensure_locked(
         return row, True
 
     existing = rows[idx]
-    tower_add = source == "tower" and state == "queued"
     existing_state = existing.get("state")
 
     # Rule 2: a Tower add on a live row flow3 or backfill recorded. Decided by the flow dir: a live
@@ -418,10 +428,30 @@ def _ensure_locked(
             row = fresh()
             rows[idx] = row
             return row, True
-        existing.update(priority=priority or "normal", epic=epic, requires=deps, related=links)
+        existing.update(priority=priority or "normal", requires=deps, related=links)
         existing.pop("requires_source", None)
         if origins:
             existing["requires_source"] = origins
+        if not existing.get("title") and title:
+            existing["title"] = title
+        return existing, True
+
+    # An epic add on a live Tower row marks it an epic and adds the new links; nothing is removed.
+    if tower_add and existing_state != "removed" and kind == "epic":
+        if existing_state == "done":
+            raise ValueError(f"issue {issue} is already done")
+        union = _int_list(existing.get("requires"))
+        union += [n for n in deps if n not in union]
+        if _has_cycle(rows, issue, union):
+            raise ValueError(f"requirement cycle: issue {issue} cannot require {union}")
+        also = _int_list(existing.get("related"))
+        also += [n for n in links if n not in also]
+        existing.update(kind=kind, requires=union, related=also, state="queued", attempts=0,
+                        last_error=None, next_attempt_at=None, launched_at=None)
+        if origins:
+            existing["requires_source"] = {**origins, **(existing.get("requires_source") or {})}
+        if priority not in (None, "normal"):
+            existing["priority"] = priority
         if not existing.get("title") and title:
             existing["title"] = title
         return existing, True
@@ -465,7 +495,7 @@ def ensure(
     state: str,
     source: str,
     priority: Optional[str] = None,
-    epic: Optional[str] = None,
+    kind: Optional[str] = None,
     requires: Optional[Iterable[int]] = None,
     related: Optional[Iterable[int]] = None,
     now: Optional[str] = None,
@@ -482,17 +512,19 @@ def ensure(
 
     1. No row: a new row stores every argument.
     2. Tower add (``tower``/``queued``) on a live ``flow3`` or ``backfill`` row: with a live flow dir,
-       the row is adopted (priority, epic, requires and related are written; state, source, added and a
+       the row is adopted (priority, requires and related are written; state, source, added and a
        non-empty title are kept); with no flow dir, a fresh Tower row replaces it; a done flow is
        refused.
-    3. Tower add on a live Tower row: refused.
+    3. Tower add on a live Tower row: refused, unless ``kind`` is ``"epic"``: then the row becomes an
+       epic, the new requires and related are added to its own, and it is queued again.
     4. Tower add on a removed row: a fresh row replaces it.
     5. ``launched`` on a launched row: nothing changes.
     6. ``launched`` on any other row: it becomes launched with attempts, last_error and
        next_attempt_at cleared, its source kept, and ``launched_at`` set to ``now`` for a Tower row.
     7. Anything else: only ``state`` is written; the source is kept.
 
-    Rules 5 to 7 ignore title, priority, epic, requires and related.
+    Rules 5 to 7 ignore title, priority, kind, requires and related.
+    A ``kind="epic"`` add is refused for an issue with a live flow: an epic never runs one.
 
     Raises:
         ValueError: a bad state, source, (state, source) pair or priority; a ``requires`` cycle
@@ -512,7 +544,7 @@ def ensure(
     with _locked(repo, _mutator_retries() if lock_retries is None else lock_retries):
         rows = _load_strict(repo)
         row, changed = _ensure_locked(
-            rows, issue, title, state=state, source=source, priority=priority, epic=epic,
+            rows, issue, title, state=state, source=source, priority=priority, kind=kind,
             requires=deps, related=links, stamp=stamp, flow_status=flow_status,
             requires_source=requires_source,
         )
@@ -527,21 +559,21 @@ def add(
     title: str = "",
     priority: str = "normal",
     requires: Iterable[int] = (),
-    epic: Optional[str] = None,
     now: Optional[str] = None,
     related: Iterable[int] = (),
     requires_source: Optional[dict[str, str]] = None,
+    kind: Optional[str] = None,
 ) -> Ticket:
     """Record a new queued Tower ticket and return its row (``ensure`` rules 1 to 4).
 
     Raises ValueError (one line) for a bad priority, a ``requires`` cycle (including requiring itself),
     an issue already recorded by Tower and not removed, or an issue whose flow is done. Re-adding a
     removed issue replaces it. A row flow3 or backfill recorded is adopted when its flow dir is live
-    (Tower's priority, epic, requires and related are written onto it, its state and source are kept), and
+    (Tower's priority, requires and related are written onto it, its state and source are kept), and
     replaced by a fresh queued row when no flow dir exists.
     """
     return ensure(repo, issue, title, state="queued", source="tower", priority=priority,
-                  requires=requires, related=related, epic=epic, now=now, requires_source=requires_source)
+                  requires=requires, related=related, kind=kind, now=now, requires_source=requires_source)
 
 
 def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket:
@@ -572,16 +604,6 @@ def set_priority(repo: str, issue: int, priority: str) -> Ticket:
     """
     _check_priority(priority)
     return _update_or_backfill(repo, issue, "priority", priority)
-
-
-def set_epic(repo: str, issue: int, epic: Optional[str]) -> Ticket:
-    """Set or clear (None) a ticket's epic label and return its row.
-
-    If no row exists but a flow dir for the issue does, records a ``backfill`` row (state from the
-    flow) carrying this epic. KeyError when neither a row nor a flow dir exists, RegistryCorrupt when
-    tickets.json cannot be parsed.
-    """
-    return _update_or_backfill(repo, issue, "epic", epic)
 
 
 def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowInfo]:
@@ -630,7 +652,7 @@ def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
 
 
 def set_state(repo: str, issue: int, state: str, **extra: Any) -> Ticket:
-    """Set a ticket's state (queued, launched, launch_failed, done or removed), for the orchestrator.
+    """Set a ticket's state (see STATES), for the orchestrator.
 
     ``extra`` fields are stored on the ticket too. ValueError for an unknown state, KeyError for an
     unknown issue.
@@ -743,7 +765,7 @@ def next_to_launch(
     is not done is never launched again (flow3 already owns it). With ``now``, a ticket whose
     ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is
     effective priority (``effective_priorities``), then ``added``, then input position, capped at ``max_running`` minus the flows that
-    are ``running``. Only Tower-sourced rows (source == "tower") are considered.
+    are ``running``. Only Tower-sourced rows (source == "tower") are considered, and never an epic.
     """
     status = {f["issue"]: f.get("status") for f in flows}
     done = {f["issue"] for f in flows if f.get("status") == "done"} | set(closed)
@@ -758,7 +780,7 @@ def next_to_launch(
     for pos, tk in enumerate(tickets):
         if source_of(tk) != "tower":  # flow3, backfill, or a damaged source (None): never launched here
             continue
-        if tk.get("state") != "queued" or tk["issue"] in has_flow:
+        if tk.get("kind") == "epic" or tk.get("state") != "queued" or tk["issue"] in has_flow:
             continue
         retry_at = _parse_iso(tk.get("next_attempt_at"))
         if now is not None and retry_at is not None and retry_at > now:
@@ -829,6 +851,21 @@ def required_by(rows: Iterable[Ticket]) -> dict[int, list[int]]:
     return {n: sorted(v) for n, v in sorted(out.items())}
 
 
+def epic_labels(rows: Iterable[Ticket]) -> dict[int, str]:
+    """issue -> ``"#<epic> <title>"`` for each epic row (not removed) requiring it, joined with ", ".
+
+    Pure, computed on read and never stored. An issue no epic requires is absent.
+    """
+    found: dict[int, list[str]] = {}
+    for row in sorted((r for r in rows if r.get("kind") == "epic" and r.get("state") != "removed"),
+                      key=lambda r: r["issue"]):
+        label = f"#{row['issue']} {row.get('title') or ''}".strip()
+        # Ints as stored, or the server's ``{"issue", "met", ...}`` entries.
+        for n in _int_list([d.get("issue") if isinstance(d, dict) else d for d in row.get("requires") or []]):
+            found.setdefault(n, []).append(label)
+    return {n: ", ".join(v) for n, v in found.items()}
+
+
 def _valid_legacy(row: Any) -> Optional[Ticket]:
     """A copy of a legacy Tower row with defaults filled, or None when its shape is invalid.
 
@@ -846,7 +883,7 @@ def _valid_legacy(row: Any) -> Optional[Ticket]:
     out.setdefault("priority", "normal")
     out.setdefault("depends_on", [])
     out.setdefault("related", [])
-    out.setdefault("epic", None)
+    out.pop("epic", None)
     out.setdefault("state", "queued")
     out.setdefault("source", "tower")
     deps = out.pop("depends_on")
@@ -868,7 +905,7 @@ def _import_legacy(rows: list[Ticket], legacy: list[Any], result: dict[str, list
     """Import pre-#675 Tower rows into rows (caller holds the lock). Returns True when rows changed.
 
     An issue with no row is imported. A collision with a Tower row is skipped (the registry row wins).
-    A collision with a flow3 or backfill row takes Tower's priority, epic and requirements and becomes a
+    A collision with a flow3 or backfill row takes Tower's priority and requirements and becomes a
     Tower row with its state kept (a launched row without ``launched_at`` gets ``stamp``, so Tower's
     grace check applies). An invalid row is reported by its position in ``legacy``.
     """
@@ -887,7 +924,7 @@ def _import_legacy(rows: list[Ticket], legacy: list[Any], result: dict[str, list
         elif source_of(existing) == "tower":
             result["skipped"].append(issue)
         else:
-            existing.update(priority=row["priority"], epic=row["epic"], requires=row["requires"], source="tower")
+            existing.update(priority=row["priority"], requires=row["requires"], source="tower")
             if existing.get("state") == "launched" and not existing.get("launched_at"):
                 existing["launched_at"] = stamp
             result["merged"].append(issue)
@@ -964,7 +1001,6 @@ __all__ = [
     "ensure",
     "add",
     "set_priority",
-    "set_epic",
     "set_state",
     "mark_launched",
     "launch_failed",
@@ -974,6 +1010,7 @@ __all__ = [
     "effective_priorities",
     "next_to_launch",
     "requirement_status",
+    "epic_labels",
     "required_by",
     "backfill",
     "source_of",

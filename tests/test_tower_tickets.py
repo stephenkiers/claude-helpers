@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tower tickets (T04): priority, dependencies, epic label, launch order (fake data only).
+"""Tower tickets (T04): priority, dependencies, launch order (fake data only).
 
 Assumed interface for scripts/tower/tickets.py (the implementer must conform; this file is fixed):
 
@@ -8,18 +8,17 @@ Assumed interface for scripts/tower/tickets.py (the implementer must conform; th
   load(repo: str) -> list[dict]
       Every ticket recorded for `repo` (including state "removed"), in the order added.
       Persisted at $FLOW3_HOME/<repo>/tickets.json (written atomically; a missing file loads as []).
-  add(repo, issue: int, title: str = "", priority: str = "normal", requires=(), epic: str | None = None,
+  add(repo, issue: int, title: str = "", priority: str = "normal", requires=(),
       now: str | None = None, related=()) -> dict
       Appends and persists a ticket and returns it. `now` is an ISO-8601 timestamp string (default: the
       current UTC time). A ticket dict has exactly the scope keys: issue (int), title (str), priority (str),
-      requires (list[int]), related (list[int]), epic (str | None), added (the ISO string), state ("queued" on add).
+      requires (list[int]), related (list[int]), added (the ISO string), state ("queued" on add).
       A bad priority raises ValueError (one line, names the bad value). A dependency cycle, including a
       ticket depending on itself, raises ValueError whose message is a single line (no newline) and
       mentions "cycle"; nothing is written when it is refused. Dependencies on issues the tower never
       added are allowed (they are flows run elsewhere).
   set_priority(repo, issue, priority) -> dict     updated ticket; bad priority -> ValueError;
                                                   unknown issue -> KeyError
-  set_epic(repo, issue, epic: str | None) -> dict updated ticket; unknown issue -> KeyError
   remove(repo, issue) -> dict                     marks the ticket state "removed" (it stays in load())
   priority_of(repo, issue) -> str                 the ticket's priority, "normal" for an issue the
                                                   tower never added
@@ -88,7 +87,7 @@ def ids(ts):
 rec = tickets.add("alpha", 1, title="First", now=t(1))
 h.test_result("add returns a queued ticket with the scope fields",
               rec["issue"] == 1 and rec["title"] == "First" and rec["priority"] == "normal"
-              and list(rec["requires"]) == [] and rec["epic"] is None and rec["state"] == "queued"
+              and list(rec["requires"]) == [] and "epic" not in rec and rec["state"] == "queued"
               and rec["added"] == t(1), str(rec))
 h.test_result("load returns what was added", ids(tickets.load("alpha")) == [1])
 h.test_result("a repo with nothing recorded loads empty", tickets.load("beta") == [])
@@ -96,10 +95,10 @@ raw_path = Path(os.environ["FLOW3_HOME"]) / "alpha" / "tickets.json"
 h.test_result("tickets are persisted at <repo>/tickets.json as JSON",
               raw_path.is_file() and json.loads(raw_path.read_text()) is not None)
 
-tickets.add("alpha", 2, priority="high", requires=[1], epic="e1", now=t(2))
+tickets.add("alpha", 2, priority="high", requires=[1], now=t(2))
 two = [x for x in tickets.load("alpha") if x["issue"] == 2][0]
-h.test_result("add keeps priority, requires and epic",
-              two["priority"] == "high" and list(two["requires"]) == [1] and two["epic"] == "e1", str(two))
+h.test_result("add keeps priority and requires",
+              two["priority"] == "high" and list(two["requires"]) == [1] and "epic" not in two, str(two))
 h.test_result("repos never share tickets", tickets.load("beta") == [])
 
 # --- priority -------------------------------------------------------------------------------------------
@@ -125,17 +124,6 @@ for p in ("urgent", "high", "normal", "low"):
     tickets.add("beta", {"urgent": 10, "high": 11, "normal": 12, "low": 13}[p], priority=p, now=t(10))
 h.test_result("all four priorities are accepted",
               [tickets.priority_of("beta", n) for n in (10, 11, 12, 13)] == ["urgent", "high", "normal", "low"])
-
-# --- epic -----------------------------------------------------------------------------------------------
-got = tickets.set_epic("alpha", 1, "launch-week")
-h.test_result("set_epic labels a ticket",
-              got["epic"] == "launch-week"
-              and [x for x in tickets.load("alpha") if x["issue"] == 1][0]["epic"] == "launch-week")
-tickets.set_epic("alpha", 1, None)
-h.test_result("set_epic None clears the label",
-              [x for x in tickets.load("alpha") if x["issue"] == 1][0]["epic"] is None)
-h.test_result("set_epic on an unknown issue is a KeyError",
-              isinstance(raises(lambda: tickets.set_epic("alpha", 777, "x"), KeyError), KeyError))
 
 # --- remove ---------------------------------------------------------------------------------------------
 tickets.add("alpha", 3, now=t(3))

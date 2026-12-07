@@ -823,3 +823,37 @@ test("kind:x yields zero ticket rows on the Board since Board has no kind field"
   expect(status).toHaveTextContent("Showing 0 of 2");
   expect(screen.queryAllByTestId(/^card-/)).toHaveLength(0);
 });
+
+function epicRow(issue: number, state: string) {
+  return {
+    issue,
+    title: `Epic ${issue}`,
+    priority: "normal",
+    requires: [],
+    required_by: [],
+    related: [],
+    epic: null,
+    kind: "epic",
+    added: "2026-12-01T10:00:00+00:00",
+    state,
+  };
+}
+
+test("a ready epic says so and its Close button sends close_epic", async () => {
+  await show(snap({}, { alpha: [epicRow(30, "ready_to_close")] }));
+  expect(cardsIn("needs_action")).toEqual(["card-alpha-30"]);
+  const card = within(screen.getByTestId("card-alpha-30"));
+  expect(card.getByText("ready to close")).toBeInTheDocument();
+  fireEvent.click(card.getByRole("button", { name: "Close" }));
+  await flush(10);
+  expect(postedCommands()).toEqual([
+    { repo: "alpha", kind: "close_epic", payload: { issue: 30 } },
+  ]);
+});
+
+test("a queued epic has no Close button", async () => {
+  await show(snap({}, { alpha: [epicRow(31, "queued")] }));
+  expect(cardsIn("queued")).toEqual(["card-alpha-31"]);
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  expect(screen.queryByText("ready to close")).toBeNull();
+});

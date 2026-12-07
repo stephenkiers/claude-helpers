@@ -1,6 +1,6 @@
 """What adding a ticket would bring along: its open requirements and the links recorded on GitHub (#784).
 
-``build`` only reads (the registry, pending add commands and the provider); nothing is written. The CLI
+``build`` only reads (the registry, flow dirs, pending add commands and the provider); nothing is written. The CLI
 and ``POST /api/add-plan`` show its result and then queue either the ``accept`` or the ``decline`` payloads.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from . import commands, tickets
+from . import commands, reader, tickets
 from .paths import repo_dir
 from .store import read_json
 from .util import exc_line
@@ -21,6 +21,7 @@ _LINE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:requi
                    r"[*_]*\s*:?[*_]*\s*(#\d.*)$", re.IGNORECASE)
 _REF = re.compile(r"(?<![\w/])#(\d+)")  # not owner/repo#5: requirements are same-repo only
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
+_TASK = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+#(\d+)\b")
 
 
 def provider_for(repo: str) -> Optional[Any]:
@@ -59,6 +60,26 @@ def body_requirements(body: str) -> list[int]:
     return list(found)
 
 
+def task_list_refs(body: str) -> list[int]:
+    """Issue numbers on ``- [ ] #N`` and ``- [x] #N`` lines, in order, without repeats; code blocks are ignored."""
+    found: dict[int, None] = {}
+    fenced = False
+    for line in (body or "").splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        match = None if fenced else _TASK.match(line)
+        if match and int(match.group(1)) > 0:
+            found[int(match.group(1))] = None
+    return list(found)
+
+
+def _running_flows(repo: str) -> dict[int, str]:
+    """issue -> stage of its flow that is not done."""
+    return {f["issue"]: str(f.get("stage") or "unknown") for f in reader.snapshot(repo).get("flows") or []
+            if isinstance(f, dict) and isinstance(f.get("issue"), int) and f.get("status") not in ("done", "unreadable")}
+
+
 def _known(repo: str) -> dict[int, dict[str, Any]]:
     """Live registry rows by issue, plus add commands still waiting for the orchestrator."""
     rows = {t["issue"]: t for t in tickets.load(repo) if t.get("state") != "removed"}
@@ -90,19 +111,28 @@ def _check_cycle(graph: dict[int, list[int]], root: int) -> None:
 
 
 def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, priority: str = "normal",
-          requires: Iterable[int] = (), related: Iterable[int] = ()) -> dict[str, Any]:
+          requires: Iterable[int] = (), related: Iterable[int] = (), epic: bool = False) -> dict[str, Any]:
     """The add plan for ``issue``. See the module docstring.
 
     Returns ``issue``, ``title``, ``links`` (every requirement of the ticket and of each pulled-in one),
     ``offers`` (open and not recorded, found recursively), ``accept`` (add payloads, requirements first),
     ``decline`` (the ticket alone, with only the given requirements) and ``warnings`` (failed lookups).
-    A ticket Tower already holds gets no offers or imports. ValueError for a cycle or a bad priority.
+    A ticket Tower already holds gets no offers or imports. An offer or link whose ticket has a flow that is
+    not done carries ``flow`` (its stage). ValueError for a cycle or a bad priority.
+
+    With ``epic``, the ticket also requires its sub-issues and task-list references (closed ones included,
+    never offered), a held ticket is searched again, a running flow flow3 started is offered so that
+    accepting adopts it, each link carries ``title``, the ticket's payload carries ``kind: "epic"`` and
+    ``decline`` is empty. ValueError when the epic itself has a running flow.
     """
     if priority not in tickets.PRIORITIES:
         raise ValueError("invalid priority %r" % priority)
     given = list(dict.fromkeys(int(n) for n in requires))
     related = list(dict.fromkeys(int(n) for n in related))
     known = _known(repo)
+    running = _running_flows(repo)
+    if epic and issue in running:
+        raise ValueError("#%d has a running flow (%s) and cannot be an epic" % (issue, running[issue]))
     warnings: list[str] = []
     cache: dict[int, Any] = {}
 
@@ -118,7 +148,8 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     root = lookup(issue)
     root_title = title or (root.title if root is not None else "") or "Issue %d" % issue
     # A Tower add on a Tower row is refused, so nothing is pulled in for it.
-    recorded = issue in known and tickets.source_of(known[issue]) == "tower"
+    # An epic add is the exception: it adds to a held ticket.
+    recorded = not epic and issue in known and tickets.source_of(known[issue]) == "tower"
 
     def imported(number: int) -> dict[int, str]:
         out: dict[int, str] = {}
@@ -133,26 +164,44 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
             out.setdefault(n, "body")
         return out
 
+    def children() -> dict[int, str]:
+        out: dict[int, str] = {}
+        try:
+            out.update((int(n), "sub-issue") for n in provider.sub_issues(issue))
+        except Exception as exc:
+            warnings.append("could not read the sub-issues of #%d: %s" % (issue, exc_line(exc)))
+        for n in task_list_refs(root.body if root is not None else ""):
+            out.setdefault(n, "task-list")
+        out.pop(issue, None)
+        return out
+
     links: list[dict[str, Any]] = []
     offers: list[dict[str, Any]] = []
     sources: dict[int, dict[int, str]] = {}  # ticket being added -> requirement -> source
     todo = [issue]
     for node in todo:  # grows while iterating
         found = dict.fromkeys(given, "given") if node == issue else {}
-        for n, source in imported(node).items():
+        extra = children() if epic and node == issue else {}
+        for n, source in [*extra.items(), *imported(node).items()]:
             found.setdefault(n, source)
         sources[node] = found
         for n, source in found.items():
             target = lookup(n)
             state = str(target.state).lower() if target is not None else ""
             state = state if state in ("open", "closed") else ("closed" if state == "merged" else "unknown")
-            links.append({"from": node, "issue": n, "source": source, "state": state, "queued": n in known})
-            if state == "open" and n not in known and n != issue and not recorded and n not in todo:
+            link = {"from": node, "issue": n, "source": source, "state": state, "queued": n in known}
+            flow = {"flow": running[n]} if n in running else {}
+            link.update(flow)
+            if epic:
+                link["title"] = (target.title if target is not None else "") or "Issue %d" % n
+            links.append(link)
+            adopt = epic and n in running and n in known and tickets.source_of(known[n]) != "tower"
+            if state == "open" and (n not in known or adopt) and n != issue and not recorded and n not in todo:
                 todo.append(n)
-                offers.append({"issue": n, "title": target.title or "Issue %d" % n})
+                offers.append({"issue": n, "title": target.title or "Issue %d" % n, **flow})
 
     graph = {n: [d for d in row.get("requires") or [] if isinstance(d, int)] for n, row in known.items()}
-    graph.update((n, list(found)) for n, found in sources.items())
+    graph.update((n, list(dict.fromkeys([*graph.get(n, []), *found]))) for n, found in sources.items())
     _check_cycle(graph, issue)
 
     titles = {o["issue"]: o["title"] for o in offers}
@@ -169,6 +218,8 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
         marked = {str(n): s for n, s in found.items() if s != "given"}
         if marked:
             out["requires_source"] = marked
+        if epic and number == issue:
+            out["kind"] = "epic"
         return out
 
     ordered: list[int] = []
@@ -186,4 +237,4 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     visit(issue)
     return {"issue": issue, "title": root_title, "links": links, "offers": offers,
             "accept": [payload(n, sources[n]) for n in ordered],
-            "decline": [payload(issue, dict.fromkeys(given, "given"))], "warnings": warnings}
+            "decline": [] if epic else [payload(issue, dict.fromkeys(given, "given"))], "warnings": warnings}
