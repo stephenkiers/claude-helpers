@@ -177,14 +177,24 @@ on — long enough to hit a foreground Bash call's timeout ceiling even though t
 proceeding fine. A backgrounded call has no such ceiling. Collect it in the same turn with a
 foreground file wait, then move to Phase 4, which reads the result from disk.
 
-**Waiting:** follow `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier — never end your turn while the background enqueue is outstanding; block on its exit-status file with `wait-files.py` in the foreground. Once the PR number is resolved (Phase 1 already resolved it the same way, so the earlier exits do not occur in practice), the block's `trap` writes `<git common dir>/queued-merge-state/phase3-exit-pr-<PR number>` atomically on every exit path. `<STATE_DIR>` is `FLOW_DIR` when set, otherwise `<git common dir>/queued-merge-state`. Run `mark` immediately before the launch (an exit file from an earlier run predates the mark, so it reads as stale), then repeat `wait` until it exits 0 or 4 (exit 3: re-issue it at once):
+**Waiting:** follow `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier — never end your turn while the background enqueue is outstanding; block on its exit-status file with `wait-files.py` in the foreground. Once the PR number is resolved (Phase 1 already resolved it the same way, so the earlier exits do not occur in practice), the block's `trap` writes `<git common dir>/queued-merge-state/phase3-exit-pr-<PR number>` atomically on every exit path. `<STATE_DIR>` is `FLOW_DIR` when set, otherwise `<git common dir>/queued-merge-state`. Run `mark` immediately before the launch (an exit file from an earlier run predates the mark, so it reads as stale), then run the status read once, then repeat `wait` until it exits 0 or 4 (exit 3: run the status read again, then re-issue the `wait` at once):
 ```bash
 python3 "$HOME/.claude/scripts/wait-files.py" mark --phase queued-merge:enqueue --state-dir <STATE_DIR>
 # ... launch the Phase 3 block with run_in_background: true ...
+# Status read: a separate foreground Bash call, run from the PR worktree, never chained to wait-files.py.
+# <merge-queue script> = command -v merge-queue, else $HOME/.claude/scripts/merge-queue.
+( cd <PR worktree> && <merge-queue script> position --pr <PR number>; python3 "$HOME/.claude/scripts/check-queue.py" status ) || true
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase queued-merge:enqueue --state-dir <STATE_DIR> \
   --deadline 3600 --exists "enqueue=<git common dir>/queued-merge-state/phase3-exit-pr-<PR number>"
 ```
-Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6.
+Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6. The status read's exit code is ignored: it never counts toward the once-only re-issue allowance above, and it never causes a re-enqueue.
+
+Repeat both status-read outputs to the user as plain reply text, for example: `Waiting: merge line: waiting, 2 ahead (next: PR #9). Check queue: ...`.
+
+How to read the status:
+- `merge line: not in line yet` right after launch means the enqueue is still in preflight.
+- `merge line: first in line` means this PR is next: it is rebasing, verifying main, or running the gate. The check-queue rows show whether a check holds or waits for a slot. Those rows are repo-wide, so the cwd column identifies our gate.
+- The read refreshes once per wait slice (about 9 minutes). Do not add a shorter polling loop.
 
 Exit 0: go to Phase 4, which reads the queue's result file whatever the exit status. Exit 4 is the deadline hard stop (in a flow, a FAILED receipt with `Reason: child-wait deadline: phase queued-merge:enqueue, outstanding enqueue, attempt <n>`); check `gh pr view <PR number> --json state` before anything else, and never re-enqueue the PR yourself.
 
