@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from scripts.workflow import check_queue
 
-from . import (colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets,
+from . import (addplan, colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets,
                timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import atomic_write_json, read_json
@@ -64,17 +64,25 @@ ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entr
 
 
 def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Copies of ``rows`` with ``requires`` as ``[{issue, met, why}]``, ``required_by`` and ``related``.
+    """Copies of ``rows`` with ``requires`` as ``[{issue, met, why, queued, source, label}]``, ``required_by``
+    and ``related``.
 
     Issue states come from the orchestrator's saved lookup; the server never asks GitHub (#783).
     """
     states = orchestrator.saved_issue_states(repo)
     reverse = tickets.required_by(rows)
+    queued = {t.get("issue") for t in rows if t.get("state") != "removed"}
     out = []
     for t in rows:
         row = dict(t)
         reqs = [n for n in (t.get("requires") or []) if isinstance(n, int)]
         row["requires"] = tickets.requirement_status(reqs, flows, states)
+        origins = t.get("requires_source")
+        for link in row["requires"]:
+            n = link["issue"]
+            link["queued"] = n in queued
+            link["source"] = origins.get(str(n)) if isinstance(origins, dict) else None
+            link["label"] = None if link["met"] or n in queued else "requires #%d, not queued" % n
         issue = t.get("issue")
         row["required_by"] = reverse.get(issue, []) if isinstance(issue, int) else []
         row["related"] = [n for n in (t.get("related") or []) if isinstance(n, int)]
@@ -303,7 +311,7 @@ class TowerApp:
             "/api/command": self._command_status}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
-            "/api/repo": self._register_repo,
+            "/api/repo": self._register_repo, "/api/add-plan": self._add_plan,
             "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
@@ -656,6 +664,27 @@ class TowerApp:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from None
         return {"id": cid}
+
+    def _add_plan(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """What adding an issue would bring along (``addplan.build``). Writes nothing."""
+        repo = self._repo(data.get("repo"))
+        issue, title = data.get("issue"), data.get("title")
+        links = {key: data.get(key) or [] for key in ("requires", "related")}
+        if type(issue) is not int or issue <= 0:
+            raise ApiError(400, "issue must be a positive integer")
+        for key, value in links.items():
+            if not isinstance(value, list) or not all(type(n) is int and n > 0 for n in value):
+                raise ApiError(400, "%s must be a list of issue numbers" % key)
+        if title is not None and not isinstance(title, str):
+            raise ApiError(400, "title must be a string")
+        provider = addplan.provider_for(repo)
+        if provider is None:
+            raise ApiError(400, "no issue provider for %s" % repo)
+        try:
+            return addplan.build(repo, issue, provider, title=title, priority=data.get("priority") or "normal",
+                                 requires=links["requires"], related=links["related"])
+        except ValueError as exc:
+            raise ApiError(400, _one_line(str(exc))) from None
 
     @staticmethod
     def _suggest_root(repo: str) -> Optional[str]:

@@ -11,6 +11,7 @@ status from the flow dir.
 its flow is ``done`` or its issue is closed (``next_to_launch``'s ``closed``). A met requirement stays in the
 list. ``related`` is a hint for the human and the planner and never affects order; it may form cycles, while
 ``requires`` may not. ``required_by`` (the reverse of ``requires``) is computed on read and never stored.
+``requires_source`` (optional) maps an imported requirement to where it came from (``github-link`` or ``body``).
 Rows written before #783 carry ``depends_on``: reads treat it as ``requires`` and the next write converts the
 row. Fleet ordering from ``requires`` belongs to #637.
 
@@ -370,6 +371,7 @@ def _ensure_locked(
     related: Optional[list[int]] = None,
     stamp: str,
     flow_status: Optional[FlowStatusLookup] = None,
+    requires_source: Optional[dict[str, str]] = None,
 ) -> tuple[Ticket, bool]:
     """The upsert rules behind ``ensure``; the caller holds the lock. Mutates rows in place.
 
@@ -378,6 +380,7 @@ def _ensure_locked(
     """
     deps = list(requires or [])
     links = list(related or [])
+    origins = {k: v for k, v in (requires_source or {}).items() if k.isdigit() and int(k) in deps}
     _check_state_source(state, source)
     if priority is not None:
         _check_priority(priority)
@@ -385,8 +388,11 @@ def _ensure_locked(
         raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
 
     def fresh() -> Ticket:
-        return _new_row(issue, title, state=state, source=source, priority=priority, epic=epic,
-                        requires=deps, related=links, stamp=stamp)
+        row = _new_row(issue, title, state=state, source=source, priority=priority, epic=epic,
+                       requires=deps, related=links, stamp=stamp)
+        if origins:
+            row["requires_source"] = origins
+        return row
 
     idx = next((i for i, r in enumerate(rows) if r["issue"] == issue), None)
 
@@ -413,6 +419,9 @@ def _ensure_locked(
             rows[idx] = row
             return row, True
         existing.update(priority=priority or "normal", epic=epic, requires=deps, related=links)
+        existing.pop("requires_source", None)
+        if origins:
+            existing["requires_source"] = origins
         if not existing.get("title") and title:
             existing["title"] = title
         return existing, True
@@ -461,6 +470,7 @@ def ensure(
     related: Optional[Iterable[int]] = None,
     now: Optional[str] = None,
     lock_retries: Optional[int] = None,
+    requires_source: Optional[dict[str, str]] = None,
 ) -> Ticket:
     """Record ``issue`` in the registry, or update its row, under the registry lock. Returns the row.
 
@@ -504,6 +514,7 @@ def ensure(
         row, changed = _ensure_locked(
             rows, issue, title, state=state, source=source, priority=priority, epic=epic,
             requires=deps, related=links, stamp=stamp, flow_status=flow_status,
+            requires_source=requires_source,
         )
         if changed:
             _save(repo, rows)
@@ -519,6 +530,7 @@ def add(
     epic: Optional[str] = None,
     now: Optional[str] = None,
     related: Iterable[int] = (),
+    requires_source: Optional[dict[str, str]] = None,
 ) -> Ticket:
     """Record a new queued Tower ticket and return its row (``ensure`` rules 1 to 4).
 
@@ -529,7 +541,7 @@ def add(
     replaced by a fresh queued row when no flow dir exists.
     """
     return ensure(repo, issue, title, state="queued", source="tower", priority=priority,
-                  requires=requires, related=related, epic=epic, now=now)
+                  requires=requires, related=related, epic=epic, now=now, requires_source=requires_source)
 
 
 def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket:
@@ -696,6 +708,24 @@ def priority_of(repo: str, issue: int) -> str:
     return "normal"
 
 
+def effective_priorities(rows: Iterable[Ticket]) -> dict[int, str]:
+    """{issue: priority} where a ticket's priority is at least the highest priority of any live (not done,
+    not removed) ticket that requires it, directly or through a chain of live tickets. Pure, never stored.
+    """
+    rows = list(rows)
+    rank = {p: i for i, p in enumerate(PRIORITIES)}
+    best = {r["issue"]: rank.get(r.get("priority", "normal"), rank["normal"]) for r in rows}
+    live = {r["issue"]: _requires_of(r) for r in rows if r.get("state") not in ("done", "removed")}
+    todo = list(live)
+    while todo:
+        issue = todo.pop()
+        for dep in live.get(issue, []):
+            if dep in best and best[issue] < best[dep]:
+                best[dep] = best[issue]
+                todo.append(dep)
+    return {issue: PRIORITIES[i] for issue, i in best.items()}
+
+
 def next_to_launch(
     tickets: list[Ticket],
     flows: list[dict[str, Any]],
@@ -712,7 +742,7 @@ def next_to_launch(
     flow is stopped. A queued ticket that already has a flow which
     is not done is never launched again (flow3 already owns it). With ``now``, a ticket whose
     ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is
-    priority, then ``added``, then input position, capped at ``max_running`` minus the flows that
+    effective priority (``effective_priorities``), then ``added``, then input position, capped at ``max_running`` minus the flows that
     are ``running``. Only Tower-sourced rows (source == "tower") are considered.
     """
     status = {f["issue"]: f.get("status") for f in flows}
@@ -721,6 +751,7 @@ def next_to_launch(
     running = sum(1 for f in flows if f.get("status") == "running")
     slots = max(0, max_running - running)
     rank = {p: i for i, p in enumerate(PRIORITIES)}
+    effective = effective_priorities(tickets)
     ready: list[tuple[int, str, int, Ticket]] = []
     blocked: list[dict[str, int]] = []
 
@@ -737,7 +768,7 @@ def next_to_launch(
         if stopped is not None:
             blocked.append({"issue": tk["issue"], "blocker": stopped})
         elif not deps:
-            ready.append((rank.get(tk.get("priority", "normal"), rank["normal"]), str(tk.get("added", "")), pos, tk))
+            ready.append((rank[effective[tk["issue"]]], str(tk.get("added", "")), pos, tk))
 
     ready.sort(key=lambda r: r[:3])
     return {"launch": [r[3] for r in ready[:slots]], "blocked": blocked}
@@ -940,6 +971,7 @@ __all__ = [
     "requeue",
     "remove",
     "priority_of",
+    "effective_priorities",
     "next_to_launch",
     "requirement_status",
     "required_by",

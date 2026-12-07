@@ -225,6 +225,7 @@ export interface CommandPayloads {
     /** Related issues: a hint only, never affects launch order. */
     related?: number[];
     epic?: string | null;
+    requires_source?: Record<string, "github-link" | "body">;
   };
   set_priority: { issue: number; priority: Priority };
   pause: { paused: boolean };
@@ -287,6 +288,31 @@ export interface RequirementLink {
   issue: number;
   met: boolean;
   why: "merged" | "closed" | "stopped" | "open" | "unknown";
+  /** Whether Tower holds a ticket for it. */
+  queued?: boolean;
+  /** Where an imported link came from; null when it was typed. */
+  source?: "github-link" | "body" | null;
+  /** Set for an unmet, unqueued requirement: "requires #N, not queued". */
+  label?: string | null;
+}
+
+/** POST /api/add-plan: what adding an issue would bring along (scripts/tower/addplan.py `build`). */
+export interface AddPlan {
+  issue: number;
+  title: string;
+  links: {
+    from: number;
+    issue: number;
+    source: "given" | "github-link" | "body";
+    state: "open" | "closed" | "unknown";
+    queued: boolean;
+  }[];
+  offers: { issue: number; title: string }[];
+  /** Add payloads when accepted, requirements first. */
+  accept: CommandPayloads["add"][];
+  /** The ticket alone. */
+  decline: CommandPayloads["add"][];
+  warnings?: string[];
 }
 
 export interface TicketRow {

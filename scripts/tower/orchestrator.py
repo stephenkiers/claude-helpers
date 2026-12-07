@@ -451,7 +451,8 @@ class Orchestrator:
         if kind == "add":
             requires = p["requires"] if "requires" in p else p.get("depends_on")  # a pre-#783 payload
             tickets.add(repo, p["issue"], p["title"], p.get("priority") or "normal",
-                        requires or [], p.get("epic"), related=p.get("related") or [])
+                        requires or [], p.get("epic"), related=p.get("related") or [],
+                        requires_source=p.get("requires_source"))
         elif kind == "set_priority":
             tickets.set_priority(repo, p["issue"], p["priority"])
         elif kind == "requeue":
@@ -620,12 +621,13 @@ class Orchestrator:
             closed = frozenset(n for n, st in states.items() if st == "closed")
             pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen), now=now,
                                           closed=closed)
+            effective = tickets.effective_priorities(rows)
             for tk in pick["launch"]:
                 res: Any = None
                 err: Optional[str]
                 try:
                     res = self.gateway.run_detached(self.repo_root, tk["issue"], tk.get("title") or "",
-                                                    tk.get("priority") or "normal", repo=self.repo)
+                                                    effective[tk["issue"]], repo=self.repo)
                     err = _gateway_error(res)
                 except Exception as exc:
                     err = _one_line(exc)

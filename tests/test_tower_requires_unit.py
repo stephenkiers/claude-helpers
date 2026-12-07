@@ -287,8 +287,10 @@ app = tower_server.TowerApp(port=8787, home=TMP / "tower")
 snap = app.snapshot()
 by = {r["issue"]: r for r in snap["tickets"][srepo]}
 h.test_result("snapshot rows carry requires with met/why from flows and the saved lookup (none saved: unknown)",
-              by[61]["requires"] == [{"issue": 60, "met": True, "why": "merged"},
-                                     {"issue": 62, "met": False, "why": "unknown"}], repr(by[61]))
+              by[61]["requires"] == [
+                  {"issue": 60, "met": True, "why": "merged", "queued": True, "source": None, "label": None},
+                  {"issue": 62, "met": False, "why": "unknown", "queued": False, "source": None,
+                   "label": "requires #62, not queued"}], repr(by[61]))
 h.test_result("snapshot rows carry required_by and related",
               by[61]["required_by"] == [64] and by[61]["related"] == [63] and by[64]["required_by"] == [], repr(by))
 h.test_result("the stored registry is not changed by the snapshot",
@@ -297,7 +299,8 @@ h.test_result("the stored registry is not changed by the snapshot",
 (TMP / "tower" / srepo / "issue_states.json").write_text(json.dumps({"states": {"62": "closed"}, "error": None}))
 snap = app.snapshot()
 by = {r["issue"]: r for r in snap["tickets"][srepo]}
-h.test_result("the snapshot reads the saved lookup", by[61]["requires"][1] == {"issue": 62, "met": True, "why": "closed"},
+h.test_result("the snapshot reads the saved lookup", by[61]["requires"][1] == {
+    "issue": 62, "met": True, "why": "closed", "queued": False, "source": None, "label": None},
               repr(by[61]))
 flow61 = FlowDir.find(srepo, 61)
 assert flow61 is not None

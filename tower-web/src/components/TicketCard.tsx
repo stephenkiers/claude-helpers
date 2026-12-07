@@ -94,6 +94,9 @@ export function TicketCard({
               </span>
             </span>
           ))}
+          {item.requires.map((r) =>
+            r.label ? <div key={r.issue}>{r.label}</div> : null,
+          )}
         </div>
       ) : null}
       {liveSecs !== null ? (

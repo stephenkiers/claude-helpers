@@ -6,6 +6,7 @@ Layout under the bare remote: flow3/issues/<n>.md (first line `# <title>`, then 
 `Depends on: #4, #5`), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and
 flow3/issues/<n>.comments.json (optional: a JSON list of objects with author, association, created, body;
 association defaults to owner; read oldest first by created).
+flow3/issues/<n>.blockedby.json (optional: a JSON list of issue numbers, the native blocked-by links).
 """
 
 import argparse
@@ -114,6 +115,10 @@ class Provider:
         are omitted. Raises ProviderError when the lookup itself fails."""
         raise NotImplementedError
 
+    def blocked_by(self, number: int) -> List[int]:
+        """The issue's native blocked-by links (same repo only). Raises ProviderError when the lookup fails."""
+        raise NotImplementedError
+
 
 _DEPENDS = re.compile(r"^\s*Depends on:\s*(.*)$", re.IGNORECASE | re.MULTILINE)
 _CLOSES = re.compile(r"\bCloses\s+#(\d+)", re.IGNORECASE)
@@ -216,6 +221,19 @@ class LocalProvider(Provider):
             if n > 0 and self._issue_file(n).is_file():
                 out[n] = "closed" if (self.data / "issues" / ("%d.closed" % n)).exists() else "open"
         return out
+
+    def blocked_by(self, number: int) -> List[int]:
+        """From the optional `<number>.blockedby.json` (a JSON list of ints); [] without the file."""
+        path = self.data / "issues" / ("%d.blockedby.json" % number)
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            raise ProviderError("issue #%d: its blocked-by file is not readable JSON: %s" % (number, exc)) from exc
+        if not isinstance(rows, list) or not all(type(n) is int for n in rows):
+            raise ProviderError("issue #%d: its blocked-by file is not a list of numbers" % number)
+        return list(rows)
 
     # -- pull requests -----------------------------------------------------------------------
     def list_open(self, limit: int) -> List[OpenItem]:
@@ -410,6 +428,27 @@ class GithubProvider(Provider):
         return Issue(number=int(rec.get("number") or number), title=str(rec.get("title") or ""), body=body,
                      state=str(rec.get("state") or "").lower(), depends_on=tuple(dict.fromkeys(deps)),
                      comments=self._as_comments(rec.get("comments")))
+
+    def blocked_by(self, number: int) -> List[int]:
+        """GitHub's issue dependencies. A blocker in another repository is left out. `gh api` takes no `-R`."""
+        argv = [self.gh_bin, "api", "repos/%s/issues/%d/dependencies/blocked_by" % (self.slug, number), "--paginate"]
+        try:
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=_GH_STATES_TIMEOUT_SECS)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProviderError("gh api blocked_by could not run: %s" % exc)
+        if proc.returncode != 0:
+            raise ProviderError("gh api blocked_by failed (exit %d): %s" % (
+                proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+        try:
+            rows = json.loads(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            rows = None
+        if not isinstance(rows, list):
+            raise ProviderError("gh api blocked_by returned something that is not a JSON list")
+        mine = "/repos/" + self.slug.lower()
+        return [r["number"] for r in rows if isinstance(r, dict) and type(r.get("number")) is int
+                and str(r.get("repository_url") or mine).lower().endswith(mine)]
 
     def issue_states(self, numbers: Sequence[int]) -> Dict[int, str]:
         """One `gh api graphql` call for all numbers (an issue or a pull request by that number; a merged or

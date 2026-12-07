@@ -79,6 +79,38 @@ tickets. The command is queued in
 `python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
 
+### Open requirements and GitHub links
+
+Adding a ticket looks for what it needs, using the checkout recorded for the repo (`control.json`):
+
+- native blocked-by links (GitHub's issue dependencies; links to other repositories are ignored);
+- `Requires: #N`, `Blocked by #N` and `Depends on #N` lines in the issue body (the phrase starts the
+  line, a list bullet may precede it, the colon is optional, one line may name several issues; lines in
+  code blocks are ignored).
+
+Each open requirement Tower does not hold is listed with its title, and so are its own requirements,
+all the way down. `tower add` asks once for the whole list; `y` or `yes` accepts, anything else (or no
+input) declines, and `--yes` accepts without asking. The Board's **Add ticket** form shows the same list
+with **Confirm** and **Add without them**. Nothing is imported without one of these.
+
+- **Accept:** the listed tickets are queued (at `normal` priority, requirements first) and the imported
+  links are recorded in `requires`, with `requires_source` (`github-link` or `body`).
+- **Decline:** only the ticket you asked for is queued. Requirements you typed with `--requires` stay,
+  so it waits for them and shows `requires #N, not queued`; imported links are not applied.
+
+A dependency cycle is refused, naming it (`dependency cycle: #1 -> #2 -> #1`), and nothing is queued. A
+lookup that fails is printed as a warning and drops no requirement you typed. Without a usable checkout,
+`tower add` queues the ticket as typed, and the web form reports that it has no issue provider. A
+ticket Tower already holds is not searched again. `--title` defaults to the issue's title.
+
+`POST /api/add-plan` (`repo`, `issue`, optional `requires`, `related`, `priority`, `title`) returns
+`links`, `offers`, `warnings`, and the `accept` and `decline` add payloads. It writes nothing; the
+caller sends one of the two lists, in order, to `POST /api/command`.
+
+A required ticket launches at no lower a priority than any unfinished ticket that requires it, directly
+or through a chain. This is worked out when launches are ordered and passed to the launched flow; the
+priority stored on its Tower row does not change.
+
 ### Requires and related
 
 `--requires` lists the issues that must be finished before this one launches. A requirement is met
@@ -94,8 +126,9 @@ A met requirement stays on the row; the board strikes it through.
 `--related` lists issues that are related but impose no order. It never affects launching and is not
 part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
 
-The snapshot API returns, for each ticket row, `requires` as `[{issue, met, why}]` (`why` is `merged`,
-`closed`, `stopped`, `open` or `unknown`), `required_by` (the issues whose rows require this one,
+The snapshot API returns, for each ticket row, `requires` as
+`[{issue, met, why, queued, source, label}]` (`why` is `merged`, `closed`, `stopped`, `open` or
+`unknown`; `label` is `requires #N, not queued` for an unmet requirement Tower does not hold), `required_by` (the issues whose rows require this one,
 computed on read and never stored) and `related`; `/api/flow` carries the same three fields. A row
 written before #783 with `depends_on` loads as `requires` and is rewritten in the new shape on the next
 change to the registry.

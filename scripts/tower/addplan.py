@@ -1,0 +1,189 @@
+"""What adding a ticket would bring along: its open requirements and the links recorded on GitHub (#784).
+
+``build`` only reads (the registry, pending add commands and the provider); nothing is written. The CLI
+and ``POST /api/add-plan`` show its result and then queue either the ``accept`` or the ``decline`` payloads.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+from . import commands, tickets
+from .paths import repo_dir
+from .store import read_json
+from .util import exc_line
+
+log = logging.getLogger("tower")
+
+_LINE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:requires|blocked\s+by|depends\s+on)\b"
+                   r"[*_]*\s*:?[*_]*\s*(#\d.*)$", re.IGNORECASE)
+_REF = re.compile(r"(?<![\w/])#(\d+)")  # not owner/repo#5: requirements are same-repo only
+_FENCE = re.compile(r"^\s*(?:```|~~~)")
+
+
+def provider_for(repo: str) -> Optional[Any]:
+    """The flow3 provider of the checkout recorded in the repo's control.json, or None when unknown."""
+    try:
+        control = read_json(repo_dir(repo) / "control.json", {})
+    except OSError:
+        return None
+    root = control.get("repo_root") if isinstance(control, dict) else None
+    if not isinstance(root, str) or not root or not Path(root).is_dir():
+        return None
+    try:
+        from scripts.flow3 import provider, repoconfig  # lazy: only an add pays for it
+
+        return provider.for_repo(Path(root), repoconfig.load(Path(root)))
+    except Exception as exc:  # an unconfigured checkout must not stop a plain add
+        log.warning("tower: %s: no issue provider: %s", repo, exc_line(exc))
+        return None
+
+
+def body_requirements(body: str) -> list[int]:
+    """Issue numbers on ``Requires:``, ``Blocked by`` and ``Depends on`` lines, in order, without repeats.
+
+    The phrase must start the line (a list bullet or emphasis may precede it) and be followed by ``#N``.
+    Lines inside fenced code blocks are ignored.
+    """
+    found: dict[int, None] = {}
+    fenced = False
+    for line in (body or "").splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        match = None if fenced else _LINE.match(line)
+        if match:
+            found.update((int(n), None) for n in _REF.findall(match.group(1)) if int(n) > 0)
+    return list(found)
+
+
+def _known(repo: str) -> dict[int, dict[str, Any]]:
+    """Live registry rows by issue, plus add commands still waiting for the orchestrator."""
+    rows = {t["issue"]: t for t in tickets.load(repo) if t.get("state") != "removed"}
+    for cmd in commands.pending(repo):
+        payload = cmd.get("payload")
+        if cmd.get("kind") != "add" or not isinstance(payload, dict):
+            continue
+        if commands.record(cmd, commands.PENDING)["status"] == "pending" and isinstance(payload.get("issue"), int):
+            rows.setdefault(payload["issue"], payload)
+    return rows
+
+
+def _check_cycle(graph: dict[int, list[int]], root: int) -> None:
+    """ValueError naming the first ``requires`` cycle reachable from ``root``."""
+    path: list[int] = [root]
+    done: set[int] = set()
+    stack = [iter(graph.get(root, []))]
+    while stack:
+        node = next(stack[-1], None)
+        if node is None:
+            stack.pop()
+            done.add(path.pop())
+        elif node in path:
+            loop = path[path.index(node):] + [node]
+            raise ValueError("dependency cycle: " + " -> ".join("#%d" % n for n in loop))
+        elif node not in done:
+            path.append(node)
+            stack.append(iter(graph.get(node, [])))
+
+
+def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, priority: str = "normal",
+          requires: Iterable[int] = (), related: Iterable[int] = ()) -> dict[str, Any]:
+    """The add plan for ``issue``. See the module docstring.
+
+    Returns ``issue``, ``title``, ``links`` (every requirement of the ticket and of each pulled-in one),
+    ``offers`` (open and not recorded, found recursively), ``accept`` (add payloads, requirements first),
+    ``decline`` (the ticket alone, with only the given requirements) and ``warnings`` (failed lookups).
+    A ticket Tower already holds gets no offers or imports. ValueError for a cycle or a bad priority.
+    """
+    if priority not in tickets.PRIORITIES:
+        raise ValueError("invalid priority %r" % priority)
+    given = list(dict.fromkeys(int(n) for n in requires))
+    related = list(dict.fromkeys(int(n) for n in related))
+    known = _known(repo)
+    warnings: list[str] = []
+    cache: dict[int, Any] = {}
+
+    def lookup(number: int) -> Any:
+        if number not in cache:
+            try:
+                cache[number] = provider.get_issue(number)
+            except Exception as exc:
+                cache[number] = None
+                warnings.append("could not read #%d: %s" % (number, exc_line(exc)))
+        return cache[number]
+
+    root = lookup(issue)
+    root_title = title or (root.title if root is not None else "") or "Issue %d" % issue
+    # A Tower add on a Tower row is refused, so nothing is pulled in for it.
+    recorded = issue in known and tickets.source_of(known[issue]) == "tower"
+
+    def imported(number: int) -> dict[int, str]:
+        out: dict[int, str] = {}
+        if recorded:
+            return out
+        try:
+            out.update((int(n), "github-link") for n in provider.blocked_by(number))
+        except Exception as exc:
+            warnings.append("could not read the blocked-by links of #%d: %s" % (number, exc_line(exc)))
+        found = lookup(number)
+        for n in body_requirements(found.body if found is not None else ""):
+            out.setdefault(n, "body")
+        return out
+
+    links: list[dict[str, Any]] = []
+    offers: list[dict[str, Any]] = []
+    sources: dict[int, dict[int, str]] = {}  # ticket being added -> requirement -> source
+    todo = [issue]
+    for node in todo:  # grows while iterating
+        found = dict.fromkeys(given, "given") if node == issue else {}
+        for n, source in imported(node).items():
+            found.setdefault(n, source)
+        sources[node] = found
+        for n, source in found.items():
+            target = lookup(n)
+            state = str(target.state).lower() if target is not None else ""
+            state = state if state in ("open", "closed") else ("closed" if state == "merged" else "unknown")
+            links.append({"from": node, "issue": n, "source": source, "state": state, "queued": n in known})
+            if state == "open" and n not in known and n != issue and not recorded and n not in todo:
+                todo.append(n)
+                offers.append({"issue": n, "title": target.title or "Issue %d" % n})
+
+    graph = {n: [d for d in row.get("requires") or [] if isinstance(d, int)] for n, row in known.items()}
+    graph.update((n, list(found)) for n, found in sources.items())
+    _check_cycle(graph, issue)
+
+    titles = {o["issue"]: o["title"] for o in offers}
+
+    def payload(number: int, found: dict[int, str]) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "issue": number,
+            "title": root_title if number == issue else titles[number],
+            # A pulled-in ticket stays normal: effective_priorities raises it while it is needed.
+            "priority": priority if number == issue else "normal",
+            "requires": list(found),
+            "related": related if number == issue else [],
+        }
+        marked = {str(n): s for n, s in found.items() if s != "given"}
+        if marked:
+            out["requires_source"] = marked
+        return out
+
+    ordered: list[int] = []
+    seen: set[int] = set()
+
+    def visit(number: int) -> None:
+        if number in seen:
+            return
+        seen.add(number)
+        for dep in sources[number]:
+            if dep in sources:
+                visit(dep)
+        ordered.append(number)
+
+    visit(issue)
+    return {"issue": issue, "title": root_title, "links": links, "offers": offers,
+            "accept": [payload(n, sources[n]) for n in ordered],
+            "decline": [payload(issue, dict.fromkeys(given, "given"))], "warnings": warnings}

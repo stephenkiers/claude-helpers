@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
 
-from . import commands, tickets, timings
+from . import addplan, commands, tickets, timings
 from .flow3cli import Gateway
 from .orchestrator import Orchestrator
 from .paths import repo_dir, tower_home
@@ -54,6 +54,8 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="comma-separated related issue numbers (a hint only; never affects order)")
     add.add_argument("--epic", default=None)
     add.add_argument("--title", default=None)
+    add.add_argument("--yes", action="store_true",
+                     help="queue the open requirements and apply the GitHub links without asking")
     sub.add_parser("status", help="list each repo's pending commands and tickets")
     sub.add_parser("timings", help="print the recent median and max duration per repo")
     sub.add_parser("token", help="print the API token")
@@ -202,9 +204,48 @@ def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
     payload["related"] = _issue_list(args.related, "--related")
     if args.epic is not None:
         payload["epic"] = args.epic
+    commands.validate("add", payload)  # refuse bad input before asking the provider anything
+    payloads = _planned(args, payload, out)
+    for p in payloads:  # all or nothing: refuse before the first one is queued
+        commands.validate("add", p)
     # No TTL: a CLI add is meant to wait until the repo's orchestrator next runs.
-    out.write("%s\n" % commands.submit(args.repo, "add", payload, ttl_secs=None))
+    for p in payloads:
+        out.write("%s\n" % commands.submit(args.repo, "add", p, ttl_secs=None))
     return 0
+
+
+def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) -> list[dict[str, Any]]:
+    """The add payloads to queue: ``payload`` alone without a provider, else what the add plan and the
+    user's one answer give."""
+    provider = addplan.provider_for(args.repo)
+    if provider is None:
+        return [payload]
+    plan = addplan.build(args.repo, args.issue, provider, title=args.title,
+                         priority=payload.get("priority") or "normal",
+                         requires=payload["requires"], related=payload["related"])
+    for warning in plan["warnings"]:
+        out.write("warning: %s\n" % one_line(warning))
+    offered = {o["issue"]: o["title"] for o in plan["offers"]}
+    shown = [link for link in plan["links"] if link["source"] != "given" or link["issue"] in offered]
+    accepted = True
+    if shown:
+        out.write("Requirements found for #%d:\n" % args.issue)
+        for link in shown:
+            n = link["issue"]
+            what = one_line(offered[n]) if n in offered else (
+                "already queued" if link["queued"] else "%s, not queued" % link["state"])
+            out.write("  #%d %s (required by #%d, %s)\n" % (n, what, link["from"], link["source"]))
+        if not args.yes:
+            out.write("Apply these links and queue the open ones? [y/N] ")
+            out.flush()
+            try:
+                accepted = input().strip().lower() in ("y", "yes")
+            except EOFError:
+                accepted = False
+    chosen = plan["accept" if accepted else "decline"]
+    if args.epic is not None:  # the epic labels the ticket asked for, not what it pulls in
+        chosen = [dict(p, epic=args.epic) if p["issue"] == args.issue else p for p in chosen]
+    return chosen
 
 
 def _cmd_status(out: IO[str]) -> int:

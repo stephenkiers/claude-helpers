@@ -138,6 +138,10 @@ def validate(kind: Any, payload: Any) -> None:
             links = payload.get(key, [])
             if not isinstance(links, list) or not all(_is_int(d) for d in links):
                 raise ValueError("add: %s must be a list of integers" % key)
+        origins = payload.get("requires_source", {})
+        if not isinstance(origins, dict) or not all(
+                isinstance(k, str) and k.isdigit() and v in ("github-link", "body") for k, v in origins.items()):
+            raise ValueError("add: requires_source must map issue numbers to github-link or body")
         epic = payload.get("epic")
         if epic is not None and not isinstance(epic, str):
             raise ValueError("add: epic must be a string")
