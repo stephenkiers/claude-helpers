@@ -44,7 +44,7 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
    ^                  │                          │ consumed by
    └── snapshot <─────┘                  per-repo orchestrator ──CLI──> flow3 (run, resume, reply, merge)
                       reads                      │ writes
-                 flow3 state (read-only)   <repo>/tickets.json.migrated, events.jsonl, receipts/
+                 flow3 state (read-only, except tickets.json)   <repo>/events.jsonl, receipts/, $FLOW3_HOME/<repo>/tickets.json (via scripts.flow3.tickets)
 ```
 
 | Part | Module | Job |
