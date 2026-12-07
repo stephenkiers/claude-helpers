@@ -228,7 +228,7 @@ class UnitUnfinished(FlowStop):
 # The class routes the stop to who must act, not to the symptom: no worker has a shell, so `shell` is `implement`: its plan or task asked for something outside edit-only work (#699).
 # F14: Derived from schemas.BLOCKED_NEEDS with import-time check to prevent drift.
 BLOCKED_NEEDS: Dict[str, Tuple[str, str, str]] = {
-    "shell": ("implement", "a command run, which it cannot do", "The plan or task asked it to run something: re-plan or re-scope the step (move it to test_spec, the check stage or a person); the setup is not at fault."),
+    "shell": ("implement", "a command run, which it cannot do", "The plan asked for a run: re-plan the step; the setup is not at fault."),
     "other_file": ("implement", "a change in a file it may not edit", ""),
     "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)", ""),
     "human": ("human", "a decision from a person", ""),
@@ -278,7 +278,7 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
     fix_phrase = " %s" % fix if fix else ""
     full_reason = "the %s cannot finish from here: it needs %s%s.%s It said: \"%s\"" % (
         role, phrase, what_phrase, fix_phrase, said)
-    reason = full_reason  # `said` and `what` are capped above; capping the whole would cut the worker's quote
+    reason = _cap_text(full_reason)
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
     stop.needs, stop.what, stop.worker_reason = needs, what, said
