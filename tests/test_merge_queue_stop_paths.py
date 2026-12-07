@@ -28,20 +28,13 @@ from _test_harness import REPO_ROOT, Harness
 DOC = (REPO_ROOT / "commands" / "merge-and-cleanup.md").read_text()
 # Unique PR number per process to avoid collision in parallel test runs
 PR_NUM = f"{os.getpid()}"
-# Repo-scoped state dir: /tmp/merge-and-cleanup.<MC_REPO_SLUG>.pr-<PR_NUM>
-MC_REPO_SLUG = "stoptest"
-STATE_PATH = f"/tmp/merge-and-cleanup.{MC_REPO_SLUG}.pr-{PR_NUM}"
 
 
 def phase_4q_block():
     start = DOC.index("### Phase 4-Q")
     m = re.search(r"```bash\n(.*?)\n```", DOC[start:], re.DOTALL)
     assert m, "Phase 4-Q bash block not found"
-    block = m.group(1).replace("PR_NUM=<PR number from Phase 1>", f"PR_NUM={PR_NUM}")
-    # Point the block's state dir at this test's fixture dir, whether it is assigned
-    # from the derivation or written as the printed literal.
-    block = re.sub(r'MC_STATE_DIR="[^"\n]*"', f'MC_STATE_DIR="{STATE_PATH}"', block)
-    return block.replace("<state dir printed in Phase 1>", STATE_PATH)
+    return m.group(1).replace("PR_NUM=<PR number from Phase 1>", f"PR_NUM={PR_NUM}")
 
 
 def run_case(result, pr_state):
@@ -57,7 +50,7 @@ def run_case(result, pr_state):
         gh.write_text(f"#!/bin/sh\nprintf '%s\\n' '{pr_state}'\n")
         gh.chmod(0o755)
 
-        state = Path(STATE_PATH)
+        state = Path(f"/tmp/merge-and-cleanup.pr-{PR_NUM}")
         state.mkdir(exist_ok=True)
         started = time.time() - 60
         (state / "pr_num").write_text(PR_NUM)
