@@ -24,11 +24,12 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, asdict, fields, replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Dict, Any, Tuple, Sequence, get_args
+from typing import Iterator, List, Mapping, Optional, Dict, Any, Tuple, Sequence, get_args
 
 from . import check_queue, git, worktrees
 from .checks import full_record_seen_for_tree
@@ -656,23 +657,13 @@ def run_step(
     )
 
 
-def run_gate_step(
-    cmd: str,
-    cwd: Path,
-    log_path: Path,
-    timeout_secs: Optional[int] = None,
-    lock_fd_to_inherit: Optional[int] = None,
-    env: Optional[Dict[str, str]] = None,
-) -> StepOutcome:
+@contextmanager
+def gate_slot(cwd: Path) -> Iterator[Dict[str, str]]:
     """
-    Run one gate step through run_step after taking a turn in the repo's check queue.
+    Take one turn in the repo's check queue for the gate. Yields the held env (empty with no slot or no limit).
 
-    A gate step is the repo's check, so it counts against check.max_concurrent like any other check.
-    The wait happens before run_step starts its timeout and is bounded: after GATE_QUEUE_MAX_WAIT_SECS,
-    the step runs unqueued if a turn has not arrived. The wait happens while the caller holds merge.lock,
-    so lock order is merge.lock first, then the check slot. The gate goes ahead of ordinary check-queue
-    waiters (PRIORITY_GATE) but never preempts a check that is already running.
-    With no limit set this is run_step unchanged.
+    The wait is bounded by GATE_QUEUE_MAX_WAIT_SECS, after which the caller runs unqueued. The gate goes
+    ahead of ordinary check-queue waiters (PRIORITY_GATE) but never preempts a check that is already running.
     """
     def on_wait_callback(position: int, limit: int, ahead: Sequence[check_queue.Ahead] = ()) -> None:
         nearest = check_queue.nearest_ahead(ahead)
@@ -700,6 +691,39 @@ def run_gate_step(
     with check_queue.slot(cwd, label="merge-gate", max_wait=GATE_QUEUE_MAX_WAIT_SECS,
                           on_wait=on_wait_callback,
                           priority=check_queue.PRIORITY_GATE) as held:
+        yield dict(held) if held else {}
+
+
+def gate_setup_env(base_env: Mapping[str, str], main_worktree: Optional[Path]) -> Dict[str, str]:
+    """
+    Env for gate_setup commands: base_env plus CLAUDE_HELPERS_DIR (the checkout containing scripts/workflow)
+    and MERGE_QUEUE_MAIN_WORKTREE (removed when main_worktree is None). Not used for gate steps.
+    """
+    env = dict(base_env)
+    env["CLAUDE_HELPERS_DIR"] = str(Path(__file__).resolve().parents[2])
+    if main_worktree is not None:
+        env["MERGE_QUEUE_MAIN_WORKTREE"] = str(main_worktree)
+    else:
+        env.pop("MERGE_QUEUE_MAIN_WORKTREE", None)
+    return env
+
+
+def run_gate_step(
+    cmd: str,
+    cwd: Path,
+    log_path: Path,
+    timeout_secs: Optional[int] = None,
+    lock_fd_to_inherit: Optional[int] = None,
+    env: Optional[Dict[str, str]] = None,
+) -> StepOutcome:
+    """
+    Run one gate step through run_step after taking a turn in the repo's check queue (see gate_slot).
+
+    A gate step is the repo's check, so it counts against check.max_concurrent like any other check.
+    The wait while the caller holds merge.lock means lock order is merge.lock first, then the check slot.
+    With no limit set this is run_step unchanged.
+    """
+    with gate_slot(cwd) as held:
         if held:
             env = {**(os.environ if env is None else env), **held}
         return run_step(cmd, cwd, log_path, timeout_secs=timeout_secs,
@@ -1919,7 +1943,7 @@ def _phase_run_gate_and_assertions(
     decided_at = datetime.now(timezone.utc).isoformat()
     outcome: GateReuse
     if main_worktree is None:
-        outcome = Miss("digest-uncomputable", "main worktree could not be resolved")
+        outcome = Miss("digest-uncomputable", "main worktree could not be resolved; cause: main-worktree-unresolved")
     else:
         outcome = decide_gate_reuse(config, cwd, main_worktree, tested_sha, base_sha)
 
@@ -1959,6 +1983,13 @@ def _phase_run_gate_and_assertions(
                 f"merge-queue: PR #{pr}: gate reuse miss ({outcome.reason}) could not be logged: {e}",
                 file=sys.stderr,
             )
+        try:
+            print(
+                f"merge-queue: PR #{pr}: gate reuse miss ({outcome.reason}): {outcome.detail}; running gate",
+                file=sys.stderr,
+            )
+        except Exception:
+            pass
 
     # Opportunity diagnostic (measurement only): computed after the decision is final, and it cannot change it.
     full_record_seen: Optional[bool]
@@ -1972,30 +2003,81 @@ def _phase_run_gate_and_assertions(
             full_record_seen = None
     gate_fields = _gate_reuse_fields(outcome, full_record_seen, decided_at)
 
-    # Run gate steps (none when the gate was reused)
+    # Gate setup and gate steps run only on a Miss (none when the gate was reused). Setup and steps share one
+    # check-queue slot, so the gate takes a single turn.
     state_dir = ensure_state_dir()
-    steps_to_run = config.steps if isinstance(outcome, Miss) else []
-    for i, step in enumerate(steps_to_run):
-        step_name = f"step-{i}"
-        log_path = state_dir / "logs" / f"{pr}-{step_name}.log"
+    run_gate = isinstance(outcome, Miss)
+    setup_cmds = list(config.gate_setup) if run_gate else []
+    steps_to_run = config.steps if run_gate else []
+    slot = gate_slot(cwd) if (setup_cmds or steps_to_run) else nullcontext({})
+    with slot as held:
+        run_env = {**os.environ, **held}
+        for i, setup_cmd in enumerate(setup_cmds):
+            setup_name = f"setup-{i}"
+            setup_log = state_dir / "logs" / f"{pr}-{setup_name}.log"
+            setup_outcome = run_step(
+                setup_cmd,
+                cwd,
+                setup_log,
+                timeout_secs=config.mutation_timeout_secs,
+                lock_fd_to_inherit=lock_fd_to_inherit,
+                env=gate_setup_env(run_env, main_worktree),
+            )
+            if not setup_outcome.success:
+                return _kickback(
+                    pr, branch, worktree, orig_head,
+                    f"Setup {setup_name} failed",
+                    tested_sha=tested_sha,
+                    failing_step=setup_name,
+                    log_path=str(setup_log),
+                    details=setup_outcome.error
+                ), tested_sha, gate_fields
 
-        step_outcome = run_gate_step(
-            step.cmd,
-            cwd,
-            log_path,
-            timeout_secs=effective_gate_timeout(config, step, cwd, main_worktree),
-            lock_fd_to_inherit=lock_fd_to_inherit,
-        )
+        if setup_cmds:
+            # gate_setup may move HEAD or dirty the tree (e.g. an install that rewrites the lockfile).
+            try:
+                setup_head = Runner.run_git(["rev-parse", "HEAD"], cwd=cwd).strip()
+                if setup_head != tested_sha:
+                    return _kickback(
+                        pr, branch, worktree, orig_head,
+                        "HEAD moved during gate_setup",
+                        tested_sha=tested_sha
+                    ), tested_sha, gate_fields
+                if not is_tree_clean(cwd):
+                    return _kickback(
+                        pr, branch, worktree, orig_head,
+                        "Tree became dirty during gate_setup (use a frozen-lockfile install)",
+                        tested_sha=tested_sha
+                    ), tested_sha, gate_fields
+            except Exception as e:
+                return _kickback(
+                    pr, branch, worktree, orig_head,
+                    f"Failed to re-assert HEAD after gate_setup: {e}",
+                    tested_sha=tested_sha
+                ), tested_sha, gate_fields
 
-        if not step_outcome.success:
-            return _kickback(
-                pr, branch, worktree, orig_head,
-                f"Step {step_name} failed",
-                tested_sha=tested_sha,
-                failing_step=step_name,
-                log_path=str(log_path),
-                details=step_outcome.error
-            ), tested_sha, gate_fields
+        for i, step in enumerate(steps_to_run):
+            step_name = f"step-{i}"
+            log_path = state_dir / "logs" / f"{pr}-{step_name}.log"
+
+            step_outcome = run_step(
+                step.cmd,
+                cwd,
+                log_path,
+                timeout_secs=effective_gate_timeout(config, step, cwd, main_worktree),
+                lock_fd_to_inherit=lock_fd_to_inherit,
+                env=run_env,
+            )
+
+            if not step_outcome.success:
+                return _kickback(
+                    pr, branch, worktree, orig_head,
+                    f"Step {step_name} failed",
+                    tested_sha=tested_sha,
+                    failing_step=step_name,
+                    log_path=str(log_path),
+                    details=step_outcome.error
+                ), tested_sha, gate_fields
 
     # Re-assert HEAD == tested_sha and clean tree
     try:
@@ -2742,6 +2824,7 @@ def _cmd_enqueue(argv: List[str]) -> int:
 # hand. Read only by the status summary (#491). Mirrors MissReason in gate_reuse.py.
 _GUARD_REFUSALS: Tuple[str, ...] = (
     "stale-base", "dirty-tree", "disabled", "steps-unmappable", "command-mismatch", "tracked-state", "digest-mismatch",
+    "deps-not-covered", "deps-unstamped",
 )
 _UNEXPECTED_MISSES: Tuple[str, ...] = (
     "error", "digest-uncomputable", "records-unsafe", "tree-mismatch", "record-unparseable", "audit-write-failed",
