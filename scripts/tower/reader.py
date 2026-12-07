@@ -168,7 +168,8 @@ def _items(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> 
         item.update(since=inbox._last_ts(events, "stop") or row["last_activity"], cls=str(stop.get("cls") or ""),
                     reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
                     resume_command=str(stop.get("resume_command") or ""),
-                    blocked=_blocked_view(stop.get("blocked")), worktree=wt or worktree_path(row))
+                    blocked=_blocked_view(stop.get("blocked")), worktree=wt or worktree_path(row),
+                    dirty=record.uncommitted(wt or worktree_path(row) or ""))
         return {"stops": item}
     return {}
 
@@ -443,6 +444,7 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     if isinstance(stop, dict):
         stop = dict(stop)
         stop["blocked"] = _blocked_view(stop.get("blocked"))
+        stop["dirty"] = record.uncommitted(str(stop.get("worktree") or doc.get("worktree") or ""))
     out["stop"] = stop if isinstance(stop, dict) else None
     return out
 

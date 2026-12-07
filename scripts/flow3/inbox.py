@@ -7,10 +7,9 @@ changes a flow.
 """
 
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import gitops, questions, record
+from scripts.flow3 import questions, record
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
@@ -28,30 +27,7 @@ def is_running(flow: FlowDir) -> bool:
         return False
 
 
-def _head_moved_since(flow: FlowDir, since: Optional[datetime]) -> bool:
-    """True when the flow's worktree has a HEAD commit made after `since` (the stop). False when unknown."""
-    wt = str(flow.get("worktree") or "")
-    if not wt or since is None:
-        return False
-    try:
-        out = gitops.git(["log", "-1", "--format=%cI", "HEAD"], Path(wt), check=False)
-    except (gitops.GitError, OSError):
-        return False
-    committed = _parse(out)
-    try:
-        return committed is not None and committed > since
-    except TypeError:  # one timestamp has no zone
-        return False
-
-
-def _parse(ts: Any) -> Optional[datetime]:
-    if not isinstance(ts, str) or not ts:
-        return None
-    try:
-        parsed = datetime.fromisoformat(ts)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+_parse = record.parse_ts
 
 
 def fmt_secs(secs: float) -> str:
@@ -142,7 +118,7 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
             stop = record.read_stop(flow) or {}
             item = dict(base)
             stopped_at = _last_ts(events, "stop") or row["last_activity"]
-            item.update(since=stopped_at, stale=_head_moved_since(flow, _parse(stopped_at)),
+            item.update(since=stopped_at, stale=record.head_moved_since(flow, stopped_at),
                         cls=str(stop.get("cls") or ""),
                         reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
                         resume_command=str(stop.get("resume_command") or ""))

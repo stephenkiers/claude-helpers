@@ -188,7 +188,9 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
       <StopActions
         repo={entry.repo}
         issue={entry.issue}
+        stage={entry.stage}
         blocked={entry.blocked ?? null}
+        dirty={entry.dirty}
         disabled={disabled}
       />
     </div>

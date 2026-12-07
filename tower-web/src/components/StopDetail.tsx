@@ -225,18 +225,67 @@ export function ReleaseResumeButton(props: {
   );
 }
 
-/** The recovery actions of one stop: the blocked-fixer pair, or the plain Resume. */
+/** The "should I commit this?" question: the uncommitted files and the one action that commits them. */
+export function CommitResume(props: {
+  repo: string;
+  issue: number;
+  files: string[];
+  disabled?: boolean;
+}) {
+  const { repo, issue, files, disabled } = props;
+  const refresh = useRefreshAfter(repo);
+  const cmd = useCommand(repo, { onSettled: refresh });
+  return (
+    <div className="space-y-1">
+      <p className="text-sm text-amber-800">
+        The worktree has uncommitted changes. Commit them?
+      </p>
+      <ul className="list-disc pl-5 text-xs" data-testid="stop-dirty-files">
+        {files.map((f) => (
+          <li key={f}>
+            <code>{f}</code>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="rounded border border-amber-600 px-3 py-1 text-amber-800 disabled:opacity-50"
+        disabled={disabled || cmd.busy || cmd.sent}
+        onClick={() => cmd.send({ kind: "commit_resume", payload: { issue } })}
+      >
+        Commit and resume
+      </button>
+      <CommandState phase={cmd.phase} error={cmd.error} />
+    </div>
+  );
+}
+
+/** The recovery actions of one stop: commit first when dirty, else the blocked-fixer pair or Resume. */
 export function StopActions(props: {
   repo: string;
   issue: number;
+  stage: string | null | undefined;
   blocked?: StopBlocked | null;
+  dirty?: string[] | null;
   disabled?: boolean;
 }) {
-  const { repo, issue, blocked, disabled } = props;
+  const { repo, issue, stage, blocked, dirty, disabled } = props;
+  if (dirty && dirty.length > 0)
+    return (
+      <CommitResume
+        repo={repo}
+        issue={issue}
+        files={dirty}
+        disabled={disabled}
+      />
+    );
   if (!blocked)
     return <ResumeButton repo={repo} issue={issue} disabled={disabled} />;
+  // The server accepts a release only for the implement stage.
   const offerRelease =
-    blocked.needs === "other_file" && blocked.files.length > 0;
+    stage === "implement" &&
+    blocked.needs === "other_file" &&
+    blocked.files.length > 0;
   return (
     <div className="space-y-2">
       <FixedItResumeButton repo={repo} issue={issue} disabled={disabled} />

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import consensus
+from scripts.flow3 import consensus, gitops
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import STAGES, Answer, StopInfo
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -153,6 +153,43 @@ def clear_stop(flow: FlowDir) -> None:
         pass
 
 
+STALE_NOTE = "the branch has new commits since this stop, so the evidence may describe an earlier state"
+
+
+def parse_ts(ts: Any) -> Optional[datetime]:
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        parsed = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def head_moved_since(flow: FlowDir, since: str) -> bool:
+    """True when the flow's worktree has a HEAD commit made after `since` (the stop). False when unknown."""
+    wt = str(flow.get("worktree") or "")
+    stopped = parse_ts(since)
+    if not wt or stopped is None:
+        return False
+    try:
+        out = gitops.git(["log", "-1", "--format=%cI", "HEAD"], Path(wt), check=False)
+    except (gitops.GitError, OSError):
+        return False
+    committed = parse_ts(out)
+    return committed is not None and committed > stopped
+
+
+def uncommitted(worktree: str) -> List[str]:
+    """The uncommitted paths in a worktree; empty when there is none or git cannot say."""
+    if not worktree or not Path(worktree).is_dir():
+        return []
+    try:
+        return gitops.changed_files(Path(worktree))
+    except (gitops.GitError, OSError):
+        return []
+
+
 def stop_screen(flow: FlowDir) -> str:
     """One screen for a stop: class, what failed, where, evidence, what was tried, how to resume."""
     stop = read_stop(flow)
@@ -173,8 +210,15 @@ def stop_screen(flow: FlowDir) -> str:
         files = [f for f in blocked.get("files") or [] if isinstance(f, str)]
         extra += f"Blocked:   needs {needs}" + (f": {what}" if what else "") + "\n"
         extra += f"Files:     {', '.join(files) if files else 'none found'}\n"
-        if needs == "other_file" and files:
+        if needs == "other_file" and files and stop.get("stage") == "implement":
             extra += f"Release:   {stop.get('resume_command', '')} --release\n"
+    dirty = uncommitted(str(flow.get("worktree") or ""))
+    if dirty:
+        extra += "Uncommitted (commit these?):\n" + "".join(f"  {f}\n" for f in dirty)
+        extra += f"Commit:    {stop.get('resume_command', '')} --commit\n"
+    stopped_at = next((str(r["ts"]) for r in reversed(flow.events()) if r.get("kind") == "stop" and r.get("ts")), "")
+    if head_moved_since(flow, stopped_at):
+        extra += f"Note:      {STALE_NOTE}\n"
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"
