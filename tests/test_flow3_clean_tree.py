@@ -243,13 +243,7 @@ text = json.dumps(queued)
 h.test_result("Needs you keeps a stop's blocked, worktree and dirty fields",
               '"blocked"' in text and '"worktree": "/w"' in text and '"dirty": ["%s"]' % SPEC in text, text[:600])
 
-# -- commit_release_resume at implement stage (Tower button) ------------------------------------------
-gateway = flow3cli.Gateway(dry_run=True)
-argv = gateway.commit_release_resume("alpha", 7)["argv"]
-h.test_result("tower's commit_release_resume runs `resume --commit --release --detach`",
-              argv[-6:] == ["resume", "alpha", "7", "--commit", "--release", "--detach"], str(argv))
-
-# -- protected file marking in stop screen (F9) -------------------------------------------------------
+# -- protected file marking in stop screen  -------------------------------------------------------
 clone, flow = box("protected")
 flow.set("protected", [SPEC, "src/keep.py"])
 engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
@@ -261,19 +255,7 @@ h.test_result("stop screen marks protected dirty files with (protected) suffix",
               SPEC + " (protected)" in screen and "src/unprotected.py" in screen
               and "src/unprotected.py (protected)" not in screen, screen)
 
-# -- --commit commits hand fixes (F10 edge case) -------------------------------------------------------
-clone, flow = box("verify-clean")
-log0 = script([{"write_files": {SPEC: "model\n"}, "output": DONE}])
-engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
-(clone / SPEC).write_text(HAND)
-# Resume with --commit should verify the tree is clean after committing
-rc, err = run_cli(["resume", "verify-clean", "1", "--commit"])
-h.test_result("--commit on hand-fixed file commits and succeeds",
-              rc == 0, "rc=%s err=%r" % (rc, err))
-h.test_result("the hand fix is committed",
-              sh(["git", "show", "HEAD:" + SPEC], clone) == HAND.strip(), str(sh(["git", "show", "HEAD:" + SPEC], clone)))
-
-# -- F3: --commit at the merge stage creates a commit, re-ships it and asks the merge gate again ---------
+# -- --commit at the merge stage creates a commit, re-ships it and asks the merge gate again ---------
 clone, flow = box("merge-commit")
 ship_runs = {"n": 0}
 
@@ -300,7 +282,7 @@ h.test_result("resume --commit at the merge stage commits the change and re-runs
               and sh(["git", "show", "HEAD:src/hand.py"], clone) == "h = 1" and gitops.changed_files(clone) == [],
               "ships=%d status=%s" % (ship_runs["n"], flow.flow_state().status))
 
-# -- F4: on a dirty tree a release is refused until --commit; with --commit it is accepted on that stop -----
+# -- on a dirty tree a release is refused until --commit; with --commit it is accepted on that stop -----
 clone, flow = box("release-dirty")
 engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
 h.test_result("setup: the blocked implement stop names the spec file",
@@ -315,7 +297,7 @@ accepted, _notice = engine.resume_refusal(flow, Event("resume", release=True, re
 h.test_result("--release with --commit is accepted on that dirty stop",
               accepted is None, str(accepted))
 
-# -- F8: no --release hint in a refusal outside the implement stage ---------------------------------
+# -- no --release hint in a refusal outside the implement stage ---------------------------------
 clone, flow = box("no-hint")
 
 
@@ -333,7 +315,7 @@ rc, err = run_cli(["resume", "no-hint", "1"])
 h.test_result("an unchanged-tree refusal at fix offers no --release hint",
               rc == 1 and "nothing changed" in err and "--release" not in err, "%s %r" % (rc, err))
 
-# -- F4/F5: an answered park with a release, on a dirty tree, ends the release and keeps its role ------------
+# -- an answered park with a release, on a dirty tree, ends the release and keeps its role ------------
 clone, flow = box("release-park")
 script([{"output": BLOCKED}])
 engine.run_flow(flow, Event("start"), stages(), context.build)

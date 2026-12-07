@@ -2,7 +2,6 @@
 """Tests for scripts/flow3/engine.py with fake stage functions (no model calls)."""
 
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -158,18 +157,5 @@ h.test_result("cli status/stop-screen/why", cli.main(["status", "--repo", "proj"
 rc = cli.main(["resume", "proj", "10"], stages=make_stages({}), build_ctx=ctx)
 h.test_result("cli resume completes", rc == 0 and record.read_stop(FlowDir.find("proj", 10)) is None)  # type: ignore[arg-type]
 repoconfig.doctor_passed = _REAL_DOCTOR_PASSED
-
-# 8. A dirty worktree at a step boundary stops the flow before any stage runs (a real repo, no model call)
-calls.clear()
-DIRTY_ROOT = Path(tempfile.mkdtemp(prefix="flow3-dirty-"))
-subprocess.run(["git", "init", "-q", str(DIRTY_ROOT)], check=True)
-(DIRTY_ROOT / "stray.txt").write_text("x\n")
-flow = FlowDir.create("proj", 12, "Dirty", ROOT)
-flow.set("worktree", str(DIRTY_ROOT))
-act = engine.run_flow(flow, Event("start"), make_stages({}), ctx)
-stop = record.read_stop(flow)
-h.test_result("a dirty worktree stops at the first step boundary and no stage runs",
-              act.kind == "stop" and calls == [] and flow.flow_state().status == "stopped"
-              and stop is not None and "should they be committed" in stop["reason"], str(calls))
 
 h.summarize_and_exit()

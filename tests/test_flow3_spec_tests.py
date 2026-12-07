@@ -385,8 +385,6 @@ except FlowStop as stop:
     res_kind = "stopped"
 h.test_result("an api_error on the author call causes a stop",
               res_kind == "stopped", "res: %s" % (res_kind,))
-h.test_result("salvage commits the half-written test to the branch",
-              "half written" in (b.read("tests/test_a.py") or ""), str(b.read("tests/test_a.py")))
 h.test_result("the half-written spec test is in HEAD, not only on disk",
               sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == "# half written",
               sh(["git", "show", "HEAD:tests/test_a.py"], b.clone))
