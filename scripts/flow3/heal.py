@@ -228,7 +228,7 @@ class UnitUnfinished(FlowStop):
 # The class routes the stop to who must act, not to the symptom: no worker has a shell, so `shell` is `implement`: its plan or task asked for something outside edit-only work (#699).
 # F14: Derived from schemas.BLOCKED_NEEDS with import-time check to prevent drift.
 BLOCKED_NEEDS: Dict[str, Tuple[str, str, str]] = {
-    "shell": ("implement", "a command run, which it cannot do", "The plan asked for a run: re-plan the step; the setup is not at fault."),
+    "shell": ("implement", "a command run, which it cannot do", "The plan or task asked it to run something: re-plan or re-scope the step (move it to test_spec, the check stage or a person); the setup is not at fault."),
     "other_file": ("implement", "a change in a file it may not edit", ""),
     "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)", ""),
     "human": ("human", "a decision from a person", ""),
@@ -255,6 +255,26 @@ class Blocked(FlowStop):
     worker_reason: str = ""
 
 
+def _fixed_reason(role: str, phrase: str, what: str, fix: str, said: str) -> str:
+    """
+    The stop reason for a need that has a fix sentence. The fix is never cut: `what` and then the worker's
+    quote are cut to the room left under the cap, so a long `what` cannot push the fix out of the reason.
+    """
+    head = "the %s cannot finish from here: it needs %s." % (role, phrase)
+    fixed = "%s %s" % (head, fix)
+    tail_open = ' It said: "'
+    room_for_what = _BLOCKED_TEXT_CAP - len(fixed) - len(tail_open) - 2
+    avail = room_for_what - 3  # room for the text inside " (" and ")"
+    what_phrase = ""
+    if what and avail >= 1:
+        what_text = what if len(what) <= avail else what[:max(0, avail - 1)] + "…"
+        what_phrase = " (%s)" % what_text
+    room_for_said = _BLOCKED_TEXT_CAP - len(fixed) - len(what_phrase) - len(tail_open) - 1
+    said_text = said if len(said) <= room_for_said else said[:max(0, room_for_said - 1)] + "…"
+    return "the %s cannot finish from here: it needs %s%s. %s%s%s\"" % (
+        role, phrase, what_phrase, fix, tail_open, said_text)
+
+
 def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional[str], tried: List[str]) -> Blocked:
     """Build the stop for a worker whose status is `blocked`. Missing fields fall back to a human need."""
     raw = output.get("blocked")
@@ -278,7 +298,10 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
     fix_phrase = " %s" % fix if fix else ""
     full_reason = "the %s cannot finish from here: it needs %s%s.%s It said: \"%s\"" % (
         role, phrase, what_phrase, fix_phrase, said)
-    reason = _cap_text(full_reason)
+    if fix:
+        reason = _fixed_reason(role, phrase, what, fix, said)
+    else:
+        reason = _cap_text(full_reason)
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
     stop.needs, stop.what, stop.worker_reason = needs, what, said
