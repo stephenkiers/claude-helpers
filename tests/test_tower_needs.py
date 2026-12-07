@@ -90,7 +90,7 @@ def snap(repo, questions=(), gates=(), stops=()):
 
 
 def tk(issue, priority="normal"):
-    return {"issue": issue, "title": "T%d" % issue, "priority": priority, "depends_on": [], "epic": None,
+    return {"issue": issue, "title": "T%d" % issue, "priority": priority, "requires": [], "epic": None,
             "added": "2026-01-01T00:00:00+00:00", "state": "launched"}
 
 

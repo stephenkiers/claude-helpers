@@ -80,6 +80,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         flow: null,
         stale: false,
         baseSecs: null,
+        requires: t.requires ?? [],
       });
     }
   }

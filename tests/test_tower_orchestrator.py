@@ -54,7 +54,7 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       Extra keys are allowed.
 
   Command handling (payloads as validated by scripts.tower.commands):
-      add              -> tickets.add(repo, issue, title, priority (default "normal"), depends_on, epic)
+      add              -> tickets.add(repo, issue, title, priority (default "normal"), requires, epic)
       set_priority     -> tickets.set_priority(repo, issue, priority)
       pause            -> control.json "paused" set to payload["paused"]
       retire_precedent -> precedents.set_retired(repo, decision_key, retired)

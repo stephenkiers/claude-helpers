@@ -48,7 +48,10 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("issue", type=int)
     add.add_argument("--repo", default=None, help="repo name (required)")
     add.add_argument("--priority", default=None, help="urgent, high, normal or low")
-    add.add_argument("--after", default=None, help="comma-separated issue numbers this one waits for")
+    add.add_argument("--requires", default=None,
+                     help="comma-separated issue numbers this one waits for (each merged or closed)")
+    add.add_argument("--related", default=None,
+                     help="comma-separated related issue numbers (a hint only; never affects order)")
     add.add_argument("--epic", default=None)
     add.add_argument("--title", default=None)
     sub.add_parser("status", help="list each repo's pending commands and tickets")
@@ -176,19 +179,27 @@ def _alert_loop(app: Any, poll_secs: float) -> None:
         time.sleep(max(5.0, float(poll_secs)))
 
 
+def _issue_list(raw: Optional[str], flag: str) -> list[int]:
+    """Comma-separated issue numbers (``#`` and spaces allowed) as ints; [] for None or empty."""
+    if not raw:
+        return []
+    try:
+        nums = [int(x.strip().lstrip("#")) for x in raw.split(",") if x.strip()]
+    except ValueError:
+        raise _UsageError("%s must be comma-separated issue numbers" % flag) from None
+    if any(n <= 0 for n in nums):
+        raise _UsageError("%s must be comma-separated issue numbers" % flag)
+    return nums
+
+
 def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
     if not args.repo:
         raise _UsageError("add needs --repo")
     payload: dict[str, Any] = {"issue": args.issue, "title": args.title or "Issue %d" % args.issue}
     if args.priority is not None:
         payload["priority"] = args.priority
-    deps: list[int] = []
-    if args.after:
-        try:
-            deps = [int(x) for x in args.after.split(",")]
-        except ValueError:
-            raise _UsageError("--after must be comma-separated issue numbers") from None
-    payload["depends_on"] = deps
+    payload["requires"] = _issue_list(args.requires, "--requires")
+    payload["related"] = _issue_list(args.related, "--related")
     if args.epic is not None:
         payload["epic"] = args.epic
     # No TTL: a CLI add is meant to wait until the repo's orchestrator next runs.

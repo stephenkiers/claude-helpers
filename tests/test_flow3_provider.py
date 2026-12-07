@@ -112,6 +112,9 @@ h.test_result("a broken comments file raises ProviderError", ok)
 (origin / "flow3" / "issues" / "9.comments.json").unlink()
 (origin / "flow3" / "issues" / "9.closed").write_text("")
 h.test_result("closed marker gives state closed", prov.get_issue(9).state == "closed")
+h.test_result("issue_states: closed by marker, open without, unknown numbers omitted (#783)",
+              prov.issue_states([9, 1, 404, 9]) == {9: "closed", 1: "open"} and prov.issue_states([]) == {},
+              repr(prov.issue_states([9, 1, 404])))
 try:
     prov.get_issue(404)
     ok = False

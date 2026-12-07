@@ -220,7 +220,10 @@ export interface CommandPayloads {
     issue: number;
     title: string;
     priority?: Priority;
-    depends_on?: number[];
+    /** Issues that must be merged or closed before this one launches. */
+    requires?: number[];
+    /** Related issues: a hint only, never affects launch order. */
+    related?: number[];
     epic?: string | null;
   };
   set_priority: { issue: number; priority: Priority };
@@ -279,11 +282,22 @@ export interface Snapshot {
   timings?: Timings;
 }
 
+/** One requirement of a ticket row. `why`: merged, closed, stopped, open or unknown. */
+export interface RequirementLink {
+  issue: number;
+  met: boolean;
+  why: "merged" | "closed" | "stopped" | "open" | "unknown";
+}
+
 export interface TicketRow {
   issue: number;
   title: string;
   priority: Priority;
-  depends_on: number[];
+  /** Each requirement and whether it is met (its flow is done or its issue is closed). */
+  requires: RequirementLink[];
+  /** Issues whose rows require this one; computed on read, never stored. */
+  required_by: number[];
+  related: number[];
   epic: string | null;
   added: string;
   /** "queued", "launched", "launch_failed", ... */
@@ -496,6 +510,10 @@ export interface FlowDetail {
   alive: boolean;
   priority: Priority;
   epic: string | null;
+  /** From the flow's ticket row; empty when the flow has none. */
+  requires?: RequirementLink[];
+  required_by?: number[];
+  related?: number[];
   worktree: string | null;
   branch: string | null;
   base: string | null;

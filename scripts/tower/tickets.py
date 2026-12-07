@@ -24,6 +24,8 @@ from scripts.flow3.tickets import (
     remove,
     priority_of,
     next_to_launch,
+    requirement_status,
+    required_by,
     backfill,
     source_of,
 )
@@ -53,6 +55,8 @@ __all__ = [
     "remove",
     "priority_of",
     "next_to_launch",
+    "requirement_status",
+    "required_by",
     "backfill",
     "source_of",
 ]

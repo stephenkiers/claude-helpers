@@ -7,7 +7,8 @@
 //   refetchInterval 5000. The tests provide a QueryClientProvider and mock global fetch (api.ts only).
 //
 //   types.ts additions:
-//     export interface TicketRow { issue: number; title: string; priority: Priority; depends_on: number[];
+//     export interface TicketRow { issue: number; title: string; priority: Priority; requires: RequirementLink[];
+//                                  required_by: number[]; related: number[];
 //                                  epic: string | null; added: string; state: string }
 //     Snapshot gains   tickets?: Record<string, TicketRow[]>   (per repo, as scripts/tower/server.py sends)
 //     FlowRow may carry `created` (ISO string) and `cost` (number) through its index signature.
@@ -297,7 +298,9 @@ test("queued tickets appear in the queued column unless they already have a flow
             issue: 7,
             title: "Waiting ticket",
             priority: "low",
-            depends_on: [],
+            requires: [],
+            required_by: [],
+            related: [],
             epic: null,
             added: "2026-12-02T00:00:00+00:00",
             state: "queued",
@@ -306,7 +309,9 @@ test("queued tickets appear in the queued column unless they already have a flow
             issue: 5,
             title: "Already running",
             priority: "normal",
-            depends_on: [],
+            requires: [],
+            required_by: [],
+            related: [],
             epic: null,
             added: "2026-12-02T00:00:00+00:00",
             state: "queued",
@@ -315,7 +320,9 @@ test("queued tickets appear in the queued column unless they already have a flow
             issue: 8,
             title: "Gone",
             priority: "normal",
-            depends_on: [],
+            requires: [],
+            required_by: [],
+            related: [],
             epic: null,
             added: "2026-12-02T00:00:00+00:00",
             state: "removed",
@@ -329,6 +336,37 @@ test("queued tickets appear in the queued column unless they already have a flow
     within(screen.getByTestId("card-alpha-7")).getByText(/Waiting ticket/),
   ).toBeInTheDocument();
   expect(cardsIn("plan")).toEqual(["card-alpha-5"]);
+});
+
+test("a queued card lists its requirements and strikes through the met ones", async () => {
+  await show(
+    snap(
+      { alpha: [] },
+      {
+        alpha: [
+          {
+            issue: 9,
+            title: "Needs two",
+            priority: "normal",
+            requires: [
+              { issue: 40, met: true, why: "closed" },
+              { issue: 41, met: false, why: "open" },
+            ],
+            required_by: [],
+            related: [50],
+            epic: null,
+            added: "2026-12-02T00:00:00+00:00",
+            state: "queued",
+          },
+        ],
+      },
+    ),
+  );
+  expect(screen.getByTestId("requires-alpha-9")).toHaveTextContent("#40");
+  expect(screen.getByTestId("requires-alpha-9-40")).toHaveClass("line-through");
+  expect(screen.getByTestId("requires-alpha-9-41")).not.toHaveClass(
+    "line-through",
+  );
 });
 
 test("done cards older than a day collapse to a count", async () => {

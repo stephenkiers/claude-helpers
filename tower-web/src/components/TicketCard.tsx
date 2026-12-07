@@ -1,5 +1,5 @@
 import { formatDuration } from "../time";
-import type { Priority } from "../types";
+import type { Priority, RequirementLink } from "../types";
 
 export interface BoardItem {
   key: string;
@@ -14,6 +14,8 @@ export interface BoardItem {
   flow: string | null;
   stale: boolean;
   baseSecs: number | null;
+  /** Queued tickets only: what this one waits for; a met requirement is struck through. */
+  requires?: RequirementLink[];
 }
 
 export function TicketCard({
@@ -76,6 +78,23 @@ export function TicketCard({
       <div className="font-medium">{item.title}</div>
       {item.epic ? (
         <div className="text-xs text-slate-500">{item.epic}</div>
+      ) : null}
+      {item.requires && item.requires.length > 0 ? (
+        <div data-testid={`requires-${id}`} className="text-xs text-slate-500">
+          requires{" "}
+          {item.requires.map((r, i) => (
+            <span key={r.issue}>
+              {i > 0 ? ", " : null}
+              <span
+                data-testid={`requires-${id}-${r.issue}`}
+                title={r.why}
+                className={r.met ? "line-through" : undefined}
+              >
+                #{r.issue}
+              </span>
+            </span>
+          ))}
+        </div>
       ) : null}
       {liveSecs !== null ? (
         <div data-testid={`in-state-${id}`} className="text-xs text-slate-500">

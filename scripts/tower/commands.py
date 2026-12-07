@@ -133,9 +133,11 @@ def validate(kind: Any, payload: Any) -> None:
             raise ValueError("add: title must be a non-empty string")
         if "priority" in payload and payload["priority"] not in PRIORITIES:
             raise ValueError("add: priority must be one of %s" % ", ".join(PRIORITIES))
-        deps = payload.get("depends_on", [])
-        if not isinstance(deps, list) or not all(_is_int(d) for d in deps):
-            raise ValueError("add: depends_on must be a list of integers")
+        # A pending payload written before #783 carries depends_on, read as requires.
+        for key in ("requires", "related", "depends_on"):
+            links = payload.get(key, [])
+            if not isinstance(links, list) or not all(_is_int(d) for d in links):
+                raise ValueError("add: %s must be a list of integers" % key)
         epic = payload.get("epic")
         if epic is not None and not isinstance(epic, str):
             raise ValueError("add: epic must be a string")

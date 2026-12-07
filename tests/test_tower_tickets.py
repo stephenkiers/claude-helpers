@@ -8,11 +8,11 @@ Assumed interface for scripts/tower/tickets.py (the implementer must conform; th
   load(repo: str) -> list[dict]
       Every ticket recorded for `repo` (including state "removed"), in the order added.
       Persisted at $FLOW3_HOME/<repo>/tickets.json (written atomically; a missing file loads as []).
-  add(repo, issue: int, title: str = "", priority: str = "normal", depends_on=(), epic: str | None = None,
-      now: str | None = None) -> dict
+  add(repo, issue: int, title: str = "", priority: str = "normal", requires=(), epic: str | None = None,
+      now: str | None = None, related=()) -> dict
       Appends and persists a ticket and returns it. `now` is an ISO-8601 timestamp string (default: the
       current UTC time). A ticket dict has exactly the scope keys: issue (int), title (str), priority (str),
-      depends_on (list[int]), epic (str | None), added (the ISO string), state ("queued" on add).
+      requires (list[int]), related (list[int]), epic (str | None), added (the ISO string), state ("queued" on add).
       A bad priority raises ValueError (one line, names the bad value). A dependency cycle, including a
       ticket depending on itself, raises ValueError whose message is a single line (no newline) and
       mentions "cycle"; nothing is written when it is refused. Dependencies on issues the tower never
@@ -88,7 +88,7 @@ def ids(ts):
 rec = tickets.add("alpha", 1, title="First", now=t(1))
 h.test_result("add returns a queued ticket with the scope fields",
               rec["issue"] == 1 and rec["title"] == "First" and rec["priority"] == "normal"
-              and list(rec["depends_on"]) == [] and rec["epic"] is None and rec["state"] == "queued"
+              and list(rec["requires"]) == [] and rec["epic"] is None and rec["state"] == "queued"
               and rec["added"] == t(1), str(rec))
 h.test_result("load returns what was added", ids(tickets.load("alpha")) == [1])
 h.test_result("a repo with nothing recorded loads empty", tickets.load("beta") == [])
@@ -96,10 +96,10 @@ raw_path = Path(os.environ["FLOW3_HOME"]) / "alpha" / "tickets.json"
 h.test_result("tickets are persisted at <repo>/tickets.json as JSON",
               raw_path.is_file() and json.loads(raw_path.read_text()) is not None)
 
-tickets.add("alpha", 2, priority="high", depends_on=[1], epic="e1", now=t(2))
+tickets.add("alpha", 2, priority="high", requires=[1], epic="e1", now=t(2))
 two = [x for x in tickets.load("alpha") if x["issue"] == 2][0]
-h.test_result("add keeps priority, depends_on and epic",
-              two["priority"] == "high" and list(two["depends_on"]) == [1] and two["epic"] == "e1", str(two))
+h.test_result("add keeps priority, requires and epic",
+              two["priority"] == "high" and list(two["requires"]) == [1] and two["epic"] == "e1", str(two))
 h.test_result("repos never share tickets", tickets.load("beta") == [])
 
 # --- priority -------------------------------------------------------------------------------------------
@@ -145,23 +145,23 @@ h.test_result("remove marks the ticket removed and keeps it in load",
               and [x for x in tickets.load("alpha") if x["issue"] == 3][0]["state"] == "removed")
 
 # --- cycles (acceptance: refused with a one-line error) -------------------------------------------------
-tickets.add("cyc", 1, depends_on=[2], now=t(1))
-tickets.add("cyc", 2, depends_on=[3], now=t(2))
+tickets.add("cyc", 1, requires=[2], now=t(1))
+tickets.add("cyc", 2, requires=[3], now=t(2))
 before = json.dumps(tickets.load("cyc"), sort_keys=True)
-err = raises(lambda: tickets.add("cyc", 3, depends_on=[1], now=t(3)), ValueError)
+err = raises(lambda: tickets.add("cyc", 3, requires=[1], now=t(3)), ValueError)
 h.test_result("a dependency cycle is refused with a one-line ValueError",
               isinstance(err, ValueError) and "\n" not in str(err) and "cycle" in str(err).lower(), repr(err))
 h.test_result("a refused cycle writes nothing", json.dumps(tickets.load("cyc"), sort_keys=True) == before
               and 3 not in ids(tickets.load("cyc")))
-err = raises(lambda: tickets.add("cyc", 5, depends_on=[5], now=t(5)), ValueError)
+err = raises(lambda: tickets.add("cyc", 5, requires=[5], now=t(5)), ValueError)
 h.test_result("a ticket depending on itself is a cycle",
               isinstance(err, ValueError) and "\n" not in str(err) and "cycle" in str(err).lower(), repr(err))
-tickets.add("cyc", 6, depends_on=[1, 2], now=t(6))
+tickets.add("cyc", 6, requires=[1, 2], now=t(6))
 h.test_result("a diamond without a loop is accepted", 6 in ids(tickets.load("cyc")))
 
 # --- next_to_launch -------------------------------------------------------------------------------------
-def q(issue, priority="normal", added=0, depends_on=(), state="queued"):
-    return {"issue": issue, "title": "", "priority": priority, "depends_on": list(depends_on), "epic": None,
+def q(issue, priority="normal", added=0, requires=(), state="queued"):
+    return {"issue": issue, "title": "", "priority": priority, "requires": list(requires), "epic": None,
             "added": t(added), "state": state}
 
 
@@ -180,24 +180,24 @@ res = tickets.next_to_launch([q(1)], [], 3)
 h.test_result("the result has launch and blocked lists", res["blocked"] == [] and ids(res["launch"]) == [1])
 
 # dependencies
-res = tickets.next_to_launch([q(2, depends_on=[1])], [flow(1, "done", "done")], 3)
+res = tickets.next_to_launch([q(2, requires=[1])], [flow(1, "done", "done")], 3)
 h.test_result("a ticket whose dependency is done is ready", ids(res["launch"]) == [2] and res["blocked"] == [], str(res))
 for status in ("running", "waiting_human", "merge_gate"):
-    res = tickets.next_to_launch([q(2, depends_on=[1])], [flow(1, status)], 3)
+    res = tickets.next_to_launch([q(2, requires=[1])], [flow(1, status)], 3)
     h.test_result("a dependency that is %s is not ready and not blocked" % status,
                   res == {"launch": [], "blocked": []}, str(res))
-res = tickets.next_to_launch([q(2, depends_on=[1])], [], 3)
+res = tickets.next_to_launch([q(2, requires=[1])], [], 3)
 h.test_result("a dependency with no flow yet is not ready and not blocked",
               res == {"launch": [], "blocked": []}, str(res))
-res = tickets.next_to_launch([q(2, depends_on=[1])], [flow(1, "stopped")], 3)
+res = tickets.next_to_launch([q(2, requires=[1])], [flow(1, "stopped")], 3)
 h.test_result("a ticket whose dependency is stopped is reported blocked, with the blocker named",
               res["launch"] == [] and res["blocked"] == [{"issue": 2, "blocker": 1}], str(res))
-res = tickets.next_to_launch([q(3, depends_on=[1, 2])], [flow(1, "done", "done"), flow(2, "stopped")], 3)
+res = tickets.next_to_launch([q(3, requires=[1, 2])], [flow(1, "done", "done"), flow(2, "stopped")], 3)
 h.test_result("blocker is the stopped dependency, not the done one",
               res["blocked"] == [{"issue": 3, "blocker": 2}] and res["launch"] == [], str(res))
-res = tickets.next_to_launch([q(3, depends_on=[1, 2])], [flow(1, "done", "done"), flow(2, "running")], 3)
+res = tickets.next_to_launch([q(3, requires=[1, 2])], [flow(1, "done", "done"), flow(2, "running")], 3)
 h.test_result("every dependency must be done", res == {"launch": [], "blocked": []}, str(res))
-res = tickets.next_to_launch([q(2, depends_on=[1]), q(4)], [flow(1, "stopped")], 3)
+res = tickets.next_to_launch([q(2, requires=[1]), q(4)], [flow(1, "stopped")], 3)
 h.test_result("a blocked ticket does not stop an independent one", ids(res["launch"]) == [4]
               and res["blocked"] == [{"issue": 2, "blocker": 1}], str(res))
 
@@ -223,7 +223,7 @@ h.test_result("done flows do not count against max_running", ids(res["launch"]) 
 # state filter
 res = tickets.next_to_launch([q(1, state="launched"), q(2, state="done"), q(3, state="removed"), q(4)], [], 10)
 h.test_result("only queued tickets launch", ids(res["launch"]) == [4], str(res))
-res = tickets.next_to_launch([q(2, depends_on=[1], state="removed")], [flow(1, "stopped")], 3)
+res = tickets.next_to_launch([q(2, requires=[1], state="removed")], [flow(1, "stopped")], 3)
 h.test_result("a removed ticket is never reported blocked", res == {"launch": [], "blocked": []}, str(res))
 
 # purity
@@ -235,7 +235,7 @@ h.test_result("next_to_launch does not mutate its inputs", json.dumps([tk, fl], 
 
 # end to end through the store
 tickets.add("e2e", 1, now=t(1))
-tickets.add("e2e", 2, depends_on=[1], now=t(2))
+tickets.add("e2e", 2, requires=[1], now=t(2))
 tickets.add("e2e", 3, now=t(3))
 tickets.set_priority("e2e", 3, "urgent")
 res = tickets.next_to_launch(tickets.load("e2e"), [], 3)

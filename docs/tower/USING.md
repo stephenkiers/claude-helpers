@@ -69,19 +69,39 @@ as slots free up.
 ## Add a ticket
 
 ```sh
-python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority high --after 40,41
+python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority high --requires 40,41 --related 50
 ```
 
-`--priority` is `urgent`, `high`, `normal` (default) or `low`. `--after` lists issues that must
-merge first. `--epic` tags the ticket with an epic name: a label for filtering the board, nothing
+`--priority` is `urgent`, `high`, `normal` (default) or `low`. `--epic` tags the ticket with an epic name: a label for filtering the board, nothing
 more. It is not a flow3 epic (`docs/v3/EPIC.md`); it starts no fleet and shares no answers between
 tickets. The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
 `python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
 
+### Requires and related
+
+`--requires` lists the issues that must be finished before this one launches. A requirement is met
+when its flow is `done` or its GitHub issue is closed (a closed or merged pull request counts too), so
+work merged outside Tower, or an issue closed as not planned, does not hold the ticket back. The
+orchestrator looks up the open requirements' issue states in one batched call per tick, only when some
+queued ticket has a requirement no done flow meets, and saves the result to
+`$TOWER_HOME/<repo>/issue_states.json`; the server reads that file and never calls GitHub. If the lookup
+fails, the orchestrator logs a warning and treats every requirement it could not check as unmet, so a
+ticket never launches early. A ticket whose unmet requirement has a stopped flow is reported as blocked.
+A met requirement stays on the row; the board strikes it through.
+
+`--related` lists issues that are related but impose no order. It never affects launching and is not
+part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
+
+The snapshot API returns, for each ticket row, `requires` as `[{issue, met, why}]` (`why` is `merged`,
+`closed`, `stopped`, `open` or `unknown`), `required_by` (the issues whose rows require this one,
+computed on read and never stored) and `related`; `/api/flow` carries the same three fields. A row
+written before #783 with `depends_on` loads as `requires` and is rewritten in the new shape on the next
+change to the registry.
+
 Adding an issue that a `/flow3 run` started depends on its flow directory. If the flow is still live,
-Tower adopts the row, records its priority, epic and `--after` list, and leaves the running flow alone;
+Tower adopts the row, records its priority, epic, `--requires` and `--related` lists, and leaves the running flow alone;
 no second launch is queued. If the flow is done, the add is refused (`issue N is already done`). If
 there is no flow directory (the run was abandoned), the row is replaced with a fresh Tower queued row.
 Adding an issue Tower already recorded is refused.

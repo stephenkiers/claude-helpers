@@ -23,13 +23,21 @@ no flow within ``LAUNCH_GRACE_SECS`` counts as a failed attempt. The grace check
 apply only to Tower-sourced rows (``source == "tower"``). The tickets live in flow3's registry,
 ``$FLOW3_HOME/<repo>/tickets.json`` (``scripts.flow3.tickets``).
 
+Requirements: a queued ticket starts only when every issue it ``requires`` is met, meaning its flow is
+``done`` or its issue is closed. Issue states come from one batched lookup per tick (``issue_states``, by
+default the repo's flow3 provider), asked only for requirements of live tickets that no done flow already
+meets, and not at all when there are none. A failed lookup is logged and leaves those requirements unmet
+(fail closed). The result is saved to ``$TOWER_HOME/<repo>/issue_states.json`` for the server, which never
+calls GitHub itself (``saved_issue_states``).
+
 Public API:
-  Orchestrator(repo, repo_root, gateway, cfg)
+  Orchestrator(repo, repo_root, gateway, cfg, issue_states)
     acquire() / release()            acquire raises store.LockBusy (one-line message) when held
     tick(now) -> {"consumed", "errors", "expired", "rejected", "launched", "dry_run_launches",
                   "done", "launch_errors"}
     run_forever(poll_secs=5, max_ticks=None)
   liveness(repo) -> {"alive", "last_tick", "last_error"}
+  saved_issue_states(repo) -> {issue: "open" | "closed"}
 """
 from __future__ import annotations
 
@@ -141,6 +149,39 @@ def liveness(repo: str) -> dict[str, Any]:
             "last_error": last_error if isinstance(last_error, str) else None}
 
 
+def _issue_states_path(repo: str) -> Path:
+    return repo_dir(repo) / "issue_states.json"
+
+
+def saved_issue_states(repo: str) -> dict[int, str]:
+    """The issue states the orchestrator's last lookup saved: {issue: "open" | "closed"}.
+
+    Empty for a missing or damaged file, or after a failed lookup. Never raises for a bad file.
+    """
+    try:
+        doc = read_json(_issue_states_path(repo), {})
+    except (OSError, ValueError):
+        return {}
+    raw = doc.get("states") if isinstance(doc, dict) else None
+    out: dict[int, str] = {}
+    for key, value in (raw.items() if isinstance(raw, dict) else ()):
+        if str(key).isdigit() and value in ("open", "closed"):
+            out[int(key)] = value
+    return out
+
+
+def _default_issue_states(repo_root: str) -> Callable[[list[int]], dict[int, str]]:
+    """A lookup through the repo's flow3 provider (its flow.yaml picks local or GitHub)."""
+
+    def lookup(numbers: list[int]) -> dict[int, str]:
+        from scripts.flow3 import provider, repoconfig  # lazy: only a tick with requirements pays for it
+
+        root = Path(repo_root)
+        return provider.for_repo(root, repoconfig.load(root)).issue_states(numbers)
+
+    return lookup
+
+
 def _git_head(worktree: Optional[str]) -> Optional[str]:
     if not worktree:
         return None
@@ -155,12 +196,14 @@ def _git_head(worktree: Optional[str]) -> Optional[str]:
 
 class Orchestrator:
     def __init__(self, repo: str, repo_root: Union[str, Path], gateway: Any,
-                 cfg: Optional[dict[str, Any]] = None) -> None:
+                 cfg: Optional[dict[str, Any]] = None,
+                 issue_states: Optional[Callable[[list[int]], dict[int, str]]] = None) -> None:
         self.dir = repo_dir(repo)  # validates the name; no I/O
         self.repo = repo
         self.repo_root = str(repo_root)
         self.gateway = gateway
         self.cfg: dict[str, Any] = dict(cfg or {})
+        self.issue_states = issue_states if issue_states is not None else _default_issue_states(self.repo_root)
         self._lock: Optional[contextlib.ExitStack] = None
         self._flows: list[dict[str, Any]] = []
         self.last_read_ms: Optional[float] = None
@@ -406,8 +449,9 @@ class Orchestrator:
         commands.validate(kind, p)
         repo = self.repo
         if kind == "add":
+            requires = p["requires"] if "requires" in p else p.get("depends_on")  # a pre-#783 payload
             tickets.add(repo, p["issue"], p["title"], p.get("priority") or "normal",
-                        p.get("depends_on") or [], p.get("epic"))
+                        requires or [], p.get("epic"), related=p.get("related") or [])
         elif kind == "set_priority":
             tickets.set_priority(repo, p["issue"], p["priority"])
         elif kind == "requeue":
@@ -481,6 +525,43 @@ class Orchestrator:
         except (TypeError, ValueError):
             return DEFAULT_MAX_RUNNING
 
+    def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
+                       now: datetime) -> dict[int, str]:
+        """One batched issue-state lookup for the requirements of live tickets no done flow meets.
+
+        No call when there are none. A raised lookup is logged and gives {} (fail closed). The result,
+        or the error, is saved for the server when it differs from what is saved.
+        """
+        merged = {f.get("issue") for f in flows if f.get("status") == "done"}
+        wanted: set[int] = set()
+        for tk in rows:
+            if tk.get("state") in ("done", "removed"):
+                continue
+            wanted.update(n for n in tk.get("requires") or []
+                          if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
+        states: dict[int, str] = {}
+        error: Optional[str] = None
+        if wanted:
+            try:
+                got = self.issue_states(sorted(wanted))
+                states = {int(k): str(v) for k, v in (got or {}).items()
+                          if int(k) in wanted and v in ("open", "closed")}
+            except Exception as exc:  # fail closed: the requirements stay unmet this tick
+                error = _one_line(exc)
+                log.warning("tower: %s: issue state lookup failed; requirements stay unmet: %s", self.repo, error)
+        doc = {"states": {str(k): v for k, v in sorted(states.items())}, "error": error}
+        try:
+            current = read_json(_issue_states_path(self.repo), {})
+        except (OSError, ValueError):
+            current = {}
+        if not isinstance(current, dict) or {k: current.get(k) for k in doc} != doc:
+            try:
+                atomic_write_json(_issue_states_path(self.repo),
+                                  dict(doc, checked=now.astimezone(timezone.utc).isoformat()))
+            except OSError as exc:
+                log.warning("tower: %s: could not save issue states: %s", self.repo, _one_line(exc))
+        return states
+
     def tick(self, now: datetime) -> dict[str, Any]:
         """One pass: timeline, commands, done tickets, launches. See the module docstring."""
         self.last_read_ms = None
@@ -529,10 +610,16 @@ class Orchestrator:
 
         launched: list[int] = []
         dry: list[int] = []
+        rows = tickets.load(self.repo)
+        states = self._lookup_states(rows, flows, now)
+        # Re-read after the lookup (it may take up to its timeout): another writer may have launched or
+        # removed a ticket, or added a requirement the lookup was not asked about (unknown, so unmet).
+        rows = tickets.load(self.repo)
         if not self._control().get("paused", False):
-            rows = tickets.load(self.repo)
             unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue)
-            pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen), now=now)
+            closed = frozenset(n for n, st in states.items() if st == "closed")
+            pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen), now=now,
+                                          closed=closed)
             for tk in pick["launch"]:
                 res: Any = None
                 err: Optional[str]
@@ -617,4 +704,4 @@ def _jsonable(res: Any) -> Any:
     return {k: res[k] for k in keep if k in res}
 
 
-__all__ = ["Orchestrator", "DEFAULT_MAX_RUNNING", "LAUNCH_GRACE_SECS", "liveness"]
+__all__ = ["Orchestrator", "DEFAULT_MAX_RUNNING", "LAUNCH_GRACE_SECS", "liveness", "saved_issue_states"]

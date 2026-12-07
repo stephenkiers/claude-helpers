@@ -63,6 +63,25 @@ ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entr
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 
 
+def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Copies of ``rows`` with ``requires`` as ``[{issue, met, why}]``, ``required_by`` and ``related``.
+
+    Issue states come from the orchestrator's saved lookup; the server never asks GitHub (#783).
+    """
+    states = orchestrator.saved_issue_states(repo)
+    reverse = tickets.required_by(rows)
+    out = []
+    for t in rows:
+        row = dict(t)
+        reqs = [n for n in (t.get("requires") or []) if isinstance(n, int)]
+        row["requires"] = tickets.requirement_status(reqs, flows, states)
+        issue = t.get("issue")
+        row["required_by"] = reverse.get(issue, []) if isinstance(issue, int) else []
+        row["related"] = [n for n in (t.get("related") or []) if isinstance(n, int)]
+        out.append(row)
+    return out
+
+
 class ApiError(Exception):
     """An API failure with its HTTP status and a one-line message."""
 
@@ -339,7 +358,8 @@ class TowerApp:
             repo_t0 = timings.clock()
             try:  # one repo's bad state must not take the whole board down
                 snap = reader.snapshot(repo)
-                rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+                rows = _with_links(repo, [t for t in tickets.load(repo) if isinstance(t, dict)],
+                                   snap.get("flows") or [])
                 by_issue = {t.get("issue"): t for t in rows}
                 out_rows = []
                 for flow in snap.get("flows") or []:
@@ -576,10 +596,16 @@ class TowerApp:
         except reader.FlowDetailError as exc:
             raise ApiError(exc.status, exc.message) from None
         now = datetime.now(timezone.utc)
-        rows = [t for t in tickets.load(repo) if isinstance(t, dict) and t.get("issue") == detail["issue"]]
+        all_rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+        if any(t.get("issue") == detail["issue"] for t in all_rows):
+            all_rows = _with_links(repo, all_rows, reader.snapshot(repo).get("flows") or [])
+        rows = [t for t in all_rows if t.get("issue") == detail["issue"]]
         ticket = rows[0] if rows else {}
         detail["priority"] = ticket.get("priority") or "normal"
         detail["epic"] = ticket.get("epic")
+        detail["requires"] = ticket.get("requires") or []
+        detail["required_by"] = ticket.get("required_by") or []
+        detail["related"] = ticket.get("related") or []
         detail["in_state_secs"] = round(timeline.in_state_secs(repo, detail, now), 1)
         detail["head"] = self._head_of(repo, name, {repo: [detail]}, {})
         return detail
