@@ -331,10 +331,12 @@ def limit_for(cwd: Path) -> Optional[int]:
 class Held(dict):
     """A dict subclass that tracks queue state and allows attaching child processes."""
 
-    def __init__(self, values: Dict[str, str], state_dir: Optional[Path] = None, name: Optional[str] = None) -> None:
+    def __init__(self, values: Dict[str, str], state_dir: Optional[Path] = None, name: Optional[str] = None,
+                 enqueued: Optional[float] = None) -> None:
         super().__init__(values)
         self.state_dir = state_dir
         self.name = name
+        self.enqueued = enqueued
 
 
 def queue_key(cwd: Path) -> Optional[str]:
@@ -824,8 +826,14 @@ def _prune(state_dir: Path) -> List[Dict[str, object]]:
 
 def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: LimitSource,
              holder: Optional[List[str]] = None, priority: int = PRIORITY_NORMAL) -> str:
+    """Write this process's ticket and return its file name (see _enqueue_ticket)."""
+    return _enqueue_ticket(state_dir, label, cwd, limit, limit_source, holder, priority)[0]
+
+
+def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: LimitSource,
+                    holder: Optional[List[str]] = None, priority: int = PRIORITY_NORMAL) -> Tuple[str, float]:
     """
-    Write this process's ticket under the lock and return its file name.
+    Write this process's ticket under the lock and return its file name and the 'enqueued' value written.
 
     The ticket records the limit this waiter resolved ('limit'), where it came from
     ('limit_source') and its 'priority'. A waiter keeps that snapshot for its whole wait.
@@ -857,7 +865,7 @@ def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: L
             holder.append(name)
 
         os.replace(str(tmp), str(state_dir / name))
-        return name
+        return name, enqueue_time
 
 
 def _remove(state_dir: Path, name: str) -> None:
@@ -866,6 +874,32 @@ def _remove(state_dir: Path, name: str) -> None:
         (state_dir / name).unlink()
     except OSError:
         pass
+
+
+def _owns(state_dir: Path, name: str, enqueued: Optional[float]) -> bool:
+    """
+    Whether the ticket file `name` is this process's ticket: its pid is ours and, when `enqueued` is
+    given, its enqueue time matches. False when it is missing or unreadable. Does not take the lock.
+    """
+    try:
+        data = json.loads((state_dir / name).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("pid") != os.getpid():
+        return False
+    return enqueued is None or data.get("enqueued") == enqueued
+
+
+def _remove_own(state_dir: Path, name: str, enqueued: Optional[float]) -> bool:
+    """Remove the ticket `name` under the lock only when it is still ours (see _owns); True when removed."""
+    with _locked(state_dir):
+        if not _owns(state_dir, name, enqueued):
+            return False
+        try:
+            (state_dir / name).unlink()
+        except OSError:
+            return False
+        return True
 
 
 def _log_done(state_dir: Path, name: str) -> None:
@@ -891,6 +925,9 @@ def attach_child(held: Mapping[str, str], pid: int) -> None:
     try:
         child_started = _start_time(pid)
         with _locked(held.state_dir):
+            # A vanished ticket's name may have been reused by another process's ticket: write only our own.
+            if not _owns(held.state_dir, held.name, held.enqueued):
+                return
             ticket_path = held.state_dir / held.name
             try:
                 data = json.loads(ticket_path.read_text())
@@ -1026,7 +1063,8 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait]
             return True
 
         if outcome == "vanished":
-            # Our ticket was cleaned by hand; do not block on it
+            # Our ticket was cleaned by hand; do not block on it. Its name may be reused by another
+            # process's ticket, which is why every later write to it checks ownership (_owns).
             _log_event(state_dir, {
                 "event": "vanished",
                 "ticket": name,
@@ -1088,6 +1126,7 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
     """
     state_dir: Optional[Path] = None
     name = ""
+    enqueued: Optional[float] = None
     result: Held = Held({}, None, None)
     holder: List[str] = []
 
@@ -1128,8 +1167,8 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
             elif key is not None:
                 try:
                     state_dir = queue_root() / key
-                    name = _enqueue(state_dir, label, where, resolved, resolved_limit.source, holder,
-                                    priority=priority)
+                    name, enqueued = _enqueue_ticket(state_dir, label, where, resolved,
+                                                     resolved_limit.source, holder, priority=priority)
 
                     # Set default on_wait if not provided
                     on_wait_fn = on_wait
@@ -1149,11 +1188,12 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
                         # We got a turn; build the new HELD list
                         new_held_keys = held_keys + [key]
                         held_env_value = ",".join(new_held_keys)
-                        result = Held({HELD_ENV: held_env_value}, state_dir, name)
+                        result = Held({HELD_ENV: held_env_value}, state_dir, name, enqueued=enqueued)
                     else:
                         # Timed out; run unqueued
                         state_dir = None
                         name = ""
+                        enqueued = None
                         result = Held({}, None, None)
                 except Exception:
                     # Queue operation failed (but not system interruptions); drop our ticket, fail open
@@ -1177,9 +1217,9 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
         yield result
     finally:
         # Final cleanup: remove our ticket if still there
-        if state_dir is not None and name:
+        if state_dir is not None and name and _owns(state_dir, name, enqueued):
             _log_done(state_dir, name)
-            _remove(state_dir, name)
+            _remove_own(state_dir, name, enqueued)
 
 
 def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, object]]]]:
