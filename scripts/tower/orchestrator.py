@@ -345,8 +345,9 @@ class Orchestrator:
         chars). The check proves the branch had not moved before the decision was
         handled. It does not prove the merged commit equals it, since base may be merged in.
 
-        Every refusal raises a ValueError ending in 'decide again', except an unreadable
-        worktree, which says so instead. A refused merge never reaches gateway.merge.
+        Every refusal raises a ValueError ending in 'decide again', except a missing flow
+        ('no flow found for #N') and an unreadable worktree ('cannot read the head commit ...').
+        A refused merge never reaches gateway.merge.
         """
         issue = p["issue"]
         flow = self._flow_for(issue, refresh=True)
@@ -359,7 +360,7 @@ class Orchestrator:
             raise ValueError("#%s is not at its merge gate (now %s/%s); decide again"
                              % (issue, flow.get("stage"), flow.get("status")))
         head = p.get("head")
-        if head:
+        if head and p["action"] == "merge":
             actual = _git_head(reader.worktree_path(flow))
             if actual is None:
                 raise ValueError("cannot read the head commit of #%s's worktree to check it" % issue)
