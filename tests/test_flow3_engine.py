@@ -194,9 +194,15 @@ def _ship_here(c: Any) -> StageResult:
     return StageResult("done")
 
 
+def _hold_line(f: FlowDir) -> None:
+    """What mergegate does once it holds the merge line: the engine records the merge head only after this."""
+    f.set_data("merge_run", {**(f.data("merge_run") or {}), "held": True})
+
+
 def _base_sync_then_stop(c: Any) -> StageResult:
     """The merge stage syncs base (a commit it makes itself), then stops."""
     f = _flow_of(c)
+    _hold_line(f)
     _commit(Path(str(f.get("worktree"))), "base merged")
     raise FlowStop("merge-contended", "another merge held the merge line", tried=["waited"])
 
@@ -205,6 +211,7 @@ def _merged_unconfirmed(c: Any) -> StageResult:
     """The base sync and a fix commit the merge stage made, then `_confirm_merged` stops: the PR is merged."""
     f = _flow_of(c)
     wt = Path(str(f.get("worktree")))
+    _hold_line(f)
     _commit(wt, "base merged")
     _commit(wt, "fix before confirm")
     raise FlowStop("merge", "the provider does not report PR #5 as merged; it said open")
@@ -244,13 +251,50 @@ act = engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}), 
 h.test_result("base sync at merge: plain resume reruns merge, not ship",
               calls[before:] == ["merge"] and act.kind == "finish", str(calls[before:]))
 
-# 8b. Merged but unconfirmed, with a commit after the recorded head: the provider says merged, so resume reruns merge.
+# 8b. Merged but unconfirmed, then a hand commit the merge gate never judged: the provider says merged, so the
+# resume is refused (a merged PR never reroutes to ship, but its unjudged commit must not be lost). Nothing runs.
 flow = _merge_stop(32, _merged_unconfirmed, lambda f: SimpleNamespace(flow=f, provider=MERGED))
+_commit(Path(_TMP) / "wt32", "after confirm")
+before = len(calls)
+refused_msg = None
+try:
+    engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}),
+                    lambda f: SimpleNamespace(flow=f, provider=MERGED))
+except engine.ResumeRefused as exc:
+    refused_msg = str(exc)
+h.test_result("merged PR with a hand commit: resume refused, nothing runs",
+              refused_msg is not None and "already merged" in refused_msg and "after confirm" in refused_msg
+              and calls[before:] == [], str(refused_msg) + str(calls[before:]))
+
+# 8b2. Merged but unconfirmed, HEAD still on the commit the merge stage recorded: the merged path reruns merge.
+flow = _merge_stop(34, _merged_unconfirmed, lambda f: SimpleNamespace(flow=f, provider=MERGED))
 before = len(calls)
 act = engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}),
                       lambda f: SimpleNamespace(flow=f, provider=MERGED))
-h.test_result("merged PR is not re-shipped: resume reaches merge",
+h.test_result("merged PR, no hand commit: resume reaches merge, nothing re-shipped",
               calls[before:] == ["merge"] and act.kind == "finish", str(calls[before:]))
+
+# 8e. A hand commit at the merge gate, then merge, and the merge stage stops before it holds the merge line
+# (merge-contended). The stage never judged that commit, so a plain resume goes back through ship.
+def _line_timeout(c: Any) -> StageResult:
+    raise FlowStop("merge-contended", "another merge held the merge line for 1800 s", tried=["waited"])
+
+
+flow = FlowDir.create("proj", 38, "Hand commit at gate", ROOT)
+wt38 = Path(_TMP) / "wt38"
+_repo(wt38, "flow-38")
+flow.set("worktree", str(wt38))
+flow.set("branch", "flow-38")
+stages = make_stages({"ship": _ship_here, "merge": _first_then_done(_line_timeout)})
+engine.run_flow(flow, Event("start"), stages, ctx)
+_commit(wt38, "hand commit at gate")
+act = engine.run_flow(flow, Event("merge_decision", decision="merge"), stages, ctx)
+h.test_result("merge stopped (issue 38)", act.kind == "stop" and flow.flow_state().stage == "merge")
+before = len(calls)
+engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}),
+                lambda f: SimpleNamespace(flow=f, provider=OPEN))
+h.test_result("hand commit at gate, merge-contended: resume goes to ship",
+              calls[before:][:1] == ["ship"], str(calls[before:]))
 
 # 8c. A hand commit after the merge stop, on an open PR: resume goes back through ship.
 flow = _merge_stop(33, _base_sync_then_stop, lambda f: SimpleNamespace(flow=f, provider=OPEN))
