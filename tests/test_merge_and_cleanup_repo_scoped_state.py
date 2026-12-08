@@ -174,6 +174,16 @@ def slug_checks(t):
         t("a token in the origin URL reaches neither the state dir nor the output",
           secret not in (state_dir or "") and secret not in out, f"state_dir={state_dir} {out}")
 
+        # With a single path segment, the owner/repo keep-last-two-segments rule would reach the
+        # userinfo without stripping: "SECRET123@host/alpha" would become the slug. Only the
+        # userinfo stripping keeps the token out, so this case fails if that stripping is removed.
+        rc, state_dir, out = run_phase1(
+            home, make_repo(root / "token-single", f"https://user:{secret}@host.example.invalid/alpha.git"))
+        t("a token in a single-segment origin URL gives a valid slug",
+          rc == 0 and slug_of(state_dir) is not None, f"rc={rc} state_dir={state_dir} {out}")
+        t("a token in a single-segment origin URL reaches neither the state dir nor the output",
+          secret not in (state_dir or "") and secret not in out, f"state_dir={state_dir} {out}")
+
         # The same owner/repo on two hosts must not share a slug (the hash separates them).
         hosts = []
         for name, origin in (("github-host", "https://github.com/acme/alpha.git"),
