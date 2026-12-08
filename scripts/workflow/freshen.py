@@ -125,10 +125,10 @@ def _read_record_raw(worktree: Path, branch: str) -> Optional[dict]:
 def read_valid_lease(worktree: Path, branch: str, remote_sha: Optional[str]) -> Optional[dict]:
     """
     Return the lease record only while it still describes this branch: same branch, the remote
-    still sits at lease_sha, lease_sha is not an ancestor of HEAD (the local rebase is still in
-    effect), and rebased_head (missing counts as invalid) is an ancestor of HEAD (HEAD still
-    descends from the rebased history). Any other record is deleted. Missing or unreadable
-    records return None.
+    still sits at lease_sha, and lease_sha is not an ancestor of HEAD (the local rebase is still
+    in effect). rebased_head may be null when the process was killed after the rebase but before
+    the second write; otherwise it must be an ancestor of HEAD. Any other record is deleted.
+    Missing or unreadable records return None.
     """
     try:
         path = lease_record_path(worktree)
@@ -148,8 +148,13 @@ def read_valid_lease(worktree: Path, branch: str, remote_sha: Optional[str]) -> 
         and isinstance(lease_sha, str)
         and remote_sha == lease_sha
         and not git.is_ancestor(lease_sha, "HEAD", cwd=Path(worktree))
-        and isinstance(rebased_head, str)
-        and git.is_ancestor(rebased_head, "HEAD", cwd=Path(worktree))
+        and (
+            rebased_head is None
+            or (
+                isinstance(rebased_head, str)
+                and git.is_ancestor(rebased_head, "HEAD", cwd=Path(worktree))
+            )
+        )
     )
     if valid:
         return record
@@ -355,7 +360,11 @@ def _freshen(
     # (d) fetch origin/<base>
     fetch_err = merge.fetch_base(worktree, base)
     if fetch_err is not None:
-        return _skip(f"fetch failed: {fetch_err}", base)
+        return _skip(
+            f"fetch failed: {fetch_err}",
+            base,
+            *_carry(_read_record_raw(worktree, branch), branch),
+        )
 
     # (e) already up to date with origin/<base>
     if git.is_ancestor(f"origin/{base}", "HEAD", cwd=worktree):
