@@ -239,6 +239,7 @@ def cmd_session_end(args):
                             stage=event_info["stage"],
                             outcome=telemetry_schema.outcome_interrupted(),
                             elapsed_seconds=event_info["elapsed_seconds"],
+                            swept=True,
                         )
                         telemetry_schema.append_event(args.log, event)
                     elif event_info["event_type"] == "command.end":
@@ -250,6 +251,7 @@ def cmd_session_end(args):
                             command=event_info["command"],
                             outcome=telemetry_schema.outcome_interrupted(),
                             elapsed_seconds=event_info["elapsed_seconds"],
+                            swept=True,
                         )
                         telemetry_schema.append_event(args.log, event)
             # Compute elapsed_seconds only if session_began_at was successfully cleared
