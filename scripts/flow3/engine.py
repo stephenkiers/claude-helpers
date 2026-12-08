@@ -129,6 +129,9 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
         in_progress = _in_progress_refusal(flow)
         if in_progress is not None:
             return in_progress, None
+        merged_hand = _merged_hand_commit_refusal(flow, build_ctx)
+        if merged_hand is not None:
+            return merged_hand, None
     if stopped and not event.release and not event.commit:
         # Before the unchanged-tree refusal: a dirty stop's real question is whether to commit those files.
         refusal = _dirty_refusal(flow, event)
@@ -235,21 +238,30 @@ def _pr_merged(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
         return False
 
 
-def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
-    """At the merge stages: True when HEAD is not the commit the flow last recorded for itself, so a commit
-    was made by hand and the merge gate has not judged it. The merge stage's own commits (its base sync and
-    any fix in the full check) are recorded as merge.head, so they do not count. A merged PR never reroutes."""
-    if flow.flow_state().stage not in MERGE_STAGES:
-        return False
+def _merge_reference(flow: FlowDir) -> str:
+    """The commit the merge gate last judged: merge.head when the merge stage recorded it after this ship, else
+    the ship head. Empty when nothing was shipped."""
     ship = flow.data("ship") or {}
     shipped = str(ship.get("head") or "")
     if not shipped:
-        return False
+        return ""
     merge = flow.data("merge") or {}
     # merge.head counts only when the merge stage recorded it after this ship, so a re-ship never compares
     # against a head from an earlier round.
     recorded = str(merge.get("head") or "")
-    reference = recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
+    return recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
+
+
+def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
+    """At the merge stages: True when HEAD is not the commit the flow last recorded for itself, so a commit
+    was made by hand and the merge gate has not judged it. The merge stage's own commits (its base sync and
+    any fix in the full check) are recorded as merge.head, so they do not count. A merged PR never reroutes
+    here; a merged PR with a moved HEAD is refused instead (see _merged_hand_commit_refusal)."""
+    if flow.flow_state().stage not in MERGE_STAGES:
+        return False
+    reference = _merge_reference(flow)
+    if not reference:
+        return False
     try:
         head = gitops.head_sha(Path(str(flow.get("worktree"))))
     except (GitError, OSError):
@@ -257,6 +269,31 @@ def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> boo
     if not head or head == reference:
         return False
     return not _pr_merged(flow, build_ctx)
+
+
+def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> Optional[str]:
+    """A merged PR whose worktree has commits the merge gate never judged. The merge stage would force-remove the
+    worktree and delete the branch, so those commits would be lost. Refuse, and name them."""
+    if flow.flow_state().stage not in MERGE_STAGES:
+        return None
+    reference = _merge_reference(flow)
+    wt = str(flow.get("worktree") or "")
+    if not reference or not wt:
+        return None
+    try:
+        head = gitops.head_sha(Path(wt))
+    except (GitError, OSError):
+        return None
+    if not head or head == reference or not _pr_merged(flow, build_ctx):
+        return None
+    try:
+        log = gitops.git(["log", "--oneline", "%s..HEAD" % reference], Path(wt)).strip()
+    except (GitError, OSError):
+        log = "(could not list them)"
+    return ("resume refused: PR #%s is already merged, but the worktree %s has commits the merge gate never "
+            "judged, and a resume would remove the worktree and delete its branch with them:\n%s\n"
+            "Move those commits to a new branch (git branch <name> HEAD), then resume or start again."
+            % (flow.get("pr") or (flow.data("ship") or {}).get("pr") or "?", wt, log or "  (none listed)"))
 
 
 def _stop_refusal(flow: FlowDir, event: Event,
@@ -332,29 +369,58 @@ def _sweep_leftover_release(flow: FlowDir) -> None:
         record.journal(flow, "Cleared a release left by an attempt that did not finish.")
 
 
-def _note_merge_head(flow: FlowDir) -> None:
-    """Record the head a merge-stage run leaves the branch at. The merge stage's own commits (its base sync and
-    any fix in the full check) are then not hand commits on resume (see _moved_since_ship). Stored with the ship
-    head it was made after, so a later ship supersedes it."""
+def _head_or_empty(flow: FlowDir) -> str:
     try:
-        head = gitops.head_sha(Path(str(flow.get("worktree"))))
+        return gitops.head_sha(Path(str(flow.get("worktree"))))
     except (GitError, OSError):
-        return
-    if not head:
-        return
-    shipped = str((flow.data("ship") or {}).get("head") or "")
-    flow.set_data("merge", {**flow.data("merge"), "head": head, "ship_head": shipped})
+        return ""
+
+
+def _merge_run_start(flow: FlowDir) -> Tuple[str, str]:
+    """(HEAD now, the reference the merge gate judged) at the start of a merge-stage run. The merge stage reads the
+    reference from `merge_run` and refuses to go on when HEAD has moved off it. Never raises: an empty pair
+    records nothing at the end of the run."""
+    try:
+        reference = _merge_reference(flow)
+        start = _head_or_empty(flow)
+        flow.set_data("merge_run", {"reference": reference})
+        return start, reference
+    except Exception as exc:
+        print("flow3: could not note the merge start (the merge head will not be recorded): %s" % exc,
+              file=sys.stderr)
+        return "", ""
+
+
+def _note_merge_head(flow: FlowDir, start: str, reference: str) -> None:
+    """Record the head a merge-stage run leaves the branch at, but only when the run began on the commit the merge
+    gate judged (`reference`) and the merge stage did not find a hand commit while it waited. A run that began on
+    a foreign HEAD records nothing, so on resume HEAD still differs from the reference and the flow goes back
+    through ship. Stored with the ship head it was made after, so a later ship supersedes it. Never raises: this
+    runs in a `finally`, and an I/O error here must not replace the stage's returned event."""
+    try:
+        moved = bool((flow.data("merge_run") or {}).get("moved"))
+        if reference and start == reference and not moved:
+            head = _head_or_empty(flow)
+            if head:
+                shipped = str((flow.data("ship") or {}).get("head") or "")
+                flow.set_data("merge", {**flow.data("merge"), "head": head, "ship_head": shipped})
+        flow.set_data("merge_run", {})
+    except Exception as exc:
+        print("flow3: could not record the merge head (the next resume may ship again): %s" % exc,
+              file=sys.stderr)
 
 
 def _run_one(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
              build_ctx: Callable[[FlowDir], Any]) -> Event:
     """Run one stage function and convert its outcome to the next event. At the merge stages the head is recorded
-    however the run ends, so every commit the stage made is recorded before any stop."""
+    at the end of the run, however it ends, but only when the run began on the reference (see _note_merge_head)."""
+    if stage not in MERGE_STAGES:
+        return _run_stage(flow, stage, stages, build_ctx)
+    start, reference = _merge_run_start(flow)
     try:
         return _run_stage(flow, stage, stages, build_ctx)
     finally:
-        if stage in MERGE_STAGES:
-            _note_merge_head(flow)
+        _note_merge_head(flow, start, reference)
 
 
 def _run_stage(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
