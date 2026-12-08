@@ -135,7 +135,7 @@ Every failure is classified by `heal.py` before anything else happens:
 | `limit` | usage limit, rate limit, overloaded | wait with backoff (up to a configurable ceiling, default 6h) and retry the same call | stop `limit` |
 | `transient` | call timed out, CLI crashed, empty or unparseable result | retry once in a fresh session | stop `runner` |
 | `schema` | output did not match the schema | resume the same session once with the validation error | stop `runner` |
-| `environment` | missing dependency, stale install, missing tool | frozen install from the lockfile once, re-run | stop `environment` |
+| `environment` | missing dependency, stale install, missing tool | the repo's install command once, re-run; its tracked, non-protected changes (for example a rewritten lockfile) are committed by the driver and recorded | stop `environment` |
 | `base-stale` | branch behind base, conflicts | merge base into branch; on conflict one resolver call, then check | stop `conflict` |
 | `check-flaky` | a test fails then passes on immediate re-run | re-run once (skipped when `check.confirm_red: false`); record the flaky test name | continue |
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
@@ -390,8 +390,9 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 
 ### 7.1 Worktree
 
-The driver creates the ticket worktree and branch from the base, runs the frozen dependency install,
-and runs the check once on the untouched base. A red base is a stop (`base-red`) before any model
+The driver creates the ticket worktree and branch from the base, runs the repo's install command (not a
+frozen install: its tracked, non-protected changes are committed by the driver, see INTERFACES.md
+"Current resume behaviour"), and runs the check once on the untouched base. A red base is a stop (`base-red`) before any model
 is spent: the flow cannot tell its own failures from inherited ones otherwise.
 
 ### 7.2 Plan
