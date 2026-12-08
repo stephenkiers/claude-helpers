@@ -285,24 +285,26 @@ case " $ARGUMENTS " in
 esac
 if [ -z "$FLOW_DIR" ]; then FRESHEN_ARGS+=(--interactive); fi
 FRESHEN_JSON=$(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli checks freshen --worktree "$(pwd)" "${FRESHEN_ARGS[@]}"); FRESHEN_EXIT=$?
-FRESHEN_FILE="$(mktemp).freshen.json"
-echo "FRESHEN_FILE=$FRESHEN_FILE"
+FRESHEN_FILE="$(mktemp)"
 printf '%s\n' "$FRESHEN_JSON" > "$FRESHEN_FILE"
+echo "FRESHEN_EXIT=$FRESHEN_EXIT"
+echo "FRESHEN_FILE=$FRESHEN_FILE"
+cat "$FRESHEN_FILE"
 ```
 
-The freshen result is `{action, reason, base, lease_branch, lease_sha}` in `$FRESHEN_FILE`. Read `lease_sha` with `jq -r '.lease_sha // empty' < "$FRESHEN_FILE"`. Exit codes decide what happens next:
+The Bash call prints `FRESHEN_EXIT=<code>`, the `FRESHEN_FILE=` path and the freshen JSON. Shell variables do not survive to the next Bash call, so take the exit code from the `FRESHEN_EXIT=` line and reuse the printed `FRESHEN_FILE=` path verbatim in later fences. The freshen result is `{action, reason, base, lease_branch, lease_sha}` in `$FRESHEN_FILE`. Read `lease_sha` with `jq -r '.lease_sha // empty' < "$FRESHEN_FILE"`. Branch on the printed `FRESHEN_EXIT` value. Exit codes decide what happens next:
 
 - **0** (fresh, rebased or skipped): continue to step 3 unchanged. Repeat the `FRESHEN: ...` line from stderr to the user.
-- **1** (stop): report the reason; it names the stash entry when one was kept. Record the failure with `python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command shipit --outcome failure --failure-class rebase_conflict 2>/dev/null || true`. In a flow, write the FAILED receipt with Reason `freshen stopped: <reason>` and stop.
+- **1** (stop): report the reason; it names the stash entry when one was kept. Record the failure with `python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command shipit --outcome failure --failure-class rebase_conflict 2>/dev/null || true`. In a flow, write the FAILED receipt with Reason `freshen stopped: <reason>` and stop. Remove `$FRESHEN_FILE` first (see the cleanup rule below).
 - **3** (needs a human: stale pushed branch):
   - **Interactive** (`FLOW_DIR` unset): ask the user **once**, with exactly three options: `'Rebase + force-with-lease'` / `'Ship on stale base (today)'` / `'Stop'`.
-    - `'Rebase + force-with-lease'`: set `SHIPIT_PUSH_AUTHORIZED=1`, re-run freshen with the flags written literally, `FRESHEN_JSON=$(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli checks freshen --worktree "$(pwd)" --rebase-pushed --interactive); FRESHEN_EXIT=$?`, write the new JSON to `$FRESHEN_FILE`, and apply these same exit rules.
+    - `'Rebase + force-with-lease'`: set `SHIPIT_PUSH_AUTHORIZED=1`, re-run freshen with the flags written literally in one Bash call: `FRESHEN_JSON=$(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli checks freshen --worktree "$(pwd)" --rebase-pushed --interactive); FRESHEN_EXIT=$?`, then write the new JSON to `$FRESHEN_FILE` and run `echo "FRESHEN_EXIT=$FRESHEN_EXIT"` and `cat "$FRESHEN_FILE"` in that same call. Branch on the printed `FRESHEN_EXIT` and apply these same exit rules.
     - `'Ship on stale base (today)'`: continue to step 3 with nothing changed.
     - `'Stop'`: exit 1 (the rules for 1 apply).
-  - **In a flow** (`FLOW_DIR` set): write the FAILED receipt with Reason `needs human: stale pushed branch, rebase needs force-push` and stop. Do not ask.
-- **Any other exit** is treated like 1.
+  - **In a flow** (`FLOW_DIR` set): write the FAILED receipt with Reason `needs human: stale pushed branch, rebase needs force-push` and stop. Do not ask. Remove `$FRESHEN_FILE` first.
+- **Any other exit** (including 2 and a crash with no `FRESHEN:` line) is treated like 1.
 
-`$FRESHEN_FILE` is removed wherever `$EARLY_PLAN_FILE` is removed (step 5).
+`$FRESHEN_FILE` is a temp copy of the freshen result and must not outlive the run. Every stop from here to step 5 removes it: freshen exit 1, any other exit, the interactive `'Stop'` answer, the needs-human FAILED stop in a flow, and the step 3 and step 4 failure exits. Before removing it on a stop, if `lease_sha` is set, read `lease_branch` and `lease_sha` from it for the Lease note below. Then run `rm -f "$FRESHEN_FILE"`. Step 5 removes it after it has read the lease values. The lease record in the git dir (`git rev-parse --git-path shipit-freshen-lease.json`) is separate and is never removed here.
 
 ### Lease note (applies for the rest of the run)
 
@@ -406,6 +408,7 @@ In a flow, `/expert-flow`'s orchestrator may route that failure through its own 
 if [ "$CHECK_EXIT" != "0" ]; then
   python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage run-checks --outcome failure --failure-class test_failure 2>/dev/null || true
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command shipit --outcome failure --failure-class test_failure 2>/dev/null || true
+  rm -f "$FRESHEN_FILE"
   exit 1
 fi
 ```
@@ -520,6 +523,7 @@ fi
 if [ "$STACK_IS_STACKED" != "true" ]; then
   # Non-stacked push: follow the lease-aware rules after this block (lease_sha from $FRESHEN_FILE).
   # With no lease, that rule is the plain push: git push -u origin "$BRANCH"
+  :
 else
   # Run the "Push a stacked branch (new local work)" block from
   # ~/.claude/prompts/worktree-reference.md (routes on STACK_LAYOUT: gh stack sync for
@@ -551,7 +555,9 @@ git diff "$DIFF_BASE"...HEAD --stat
 - **`lease_sha` set, not authorized, interactive** (`FLOW_DIR` unset): ask the user **once**, with exactly these options: `'Push with force-with-lease'` / `'Stop'`. The first pushes as above; `'Stop'` stops with the Lease note.
 - **`lease_sha` set, not authorized, in a flow** (`FLOW_DIR` set): write the FAILED receipt with Reason `needs human: branch rebased locally, push needs force-with-lease`, include the Lease note, and stop. Do not ask.
 
-A rejected push stops the run and is never retried with `--force` or `-f`, nor with any lease the run did not get from freshen.
+**Exception: the step 3 stale-base self-heal.** If the step 3 stale-base self-heal rebased an already-pushed branch in this run, this step asks the user as step 3 describes. On confirmation it pushes with `git push --force-with-lease origin "$BRANCH"`, the self-heal push that CLAUDE.md already authorizes. This is the one case where a lease not obtained from freshen may be used, and it needs a confirmation given in this run. Without that confirmation, stop.
+
+A rejected push stops the run and is never retried with `--force` or `-f`, nor with any lease the run did not get from freshen, except in the self-heal case above.
 
 The stacked push block asks nothing — it pushes or stops. In a flow, each of its stops is a hard stop
 with a FAILED receipt whose Reason quotes the block's own error line: `STACK_LAYOUT="unknown"`
