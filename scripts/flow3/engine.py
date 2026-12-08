@@ -10,7 +10,7 @@ import sys
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from scripts.flow3 import checks, driver, gitops, heal, record
 from scripts.flow3.gitops import GitError
@@ -38,7 +38,10 @@ def resume_command(flow: FlowDir) -> str:
 
 
 class ResumeRefused(Exception):
-    """A resume that the flow's own stop record refuses. Nothing in the flow was changed."""
+    """A resume that the flow's own stop record refuses. The stage did not run and the stop is kept. The one
+    exception to "nothing in the flow was changed": a `--commit` that committed and then found files still
+    dirty. That commit is already made, so the refusal names its sha, and it is journaled and recorded as an
+    event at once. The next resume re-ships it because HEAD differs from the sha ship recorded."""
 
 
 def _blocked_files(blocked: Optional[Mapping[str, Any]]) -> List[str]:
@@ -112,8 +115,14 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
     Decide, read-only, whether a resume is refused and whether it carries a notice. Returns (refusal, notice).
     Takes no action. Only the caller acts on the answer: a refusal stops the resume before anything is cleared.
     """
+    stopped = flow.flow_state().status == "stopped"
+    if stopped and not event.release and not event.commit:
+        # Before the unchanged-tree refusal: a dirty stop's real question is whether to commit those files.
+        refusal = _dirty_refusal(flow, event)
+        if refusal is not None:
+            return refusal, None
     refusal, notice = _stop_refusal(flow, event, build_ctx)
-    if refusal is None and flow.flow_state().status == "stopped":
+    if refusal is None and stopped:
         refusal = _dirty_refusal(flow, event)
     return refusal, notice
 
@@ -122,14 +131,24 @@ def _dirty_files(flow: FlowDir) -> List[str]:
     return record.uncommitted(str(flow.get("worktree") or ""))
 
 
+def _in_progress_refusal(flow: FlowDir) -> Optional[str]:
+    """Refuse while the worktree is mid-operation (merge, cherry-pick, revert, rebase, a conflict) or off the
+    flow's branch: a commit there would record conflict markers or land on the wrong ref."""
+    what = record.git_in_progress(flow)
+    if not what:
+        return None
+    return ("resume refused: the worktree %s: %s. Finish or abort it there, or check out the flow's branch, "
+            "then resume." % (flow.get("worktree"), what))
+
+
 def _dirty_refusal(flow: FlowDir, event: Event) -> Optional[str]:
     files = _dirty_files(flow)
     if not files:
         return None
     wt = Path(str(flow.get("worktree")))
-    if gitops.git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], wt, check=False):
-        return ("resume refused: a merge is in progress in %s. Finish it or run `git merge --abort` there, "
-                "then resume." % wt)
+    in_progress = _in_progress_refusal(flow)
+    if in_progress is not None:
+        return in_progress
     if event.commit:
         return None
     flags = " --release" if event.release else ""
@@ -141,24 +160,63 @@ def _dirty_refusal(flow: FlowDir, event: Event) -> Optional[str]:
             % (wt, listing, resume_command(flow), flags))
 
 
+def _refuse(flow: FlowDir, message: str) -> NoReturn:
+    """Refuse a resume that could not be done in the detached child, where the reason would only reach
+    driver.log. Journal it, record it as an event and on the stop, then raise."""
+    record.journal(flow, message)
+    flow.event("error", stage="resume_commit", reason=message)
+    record.note_stop_tried(flow, message)
+    raise ResumeRefused(message)
+
+
 def _commit_by_hand(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
-    """Commit the uncommitted changes. True only when a commit was actually made."""
+    """Commit the uncommitted changes. True only when a commit was actually made. Refuses an unfinished
+    operation before committing, and a commit that fails or leaves files dirty (see ResumeRefused)."""
     files = _dirty_files(flow)
     if not files:
         return False
+    in_progress = _in_progress_refusal(flow)
+    if in_progress is not None:
+        _refuse(flow, in_progress)
     try:
         sha = heal.commit(build_ctx(flow), "flow3 #%s: commit uncommitted changes (resume --commit)"
                           % flow.get("issue"))
     except (GitError, OSError) as exc:
-        raise ResumeRefused("resume refused: could not commit the uncommitted changes: %s" % exc) from None
+        _refuse(flow, "resume refused: could not commit the uncommitted changes: %s" % exc)
+    if sha:
+        # Recorded as soon as the commit exists, so a refusal below cannot leave an unrecorded commit.
+        record.journal(flow, "Committed %s before resuming: %s." % (sha, heal.files_summary(files)))
+        flow.event("resume_commit", sha=sha, files=list(files))
     remaining = _dirty_files(flow)
     if remaining:
-        raise ResumeRefused("resume refused: uncommitted changes remain after the commit: %s"
-                            % heal.files_summary(remaining))
-    if not sha:
+        made = "a commit %s was made, but " % sha if sha else ""
+        _refuse(flow, "resume refused: %suncommitted changes remain after the commit: %s"
+                % (made, heal.files_summary(remaining)))
+    return bool(sha)
+
+
+def _released_files(fix_progress: Mapping[str, Any]) -> List[str]:
+    """The files a continued release held: the resume-owned list, else the legacy `released` list of a
+    `released_by: resume` record."""
+    files = fix_progress.get("resume_released") or []
+    if not files and fix_progress.get("released_by") == "resume":
+        files = fix_progress.get("released") or []
+    return [str(p) for p in files]
+
+
+def _moved_since_ship(flow: FlowDir) -> bool:
+    """At the merge stages: True when HEAD is not the commit ship last recorded, so the merge gate has not
+    judged what is about to merge."""
+    if flow.flow_state().stage not in ("merge", "merge_gate"):
         return False
-    record.journal(flow, "Committed %s before resuming: %s." % (sha, heal.files_summary(files)))
-    return True
+    shipped = str((flow.data("ship") or {}).get("head") or "")
+    if not shipped:
+        return False
+    try:
+        head = gitops.head_sha(Path(str(flow.get("worktree"))))
+    except (GitError, OSError):
+        return False
+    return bool(head) and head != shipped
 
 
 def _stop_refusal(flow: FlowDir, event: Event,
@@ -304,13 +362,17 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         # Decided under the run lock and before anything is cleared: a refusal changes nothing.
         refusal, notice = resume_refusal(flow, event, build_ctx)
         if refusal is not None:
-            raise ResumeRefused(refusal)
+            _refuse(flow, refusal)
         if notice is not None:
             record.journal(flow, notice)
             print(notice, file=sys.stderr)
         if event.commit and not _commit_by_hand(flow, build_ctx):
             # Nothing was committed, so the resume goes on as a plain one.
             event = dataclasses.replace(event, commit=False)
+        if not event.commit and _moved_since_ship(flow):
+            # A commit made by hand at the merge stages (or one left by a refused --commit) was never judged by the
+            # merge gate: go back through ship, which pushes it and asks again.
+            event = dataclasses.replace(event, commit=True)
         if event.release:
             stop_now = flow.flow_state().stop
             pending_release = tuple(str(p) for p in event.release_paths) or (
@@ -354,13 +416,15 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             # raises before any revert or reset.
             dirty = _dirty_files(flow)
             if dirty:
-                # The stop ends a spec-file release: the attempt that held it does not run.
+                # The stop ends a release: the attempt that held it does not run, and nothing it granted carries
+                # into this stop. card_release is cleared here too, or _stop_with_state would record it as released.
                 blocked_here: Optional[Mapping[str, Any]] = None
-                if this_release:
-                    released_now = [p for p in this_release if p != "(release)"]
+                if this_release or this_continuing:
+                    fix_progress = flow.data("fix_progress") or {}
                     # Read the role before the release ends. An answered park has no earlier stop to copy it from.
-                    role_here = flow.data("fix_progress").get("resume_released_role") or (
+                    role_here = fix_progress.get("resume_released_role") or (
                         (before.stop.blocked or {}).get("role") if before.stop is not None else None)
+                    released_now = [str(p) for p in this_release] or _released_files(fix_progress)
                     _end_release(flow)
                     blocked_here = {"needs": OTHER_FILE, "files": released_now, "what": ""}
                     # Keep the original stop's role, so a re-released stop still limits who may edit the files.
@@ -368,6 +432,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                         blocked_here["role"] = role_here
                 elif before.stop is not None and before.stop.blocked:
                     blocked_here = before.stop.blocked
+                flow.set_data("card_release", {})
                 attempt_released = ()
                 asked = heal.dirty_stop(dirty)
                 event = Event("stage_failed", stage=action.stage, stop_cls=asked.cls, reason=asked.reason,

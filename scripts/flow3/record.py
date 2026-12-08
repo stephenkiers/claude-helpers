@@ -191,6 +191,27 @@ def uncommitted(worktree: str) -> List[str]:
         return []
 
 
+def git_in_progress(flow: FlowDir) -> str:
+    """What is unfinished in the flow's worktree (a merge, a rebase, a conflict, a detached HEAD), or "" when
+    nothing is or git cannot say. Read-only."""
+    wt = str(flow.get("worktree") or "")
+    if not wt or not Path(wt).is_dir():
+        return ""
+    try:
+        return gitops.in_progress(Path(wt), str(flow.get("branch") or ""))
+    except (gitops.GitError, OSError):
+        return ""
+
+
+def note_stop_tried(flow: FlowDir, text: str) -> None:
+    """Add a line to the stop's `tried` list, so the stop screen and Tower say why a resume was refused. No stop, no change."""
+    doc = read_stop(flow)
+    if doc is None:
+        return
+    doc["tried"] = [*(doc.get("tried") or []), text]
+    atomic_write_text(flow.path / "stop.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
+
+
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
     """The subset of `files` that is protected: the flow's spec tests and the repo's flow.yaml
     `protected_paths`. Never raises: when flow.yaml cannot be read, only the spec tests are matched."""
@@ -234,11 +255,19 @@ def stop_screen(flow: FlowDir) -> str:
                 # A dirty tree needs the commit too, or the release command stops again to ask about it.
                 commit_flag = " --commit" if dirty else ""
                 extra += f"Release:   {stop.get('resume_command', '')} --release{commit_flag}\n"
+    busy = git_in_progress(flow) if dirty else ""
+    resume_cmd = str(stop.get("resume_command", "") or "")
     if dirty:
         protected = set(protected_dirty(flow, dirty))
         extra += "Uncommitted (commit these?):\n" + "".join(
             f"  {f}{' (protected)' if f in protected else ''}\n" for f in dirty)
-        extra += f"Commit:    {stop.get('resume_command', '')} --commit\n"
+        if busy:
+            # --commit would be refused here, so the screen says what to do instead of offering it.
+            extra += f"Commit:    not offered: {busy}. Finish or abort it, then resume\n"
+        else:
+            merge_note = (" This pushes the commit and the merge gate will ask again."
+                          if stop.get("stage") in ("merge", "merge_gate") else "")
+            extra += f"Commit:    {resume_cmd} --commit{merge_note}\n"
     stopped_at = next((str(r["ts"]) for r in reversed(flow.events()) if r.get("kind") == "stop" and r.get("ts")), "")
     if head_moved_since(flow, parse_ts(stopped_at)):
         extra += f"Note:      {STALE_NOTE}\n"
@@ -252,7 +281,8 @@ def stop_screen(flow: FlowDir) -> str:
         f"Evidence:  {evidence}\n"
         f"Already tried:\n{tried_text}\n"
         f"\n"
-        f"Resume:    {stop.get('resume_command', '')}\n"
+        # On a dirty tree the last line carries --commit, since the plain command is refused there.
+        f"Resume:    {resume_cmd}{' --commit' if dirty and not busy else ''}\n"
     )
 
 
