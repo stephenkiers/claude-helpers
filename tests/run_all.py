@@ -14,9 +14,10 @@ The check queue is off in suites: each child gets CLAUDE_CHECK_MAX_CONCURRENT=0 
 ambient value in the developer's shell), CLAUDE_CHECK_QUEUE_DIR and FLOW3_CONFIG_HOME under its temp
 HOME, and no CLAUDE_CHECK_QUEUE_HELD. A suite that tests the queue sets or deletes these itself.
 
-Known limit: a child that replaces its environment rather than extending it (e.g. ``env={}``, as in
-``test_session_id_env_fallback``) loses HOME; ``Path.home()`` then falls back to the pwd database,
-which is the real home, and this guard cannot see that write. The guard does not claim more.
+Direct runs are isolated too: starting any tests/test_*.py file directly re-runs it as a child under
+suite_env(tmp) (see _test_harness), so it gets the same temp HOME and queue settings. Children that
+replace their environment (e.g. ``env={}``) must still carry HOME, or a ``# keeps-home`` pragma;
+tests/test_child_env_keeps_home.py enforces this.
 
 Concurrency: suites run in parallel (``--jobs``, default: CPU count) except those in SERIAL_ONLY,
 which run alone after the pool. A suite that is wall-clock-bounded (timing asserts, or waits on real
@@ -72,7 +73,8 @@ def suite_env(tmp_home):
     forced to '0', and CLAUDE_CHECK_QUEUE_DIR and FLOW3_CONFIG_HOME point under tmp_home. A suite that
     tests the queue sets or deletes these variables itself."""
     env = {k: v for k, v in os.environ.items()
-           if k not in AMBIENT_DROP and not k.startswith("CLAUDE_CHECK_")}
+           if k not in AMBIENT_DROP and not k.startswith("CLAUDE_CHECK_")
+           and k not in ("FLOW3_HOME", "TOWER_HOME")}
     # Suites run in parallel, so scripts' short git timeouts are raised (load, not a hang, is the
     # usual cause of a slow git call here). A suite that sets its own value keeps it.
     for key in ("FLOW_VERIFY_GIT_TIMEOUT_SECS", "PRECEDENT_DIGEST_GIT_TIMEOUT_SECS"):
@@ -81,6 +83,8 @@ def suite_env(tmp_home):
         **env,
         "HOME": str(tmp_home),
         "PYTHONUSERBASE": REAL_USER_BASE,
+        # Marks the child as already isolated, so the _test_harness re-run does not nest.
+        "CLAUDE_TESTS_ISOLATED": "1",
         # Queue off in suites; forced, so an ambient shell value cannot leak in.
         "CLAUDE_CHECK_MAX_CONCURRENT": "0",
         "CLAUDE_CHECK_QUEUE_DIR": str(Path(tmp_home) / "check-queue"),
