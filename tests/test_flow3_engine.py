@@ -2,9 +2,11 @@
 """Tests for scripts/flow3/engine.py with fake stage functions (no model calls)."""
 
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 _TMP = tempfile.mkdtemp(prefix="flow3-test-")
@@ -12,7 +14,7 @@ os.environ["FLOW3_HOME"] = _TMP
 
 from _test_harness import Harness  # noqa: E402
 
-from typing import Any, Dict, List  # noqa: E402
+from typing import Any, Dict, List, Tuple  # noqa: E402
 
 from scripts.flow3 import cli, engine, record, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
@@ -157,5 +159,156 @@ h.test_result("cli status/stop-screen/why", cli.main(["status", "--repo", "proj"
 rc = cli.main(["resume", "proj", "10"], stages=make_stages({}), build_ctx=ctx)
 h.test_result("cli resume completes", rc == 0 and record.read_stop(FlowDir.find("proj", 10)) is None)  # type: ignore[arg-type]
 repoconfig.doctor_passed = _REAL_DOCTOR_PASSED
+
+# 8. Git-backed resumes. Real repositories, fake stages. The merge stage's own commits come from the real
+# mergegate._note_head; the merge stage itself is faked.
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(path: Path, text: str) -> str:
+    (path / "f.txt").write_text(text + "\n")
+    _git(path, "add", "f.txt")
+    _git(path, "commit", "-q", "-m", text)
+    return _git(path, "rev-parse", "HEAD")
+
+
+def _repo(path: Path, branch: str) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-q")
+    _git(path, "config", "user.email", "test@example.invalid")
+    _git(path, "config", "user.name", "test")
+    _commit(path, "first")
+    _git(path, "checkout", "-q", "-b", branch)
+
+
+def _flow_of(c: Any) -> FlowDir:
+    return c if isinstance(c, FlowDir) else c.flow
+
+
+def _ship_here(c: Any) -> StageResult:
+    f = _flow_of(c)
+    f.set_data("ship", {"head": _git(Path(str(f.get("worktree"))), "rev-parse", "HEAD"), "pr": 5})
+    return StageResult("done")
+
+
+def _note_merge_head(f: FlowDir, wt: Path) -> None:
+    """What the merge stage records after its own commit (the merge stage itself is not importable from here)."""
+    f.set_data("merge", {**f.data("merge"), "head": _git(wt, "rev-parse", "HEAD"),
+                         "ship_head": str(f.data("ship").get("head") or "")})
+
+
+def _base_sync_then_stop(c: Any) -> StageResult:
+    """The merge stage syncs base (a commit it makes itself, recorded), then stops."""
+    f = _flow_of(c)
+    wt = Path(str(f.get("worktree")))
+    _commit(wt, "base merged")
+    _note_merge_head(f, wt)
+    raise FlowStop("merge-contended", "another merge held the merge line", tried=["waited"])
+
+
+def _merged_unconfirmed(c: Any) -> StageResult:
+    """The base sync is recorded, then a commit the merge stage made is not, then `_confirm_merged` stops."""
+    f = _flow_of(c)
+    wt = Path(str(f.get("worktree")))
+    _commit(wt, "base merged")
+    _note_merge_head(f, wt)
+    _commit(wt, "fix after the record")
+    raise FlowStop("merge", "the provider does not report PR #5 as merged; it said open")
+
+
+def _first_then_done(first: Any) -> Any:
+    n = {"n": 0}
+
+    def fn(c: Any) -> StageResult:
+        n["n"] += 1
+        return first(c) if n["n"] == 1 else StageResult("done")
+    return fn
+
+
+MERGED = SimpleNamespace(pr_state=lambda number: "merged")
+OPEN = SimpleNamespace(pr_state=lambda number: "open")
+
+
+def _merge_stop(issue: int, first: Any, build: Any) -> FlowDir:
+    """A flow stopped at the merge stage after `first` ran there, with the worktree on its own branch."""
+    flow = FlowDir.create("proj", issue, "Merge stage", ROOT)
+    wt = Path(_TMP) / ("wt%d" % issue)
+    _repo(wt, "flow-%d" % issue)
+    flow.set("worktree", str(wt))
+    flow.set("branch", "flow-%d" % issue)
+    stages = make_stages({"ship": _ship_here, "merge": _first_then_done(first)})
+    engine.run_flow(flow, Event("start"), stages, build)
+    act = engine.run_flow(flow, Event("merge_decision", decision="merge"), stages, build)
+    h.test_result("merge stage stopped (issue %d)" % issue, act.kind == "stop" and flow.flow_state().stage == "merge")
+    return flow
+
+
+# 8a. A merge-stage stop after a base sync, and a plain resume: merge runs again, nothing goes back to ship.
+flow = _merge_stop(31, _base_sync_then_stop, ctx)
+before = len(calls)
+act = engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}), ctx)
+h.test_result("base sync at merge: plain resume reruns merge, not ship",
+              calls[before:] == ["merge"] and act.kind == "finish", str(calls[before:]))
+
+# 8b. Merged but unconfirmed, with a commit after the recorded head: the provider says merged, so resume reruns merge.
+flow = _merge_stop(32, _merged_unconfirmed, lambda f: SimpleNamespace(flow=f, provider=MERGED))
+before = len(calls)
+act = engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}),
+                      lambda f: SimpleNamespace(flow=f, provider=MERGED))
+h.test_result("merged PR is not re-shipped: resume reaches merge",
+              calls[before:] == ["merge"] and act.kind == "finish", str(calls[before:]))
+
+# 8c. A hand commit after the merge stop, on an open PR: resume goes back through ship.
+flow = _merge_stop(33, _base_sync_then_stop, lambda f: SimpleNamespace(flow=f, provider=OPEN))
+_commit(Path(_TMP) / "wt33", "hand commit")
+before = len(calls)
+engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}),
+                lambda f: SimpleNamespace(flow=f, provider=OPEN))
+h.test_result("hand commit at merge: resume goes to ship", calls[before:][:1] == ["ship"], str(calls[before:]))
+
+# 8d. A clean detached HEAD and a clean wrong branch are refused, and the refusal is recorded as resume_refused.
+def _refused(flow: FlowDir) -> Tuple[Any, bool]:
+    before = len(calls)
+    try:
+        engine.run_flow(flow, Event("resume"), make_stages({}), ctx)
+    except engine.ResumeRefused as exc:
+        return str(exc), len(calls) == before
+    return None, len(calls) == before
+
+
+def _halt(c: Any) -> StageResult:
+    raise FlowStop("check", "lint is red", tried=["fixer once"])
+
+
+def _stopped_off_branch(issue: int) -> FlowDir:
+    flow = FlowDir.create("proj", issue, "Off branch", ROOT)
+    wt = Path(_TMP) / ("wt%d" % issue)
+    _repo(wt, "flow-%d" % issue)
+    flow.set("worktree", str(wt))
+    flow.set("branch", "flow-%d" % issue)
+    engine.run_flow(flow, Event("start"), make_stages({"plan": _halt}), ctx)
+    return flow
+
+
+flow = _stopped_off_branch(35)
+_git(Path(_TMP) / "wt35", "checkout", "-q", "--detach")
+msg, unchanged = _refused(flow)
+h.test_result("clean detached HEAD: resume refused, no stage runs", msg is not None and msg.startswith("resume refused")
+              and unchanged and flow.flow_state().status == "stopped", str(msg))
+msg, unchanged = _refused(flow)
+stop = record.read_stop(flow)
+h.test_result("repeated refusal replaces the earlier one on the stop",
+              stop is not None and sum(1 for t in stop["tried"] if t.startswith("resume refused")) == 1, str(stop and stop["tried"]))
+h.test_result("refusal recorded as resume_refused, not resume_commit",
+              any(e.get("stage") == "resume_refused" for e in flow.events()) and not any(e.get("stage") == "resume_commit" for e in flow.events()))
+
+flow = _stopped_off_branch(36)
+_git(Path(_TMP) / "wt36", "checkout", "-q", "-b", "other")
+msg, unchanged = _refused(flow)
+h.test_result("clean wrong branch: resume refused, no stage runs", msg is not None and msg.startswith("resume refused")
+              and unchanged, str(msg))
 
 h.summarize_and_exit()

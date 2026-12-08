@@ -30,6 +30,10 @@ NOTE_NO_WORKTREE_STATE = ("note: this stop has no recorded worktree state, so re
                           "anything changed")
 NOTE_RELEASED_NOTHING = ("note: --release released nothing: this stop names no files to release, so this runs "
                          "as a plain resume")
+REFUSED_STAGE = "resume_refused"
+COMMIT_FAILED_STAGE = "resume_commit"
+MERGE_STAGES = ("merge", "merge_gate")
+TEXT_CAP = 300
 
 
 def resume_command(flow: FlowDir) -> str:
@@ -38,10 +42,13 @@ def resume_command(flow: FlowDir) -> str:
 
 
 class ResumeRefused(Exception):
-    """A resume that the flow's own stop record refuses. The stage did not run and the stop is kept. The one
-    exception to "nothing in the flow was changed": a `--commit` that committed and then found files still
-    dirty. That commit is already made, so the refusal names its sha, and it is journaled and recorded as an
-    event at once. The next resume re-ships it because HEAD differs from the sha ship recorded."""
+    """A resume that the flow's own stop record refuses. The stage did not run, nothing was cleared, and the stop
+    is kept. A refusal is journaled, recorded as a `resume_refused` event, and added to the stop's `tried` list,
+    where a newer refusal replaces the older one. Two exceptions to "nothing else in the flow changed": a
+    `--commit` that failed (recorded as a `resume_commit` event), and a `--commit` that committed and then found
+    files still dirty. That commit is already made, so the refusal names its sha, and it is journaled and
+    recorded as an event at once. The next resume judges it through the merge gate, because HEAD differs from
+    the head recorded for the merge stage or ship."""
 
 
 def _blocked_files(blocked: Optional[Mapping[str, Any]]) -> List[str]:
@@ -115,7 +122,13 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
     Decide, read-only, whether a resume is refused and whether it carries a notice. Returns (refusal, notice).
     Takes no action. Only the caller acts on the answer: a refusal stops the resume before anything is cleared.
     """
-    stopped = flow.flow_state().status == "stopped"
+    state = flow.flow_state()
+    stopped = state.status == "stopped"
+    if stopped or state.stage in MERGE_STAGES:
+        # An unfinished git operation or a wrong branch refuses the resume whether or not files are dirty.
+        in_progress = _in_progress_refusal(flow)
+        if in_progress is not None:
+            return in_progress, None
     if stopped and not event.release and not event.commit:
         # Before the unchanged-tree refusal: a dirty stop's real question is whether to commit those files.
         refusal = _dirty_refusal(flow, event)
@@ -160,11 +173,17 @@ def _dirty_refusal(flow: FlowDir, event: Event) -> Optional[str]:
             % (wt, listing, resume_command(flow), flags))
 
 
-def _refuse(flow: FlowDir, message: str) -> NoReturn:
-    """Refuse a resume that could not be done in the detached child, where the reason would only reach
-    driver.log. Journal it, record it as an event and on the stop, then raise."""
+def _bounded(text: str) -> str:
+    """The last TEXT_CAP characters of `text`, marked when cut. Hook output can be very large."""
+    return text if len(text) <= TEXT_CAP else "..." + text[-TEXT_CAP:]
+
+
+def _refuse(flow: FlowDir, message: str, stage: str = REFUSED_STAGE) -> NoReturn:
+    """Refuse a resume. Journal the message, record it as an event with `stage` and on the stop's tried list
+    (a newer refusal replaces the older one there), then raise. `stage` is resume_commit only for a commit
+    that failed."""
     record.journal(flow, message)
-    flow.event("error", stage="resume_commit", reason=message)
+    flow.event("error", stage=stage, reason=message)
     record.note_stop_tried(flow, message)
     raise ResumeRefused(message)
 
@@ -172,17 +191,18 @@ def _refuse(flow: FlowDir, message: str) -> NoReturn:
 def _commit_by_hand(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
     """Commit the uncommitted changes. True only when a commit was actually made. Refuses an unfinished
     operation before committing, and a commit that fails or leaves files dirty (see ResumeRefused)."""
-    files = _dirty_files(flow)
-    if not files:
-        return False
     in_progress = _in_progress_refusal(flow)
     if in_progress is not None:
         _refuse(flow, in_progress)
+    files = _dirty_files(flow)
+    if not files:
+        return False
     try:
         sha = heal.commit(build_ctx(flow), "flow3 #%s: commit uncommitted changes (resume --commit)"
                           % flow.get("issue"))
     except (GitError, OSError) as exc:
-        _refuse(flow, "resume refused: could not commit the uncommitted changes: %s" % exc)
+        _refuse(flow, "resume refused: could not commit the uncommitted changes: %s" % _bounded(str(exc)),
+                stage=COMMIT_FAILED_STAGE)
     if sha:
         # Recorded as soon as the commit exists, so a refusal below cannot leave an unrecorded commit.
         record.journal(flow, "Committed %s before resuming: %s." % (sha, heal.files_summary(files)))
@@ -191,7 +211,7 @@ def _commit_by_hand(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
     if remaining:
         made = "a commit %s was made, but " % sha if sha else ""
         _refuse(flow, "resume refused: %suncommitted changes remain after the commit: %s"
-                % (made, heal.files_summary(remaining)))
+                % (made, heal.files_summary(remaining)), stage=COMMIT_FAILED_STAGE)
     return bool(sha)
 
 
@@ -204,19 +224,39 @@ def _released_files(fix_progress: Mapping[str, Any]) -> List[str]:
     return [str(p) for p in files]
 
 
-def _moved_since_ship(flow: FlowDir) -> bool:
-    """At the merge stages: True when HEAD is not the commit ship last recorded, so the merge gate has not
-    judged what is about to merge."""
-    if flow.flow_state().stage not in ("merge", "merge_gate"):
+def _pr_merged(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
+    """True only when the provider says the flow's PR is merged. Unknown (no PR, provider error) is False."""
+    pr = int(flow.get("pr") or (flow.data("ship") or {}).get("pr") or 0)
+    if not pr:
         return False
-    shipped = str((flow.data("ship") or {}).get("head") or "")
+    try:
+        return build_ctx(flow).provider.pr_state(pr) == "merged"
+    except Exception:
+        return False
+
+
+def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
+    """At the merge stages: True when HEAD is not the commit the flow last recorded for itself, so a commit
+    was made by hand and the merge gate has not judged it. The merge stage's own commits (its base sync and
+    any fix in the full check) are recorded as merge.head, so they do not count. A merged PR never reroutes."""
+    if flow.flow_state().stage not in MERGE_STAGES:
+        return False
+    ship = flow.data("ship") or {}
+    shipped = str(ship.get("head") or "")
     if not shipped:
         return False
+    merge = flow.data("merge") or {}
+    # merge.head counts only when the merge stage recorded it after this ship, so a re-ship never compares
+    # against a head from an earlier round.
+    recorded = str(merge.get("head") or "")
+    reference = recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
     try:
         head = gitops.head_sha(Path(str(flow.get("worktree"))))
     except (GitError, OSError):
         return False
-    return bool(head) and head != shipped
+    if not head or head == reference:
+        return False
+    return not _pr_merged(flow, build_ctx)
 
 
 def _stop_refusal(flow: FlowDir, event: Event,
@@ -359,7 +399,8 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
               build_ctx: Callable[[FlowDir], Any]) -> Action:
     pending_release: Optional[Tuple[str, ...]] = None
     if event.kind == "resume":
-        # Decided under the run lock and before anything is cleared: a refusal changes nothing.
+        # Decided under the run lock and before anything is cleared. A refusal records its message on the stop
+        # (see _refuse) and nothing else: no stage runs and no release or stop state is cleared.
         refusal, notice = resume_refusal(flow, event, build_ctx)
         if refusal is not None:
             _refuse(flow, refusal)
@@ -369,9 +410,10 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         if event.commit and not _commit_by_hand(flow, build_ctx):
             # Nothing was committed, so the resume goes on as a plain one.
             event = dataclasses.replace(event, commit=False)
-        if not event.commit and _moved_since_ship(flow):
+        if not event.commit and _moved_since_ship(flow, build_ctx):
             # A commit made by hand at the merge stages (or one left by a refused --commit) was never judged by the
-            # merge gate: go back through ship, which pushes it and asks again.
+            # merge gate: go back through ship, which pushes it and asks again. Commits the merge stage made itself
+            # are not hand commits (see _moved_since_ship).
             event = dataclasses.replace(event, commit=True)
         if event.release:
             stop_now = flow.flow_state().stop

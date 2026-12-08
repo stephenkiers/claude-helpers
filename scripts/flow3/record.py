@@ -153,7 +153,8 @@ def clear_stop(flow: FlowDir) -> None:
         pass
 
 
-STALE_NOTE = "the branch has new commits since this stop, so the evidence may describe an earlier state"
+REFUSAL_PREFIX = "resume refused"
+STALE_NOTE ="the branch has new commits since this stop, so the evidence may describe an earlier state"
 
 
 def parse_ts(ts: Any) -> Optional[datetime]:
@@ -204,16 +205,20 @@ def git_in_progress(flow: FlowDir) -> str:
 
 
 def note_stop_tried(flow: FlowDir, text: str) -> None:
-    """Add a line to the stop's `tried` list, so the stop screen and Tower say why a resume was refused. No stop, no change."""
+    """Record why a resume was refused on the stop's `tried` list, so the stop screen and Tower say it. A refusal
+    replaces the earlier refusal line(s), so repeated refused resumes do not pile up. No stop, no change."""
+    def kept(items: Any) -> List[str]:
+        return [str(t) for t in items or [] if not str(t).startswith(REFUSAL_PREFIX)] + [text]
+
     doc = read_stop(flow)
     if doc is None:
         return
-    doc["tried"] = [*(doc.get("tried") or []), text]
+    doc["tried"] = kept(doc.get("tried"))
     atomic_write_text(flow.path / "stop.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
     # The flow's own state keeps a copy of the stop, and that copy is what the stop screen and Tower read.
     state = flow.flow_state()
     if state.stop is not None:
-        stop = dataclasses.replace(state.stop, tried=(*state.stop.tried, text))
+        stop = dataclasses.replace(state.stop, tried=tuple(kept(state.stop.tried)))
         flow.set_flow_state(dataclasses.replace(state, stop=stop))
 
 
@@ -267,7 +272,10 @@ def stop_screen(flow: FlowDir) -> str:
     resume_cmd = str(stop.get("resume_command", "") or "")
     if dirty:
         protected = set(protected_dirty(flow, dirty))
-        extra += "Uncommitted (commit these?):\n" + "".join(
+        # The Commit line is left out under an unfinished git operation, so the header says only that the files are
+        # uncommitted; "commit these?" is asked only when a Commit line follows.
+        header = "Uncommitted:" if busy else "Uncommitted (commit these?):"
+        extra += header + "\n" + "".join(
             f"  {f}{' (protected)' if f in protected else ''}\n" for f in dirty)
         if not busy:
             # Under an unfinished git operation --commit is refused, so the Git line above replaces this one.
@@ -277,6 +285,8 @@ def stop_screen(flow: FlowDir) -> str:
     stopped_at = next((str(r["ts"]) for r in reversed(flow.events()) if r.get("kind") == "stop" and r.get("ts")), "")
     if head_moved_since(flow, parse_ts(stopped_at)):
         extra += f"Note:      {STALE_NOTE}\n"
+    # Under an unfinished git operation no resume is offered, so the Resume line is left out with the Git line.
+    resume_line = "" if busy else f"Resume:    {resume_cmd}{' --commit' if dirty else ''}\n"
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"
@@ -288,7 +298,7 @@ def stop_screen(flow: FlowDir) -> str:
         f"Already tried:\n{tried_text}\n"
         f"\n"
         # On a dirty tree the last line carries --commit, since the plain command is refused there.
-        f"Resume:    {resume_cmd}{' --commit' if dirty and not busy else ''}\n"
+        f"{resume_line}"
     )
 
 
