@@ -304,4 +304,20 @@ h.test_result("716-36 an old stop item carries blocked null",
               "blocked" in _oi716 and _oi716.get("blocked") is None, repr(_oi716)[:300])
 
 
+# -- r0-22: a stop's dirty files are split into dirty_protected (marked, never blocked) ---------------
+_dirty22 = make_flow("dirtyp", 9, "Dirty stop", "implement", "stopped", worktree="/w/dirtyp")
+add_stop(_dirty22)
+_dirty22.set("protected", ["tests/test_*.py"])
+_real_uncommitted22 = reader.record.uncommitted
+reader.record.uncommitted = lambda wt: ["tests/test_a.py", "src/app.py"]  # type: ignore[assignment]
+try:
+    _snap22 = reader.snapshot("dirtyp")
+finally:
+    reader.record.uncommitted = _real_uncommitted22  # type: ignore[assignment]
+_stop22 = next((s for s in _snap22["stops"] if s.get("flow") == _dirty22.path.name), {})
+h.test_result("r0-22 a dirty stop lists its dirty files and marks only the protected one as dirty_protected",
+              _stop22.get("dirty") == ["tests/test_a.py", "src/app.py"]
+              and _stop22.get("dirty_protected") == ["tests/test_a.py"], repr(_stop22)[:400])
+
+
 h.summarize_and_exit()
