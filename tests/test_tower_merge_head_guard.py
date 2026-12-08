@@ -5,6 +5,7 @@ Tower: a merge decision carries the head it was made on, and the orchestrator re
 Fake flow3 state, real throwaway git worktrees, and a fake gateway that only records merge calls.
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -144,6 +145,18 @@ def reshipped() -> None:
                   repr((fresh, gw.merges)))
 
 
+def unreadable_head() -> None:
+    repo = "unreadable"
+    gw, orch = setup(repo)
+    flow, worktree, head = make_gate(repo, 5)
+    shutil.rmtree(worktree)
+    receipt = merge(orch, repo, 5, flow, head)
+    h.test_result("T5: a merge whose worktree head cannot be read is refused",
+                  receipt.get("ok") is False and "cannot read the head commit" in str(receipt.get("error")),
+                  repr(receipt))
+    h.test_result("T5: the unreadable-head merge never reaches the gateway", gw.merges == [], repr(gw.merges))
+
+
 def scenario(name: str, fn: Callable[[], None]) -> None:
     try:
         fn()
@@ -155,5 +168,6 @@ scenario("moved_branch", moved_branch)
 scenario("matching_head", matching_head)
 scenario("no_head", no_head)
 scenario("reshipped", reshipped)
+scenario("unreadable_head", unreadable_head)
 
 h.summarize_and_exit()
