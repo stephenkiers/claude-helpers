@@ -75,8 +75,10 @@ class Box:
         sh(["git", "config", "user.name", "t"], self.clone)
         sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
         (self.clone / ".claude").mkdir()
-        (self.clone / ".claude" / "flow.yaml").write_text(
-            "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n")
+        text = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n"
+        (self.clone / ".claude" / "flow.yaml").write_text(text)
+        repoconfig.external_config_file(self.clone).parent.mkdir(parents=True, exist_ok=True)  # trust only counts outside
+        repoconfig.external_config_file(self.clone).write_text(text)
         (self.clone / "README.md").write_text("hi\n")
         sh(["git", "add", "-A"], self.clone)
         sh(["git", "commit", "-q", "-m", "init"], self.clone)

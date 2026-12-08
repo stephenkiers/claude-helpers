@@ -444,7 +444,7 @@ def path_violations(changed: Sequence[str], allowed: Sequence[str], protected: S
     """Changed paths that are protected, or (when `allowed` is not empty) not within `allowed`."""
     bad: List[str] = []
     for path in changed:
-        if gitops.match_any(path, protected):
+        if gitops.match_protected(path, protected):
             bad.append(path)
         elif allowed and not gitops.match_any(path, allowed):
             bad.append(path)
@@ -553,7 +553,7 @@ def _progressed(wt: Path, before: str, after: str, allowed: Sequence[str], prote
     if before == after:
         return False
     for path in gitops.git(["diff", "--name-only", before, after], wt).splitlines():
-        if not path or gitops.match_any(path, protected):
+        if not path or gitops.match_protected(path, protected):
             continue
         if not allowed or gitops.match_any(path, allowed):
             return True

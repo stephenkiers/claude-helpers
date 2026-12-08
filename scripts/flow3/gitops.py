@@ -290,3 +290,11 @@ def match_any(path: str, patterns: Sequence[str]) -> bool:
         if fnmatch.fnmatchcase(path, pattern):
             return True
     return False
+
+
+def match_protected(path: str, patterns: Sequence[str]) -> bool:
+    """
+    match_any, ignoring case: a protected path matches whatever case the plan or the repo used (PROGRESS.md).
+    Use it for every protected_paths check, so `Secrets/x` and `secrets/x` are the same protected file.
+    """
+    return match_any(path.casefold(), [p.casefold() for p in patterns if p])
