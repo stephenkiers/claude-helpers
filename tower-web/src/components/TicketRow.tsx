@@ -6,6 +6,7 @@ import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
 import { Receipt } from "./Receipt";
+import { flowHref, StopActions, StopSummary } from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
 
 function useReplyFlow(entry: NeedsEntry) {
@@ -164,21 +165,35 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
 
 function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
-  const cmd = useCommand(entry.repo);
   return (
     <div className="space-y-2">
-      <p className="text-sm text-red-700">{entry.reason ?? "stopped"}</p>
-      <button
-        type="button"
-        className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
-        disabled={disabled || cmd.busy || cmd.sent}
-        onClick={() =>
-          cmd.send({ kind: "resume", payload: { issue: entry.issue } })
-        }
-      >
-        Resume
-      </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <StopSummary
+        stage={entry.stage}
+        cls={entry.cls}
+        reason={entry.reason}
+        evidence={entry.evidence}
+        repo={entry.repo}
+        flow={entry.flow}
+        worktree={entry.worktree ?? null}
+        blocked={entry.blocked ?? null}
+      />
+      {entry.flow ? (
+        <a
+          className="text-sm text-blue-700 underline"
+          href={flowHref(entry.repo, entry.flow)}
+        >
+          Open flow
+        </a>
+      ) : null}
+      <StopActions
+        repo={entry.repo}
+        issue={entry.issue}
+        stage={entry.stage}
+        blocked={entry.blocked ?? null}
+        dirty={entry.dirty}
+        dirtyProtected={entry.dirty_protected}
+        disabled={disabled}
+      />
     </div>
   );
 }

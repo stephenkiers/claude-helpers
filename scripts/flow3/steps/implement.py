@@ -282,7 +282,7 @@ class _Stage:
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
             pre = gitops.head_sha(wt)
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
-            result = heal.write_call(ctx, spec, files, work.protected_paths(ctx),
+            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx, role="implementer"),
                                      "flow3 #%d: edit existing tests" % ctx.issue,
                                      done_when=lambda: work.unit_files_touched(ctx, files, pre))
             if work.needs_answers(result):
@@ -726,8 +726,8 @@ class _Stage:
         uid = str(unit["id"])
         base = config.model_for("fixer", ctx.cfg.models)
         task = "%s\n\nCheck output (trimmed):\n%s" % (lead, failure or "(none)")
-        allowed = self._fix_files(unit, final=True)
-        protected = work.protected_paths(ctx)
+        allowed = work.allowed_with_released(ctx, self._fix_files(unit, final=True), role="fixer")
+        protected = work.protected_paths(ctx, role="fixer")
         fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
         _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
@@ -808,14 +808,126 @@ class _Stage:
         record.journal(ctx.flow, "Implemented %d unit(s)." % len(d["done_units"]))
 
 
-def run(ctx: Ctx) -> StageResult:
-    """Run the implement stage. Safe to re-enter; returns needs_human when a card is open."""
-    stage = _Stage(ctx)
-    if stage.d.get("phase") == "done":
-        return StageResult("done", {})
+BLOCKED_QID = "blocked-spec-files"
+
+
+def _rebuilt_stop(pend: Dict[str, Any], prefix: str = "") -> "heal.Blocked":
+    """The stop the card replaced, for an answer that leaves it standing. Its recorded block is kept as it was."""
+    stop = heal.Blocked(str(pend["cls"]), prefix + str(pend["reason"]), evidence=pend.get("evidence"),
+                        tried=list(pend.get("tried") or []))
+    rec = dict(pend["record"])
+    stop.needs, stop.what, stop.worker_reason, stop.role = (
+        str(rec.get("needs") or ""), str(rec.get("what") or ""), str(rec.get("said") or ""), str(rec.get("role") or ""))
+    setattr(stop, "preset_record", rec)
+    return stop
+
+
+def _fingerprint(ctx: Ctx) -> List[str]:
+    try:
+        return [gitops.head_sha(ctx.worktree), gitops.worktree_fingerprint(ctx.worktree)]
+    except (gitops.GitError, OSError):
+        return []
+
+
+def _blocked_card(ctx: Ctx, stage: "_Stage", stop: "heal.Blocked") -> Tuple[Optional[StageResult], bool]:
+    """
+    #716 item 4: a worker blocked on `other_file` whose block names spec test files becomes a card, not a
+    dead stop. Any other block, and a block naming no spec file, stays the stop it was. A path from
+    flow.yaml `protected_paths` is never in the card's files, so it is never offered for release.
+    """
+    if getattr(stop, "needs", "") != "other_file":
+        raise stop
+    rec = work.blocked_record(ctx, stop)
+    spec = [str(f) for f in ctx.flow.get("protected") or []]
+    # Only what the worker itself named counts: a red check that merely mentions a spec file is not a request
+    # to edit it. And if it named anything else too (a source file, a protected path), a release cannot answer it.
+    named = work.blocked_files(str(rec.get("what") or ""), "", spec, ctx.cfg.protected_paths)
+    files = [f for f in rec.get("files") or [] if f in named]
+    if not files or work.names_other_paths(str(rec.get("what") or ""), spec):
+        raise stop
+    said = str(rec.get("said") or "")
+    tail = str(rec.get("log_tail") or "")[-1500:]
+    listed = ", ".join(files)
+    text = "The %s cannot finish without editing protected spec test file(s): %s. What should happen?" % (
+        rec.get("role") or "worker", listed)
+    q = _question(
+        BLOCKED_QID, text,
+        "The %s reported it is blocked: %s%s" % (rec.get("role") or "worker", said,
+                                                  ("\n\nLast red check output:\n" + tail) if tail else ""),
+        "A released spec test can be edited so that it passes; what it checked before may no longer be checked.",
+        [("release", "Let the worker edit them for one attempt",
+          "%s become editable for this attempt only, then protected again; a weaker test is possible." % listed),
+         ("fixed", "I fixed it, continue",
+          "Make the edit AND commit it in the worktree first; the stage runs again on your change. If nothing "
+          "changed it stops, and an uncommitted edit stops to ask about committing."),
+         ("stop", "Leave it stopped", "The flow stops with this reason, as before; resume from Tower or the CLI later.")],
+        "release")
+    auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
+    stage.d["blocked_card"] = {"cls": stop.cls, "reason": stop.reason, "evidence": stop.evidence,
+                               "tried": list(stop.tried), "record": rec, "files": files,
+                               "fingerprint": _fingerprint(ctx), "qid": BLOCKED_QID}
+    ctx.flow.event("heal", cls="blocked", action="blocked spec files put to the human as a card", files=files)
+    if cards:
+        return stage.park("waiting_blocked"), False
+    stage.save()
+    return None, _settle_blocked_card(ctx, stage, auto)
+
+
+def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, Answer]] = None) -> bool:
+    """Act on the answer to the blocked-files card. True when a release was granted; raises the stop otherwise."""
+    pend = stage.d.pop("blocked_card")
+    stage.save()
+    if answers is None:
+        check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
+        answers = questions.take_answers(ctx, STAGE)
+    ans = answers.get(str(pend.get("qid")))
+    choice = ans.option_id if ans is not None else "stop"
+    if choice == "fixed":
+        now = _fingerprint(ctx)
+        if not now or now == pend.get("fingerprint"):
+            raise _rebuilt_stop(pend, "you said you fixed it, but nothing changed in the worktree. ")
+        record.journal(ctx.flow, "The human fixed the blocked file(s) by hand; the stage continues.")
+        return False
+    if choice == "release":
+        files = [str(f) for f in pend["files"] if not gitops.match_any(str(f), ctx.cfg.protected_paths)]
+        if files:
+            work.set_released(ctx.flow, files, owner="resume", role=str(pend["record"].get("role") or "") or None)
+            # The stop built if this attempt blocks again records it, so a repeat --release is refused (#716).
+            ctx.flow.set_data("card_release", {"files": files})
+            ctx.flow.event("release", paths=files, stage=STAGE, via="card")
+            record.journal(ctx.flow, "Released for one attempt (card): %s." % ", ".join(files))
+            return True
+    raise _rebuilt_stop(pend)
+
+
+def _body(stage: "_Stage") -> StageResult:
     if stage.edits():
         return StageResult("needs_human", {})
     if stage.units():
         return StageResult("needs_human", {})
     stage.finish()
     return StageResult("done", {})
+
+
+def run(ctx: Ctx) -> StageResult:
+    """Run the implement stage. Safe to re-enter; returns needs_human when a card is open."""
+    stage = _Stage(ctx)
+    if stage.d.get("phase") == "done":
+        return StageResult("done", {})
+    released = False
+    result: Optional[StageResult] = None
+    try:
+        if stage.d.get("blocked_card"):
+            released = _settle_blocked_card(ctx, stage)
+        try:
+            result = _body(stage)
+        except heal.Blocked as stop:
+            if released:
+                raise  # the one released attempt is spent: a second block is the stop, not another card
+            parked, released = _blocked_card(ctx, stage, stop)
+            result = parked if parked is not None else _body(stage)
+        return result
+    finally:
+        # The card's release lasts the stage attempt it was granted for; a park keeps it for the answer.
+        if released and (result is None or result.kind != "needs_human"):
+            work.set_released(ctx.flow, [], owner="resume")

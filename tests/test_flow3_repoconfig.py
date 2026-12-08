@@ -860,4 +860,20 @@ h.test_result("doctor does not note consensus when it is show (default)",
               "\n".join(rep_no.lines))
 
 
+# doctor: a repo with test files of more than one kind needs a per-pattern check.tests (#717)
+mixed, _ = make_repo("mixed", {"tests/test_a.py": "x = 1\n", "web/a.test.ts": "export {}\n"})
+write_cfg(mixed, "true", '  tests: "pytest {files}"\n')
+rep_mixed = repoconfig.doctor(mixed)
+h.test_result("doctor warns when a repo mixes Python and TypeScript tests under one check.tests command",
+              rep_mixed.ok and any(x.startswith("WARN tests:") and "Python and JavaScript/TypeScript" in x
+                                   for x in rep_mixed.lines), "\n".join(rep_mixed.lines))
+write_cfg(mixed, "true", '  tests:\n    "*.py": "pytest {files}"\n    "*.test.ts": "vitest run {files}"\n')
+rep_map = repoconfig.doctor(mixed)
+h.test_result("doctor does not warn about mixed test kinds once check.tests has per-pattern entries",
+              rep_map.ok and not any("mixes" in x or "test files, but" in x for x in rep_map.lines), "\n".join(rep_map.lines))
+single, _ = make_repo("single_kind", {"tests/test_a.py": "x = 1\n"})
+write_cfg(single, "true", '  tests: "pytest {files}"\n')
+h.test_result("doctor does not warn when every test file is one kind",
+              not any(x.startswith("WARN tests:") and "test files, but" in x for x in repoconfig.doctor(single).lines))
+
 h.summarize_and_exit()

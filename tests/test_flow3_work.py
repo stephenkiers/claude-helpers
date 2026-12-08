@@ -367,6 +367,49 @@ h.test_result("tests_command_hint names a file with no extension by its full pat
               "hints=%r" % (hints_ext,))
 
 
+# -- #716: blocked file derivation and release-aware allowed lists (spec-blind round 2) --------------
+h.test_result("716-6 a spec file named in what is returned",
+              work.blocked_files("cannot edit tests/test_a.py", "", ["tests/test_a.py", "tests/test_b.py"], [])
+              == ["tests/test_a.py"])
+h.test_result("716-7 a spec file named only in the check text is returned",
+              work.blocked_files("", "tests/test_b.py:3:1: E741 ambiguous variable name 'l'",
+                                 ["tests/test_a.py", "tests/test_b.py"], []) == ["tests/test_b.py"])
+h.test_result("716-8 a spec file matching a protected pattern is never returned",
+              work.blocked_files("cannot edit tests/test_a.py", "", ["tests/test_a.py", "tests/test_b.py"],
+                                 ["tests/test_a.py"]) == [])
+h.test_result("716-9 a path named in what that is not a spec file is never returned",
+              work.blocked_files("cannot edit src/other.py", "", ["tests/test_a.py"], []) == [])
+h.test_result("716-9 a unique basename in the check text (ruff style `test_a.py:3:1`) returns the full path",
+              work.blocked_files("", "test_a.py:3:1: E741 ambiguous variable name 'l'",
+                                 ["tests/test_a.py", "tests/test_b.py"], []) == ["tests/test_a.py"])
+h.test_result("716-9 a basename shared by two spec files is not enough to name either",
+              work.blocked_files("", "test_a.py:3:1: E741", ["tests/test_a.py", "other/test_a.py"], []) == [])
+h.test_result("716-9 a basename that is only part of a longer name is not a match",
+              work.blocked_files("", "xtest_a.py:3:1", ["tests/test_a.py"], []) == [])
+_b716 = Box("allow716")
+h.test_result("716-31 allowed_with_released with nothing released keeps a no-limit unit no-limit",
+              work.allowed_with_released(_b716.ctx, []) == [])
+_b716.flow.set("protected", ["tests/test_a.py"])
+_ctx716a = context.build(_b716.flow)
+h.test_result("716-27 before a release the spec file is protected",
+              "tests/test_a.py" in work.protected_paths(_ctx716a))
+work.set_released(_b716.flow, ["tests/test_a.py"])
+_ctx716b = context.build(_b716.flow)
+h.test_result("716-27 during a release protected_paths does not list the released file",
+              "tests/test_a.py" not in work.protected_paths(_ctx716b))
+h.test_result("716-27 the fixer allowed list gains the released file",
+              work.allowed_with_released(_ctx716b, ["src/a.py"]) == ["src/a.py", "tests/test_a.py"])
+work.set_released(_b716.flow, [])
+work.set_released(_b716.flow, ["tests/test_a.py"], owner="resume", role="implementer")
+_ctx716c = context.build(_b716.flow)
+h.test_result("716-37 a resume release stays protected for a role it was not released to",
+              "tests/test_a.py" in work.protected_paths(_ctx716c, role="fixer")
+              and "tests/test_a.py" not in work.protected_paths(_ctx716c, role="implementer")
+              and "tests/test_a.py" not in work.protected_paths(_ctx716c),
+              str(work.protected_paths(_ctx716c, role="fixer")))
+work.set_released(_b716.flow, [], owner="resume")
+
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
+import { SearchBox } from "../components/SearchBox";
 import { TicketRow } from "../components/TicketRow";
+import { matchesQuery, type SearchFields } from "../search";
 import type { NeedsEntry, Snapshot } from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
   const hidden = snapshot.view.repos[e.repo]?.shown === false;
-  return !hidden || e.priority === "urgent";
+  // A stop is never hidden (scripts/tower/needs.py): a quietly failed ticket must reach the human.
+  return !hidden || e.priority === "urgent" || e.kind === "stop";
 }
 
 function keyOf(e: NeedsEntry): string {
@@ -17,12 +20,35 @@ function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
   return rows.find((r) => r.name === e.flow)?.worktree ?? null;
 }
 
+// The flow statuses the Board search uses, so `status:` means the same on both pages.
+const STATUS_OF: Record<NeedsEntry["kind"], string> = {
+  question: "waiting_human",
+  merge_gate: "merge_gate",
+  stop: "stopped",
+};
+
+function needsFields(e: NeedsEntry): SearchFields {
+  return {
+    issue: e.issue,
+    title: e.title,
+    stage: e.stage,
+    priority: e.priority,
+    repo: e.repo,
+    epic: e.epic ?? null,
+    kind: e.kind,
+    status: STATUS_OF[e.kind],
+    reason: e.reason,
+  };
+}
+
 export function NeedsYou(props: { snapshot: Snapshot }) {
   const { snapshot } = props;
 
+  const [query, setQuery] = useState("");
+
   // Every waiting ticket is a row: the full list when the server sends it, else the top tickets.
   // "Left the snapshot" (read-only until Re-sort) is judged against this unfiltered list; the repo filter
-  // (visible) is applied only when building `displayed`, so hiding a repo hides its rows instead of
+  // (visible) is applied only when building `listed`, so hiding a repo hides its rows instead of
   // turning them into false "No longer waiting here" rows.
   const serverList = snapshot.needs.entries ?? snapshot.needs.top;
   const serverKeys = serverList.map(keyOf);
@@ -42,35 +68,47 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // idempotent and a StrictMode double render writes the same values. Keep any write added here idempotent.
   const lastSeen = useRef<Map<string, NeedsEntry>>(new Map());
   for (const entry of serverList) lastSeen.current.set(keyOf(entry), entry);
-  // Keys that already got the expanded default; a key gets it once, the first time it is the displayed top.
+  // Keys that already got the expanded default; a key gets it once, the first time it is the listed top.
   const defaulted = useRef<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
-  const displayed = order.flatMap((key) => {
+  const listed = order.flatMap((key) => {
     const entry = lastSeen.current.get(key);
     if (!entry || !visible(snapshot, entry)) return [];
     return [{ key, entry, readOnly: !serverSet.has(key) }];
   });
 
-  const top = displayed[0]?.key;
+  const shown = listed.filter(({ entry }) =>
+    matchesQuery(needsFields(entry), query),
+  );
+
+  const top = listed[0]?.key;
   useEffect(() => {
     if (top === undefined || defaulted.current.has(top)) return;
     defaulted.current.add(top);
     setExpanded((prev) => new Set(prev).add(top));
   }, [top]);
 
-  // Changed rows: every displayed row that left the snapshot, plus every displayed live row whose index differs
+  // Changed rows: every listed row that left the snapshot, plus every listed live row whose index differs
   // from its index in the server's (filtered) order. The count is positional (the plan's "keys whose position
   // differs"), so one new ticket the server ranks first, which appends at the bottom, shifts and counts every row.
   // Rows hidden by the repo filter are not counted.
-  const present = displayed.filter((d) => !d.readOnly).map((d) => d.key);
+  const present = listed.filter((d) => !d.readOnly).map((d) => d.key);
   const moved = present.filter((k, i) => serverShownKeys[i] !== k).length;
-  const vanished = displayed.length - present.length;
+  const vanished = listed.length - present.length;
   const changed = moved + vanished;
   const hasChanges = changed > 0;
 
+  // Count urgent entries that are hidden by the search
+  const urgentHidden = listed.filter(
+    ({ entry }) =>
+      entry.priority === "urgent" && !matchesQuery(needsFields(entry), query),
+  ).length;
+
   // Render OrchestratorNotice for each repo in serverShown
   const repoNotices = [...new Set(serverShown.map((e) => e.repo))];
+
+  const isSearching = query.trim() !== "";
 
   return (
     <div className="space-y-4">
@@ -81,7 +119,14 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
           state={snapshot.orchestrators?.[repo]}
         />
       ))}
-      {displayed.length === 0 && (
+      <SearchBox
+        query={query}
+        onChange={setQuery}
+        shown={shown.length}
+        total={listed.length}
+        urgentHidden={urgentHidden > 0 ? urgentHidden : undefined}
+      />
+      {listed.length === 0 && !isSearching && (
         <p className="text-slate-500">Nothing is waiting on you.</p>
       )}
       {hasChanges && (
@@ -98,7 +143,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
           Re-sort ({changed} changed)
         </button>
       )}
-      {displayed.map(({ key, entry, readOnly }) => (
+      {shown.map(({ key, entry, readOnly }) => (
         <TicketRow
           key={key}
           entry={entry}
