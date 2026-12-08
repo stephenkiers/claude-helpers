@@ -1134,6 +1134,15 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     return current
 
 
+def install(ctx: Ctx, tried: List[str]) -> CheckRun:
+    """
+    The install command, run by the driver with its changes settled (see `_settle_driver_changes`). The worktree
+    stage calls this rather than running the command itself, so a tree the install rewrites never reaches the
+    fixer or a dirty stop.
+    """
+    return _install(ctx, tried)
+
+
 def _install(ctx: Ctx, tried: List[str]) -> CheckRun:
     """Run the install command once. It changes the environment, so this flow's recorded reds are dropped."""
     wt = ctx.worktree
