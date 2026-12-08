@@ -135,22 +135,20 @@ test("a live row shows how long it has waited and keeps its priority enabled", (
 const HINT = /use Send back with/;
 
 function gateRow(head: string | null, flow = "7-old") {
-  return row(
-    entry({ kind: "merge_gate", issue: 7, flow, head, cards: [] }),
-  );
+  return row(entry({ kind: "merge_gate", issue: 7, flow, head, cards: [] }));
 }
 
 // Send a merge whose POST is refused with `error`, and wait for the refusal to show.
 async function refusedMerge(error: string) {
   vi.stubGlobal(
     "fetch",
-    vi.fn(
-      async () => new Response(JSON.stringify({ error }), { status: 400 }),
-    ),
+    vi.fn(async () => new Response(JSON.stringify({ error }), { status: 400 })),
   );
   fireEvent.click(screen.getByRole("button", { name: "Merge" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(error));
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(error),
+  );
 }
 
 test("a branch-moved refusal shows the re-ship hint", async () => {
