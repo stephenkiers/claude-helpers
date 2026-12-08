@@ -141,14 +141,46 @@ Every failure is classified by `heal.py` before anything else happens:
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
 | `unit-shortfall` | an implementer or fixer ran out of turns before finishing its unit | a turn-cap stop that committed new in-bounds work continues on the same model, up to `SHORTFALL_CONTINUATIONS` (3), within `hard_usd`. Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on that model. If the continuations run out while each attempt is still making progress, the stage stops with `unit-shortfall` and does not escalate. When every file in the unit is present, the stage verifies (check, or the spec_tests confirm call) instead of continuing. That check is consulted only after a turn-cap stop and after the partial work is committed, and it must not raise. A directory or glob unit never satisfies it, so it always uses its continuations or the escalation. `blocked` is never retried | stop `implement` once the continuations and the escalation are spent, or once the continuations run out with progress (a fixer's unit instead leaves its findings open, decision 29) |
-| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command: no heal, the plan or task is at fault (stop `implement`; `flow3 say` to drop or move the run step, then resume, or abandon and re-plan). A human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker |
+| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command: no heal, the plan or task is at fault (stop `implement`; `flow3 say` to drop or move the run step, then resume, or abandon and re-plan). A human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
 | `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
 
-The one exception: a spec-test file the human released by a "fix" answer on a risk card (section 7.6,
-decision 53) may be edited by the one fix unit it was released for. `protected_paths` is never released.
+These routes release a spec-test file to a fixer. Each applies to that one attempt only, and neither ever
+covers a path in `protected_paths`, which stays protected:
+
+- (a) a "fix" answer on a risk card (section 7.6, decision 53) releases the named file for the one fix
+  unit it was released for.
+- (b) `resume --release` on an implement stop whose `blocked.needs` is `other_file` releases the blocked
+  spec files for the one stage attempt that the resume starts. The flag is applied and cleared under the
+  run lock, and it is cleared when that attempt ends (done, stop or error), but persists across a park
+  so the blocked worker can resume with the file still released (stored in `fix_progress.resume_released`,
+  separate from the fix-stage release). The release ends at the next dirty stop (decision of 2026-12-07 below).
+  Only the blocked unit or role may edit the released files (N1).
+
+**Decision, 2026-12-07 (blocked-fixer recovery, #716).** A blocked `other_file` implement stop
+can be left in a loop: the human resumes without an edit, and the same fixer block recurs. So a resume
+of such a stop is refused when HEAD and the worktree fingerprint (tracked and untracked changes) are
+unchanged since the stop, and the refusal is shown in flow3, Tower and the CLI. The refusal does not
+apply to `limit`, `merge-contended`, `environment` or `human` stops. A stop without recorded state (written
+before this change) resumes with a notice. `--release` is the way forward when the fixer itself must edit
+the file, and the release is the change: a plain resume is refused when HEAD and the tree are unchanged, but a
+`--release` resume is not refused for an unchanged tree. It is refused only when the same files were already
+released for this stop and nothing changed in the worktree since. Only
+the flow's spec files named by the stop can be released, a `protected_paths` match is always refused, and
+the release is one attempt, not a stored state. Item 4 (least-privilege scope) requires that only the blocked
+unit or role may edit the released files, never other workers in the stage or the check fixer; this is tracked
+in the separate `fix_progress.resume_released_role` key so the fix-stage release (if any) is never confused
+with the resume release.
+
+**Decision, 2026-12-07 (release ends at a dirty stop; merge-gate re-ship; protected files marked).** A
+spec-file release (`resume --release`) ends at the next dirty stop: when the worktree is dirty between steps,
+the flow stops and asks, and the release does not carry into that stop. `--release` must be given again; it is
+accepted on that stop only where the stop is an implement-stage "other file" stop, the same rule as any release. A resume on a dirty worktree is refused until `--commit`. A `resume --commit`
+that creates a commit at the merge stage re-runs ship and returns to the merge gate, so the merge gate always
+judges the committed tree. A spec test whose author call stopped is re-authored on resume. Protected files
+are marked in the commit prompt, never blocked. Tower can commit and release together (`commit_release_resume`).
 
 Each automatic response is bounded as written and recorded in `events.jsonl` with what it did. A stop
 writes `stop.json` and prints one screen: what failed, the evidence file, what was already tried,

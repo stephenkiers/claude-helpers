@@ -579,9 +579,9 @@ If this session restarts: read this file first, then continue from the first uni
     is an independent rule that runs before the human, using the stance views as its input).*
 
 63. **Panel consensus answers a plan question (2026-12-06, from the human; the driver's rule and listing #693).**
-    When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions (decision 63) all hold, the
+    When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions below all hold, the
     panel answers under a separate opt-in (`questions.consensus: apply`, plan only; default `show` marks
-    agreement but does not answer). The rule (decision 1): all live stance views favour one option X;
+    agreement but does not answer). The rule: all live stance views favour one option X;
     `recommended == X`; the card carries no driver `panel` (no rebuttal round ran); 3+ live views with Carl;
     no live view criticises X; no view marks `needs_human`. Denominator (D4): live views only; `recommended`
     is never counted; a `no_stance` view is shown separately ("Panel agrees N/N, K gave no stance").

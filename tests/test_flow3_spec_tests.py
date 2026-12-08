@@ -370,6 +370,45 @@ h.test_result("a resumed author that hits its cap with the file written confirms
               res.kind == "done" and len(b.launches()) == 3 and "ran out of turns" in b.launches()[2]["prompt"],
               str([x["prompt"][-120:] for x in b.launches()]))
 
+# -- api_error resume test: half-written spec test is committed, full re-run on resume ----
+# When spec-test authoring is interrupted by an api_error, the half-written spec test should be
+# committed as salvage work. On resume, the full author call must be re-run (not resumed from the
+# half-written state) to produce the finished spec.
+b = Box("s-api-error", plan=PLAN)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": "# half written\n"}, "mode": "api_error"},
+          {"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+# First run causes api_error (may stop or retry internally)
+try:
+    res = spec_tests.run(b.ctx)
+    res_kind = res.kind
+except FlowStop as stop:
+    res_kind = "stopped"
+h.test_result("an api_error on the author call causes a stop",
+              res_kind == "stopped", "res: %s" % (res_kind,))
+h.test_result("the half-written spec test is in HEAD, not only on disk",
+              sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == "# half written",
+              sh(["git", "show", "HEAD:tests/test_a.py"], b.clone))
+# Resume re-runs the full author call (not the confirm call on the half-written file). The old code treated
+# the committed half-written file as finished and launched only the confirm call, whose prompt carries
+# CONFIRM_NOTE ("ran out of turns"). Exact prompt equality with the first author call pins that.
+FRESH_BODY = "from src.a import f\n\n\ndef test_fresh():\n    assert f(3) == 6\n"
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": FRESH_BODY}, "output": DONE}])
+launches_before = len(b.launches())
+res = spec_tests.run(b.ctx)
+h.test_result("resume after api_error succeeds",
+              res.kind == "done", "res: %s" % (res,))
+launches_after = len(b.launches())
+resumed = b.launches()[launches_before:]
+h.test_result("resume launches exactly one call, the full author call again (no resume, not the confirm call)",
+              launches_after - launches_before == 1 and resumed[0].get("resume") is None
+              and resumed[0]["prompt"] == b.launches()[0]["prompt"]
+              and "ran out of turns" not in resumed[0]["prompt"],
+              "launches %d->%d, prompt tail: %s" % (launches_before, launches_after,
+                                                   resumed[0]["prompt"][-120:] if resumed else ""))
+h.test_result("the resumed author's body replaces the half-written file in HEAD",
+              sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == FRESH_BODY.rstrip("\n"),
+              sh(["git", "show", "HEAD:tests/test_a.py"], b.clone))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

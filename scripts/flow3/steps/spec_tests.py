@@ -183,8 +183,10 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
         state.pop("file", None)
         state.pop("session", None)
         _save(ctx, state)
-    elif heal.in_head(ctx.worktree, f) and not heal.in_head(ctx.worktree, f, rev=str(state["start_head"])):
+    elif (heal.in_head(ctx.worktree, f) and not heal.in_head(ctx.worktree, f, rev=str(state["start_head"]))
+          and state.get("partial") != f):
         # Written by an earlier attempt that did not get recorded: go straight to the confirm step.
+        # D1: a file whose author call stopped may be half-written, so it is not treated as written.
         result = None
     else:
         result = heal.write_call(ctx, work.worker_spec(ctx, "test_author", prompt, "spec-tests-%d" % i), [f],
@@ -227,6 +229,7 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
     if said:
         entry["summary"] = said
     state["done"][f] = entry
+    state.pop("partial", None)
     state["rounds"] = 0
     _save(ctx, state)
     return None
@@ -272,7 +275,13 @@ def run(ctx: Ctx) -> StageResult:
     for i, f in enumerate(files, 1):
         if f in state["done"]:
             continue
-        parked = _author_file(ctx, plan, i, f, state, protected_base, message)
+        try:
+            parked = _author_file(ctx, plan, i, f, state, protected_base, message)
+        except FlowStop:
+            # D1: remember the file whose author call stopped, so a resume re-runs its full call.
+            state["partial"] = f
+            _save(ctx, state)
+            raise
         if parked is not None:
             return parked
 

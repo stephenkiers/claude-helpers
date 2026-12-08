@@ -255,13 +255,15 @@ class Blocked(FlowStop):
     A worker reported that it cannot finish from where it is. This is not a shortfall: the same call
     on a stronger model would say the same thing, so nothing is retried. Work it did inside its
     bounds is committed. `needs` is a key of BLOCKED_NEEDS, `what` names the thing needed (may be
-    empty) and `worker_reason` is the worker's own sentence, which the stop text quotes.
+    empty) and `worker_reason` is the worker's own sentence, which the stop text quotes. `role` is
+    the worker's role (implementer, fixer, etc.) for tracking which role is blocked.
     The stop class records who must act (see BLOCKED_NEEDS), not the symptom.
     """
 
     needs: str = "human"
     what: str = ""
     worker_reason: str = ""
+    role: str = ""
 
 
 def _fixed_reason(role: str, phrase: str, what: str, fix: str, said: str) -> str:
@@ -314,7 +316,7 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
         reason = _cap_text(full_reason)
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
-    stop.needs, stop.what, stop.worker_reason = needs, what, said
+    stop.needs, stop.what, stop.worker_reason, stop.role = needs, what, said, role
     ctx.flow.event("heal", cls="blocked", action="no retry: the worker is blocked", role=role, needs=needs,
                    what=what, reason=said)
     record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s.%s "
@@ -493,12 +495,52 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
     """
     wt = ctx.worktree
     cmd = ctx.cfg.format_cmd
+    if paths is not None and set(gitops.changed_files(wt)) <= set(paths):
+        paths = None  # nothing else is dirty, so what the format command touches belongs to this commit too
     if cmd and not _is_clean(wt):
         out = record.check_output_path(ctx.flow, "format", _tree(wt))
         run = checks.run(cmd, wt, "format", ctx.cfg.check_timeout_secs, out)
         ctx.flow.event("format", ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                        duration_secs=round(run.duration_secs, 1))
     return gitops.commit_all(wt, message, paths, hooks=ctx.cfg.commit_hooks)
+
+
+_LISTED_FILES = 20
+
+
+def files_summary(files: Sequence[str]) -> str:
+    more = len(files) - _LISTED_FILES
+    return ", ".join(files[:_LISTED_FILES]) + (" and %d more" % more if more > 0 else "")
+
+
+def dirty_stop(files: Sequence[str]) -> FlowStop:
+    """The question "should I commit this?" as a stop. Nothing is changed or discarded."""
+    return FlowStop("human", "the worktree has uncommitted changes; should they be committed? Files: %s"
+                    % files_summary(files), tried=["stopped before touching them"], resumable=True)
+
+
+def require_clean(wt: Path) -> None:
+    """
+    Stop when the worktree is dirty. Called before anything that could revert or reset files (a writing
+    model call, a base merge), so work that was dirty beforehand is never discarded.
+    """
+    files = gitops.changed_files(wt)
+    if files:
+        raise dirty_stop(files)
+
+
+def _salvage(ctx: Ctx, allowed: Sequence[str], protected: Sequence[str], message: str) -> None:
+    """
+    A stop is about to leave write_call. The tree was clean when it started, so what is dirty now is the
+    driver's own: drop what is out of bounds and commit the rest. Never replaces the stop in flight.
+    """
+    try:
+        violations = path_violations(gitops.changed_files(ctx.worktree), allowed, protected)
+        if violations:
+            gitops.revert_paths(ctx.worktree, violations)
+        commit(ctx, message + " (partial)")
+    except (gitops.GitError, OSError) as exc:
+        ctx.flow.event("error", stage="salvage", reason=str(exc)[:300])
 
 
 def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
@@ -621,6 +663,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
     satisfies it, so such a unit always uses its continuations or the escalation.
     """
     wt = ctx.worktree
+    require_clean(wt)  # before the call: afterwards every dirty path is the model's, so reverting is safe
     current = spec
     reverted: List[str] = []
     protected_used = False
@@ -637,6 +680,9 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
             result = exc.result
             shortfall = True
             turn_cap = True
+        except FlowStop:
+            _salvage(ctx, allowed, protected, message)
+            raise
         else:
             if isinstance(result.output, dict) and result.output.get("status") == "partial":
                 shortfall = True
@@ -647,6 +693,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
         if violations:
             gitops.revert_paths(wt, violations)
             if protected_used:
+                commit(ctx, message + " (partial)")
                 raise _stop(ctx, "protected", "changed protected or out-of-unit paths twice: %s"
                             % ", ".join(violations), evidence,
                             ["reverted %s and retried once with the rule restated" % ", ".join(reverted)])
@@ -1126,6 +1173,7 @@ def sync_base(ctx: Ctx) -> bool:
     base_ref = "origin/" + ctx.cfg.base
     if not gitops.is_behind(wt, base_ref):
         return False
+    require_clean(wt)  # undoing a failed merge resets the tree
     pre = gitops.head_sha(wt)
     clean, conflicted = gitops.merge_in(wt, base_ref)
     if clean:

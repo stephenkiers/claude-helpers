@@ -136,6 +136,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("target", nargs="+", help="ISSUE, or REPO ISSUE")
     p.add_argument("--repo-root", default=".")
     p.add_argument("--detach", action="store_true")
+    p.add_argument("--release", action="store_true",
+                   help="let the implement fixer edit the spec files it is blocked on, for one attempt")
+    p.add_argument("--path", dest="paths", action="append", default=[], metavar="P",
+                   help="with --release: a spec file to release (repeatable; default: the blocked files)")
+    p.add_argument("--commit", action="store_true",
+                   help="commit the uncommitted changes in the worktree, then resume. At the merge stage this "
+                        "re-ships the commit, and the merge gate asks again")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
@@ -221,6 +228,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("event", choices=("resume", "answered", "merge_decision"))
     p.add_argument("--decision", default="")
     p.add_argument("--notes", default="")
+    p.add_argument("--release", action="store_true")
+    p.add_argument("--path", dest="paths", action="append", default=[])
+    p.add_argument("--commit", action="store_true")
     return parser
 
 
@@ -292,6 +302,10 @@ def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engin
             extra = [event.kind]
             if event.kind == "merge_decision":
                 extra += ["--decision", event.decision, "--notes", event.notes]
+            if event.kind == "resume" and event.release:
+                extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
+            if event.kind == "resume" and event.commit:
+                extra += ["--commit"]
             return _detach(flow, extra)
         return _run(flow, event, stages, build_ctx)
 
@@ -509,9 +523,26 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
         raise CliError("resume takes ISSUE or REPO ISSUE")
     if not raw.isdigit():
         raise CliError("%r is not an issue number" % raw)
+    release = bool(getattr(args, "release", False))
+    paths = tuple(str(p) for p in (getattr(args, "paths", None) or []))
+    if paths and not release:
+        raise CliError("--path needs --release")
     flow = _find(args, int(raw))
+    event = Event("resume", release=release, release_paths=paths,
+                  commit=bool(getattr(args, "commit", False)))
+    # The refusal check runs before the kick: a refused resume must not wake the fleet.
+    refusal, notice = engine.resume_refusal(flow, event, build_ctx)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        # D6: Journal the refusal so the caller sees it in the detached child
+        try:
+            record.journal(flow, f"Resume refused: {refusal}")
+        except (OSError, KeyError, AttributeError):
+            pass  # flow may not be accessible yet
+        return 1
+    # D7: The notice is printed inside _run via engine._run_flow, so don't print it again here
     _kick(flow, force=True)  # before an in-process run: its fleet should watch for what this unblocks
-    return _drive(flow, Event("resume"), args.detach, stages, build_ctx)
+    return _drive(flow, event, args.detach, stages, build_ctx)
 
 
 def _scope_repo(args: Any) -> Optional[str]:
@@ -872,6 +903,8 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         raise CliError("no flow for issue %d in %s" % (args.issue, args.repo))
     if args.event == "merge_decision":
         event = Event("merge_decision", decision=args.decision, notes=args.notes)
+    elif args.event == "resume":
+        event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:
         event = Event(args.event)
     with _flow_priority(flow):
@@ -931,7 +964,7 @@ def main(argv: Optional[List[str]] = None,
         raise CliError("unknown command %r" % cmd)
     except SystemExit as exc:  # --help
         return int(exc.code or 0) if isinstance(exc.code, int) else 0
-    except (CliError, engine.FlowGone) as exc:
+    except (CliError, engine.FlowGone, engine.ResumeRefused) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except (FlowBusy, ConfigError, ProviderError, FileExistsError, GitError, ValueError, RuntimeError) as exc:

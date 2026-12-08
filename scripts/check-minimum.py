@@ -18,8 +18,17 @@ Selector naming convention (how a changed file finds its tests):
 - A Markdown file under docs/, commands/ or prompts/ (or a root *.md) selects every tests/test_*.py that
   names it by path or file name, plus the suites that glob commands/ or prompts/. A doc no test names selects nothing
   (the lint and typecheck gates still run), so a docs-only change never falls back to the full suite.
-- Anything else (helpers and fixtures under tests/, non-Python files, unknown scripts) is unmapped,
-  which runs the full suite.
+- Any other file under docs/, prompts/ or tower-web/, and the gate configs mypy.ini and ruff.toml, select
+  every tests/test_*.py that names them by path or file name, and nothing else. Their other consumers are
+  gates that always run here: lint and typecheck, and `just web-check` (run by `just check-minimum` when
+  tower-web/ changed).
+- Any other non-Python file (install.sh, a scripts/*.sh) selects the tests that name it by full path. When
+  no test names it, it is unmapped.
+- Anything else (helpers and fixtures under tests/, tests/run_all.py, unknown scripts) is unmapped, which
+  runs the full suite.
+
+Selected suites run through tests/run_all.py, so they run in parallel under the same temporary HOME and
+check-queue isolation as the full suite (a suite run directly would write into the real ~/.claude).
 
 Imports the same canonical_changed_files, resolve_check_base functions as validate().
 Reads CHECK_BASE and CHECK_CHANGED_FILES (exported by validate) when set. CHECK_BASE must be a hex
@@ -172,6 +181,22 @@ _GLOB_DOC_SUITES = ("test_implement_ledger.py", "test_flow_receipt_marker_contra
 _COMMAND_DOC_SUITES = ("test_command_doc_shell_conventions.py", "test_flow_ask_sites.py")
 
 
+# Paths whose only consumers besides the tests that name them are gates that always run (lint, typecheck,
+# web-check), so a path no test names selects nothing rather than falling back to the full suite.
+_NAMED_ONLY_PREFIXES = ("docs/", "prompts/", "tower-web/")
+_NAMED_ONLY_FILES = ("mypy.ini", "ruff.toml")
+
+
+def _is_named_only(file_path: str) -> bool:
+    return file_path.startswith(_NAMED_ONLY_PREFIXES) or file_path in _NAMED_ONLY_FILES
+
+
+def _naming_tests(file_path: str, test_texts: Dict[str, str], by_name: bool) -> Set[str]:
+    """Tests that name file_path by full path, or (when by_name) by file name as a whole token."""
+    name_re = re.compile(r"(?<![\w/.-])" + re.escape(Path(file_path).name) + r"(?![\w-])")
+    return {n for n, text in test_texts.items() if file_path in text or (by_name and name_re.search(text))}
+
+
 def _is_doc(file_path: str) -> bool:
     """A Markdown file whose consumers are tests that name it and the suites that glob commands/ or prompts/."""
     parts = file_path.split("/")
@@ -217,8 +242,7 @@ def map_files_to_tests(files: list) -> tuple:
         elif _is_doc(file_path):
             # Tests that name the doc by full path or by file name as a whole token (a path built from parts is
             # not detected), plus the suites that glob the doc's directory.
-            name_re = re.compile(r"(?<![\w/.-])" + re.escape(Path(file_path).name) + r"(?![\w-])")
-            test_files.update(n for n, text in test_texts.items() if file_path in text or name_re.search(text))
+            test_files.update(_naming_tests(file_path, test_texts, by_name=True))
             if file_path.startswith(("commands/", "prompts/")):
                 test_files.update(n for n in _GLOB_DOC_SUITES if n in test_texts)
             if file_path.startswith("commands/"):
@@ -233,6 +257,15 @@ def map_files_to_tests(files: list) -> tuple:
                 test_files.add(test_name)
             else:
                 # A helper, runner or fixture under tests/ can affect any suite
+                unmapped.append(file_path)
+        elif _is_named_only(file_path):
+            test_files.update(_naming_tests(file_path, test_texts, by_name=True))
+        elif not file_path.endswith(".py") and (REPO_ROOT / file_path).is_file():
+            # A shell script or other tool file: the tests that name it by full path exercise it.
+            named = _naming_tests(file_path, test_texts, by_name=False)
+            if named:
+                test_files.update(named)
+            else:
                 unmapped.append(file_path)
         else:
             unmapped.append(file_path)
@@ -283,6 +316,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--dry-run", action="store_true",
                         help="print the selected plan as JSON and exit without running any gate")
     args = parser.parse_args(argv)
+    # Line-buffer so the [minimum] lines land in order with the gates' output, not after it in a log.
+    try:
+        getattr(sys.stdout, "reconfigure")(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
 
     check_base, changed_files = get_check_base_and_files()
     plan = build_plan(check_base, changed_files)
@@ -322,16 +360,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     print(f"[minimum] Running {len(test_modules)} test modules: {', '.join(test_modules)}")
-    # Each suite is a standalone script (repo convention; pytest is not a dependency)
-    rc = 0
-    for m in test_modules:
-        print(f"[minimum] Running: python3 tests/{m}")
-        result = _run(["python3", f"tests/{m}"])
-        if result.returncode != 0:
-            rc = result.returncode
-            break
-    return rc
-
+    # Through run_all.py: parallel, each suite under its own temp HOME with the check queue off.
+    print("[minimum] Running: python3 tests/run_all.py " + " ".join(test_modules))
+    result = _run(["python3", "tests/run_all.py", *test_modules])
+    return result.returncode
 
 if __name__ == "__main__":
     sys.exit(main())

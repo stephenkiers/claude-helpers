@@ -325,6 +325,35 @@ in `<git-common-dir>/merge-queue/tickets/`, and the lock file is `merge.lock` be
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
 
+A stop on `other_file` (the implement fixer is blocked on a file it may not edit) shows the blocked spec
+files, the worktree and, when recorded, the check log. Its `resume` is refused while nothing has changed
+since the stop (same HEAD and same working tree, including untracked files), with:
+
+    resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). Edit the blocked file(s) in <worktree>, or resume with --release to let the fixer edit: <files>
+
+Either edit the blocked file yourself and resume, or release the files for one attempt:
+
+    resume <repo> <issue> --release [--path=<file>]...
+
+`--release` releases the stop's blocked spec files (or only the `--path` files you name, each of which must be
+one of those). `--release` is refused unless the flow is stopped at the implement stage with an `other_file`
+block. It is also refused for a `protected_paths` file in `flow.yaml`, for a path outside the flow's spec
+files or the stop's blocked files, for an absolute or `..` path, and for any stop other than `other_file`. The
+release lasts that one stage attempt and is cleared when it ends. `--path` needs `--release`.
+
+When the fixer's own block names only spec files (none in `protected_paths`, no source files), the driver does
+not stop: it parks a card `blocked-spec-files` with the options `release` (recommended: the fixer may edit
+those files for one attempt), `fixed` (you edited them; refused as a stop if nothing changed) and `stop`
+(raise the stop above). A protected file, a source file or a mix still stops as before.
+
+A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
+`note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.
+
+The worktree is never left dirty between steps. If it has uncommitted changes (a hand fix, say), `resume` is
+refused and lists the files; `resume <repo> <issue> --commit` commits them and resumes (Tower: **Commit and
+resume**). A dirty tree found before a stage or a writing call, for example after a card is answered, stops
+the flow with the same question. Nothing that was dirty beforehand is reverted.
+
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
 and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.

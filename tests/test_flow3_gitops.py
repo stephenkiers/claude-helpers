@@ -181,4 +181,33 @@ TABLE = [
 for path, pats, want in TABLE:
     h.test_result("match_any %r %r" % (path, pats), gitops.match_any(path, pats) == want)
 
+# -- #716: worktree fingerprint without object-store writes (spec-blind round 2) ---------------------
+_fp_clone716, _ = make_repo("fp716", {"a.txt": "one\n"})
+_fp0716 = gitops.worktree_fingerprint(_fp_clone716)
+h.test_result("716-4 the fingerprint is the same twice on an unchanged worktree",
+              gitops.worktree_fingerprint(_fp_clone716) == _fp0716)
+(_fp_clone716 / "a.txt").write_text("two\n")
+_fp1716 = gitops.worktree_fingerprint(_fp_clone716)
+h.test_result("716-4 the fingerprint changes after an uncommitted edit to a tracked file", _fp1716 != _fp0716)
+(_fp_clone716 / "new.txt").write_text("new\n")
+_fp2716 = gitops.worktree_fingerprint(_fp_clone716)
+h.test_result("716-4 the fingerprint changes after a new untracked file", _fp2716 != _fp1716)
+sh(["git", "add", "-A"], _fp_clone716)
+sh(["git", "commit", "-q", "-m", "next"], _fp_clone716)
+_fp3716 = gitops.worktree_fingerprint(_fp_clone716)
+h.test_result("716-4 the fingerprint changes after a commit", _fp3716 != _fp2716)
+
+
+def _object_count716(clone):
+    return sum(1 for p in (clone / ".git" / "objects").rglob("*") if p.is_file())
+
+
+(_fp_clone716 / "loose.txt").write_text("untracked\n")
+_before716 = _object_count716(_fp_clone716)
+gitops.worktree_fingerprint(_fp_clone716)
+_after716 = _object_count716(_fp_clone716)
+h.test_result("716-5 worktree_fingerprint writes no objects with an untracked file present",
+              _after716 == _before716, "before=%d after=%d" % (_before716, _after716))
+
+
 h.summarize_and_exit()

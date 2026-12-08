@@ -167,8 +167,13 @@ class _Stage:
         self.p = p
 
     def save(self) -> None:
-        # The release is written by work.set_released, not kept in self.p, so it is carried over here.
-        self.ctx.flow.set_data(PROGRESS, {**self.p, "released": work.released_paths(self.ctx.flow)})
+        # The release is written by work.set_released, not kept in self.p, so it is carried over here from
+        # the stored record: the fix release and its owner, and any one-attempt resume release.
+        stored = self.ctx.flow.data(PROGRESS)
+        kept = {"released": list(stored.get("released") or []), "released_by": stored.get("released_by"),
+                "resume_released": stored.get("resume_released")}
+        kept = {k: v for k, v in kept.items() if v is not None}
+        self.ctx.flow.set_data(PROGRESS, {**self.p, **kept})
 
     def _release(self, paths: List[str]) -> None:
         """Set (or, with []), end the spec-test release. Written at once so protected_paths sees it."""

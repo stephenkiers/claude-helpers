@@ -57,7 +57,7 @@ export function TicketCard({
         item.status === "waiting_human" ? (
           <span
             data-testid={`need-${id}`}
-            className="rounded bg-amber-100 px-1 text-amber-800"
+            className={`rounded px-1 ${item.status === "stopped" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
           >
             {item.status === "stopped"
               ? "stopped"
