@@ -154,7 +154,7 @@ def clear_stop(flow: FlowDir) -> None:
 
 
 REFUSAL_PREFIX = "resume refused"
-STALE_NOTE ="the branch has new commits since this stop, so the evidence may describe an earlier state"
+STALE_NOTE = "the branch has new commits since this stop, so the evidence may describe an earlier state"
 
 
 def parse_ts(ts: Any) -> Optional[datetime]:
@@ -250,8 +250,9 @@ def stop_screen(flow: FlowDir) -> str:
     if worktree:
         extra += f"Worktree:  {worktree}\n"
     dirty = uncommitted(str(flow.get("worktree") or ""))
-    # An unfinished merge, rebase or conflict refuses every resume, so none of the resume lines below is offered then.
+    # An unfinished merge, rebase or conflict refuses every resume, so the resume command goes in the Git line instead.
     busy = git_in_progress(flow)
+    resume_cmd = str(stop.get("resume_command", "") or "")
     blocked = stop.get("blocked")
     if isinstance(blocked, dict):
         needs = str(blocked.get("needs") or "")
@@ -268,8 +269,13 @@ def stop_screen(flow: FlowDir) -> str:
                 commit_flag = " --commit" if dirty else ""
                 extra += f"Release:   {stop.get('resume_command', '')} --release{commit_flag}\n"
     if busy:
-        extra += f"Git:       not offered: {busy}. Finish or abort it first, then resume\n"
-    resume_cmd = str(stop.get("resume_command", "") or "")
+        # The command stays on screen as the last step, after the git state is put right.
+        if busy == "HEAD is detached" or busy.startswith("HEAD is on "):
+            branch = str(flow.get("branch") or "")
+            fix = f"Check out {branch}" if branch else "Check out the flow's branch"
+        else:
+            fix = "Finish or abort it"
+        extra += f"Git:       {busy}. {fix}, then run: {resume_cmd}\n"
     if dirty:
         protected = set(protected_dirty(flow, dirty))
         # The Commit line is left out under an unfinished git operation, so the header says only that the files are

@@ -212,13 +212,28 @@ _flow770b.set("worktree", str(_wt770))
 _flow770b.set("branch", "work")
 record.write_stop(_flow770b, make_stop("check", "lint is red", "fix", "rc770"))
 _clean770 = record.stop_screen(_flow770b)
-h.test_result("770 a clean detached HEAD shows the Git line and no Resume line",
-              "Git:       not offered" in _clean770 and "Resume:" not in _clean770, _clean770)
+h.test_result("770 a clean detached HEAD says to check out the branch, then gives the resume command",
+              "Git:       HEAD is detached. Check out work, then run: rc770" in _clean770
+              and "Resume:" not in _clean770, _clean770)
 (_wt770 / "new.txt").write_text("x")
 _dirty770 = record.stop_screen(_flow770b)
 h.test_result("770 a dirty detached HEAD lists the files without asking to commit them",
               "Uncommitted:\n" in _dirty770 and "commit these?" not in _dirty770 and "Commit:" not in _dirty770
-              and "Resume:" not in _dirty770, _dirty770)
+              and "Resume:" not in _dirty770 and "Check out work, then run: rc770" in _dirty770, _dirty770)
+_git770(_wt770, "checkout", "-q", "-b", "elsewhere")
+_flow770c = FlowDir.create("proj770c", 2, "Wrong branch", _wt770)
+_flow770c.set("worktree", str(_wt770))
+_flow770c.set("branch", "work")
+record.write_stop(_flow770c, make_stop("check", "lint is red", "fix", "rc770c"))
+_wrong770 = record.stop_screen(_flow770c)
+h.test_result("770 a wrong branch says to check out the flow's branch, then gives the resume command",
+              "Git:       HEAD is on elsewhere, not on work. Check out work, then run: rc770c" in _wrong770
+              and "Resume:" not in _wrong770, _wrong770)
+(_wt770 / ".git" / "MERGE_HEAD").write_text("0" * 40 + "\n")
+_merge770 = record.stop_screen(_flow770c)
+h.test_result("770 an unfinished merge says to finish or abort it, then gives the resume command",
+              "Git:       a merge is in progress. Finish or abort it, then run: rc770c" in _merge770
+              and "Resume:" not in _merge770, _merge770)
 
 
 h.summarize_and_exit()
