@@ -88,6 +88,15 @@ If this session restarts: read this file first, then continue from the first uni
     edited without the edit judge. Implement drops protected paths from unit file lists and from
     `existing_test_edits`. Found by the first real run: the plan put new tests in the existing test
     file and the implementer was told both to edit it and never to edit it.
+    Amendment (#709): the protected paths dropped from a unit are split. A spec test already written by the
+    spec_tests stage is not the human's to change: a unit left with only such files is marked done and
+    journaled "satisfied by the spec tests", with no stop. A unit left with no files after dropping the
+    driver config, the principles file or a repo protected path (all matched ignoring case) stops, in dependency
+    order, and the stop records the unit in `handed_to_human`. The human makes the change by hand, commits it in
+    the worktree and runs `resume`; only a commit that changes those files marks the unit handled. Units already
+    in `done_units` are only filtered. Each dropped (unit, file) pair is journaled once. When no unit is left to
+    run, the spec tests are still measured and a red goes to the judge; a fixer is never started with an empty
+    allow-list, and the flow stops instead.
 24. **A finding in a protected file is left open, not sent to a fixer.** The fix stage strips protected
     paths from each finding's files; a finding with nothing left is recorded as blocked and shown open
     at the merge gate. Found by a real fleet run: the fix unit listed a spec test as both allowed and
@@ -617,6 +626,18 @@ If this session restarts: read this file first, then continue from the first uni
     - The stance fingerprint now normalises whitespace and case in each consequence, so stances saved before this
       change are re-asked once; a re-ask caused only by a changed consequence is journaled.
     Cross-references: 48, 58, 61, 62.
+    *Amendment (2026-12-06, #709; from the human)*: resolves D7. The in-repo fallback is clamped in
+    `repoconfig.load` (option 1, chosen over a base-ref comparison, a doctor failure, and a base-ref read). When
+    `config_source(repo_root)` is `in_repo`, trust-widening keys are reset to safe values and the ignored ones are
+    recorded. The fallback is read from `repo_root` (context.py:39), not the ticket worktree, so the real paths
+    are a foreign branch checked out at `repo_root` and a merged ticket carrying its own `flow.yaml` edit. The second is
+    closed at its source by always protecting `.claude/flow.yaml` (`work.protected_paths`). The loud WARNs are in
+    `doctor` and at run start (`run` and `fleet start`), per the human's direction. Key table (TRUST_WIDENING):
+    `questions.trust` → low; `questions.epic_answers` apply → suggest; `questions.confirm_plan` → true;
+    `questions.consensus` → show; `comments.trust_org_members` → false; `budget.soft_usd` and `budget.hard_usd`
+    capped at the defaults. Still open, filed as follow-ups: command keys and `protected_paths` still read from
+    the in-repo file (#729); the doctor re-check on resume (#741); config audit in the flow record (#734); and the
+    RepoConfig consensus invariant (#738).
 
 65. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
     audits found one pattern: experts raised the right things and the plan buried them (questions settled
