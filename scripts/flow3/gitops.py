@@ -308,11 +308,23 @@ def push(cwd: Path, branch: str) -> None:
 
 
 def revert_paths(cwd: Path, paths: List[str]) -> None:
-    """Restore tracked paths to HEAD and delete untracked files among them."""
+    """
+    Restore tracked paths to HEAD and delete untracked files among them. A path that is only in the index (a file
+    staged by hand, or the new side of a staged rename) has no HEAD version to restore: it is taken out of the index
+    and then removed from the worktree. Raises GitError when any of the paths still has a change afterwards, so a
+    caller never takes a partial revert for a full one.
+    """
+    if not paths:
+        return
     for path in paths:
-        if git(["ls-files", "--", path], cwd):
+        if git(["ls-tree", "--name-only", "HEAD", "--", path], cwd):
             git(["checkout", "HEAD", "--", path], cwd)
+        elif git(["ls-files", "--", path], cwd):
+            git(["rm", "-q", "-f", "--cached", "--", path], cwd)
         git(["clean", "-fdq", "--", path], cwd)
+    left = git(["status", "--porcelain", "--untracked-files=all", "--"] + list(paths), cwd)
+    if left:
+        raise GitError("the revert left changes: %s" % ", ".join(left.splitlines()[:5]))
 
 
 def match_any(path: str, patterns: Sequence[str]) -> bool:

@@ -393,19 +393,16 @@ def _merge_run_start(flow: FlowDir) -> Tuple[str, str]:
 
 def _note_merge_head(flow: FlowDir, start: str, reference: str) -> None:
     """Record the head a merge-stage run leaves the branch at, but only when the run began on the commit the merge
-    gate judged (`reference`), the run took the merge line (`held`, set by mergegate once it holds the line: the
-    stage makes no commit before then, so a commit made while it waited is not the stage's), and HEAD was not
-    found moved off the reference (`moved`). Any other run records nothing, so on resume HEAD still differs from
-    the reference and the flow goes back through ship. Stored with the ship head it was made after, so a later
-    ship supersedes it. Never raises: this runs in a `finally`, and an I/O error here must not replace the
-    stage's returned event."""
+    gate judged (`reference`) and the branch still sits on the commit the merge gate pushed (`judged`, set by
+    mergegate just before the push). A commit made by hand after that push is not the merge stage's and is not
+    recorded, so on resume HEAD differs from the record and the flow goes back through ship. Any other run records
+    nothing, for the same reason. Stored with the ship head it was made after, so a later ship supersedes it.
+    Never raises: this runs in a `finally`, and an I/O error here must not replace the stage's returned event."""
     try:
-        run_state = flow.data("merge_run") or {}
-        held = bool(run_state.get("held"))
-        moved = bool(run_state.get("moved"))
-        if reference and start == reference and held and not moved:
+        judged = str((flow.data("merge_run") or {}).get("judged") or "")
+        if reference and start == reference and judged:
             head = _head_or_empty(flow)
-            if head:
+            if head and head == judged:
                 shipped = str((flow.data("ship") or {}).get("head") or "")
                 flow.set_data("merge", {**flow.data("merge"), "head": head, "ship_head": shipped})
         flow.set_data("merge_run", {})

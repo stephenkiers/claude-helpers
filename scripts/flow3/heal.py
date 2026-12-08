@@ -798,13 +798,22 @@ def _save_discarded(ctx: Ctx, files: List[str]) -> str:
     """
     dest = ctx.flow.path / "driver-changes" / ("%d" % time.time_ns())
     dest.mkdir(parents=True, exist_ok=False)
-    tracked = gitops.git(["ls-files", "--"] + files, ctx.worktree).splitlines()
+    # Tracked means in the index or in HEAD: a renamed or staged-only path is in one of them, and a deleted one in HEAD.
+    in_index = set(gitops.git(["ls-files", "--"] + files, ctx.worktree).splitlines())
+    in_head = set(gitops.git(["ls-tree", "-r", "--name-only", "HEAD", "--"] + files, ctx.worktree).splitlines())
+    tracked = [f for f in files if f in in_index or f in in_head]
     if tracked:
-        proc = subprocess.run(["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"] + tracked,
+        # Prefixes and colour are fixed here, so a user's diff.noprefix or color.diff setting cannot make the patch
+        # unreadable by `git apply`.
+        proc = subprocess.run(["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color",
+                               "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--"] + tracked,
                               cwd=str(ctx.worktree), stdin=subprocess.DEVNULL, capture_output=True)
         if proc.returncode != 0:
             raise gitops.GitError("git diff HEAD failed: %s" % proc.stderr.decode("utf-8", "replace").strip())
-        (dest / "tracked.patch").write_bytes(proc.stdout)
+        patch = dest / "tracked.patch"
+        patch.write_bytes(proc.stdout)
+        # Parses the saved patch without applying it: a copy that git cannot read is refused before any revert.
+        gitops.git(["apply", "--numstat", str(patch)], ctx.worktree)
     for rel in files:
         if rel in tracked:
             continue
@@ -836,25 +845,31 @@ def _manifest_state(ctx: Ctx, paths: List[str]) -> Dict[str, Tuple[str, Optional
     return state
 
 
-def _record_driver_install(ctx: Ctx, before: Dict[str, Tuple[str, Optional[str]]]) -> None:
+def _record_driver_install(ctx: Ctx, before: Dict[str, Tuple[str, Optional[str]]], sha: str) -> None:
     """
-    F19: remember the blob each manifest or lockfile the driver's install committed has at HEAD, so a later check
-    of manifest changes can tell the driver's own commit from a real dependency change.
+    F19: remember the blob each manifest or lockfile the driver's install committed has at HEAD, and the driver's
+    commit `sha`, so a later check of manifest changes can tell the driver's own commit from a real dependency
+    change. A record counts only while the driver's commit is still the last one to touch the file (see
+    `_manifests_changed`), so a branch commit that happens to hold the same blob is not taken for the driver's.
 
     A path is recorded only when the file held the base's blob, or the blob already recorded for it, before the
     install. Otherwise the file already carried a branch change, and any old record for it is dropped, so the
     branch's own change still counts as a manifest change.
     """
-    known = dict((ctx.flow.data("driver_install").get("paths") or {}))
+    data = ctx.flow.data("driver_install") or {}
+    known = dict(data.get("paths") or {})
+    commits = dict(data.get("commits") or {})
     for rel, (pre, base) in before.items():
         prior = known.get(rel)
         if pre == base or (prior and pre == prior):
             blob = _blob_at(ctx.worktree, "HEAD", rel)
             if blob:
                 known[rel] = blob
+                commits[rel] = sha
                 continue
         known.pop(rel, None)
-    ctx.flow.set_data("driver_install", {"paths": known})
+        commits.pop(rel, None)
+    ctx.flow.set_data("driver_install", {"paths": known, "commits": commits})
 
 
 class Settled(NamedTuple):
@@ -905,7 +920,7 @@ def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> Settled:
                 before = _manifest_state(ctx, keep_paths)
                 sha = commit(ctx, "Driver: the %s command changed files; kept by the driver" % source, keep_paths)
                 if sha:
-                    _record_driver_install(ctx, before)
+                    _record_driver_install(ctx, before, sha)
         except (gitops.GitError, OSError) as exc:
             ctx.flow.event("error", stage="driver-changes", reason=str(exc)[:300])
             return Settled(files, "", False, str(exc)[:300])
@@ -1234,12 +1249,18 @@ def _manifests_changed(ctx: Ctx) -> bool:
     try:
         gitops.fetch(ctx.worktree)
         out = gitops.git(["diff", "--name-only", "origin/" + ctx.cfg.base + "...HEAD"], ctx.worktree)
-        known = ctx.flow.data("driver_install").get("paths") or {}
+        data = ctx.flow.data("driver_install") or {}
+        known = data.get("paths") or {}
+        commits = data.get("commits") or {}
         for rel in out.splitlines():
             if not rel or not _is_manifest(rel):
                 continue
             blob = gitops.git(["rev-parse", "--verify", "-q", "HEAD:" + rel], ctx.worktree, check=False)
-            if known.get(rel) and known.get(rel) == blob:
+            driver_sha = commits.get(rel) or ""
+            # The driver's record holds only while its own commit is still the last to touch the file: a later
+            # commit on the branch that restores the same blob is the branch's own change.
+            last = gitops.git(["log", "-1", "--format=%H", "HEAD", "--", rel], ctx.worktree, check=False)
+            if driver_sha and known.get(rel) and known.get(rel) == blob and last == driver_sha:
                 continue
             return True
     except (gitops.GitError, OSError):
