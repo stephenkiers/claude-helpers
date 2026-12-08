@@ -1079,6 +1079,95 @@ h.test_result("round 3: run_once with confirm_red on re-runs a red once", ro_run
               "runs=%d" % ro2.runs())
 
 
+# -- driver-owned command changes: check reverts with a saved copy, install commits, F19 ----------
+# A check that writes a tracked and an untracked file: both are reverted and a copy of each is saved.
+cw = Box("check-writes")
+cw_run = heal._run_check(cw.ctx, "fast", "echo changed >> README.md && echo new > newfile.txt && exit 1")
+cw_saved = cw.heals("driver-changes")[-1]["saved"] if cw.heals("driver-changes") else ""
+h.test_result("check changes: a tracked and an untracked file written by a check are both reverted",
+              gitops.changed_files(cw.clone) == [] and (cw.clone / "README.md").read_text() == "hi\n"
+              and not (cw.clone / "newfile.txt").exists(), repr(gitops.changed_files(cw.clone)))
+h.test_result("check changes: the reverted tracked change and the untracked copy are saved",
+              bool(cw_saved) and "changed" in (Path(cw_saved) / "tracked.patch").read_text()
+              and (Path(cw_saved) / "untracked" / "newfile.txt").read_text() == "new\n", repr(cw_saved))
+
+# A check that passes only with edits it made is not a pass: no tree is recorded for it.
+ac = Box("autofix-check")
+ac_run = heal._run_check(ac.ctx, "fast", "echo fixed >> README.md && exit 0")
+h.test_result("autofix: a check that passes only by changing files is not a pass",
+              not ac_run.ok and ac_run.tree == "" and gitops.changed_files(ac.clone) == []
+              and "passed only by changing files" in Path(ac_run.output_path).read_text(), repr(ac_run))
+
+# A tree that was dirty before the check is left alone, and nothing is saved or reverted.
+dt = Box("dirty-before")
+(dt.clone / "README.md").write_text("human edit\n")
+heal._run_check(dt.ctx, "fast", "echo x > check-made.txt; exit 1")
+h.test_result("a tree dirty before a check is left untouched",
+              (dt.clone / "README.md").read_text() == "human edit\n" and (dt.clone / "check-made.txt").exists()
+              and dt.heals("driver-changes") == [])
+
+# An install that rewrites a tracked file is committed as the driver's change, and the tree is left clean.
+iw = Box("install-rewrites", install=True, files={"poetry.lock": "v1\n"})
+(iw.ctl / "install.sh").write_text('echo ran >> "%s/install.log"\necho v2 > poetry.lock\n' % iw.ctl)
+iw_head = iw.head()
+iw_run = heal.install(iw.ctx, [])
+h.test_result("install: a tracked file the install rewrites is committed as the driver's change",
+              iw_run.ok and iw.head() != iw_head and iw.log_subjects()[0].startswith(
+                  "Driver: the install command changed files") and gitops.changed_files(iw.clone) == [])
+
+# A failed install that writes a tracked file does not move HEAD and leaves the file for the stop to name.
+fi = Box("install-fails", install=True, files={"poetry.lock": "v1\n"})
+(fi.ctl / "install.sh").write_text('echo half > poetry.lock\nexit 3\n')
+fi_head = fi.head()
+fi_run = heal.install(fi.ctx, [])
+h.test_result("install: a failed install's half-written file is not committed",
+              not fi_run.ok and fi.head() == fi_head and gitops.changed_files(fi.clone) == ["poetry.lock"])
+
+# Salvage: when the revert fails, nothing is committed and the tree stays dirty.
+sv = Box("salvage-fails")
+(sv.clone / "locked.txt").write_text("out of bounds\n")
+sv_head = sv.head()
+_real_revert = gitops.revert_paths
+
+
+def _revert_boom(cwd: Path, paths: List[str]) -> None:
+    raise gitops.GitError("index.lock is held")
+
+
+gitops.revert_paths = _revert_boom  # type: ignore[assignment]
+try:
+    heal._salvage(sv.ctx, ["src/"], [], "unit sv")
+finally:
+    gitops.revert_paths = _real_revert  # type: ignore[assignment]
+h.test_result("salvage: when the revert fails, HEAD does not move and the out-of-bounds file stays dirty",
+              sv.head() == sv_head and "locked.txt" in gitops.changed_files(sv.clone))
+
+# A rejected partial commit: the stop says the work is left uncommitted, and the stop in flight is kept.
+rb = Box("partial-hook")
+reject_hook(rb)
+rb.script([{"write_files": {"src/a.py": "x\n"}, "output": blocked("human", "a decision", "needs one")}])
+rb_stop = None
+try:
+    heal.write_call(rb.ctx, work_spec(rb), ["src/"], [], "unit rb")
+except FlowStop as exc:
+    rb_stop = exc
+h.test_result("partial commit: a rejected commit keeps the blocked stop and says the work is uncommitted",
+              rb_stop is not None and rb_stop.cls == "human"
+              and any("the commit failed; the work is left uncommitted" in t for t in rb_stop.tried),
+              repr(rb_stop and rb_stop.tried))
+
+# F19: an install that rewrites a lockfile and is committed by the driver does not count as a manifest change,
+# so a later blocked fixer's environment need still runs the install.
+f19 = Box("f19-driver-install", install=True, files={"poetry.lock": "v1\n"})
+(f19.ctl / "install.sh").write_text('echo ran >> "%s/install.log"\necho v2 > poetry.lock\n' % f19.ctl)
+heal.install(f19.ctx, [])
+f19_blocked = heal.Blocked("environment", "a tool is missing", evidence=None, tried=[])
+f19_blocked.needs = "environment"
+f19_healed = heal._install_for_blocked_fixer(f19.ctx, f19_blocked, [], False)
+h.test_result("F19: a driver-committed lockfile does not stop the blocked fixer's install",
+              f19.installs() == 2 and f19_healed is not None, "installs=%d" % f19.installs())
+
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

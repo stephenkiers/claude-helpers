@@ -9,6 +9,7 @@ was already tried. No module but runner.py launches `claude`; everything here go
 import dataclasses
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -500,22 +501,31 @@ def require_clean(wt: Path) -> None:
         raise dirty_stop(files)
 
 
-def _keep_partial(ctx: Ctx, message: str) -> Optional[str]:
+def _keep_partial(ctx: Ctx, message: str) -> Tuple[Optional[str], bool]:
     """
-    Commit a stop's partial work. A failed commit (a hook rejects it, or git fails) is recorded and returns None,
-    so it never replaces the stop that is in flight; the tree then stays dirty and the stop says so.
+    Commit a stop's partial work. Returns (sha, failed): sha is None when there was nothing to commit, and
+    failed is True when the commit raised (a hook rejects it, or git fails). A failure is recorded and never
+    replaces the stop that is in flight; the tree then stays dirty and the stop says so.
     """
     try:
-        return commit(ctx, message + " (partial)")
+        return commit(ctx, message + " (partial)"), False
     except (gitops.GitError, OSError) as exc:
         ctx.flow.event("error", stage="salvage", reason=str(exc)[:300])
-        return None
+        return None, True
+
+
+def _kept_text(sha: Optional[str], failed: bool) -> str:
+    """What a stop's tried list says about its partial work."""
+    if failed:
+        return "the commit failed; the work is left uncommitted"
+    return "kept the partial work (%s)" % (sha or "nothing new to commit")
 
 
 def _salvage(ctx: Ctx, allowed: Sequence[str], protected: Sequence[str], message: str) -> None:
     """
     A stop is about to leave write_call. The tree was clean when it started, so what is dirty now is the
-    driver's own: drop what is out of bounds and commit the rest. Never replaces the stop in flight.
+    driver's own: drop what is out of bounds and commit the rest. Never replaces the stop in flight. When the
+    revert fails, out-of-bounds files may still be in the tree, so nothing is committed and the tree stays dirty.
     """
     try:
         violations = path_violations(gitops.changed_files(ctx.worktree), allowed, protected)
@@ -523,7 +533,8 @@ def _salvage(ctx: Ctx, allowed: Sequence[str], protected: Sequence[str], message
             gitops.revert_paths(ctx.worktree, violations)
     except (gitops.GitError, OSError) as exc:
         ctx.flow.event("error", stage="salvage", reason=str(exc)[:300])
-    _keep_partial(ctx, message)
+    else:
+        _keep_partial(ctx, message)
 
 
 def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
@@ -687,19 +698,20 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
 
         if isinstance(result.output, dict) and result.output.get("status") == "blocked" and not shortfall:
             # Not a shortfall: keep what it did inside its bounds and say what it needs. No retry.
-            sha = _keep_partial(ctx, message)
-            raise blocked_stop(ctx, spec.role, result.output, evidence,
-                               ["kept the work it did (%s)" % (sha or "nothing to commit")])
+            sha, failed = _keep_partial(ctx, message)
+            kept = ("the commit failed; the work is left uncommitted" if failed
+                    else "kept the work it did (%s)" % (sha or "nothing to commit"))
+            raise blocked_stop(ctx, spec.role, result.output, evidence, [kept])
 
         if turn_cap:
             # Order matters: commit first, so done_when (which reads HEAD) sees this attempt's partial work.
-            sha = _keep_partial(ctx, message)
+            sha, failed = _keep_partial(ctx, message)
             progress = _progressed(wt, before, gitops.head_sha(wt), allowed, protected)
             if done_when is not None and done_when():
                 _heal(ctx, "unit-shortfall", "every file present after the turn cap; returning for the stage to verify",
                       role=spec.role, committed=sha)
                 return result
-            kept = "kept the partial work (%s)" % (sha or "nothing new to commit")
+            kept = _kept_text(sha, failed)
             if progress and continuations < config.SHORTFALL_CONTINUATIONS:
                 continuations += 1
                 note = _continue_note(wt, allowed, start, result, rule_note)
@@ -727,8 +739,8 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
                               evidence, [kept, "retried once on a stronger model"], wt, allowed, start, result)
 
         if shortfall:
-            sha = _keep_partial(ctx, message)
-            kept = "kept the partial work (%s)" % (sha or "nothing new to commit")
+            sha, failed = _keep_partial(ctx, message)
+            kept = _kept_text(sha, failed)
             if escalated:
                 raise _unfinished(ctx, "the unit is still unfinished after a retry on %s" % result.model,
                                   evidence, [kept, "retried once on a stronger model"], wt, allowed, start, result)
@@ -774,28 +786,86 @@ def _was_clean(wt: Path) -> bool:
         return False
 
 
-def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> None:
+def _save_discarded(ctx: Ctx, files: List[str]) -> str:
+    """
+    Copy what a revert is about to discard into the flow directory, so it is recoverable: a patch of the tracked
+    changes against HEAD, and a copy of each untracked file. Returns the directory. Raises OSError or GitError;
+    the caller then reverts nothing.
+    """
+    dest = ctx.flow.path / "driver-changes" / ("%d" % time.time_ns())
+    dest.mkdir(parents=True, exist_ok=False)
+    tracked = gitops.git(["ls-files", "--"] + files, ctx.worktree).splitlines()
+    if tracked:
+        patch = gitops.git(["diff", "HEAD", "--"] + tracked, ctx.worktree)
+        (dest / "tracked.patch").write_text(patch + "\n", encoding="utf-8")
+    for rel in files:
+        if rel in tracked:
+            continue
+        target = dest / "untracked" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(str(ctx.worktree / rel), str(target), follow_symlinks=False)
+    return str(dest)
+
+
+def _record_driver_install(ctx: Ctx, paths: List[str]) -> None:
+    """
+    F19: remember the blob each manifest or lockfile the driver's install committed has at HEAD, so a later check
+    of manifest changes can tell the driver's own commit from a real dependency change.
+    """
+    known = dict((ctx.flow.data("driver_install").get("paths") or {}))
+    for rel in paths:
+        if _is_manifest(rel):
+            blob = gitops.git(["rev-parse", "--verify", "-q", "HEAD:" + rel], ctx.worktree, check=False)
+            if blob:
+                known[rel] = blob
+    ctx.flow.set_data("driver_install", {"paths": known})
+
+
+def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> Tuple[List[str], str]:
     """
     Called after a command the driver ran (the install, or a check), when the tree was clean before it. Whatever
     the command left changed is the driver's own, not the model's work, so it does not reach the fixer or the
-    stage as a dirty stop. An install keeps what it wrote (a rewritten lockfile the check needs), committed so
-    it is visible in history. A check reverts what it wrote: a check must not change the tree. A failure here is
-    recorded and leaves the tree dirty, so the dirty stop names the files.
+    stage as a dirty stop. An install keeps what it wrote: its tracked modifications that no protected path
+    covers are committed, so a rewritten lockfile is visible in history. Untracked files and protected paths stay
+    dirty for a person to judge. A check reverts what it wrote, after saving a copy: a check must not change the
+    tree. A revert keeps the copy under the flow directory.
+
+    Precondition: nobody else writes to the worktree between the caller's clean sample and the end of this call.
+    The caller samples it when the command starts, so a queue wait is not counted.
+
+    Returns (the changed names found, the directory the reverted changes were saved to or "").
+    A failure is recorded and leaves the tree dirty, so the dirty stop names the files.
     """
     wt = ctx.worktree
+    files: List[str] = []
+    left: List[str] = []
+    saved = ""
     try:
         files = gitops.changed_files(wt)
         if not files:
-            return
+            return [], ""
         if keep:
-            commit(ctx, "Driver: the %s command changed files; kept by the driver" % source)
+            from scripts.flow3.steps import work  # local: steps.work imports this module
+            guarded = work.guarded_paths(ctx)
+            tracked = set(gitops.git(["diff", "--name-only", "HEAD"], wt).splitlines())
+            keep_paths = [f for f in files if f in tracked and not gitops.match_any(f, guarded)]
+            left = [f for f in files if f not in keep_paths]
+            if keep_paths and commit(ctx, "Driver: the %s command changed files; kept by the driver" % source,
+                                     keep_paths):
+                _record_driver_install(ctx, keep_paths)
         else:
+            saved = _save_discarded(ctx, files)
             gitops.revert_paths(wt, files)
     except (gitops.GitError, OSError) as exc:
         ctx.flow.event("error", stage="driver-changes", reason=str(exc)[:300])
-        return
-    _heal(ctx, "driver-changes", "the %s command changed files; %s" % (source, "committed" if keep else "reverted"),
-          source=source, files=files[:_LISTED_FILES])
+        return files or ["(the tree could not be read)"], saved
+    if keep:
+        action = "committed the tracked changes; left %d for a person to judge" % len(left)
+    else:
+        action = "reverted them (saved at %s)" % saved
+    _heal(ctx, "driver-changes", "the %s command changed files; %s" % (source, action),
+          source=source, files=files[:_LISTED_FILES], left=left[:_LISTED_FILES], saved=saved)
+    return files, saved
 
 
 _NO_MODULE = re.compile(r"No module named ['\"]?([A-Za-z_][\w.]*)")
@@ -867,16 +937,33 @@ def _run_check(ctx: Ctx, mode: str, command: str,
                priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     wt = ctx.worktree
     out = record.check_output_path(ctx.flow, mode, _tree(wt))
-    clean = _was_clean(wt)
+    clean: List[bool] = [False]
 
     def waiting(position: int, limit: int) -> None:
         ctx.flow.event("check-wait", mode=mode, position=position, limit=limit)
 
-    run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting, priority=priority)
+    def started() -> None:
+        # Sampled once the check holds its turn, so edits made while it queued are not taken for the check's own.
+        clean[0] = _was_clean(wt)
+
+    run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting, priority=priority,
+                     on_start=started)
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                    tree=run.tree, output=run.output_path)
-    if clean:
-        _settle_driver_changes(ctx, "check", keep=False)
+    if not clean[0]:
+        return run
+    changed, saved = _settle_driver_changes(ctx, "check", keep=False)
+    if run.ok and changed:
+        # The check passed only with edits it made itself. Those are reverted, so this pass is of a tree nobody
+        # checked: it is not a pass, and no tree is recorded for it.
+        note = ("the check passed only by changing files: %s; those changes were reverted (saved at %s)"
+                % (", ".join(changed[:_LISTED_FILES]), saved or "nowhere, the revert failed"))
+        try:
+            with open(run.output_path, "a", encoding="utf-8") as fh:
+                fh.write("\n" + note + "\n")
+        except OSError:
+            pass
+        return dataclasses.replace(run, ok=False, tree="", trimmed=run.trimmed + "\n" + note + "\n")
     return run
 
 
@@ -1039,14 +1126,25 @@ def _manifests_changed(ctx: Ctx) -> bool:
     """
     F19: True when a dependency manifest or lockfile differs between the branch and its base.
 
+    A manifest the driver's own install committed (recorded in `driver_install`) does not count while HEAD still
+    holds the blob the driver wrote; a later change to it by anyone else does count.
+
     Fails closed: when the diff cannot be read, it reports True so no install runs unseen.
     """
     try:
         gitops.fetch(ctx.worktree)
         out = gitops.git(["diff", "--name-only", "origin/" + ctx.cfg.base + "...HEAD"], ctx.worktree)
+        known = ctx.flow.data("driver_install").get("paths") or {}
+        for rel in out.splitlines():
+            if not rel or not _is_manifest(rel):
+                continue
+            blob = gitops.git(["rev-parse", "--verify", "-q", "HEAD:" + rel], ctx.worktree, check=False)
+            if known.get(rel) and known.get(rel) == blob:
+                continue
+            return True
     except (gitops.GitError, OSError):
         return True
-    return any(_is_manifest(f) for f in out.splitlines() if f)
+    return False
 
 
 def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int], None]] = None,
@@ -1152,7 +1250,9 @@ def _install(ctx: Ctx, tried: List[str]) -> CheckRun:
     clean = _was_clean(wt)
     irun = checks.run(install, wt, "install", ctx.cfg.check_timeout_secs, ipath)
     tried.append("ran `%s` (exit %d)" % (install, irun.exit_code))
-    if clean:
+    # A failed or killed install may have left half-written files: they are not committed as the driver's
+    # change. They stay dirty, so the failure stop or the dirty stop names them.
+    if clean and irun.ok:
         _settle_driver_changes(ctx, "install", keep=True)
     checks.clear_reds(ctx.flow.path)
     return irun

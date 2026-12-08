@@ -200,23 +200,21 @@ def changed_files(cwd: Path) -> List[str]:
     return sorted(files)
 
 
+# Git's own in-progress markers, in its git dir. REBASE_HEAD is not listed: git can leave it behind after a
+# rebase has finished, so only the rebase-merge and rebase-apply directories show a rebase that is running.
 _OPERATION_STATE = (
     ("MERGE_HEAD", "a merge is in progress"),
     ("CHERRY_PICK_HEAD", "a cherry-pick is in progress"),
     ("REVERT_HEAD", "a revert is in progress"),
-    ("REBASE_HEAD", "a rebase is in progress"),
     ("rebase-merge", "a rebase is in progress"),
     ("rebase-apply", "a rebase is in progress"),
 )
 
 
-def _git_path_exists(cwd: Path, name: str) -> bool:
-    """True when git's own state file or directory `name` exists for this worktree (correct in linked worktrees)."""
-    rc, out, _err = _git_rc(["rev-parse", "--git-path", name], cwd)
-    if rc != 0 or not out.strip():
-        return False
-    path = Path(out.strip())
-    return (path if path.is_absolute() else cwd / path).exists()
+def _absolute_git_dir(cwd: Path) -> Optional[Path]:
+    """The git dir of this worktree (per worktree for a linked one), or None when git cannot say."""
+    rc, out, _err = _git_rc(["rev-parse", "--absolute-git-dir"], cwd)
+    return Path(out.strip()) if rc == 0 and out.strip() else None
 
 
 def in_progress(cwd: Path, branch: str = "") -> str:
@@ -226,8 +224,9 @@ def in_progress(cwd: Path, branch: str = "") -> str:
     any source, such as `git stash apply`), a detached HEAD, and HEAD on a branch other than `branch` when one
     is given. Read-only: it takes no optional lock.
     """
+    git_dir = _absolute_git_dir(cwd)
     for name, phrase in _OPERATION_STATE:
-        if _git_path_exists(cwd, name):
+        if git_dir is not None and (git_dir / name).exists():
             return phrase
     rc, out, _err = _git_rc(["--no-optional-locks", "diff", "--name-only", "--diff-filter=U"], cwd)
     if rc == 0 and out.strip():
