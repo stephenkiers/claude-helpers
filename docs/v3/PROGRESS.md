@@ -77,7 +77,7 @@ If this session restarts: read this file first, then continue from the first uni
     a test goes to the human as a risk question.
 19. **A file the edit judge does not rule on counts as weakening** (fail closed).
 20. **Ship appends `Closes #N`** to the PR body; the merge lock is one file per repo with a small info
-    file beside it naming the holder. (amended by 57)
+    file beside it naming the holder. (amended by 65)
 21. **The prompt is passed after `--`.** The real binary read a prompt that followed `--tools` as a
     value of that option (found by the first real sandbox run; the fake binary did not care).
 22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. A failing check whose output names a protected spec
@@ -183,6 +183,7 @@ If this session restarts: read this file first, then continue from the first uni
     there is no install; `shell` stops as `environment` naming the command; `human` stops as `human`.
     Every stop quotes the worker's reason. In the fix stage a blocked fix does not stop the flow: the
     finding stays open and reaches the merge gate, because the other fixes are still worth landing.
+    *Amended by #699: `shell` now stops as `implement` — the plan or task asked for a run; the fix is to drop or move that step with `flow3 say <issue>` and resume, or abandon and re-plan.*
 41. **Only a question a person alone can answer becomes a card (#570).** The resolver now returns
     `who` (`human` or `driver`) and, for `driver`, a kind: ownership, ordering, tooling or fact.
     Ownership and ordering are settled by a fixed rule (the worker stays inside its unit and describes
