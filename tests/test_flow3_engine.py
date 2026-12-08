@@ -160,8 +160,8 @@ rc = cli.main(["resume", "proj", "10"], stages=make_stages({}), build_ctx=ctx)
 h.test_result("cli resume completes", rc == 0 and record.read_stop(FlowDir.find("proj", 10)) is None)  # type: ignore[arg-type]
 repoconfig.doctor_passed = _REAL_DOCTOR_PASSED
 
-# 8. Git-backed resumes. Real repositories, fake stages. The merge stage's own commits come from the real
-# mergegate._note_head; the merge stage itself is faked.
+# 8. Git-backed resumes. Real repositories, fake stages. The merge stage is faked; the engine records the head
+# after each merge-stage run, so the fake's own commits count as the flow's own.
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -194,28 +194,19 @@ def _ship_here(c: Any) -> StageResult:
     return StageResult("done")
 
 
-def _note_merge_head(f: FlowDir, wt: Path) -> None:
-    """What the merge stage records after its own commit (the merge stage itself is not importable from here)."""
-    f.set_data("merge", {**f.data("merge"), "head": _git(wt, "rev-parse", "HEAD"),
-                         "ship_head": str(f.data("ship").get("head") or "")})
-
-
 def _base_sync_then_stop(c: Any) -> StageResult:
-    """The merge stage syncs base (a commit it makes itself, recorded), then stops."""
+    """The merge stage syncs base (a commit it makes itself), then stops."""
     f = _flow_of(c)
-    wt = Path(str(f.get("worktree")))
-    _commit(wt, "base merged")
-    _note_merge_head(f, wt)
+    _commit(Path(str(f.get("worktree"))), "base merged")
     raise FlowStop("merge-contended", "another merge held the merge line", tried=["waited"])
 
 
 def _merged_unconfirmed(c: Any) -> StageResult:
-    """The base sync is recorded, then a commit the merge stage made is not, then `_confirm_merged` stops."""
+    """The base sync and a fix commit the merge stage made, then `_confirm_merged` stops: the PR is merged."""
     f = _flow_of(c)
     wt = Path(str(f.get("worktree")))
     _commit(wt, "base merged")
-    _note_merge_head(f, wt)
-    _commit(wt, "fix after the record")
+    _commit(wt, "fix before confirm")
     raise FlowStop("merge", "the provider does not report PR #5 as merged; it said open")
 
 

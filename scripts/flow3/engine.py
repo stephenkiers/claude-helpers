@@ -332,8 +332,33 @@ def _sweep_leftover_release(flow: FlowDir) -> None:
         record.journal(flow, "Cleared a release left by an attempt that did not finish.")
 
 
+def _note_merge_head(flow: FlowDir) -> None:
+    """Record the head a merge-stage run leaves the branch at. The merge stage's own commits (its base sync and
+    any fix in the full check) are then not hand commits on resume (see _moved_since_ship). Stored with the ship
+    head it was made after, so a later ship supersedes it."""
+    try:
+        head = gitops.head_sha(Path(str(flow.get("worktree"))))
+    except (GitError, OSError):
+        return
+    if not head:
+        return
+    shipped = str((flow.data("ship") or {}).get("head") or "")
+    flow.set_data("merge", {**flow.data("merge"), "head": head, "ship_head": shipped})
+
+
 def _run_one(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
              build_ctx: Callable[[FlowDir], Any]) -> Event:
+    """Run one stage function and convert its outcome to the next event. At the merge stages the head is recorded
+    however the run ends, so every commit the stage made is recorded before any stop."""
+    try:
+        return _run_stage(flow, stage, stages, build_ctx)
+    finally:
+        if stage in MERGE_STAGES:
+            _note_merge_head(flow)
+
+
+def _run_stage(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
+               build_ctx: Callable[[FlowDir], Any]) -> Event:
     """Run one stage function and convert its outcome to the next event."""
     fn = stages.get(stage)
     if fn is None:
