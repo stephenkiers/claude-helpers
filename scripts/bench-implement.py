@@ -955,6 +955,12 @@ def run_once(
     plan_path = root / "plan.md"
     run_branch = "bench-run-" + root.name[len("bench-implement-"):]
     added = False
+    branches_before = set(
+        subprocess.run(
+            ["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+            capture_output=True, text=True, check=False,
+        ).stdout.split()
+    )
     try:
         _git(repo, ["worktree", "add", "-b", run_branch, str(worktree), base_sha])
         added = True
@@ -1014,6 +1020,17 @@ def run_once(
             transcript_path=transcript_path,
         )
     finally:
+        # The command makes its own feature branch in the worktree. Note it before the
+        # worktree goes, and delete it after, only if this run created it.
+        command_branch = None
+        if added:
+            head = subprocess.run(
+                ["git", "-C", str(worktree), "symbolic-ref", "-q", "--short", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+            name = head.stdout.strip() if head.returncode == 0 else ""
+            if name and name != run_branch and name not in branches_before:
+                command_branch = name
         if added:
             subprocess.run(
                 ["git", "-C", str(repo), "worktree", "remove", "--force", str(worktree)],
@@ -1031,6 +1048,13 @@ def run_once(
         if added:
             subprocess.run(
                 ["git", "-C", str(repo), "branch", "-D", run_branch],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        if command_branch:
+            subprocess.run(
+                ["git", "-C", str(repo), "branch", "-D", command_branch],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
