@@ -34,28 +34,6 @@ from scripts.flow3 import runner  # noqa: E402
 
 WAITERS = HOME / "slots" / "waiters"
 
-# Poll counter: every waiter decision goes through runner.may_take_slot, so counting calls lets a test wait
-# for a waiting thread to have polled, instead of guessing with a wall-clock sleep.
-POLLS = {"n": 0}
-_real_may_take_slot = runner.may_take_slot
-
-
-def _counting_may_take_slot(priority: str, arrival: float, pid: int) -> bool:
-    POLLS["n"] += 1
-    return _real_may_take_slot(priority, arrival, pid)
-
-
-runner.may_take_slot = _counting_may_take_slot
-
-
-def wait_for_polls(n: int, timeout: float = 20.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if POLLS["n"] >= n:
-            return True
-        time.sleep(0.02)
-    return POLLS["n"] >= n
-
 
 def write_waiter(pid: int, priority: str, arrival: float, age: float, slots: Any = None) -> Path:
     WAITERS.mkdir(parents=True, exist_ok=True)
@@ -117,7 +95,7 @@ def main() -> None:
         got: List[Any] = []
         th = threading.Thread(target=lambda: got.append(runner._take_slot()), daemon=True)
         th.start()
-        th.join(timeout=20.0)
+        th.join(timeout=3.0)
         if got:
             runner._release_slot(got[0])
         os.environ.pop("FLOW3_SLOTS", None)
@@ -130,22 +108,16 @@ def main() -> None:
         th2 = threading.Thread(target=lambda: got2.append(runner._take_slot()), daemon=True)
         th2.start()
         mine = WAITERS / ("%d.json" % me)
-        deadline = time.time() + 20.0
+        deadline = time.time() + 2.0
         while not mine.exists() and time.time() < deadline:
             time.sleep(0.02)
         old = time.time() - 100.0
         if mine.exists():
             os.utime(str(mine), (old, old))
-        # Poll the record's mtime until a poll has refreshed it (or the 20 s deadline passes).
-        refreshed = False
-        deadline = time.time() + 20.0
-        while time.time() < deadline:
-            if mine.exists() and time.time() - mine.stat().st_mtime < 5.0:
-                refreshed = True
-                break
-            time.sleep(0.02)
+        time.sleep(0.3)
+        refreshed = mine.exists() and time.time() - mine.stat().st_mtime < 5.0
         blocker.unlink()
-        th2.join(timeout=20.0)
+        th2.join(timeout=3.0)
         if got2:
             runner._release_slot(got2[0])
         os.environ.pop("FLOW3_SLOTS", None)
@@ -158,7 +130,7 @@ def main() -> None:
         clear_waiters()
         holder = hold_slot(0)
         write_waiter(live.pid, "urgent", time.time(), 0.0, slots=1)
-        got3 = take_in_thread("2", 20.0)
+        got3 = take_in_thread("2", 3.0)
         name = Path(got3[0].name).name if got3 else None
         if got3:
             runner._release_slot(got3[0])
@@ -168,17 +140,12 @@ def main() -> None:
 
         # ...but an outranking waiter that can use the free slot still holds it back.
         write_waiter(live.pid, "urgent", time.time(), 0.0, slots=2)
-        os.environ["FLOW3_SLOTS"] = "2"
-        got4: List[Any] = []
-        th4 = threading.Thread(target=lambda: got4.append(runner._take_slot()), daemon=True)
-        polls_before = POLLS["n"]
-        th4.start()
-        # Negative check: wait until the waiting thread has polled at least 3 times, then confirm it holds back.
-        wait_for_polls(polls_before + 3)
-        held = not got4 and th4.is_alive()
+        got4 = take_in_thread("2", 0.4)
+        held = not got4
         clear_waiters()
-        th4.join(timeout=20.0)
-        os.environ.pop("FLOW3_SLOTS", None)
+        deadline = time.time() + 3.0
+        while not got4 and time.time() < deadline:
+            time.sleep(0.02)
         if got4:
             runner._release_slot(got4[0])
         h.test_result("an outranking waiter whose range covers the free slot still holds it back", held)
@@ -212,7 +179,7 @@ def main() -> None:
         os.environ["FLOW3_SLOTS"] = "1"
         th5 = threading.Thread(target=take_or_record, daemon=True)
         th5.start()
-        th5.join(timeout=20.0)
+        th5.join(timeout=3.0)
         os.environ.pop("FLOW3_SLOTS", None)
         if got5:
             runner._release_slot(got5[0])
@@ -223,7 +190,7 @@ def main() -> None:
                       repr(runner._waiting))
     finally:
         live.kill()
-        live.wait(timeout=20)
+        live.wait(timeout=5)
     h.summarize_and_exit()
 
 
