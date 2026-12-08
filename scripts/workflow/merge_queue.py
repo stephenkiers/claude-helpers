@@ -2931,10 +2931,15 @@ def _gate_reuse_status_lines(state_dir: Path, since: Optional[datetime]) -> List
         f"(unknown: {unknown}){excluded_note}"
     )
 
-    seen_reused = sum(1 for r in seen if r.get("gate_reuse") == "reused")
-    seen_misses = _miss_counts(seen)
+    # The correctness rule covers every run with a full record, including those the opportunity count leaves out.
+    all_seen = [r for r in records if r.get("gate_reuse_full_record_seen") is True]
+    seen_reused = sum(1 for r in all_seen if r.get("gate_reuse") == "reused")
+    seen_misses = _miss_counts(all_seen)
+    label = f"Of those {len(seen)}" if len(all_seen) == len(seen) else (
+        f"Of all {len(all_seen)} with a full record (excluded included)"
+    )
     lines.append(
-        f"Of those {len(seen)}: reused {seen_reused}; "
+        f"{label}: reused {seen_reused}; "
         f"refused by guard: {_fmt_counts(seen_misses, _GUARD_REFUSALS)}; "
         f"unexpected: {_fmt_counts(seen_misses, _UNEXPECTED_MISSES)}"
     )
