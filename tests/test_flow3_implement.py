@@ -1141,6 +1141,32 @@ h.test_result("a file edited under a release is still judged on re-entry and rec
               and [e["file"] for e in te_rel] == [RELEASED] and te_rel[0]["applied"] is True,
               "%s %s %s" % (res.kind, labels(b), te_rel))
 
+# -- the release comes in on a later attempt than the first: its edit is still judged after a judge stop (r2-69) ----
+b = mkbox("r2-34-release-later", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD, RELEASED: OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {}, "mode": "api_error"}])  # no release yet
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+work.set_released(b.flow, [RELEASED], owner="resume", role="implementer")
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {RELEASED: NEWWEAK}, "output": DONE},
+          {"role": "edit_judge", "mode": "api_error"}])  # the released attempt edits, then the judge stops
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+work.set_released(b.flow, [], owner="resume")
+b.script([{"role": "edit_judge", "output": {"edits": [{"file": RELEASED, "verdict": "keeps_or_tightens",
+                                                      "reason": "ok"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+judged = [x for x in b.launches() if x.get("label") == "edit-judge"]
+te_later = b.flow.data("implement").get("test_edits") or []
+h.test_result("a file edited under a release on a later attempt is judged on re-entry and recorded in test_edits",
+              res.kind == "done" and len(judged) == 2 and RELEASED in judged[-1]["prompt"]
+              and [e["file"] for e in te_later] == [RELEASED] and te_later[0]["applied"] is True,
+              "%s %s %s" % (res.kind, labels(b), te_later))
+
 # -- a legacy test_fix_base (a bare sha) is keyed to the row in flight, so its partial commit is recorded ----
 b = mkbox("r2-52-legacy-base", mkplan(two=False))
 b.flow.set_data("implement", {"test_fix_base": gitops.head_sha(b.clone)})

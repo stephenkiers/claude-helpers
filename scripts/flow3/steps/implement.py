@@ -215,6 +215,9 @@ class _Stage:
         # The only paths this call may change. The judge, the revert and the record are limited to them, so a
         # commit a human makes between a stop and the re-entry (it falls inside edit_base..HEAD) is never judged.
         scope = work.allowed_with_released(ctx, files, role="implementer")
+        # A release lasts one attempt, so a re-entry's fresh scope may no longer name a file a released attempt
+        # edited. Every attempt's scope is kept (the union) before its call runs, so no re-entry drops it.
+        scope = list(dict.fromkeys([str(f) for f in d.get("edit_scope") or []] + scope))
         if "edit_range" not in d:
             unit = {"id": EDITS_UNIT, "title": "Edit existing tests as the plan says", "files": files,
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
@@ -222,10 +225,8 @@ class _Stage:
                 # Saved before the call: a stop that leaves the call's partial edit committed must not move
                 # the base to after that edit, or a re-entry would never judge it.
                 d["edit_base"] = gitops.head_sha(wt)
-                # The scope this call runs with, kept with its base: a release lasts one attempt, so a re-entry's
-                # fresh scope may no longer name a released file this call edited.
-                d["edit_scope"] = scope
-                self.save()
+            d["edit_scope"] = scope
+            self.save()
             pre = str(d["edit_base"])
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
             result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx, role="implementer"),
@@ -237,8 +238,6 @@ class _Stage:
             d["edit_range"] = [pre, gitops.head_sha(wt)]
             self.save()
         pre, post = d["edit_range"]
-        # Union with the scope the edit call ran with, so a file it edited under a release is still judged and recorded.
-        scope = list(dict.fromkeys([str(f) for f in d.get("edit_scope") or []] + scope))
         if pre == post:
             d["edits_done"] = True
             d.pop("edit_base", None)
