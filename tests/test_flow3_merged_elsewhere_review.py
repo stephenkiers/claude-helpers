@@ -133,4 +133,19 @@ h.test_result("r0-20 a branch recorded during the check is refused under the loc
               rc == 3 and not flow.data("merged_elsewhere") and flow.flow_state().status == "merge_gate",
               "%s %s" % (rc, out + err))
 
+# ---- r1-3 / r1-13 / r1-17 / r1-21 / r1-25 / r1-32 / r1-35: a PR recorded during the check is named in the hint
+flow = make_flow("r1pr", pr=5)
+
+
+def record_new_pr():
+    flow.set("pr", 6)
+
+
+rc, out, err = run(["1", "--repo", "r1pr"], {5: "merged", 6: "open"}, record_new_pr)
+h.test_result("r1-3 a PR recorded during the check: exit 3, flow status and stage unchanged, no merged_elsewhere",
+              rc == 3 and flow.flow_state().status == "merge_gate" and flow.flow_state().stage == "merge_gate"
+              and not flow.data("merged_elsewhere"), "%s %s" % (rc, out + err))
+h.test_result("r1-3 the hint names the newly recorded PR (--pr 6) and not the old one (--pr 5)",
+              "--pr 6" in out and "--pr 5" not in out, out + err)
+
 h.summarize_and_exit()

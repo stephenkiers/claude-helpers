@@ -816,10 +816,11 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
     recorded_pr = int(flow.get("pr") or flow.data("ship").get("pr") or 0)
     pr = args.pr if args.pr is not None else (recorded_pr or 0)
 
-    def left(reason: str) -> int:
+    def left(reason: str, hint_pr: int | None = None) -> int:
+        hint = pr if hint_pr is None else hint_pr
         cmd = "python3 -m scripts.flow3 merged-elsewhere %d --repo %s" % (args.issue, repo)
         # With no PR known, a bare command would repeat the same failure, so show the placeholder.
-        cmd += (" --pr %d" % pr) if pr else " --pr <N>"
+        cmd += (" --pr %d" % hint) if hint else " --pr <N>"
         print("%s left in place: %s. To close it later: %s" % (flow.name, reason, cmd))
         return MERGED_ELSEWHERE_LEFT
 
@@ -868,7 +869,7 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
             if args.branch and fresh_branch and fresh_branch != args.branch:
                 return left("its branch is %s, not %s" % (fresh_branch, args.branch))
             if args.pr is None and recorded_pr != pr:
-                return left("the recorded PR changed while checking")
+                return left("the recorded PR changed while checking", hint_pr=recorded_pr)
             prev_status, prev_stage = state_now.status, state_now.stage
             new_state, _ = driver_mod.step(state_now, Event("merged_elsewhere"), "")
             flow.set_data("merged_elsewhere", {
