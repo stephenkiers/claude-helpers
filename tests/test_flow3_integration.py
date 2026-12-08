@@ -90,8 +90,9 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
 
     Only a sandbox that needs widened trust (widened_trust=True) also writes the outside config;
     every other sandbox runs on the committed .claude/flow.yaml alone, under the clamp.
-    Widened-trust sandboxes: Scenario A (proj), E (cmdproj) and F (fleetproj), which all run to the
-    merge gate with confirm_plan off."""
+    Widened-trust sandboxes: proj (Scenarios A, B, C and D, which need trust normal and confirm_plan off),
+    cmdproj (Scenario E) and fleetproj (Scenario F), each of which runs to the merge gate with confirm_plan off.
+    redproj (Scenario C, red base) runs on the in-repo file alone: it stops before any model call."""
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
     sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
