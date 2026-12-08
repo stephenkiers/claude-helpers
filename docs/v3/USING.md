@@ -362,12 +362,13 @@ closes the flow only if that PR is merged. The PR is `--pr N`, else the flow's r
 flow is left in place (exit 3). `--branch B` is only a safety check: it refuses a flow that records a different branch.
 `/cleanup` looks up the branch's PR itself with `gh pr view` and passes it as `--pr`. Exit codes: 0 closed, already
 done, or no flow; 3 left in place (it prints the reason and the command to run later); 1 error. The flow stays in
-`status`: its stage and status both become done; the previous stage and status are kept in the `merged_elsewhere` data
-(`previous_stage`, `previous_status`) and in the events.jsonl row; there is no undo command. Post-merge commands are listed as not run, never run. It works when the flow's worktree is already
-gone, so it is the way to clear any flow whose PR was merged by hand. It records a merge that already happened; it
-does not answer a merge gate, so `merge <issue> --merge` is still the only way through the gate. `/cleanup` closes
-flow3 records only through this command, which checks the PR itself, and never deletes or moves them. A flow closed
-this way carries `merged_elsewhere` data, not `merge` data.
+`status`: its stage and status both become done; the previous stage and status are kept in the
+`merged_elsewhere` data (`previous_stage`, `previous_status`) and in the events.jsonl row; there is no undo command.
+Post-merge commands are listed as not run, never run. It works when the flow's worktree is already gone, so it is
+the way to clear any flow whose PR was merged by hand. It records a merge that already happened; it does not answer a
+merge gate, so `merge <issue> --merge` is still the only way through the gate. `/cleanup` closes flow3 records only
+through this command, which checks the PR itself, and never deletes or moves them. A flow closed this way carries
+`merged_elsewhere` data, not `merge` data.
 
 ## Fleets
 
