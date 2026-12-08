@@ -622,7 +622,7 @@ def move(key: str, ticket: str, enqueued: object, to: str,
     Move the waiting ticket file `ticket` of queue `key` to the front, or one place up or down the grant order.
 
     Everything runs under the queue lock, on a fresh read. The ticket must still exist with the same
-    `enqueued` time (file names are reused once a queue drains), must not be granted ('running'), and must
+    `enqueued` time (a file name can still be reused, see _enqueue_ticket), must not be granted ('running'), and must
     have a 'priority' field (a legacy ticket is refused). A move crosses bands freely: the ticket takes the
     `band` of the neighbour it passes and an `order` between its new neighbours. Only `band` and `order`
     are written (atomically); `granted`, `pid`, `limit` and `priority` are never touched and no ticket is
@@ -853,9 +853,10 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
                 highest = max(highest, int(path.stem))
             except ValueError:
                 continue
-        # Monotonic: never reissue a number, even after the queue drains, so a name always
-        # identifies one ticket. The last issued number is kept in the 'seq' file (no .json suffix,
-        # so tickets are not read from it).
+        # Monotonic: do not reissue a number, even after the queue drains. The last issued number is
+        # kept in the 'seq' file (no .json suffix, so tickets are not read from it). A name can still
+        # be reused if that file is lost or an older copy of this module enqueues, so callers keep
+        # checking ownership.
         seq_path = state_dir / "seq"
         try:
             last_issued = int(seq_path.read_text().strip())
