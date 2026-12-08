@@ -922,15 +922,6 @@ def _utc_now() -> str:
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
-def _local_branches(repo: Path) -> Set[str]:
-    """The names of the repo's local branches (refs/heads)."""
-    out = subprocess.run(
-        ["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    return {line for line in out.splitlines() if line}
-
-
 def run_once(
     *,
     repo: Path,
@@ -949,10 +940,11 @@ def run_once(
 
     The worktree is on its own throwaway branch (the command refuses a
     detached HEAD). The worktree and the copied plan live in a new temp
-    directory that is removed afterwards, even on failure, and every local
-    branch created during the run (the throwaway branch and any branch the
-    command made) is deleted, so runs never see each other's branches. runner is called once, for claude,
-    with an argument list, cwd=<worktree>, capture_output, text and env=claude_env().
+    directory that is removed afterwards, even on failure. Only the run's own
+    throwaway bench-run-* branch is deleted: its name is unique to this run, so
+    no other branch or session's work in the shared repository is touched.
+    runner is called once, for claude, with an argument list, cwd=<worktree>,
+    capture_output, text and env=claude_env().
     The session transcript is then read from projects_root (default
     ~/.claude/projects) for the transcript metrics.
     """
@@ -962,7 +954,6 @@ def run_once(
     worktree = root / "worktree"
     plan_path = root / "plan.md"
     run_branch = "bench-run-" + root.name[len("bench-implement-"):]
-    branches_before = _local_branches(repo)
     added = False
     try:
         _git(repo, ["worktree", "add", "-b", run_branch, str(worktree), base_sha])
@@ -1037,9 +1028,9 @@ def run_once(
             stderr=subprocess.DEVNULL,
             check=False,
         )
-        for branch in sorted(_local_branches(repo) - branches_before):
+        if added:
             subprocess.run(
-                ["git", "-C", str(repo), "branch", "-D", branch],
+                ["git", "-C", str(repo), "branch", "-D", run_branch],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
