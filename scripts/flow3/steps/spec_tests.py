@@ -48,17 +48,17 @@ def _target(ctx: Ctx, path: str) -> str:
 
 
 def _test_files(ctx: Ctx, plan: Dict[str, Any]) -> List[str]:
-    """The spec test files the author writes. A file that is always protected (the driver's config, the
-    principles file) is never handed to the author, whatever the plan names."""
+    """The spec test files the author writes. A protected file (the driver's config, the principles file, or
+    under the repo's protected_paths, in any case) is never handed to the author, whatever the plan names."""
     files: List[str] = []
     for item in plan.get("test_spec") or []:
         named = str(item.get("test_file") or "") if isinstance(item, dict) else ""
         # Check the name the plan gave before _target moves it: .claude/flow.yaml exists in the base, so
         # _target would hand the author .claude/flow_spec.yaml, which no protected pattern matches.
-        if named and repoconfig.is_always_protected(named, ctx.cfg):
+        if named and implement.is_protected(named, ctx):
             continue
         path = _target(ctx, named)
-        if path and repoconfig.is_always_protected(path, ctx.cfg):
+        if path and implement.is_protected(path, ctx):
             continue
         if path and path not in files:
             files.append(path)
@@ -75,7 +75,7 @@ def _protected_rows(ctx: Ctx, plan: Dict[str, Any]) -> List[dict]:
         named = str(item.get("test_file") or "")
         if not named:
             continue
-        if repoconfig.is_always_protected(named, ctx.cfg) or repoconfig.is_always_protected(_target(ctx, named), ctx.cfg):
+        if implement.is_protected(named, ctx) or implement.is_protected(_target(ctx, named), ctx):
             out.append(item)
     return out
 
@@ -274,8 +274,9 @@ def run(ctx: Ctx) -> StageResult:
         if protected:
             raise FlowStop("implement", "every spec test file the plan names is protected (%s), so no spec test can be "
                            "written" % ", ".join(protected), tried=["no test author call"],
-                           evidence="The plan's test_spec rows name protected files only. Change the plan so a row "
-                                    "names a spec test file an agent may write, then replan the ticket.")
+                           evidence="Abandon this flow (`%s abandon %d`) and run the ticket again so it is replanned, "
+                                    "with a note that the spec test must go in a file an agent may write."
+                                    % (repoconfig.DRIVER, ctx.issue))
         raise FlowStop("implement", "the plan names no spec test file", tried=["no test author call"])
 
     # Before a test is written: every spec test file must have a command that can run it. No model call.
