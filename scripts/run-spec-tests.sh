@@ -12,7 +12,13 @@ for f in "$@"; do
       (cd tower-web && npx vitest run "${f#tower-web/}") || exit 1
       ;;
     *)
-      python3 "$f" || exit 1
+      # This repo's tests/ run through the sibling run_all.py so they get suite_env.
+      d=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P)
+      if [ "$d" = "$(pwd -P)/tests" ]; then
+        python3 "$(dirname "$f")/run_all.py" "$(basename "$f")" || exit 1
+      else
+        python3 "$f" || exit 1
+      fi
       ;;
   esac
 done
