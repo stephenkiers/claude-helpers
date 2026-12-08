@@ -76,6 +76,10 @@ h.test_result("the warning names the repo, the flow and the problem",
                                          (REPO, "7-broken-flow", "cannot read the head of flow")),
               repr(warnings))
 
+head_again, warnings_again = head_of("7-broken-flow", str(TMP / "plain"))
+h.test_result("a second read of the same unreadable head gives None and no further warning",
+              head_again is None and warnings_again == [], "%r %r" % (head_again, warnings_again))
+
 head, warnings = head_of("8-no-worktree", None)
 h.test_result("a flow with no recorded worktree gives None and no warning",
               head is None and warnings == [], "%r %r" % (head, warnings))
