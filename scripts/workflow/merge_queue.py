@@ -1987,17 +1987,8 @@ def _phase_run_gate_and_assertions(
     run_gate = isinstance(outcome, Miss)
     setup_cmds = list(config.gate_setup) if run_gate else []
     steps_to_run = config.steps if run_gate else []
-    # gate_setup needs the main worktree (MERGE_QUEUE_MAIN_WORKTREE). Without one it is an infrastructure fault,
-    # retryable like the base-verify INFRA_ERROR; it must not be blamed on the PR as a setup failure.
-    if setup_cmds and main_worktree is None:
-        return MergeResult(
-            outcome=MergeOutcome.INTERNAL_ERROR,
-            pr=pr,
-            branch=branch,
-            worktree=worktree,
-            orig_head=orig_head,
-            reason="main worktree could not be resolved; gate_setup needs it; retry later",
-        ), tested_sha, gate_fields
+    # gate_setup runs without MERGE_QUEUE_MAIN_WORKTREE when no main worktree resolves (the variable is removed).
+    # A setup failure in that case is an infrastructure fault, retryable, and is not blamed on the PR.
     slot =gate_slot(cwd) if (setup_cmds or steps_to_run) else nullcontext({})
     with slot as held:
         run_env = {**os.environ, **held}
@@ -2013,6 +2004,15 @@ def _phase_run_gate_and_assertions(
                 env=gate_setup_env(run_env, main_worktree),
             )
             if not setup_outcome.success:
+                if main_worktree is None:
+                    return MergeResult(
+                        outcome=MergeOutcome.INTERNAL_ERROR,
+                        pr=pr,
+                        branch=branch,
+                        worktree=worktree,
+                        orig_head=orig_head,
+                        reason=f"Setup {setup_name} failed with no main worktree resolved; retry later",
+                    ), tested_sha, gate_fields
                 return _kickback(
                     pr, branch, worktree, orig_head,
                     f"Setup {setup_name} failed",
@@ -3021,7 +3021,7 @@ def _print_gate_reuse_config_lines() -> None:
         print("Gate reuse config: reuse can hit for this step")
         return
     for problem in problems:
-        print(f"Gate reuse config warning: {problem.detail}")
+        print(f"Gate reuse config warning: {problem.reason}: {problem.detail}")
 
 
 def _worktree_root_or_cwd() -> Path:
