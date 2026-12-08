@@ -2012,6 +2012,9 @@ def _phase_run_gate_and_assertions(
                         worktree=worktree,
                         orig_head=orig_head,
                         reason=f"Setup {setup_name} failed with no main worktree resolved; retry later",
+                        failing_step=setup_name,
+                        log_path=str(setup_log),
+                        details=setup_outcome.error,
                     ), tested_sha, gate_fields
                 return _kickback(
                     pr, branch, worktree, orig_head,
@@ -2917,10 +2920,14 @@ def _gate_reuse_status_lines(state_dir: Path, since: Optional[datetime]) -> List
         f"misses: {_fmt_counts(_miss_counts(records), miss_names)}",
     ]
 
-    seen = [r for r in records if r.get("gate_reuse_full_record_seen") is True]
-    unknown = sum(1 for r in records if r.get("gate_reuse_full_record_seen") is None)
+    # A deps-not-covered run cannot hit (ADR-0021 #609 amendment), so it is left out of the opportunity count.
+    excluded = sum(1 for r in records if r.get("gate_reuse") == "miss:deps-not-covered")
+    judged = [r for r in records if r.get("gate_reuse") != "miss:deps-not-covered"]
+    seen = [r for r in judged if r.get("gate_reuse_full_record_seen") is True]
+    unknown = sum(1 for r in judged if r.get("gate_reuse_full_record_seen") is None)
     lines.append(
-        f"Opportunity: {len(seen)}/{total} runs had a full record for the tested tree (unknown: {unknown})"
+        f"Opportunity: {len(seen)}/{len(judged)} runs had a full record for the tested tree "
+        f"(unknown: {unknown}) (excluded, cannot hit: {excluded})"
     )
 
     seen_reused = sum(1 for r in seen if r.get("gate_reuse") == "reused")
@@ -3021,7 +3028,7 @@ def _print_gate_reuse_config_lines() -> None:
         print("Gate reuse config: reuse can hit for this step")
         return
     for problem in problems:
-        print(f"Gate reuse config warning: {problem.reason}: {problem.detail}")
+        print(f"Gate reuse config warning: {problem.detail}")
 
 
 def _worktree_root_or_cwd() -> Path:

@@ -102,7 +102,106 @@ def test_deps_ensure_ignores_pr_worktree_scripts_package():
                       marker.exists(), f"marker exists={marker.exists()}")
 
 
-for test in (test_absent_stamp_detail_says_run_deps_ensure, test_deps_ensure_ignores_pr_worktree_scripts_package):
+def test_stamped_main_checkout_without_deps_ensure_warns():
+    """A main checkout with a deps stamp but no 'deps ensure' in gate_setup does not show PR worktrees get one."""
+    from types import SimpleNamespace
+    from workflow import deps as deps_module
+    with tempfile.TemporaryDirectory() as tmp:
+        work = _repo(Path(tmp), NPM)
+        git_dir = Path(_git(work, "rev-parse", "--absolute-git-dir"))
+        stamp_dir = git_dir / deps_module.STAMP_DIR_NAME
+        stamp_dir.mkdir(parents=True, exist_ok=True)
+        (stamp_dir / deps_module.STAMP_FILE_NAME).write_text(
+            '{"command": "npm ci", "lockfile_sha256": "x", "manifest_sha256": "y"}\n'
+        )
+        config = SimpleNamespace(gate_reuse_disabled=False, steps=[], steps_dropped=0, gate_setup=["npm test"])
+        problems = gate_reuse._diagnose(config, work, work)
+        unstamped = [p for p in problems if p.reason == "deps-unstamped"]
+        h.test_result("stamped main checkout, gate_setup without deps ensure: deps-unstamped is reported",
+                      len(unstamped) == 1, f"problems={problems}")
+        h.test_result("the main-checkout detail names GATE_SETUP_DEPS_ENSURE and the main checkout's stamp",
+                      len(unstamped) == 1 and GATE_SETUP_DEPS_ENSURE in unstamped[0].detail
+                      and "main checkout" in unstamped[0].detail, f"problems={problems}")
+
+        config_ok = SimpleNamespace(gate_reuse_disabled=False, steps=[], steps_dropped=0,
+                                    gate_setup=[GATE_SETUP_DEPS_ENSURE])
+        problems_ok = gate_reuse._diagnose(config_ok, work, work)
+        h.test_result("stamped main checkout with deps ensure in gate_setup: no deps-unstamped",
+                      not any(p.reason == "deps-unstamped" for p in problems_ok), f"problems={problems_ok}")
+
+
+def test_queued_merge_doc_publishes_the_shipped_deps_ensure_string():
+    """commands/queued-merge.md publishes exactly GATE_SETUP_DEPS_ENSURE (the JSON escapes are undone first)."""
+    doc = (HELPERS_DIR / "commands" / "queued-merge.md").read_text()
+    unescaped = doc.replace('\\"', '"')
+    h.test_result("queued-merge.md contains the shipped GATE_SETUP_DEPS_ENSURE string verbatim",
+                  GATE_SETUP_DEPS_ENSURE in unescaped, f"constant={GATE_SETUP_DEPS_ENSURE!r}")
+
+
+def test_status_opportunity_excludes_deps_not_covered_runs():
+    """ADR-0021 #609 amendment: deps-not-covered runs cannot hit, so they are not counted as opportunity."""
+    import json
+    from datetime import datetime, timezone
+    from workflow import merge_queue
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp) / "state"
+        results = state / "results"
+        results.mkdir(parents=True)
+        now = datetime.now(timezone.utc).isoformat()
+        rows = [
+            {"gate_reuse": "reused", "gate_reuse_full_record_seen": True, "gate_reuse_decided_at": now},
+            {"gate_reuse": "miss:deps-not-covered", "gate_reuse_full_record_seen": True, "gate_reuse_decided_at": now},
+            {"gate_reuse": "miss:deps-not-covered", "gate_reuse_full_record_seen": True, "gate_reuse_decided_at": now},
+            {"gate_reuse": "miss:dirty-tree", "gate_reuse_full_record_seen": True, "gate_reuse_decided_at": now},
+        ]
+        for i, row in enumerate(rows):
+            (results / f"r{i}.json").write_text(json.dumps(row))
+        lines = merge_queue._gate_reuse_status_lines(state, None)
+        expected = "Opportunity: 2/2 runs had a full record for the tested tree (unknown: 0) (excluded, cannot hit: 2)"
+        h.test_result("status: deps-not-covered runs are left out of the opportunity numerator and denominator",
+                      lines[1] == expected, f"lines={lines}")
+
+        for i, row in enumerate(rows):
+            row["gate_reuse"] = "miss:deps-not-covered"
+            (results / f"r{i}.json").write_text(json.dumps(row))
+        only = merge_queue._gate_reuse_status_lines(state, None)
+        expected_empty = "Opportunity: 0/0 runs had a full record for the tested tree (unknown: 0) (excluded, cannot hit: 4)"
+        h.test_result("status: with only deps-not-covered runs the opportunity line reports 0/0 and the excluded count",
+                      only[1] == expected_empty, f"lines={only}")
+
+
+def test_status_warning_line_is_prefix_plus_detail():
+    """The status warning line is exactly 'Gate reuse config warning: <detail>' (no reason token)."""
+    import contextlib
+    import io
+    from workflow import merge_queue
+    from workflow.gate_reuse import StepMatchProblem
+    names = ("load_and_validate_config", "resolve_config_path", "_worktree_root_or_cwd",
+             "_main_worktree_of", "diagnose_gate_step")
+    saved = {name: getattr(merge_queue, name) for name in names}
+    try:
+        merge_queue.load_and_validate_config = lambda path: object()
+        merge_queue.resolve_config_path = lambda: Path("unused")
+        merge_queue._worktree_root_or_cwd = lambda: Path("/unused")
+        merge_queue._main_worktree_of = lambda cwd: None
+        merge_queue.diagnose_gate_step = lambda config, worktree, main: [
+            StepMatchProblem("deps-unstamped", "DETAIL-TEXT"),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            merge_queue._print_gate_reuse_config_lines()
+    finally:
+        for name, value in saved.items():
+            setattr(merge_queue, name, value)
+    warning_lines = [line for line in buf.getvalue().splitlines() if line.startswith("Gate reuse config warning")]
+    h.test_result("status warning line is exactly 'Gate reuse config warning: <detail>'",
+                  warning_lines == ["Gate reuse config warning: DETAIL-TEXT"], f"lines={warning_lines}")
+
+
+for test in (test_absent_stamp_detail_says_run_deps_ensure, test_deps_ensure_ignores_pr_worktree_scripts_package,
+             test_stamped_main_checkout_without_deps_ensure_warns,
+             test_queued_merge_doc_publishes_the_shipped_deps_ensure_string,
+             test_status_opportunity_excludes_deps_not_covered_runs, test_status_warning_line_is_prefix_plus_detail):
     try:
         test()
     except Exception:

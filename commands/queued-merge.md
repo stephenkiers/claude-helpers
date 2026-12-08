@@ -429,7 +429,7 @@ After: the install moves out of the gate into `gate_setup`, which runs only on a
 ```json
 {
   "base": "main",
-  "gate_setup": ["PYTHONPATH=\"$CLAUDE_HELPERS_DIR\" python3 -m scripts.workflow.cli deps ensure --worktree . --main-worktree \"$MERGE_QUEUE_MAIN_WORKTREE\""],
+  "gate_setup": ["cd \"$CLAUDE_HELPERS_DIR\" && PYTHONPATH=\"$CLAUDE_HELPERS_DIR\" python3 -m scripts.workflow.cli deps ensure --worktree \"$OLDPWD\" --main-worktree \"$MERGE_QUEUE_MAIN_WORKTREE\""],
   "steps": ["just check"]
 }
 ```
@@ -437,6 +437,8 @@ After: the install moves out of the gate into `gate_setup`, which runs only on a
 The queue sets two variables for `gate_setup` only:
 
 - `CLAUDE_HELPERS_DIR`: the directory that contains `scripts/workflow`, so the `deps ensure` call works from any repo's PR worktree and from the scratch checkout.
+
+The shipped `deps ensure` string runs from `$CLAUDE_HELPERS_DIR` (`cd "$CLAUDE_HELPERS_DIR" && ...`) and passes the PR worktree as `--worktree "$OLDPWD"`, which is the directory the gate step started in. This keeps a target repo's own `scripts/` package from shadowing the installed one. Copy the string exactly as shown above.
 - `MERGE_QUEUE_MAIN_WORKTREE`: the main worktree. In scratch, if the main worktree cannot be resolved, the base verification returns `INFRA_ERROR`.
 
 Do not pass `--base` to `deps ensure`. The manifest gate would exit 4 on any PR that changes `package.json` and kick it back.
@@ -453,7 +455,7 @@ Installs must be frozen-lockfile installs and must not rewrite tracked files. A 
 
 `deps ensure` covers only JavaScript manifests and lockfiles. In other repos, keep the repo's own frozen install in `gate_setup`, for example `uv sync --frozen`. Gate reuse cannot hit in those repos yet, because the deps stamp does not cover their lockfiles (`deps-not-covered`).
 
-Run `merge_queue status` to see reuse warnings for your config. It prints `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <detail>` line per problem.
+Run `merge_queue status` to see reuse warnings for your config. It first prints an informational line, `Gate reuse check resolved from: worktree <path>; main worktree <path>`, showing where the reuse check was resolved. Then it prints `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <detail>` line per problem.
 
 ## Exit Codes
 

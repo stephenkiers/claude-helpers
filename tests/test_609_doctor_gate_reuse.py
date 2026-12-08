@@ -117,7 +117,8 @@ proc_e = subprocess.run(
     capture_output=True, text=True, timeout=120,
 )
 h.test_result("(e) status from a subdirectory reports the worktree root, not the subdirectory",
-              str(repo_e.resolve()) in proc_e.stdout, f"rc={proc_e.returncode} stdout={proc_e.stdout!r} "
+              f"resolved from: worktree {repo_e.resolve()};" in proc_e.stdout,
+              f"rc={proc_e.returncode} stdout={proc_e.stdout!r} "
               f"stderr={proc_e.stderr!r}")
 h.test_result("(e) status from a subdirectory of a JavaScript repo has no never-hit (deps-not-covered) warning",
               NEVER_HIT not in proc_e.stdout, f"stdout={proc_e.stdout!r}")

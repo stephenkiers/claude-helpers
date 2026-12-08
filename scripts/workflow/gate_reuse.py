@@ -385,12 +385,22 @@ def _diagnose(
                 "keep your own install in gate_setup"
             )
         problems.append(StepMatchProblem("deps-not-covered", detail))
-    elif not any("deps ensure" in cmd for cmd in config.gate_setup) and installed_state(worktree) == {"stamp": "absent"}:
-        problems.append(StepMatchProblem(
-            "deps-unstamped",
-            f"PR worktrees need a deps stamp for reuse to hit; set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
-            "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
-        ))
+    elif not any("deps ensure" in cmd for cmd in config.gate_setup):
+        is_main_checkout = main_worktree is not None and worktree.resolve() == main_worktree.resolve()
+        if is_main_checkout:
+            # The main checkout's stamp is not evidence that PR worktrees get one, so it does not count.
+            problems.append(StepMatchProblem(
+                "deps-unstamped",
+                "the main checkout's deps stamp does not show that PR worktrees get one; "
+                f"set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
+                "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
+            ))
+        elif installed_state(worktree) == {"stamp": "absent"}:
+            problems.append(StepMatchProblem(
+                "deps-unstamped",
+                f"PR worktrees need a deps stamp for reuse to hit; set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
+                "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
+            ))
     return problems
 
 

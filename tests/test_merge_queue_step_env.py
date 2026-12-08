@@ -25,6 +25,7 @@ from workflow.merge_queue import (
 
 h = Harness("MERGE QUEUE STEP ENV TEST SUITE")
 test_result = h.test_result
+HELPERS_DIR = Path(__file__).resolve().parent.parent
 
 # Literal hardcoded values for environment variable test
 leaked_env = {"COMPOSE_PROJECT_NAME": "leaked", "DATABASE_URL": "leaked", "KEPT_VAR": "kept"}
@@ -152,8 +153,8 @@ with tempfile.TemporaryDirectory() as tmp:
                             main_worktree=pr_worktree,
                         )
                         test_result(
-                            "(d) _phase_run_gate_and_assertions completes",
-                            True,
+                            "(d) _phase_run_gate_and_assertions completes without a kickback",
+                            result is None,
                             f"result={result}, tested_sha={tested_sha}, gate_reuse_data={gate_reuse_data}",
                         )
 
@@ -165,7 +166,13 @@ with tempfile.TemporaryDirectory() as tmp:
                         )
 
                         expected_steps_env = {**os.environ, "HELD_SENTINEL": "1"}
-                        expected_setup_env = gate_setup_env(expected_steps_env, pr_worktree)
+                        # Written out literally (not via gate_setup_env, the code under test): the helpers dir is the
+                        # directory containing scripts/workflow, and the main worktree is the one this test passes.
+                        expected_setup_env = {
+                            **expected_steps_env,
+                            "CLAUDE_HELPERS_DIR": str(HELPERS_DIR),
+                            "MERGE_QUEUE_MAIN_WORKTREE": str(pr_worktree),
+                        }
                         for call_idx, call in enumerate(run_step_mock.call_args_list):
                             env_kwarg = call.kwargs.get("env")
                             is_setup = call.args and call.args[0] == "setup-cmd"
@@ -193,6 +200,48 @@ with tempfile.TemporaryDirectory() as tmp:
                                 len(call.args) < 6,
                                 f"args length={len(call.args)}",
                             )
+
+# Test (e): a gate_setup failure with no main worktree is INTERNAL_ERROR, and still names the step, the log and the error.
+with tempfile.TemporaryDirectory() as tmp:
+    pr_worktree = Path(tmp) / "pr"
+    pr_worktree.mkdir()
+    config = MergeQueueConfig(base="main", steps=[Step(cmd="true")], gate_setup=["setup-cmd"])
+    failing_run = MagicMock(return_value=MagicMock(success=False, error="boom"))
+
+    @contextmanager
+    def _plain_gate_slot(cwd):
+        yield {}
+
+    with patch("workflow.merge_queue.run_step", failing_run):
+        with patch("workflow.merge_queue.gate_slot", _plain_gate_slot):
+            with patch("workflow.merge_queue.Runner.run_git", return_value="dummy_sha\n"):
+                with patch("workflow.merge_queue.ensure_state_dir", return_value=Path(tmp) / "state"):
+                    with patch("workflow.merge_queue.is_tree_clean", return_value=True):
+                        e_result, _, _ = _phase_run_gate_and_assertions(
+                            pr=1,
+                            branch="test-branch",
+                            worktree=str(pr_worktree),
+                            orig_head="orig_sha",
+                            config=config,
+                            lock_fd_to_inherit=None,
+                            cwd=pr_worktree,
+                            base_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            main_worktree=None,
+                        )
+    test_result(
+        "(e) setup failure with no main worktree is INTERNAL_ERROR",
+        e_result is not None and e_result.outcome.name == "INTERNAL_ERROR",
+        f"result={e_result}",
+    )
+    test_result(
+        "(e) setup failure with no main worktree names failing_step, log_path and details",
+        e_result is not None
+        and e_result.failing_step == "setup-0"
+        and str(e_result.log_path).endswith("-setup-0.log")
+        and e_result.details == "boom",
+        f"failing_step={getattr(e_result, 'failing_step', None)} log_path={getattr(e_result, 'log_path', None)} "
+        f"details={getattr(e_result, 'details', None)}",
+    )
 
 # Verify constant and default values
 test_result(
