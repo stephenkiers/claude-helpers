@@ -8,6 +8,8 @@ The stack is rebased onto `main` at `d7d63401` (a local copy; a fetch was not po
 
 After the rebase, `check-minimum` passed on #783, #784, #637 and #785. #786 failed the six environmental suites below plus `test_tower_server_extra`, a socket timing race in the test (passed three times alone, and in the full run on top). `just check` on top fails only the six environmental suites (6 of 457). `npm run check` passed on every branch (332 tests on top). The check table further down is from before the rebase.
 
+After the human-only card fix, #786 and the top branch were rechecked: each fails the six environmental suites plus `test_flow3_implement`, which hit the runner's 900s limit in the parallel run and passes alone.
+
 | Branch | Commit | Status | Why |
 |---|---|---|---|
 | `feature/783-tower-requires` | `b1623c24` | Ready to review | All Acceptance lines met |
