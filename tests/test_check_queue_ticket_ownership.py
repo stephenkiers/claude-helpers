@@ -79,6 +79,39 @@ after = json.loads(path.read_text()) if survived else {}
 h.test_result("foreign ticket: has no child_pid and is unchanged", survived and after == foreign, repr(after))
 h.test_result("foreign ticket: no done event is logged", done_events(name) == [], repr(done_events(name)))
 
+# Each half of the ownership check must reject a foreign ticket on its own, so these two cases differ
+# from the one above in only one of pid and enqueue time.
+def foreign_case(label, pid, same_enqueued):
+    """Replace the slot's ticket with a foreign one and report whether it was left unchanged.
+
+    Returns (unchanged, done events logged for the ticket file name).
+    """
+    (state_dir / "events.jsonl").unlink(missing_ok=True)
+    with cq.slot(repo, label=label, limit=1) as held:
+        case_name = held.name
+        case_path = state_dir / case_name
+        case_own = json.loads(case_path.read_text())
+        case_path.unlink()
+        enqueued = case_own["enqueued"] if same_enqueued else case_own["enqueued"] + 100.0
+        case_foreign = {"pid": pid, "started": cq._start_time(pid), "cwd": str(repo),
+                        "label": "foreign", "enqueued": enqueued, "limit": 1,
+                        "limit_source": "override", "priority": cq.PRIORITY_NORMAL, "granted": time.time()}
+        case_path.write_text(json.dumps(case_foreign))
+        cq.attach_child(held, os.getpid())
+    unchanged = case_path.exists() and json.loads(case_path.read_text()) == case_foreign
+    return unchanged, done_events(case_name)
+
+
+# Same pid as the slot, different enqueue time: only the enqueue-time half can reject it.
+unchanged, logged = foreign_case("same-pid", os.getpid(), same_enqueued=False)
+h.test_result("foreign ticket, same pid: ticket is unchanged", unchanged)
+h.test_result("foreign ticket, same pid: no done event is logged", logged == [], repr(logged))
+
+# Different pid, same enqueue time: only the pid half can reject it.
+unchanged, logged = foreign_case("same-enqueued", os.getppid(), same_enqueued=True)
+h.test_result("foreign ticket, same enqueued: ticket is unchanged", unchanged)
+h.test_result("foreign ticket, same enqueued: no done event is logged", logged == [], repr(logged))
+
 # _enqueue keeps returning just the file name.
 plain_dir = TMP / "plain"
 returned = cq._enqueue(plain_dir, "plain", repo, 1, "override")
