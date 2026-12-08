@@ -81,6 +81,24 @@ h.test_result("T6: the capped shell reason still says re-plan", "re-plan" in s.r
 h.test_result("T6: the fix sentence comes before the quote",
               s.reason.find("re-plan") < s.reason.find("It said:"), s.reason)
 
+# T6b: a long `what` must not squeeze out the worker's quote (the quote reservation)
+FIX = "Drop or move that step with `flow3 say <issue>` and resume, or abandon and re-plan; the setup is not at fault."
+s = stop("implementer", "shell", "x" * 300, "very long. " * 60)
+h.test_result("T6b: long what and long reason stay within 300 chars", len(s.reason) <= 300, str(len(s.reason)))
+h.test_result("T6b: the full fix sentence is present", FIX in s.reason, s.reason)
+quote = s.reason.split('It said: "', 1)[1] if 'It said: "' in s.reason else ""
+h.test_result("T6b: at least about 59 chars of the quote follow 'It said: \"'", len(quote) >= 59, repr(quote))
+
+# T6c: a short reason reserves only its own length, so the `what` keeps the rest of the room
+said = "I cannot run it."
+s = stop("implementer", "shell", "x" * 300, said)
+h.test_result("T6c: long what and short reason stay within 300 chars", len(s.reason) <= 300, str(len(s.reason)))
+h.test_result("T6c: the full short reason is quoted", s.reason.endswith('It said: "%s"' % said), s.reason)
+h.test_result("T6c: the fix sentence is present", FIX in s.reason, s.reason)
+what_text = s.reason[s.reason.index(" (") + 2:s.reason.index("). " + FIX)] if ("). " + FIX) in s.reason else ""
+h.test_result("T6c: what gets more than a 60-char reserve when the reason is short", len(what_text) > 60,
+              str(len(what_text)))
+
 # T7
 text = (ROOT / "prompts" / "flow3" / "plan_synthesis.md").read_text()
 low = text.lower()
