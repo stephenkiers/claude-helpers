@@ -764,13 +764,13 @@ IFS= read -r MAIN_WORKTREE <<'FLOW3_EOF'
 <MAIN_WORKTREE printed by Step 1>
 FLOW3_EOF
 
-# Prints one runnable command that closes the flow3 record later. $1 is the PR number, or <N> when none
+# Prints one runnable command that closes the flow3 record later. ${1} is the PR number, or <N> when none
 # is verified. It runs from anywhere: from the helpers directory when it is known, else via /flow3.
 flow3_close_cmd() {
   if [ -n "${CLAUDE_HELPERS_DIR-}" ]; then
-    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$1"
+    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1}"
   else
-    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$1"
+    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1}"
   fi
 }
 
@@ -1264,9 +1264,9 @@ case "$PR_SIGNAL_PR" in ''|*[!0-9]*) PR_SIGNAL_PR='' ;; esac
 # flow3_close_cmd prints one runnable command that closes the flow later (same as in step 2.5).
 flow3_close_cmd() {
   if [ -n "${CLAUDE_HELPERS_DIR-}" ]; then
-    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$1"
+    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1}"
   else
-    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$1"
+    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1}"
   fi
 }
 
