@@ -463,3 +463,25 @@ Specifically:
 
 **Consequences:** The one delete guard (Amendment 15) now protects only worktrees (the owner), not separate build-dir items. The sibling scan and duplicate listing are gone. A build dir is deleted if and only if its owner worktree is successfully removed. `apply_teardown` refuses every `build_dir` item, including items from plans built before this change, so legacy and forged plans cannot delete anything through the retired kind. Worktree removal uses `git worktree remove` (via `_remove_worktree_and_branch`; guarded trash fallback applies only on git refusal), so a symlinked build dir is unlinked with the worktree, not followed. The `/cleanup` doc pipeline now feeds `cleanup apply` the cleanup plan (the sanctioned remove-set), not discovery output, and handles a stale plan by re-planning and re-asking before applying, enforcing that the human never approves an unseen removal set.
 
+### Amendment 16: `checks freshen` git mutations outside the funnel (2026-12-07, #610)
+
+**Problem:** `checks freshen` (`scripts/workflow/freshen.py`, invoked as `checks freshen --worktree <wt> [--rebase-pushed] [--interactive]`) adds history-rewriting git mutations to the CLI. They run through `run_git_command` and bypass the `check_mutation_allowed()` funnel that Amendment 1 requires for every mutation. It also writes a new file under the git dir. Amendment 10 says a new CLI write or subprocess "needs its own amendment". ADR-0008 and ADR-0021 were updated for #610, but this ADR did not describe the CLI's new permissions.
+
+**Decision:** `scripts/workflow/freshen.py` is permitted these git operations, and only these, outside the `check_mutation_allowed()` funnel:
+- `git fetch` of the base, through `run_git_command`. Its failure is reported as `fetch failed: <redacted reason>` and the run skips.
+- `git rebase --autostash origin/<base>`, through `run_git_command`. It runs only when the branch is stale against `origin/<base>`, is not stacked, is not mid-rebase or mid-merge, and is either unpushed or pushed with authorization. Authorization is the `--rebase-pushed` flag, or the human's answer to the interactive /shipit question.
+- `git rebase --abort`, through `run_git_command`. It runs only when the rebase fails to start or conflicts, and the run then skips with `rebase failed and was aborted`.
+
+**Gating conditions (all must hold before any rebase):**
+- The branch is stale: `origin/<base>` is not an ancestor of HEAD.
+- The base resolves. HEAD is not detached. No rebase or merge is in progress.
+- The branch is not stacked on another branch. A stacked branch skips with `use /stack-sync`.
+- Pushed state is read with `git ls-remote --heads origin <branch>`. If that command fails, or the remote sha is not an ancestor of HEAD, the run skips. If the remote branch is pushed and stale, the rebase runs only with `--rebase-pushed` or the interactive answer. Without either, the result is `needs_human` (exit 3) and the working tree and HEAD are unchanged.
+- After an exit-0 autostash, unmerged paths or a higher stash count hard-stop with exit 1 and name the stash entry.
+
+**Lease file:** Before a rebase of a pushed branch, `freshen` writes `shipit-freshen-lease.json` under `git rev-parse --git-path`, which is the git dir. It records `{branch, lease_sha, rebased_head, base}`, where `lease_sha` is the remote sha before the rebase. The write is atomic (temp file plus `os.replace`). The file is read only by `read_valid_lease`, which deletes it when it is no longer valid.
+
+**Never pushes:** `freshen` never pushes. It does not run `git push` of any form. Publishing a rebased pushed branch is the /shipit step 5 `--force-with-lease=<branch>:<lease_sha>` push, which is a separate command in `commands/shipit.md`. The bash guard allows that push only in that one form (ADR-0008).
+
+**Consequences:** The CLI now runs three git mutations and one file write that the funnel does not cover. Each is listed above and no other. Any new freshen mutation, or any push, needs its own amendment. The funnel remains the rule for every other CLI mutation.
+
