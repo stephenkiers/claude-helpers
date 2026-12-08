@@ -31,7 +31,8 @@
     {
       "id": "P3",
       "title": "optimistic final check",
-      "status": "candidate",
+      "status": "dropped",
+      "dropped_ref": "docs/experiments/2026-12-07-p3-optimistic-final-check.md",
       "stages": [
         "final-check"
       ],
@@ -69,7 +70,8 @@
     {
       "id": "P6",
       "title": "pre-warm during Round 1",
-      "status": "candidate",
+      "status": "dropped",
+      "dropped_ref": "docs/experiments/2026-12-06-p6-prewarm-round-sizing.md",
       "stages": [
         "plan-sizing",
         "round1-join"

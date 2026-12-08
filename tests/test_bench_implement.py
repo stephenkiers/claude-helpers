@@ -159,7 +159,7 @@ def test_targeted_stages_match_shipped_proposals():
 # Selection logic (custom proposals, the select subcommand as a real process)
 # ---------------------------------------------------------------------------
 
-def _select_p1_status(stage_seconds, wall_seconds, min_seconds):
+def _select_p1_status(stage_seconds, wall_seconds, min_seconds, status="candidate", extra=None):
     """Run select on two runs with stage1 = stage_seconds and the given total; return (P1 entry, error)."""
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
@@ -167,7 +167,8 @@ def _select_p1_status(stage_seconds, wall_seconds, min_seconds):
         proposals = {
             "defaults": {"min_share_pct": 5, "min_seconds": min_seconds},
             "proposals": [
-                {"id": "P1", "status": "candidate", "stages": ["stage1"], "min_share_pct": 5, "min_seconds": min_seconds}
+                dict({"id": "P1", "status": status, "stages": ["stage1"], "min_share_pct": 5,
+                      "min_seconds": min_seconds}, **(extra or {}))
             ],
         }
         proposals_file = tmp / "proposals.json"
@@ -187,6 +188,17 @@ def _select_p1_status(stage_seconds, wall_seconds, min_seconds):
             if prop.get("id") == "P1":
                 return prop, ""
         return None, "P1 missing from selection"
+
+
+def test_selection_dropped_never_qualifies():
+    """A dropped proposal is reported as not qualifying, with its reference, even when its stage would clear the bar."""
+    prop, msg = _select_p1_status(stage_seconds=3000.0, wall_seconds=6000.0, min_seconds=180,
+                                  status="dropped", extra={"dropped_ref": "docs/experiments/x.md"})
+    if prop is None:
+        return False, msg
+    if prop.get("status") != "does-not-qualify" or "docs/experiments/x.md" not in prop.get("reason", ""):
+        return False, f"unexpected entry: {prop}"
+    return True, ""
 
 
 def test_selection_candidate_qualifies_at_5_percent():
@@ -1047,8 +1059,8 @@ def test_select_reports_unmeasured_and_fingerprint():
             return False, f"select failed: {stderr}"
         selection = json.loads((before_dir / "selection.json").read_text())
     statuses = {p["id"]: p.get("status") for p in selection.get("proposals", [])}
-    if statuses.get("P6") != "unmeasured" or statuses.get("P7") != "unmeasured":
-        return False, f"P6/P7 have no metrics in these runs and should be unmeasured, got {statuses}"
+    if statuses.get("P7") != "unmeasured":
+        return False, f"P7 has no metric in these runs and should be unmeasured, got {statuses}"
     if (selection.get("fingerprint") or {}).get("claude_version") != "2.0.0":
         return False, f"fingerprint missing: {selection.get('fingerprint')}"
     return True, ""
@@ -1174,6 +1186,7 @@ if __name__ == "__main__":
             (test_targeted_stages_match_shipped_proposals, "targeted stages match shipped proposals"),
         ]),
         ("[Section 2] Selection logic", [
+            (test_selection_dropped_never_qualifies, "Dropped proposal never qualifies and cites its record"),
             (test_selection_candidate_qualifies_at_5_percent, "Candidate at 5% of wall total qualifies on share"),
             (test_selection_candidate_qualifies_at_min_seconds, "Candidate at min_seconds (180s) qualifies"),
             (test_selection_candidate_does_not_qualify_below_threshold, "Candidate below both bars does not qualify"),

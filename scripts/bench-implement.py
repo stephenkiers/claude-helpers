@@ -1416,6 +1416,12 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
                 "status": "does-not-qualify",
                 "reason": "already-done entries never qualify",
             })
+        elif status == "dropped":
+            selection["proposals"].append({
+                "id": prop_id,
+                "status": "does-not-qualify",
+                "reason": f"dropped after measurement: {proposal.get('dropped_ref', 'no reference')}",
+            })
         else:
             proposal_min_share_pct = proposal.get("min_share_pct", min_share)
             proposal_min_seconds = proposal.get("min_seconds", min_seconds)
