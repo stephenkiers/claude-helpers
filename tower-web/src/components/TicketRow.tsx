@@ -91,7 +91,8 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
   const cmd = useCommand(entry.repo);
   const fieldId = `notes-${sanitizeId(entry.repo)}-${entry.issue}`;
   const hintId = `notes-hint-${sanitizeId(entry.repo)}-${entry.issue}`;
-  const head = typeof entry.head === "string" && entry.head !== "" ? entry.head : null;
+  const head =
+    typeof entry.head === "string" && entry.head !== "" ? entry.head : null;
   // Once a decision is accepted it is not offered again; a failure offers it again.
   const locked = disabled || cmd.busy || cmd.sent;
 
