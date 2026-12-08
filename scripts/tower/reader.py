@@ -161,6 +161,7 @@ def _items(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> 
     if row["status"] == "merge_gate":
         head = flow.data("ship").get("head")
         item.update(since=inbox._last_ts(events, "merge_gate") or row["last_activity"],
+                    created=row["created"],
                     see="%s gate %d" % (inbox.DRIVER, row["issue"]),
                     head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
         return {"merge_gates": item}

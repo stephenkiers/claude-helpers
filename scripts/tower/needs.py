@@ -44,7 +44,11 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
         hidden = (repos_view.get(repo) or {}).get("shown") is False
         best: dict[Any, dict[str, Any]] = {}
         for key, kind in _KIND_SOURCE:
-            for item in snap.get(key) or []:
+            items = snap.get(key) or []
+            if kind == "merge_gate":  # newest flow first: the same (created, flow) key as Orchestrator._flow_for
+                items = sorted(items, key=lambda i: (str(i.get("created") or ""), str(i.get("flow") or "")),
+                               reverse=True)
+            for item in items:
                 issue = item.get("issue")
                 if issue in best:
                     continue
