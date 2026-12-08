@@ -6,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+import _test_harness  # noqa: E402,F401  (isolates direct runs)
 
 from scripts.flow3.consensus import Consensus, Seat, evaluate, marker  # noqa: E402
 
