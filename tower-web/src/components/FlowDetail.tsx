@@ -275,6 +275,7 @@ export function FlowDetail({
               flow={flow}
               worktree={stop.worktree ?? d.worktree}
               blocked={stop.blocked}
+              lastRefusal={stop.last_refusal ?? null}
             />
           ) : null}
           {stop ? (
@@ -285,6 +286,7 @@ export function FlowDetail({
               blocked={stop.blocked}
               dirty={stop.dirty}
               dirtyProtected={stop.dirty_protected}
+              gitInProgress={stop.git_in_progress}
             />
           ) : null}
           {stop?.resume_command ? (

@@ -176,6 +176,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         flow={entry.flow}
         worktree={entry.worktree ?? null}
         blocked={entry.blocked ?? null}
+        lastRefusal={entry.last_refusal ?? null}
       />
       {entry.flow ? (
         <a
@@ -192,6 +193,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         blocked={entry.blocked ?? null}
         dirty={entry.dirty}
         dirtyProtected={entry.dirty_protected}
+        gitInProgress={entry.git_in_progress}
         disabled={disabled}
       />
     </div>

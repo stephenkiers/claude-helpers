@@ -117,8 +117,10 @@ export function StopSummary(props: {
   flow?: string;
   worktree?: string | null;
   blocked?: StopBlocked | null;
+  /** The latest refused resume and why, when one was refused. */
+  lastRefusal?: string | null;
 }) {
-  const { stage, cls, reason, evidence, repo, flow, worktree, blocked } = props;
+  const { stage, cls, reason, evidence, repo, flow, worktree, blocked, lastRefusal } = props;
   return (
     <div className="space-y-2" data-testid="stop-summary">
       <p className="text-sm text-amber-800">
@@ -132,6 +134,11 @@ export function StopSummary(props: {
       ) : null}
       {blocked ? (
         <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
+      ) : null}
+      {lastRefusal ? (
+        <p className="text-xs text-amber-800" data-testid="stop-last-refusal">
+          Last resume refused: {lastRefusal}
+        </p>
       ) : null}
       {evidence ? (
         <details className="text-xs text-slate-600">
