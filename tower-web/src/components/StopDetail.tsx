@@ -136,8 +136,11 @@ export function StopSummary(props: {
         <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
       ) : null}
       {lastRefusal ? (
-        <p className="text-xs text-amber-800" data-testid="stop-last-refusal">
-          Last resume refused: {lastRefusal}
+        <p
+          className="text-xs text-amber-800 whitespace-pre-wrap break-words"
+          data-testid="stop-last-refusal"
+        >
+          Last attempt: {lastRefusal}
         </p>
       ) : null}
       {evidence ? (

@@ -146,7 +146,7 @@ def _last_refusal(tried: Any) -> Optional[str]:
     """The latest 'resume refused' note on a stop's tried list, or None: why the last resume was refused."""
     if not isinstance(tried, list):
         return None
-    refusals = [t for t in tried if isinstance(t, str) and t.startswith("resume refused")]
+    refusals = [t for t in tried if isinstance(t, str) and t.startswith(record.REFUSAL_PREFIX)]
     return refusals[-1] if refusals else None
 
 
