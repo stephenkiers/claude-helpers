@@ -191,7 +191,8 @@ group, with the same bounds:
   flow3, never by Tower) checks it against the ledger. `questions.epic_answers` in the repo's `flow.yaml`
   sets what happens: `suggest` (the default) puts the earlier answer on the card and applies nothing;
   `apply` (opt-in) answers a high-confidence match for you; `off` makes no call. A `risk` or `purpose`
-  question is never answered this way.
+  question is never answered this way, and neither is a card the driver marks for you alone (a plan
+  confirmation or a review deferral, for example): it only ever gets the suggestion.
 - **Sweep.** Each tick, for each group whose ledger has a ruling that some parked card has not been checked
   against, the orchestrator starts one detached `python3 -m scripts.flow3 epic sweep <repo> <N>`. At most
   one sweep runs per epic (a lock), and Tower starts one at most every 30 seconds per epic unless the

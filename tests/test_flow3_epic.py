@@ -305,6 +305,17 @@ h.test_result("suggest mode never applies, even at high confidence",
 script([match("j1", "high")])
 a, note = epic.judge(ctx3, active, view, "off")
 h.test_result("off mode makes no call", a is None and note is None and matcher_calls() == [], "")
+from scripts.flow3 import epic_matcher as _em_view  # noqa: E402
+
+mine = {"id": "j1", "kind": "architecture", "question": "Material?", "must_ask": True,
+        "options": [{"id": "wood", "label": "Wood", "consequence": ""}]}
+card_mine = questions.build_card(ctx3, "plan", mine, purpose="p")
+for source, human_view in (("question", _em_view._view_of_question(mine)),
+                           ("open card", _em_view._view_of_card(card_mine))):
+    script([match("j1", "high")])
+    a, note = epic.judge(ctx3, active, human_view, "apply")
+    h.test_result("a must-ask %s is never answered from a ruling, only annotated" % source,
+                  a is None and note is not None and note["option_id"] == "wood", "%s %s" % (a, note))
 script([match("j1", "high", option="stone")])
 a, note = epic.judge(ctx3, active, view, "apply")
 h.test_result("an option the question does not offer is never applied", a is None and note is not None

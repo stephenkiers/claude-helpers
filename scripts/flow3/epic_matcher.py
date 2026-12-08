@@ -56,15 +56,20 @@ def _options_view(raw: Any) -> List[Dict[str, str]]:
             for o in raw or [] if isinstance(o, dict)]
 
 
+def _human_only(item: Dict[str, Any]) -> Dict[str, Any]:
+    """The `must_ask` mark of a card the driver built for the human alone: it gets a note, never an answer."""
+    return {"must_ask": True} if item.get("must_ask") is True else {}
+
+
 def _view_of_question(q: Dict[str, Any]) -> Dict[str, Any]:
     """A question as a step returned it, in the shape the matcher reads."""
-    return {"id": str(q.get("id") or ""), "kind": str(q.get("kind") or ""),
+    return {**_human_only(q), "id": str(q.get("id") or ""), "kind": str(q.get("kind") or ""),
             "question": str(q.get("question") or ""), "context": str(q.get("context") or ""),
             "options": _options_view(q.get("options"))}
 
 
 def _view_of_card(card: Dict[str, Any]) -> Dict[str, Any]:
-    return {"id": str(card.get("id") or ""), "kind": str(card.get("kind") or ""),
+    return {**_human_only(card), "id": str(card.get("id") or ""), "kind": str(card.get("kind") or ""),
             "question": str(card.get("decision") or ""), "context": str(card.get("why") or ""),
             "options": _options_view(card.get("options"))}
 
@@ -192,7 +197,8 @@ def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: E
     option = next((o for o in view.get("options") or [] if o.get("id") == str(out.get("option_id") or "")), None)
     why = str(out.get("reason") or "").strip()
     kind = str(view.get("kind") or "")
-    if mode == "apply" and confidence == "high" and option is not None and _may_apply(kind, ruling, option):
+    if (mode == "apply" and confidence == "high" and option is not None and not view.get("must_ask")
+            and _may_apply(kind, ruling, option)):
         reason = "Taken from %s. %s" % (_said(ruling), why)
         return Answer(qid, str(option["id"]), str(option.get("label") or ""), "epic",
                       reason=reason.strip(), ruling_id=str(ruling.get("id"))), None, True

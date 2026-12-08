@@ -517,6 +517,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "from_fact": bool(from_fact),
         "proposal": dict(proposal) if proposal else None,
         "no_proposal": str(no_proposal or ""),
+        **({"must_ask": True} if question.get("must_ask") is True else {}),
         "status": "open",
         "answer": None,
     }

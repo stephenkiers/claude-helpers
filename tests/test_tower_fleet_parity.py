@@ -373,7 +373,7 @@ def sh(args, cwd):
     subprocess.run(args, cwd=str(cwd), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
-def make_repo(name, extra_yaml=""):
+def make_repo(name, extra_yaml="", outside_yaml=None):
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
     sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
@@ -387,6 +387,10 @@ def make_repo(name, extra_yaml=""):
     sh(["git", "remote", "set-head", "origin", "main"], clone)
     (clone / ".claude").mkdir()
     (clone / ".claude" / "flow.yaml").write_text('provider: "local"\ncheck:\n  full: "true"\n' + extra_yaml)
+    if outside_yaml is not None:
+        # Trust-widening values (epic_answers "apply") count only from the outside file.
+        repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+        repoconfig.external_config_file(clone).write_text(outside_yaml)
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     for n in range(1, 10):
@@ -593,7 +597,8 @@ def reuse_in_suggest_mode():
 
 
 def reuse_apply_is_opt_in():
-    proj = make_repo("shed", 'questions:\n  epic_answers: "apply"\n')
+    proj = make_repo("shed", 'questions:\n  epic_answers: "apply"\n',
+                     outside_yaml='provider: "local"\ncheck:\n  full: "true"\nquestions:\n  epic_answers: "apply"\n')
     repo = repoconfig.repo_name(proj)
     script([])
     doctor(proj)
