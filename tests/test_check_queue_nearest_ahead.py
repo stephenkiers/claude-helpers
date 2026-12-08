@@ -84,7 +84,7 @@ state_dir.mkdir(parents=True, exist_ok=True)
 rows = [
     ("0000000001.json", {"label": "running-check", "cwd": "/w/run", "granted": 1.0, "priority": 0, "limit": 1}),
     ("0000000002.json", {"label": "waiter-one", "cwd": "/w/wait", "priority": 0, "limit": 1}),
-    ("0000000003.json", {"label": "me", "cwd": "/w/me", "priority": 0, "limit": 1}),
+    ("0000000003.json", {"label": "me", "cwd": "/w/me", "priority": 0, "limit": 1, "pid": os.getpid()}),
 ]
 for i, (fname, body) in enumerate(rows):
     body = dict(body, enqueued=float(i + 1))

@@ -87,6 +87,9 @@ def foreign_case(label, pid, same_enqueued):
     Returns (unchanged, done events logged for the ticket file name).
     """
     (state_dir / "events.jsonl").unlink(missing_ok=True)
+    # An earlier case leaves its foreign ticket behind; its owner is alive, so it would hold the only slot.
+    for leftover in state_dir.glob("*.json"):
+        leftover.unlink()
     with cq.slot(repo, label=label, limit=1) as held:
         case_name = held.name
         case_path = state_dir / case_name
