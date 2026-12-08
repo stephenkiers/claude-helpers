@@ -392,8 +392,10 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 
 The driver creates the ticket worktree and branch from the base, runs the repo's install command (not a
 frozen install: its tracked, non-protected changes are committed by the driver, see INTERFACES.md
-"Current resume behaviour"), and runs the check once on the untouched base. A red base is a stop (`base-red`) before any model
-is spent: the flow cannot tell its own failures from inherited ones otherwise.
+"Current resume behaviour"), and runs the check once on the base plus any commit the driver's install made (for example a rewritten
+lockfile). A red base is a stop (`base-red`) before any model is spent: the flow cannot tell its own
+failures from inherited ones otherwise. A `base-red` after a driver install commit may come from that
+commit rather than from the base; `git show` of the driver commit is the place to look.
 
 ### 7.2 Plan
 
