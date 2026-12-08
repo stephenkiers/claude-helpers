@@ -84,7 +84,7 @@ def main():
 
         result = run_script(
             str(review_dir),
-            env={"CLAUDE_CODE_SESSION_ID": "valid-sess-1"}
+            env={"CLAUDE_CODE_SESSION_ID": "valid-sess-1"}  # keeps-home: run_script overlays env on os.environ
         )
 
         t("Env var valid: exit 0", result.returncode == 0, result.stderr)
@@ -138,7 +138,7 @@ def main():
 
             result = run_script(
                 str(review_dir),
-                env={"CLAUDE_CODE_SESSION_ID": unsafe_id}
+                env={"CLAUDE_CODE_SESSION_ID": unsafe_id}  # keeps-home: run_script overlays env on os.environ
             )
 
             t(f"Unsafe chars: exit 0 for {unsafe_id!r}", result.returncode == 0)
@@ -155,7 +155,7 @@ def main():
         bad_dir = home / "outside-reviews"
         bad_dir.mkdir()
 
-        result = run_script(str(bad_dir), env={})
+        result = run_script(str(bad_dir), env={})  # keeps-home: run_script overlays env on os.environ
         t("REVIEW_DIR outside ~/.claude/reviews/: non-zero exit", result.returncode != 0)
 
     # Test 5: Read-only directory (skip when running as root)
@@ -167,7 +167,7 @@ def main():
             os.chmod(review_dir, 0o555)
 
             try:
-                result = run_script(str(review_dir), env={})
+                result = run_script(str(review_dir), env={})  # keeps-home: run_script overlays env on os.environ
                 t("Read-only dir: non-zero exit", result.returncode != 0)
 
                 origin_file = review_dir / "transcript-origin.json"
@@ -190,7 +190,7 @@ def main():
         review_dir = home / ".claude" / "reviews" / "test-repo"
         review_dir.mkdir(parents=True)
 
-        result = run_script(str(review_dir), env={})
+        result = run_script(str(review_dir), env={})  # keeps-home: run_script overlays env on os.environ
 
         origin_file = review_dir / "transcript-origin.json"
         if origin_file.exists():
@@ -207,7 +207,7 @@ def main():
         # Session ID is set but no matching project files exist
         result = run_script(
             str(review_dir),
-            env={"CLAUDE_CODE_SESSION_ID": "valid-sess-1"}
+            env={"CLAUDE_CODE_SESSION_ID": "valid-sess-1"}  # keeps-home: run_script overlays env on os.environ
         )
 
         t("Zero-match: exit 0", result.returncode == 0, result.stderr)
@@ -239,7 +239,7 @@ def main():
 
         result = run_script(
             str(review_dir),
-            env={"CLAUDE_CODE_SESSION_ID": "ambig-sess-1"}
+            env={"CLAUDE_CODE_SESSION_ID": "ambig-sess-1"}  # keeps-home: run_script overlays env on os.environ
         )
 
         t("Two-match: exit 0", result.returncode == 0, result.stderr)
