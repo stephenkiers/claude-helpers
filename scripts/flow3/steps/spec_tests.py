@@ -173,6 +173,13 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
         # makes every spec test file a new file, so an existing test file never reaches this check.
         return heal.in_head(ctx.worktree, f)
 
+    # D1: the partial marker is saved before any call for this file, so a crash, a kill or a non-FlowStop error
+    # anywhere in its calls leaves it set. It is cleared only when the file is recorded as done (below).
+    earlier = (heal.in_head(ctx.worktree, f) and not heal.in_head(ctx.worktree, f, rev=str(state["start_head"]))
+               and state.get("partial") != f)
+    state["partial"] = f
+    _save(ctx, state)
+
     if state.get("phase") == "waiting" and state.get("file") == f:
         answers = questions.take_answers(ctx, STAGE)
         state["untested"] = _add_untested(list(state.get("untested") or []), answers)
@@ -183,8 +190,7 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
         state.pop("file", None)
         state.pop("session", None)
         _save(ctx, state)
-    elif (heal.in_head(ctx.worktree, f) and not heal.in_head(ctx.worktree, f, rev=str(state["start_head"]))
-          and state.get("partial") != f):
+    elif earlier:
         # Written by an earlier attempt that did not get recorded: go straight to the confirm step.
         # D1: a file whose author call stopped may be half-written, so it is not treated as written.
         result = None
@@ -275,13 +281,7 @@ def run(ctx: Ctx) -> StageResult:
     for i, f in enumerate(files, 1):
         if f in state["done"]:
             continue
-        try:
-            parked = _author_file(ctx, plan, i, f, state, protected_base, message)
-        except FlowStop:
-            # D1: remember the file whose author call stopped, so a resume re-runs its full call.
-            state["partial"] = f
-            _save(ctx, state)
-            raise
+        parked = _author_file(ctx, plan, i, f, state, protected_base, message)
         if parked is not None:
             return parked
 
