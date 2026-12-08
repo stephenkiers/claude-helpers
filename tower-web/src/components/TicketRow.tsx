@@ -212,7 +212,9 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
 
 function repeatsMoved(error: string | null | undefined): boolean {
   if (!error) return false;
-  return error.includes("branch moved") || error.trim().endsWith("decide again");
+  return (
+    error.includes("branch moved") || error.trim().endsWith("decide again")
+  );
 }
 
 function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
