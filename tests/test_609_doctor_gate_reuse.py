@@ -123,8 +123,7 @@ h.test_result("(e) status from a subdirectory reports the worktree root, not the
 h.test_result("(e) status from a subdirectory of a JavaScript repo has no never-hit (deps-not-covered) warning",
               NEVER_HIT not in proc_e.stdout, f"stdout={proc_e.stdout!r}")
 
-# (f) Each `Gate reuse config warning` line is exactly the prefix followed by the problem detail, with no reason
-# token before it. A repo with no lockfile gives a deps-not-covered problem, so a warning line is printed.
+# (f) Each `Gate reuse config warning` line is the prefix, the problem's reason token, then its detail. A repo with no lockfile gives a deps-not-covered problem, so a warning line is printed.
 repo_f = make_repo("no-lock-warning-shape")
 write_queue_config("no-lock-warning-shape-cfg", present=True)
 proc_f = subprocess.run(
@@ -138,8 +137,8 @@ REASONS_F = ("disabled", "steps-unmappable", "no-resolved-check", "command-misma
 warn_f = [line for line in proc_f.stdout.splitlines() if line.startswith(PREFIX_F)]
 h.test_result("(f) status prints at least one warning line for a repo with no lockfile",
               len(warn_f) >= 1, f"rc={proc_f.returncode} stdout={proc_f.stdout!r} stderr={proc_f.stderr!r}")
-h.test_result("(f) each warning line is the prefix followed directly by the detail, with no reason token",
-              all(not line[len(PREFIX_F):].startswith(tuple(f"{r}: " for r in REASONS_F)) for line in warn_f),
+h.test_result("(f) each warning line is the prefix, a reason token, then the detail",
+              all(line[len(PREFIX_F):].startswith(tuple(f"{r}: " for r in REASONS_F)) for line in warn_f),
               f"warn_lines={warn_f!r}")
 
 h.summarize_and_exit()

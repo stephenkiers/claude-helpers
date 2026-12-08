@@ -3034,7 +3034,7 @@ def _print_gate_reuse_config_lines() -> None:
         print("Gate reuse config: reuse can hit for this step")
         return
     for problem in problems:
-        print(f"Gate reuse config warning: {problem.detail}")
+        print(f"Gate reuse config warning: {problem.reason}: {problem.detail}")
 
 
 def _worktree_root_or_cwd() -> Path:

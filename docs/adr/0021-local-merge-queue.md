@@ -672,7 +672,7 @@ as `Path.home()/.claude/merge-queue-scratch/<sha256(resolved common dir)[:16]>/s
 - `queue_init` returns `warnings`. Its `steps_source` is `resolved:<source>` when the step came from
   `resolve_check_detail`.
 - `merge_queue status` prints `Gate reuse check resolved from: worktree <path>; main worktree <path>` (informational),
-  then `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <detail>` line per problem.
+  then `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <reason>: <detail>` line per problem.
   `init` and `doctor` carry the same detail-only shape.
 - A miss writes `merge-queue: PR #<pr>: gate reuse miss (<reason>): <detail>; running gate` to stderr.
 - Because a reuse hit requires a deps stamp covering a JavaScript lockfile, `init`, `status` and `doctor` warn when a
