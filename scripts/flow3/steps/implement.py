@@ -13,7 +13,7 @@ card is open and picks up from the saved phase when the answers arrive.
 """
 
 import json
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
@@ -50,7 +50,7 @@ def ordered_units(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def matches_protected(path: str, patterns: List[str]) -> bool:
+def matches_protected(path: str, patterns: Sequence[str]) -> bool:
     """
     gitops.match_any, ignoring case: a protected path (the repo's protected_paths, the principles file, the
     driver config) is protected whatever case the plan or the repo used. PROGRESS.md asks for this.
