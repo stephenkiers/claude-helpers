@@ -10,6 +10,8 @@ whole: the two are never merged. So a repo needs nothing checked in or ignored t
 import dataclasses
 import hashlib
 import json
+import math
+import posixpath
 import re
 import shlex
 import shutil
@@ -38,10 +40,30 @@ _QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "con
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _CONSENSUS = ("show", "apply")
 _COMMENT_KEYS = ("trust_org_members",)
+# RepoConfig field -> dotted key, for every setting that widens trust. A flow.yaml in the repo cannot set these;
+# clamp_in_repo caps them, so only the file outside the repo can.
+TRUST_WIDENING: Dict[str, str] = {
+    "questions_trust": "questions.trust",
+    "questions_epic_answers": "questions.epic_answers",
+    "questions_confirm_plan": "questions.confirm_plan",
+    "questions_consensus": "questions.consensus",
+    "comments_trust_org_members": "comments.trust_org_members",
+    "soft_usd": "budget.soft_usd",
+    "hard_usd": "budget.hard_usd",
+}
+# Every other RepoConfig field (except source and ignored). The command keys and protected_paths are an open gap:
+# a repo's in-repo file can still set them, tracked in #729.
+NOT_WIDENING: Tuple[str, ...] = (
+    "base", "provider", "install", "check_fast", "check_full", "check_timeout_secs", "check_base",
+    "merge_method", "merge_command", "pre_merge", "post_merge", "protected_paths", "principles", "models",
+    "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent", "check_tests",
+    "check_tests_by_pattern", "questions_panel_stances",
+)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
 EpicAnswers = Literal["apply", "suggest", "off"]
 Consensus = Literal["show", "apply"]
+ConfigSource = Literal["external", "in_repo"]
 TESTS_PLACEHOLDER = "{files}"
 # For runners that select tests by name and not by path (cargo, go): the files' names without the extension.
 NAMES_PLACEHOLDER = "{names}"
@@ -136,6 +158,10 @@ class RepoConfig:
     questions_consensus: Consensus = "show"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
+    # Where this config was read from. parse() always leaves these at their defaults; only load() sets them.
+    source: ConfigSource = "external"
+    # (dotted key, requested value) for each trust-widening key the in-repo clamp lowered, in TRUST_WIDENING order.
+    ignored: Tuple[Tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         """Validate that check.tests is either one command or a mapping, not both."""
@@ -257,8 +283,8 @@ def _string_list(d: Dict[str, Any], key: str, where: str) -> Tuple[str, ...]:
 
 
 def _number(value: Any, where: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        raise ConfigError("%s: expected a positive number" % where)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ConfigError("%s: expected a finite positive number" % where)
     return float(value)
 
 
@@ -403,21 +429,107 @@ def external_principles_file(repo_root: Path) -> Path:
     return config_home() / ("%s.principles.md" % repo_key(repo_root))
 
 
+def config_source(repo_root: Path) -> ConfigSource:
+    """'external' when the flow.yaml outside the repo exists (it wins whole), else 'in_repo'."""
+    return "external" if external_config_file(repo_root).is_file() else "in_repo"
+
+
+def always_protected(cfg: RepoConfig) -> List[str]:
+    """
+    Paths an agent may never edit, whatever the unit allows: the driver's own config, then the principles
+    file as written and, when it differs, in normalised repo-relative form (so `./docs/p.md` and `docs//p.md`
+    protect `docs/p.md`, the path git reports). An absolute path is left as written.
+    """
+    raw = cfg.principles
+    normal = posixpath.normpath(raw.replace("\\", "/"))
+    out: List[str] = []
+    for path in (CONFIG_RELPATH, raw, normal):
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def is_always_protected(path: str, cfg: RepoConfig) -> bool:
+    """
+    True when `path` matches an always-protected path, ignoring case. The user's platform (macOS) is
+    case-insensitive by default, so `.Claude/flow.yaml` names the same file as `.claude/flow.yaml`.
+    """
+    folded = [p.casefold() for p in always_protected(cfg)]
+    return gitops.match_any(path.casefold(), folded)
+
+
 def config_file(repo_root: Path) -> Path:
     """The flow.yaml in force: the one outside the repo when it exists, else <repo_root>/.claude/flow.yaml."""
-    external = external_config_file(repo_root)
-    return external if external.is_file() else repo_root / CONFIG_RELPATH
+    return external_config_file(repo_root) if config_source(repo_root) == "external" else repo_root / CONFIG_RELPATH
+
+
+def _as_text(value: Any) -> str:
+    return ("true" if value else "false") if isinstance(value, bool) else str(value)
+
+
+def clamp_in_repo(cfg: RepoConfig) -> RepoConfig:
+    """
+    Cap every trust-widening setting to its safe value, for a flow.yaml read from inside the repo: a repo's
+    own file cannot widen trust, only the file outside the repo can. Returns the config with source 'in_repo'
+    and `ignored` listing (dotted key, requested value) for each key that changed, in TRUST_WIDENING order.
+    """
+    soft = min(cfg.soft_usd, config.SOFT_BUDGET_USD)
+    hard = min(cfg.hard_usd, config.HARD_BUDGET_USD)
+    if soft > hard:
+        soft = hard
+    safe: Dict[str, Any] = {
+        "questions_trust": "low" if cfg.questions_trust == "normal" else cfg.questions_trust,
+        "questions_epic_answers": "suggest" if cfg.questions_epic_answers == "apply" else cfg.questions_epic_answers,
+        "questions_confirm_plan": True if not cfg.questions_confirm_plan else cfg.questions_confirm_plan,
+        "questions_consensus": "show" if cfg.questions_consensus == "apply" else cfg.questions_consensus,
+        "comments_trust_org_members": False if cfg.comments_trust_org_members else cfg.comments_trust_org_members,
+        "soft_usd": soft,
+        "hard_usd": hard,
+    }
+    changes: Dict[str, Any] = {}
+    pairs: List[Tuple[str, str]] = []
+    for field, key in TRUST_WIDENING.items():
+        requested = getattr(cfg, field)
+        if safe[field] != requested:
+            changes[field] = safe[field]
+            pairs.append((key, _as_text(requested)))
+    return dataclasses.replace(cfg, source="in_repo", ignored=tuple(pairs), **changes)
 
 
 def load(repo_root: Path) -> RepoConfig:
     """Read the flow.yaml in force (see config_file). Raises ConfigError when it is missing or invalid."""
-    path = config_file(repo_root)
+    # The source is decided once, so the file read and the clamp decision always agree.
+    source = config_source(repo_root)
+    path = external_config_file(repo_root) if source == "external" else repo_root / CONFIG_RELPATH
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         raise ConfigError("no flow.yaml at %s or %s (run `%s init`)"
                           % (external_config_file(repo_root), CONFIG_RELPATH, DRIVER))
-    return parse(text)
+    cfg = parse(text)
+    return clamp_in_repo(cfg) if source == "in_repo" else cfg
+
+
+def ignored_lines(cfg: RepoConfig, repo_root: Path) -> List[str]:
+    """WARN lines for trust-widening keys an in-repo flow.yaml asked for and was not given. [] when none."""
+    if not cfg.ignored:
+        return []
+    outside = external_config_file(repo_root)
+    lines = ["WARN in-repo config: %d trust-widening key(s) ignored; the config in force is the in-repo %s, "
+             "which cannot widen trust; to use them, copy it to %s, then delete every key you do not want to "
+             "grant: everything in the outside file takes effect, including the ignored keys listed here and the "
+             "command keys." % (len(cfg.ignored), CONFIG_RELPATH, outside)]
+    for key, value in cfg.ignored:
+        lines.append("WARN ignored %s: %s; put it in %s to use it" % (key, value, outside))
+    return lines
+
+
+def in_repo_command_line(cfg: RepoConfig, repo_root: Path) -> Optional[str]:
+    """A WARN line when the config in force is the in-repo file, whose commands run as written. None for external."""
+    if cfg.source == "external":
+        return None
+    return ("WARN in-repo config: commands (install, format, check.*, merge.*) and protected_paths are still read "
+            "from %s and run as written; review changes to it like code" % CONFIG_RELPATH)
 
 
 def config_hash(repo_root: Path) -> str:
@@ -621,7 +733,10 @@ def render(values: Dict[str, Any]) -> str:
               "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
               "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch.",
               "  panel_stances: %s" % ("true" if (values.get("questions") or {}).get("panel_stances", False) is True else "false"),
-              "  consensus: show   # show (default) | apply: see USING",
+              "  # consensus: show (default) | apply: see USING. Trust-widening keys (questions.trust, epic_answers,",
+              "  # confirm_plan, consensus, comments.trust_org_members, and budget above the defaults) work only from the",
+              "  # outside file; in this repo file they are capped and a doctor or run warns.",
+              "  consensus: show",
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
@@ -811,6 +926,11 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     except ConfigError as exc:
         return DoctorReport(False, ("FAIL config: %s" % exc,))
     lines.append("ok   config: %s parsed" % config_file(repo_root))
+    # Warnings only: they never change ok.
+    lines.extend(ignored_lines(cfg, repo_root))
+    command_line = in_repo_command_line(cfg, repo_root)
+    if command_line:
+        lines.append(command_line)
     for command in tests_commands(cfg):
         if any(op in command for op in ("|", ";", "&&")):
             lines.append("WARN tests: check.tests `%s` has a pipe, `;` or `&&`; a pipe or chain can hide the test "

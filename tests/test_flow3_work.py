@@ -155,9 +155,11 @@ UNIT = {"id": "u1", "title": "Add a", "files": ["src/a.py"], "steps": ["write a"
 b = Box("w-prot", protected=["docs/"])
 b.flow.set("protected", ["tests/test_a.py", "docs/"])
 h.test_result("protected_paths merges config and state without repeats",
-              work.protected_paths(b.ctx) == ["docs/", "tests/test_a.py"], str(work.protected_paths(b.ctx)))
+              work.protected_paths(b.ctx) == [".claude/flow.yaml", "docs/principles.md", "docs/", "tests/test_a.py"],
+              str(work.protected_paths(b.ctx)))
 b2 = Box("w-prot2")
-h.test_result("protected_paths is empty with neither", work.protected_paths(b2.ctx) == [])
+h.test_result("protected_paths holds only the flow config and principles with neither",
+              work.protected_paths(b2.ctx) == [".claude/flow.yaml", "docs/principles.md"])
 
 # -- run_unit: commits in-unit edits ----------------------------------------------------------
 b = Box("w-ok")
