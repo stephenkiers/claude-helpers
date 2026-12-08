@@ -151,8 +151,7 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   the UI says "Similar past decisions load for the 3 highest-priority tickets." The list order is sticky with a
   "Re-sort (N changed)" button.
 
-  **Merge-gate head.** Every merge-gate entry carries `head`, which is flow3's `ship.head` (the commit the ship
-  stage recorded), present on every merge-gate row and shown as its short sha. Merge sends it with the flow name,
+  **Merge-gate head.** Every merge-gate entry has a `head` key: flow3's `ship.head`, or null when none is recorded. When set, the row shows its short sha. Merge sends it with the flow name,
   and the orchestrator refuses with "decide again" if the branch moved since the decision. A refusal means look
   again and decide again. If the refusal keeps repeating because the branch no longer matches the shipped commit
   (for example after a commit added by hand at the gate), deciding again cannot help, because `ship.head` changes
