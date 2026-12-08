@@ -112,19 +112,29 @@ echo "✓ Push gate passed: branch is clean and fully pushed"
 # Persist state to disk — Phase 3 runs backgrounded (see below) and Phase 4 runs as a
 # separate Bash call, so neither can rely on these shell variables surviving in-memory.
 # Use a PR-scoped state directory with no pointer indirection to prevent concurrent invocations
-# from cross-wiring state. The directory is scoped by repo as well as PR, so two repos' PR #N
-# never share state. The repo slug is derived ONCE here, while WT is known to exist, and every
-# later block substitutes the literal path printed below instead of re-deriving it.
+# from cross-wiring state. The directory is scoped by repo as well as PR: two repos with different
+# origin URLs (or, with no origin, different git common dirs) never share state for the same PR
+# number. The repo slug is derived ONCE here, while WT is known to exist, and every later block
+# substitutes the literal path printed below instead of re-deriving it.
 if [ -z "$WT" ] || [ ! -d "$WT" ]; then
   echo "ERROR: worktree '$WT' does not exist — cannot derive the repo state directory" >&2
   exit 1
 fi
 MC_ORIGIN_URL="$(git -C "$WT" remote get-url origin 2>/dev/null)"
 if [ -n "$MC_ORIGIN_URL" ]; then
-  # Strip a trailing .git and slashes, keep the last two path segments (owner/repo; also
-  # handles scp-style git@host:owner/repo), then flatten "/" to "-".
-  MC_REPO_SLUG="$(printf '%s' "$MC_ORIGIN_URL" | sed -E 's#/+$##; s#\.git$##' \
-    | sed -E 's#.*[/:]([^/:]+/[^/:]+)$#\1#' | tr '/' '-' | sed 's/[^A-Za-z0-9._-]/_/g')"
+  # Readable part: strip the scheme and any userinfo first, so a token in https://user:TOKEN@host
+  # or an ssh git@ never reaches the slug, the /tmp name, or the transcript. Then strip a trailing
+  # slash and .git, keep the last two path segments (owner/repo; also handles scp-style
+  # host:owner/repo), and join them with "." as repo_key in scripts/workflow/repo_identity.py does.
+  MC_REPO_PATH="$(printf '%s' "$MC_ORIGIN_URL" \
+    | sed -E 's#^[a-zA-Z+]+://([^/@]*@)?##; s#^[^/@]*@##; s#/+$##; s#\.git$##' \
+    | sed -E 's#.*[/:]([^/:]+/[^/:]+)$#\1#' | tr '/' '.' | sed 's/[^A-Za-z0-9._-]/_/g')"
+  # Uniqueness: the first 8 hex characters of the hash of the FULL original URL separate hosts,
+  # case variants, and "a-b/c" from "a/b-c". Validated as hex; an empty or failed hash stops here,
+  # so the slug can never silently become a bare shared value.
+  MC_HASH="$(printf '%s\n' "$MC_ORIGIN_URL" | git hash-object --stdin | cut -c1-8)"
+  printf '%s' "$MC_HASH" | grep -Eq '^[0-9a-f]{8}$' || { echo 'cannot hash repo identity' >&2; exit 1; }
+  MC_REPO_SLUG="${MC_REPO_PATH}-${MC_HASH}"
 else
   # No origin: a short hash of the git common dir, which is identical for the main checkout
   # and every linked worktree of the same repo.
@@ -132,7 +142,11 @@ else
   # repo that hit this the same state dir.
   MC_COMMON_DIR="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
   [ -n "$MC_COMMON_DIR" ] || { echo "ERROR: could not derive a repo slug for '$WT'" >&2; exit 1; }
-  MC_REPO_SLUG="nogit-$(printf '%s\n' "$MC_COMMON_DIR" | shasum | cut -c1-12)"
+  # Validate the hash output too: a missing or failing hash tool must not yield the bare
+  # "nogit-" slug, which every origin-less repo would then share.
+  MC_HASH="$(printf '%s\n' "$MC_COMMON_DIR" | git hash-object --stdin | cut -c1-12)"
+  printf '%s' "$MC_HASH" | grep -Eq '^[0-9a-f]{12}$' || { echo 'cannot hash repo identity' >&2; exit 1; }
+  MC_REPO_SLUG="nogit-$MC_HASH"
 fi
 case "$MC_REPO_SLUG" in
   ''|*[!A-Za-z0-9._-]*) echo "ERROR: could not derive a valid repo slug for '$WT'" >&2; exit 1 ;;
@@ -144,10 +158,10 @@ if ! printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0
 fi
 echo "MC_STATE_DIR=$MC_STATE_DIR"
 
-# The path is predictable by design (that is what makes it re-derivable in Phase 3/4), which
-# the random `mktemp -d` it replaced was not. So verify we own a real directory before writing
-# anything into it: `mkdir -p` follows a pre-existing symlink silently, and every subsequent
-# write here — including `wt`, which Phase 4 hands to /cleanup — would land wherever it points.
+# The path is predictable (derived from repo and PR), so verify we own a real directory before
+# writing anything into it: `mkdir -p` follows a pre-existing symlink silently, and every
+# subsequent write here — including `wt`, which Phase 4 hands to /cleanup — would land wherever
+# it points. Later phases substitute the literal path printed here and never re-derive it.
 if [ -L "$MC_STATE_DIR" ]; then
   echo "ERROR: $MC_STATE_DIR is a symlink — refusing to use it as a state directory" >&2
   exit 1
@@ -289,6 +303,8 @@ the halted summary (inside a flow: write the receipt with `Decision: FAILED` and
 When either Phase prints that marker, the PR has been enqueued and ownership passes to `/queued-merge`. Invoke it via the `Skill` tool with the PR number as its argument:
 
 > `/queued-merge` ends with "report the outcome and exit" — that is the end of *its* instructions, not this command's. After it prints its outcome (whatever it is, including an error or no result), **return here and run Phase 4-Q**. The resume marker at `<state dir printed in Phase 1>/route` is how you know you're mid-route.
+
+**If the Phase 1 state dir path is no longer in context** (for example after a long `/queued-merge` wait), do not guess it from the PR number: another repo's PR with the same number matches `/tmp/merge-and-cleanup.*.pr-<N>` too. Recover it instead. With `<N>` the PR number and `<WT>` the target worktree's absolute path, list `/tmp/merge-and-cleanup.*.pr-<N>`, keep only real (non-symlink) directories whose `wt` file equals `<WT>`, and use that directory if exactly one matches. If none or several match, stop and ask the user. Then substitute the recovered path as the literal `MC_STATE_DIR` and continue; never re-derive it.
 
 After `/queued-merge` completes and prints its outcome, proceed to **Phase 4-Q** (do NOT run Phase 3; skip directly to Phase 4-Q).
 
