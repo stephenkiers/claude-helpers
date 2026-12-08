@@ -120,6 +120,9 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
 
     if kind == "resume":
         if state.status == "stopped":
+            if event.commit and state.stage in ("merge", "merge_gate"):
+                # A commit made at the merge stage goes back through ship, and the merge gate asks again.
+                return _run(state, "ship")
             if state.stage == "merge_gate":
                 new = dataclasses.replace(state, status="merge_gate", stop=None)
                 return new, Action("merge_gate")

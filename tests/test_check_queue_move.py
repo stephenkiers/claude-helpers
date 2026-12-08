@@ -193,6 +193,17 @@ moved = [e for e in events if e.get("event") == "moved"]
 h.test_result("E1: successful moves log a moved event with positions", moved and all(
     {"ticket", "to", "from_position", "position", "crossed_band", "at"} <= set(e) for e in moved), repr(moved[:1]))
 
+# -- a newcomer never gets ahead of a waiter because of earlier moves -----------------------------
+reset()
+write(1, "run", granted=True)
+write(3, "w3")
+write(4, "w4")
+mv(3, "down")
+mv(4, "down")
+cq._enqueue(state_dir, "new", repo, 1, "override")
+h.test_result("N1: after moves to last, a newcomer still joins behind both waiters",
+              line() == ["w3", "w4", "new"], repr(line()))
+
 # -- concurrency: moves run while waiters are granted one after another ---------------------------
 reset()
 write(1, "run", granted=True)
