@@ -76,11 +76,14 @@ def make_gate(repo: str, issue: int) -> Tuple[FlowDir, Path, str]:
 
 
 def merge(orch: Orchestrator, repo: str, issue: int, flow: FlowDir,
-          head: Optional[str] = None) -> Dict[str, Any]:
-    """Submit a merge, tick once, return the command's receipt."""
-    payload: Dict[str, Any] = {"issue": issue, "action": "merge", "flow": flow.name}
+          head: Optional[str] = None, action: str = "merge",
+          notes: Optional[str] = None) -> Dict[str, Any]:
+    """Submit a merge decision, tick once, return the command's receipt."""
+    payload: Dict[str, Any] = {"issue": issue, "action": action, "flow": flow.name}
     if head is not None:
         payload["head"] = head
+    if notes is not None:
+        payload["notes"] = notes
     cid = commands.submit(repo, "merge", payload)
     orch.tick(NOW)
     receipt = store.read_json(TOWER / repo / "receipts" / ("%s.json" % cid), {})
@@ -157,6 +160,24 @@ def unreadable_head() -> None:
     h.test_result("T5: the unreadable-head merge never reaches the gateway", gw.merges == [], repr(gw.merges))
 
 
+def recovery_past_moved_branch() -> None:
+    repo = "recover"
+    gw, orch = setup(repo)
+    flow_a, worktree_a, decided_a = make_gate(repo, 6)
+    commit(worktree_a, "added after the decision")
+    send_back = merge(orch, repo, 6, flow_a, decided_a, action="send_back", notes="redo the tests")
+    h.test_result("T6: send back past a moved branch is not refused",
+                  send_back.get("ok") is True and (repo, 6, "send_back", "redo the tests") in gw.merges,
+                  repr((send_back, gw.merges)))
+
+    flow_b, worktree_b, decided_b = make_gate(repo, 7)
+    commit(worktree_b, "added after the decision")
+    stop = merge(orch, repo, 7, flow_b, decided_b, action="stop")
+    h.test_result("T6: stop past a moved branch is not refused",
+                  stop.get("ok") is True and (repo, 7, "stop", "") in gw.merges,
+                  repr((stop, gw.merges)))
+
+
 def scenario(name: str, fn: Callable[[], None]) -> None:
     try:
         fn()
@@ -169,5 +190,6 @@ scenario("matching_head", matching_head)
 scenario("no_head", no_head)
 scenario("reshipped", reshipped)
 scenario("unreadable_head", unreadable_head)
+scenario("recovery_past_moved_branch", recovery_past_moved_branch)
 
 h.summarize_and_exit()
