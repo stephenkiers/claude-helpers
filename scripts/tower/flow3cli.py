@@ -77,8 +77,16 @@ class Gateway:
     def resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--detach"], env_extra=self._prio(priority))
 
+    def commit_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+        return self._go(["resume", repo, str(issue), "--commit", "--detach"],
+                        env_extra=self._prio(priority))
+
     def release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--release", "--detach"],
+                        env_extra=self._prio(priority))
+
+    def commit_release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+        return self._go(["resume", repo, str(issue), "--commit", "--release", "--detach"],
                         env_extra=self._prio(priority))
 
     def reply(self, repo: str, issue: int, text: str, priority: Optional[str] = None) -> Dict[str, Any]:

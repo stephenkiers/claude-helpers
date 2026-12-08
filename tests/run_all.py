@@ -27,10 +27,16 @@ SERIAL_ONLY. Each suite is killed after SUITE_TIMEOUT_SECS and counted as a fail
 
 Suites are found in this file's own directory, and the Checkout line names the checkout a log came from.
 
-Run with: python3 tests/run_all.py
+Ordering: the pool starts the slowest suites first (longest-processing-time first), so a long suite never
+starts last and leaves the other cores idle at the end. Durations come from the previous runs, kept in
+``<git common dir>/claude-helpers-test-timings.json`` (shared by every worktree, never committed). A suite
+with no recorded time starts first. A missing or unreadable file only loses the ordering.
+
+Run with: python3 tests/run_all.py [suite ...]   (no suites: every tests/test_*.py)
 """
 
 import argparse
+import json
 import os
 import site
 import subprocess
@@ -46,9 +52,11 @@ TESTS_DIR = Path(__file__).resolve().parent
 REAL_USER_BASE = os.environ.get("PYTHONUSERBASE") or site.getuserbase()
 
 # Wall-clock-bounded suites (timing asserts, or waits on real child processes); run alone after the pool.
-SERIAL_ONLY = frozenset({"test_flow_guard_fail_closed.py", "test_fleet.py", "test_flow3_fleet.py", "test_flow3_integration.py",
+# test_flow3_integration, test_flow_guard_fail_closed and test_tower_end_to_end left this set: their time
+# bounds (240s, 30s, 30s) tolerate a loaded pool, and integration alone was ~60% of the serial tail.
+SERIAL_ONLY = frozenset({"test_fleet.py", "test_flow3_fleet.py",
                          "test_flow3_slot_priority.py", "test_flow3_slot_priority_extra.py",
-                         "test_tower_end_to_end.py", "test_run_all_worktree_isolation.py"})
+                         "test_run_all_worktree_isolation.py"})
 
 # A suite that runs longer than this is killed and counted as a failure (exit 124).
 SUITE_TIMEOUT_SECS = 900
@@ -164,12 +172,61 @@ def _report(result, index, total, timings):
     return None
 
 
-def run_suites(suites, jobs=1, timings=None):
+TIMINGS_FILE_NAME = "claude-helpers-test-timings.json"
+
+
+def timings_path():
+    """The shared timings file in this checkout's git common dir, or None outside a git checkout."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             cwd=str(TESTS_DIR), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0 or not out.stdout.strip():
+        return None
+    return Path(out.stdout.strip()) / TIMINGS_FILE_NAME
+
+
+def load_timings(path):
+    """Recorded seconds per suite name; {} when the file is absent or unreadable."""
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: float(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, (int, float))}
+
+
+def save_timings(path, previous, measured):
+    """Merge this run's measurements over the previous ones and write atomically; failures are ignored."""
+    if path is None or not measured:
+        return
+    merged = dict(previous)
+    merged.update({k: round(v, 1) for k, v in measured.items()})
+    try:
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(merged, sort_keys=True))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def longest_first(suites, known):
+    """Suites ordered slowest first by recorded seconds; unrecorded suites first, then by name."""
+    return sorted(suites, key=lambda s: (Path(s).name in known, -known.get(Path(s).name, 0.0), Path(s).name))
+
+
+def run_suites(suites, jobs=1, timings=None, known=None):
     """Run each suite under its own temp HOME; return the sorted list of failure labels.
 
     Parallel suites are reported as each one finishes (streamed, in completion order). All reporting
     happens in this thread, so no lock is needed. SERIAL_ONLY suites run after the pool, one at a time."""
     parallel = [s for s in suites if Path(s).name not in SERIAL_ONLY]
+    if known is not None:
+        parallel = longest_first(parallel, known)
     serial = [s for s in suites if Path(s).name in SERIAL_ONLY]
     total = len(suites)
     done = 0
@@ -206,12 +263,23 @@ def main():
     parser = argparse.ArgumentParser(description="Run all test suites")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                         help="Number of parallel jobs (default: CPU count)")
+    parser.add_argument("suites", nargs="*",
+                        help="suite names or paths under tests/ (default: every tests/test_*.py)")
     args = parser.parse_args()
 
     if args.jobs < 1:
         parser.error("--jobs must be at least 1")
 
-    suites = sorted(TESTS_DIR.glob("test_*.py"))
+    if args.suites:
+        suites = []
+        for name in args.suites:
+            path = TESTS_DIR / Path(name).name
+            if not (path.name.startswith("test_") and path.suffix == ".py" and path.is_file()):
+                parser.error(f"no such suite: {name}")
+            suites.append(path)
+        suites = sorted(set(suites))
+    else:
+        suites = sorted(TESTS_DIR.glob("test_*.py"))
     if not suites:
         print("No test_*.py suites found.")
         return 1
@@ -222,7 +290,12 @@ def main():
     print(checkout)
 
     timings = {}
-    failures = run_suites(suites, jobs=args.jobs, timings=timings)
+    store = timings_path()
+    known = load_timings(store)
+    started = time.monotonic()
+    failures = run_suites(suites, jobs=args.jobs, timings=timings, known=known)
+    wall = time.monotonic() - started
+    save_timings(store, known, timings)
 
     print(f"\n{'=' * 70}\nSLOWEST 15 SUITES\n{'=' * 70}")
     sorted_timings = sorted(timings.items(), key=lambda x: x[1], reverse=True)[:15]
@@ -232,6 +305,7 @@ def main():
     print(f"\n{'=' * 70}\nAGGREGATE SUMMARY\n{'=' * 70}")
     print(checkout)
     print(f"Suites run:    {len(suites)}")
+    print(f"Wall clock:    {wall:.1f}s (jobs {args.jobs})")
     print(f"Suites failed: {len(failures)}")
     for name in failures:
         print(f"  ✗ {name}")

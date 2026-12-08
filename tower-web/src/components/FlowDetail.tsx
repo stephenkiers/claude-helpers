@@ -281,7 +281,10 @@ export function FlowDetail({
             <StopActions
               repo={d.repo || repo}
               issue={d.issue}
+              stage={stop.stage}
               blocked={stop.blocked}
+              dirty={stop.dirty}
+              dirtyProtected={stop.dirty_protected}
             />
           ) : null}
           {stop?.resume_command ? (

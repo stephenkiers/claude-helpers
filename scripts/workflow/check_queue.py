@@ -839,6 +839,9 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
     ('limit_source') and its 'priority'. A waiter keeps that snapshot for its whole wait.
     The ticket gets a 'granted' timestamp later, when it is granted a slot.
 
+    Earlier moves can leave a waiter of the same band with an `order` above the new sequence number;
+    the new ticket then takes an order just above the last one, so there is no tie.
+
     If holder is provided, appends the ticket name to it before os.replace, so the caller
     knows the name even if interrupted.
     """
@@ -867,6 +870,10 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
         body = {"pid": pid, "started": start_time, "cwd": str(cwd), "label": label,
                 "enqueued": enqueue_time, "limit": limit, "limit_source": limit_source,
                 "priority": priority}
+        last = max((_ticket_order(t) for t in _read_tickets(state_dir)
+                    if "granted" not in t and _ticket_band(t) == priority), default=0.0)
+        if last >= highest + 1:
+            body["order"] = last + 1.0
         tmp = state_dir / (name + ".tmp")
         tmp.write_text(json.dumps(body))
 

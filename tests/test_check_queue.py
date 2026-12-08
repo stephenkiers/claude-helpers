@@ -241,4 +241,22 @@ with cq.slot(repo, "child_test", limit=1) as held:
 h.test_result("attach_child records a child pid on the ticket", recorded == [child.pid], str(recorded))
 cq.attach_child({cq.HELD_ENV: key}, 1)  # plain dict: documented no-op, must not raise
 
+# Enqueue after moves: an earlier same-band waiter's order equals the next sequence number, the
+# boundary where the newcomer would otherwise tie with it. _enqueue only writes the ticket, so
+# nothing here waits for a slot.
+tie_dir = QUEUE / "tie_boundary"
+tie_dir.mkdir(parents=True, exist_ok=True)
+(tie_dir / "0000000001.json").write_text(json.dumps({
+    "pid": os.getpid(), "cwd": str(TMP), "label": "moved", "enqueued": time.time(),
+    "limit": 1, "priority": cq.PRIORITY_NORMAL, "order": 2.0,
+}))
+newcomer = cq._enqueue(tie_dir, "newcomer", TMP, 1, "env")
+new_data = json.loads((tie_dir / newcomer).read_text())
+h.test_result("newly enqueued ticket does not tie with a moved ticket", new_data.get("order") == 3.0,
+              str(new_data.get("order")))
+moved = cq.move("tie_boundary", newcomer, new_data["enqueued"], "up")
+line = [t["_file"] for t in cq.grant_order(cq._read_tickets(tie_dir), 1)]
+h.test_result("a newcomer can be moved above the moved ticket",
+              moved.position == 1 and line == [newcomer, "0000000001.json"], str(line))
+
 h.summarize_and_exit()
