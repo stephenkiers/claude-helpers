@@ -1119,6 +1119,42 @@ te_other = b.flow.data("implement")["test_edits"]
 h.test_result("a stale base saved for another unit is not reused: unrelated commits are not recorded as test edits",
               [e["file"] for e in te_other] == ["tests/test_a.py"], str(te_other))
 
+# -- a file edited under a one-attempt release is still judged after a stop and a re-entry (edit_scope) ----
+RELEASED = "tests/test_spec_x.py"
+b = mkbox("r2-34-release-reenter", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD, RELEASED: OLD})
+work.set_released(b.flow, [RELEASED], owner="resume", role="implementer")
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {RELEASED: NEWWEAK}, "output": DONE},
+          {"role": "edit_judge", "mode": "api_error"}])  # the judge stops with no result
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+work.set_released(b.flow, [], owner="resume")  # the release ended with the stopped attempt
+b.script([{"role": "edit_judge", "output": {"edits": [{"file": RELEASED, "verdict": "keeps_or_tightens",
+                                                      "reason": "ok"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+judged = [x for x in b.launches() if x.get("label") == "edit-judge"]
+te_rel = b.flow.data("implement").get("test_edits") or []
+h.test_result("a file edited under a release is still judged on re-entry and recorded in test_edits",
+              res.kind == "done" and len(judged) == 2 and RELEASED in judged[-1]["prompt"]
+              and [e["file"] for e in te_rel] == [RELEASED] and te_rel[0]["applied"] is True,
+              "%s %s %s" % (res.kind, labels(b), te_rel))
+
+# -- a legacy test_fix_base (a bare sha) is keyed to the row in flight, so its partial commit is recorded ----
+b = mkbox("r2-52-legacy-base", mkplan(two=False))
+b.flow.set_data("implement", {"test_fix_base": gitops.head_sha(b.clone)})
+hand_commit(b, "tests/test_a.py", FIXED_TEST, "partial test fix before the stop")
+b.script([{"role": "fixer", "label": "fix-test-u1", "output": DONE}])
+legacy_ok = True
+try:
+    implement._Stage(b.ctx)._edit_tests(FIX_ROW)
+except FlowStop:
+    legacy_ok = False
+te52 = b.flow.data("implement").get("test_edits") or []
+h.test_result("a legacy string test_fix_base keeps the partial commit it was saved before, and the fix is not reported as no change",
+              legacy_ok and [e["file"] for e in te52] == ["tests/test_a.py"], "%s %s" % (legacy_ok, te52))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

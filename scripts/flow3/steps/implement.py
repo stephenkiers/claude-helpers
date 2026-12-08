@@ -222,6 +222,9 @@ class _Stage:
                 # Saved before the call: a stop that leaves the call's partial edit committed must not move
                 # the base to after that edit, or a re-entry would never judge it.
                 d["edit_base"] = gitops.head_sha(wt)
+                # The scope this call runs with, kept with its base: a release lasts one attempt, so a re-entry's
+                # fresh scope may no longer name a released file this call edited.
+                d["edit_scope"] = scope
                 self.save()
             pre = str(d["edit_base"])
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
@@ -234,9 +237,12 @@ class _Stage:
             d["edit_range"] = [pre, gitops.head_sha(wt)]
             self.save()
         pre, post = d["edit_range"]
+        # Union with the scope the edit call ran with, so a file it edited under a release is still judged and recorded.
+        scope = list(dict.fromkeys([str(f) for f in d.get("edit_scope") or []] + scope))
         if pre == post:
             d["edits_done"] = True
             d.pop("edit_base", None)
+            d.pop("edit_scope", None)
             self.save()
             return False
         verdicts = self._judge_edits(pre, post, wanted, scope)
@@ -260,6 +266,7 @@ class _Stage:
         d["pending_edits"] = pending
         d["edits_done"] = not pending
         d.pop("edit_base", None)
+        d.pop("edit_scope", None)
         self.save()
         if not pending:
             return False
@@ -321,6 +328,7 @@ class _Stage:
         d["pending_edits"] = []
         d["edits_done"] = True
         d.pop("edit_base", None)
+        d.pop("edit_scope", None)
         d["phase"] = "units"
         self.save()
 
@@ -707,6 +715,7 @@ class _Stage:
                                 "fix-test-%s" % row["unit"])
         d = self.d
         unit, key = _test_fix_key(row)
+        self._adopt_legacy_fix_base(unit, key)
         if not _same_fix(d.get("test_fix_base"), unit, key):
             # Saved before the call, for the same reason as edit_base: a stop that leaves this fixer's partial
             # edit committed must not hide that edit from the record of what changed. Keyed to the unit and
@@ -729,6 +738,16 @@ class _Stage:
             self.d["test_edits"].append({"file": f, "verdict": verdict, "reason": row["reason"], "applied": True})
         self.save()
 
+    def _adopt_legacy_fix_base(self, unit: str, key: List[str]) -> None:
+        """
+        A test_fix_base saved as a bare sha (the shape before it was keyed by unit and files) is the base of the
+        row in flight: key it to that row, so its partial commit is still recorded rather than re-based on HEAD.
+        """
+        base = self.d.get("test_fix_base")
+        if isinstance(base, str):
+            self.d["test_fix_base"] = {"unit": unit, "files": key, "sha": base}
+            self.save()
+
     def _abandon_test_fix(self, row: Dict[str, Any]) -> List[str]:
         """
         The row's test fix is abandoned: drop its base and return the files it committed before it stopped. A
@@ -736,6 +755,7 @@ class _Stage:
         """
         d = self.d
         unit, key = _test_fix_key(row)
+        self._adopt_legacy_fix_base(unit, key)
         base = d.get("test_fix_base")
         if base is None or not _same_fix(base, unit, key):
             return []
