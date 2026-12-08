@@ -1186,6 +1186,93 @@ h.test_result("F19: a driver-committed lockfile does not stop the blocked fixer'
               f19.installs() == 2 and f19_healed is not None, "installs=%d" % f19.installs())
 
 
+# -- saved copies of reverted changes: bytes kept exactly, and git apply restores them -------------------
+def round_trip(name: str, path: str, before: bytes, after: bytes) -> Any:
+    """Commit `before`, write `after`, save the copy, revert, then git apply the saved patch. (ok, stderr)."""
+    b = Box(name)
+    (b.clone / path).write_bytes(before)
+    sh(["git", "add", "-A"], b.clone)
+    sh(["git", "commit", "-q", "-m", "seed " + name], b.clone)
+    (b.clone / path).write_bytes(after)
+    dest = Path(heal._save_discarded(b.ctx, [path]))
+    sh(["git", "checkout", "--", path], b.clone)
+    applied = subprocess.run(["git", "apply", str(dest / "tracked.patch")], cwd=str(b.clone),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    restored = (b.clone / path).read_bytes() == after
+    return applied.returncode == 0 and restored, applied.stderr.decode("utf-8", "replace")[:200]
+
+
+rt_bin_ok, rt_bin_err = round_trip("save-binary", "img.bin", b"\x89PNG\x00\x01\x02\xff\xfe", b"\x00\xff\x10\x80\x00\x7f\r\n")
+h.test_result("save: a binary change is saved in full, and git apply restores it", rt_bin_ok, rt_bin_err)
+rt_crlf_ok, rt_crlf_err = round_trip("save-crlf", "notes.txt", b"a\r\nb\r\nc\r\n", b"a\r\nB\r\nc\r\n")
+h.test_result("save: a CRLF change is saved byte for byte, and git apply restores it", rt_crlf_ok, rt_crlf_err)
+rt_blank_ok, rt_blank_err = round_trip("save-blank", "blank.txt", b"x\nkeep\n \n\n \n", b"y\nkeep\n \n\n \n")
+h.test_result("save: a last hunk ending in a blank context line is kept, and git apply restores it",
+              rt_blank_ok, rt_blank_err)
+rt_latin_ok, rt_latin_err = round_trip("save-latin1", "latin.txt", b"caf\xe9\n", b"caf\xe9 au lait\n")
+h.test_result("save: a non-UTF-8 text change is saved and git apply restores it", rt_latin_ok, rt_latin_err)
+
+# A revert that raises: the note says the revert failed and the changes are still there; nothing says they were reverted.
+rf = Box("revert-fails")
+
+
+def _revert_raises(cwd: Path, paths: List[str]) -> None:
+    raise gitops.GitError("index.lock is held")
+
+
+_real_revert_for_rf = gitops.revert_paths
+gitops.revert_paths = _revert_raises  # type: ignore[assignment]
+try:
+    rf_run = heal._run_check(rf.ctx, "fast", "echo more >> README.md && exit 0")
+finally:
+    gitops.revert_paths = _real_revert_for_rf  # type: ignore[assignment]
+rf_text = Path(rf_run.output_path).read_text()
+h.test_result("revert fails: the note says the revert failed and the changes are still in the worktree",
+              not rf_run.ok and "the revert failed" in rf_text and "still in the worktree" in rf_text
+              and "were reverted" not in rf_text and (rf.clone / "README.md").read_text() == "hi\nmore\n",
+              repr(rf_text[-300:]))
+# A save that raises: nothing is reverted, and the note says the changes were not reverted.
+sf = Box("save-fails")
+
+
+def _save_raises(ctx: Any, files: List[str]) -> str:
+    raise gitops.GitError("disk full")
+
+
+_real_save_for_sf = heal._save_discarded
+heal._save_discarded = _save_raises  # type: ignore[assignment]
+try:
+    sf_run = heal._run_check(sf.ctx, "fast", "echo more >> README.md && exit 0")
+finally:
+    heal._save_discarded = _real_save_for_sf  # type: ignore[assignment]
+sf_text = Path(sf_run.output_path).read_text()
+h.test_result("save fails: nothing is reverted, and the note says the changes were not reverted",
+              not sf_run.ok and (sf.clone / "README.md").read_text() == "hi\nmore\n"
+              and "were not reverted" in sf_text and "saved at" not in sf_text, repr(sf_text[-300:]))
+
+# F19: the branch commits its own lockfile change, then a _heal_environment install rewrites that lockfile. The
+# driver's commit must not record the file as its own, so _manifests_changed still reports the branch's change.
+bl = Box("f19-branch-lock", install=True, files={"poetry.lock": "v1\n"})
+(bl.clone / "poetry.lock").write_text("v-branch\n")
+sh(["git", "commit", "-qam", "branch changes the lock"], bl.clone)
+(bl.ctl / "install.sh").write_text('echo ran >> "%s/install.log"\necho v2 > poetry.lock\n' % bl.ctl)
+bl_out = bl.ctl / "missing.out"
+bl_out.write_text("ModuleNotFoundError: No module named 'foo'\n")
+bl_cmd = "python3 %s/check.py %s" % (bl.ctl, bl.ctl)
+bl_missing = CheckRun(ok=False, command=bl_cmd, mode="fast", exit_code=1, timed_out=False, duration_secs=0.0,
+                      tree="", output_path=str(bl_out), trimmed="ModuleNotFoundError: No module named 'foo'\n")
+heal._heal_environment(bl.ctx, bl_missing, "fast", bl_cmd, [])
+h.test_result("F19: an install that rewrites a branch's own lockfile change leaves _manifests_changed True",
+              bl.installs() == 1 and heal._manifests_changed(bl.ctx) is True, "installs=%d" % bl.installs())
+
+# A routine setup install (the worktree stage's call) is not a heal: no heal event is written.
+ni = Box("install-no-heal", install=True)
+heal.install(ni.ctx, [])
+h.test_result("install: a routine setup install writes no heal event",
+              ni.installs() == 1 and [e for e in ni.flow.events() if e["kind"] == "heal"] == [],
+              repr([e["kind"] for e in ni.flow.events()]))
+
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
