@@ -165,6 +165,37 @@ def slug_checks(t):
         t("different repos give different slugs",
           None not in slugs and slugs[0] != slugs[1], str(slugs))
 
+        # Userinfo must be stripped before the slug, the /tmp name and the output are built.
+        secret = "SECRET123"
+        rc, state_dir, out = run_phase1(
+            home, make_repo(root / "token", f"https://x-access-token:{secret}@github.com/acme/alpha.git"))
+        t("a token in the origin URL gives a valid slug",
+          rc == 0 and slug_of(state_dir) is not None, f"rc={rc} state_dir={state_dir} {out}")
+        t("a token in the origin URL reaches neither the state dir nor the output",
+          secret not in (state_dir or "") and secret not in out, f"state_dir={state_dir} {out}")
+
+        # The same owner/repo on two hosts must not share a slug (the hash separates them).
+        hosts = []
+        for name, origin in (("github-host", "https://github.com/acme/alpha.git"),
+                             ("other-host", "https://gitlab.example.invalid/acme/alpha.git")):
+            rc, state_dir, out = run_phase1(home, make_repo(root / name, origin))
+            t(f"{name} remote gives a valid slug", rc == 0 and slug_of(state_dir) is not None,
+              f"rc={rc} state_dir={state_dir} {out}")
+            hosts.append(slug_of(state_dir))
+        t("the same owner/repo on two hosts gives different slugs",
+          None not in hosts and hosts[0] != hosts[1], str(hosts))
+
+        # a-b/c and a/b-c must not be confused with each other.
+        splits = []
+        for name, origin in (("dash-first", "https://github.com/acme/a-b/c.git"),
+                             ("slash-first", "https://github.com/acme/a/b-c.git")):
+            rc, state_dir, out = run_phase1(home, make_repo(root / name, origin))
+            t(f"{name} remote gives a valid slug", rc == 0 and slug_of(state_dir) is not None,
+              f"rc={rc} state_dir={state_dir} {out}")
+            splits.append(slug_of(state_dir))
+        t("a-b/c and a/b-c give different slugs",
+          None not in splits and splits[0] != splits[1], str(splits))
+
         main = make_repo(root / "noorigin" / "main")
         linked = root / "noorigin" / "linked"
         git(main, "worktree", "add", "-q", str(linked), "-b", "side")
