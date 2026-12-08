@@ -653,6 +653,14 @@ models: {}                   # overrides for the table in section 7
   `flow3 tests-command PATTERN COMMAND` adds or replaces one entry, keeps the rest of the file, and
   keeps an existing doctor pass.
 - `questions.trust` is `low` or `normal` (default `low`); section 6 says what it changes.
+- Trust and budget keys are read only from the outside file. A committed `.claude/flow.yaml` cannot
+  widen trust or raise budgets: `questions.trust`, `epic_answers`, `confirm_plan`, `consensus`,
+  `comments.trust_org_members`, and `budget` soft/hard above the built-in defaults are clamped to the
+  safe values (`trust: low`, `epic_answers` no higher than `suggest`, `confirm_plan` on, `consensus`
+  `show`, `trust_org_members` off, budgets capped at the defaults). `flow3 doctor`, `flow3 run` and
+  `flow3 fleet start` warn loudly about each ignored key, and say where to put it to use it. Commands
+  and `protected_paths` are still read from the committed file, with a warning. `.claude/flow.yaml`
+  and the principles file are always protected from agents, whatever the config says.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
   untouched base, and dry-runs the merge procedure as far as it safely can. A repo that fails doctor
   cannot start a flow.
