@@ -206,7 +206,12 @@ class _Stage:
             files = [str(e["file"]) for e in wanted]
             unit = {"id": EDITS_UNIT, "title": "Edit existing tests as the plan says", "files": files,
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
-            pre = gitops.head_sha(wt)
+            if "edit_base" not in d:
+                # Saved before the call: a stop that leaves the call's partial edit committed must not move
+                # the base to after that edit, or a re-entry would never judge it.
+                d["edit_base"] = gitops.head_sha(wt)
+                self.save()
+            pre = str(d["edit_base"])
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
             result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx, role="implementer"),
                                      "flow3 #%d: edit existing tests" % ctx.issue,
@@ -219,6 +224,7 @@ class _Stage:
         pre, post = d["edit_range"]
         if pre == post:
             d["edits_done"] = True
+            d.pop("edit_base", None)
             self.save()
             return False
         verdicts = self._judge_edits(pre, post, wanted)
@@ -241,6 +247,7 @@ class _Stage:
             heal.commit(ctx, "flow3 #%d: revert test edits that may weaken tests" % ctx.issue)
         d["pending_edits"] = pending
         d["edits_done"] = not pending
+        d.pop("edit_base", None)
         self.save()
         if not pending:
             return False
@@ -294,6 +301,7 @@ class _Stage:
                                                            else "not applied; the test is unchanged"))
         d["pending_edits"] = []
         d["edits_done"] = True
+        d.pop("edit_base", None)
         d["phase"] = "units"
         self.save()
 
@@ -674,11 +682,19 @@ class _Stage:
         protected = [p for p in work.protected_paths(ctx, role="fixer") if p not in files]
         spec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, files, protected),
                                 "fix-test-%s" % row["unit"])
-        before = gitops.head_sha(self.wt)
+        d = self.d
+        if "test_fix_base" not in d:
+            # Saved before the call, for the same reason as edit_base: a stop that leaves this fixer's partial
+            # edit committed must not hide that edit from the record of what changed.
+            d["test_fix_base"] = gitops.head_sha(self.wt)
+            self.save()
+        before = str(d["test_fix_base"])
         _, blocked = work.guard_blocked(heal.write_call, ctx, spec, files, protected,
                                         "flow3 #%d: correct the spec test the judge found wrong" % ctx.issue)
         if blocked is not None:
             raise blocked
+        d.pop("test_fix_base", None)
+        self.save()
         changed = [f for f in gitops.git(["diff", "--name-only", before, "HEAD"], self.wt).splitlines() if f]
         if not changed:
             raise FlowStop("check", "the judge directed an edit to %s, but the fixer made no change to it. The "

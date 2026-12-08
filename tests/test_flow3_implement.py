@@ -516,6 +516,30 @@ card = card_of(b) if res.kind == "needs_human" else {}
 h.test_result("an edit the judge did not classify counts as weakens: reverted and asked",
               res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and card.get("kind") == "risk", str(res))
 
+# A stop during the edit call salvages the partial edit to an existing test and leaves it committed. On
+# re-entry the judge must still see that edit (from the base saved before the call), not just the later delta.
+b = mkbox("e-salvage", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {"tests/test_old.py": NEWWEAK},
+           "mode": "empty", "exit": 1}])
+stopped = False
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    stopped = True
+st = b.flow.data("implement")
+h.test_result("a stop in the edit call keeps the partial edit committed and saves the base before the call",
+              stopped and b.read("tests/test_old.py") == NEWWEAK and "edit_base" in st and "edit_range" not in st
+              and any("(partial)" in s for s in b.subjects()), "%s %s" % (st, b.subjects()))
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {}, "output": DONE},
+          {"role": "edit_judge", "output": {"edits": weak}}])
+res = implement.run(b.ctx)
+judged = [x for x in b.launches() if x.get("label") == "edit-judge"]
+card = card_of(b) if res.kind == "needs_human" else {}
+h.test_result("on re-entry the judge sees the salvaged edit, reverts it and asks the human",
+              res.kind == "needs_human" and len(judged) == 1 and "assert 2 == 2" in judged[0]["prompt"]
+              and b.read("tests/test_old.py") == OLD and card.get("kind") == "risk",
+              "%s %s" % (labels(b), str(card)[:200]))
+
 # -- protected paths are stripped from the plan -----------------------------------------------
 pl = mkplan(two=False)
 pl["units"][0]["files"] = ["src/a.py", "tests/test_a.py"]
