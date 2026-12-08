@@ -247,8 +247,8 @@ Pagination is a prerequisite for the performance tracking dashboard — without 
 ## Freshen (step 2.5) and `--rebase-pushed`
 
 Before `checks validate`, `/shipit` runs `checks freshen` to bring a stale branch onto its base.
-It is a minimum check: it saves one check cycle and avoids #608's direct-route refusal for a
-branch that is behind its base. It never force-pushes by default.
+Freshen runs no check itself. The saving is one minimum check, plus avoiding #608's direct-route
+refusal for a branch behind its base. It never force-pushes by default.
 
 ### The flag
 
@@ -323,12 +323,13 @@ longer matches is deleted and ignored.
 every flow FAILED receipt does too:
 
 ```
-branch was rebased locally; remote still at <lease_sha>
-push with: git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>
+branch was rebased locally onto origin/<base>; remote <branch> still at <lease_sha>; publish with: git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>
 ```
 
+The note also advises re-running `/shipit --rebase-pushed`, as `commands/shipit.md` does.
+
 **Step 5 push.** Step 5 uses the lease only with this run's authorization:
-- **Authorized** (`--rebase-pushed`, or the interactive answer `Rebase + force-with-lease`): push with
+- **Authorized** (`--rebase-pushed`, the interactive answer `Rebase + force-with-lease`, or the interactive answer `Push with force-with-lease` given in this run): push with
   `git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>`.
 - **Unauthorized interactive**: ask once with `Push with force-with-lease` / `Stop`.
 - **Unauthorized flow**: write a FAILED receipt with

@@ -911,5 +911,6 @@ lease and remote sha:
 `<40-hex>` on the left is the remote sha before the rebase (`lease_sha`); on the right it is HEAD
 after the rebase. `flow-bash-guard.py` is unchanged: Form 4 was already allowlisted. Bare `--force`
 and `-f` remain denied. The form is authorized only by `--rebase-pushed` on the `/shipit` command
-line or by the interactive "Rebase + force-with-lease" answer (see CLAUDE.md "Force-push carve-out"
-item 2).
+line, by the interactive "Rebase + force-with-lease" answer, or by the step 5 interactive
+"Push with force-with-lease" answer given in this run (see CLAUDE.md "Force-push carve-out"
+item 2 and `commands/shipit.md` step 5).
