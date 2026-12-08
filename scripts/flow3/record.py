@@ -210,6 +210,11 @@ def note_stop_tried(flow: FlowDir, text: str) -> None:
         return
     doc["tried"] = [*(doc.get("tried") or []), text]
     atomic_write_text(flow.path / "stop.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
+    # The flow's own state keeps a copy of the stop, and that copy is what the stop screen and Tower read.
+    state = flow.flow_state()
+    if state.stop is not None:
+        stop = dataclasses.replace(state.stop, tried=(*state.stop.tried, text))
+        flow.set_flow_state(dataclasses.replace(state, stop=stop))
 
 
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
