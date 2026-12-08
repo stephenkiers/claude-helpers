@@ -1,6 +1,6 @@
 // Tests for TicketRow.tsx: the R3 similar-list retention (#681 review M6, L7) and the read-only header (M3).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { NeedsEntry, QuestionCard, Similar } from "../types";
@@ -130,6 +130,70 @@ test("a live row shows how long it has waited and keeps its priority enabled", (
     screen.getByRole("combobox", { name: /Priority for #12/ }),
   ).toBeEnabled();
   expect(screen.getByTestId("ticket-alpha-12")).not.toHaveClass("opacity-60");
+});
+
+const HINT = /use Send back with/;
+
+function gateRow(head: string | null, flow = "7-old") {
+  return row(
+    entry({ kind: "merge_gate", issue: 7, flow, head, cards: [] }),
+  );
+}
+
+// Send a merge whose POST is refused with `error`, and wait for the refusal to show.
+async function refusedMerge(error: string) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () => new Response(JSON.stringify({ error }), { status: 400 }),
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(error));
+}
+
+test("a branch-moved refusal shows the re-ship hint", async () => {
+  const { unmount } = render(gateRow("abcdef123456"));
+  await refusedMerge(
+    "#7's branch moved to abcdef123456 since the decision (was 123456abcdef); decide again",
+  );
+  expect(screen.getByText(HINT)).toBeInTheDocument();
+  unmount();
+});
+
+test("a not-at-merge-gate or flow-changed refusal does not show the re-ship hint", async () => {
+  const refusals = [
+    "#7 is not at its merge gate (now merge/running); decide again",
+    "the flow for #7 is now 7-new, not 7-old; decide again",
+  ];
+  for (const error of refusals) {
+    const { unmount } = render(gateRow("abcdef123456"));
+    await refusedMerge(error);
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument();
+    unmount();
+  }
+});
+
+test("a merge that is accepted for one gate is enabled again when a new gate arrives", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Response(JSON.stringify({ id: "c1" }), { status: 200 })
+        : new Response(JSON.stringify({ id: "c1", status: "ok" }), {
+            status: 200,
+          }),
+    ),
+  );
+  const { rerender } = render(gateRow("abcdef123456"));
+  fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
+  await waitFor(() => expect(screen.getByText("Done")).toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+
+  rerender(gateRow("fedcba654321"));
+  expect(screen.getByRole("button", { name: "Merge" })).toBeEnabled();
 });
 
 test("the header chevron turns when the row is expanded", () => {

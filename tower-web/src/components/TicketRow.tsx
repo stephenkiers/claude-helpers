@@ -88,6 +88,8 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
     flow: string;
   } | null>(null);
   const [moved, setMoved] = useState(false);
+  // The head and flow the last submitted decision was sent for.
+  const sentFor = useRef<{ head: string | null; flow: string } | null>(null);
   const cmd = useCommand(entry.repo);
   const fieldId = `notes-${sanitizeId(entry.repo)}-${entry.issue}`;
   const hintId = `notes-hint-${sanitizeId(entry.repo)}-${entry.issue}`;
@@ -95,6 +97,7 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
     typeof entry.head === "string" && entry.head !== "" ? entry.head : null;
   // Once a decision is accepted it is not offered again; a failure offers it again.
   const locked = disabled || cmd.busy || cmd.sent;
+  const resetCmd = cmd.reset;
 
   // If the branch or flow changes while the confirm step is open, leave it without posting.
   useEffect(() => {
@@ -106,11 +109,25 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
     }
   }, [confirming, pinned, head, entry.flow]);
 
+  // Once the last decision has settled, a new merge gate (new head or flow) unlocks the card again.
+  useEffect(() => {
+    const sent = sentFor.current;
+    if (sent === null) return;
+    const settled =
+      cmd.phase === "ok" || cmd.phase === "dry_run" || cmd.phase === "failed";
+    if (!settled) return;
+    if (head === sent.head && entry.flow === sent.flow) return;
+    sentFor.current = null;
+    setMoved(false);
+    resetCmd();
+  }, [head, entry.flow, cmd.phase, resetCmd]);
+
   const act = (action: MergeAction) => {
     setConfirming(false);
     const pinnedHead = action === "merge" ? (pinned?.head ?? null) : null;
     setPinned(null);
     const trimmed = notes.trim();
+    sentFor.current = { head, flow: entry.flow };
     cmd.send({
       kind: "merge",
       payload: {
@@ -211,10 +228,7 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
 }
 
 function repeatsMoved(error: string | null | undefined): boolean {
-  if (!error) return false;
-  return (
-    error.includes("branch moved") || error.trim().endsWith("decide again")
-  );
+  return !!error && error.includes("branch moved");
 }
 
 function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
