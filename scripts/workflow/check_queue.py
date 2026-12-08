@@ -888,14 +888,6 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
         return name, enqueue_time
 
 
-def _remove(state_dir: Path, name: str) -> None:
-    """Remove a ticket; a missing one is fine."""
-    try:
-        (state_dir / name).unlink()
-    except OSError:
-        pass
-
-
 def _owns(state_dir: Path, name: str, enqueued: Optional[float]) -> bool:
     """
     Whether the ticket file `name` is this process's ticket: its pid is ours and, when `enqueued` is
