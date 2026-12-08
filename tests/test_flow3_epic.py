@@ -473,8 +473,10 @@ h.test_result("fleet start --rule records the rule before anything plans",
 import threading  # noqa: E402
 
 
-def _fresh_epic(name, spec):
-    proj_n = make_repo(name, APPLY_YAML, outside_yaml='provider: "local"\ncheck:\n  full: "true"\n' + APPLY_YAML)
+def _fresh_epic(name, spec, outside=True):
+    # outside=False: the committed flow.yaml alone, for tests that never run a sweep or a trust-widening value.
+    proj_n = make_repo(name, APPLY_YAML, outside_yaml=('provider: "local"\ncheck:\n  full: "true"\n' + APPLY_YAML)
+                       if outside else None)
     repo_n = repoconfig.repo_name(proj_n)
     call(["doctor", "--repo-root", str(proj_n)])
     fid_n = fleet.start(repo_n, proj_n, fleet.parse_specs(spec), 3, launch=record_launch)
@@ -492,7 +494,7 @@ def _parked_pair(name):
 
 
 # D14: ledger ids survive a corrupt line and the version is the largest suffix.
-proj_i, repo_i, fid_i = _fresh_epic("ledger-ids", "1")
+proj_i, repo_i, fid_i = _fresh_epic("ledger-ids", "1", outside=False)
 ledger_i = Path(epic.epic_dir(repo_i, fid_i)) / "rulings.jsonl"
 ledger_i.parent.mkdir(parents=True, exist_ok=True)
 ledger_i.write_text(json.dumps({"id": "R1", "source": "stated", "answer_text": "one"}) + "\n"
@@ -515,7 +517,7 @@ h.test_result("the next id is one past the largest suffix and duplicates no exis
               new_i == "R6" and len(ids_i) == len(set(ids_i)) and ids_i.count("R6") == 1, str(ids_i))
 
 # D14: concurrent appenders get distinct ids and every row is kept.
-proj_c, repo_c, fid_c = _fresh_epic("ledger-threads", "1")
+proj_c, repo_c, fid_c = _fresh_epic("ledger-threads", "1", outside=False)
 made_c = []
 errors_c = []
 made_lock = threading.Lock()
@@ -697,7 +699,7 @@ h.test_result("a healthy board carries no fault lines",
 
 # Round 3 follow-up: a torn ledger line, an overrule keyed to its batch, and each module importable first.
 from scripts.flow3 import epic_rulings as er  # noqa: E402
-proj_t, repo_t, fid_t = _fresh_epic("torn-line", "1")
+proj_t, repo_t, fid_t = _fresh_epic("torn-line", "1", outside=False)
 with contextlib.redirect_stderr(io.StringIO()):
     epic.add_ruling(repo_t, fid_t, {"source": "stated", "answer_text": "before the tear"})
 with open(str(er._rulings_path(repo_t, fid_t)), "a") as torn_fh:
@@ -948,7 +950,7 @@ h.test_result("a parked ticket with an empty batch is noted as waiting and is no
               "%s %s" % (row_e, data_e["stops"]))
 
 # A row that is JSON but not a ruling is skipped, named, and its id is never handed out again.
-proj_b, repo_b, fid_b = _fresh_epic("malformed-row", "1")
+proj_b, repo_b, fid_b = _fresh_epic("malformed-row", "1", outside=False)
 ledger_b = er._rulings_path(repo_b, fid_b)
 ledger_b.parent.mkdir(parents=True, exist_ok=True)
 ledger_b.write_text(json.dumps({"id": "R1", "source": "stated", "answer_text": "one"}) + "\n"
