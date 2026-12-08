@@ -49,7 +49,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 if issue in best:
                     continue
                 priority = prio_by_issue.get(issue, "normal")
-                if hidden and priority != "urgent":
+                # A stop is never hidden: a quietly failed ticket must always reach the human.
+                if hidden and priority != "urgent" and kind != "stop":
                     continue
                 cards = [c for c in item.get("cards") or [] if c.get("status", "open") == "open"] \
                     if kind == "question" else []
@@ -58,6 +59,10 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     "waiting_secs": _waiting(item.get("since"), now), "title": item.get("title"),
                     "flow": item.get("flow"), "stage": item.get("stage"), "since": item.get("since"),
                     "reason": item.get("reason"), "epic": epic_by_issue.get(issue),
+                    "cls": item.get("cls"), "evidence": item.get("evidence"),
+                    "blocked": item.get("blocked"), "worktree": item.get("worktree"),
+                    "dirty": item.get("dirty") or [],
+                    "dirty_protected": item.get("dirty_protected") or [],
                 }
                 if kind == "merge_gate":
                     best[issue]["head"] = item.get("head")

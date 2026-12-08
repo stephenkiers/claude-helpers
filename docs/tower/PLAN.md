@@ -165,9 +165,10 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   others line, Select this option), then similar decisions. Card order: context, "Why it matters" impact line (impact,
   else risk, else outcome), "Hard to undo" when reversible is false, the decision, the option mini-cards, similar decisions.
   One dictation box per ticket sends free text for that ticket only. After a reply the receipt shows how each card was taken.
-  Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more.
+  Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more. A search box
+  finds tickets by number, text or state.
 - **Board.** Columns are stages. A card shows the issue, title, priority, time in state and a stale mark.
-  Click to set priority. Filter by repo, epic and priority. Order by priority or by arrival.
+  Click to set priority. Filter by repo, epic, priority and search. Order by priority or by arrival.
 - **Precedents.** One repo at a time: every decision with its question, answer, kind, themes and date. A
   decision can be retired from suggestion.
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).

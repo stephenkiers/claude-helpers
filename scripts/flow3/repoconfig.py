@@ -213,6 +213,11 @@ def _tests_rules(value: Any) -> Tuple[Optional[str], Tuple[Tuple[str, str], ...]
 class DoctorReport:
     ok: bool
     lines: Tuple[str, ...]
+    # Set by check_tests_command when no base file matched the pattern, so the tests command never ran.
+    # ok is still True then: a skip is not a failure, but a caller must not report that the command ran.
+    tests_skipped: bool = False
+    # The base file the tests command was filled in with, or "" when none was used.
+    sample: str = ""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -734,6 +739,44 @@ def _principle_migration_lines(repo_root: Path, principles_path: str) -> List[st
     return []
 
 
+def _merge_line_notes(repo_root: Path) -> List[str]:
+    """
+    A doctor note naming the merge line this repo's merges share. A note only, never a failure: on any
+    exception it returns no notes, so a broken lookup never fails the doctor.
+    """
+    try:
+        from scripts.workflow import merge_line
+        return ['note merge line: %s (shared by flow3, the merge queue and /merge-and-cleanup; one merge at a '
+                'time, in arrival order)' % merge_line.state_dir_for(repo_root)]
+    except Exception:  # noqa: BLE001 - a broken lookup must not fail the doctor
+        return []
+
+
+# Test-file kinds a repo may mix; one `check.tests` command cannot run more than one of them.
+_TEST_KINDS = (
+    ("Python", re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$")),
+    ("JavaScript/TypeScript", re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")),
+    ("Go", re.compile(r"_test\.go$")),
+)
+
+
+def _test_kinds(repo_root: Path, ref: str) -> List[str]:
+    """The kinds of test file tracked at `ref` (see _TEST_KINDS), or [] when the tree cannot be listed."""
+    listing = _git_out(repo_root, ["ls-tree", "-r", "--name-only", ref])
+    if not listing:
+        return []
+    names = listing.splitlines()
+    return [kind for kind, pattern in _TEST_KINDS if any(pattern.search(n) for n in names)]
+
+
+def _base_ref(repo_root: Path, base: str) -> str:
+    """The ref to check out for the base: origin/<base> when it exists, else <base>; "" when neither does."""
+    for candidate in ("origin/" + base, base):
+        if _git_out(repo_root, ["rev-parse", "--verify", "--quiet", candidate + "^{commit}"]):
+            return candidate
+    return ""
+
+
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     """
     Prove the repo's flow.yaml works: load it, find the base, make a throwaway worktree of the base,
@@ -753,11 +796,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
             lines.append("WARN tests: check.tests `%s` has a pipe, `;` or `&&`; a pipe or chain can hide the test "
                          "command's exit code, so a failure may read as a pass" % command)
 
-    ref = ""
-    for candidate in ("origin/" + cfg.base, cfg.base):
-        if _git_out(repo_root, ["rev-parse", "--verify", "--quiet", candidate + "^{commit}"]):
-            ref = candidate
-            break
+    ref = _base_ref(repo_root, cfg.base)
     if not ref:
         lines.append("FAIL base: branch %r not found (tried origin/%s and %s)" % (cfg.base, cfg.base, cfg.base))
         return DoctorReport(False, tuple(lines))
@@ -830,6 +869,12 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                          "check.confirm_red: false to skip that re-run if the check is slow.")
     if ok:
         lines.extend(_limit_notes(cfg, repo_root))
+        lines.extend(_merge_line_notes(repo_root))
+    kinds = _test_kinds(repo_root, ref) if ok and not cfg.check_tests_by_pattern else []
+    if len(kinds) > 1:
+        lines.append("WARN tests: this repo has %s test files, but check.tests %s. One command cannot run both; make "
+                     "check.tests a mapping from file pattern to command (`*.py: ...`, `*.test.ts: ...`)."
+                     % (" and ".join(kinds), "is one command" if cfg.check_tests else "is not set"))
     if ok and cfg.check_tests:
         lines.append("note check.tests is one command for every test file. If this repo has tests in more than "
                      "one language, make it a mapping from file pattern to command (`tests-command`), so a "
@@ -868,6 +913,73 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         record = {"config_hash": config_hash(repo_root), "base_sha": base_sha, "ts": time.time()}
         atomic_write_text(_doctor_file(repo_root), json.dumps(record, indent=1) + "\n")
     return DoctorReport(ok, tuple(lines))
+
+
+def git_ls_files(wt: Path) -> List[str]:
+    """The tracked files of the checkout at `wt`, relative to its root, in git's order."""
+    return [line for line in gitops.git(["ls-files"], wt).splitlines() if line]
+
+
+def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
+    """
+    Run the `check.tests` command saved for `pattern` once on a throwaway worktree of the base, after
+    install (if set), with {files}/{names} filled with the first base file matching `pattern`. When no
+    base file matches, the tests step is skipped: only a `skip tests` line is added, and the report is ok
+    with tests_skipped=True and sample="" (install still runs if set). A run that happens reports the file
+    it used in sample. Never runs check.fast or check.full and never writes doctor.json. Stops at the first
+    failure.
+    """
+    lines: List[str] = []
+    try:
+        cfg = load(repo_root)
+    except ConfigError as exc:
+        return DoctorReport(False, ("FAIL config: %s" % exc,))
+    command = next((c for p, c in cfg.check_tests_by_pattern if p == pattern), None)
+    if command is None:
+        return DoctorReport(False, ("FAIL tests: no check.tests command is saved for %s" % pattern,))
+    ref = _base_ref(repo_root, cfg.base)
+    if not ref:
+        return DoctorReport(False, ("FAIL base: branch %r not found (tried origin/%s and %s)"
+                                    % (cfg.base, cfg.base, cfg.base),))
+
+    tmp = Path(tempfile.mkdtemp(prefix="flow3-testscheck-"))
+    wt = tmp / "base"
+    ok = True
+    try:
+        try:
+            gitops.git(["worktree", "add", "--detach", str(wt), ref], repo_root)
+        except gitops.GitError as exc:
+            return DoctorReport(False, ("FAIL worktree: %s" % exc,))
+        lines.append("ok   worktree: throwaway checkout of %s" % ref)
+        steps: List[Tuple[str, str, str]] = []
+        if cfg.install:
+            steps.append(("install", cfg.install, "install"))
+        # Run the command on one real base file that matches the pattern, so only that spec runs. With no
+        # such file there is nothing to measure: the run is skipped, not sent to the whole suite.
+        sample = next((f for f in git_ls_files(wt) if gitops.match_any(f, [pattern])), None)
+        if sample is None:
+            lines.append("skip tests: no file on the base matches %s, so `%s` was not run" % (pattern, command))
+        else:
+            steps.append(("tests", fill_tests_command(command, wt, [sample]), "tests"))
+        skipped = sample is None
+        for mode, step_command, label in steps:
+            res = checks.run(step_command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"))
+            if res.ok:
+                lines.append("ok   %s: `%s` passed in %.1fs" % (label, step_command, res.duration_secs))
+            else:
+                why = "timed out after %ds" % cfg.check_timeout_secs if res.timed_out else \
+                    "exited %d" % res.exit_code
+                lines.append("FAIL %s: `%s` %s on the untouched base. %s"
+                             % (label, step_command, why, _last_line(res.trimmed)))
+                ok = False
+                break
+    finally:
+        try:
+            gitops.remove_worktree(repo_root, wt)
+        except gitops.GitError:
+            pass
+        shutil.rmtree(str(tmp), ignore_errors=True)
+    return DoctorReport(ok, tuple(lines), tests_skipped=skipped, sample=sample or "")
 
 
 def doctor_passed(repo_root: Path) -> bool:

@@ -27,14 +27,8 @@ def is_running(flow: FlowDir) -> bool:
         return False
 
 
-def _parse(ts: Any) -> Optional[datetime]:
-    if not isinstance(ts, str) or not ts:
-        return None
-    try:
-        parsed = datetime.fromisoformat(ts)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+_parse = record.parse_ts
+_head_moved_since = record.head_moved_since
 
 
 def fmt_secs(secs: float) -> str:
@@ -124,7 +118,9 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
         elif row["status"] == "stopped":
             stop = record.read_stop(flow) or {}
             item = dict(base)
-            item.update(since=_last_ts(events, "stop") or row["last_activity"], cls=str(stop.get("cls") or ""),
+            stopped_at = _last_ts(events, "stop") or row["last_activity"]
+            item.update(since=stopped_at, stale=record.head_moved_since(flow, record.parse_ts(stopped_at)),
+                        cls=str(stop.get("cls") or ""),
                         reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
                         resume_command=str(stop.get("resume_command") or ""))
             stops.append(item)
@@ -189,6 +185,8 @@ def render(data: Dict[str, Any]) -> str:
         out.append("    class: %s" % s["cls"])
         out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
+        if s.get("stale"):
+            out.append("    note: %s" % record.STALE_NOTE)
         out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")

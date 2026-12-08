@@ -141,14 +141,46 @@ Every failure is classified by `heal.py` before anything else happens:
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
 | `unit-shortfall` | an implementer or fixer ran out of turns before finishing its unit | a turn-cap stop that committed new in-bounds work continues on the same model, up to `SHORTFALL_CONTINUATIONS` (3), within `hard_usd`. Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on that model. If the continuations run out while each attempt is still making progress, the stage stops with `unit-shortfall` and does not escalate. When every file in the unit is present, the stage verifies (check, or the spec_tests confirm call) instead of continuing. That check is consulted only after a turn-cap stop and after the partial work is committed, and it must not raise. A directory or glob unit never satisfies it, so it always uses its continuations or the escalation. `blocked` is never retried | stop `implement` once the continuations and the escalation are spent, or once the continuations run out with progress (a fixer's unit instead leaves its findings open, decision 29) |
-| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker |
+| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
 | `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
 
-The one exception: a spec-test file the human released by a "fix" answer on a risk card (section 7.6,
-decision 53) may be edited by the one fix unit it was released for. `protected_paths` is never released.
+These routes release a spec-test file to a fixer. Each applies to that one attempt only, and neither ever
+covers a path in `protected_paths`, which stays protected:
+
+- (a) a "fix" answer on a risk card (section 7.6, decision 53) releases the named file for the one fix
+  unit it was released for.
+- (b) `resume --release` on an implement stop whose `blocked.needs` is `other_file` releases the blocked
+  spec files for the one stage attempt that the resume starts. The flag is applied and cleared under the
+  run lock, and it is cleared when that attempt ends (done, stop or error), but persists across a park
+  so the blocked worker can resume with the file still released (stored in `fix_progress.resume_released`,
+  separate from the fix-stage release). The release ends at the next dirty stop (decision of 2026-12-07 below).
+  Only the blocked unit or role may edit the released files (N1).
+
+**Decision, 2026-12-07 (blocked-fixer recovery, #716).** A blocked `other_file` implement stop
+can be left in a loop: the human resumes without an edit, and the same fixer block recurs. So a resume
+of such a stop is refused when HEAD and the worktree fingerprint (tracked and untracked changes) are
+unchanged since the stop, and the refusal is shown in flow3, Tower and the CLI. The refusal does not
+apply to `limit`, `merge-contended`, `environment` or `human` stops. A stop without recorded state (written
+before this change) resumes with a notice. `--release` is the way forward when the fixer itself must edit
+the file, and the release is the change: a plain resume is refused when HEAD and the tree are unchanged, but a
+`--release` resume is not refused for an unchanged tree. It is refused only when the same files were already
+released for this stop and nothing changed in the worktree since. Only
+the flow's spec files named by the stop can be released, a `protected_paths` match is always refused, and
+the release is one attempt, not a stored state. Item 4 (least-privilege scope) requires that only the blocked
+unit or role may edit the released files, never other workers in the stage or the check fixer; this is tracked
+in the separate `fix_progress.resume_released_role` key so the fix-stage release (if any) is never confused
+with the resume release.
+
+**Decision, 2026-12-07 (release ends at a dirty stop; merge-gate re-ship; protected files marked).** A
+spec-file release (`resume --release`) ends at the next dirty stop: when the worktree is dirty between steps,
+the flow stops and asks, and the release does not carry into that stop. `--release` must be given again; it is
+accepted on that stop only where the stop is an implement-stage "other file" stop, the same rule as any release. A resume on a dirty worktree is refused until `--commit`. A `resume --commit`
+that creates a commit at the merge stage re-runs ship and returns to the merge gate, so the merge gate always
+judges the committed tree. A spec test whose author call stopped is re-authored on resume. Protected files
+are marked in the commit prompt, never blocked. Tower can commit and release together (`commit_release_resume`).
 
 Each automatic response is bounded as written and recorded in `events.jsonl` with what it did. A stop
 writes `stop.json` and prints one screen: what failed, the evidence file, what was already tried,
@@ -566,18 +598,18 @@ any of them here), cost and time. Options: merge, send back with notes (returns 
 
 After approval, `mergegate.py`:
 
-1. Takes a per-repo lock (`flock`). Merges happen one at a time. A second flow waits its turn.
+1. Takes the repo's shared merge line, the same one the merge queue and /merge-and-cleanup use, keyed by the git common dir; waits in arrival order, at most 30 min, then merge-contended.
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
 4. Pushes (a normal push; the branch only moved forward) and merges the way the repo declares: by
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
-   repo's own merge command (section 9), run under the same lock. If base moved during the check, repeat from 2, at most
+   repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most
    three times, then stop `merge-contended`.
-5. Confirms the provider reports the PR merged, removes the worktree, releases the lock.
+5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
-force-push. A stale lock (holder process dead) is detected by pid and taken over.
+force-push. The shared helper reaps a dead holder's ticket. After a merge this stage performed (not a resumed, already-merged PR), flow3 records the new main sha as base-verified, best effort: a failed write is journaled, not fatal.
 
 ## 8. The record, cost, and time
 
@@ -676,119 +708,8 @@ A flow is one process with its state on disk, so a fleet is thin:
 - The slash command `/flow3` is the comfortable front end to the inbox: it shows the cards, takes a
   typed or pasted spoken reply for one ticket or several at once, runs the interpretation, and hands
   the answers to the driver. It contains no flow logic.
-- Merges still happen one at a time under the per-repo lock, each tested on the tree that lands.
+- Merges still happen one at a time in the repo's shared merge line, each tested on the tree that lands.
 - The supervisor has two bounded auto-resume classes: a `limit` stop is resumed once after 15 minutes, and a
   `merge-contended` stop once after 2 minutes, each at most twice per ticket. It also sends `answered` to a parked ticket whose questions
   are all answered and that no driver picked up, after a 60 second grace period. See `EPIC.md`,
   `Self-healing`.
-
-## 11. Build order
-
-Each unit is written by a cheaper model, with tests, and accepted only after the orchestrator reads
-the diff and the tests pass. Units 1 to 4 are the spine; the rest hang off it.
-
-| # | Unit | Proves |
-|---|---|---|
-| 0 | Probes: parallel headless calls (4 at once), a forced `--max-turns` exhaustion, a schema mismatch, a call killed mid-run. Record the real result shapes in `docs/v3/probes.md`. | `heal.py` classifies from real shapes, not guesses |
-| 1 | `runner.py` + fake `claude` binary for tests (`FLOW3_CLAUDE_BIN`) | launch, parse, timeout, retry, limits, resume |
-| 2 | `state.py`, `driver.py` (pure transitions), `record.py`, `cli.py` skeleton | state machine tested without any model; the record is written from the first call |
-| 3 | `repoconfig.py`, `checks.py`, `gitops.py`, `provider.py` (`local` first), `init`, `doctor` | driver-owned facts; per-repo process |
-| 4 | `heal.py` | every row of the section 5 table, by test |
-| 5 | `questions.py`, `voice.py`, `principles.py` | resolver order, complete cards, spoken replies, decision log, suggest |
-| 6 | `steps/plan.py` + prompts | plan validation |
-| 7 | spec tests + `steps/implement.py` + prompts | protected paths, escalation, judge |
-| 8 | `steps/review.py` + prompts | sweep covers every review lens, promote, verify, triage |
-| 9 | `steps/fix.py`, `steps/ship.py`, `mergegate.py`, `provider.py` (`github`) | lock, pinned merge, retry on moved base |
-| 10 | `fleet.py`, inbox, `commands/flow3.md`, `flow3 why`, `flow3 principles init`, docs | fleet, the human surface |
-| 11 | End-to-end on a sandbox repo with real models (`local` provider) | section 13 |
-
-## 12. Last month's hard stops
-
-Measured over one month of v1 flow records across all repos (2026-10-25 to 2026-11-25). Failure rows
-are one distinct reason per flow and step, classified by rule; question splits are extrapolated from
-92 hand-labelled items. Treat the numbers as plus or minus ten points.
-
-### Failure stops (715 rows)
-
-| Cause | Share | What it was | In v3 |
-|---|---|---|---|
-| Machinery | 28% (200) | Malformed receipt lines, fidelity audit and ledger errors, checkpoint handles, unit-record anchors | **Gone by construction.** There are no receipts, audits, or unit records to get wrong. A bad structured output is the `schema` row: one resume with the error. |
-| Environment | 25% (178) | Branch behind base blocking the check, check timeout, skill or agent not registered, primary-checkout drift, cleanup failing after a merge | **Healed.** `base-stale` merges base in and re-checks. No skills or agent registry are involved in launching a step. Cleanup after a confirmed merge is retried and, if it still fails, reported as a warning on a finished flow, never as a failed one. |
-| Work failed | 17% (120) | Fix loop exhausted, implementer delivered part of a unit, final check not run | **Mostly healed.** The human took over two thirds of the time and usually just finished the code or rebased and retried; retry worked about 70% of the time when chosen. v3 does both itself: keep partial work, escalate the model, two fixer rounds. What survives is a real `check` or `implement` stop. |
-| Test-edit approval | 16% (113) | The plan required an existing test to change and the gate stopped to ask, or the anti-cheat gate refused the plan's own edit | **Mostly gone.** See the rule below. |
-| No reason recorded | 12% (86) | A failure counter with nothing written down | **Impossible.** A stop without class and reason cannot be constructed. |
-| Genuine | 3% (18) | Prerequisite ticket not merged, upstream release missing | Still a stop, with the reason. Dependencies named in the issue are checked in 7.1 before any model runs. |
-
-**Existing-test edits.** The plan lists the existing tests it expects to change and why. An edit that
-keeps or tightens what a test asserts (new cases, stricter expectations, renames, moved fixtures) is
-applied without asking and listed at the merge gate. An edit that removes a test or an assertion, or
-loosens an expectation, is a `risk` question that leads with what would no longer be proven. One
-judge call classifies each edit from the diff; when unsure it must say "weakens".
-
-### Questions (about 1,490 items in 766 batches; 69% came from planning)
-
-| Kind | Share | In v3 |
-|---|---|---|
-| Needed the human (product behaviour, privacy and retention, security posture, scope reach, data architecture) | 36% | Asked, batched, with context. |
-| A principle would have answered it | 53% | Resolver step 2, or step 3 when no principle exists yet. |
-| A checkable fact or a rubber-stamp confirmation | 7% | Resolver step 1. Settled from the repo, the ticket and comments, or the plan; otherwise a proposal card. |
-| Test-edit approvals and other | 4% | The rule above. |
-
-The human picked the recommended or first-listed option 75 to 85% of the time and explicitly
-overruled 8.5%. So taking the recommendation and reporting it, with overrule at the merge gate, would
-have matched roughly four answers in five.
-
-The principle themes that kept recurring, which seed `flow3 principles init` (the human edits or
-drops each one; none is assumed):
-
-1. **Docs follow code.** When code and an ADR or doc disagree, fix the doc in the same change unless
-   that changes direction.
-2. **Fix the sibling, ask about the rest.** Fix the same bug in a sibling in the same change.
-   Anything wider is a question for the human. Experts never decide scope themselves.
-3. **Fail closed.** Model absent as absent, not as empty. Validate strictly at boundaries.
-4. **Extend what exists.** Reuse the shared helper or module; enforce invariants at the lowest layer
-   (the type or the datastore); one source for a constant.
-5. **Tests prove behaviour.** Strengthened, never weakened; real evidence over throwaway proofs.
-6. **Bounded budgets.** Explicit timeouts and limits; say what is not safe to cancel.
-
-### Expected effect
-
-Machinery, no-reason, most environment, and most test-edit stops go away: roughly 70% of failure
-stops. Because a batch still stops if any one item needs the human, question batches fall by an
-estimated 35 to 50%, not by the 60% of items that are answerable. Overall, stops should fall by
-about half to two thirds. This is an estimate to test against real tickets, not a result.
-
-## 13. Done means
-
-- `just check` is green on the branch (lint, typecheck including `scripts/flow3`, full test suite).
-- Tests cover: every transition in `driver.py`; every row of the section 5 table; the resolver order;
-  no `Stop` without class and reason; protected-path enforcement; the merge lock and pinned merge
-  against the `local` provider; the review sweep including every `review`-context reviewer in the index.
-- One real end-to-end run on a sandbox repository (created under a temporary directory, `local`
-  provider, real models): a small ticket goes from issue text to merged on the sandbox's base, with
-  at least one question answered by a principle, one `assumed`, and one injected check failure healed.
-  The run's `events.jsonl` and a short transcript are saved under `docs/v3/e2e/`.
-- A fleet run on the sandbox: three tickets at once, one of them parked on a question while the others
-  proceed, answered with a free-text reply covering two questions and one direction, all three merged
-  one at a time.
-- A sandbox repo using `merge.method: command` merges correctly, and `flow3 doctor` rejects a repo
-  whose full check is red.
-- For the end-to-end run, `flow3 why` explains one decision from each source (human, principle,
-  assumed, fact).
-- `docs/v3/REPORT.md` says plainly what works, what was not verified, what was cut, and the first
-  things to try by hand.
-- Nothing pushed, no PR opened, nothing outside the worktree changed except flow state under
-  `~/.claude/flow3/` and temporary directories.
-- v1 and v2 are **not deleted** overnight, though their code may be reused, moved, or changed. REPORT
-  lists what v3 makes redundant, with line counts, so removal is one decision after the first real
-  ticket merges through v3.
-
-## 14. What the human should check in the morning
-
-1. Read `docs/v3/REPORT.md`.
-2. `just check`.
-3. In one real repo: `flow3 init`, `flow3 doctor`, `flow3 principles init`, then one small real ticket
-   with the `github` provider. Watch where it stops and whether the question cards are enough to
-   answer cold.
-4. Then a fleet of three small tickets.
-5. Compare the stops against section 12.

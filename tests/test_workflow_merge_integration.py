@@ -8,6 +8,7 @@ Must be run from within the fixture repo root for git commands to work correctly
 Run with: python3 tests/test_workflow_merge_integration.py
 """
 
+import contextlib
 import sys
 import os
 import json
@@ -24,6 +25,15 @@ from _git_fixture import GitFixture
 if __name__ == "__main__":
     h = Harness("WORKFLOW MERGE INTEGRATION TEST SUITE")
     test_result = h.test_result
+
+    # apply_merge takes the merge line and refuses a branch behind the base (D4) before the check. Sections 1-5
+    # build fixture repos with no origin, so pin both seams: the line is a no-op context, the branch is current.
+    # Section 6 calls only the merge gate, which these seams do not touch.
+    mock.patch(
+        "workflow.merge._merge_line_turn",
+        side_effect=lambda plan: contextlib.nullcontext(),
+    ).start()
+    mock.patch("workflow.merge._behind_base", return_value=None).start()
 
     print("[Section 1] apply_merge creates lock file in .claude directory")
 

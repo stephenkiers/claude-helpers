@@ -77,7 +77,7 @@ If this session restarts: read this file first, then continue from the first uni
     a test goes to the human as a risk question.
 19. **A file the edit judge does not rule on counts as weakening** (fail closed).
 20. **Ship appends `Closes #N`** to the PR body; the merge lock is one file per repo with a small info
-    file beside it naming the holder.
+    file beside it naming the holder. (amended by 57)
 21. **The prompt is passed after `--`.** The real binary read a prompt that followed `--tools` as a
     value of that option (found by the first real sandbox run; the fake binary did not care).
 22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. A failing check whose output names a protected spec
@@ -578,9 +578,9 @@ If this session restarts: read this file first, then continue from the first uni
     is an independent rule that runs before the human, using the stance views as its input).*
 
 63. **Panel consensus answers a plan question (2026-12-06, from the human; the driver's rule and listing #693).**
-    When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions (decision 63) all hold, the
+    When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions below all hold, the
     panel answers under a separate opt-in (`questions.consensus: apply`, plan only; default `show` marks
-    agreement but does not answer). The rule (decision 1): all live stance views favour one option X;
+    agreement but does not answer). The rule: all live stance views favour one option X;
     `recommended == X`; the card carries no driver `panel` (no rebuttal round ran); 3+ live views with Carl;
     no live view criticises X; no view marks `needs_human`. Denominator (D4): live views only; `recommended`
     is never counted; a `no_stance` view is shown separately ("Panel agrees N/N, K gave no stance").
@@ -618,7 +618,7 @@ If this session restarts: read this file first, then continue from the first uni
       change are re-asked once; a re-ask caused only by a changed consequence is journaled.
     Cross-references: 48, 58, 61, 62.
 
-56. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
+65. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
     audits found one pattern: experts raised the right things and the plan buried them (questions settled
     silently, advice turned into a non-goal, findings deferred and never filed). What changed in the plan
     stage: (a) `plan_router` is replaced by `plan_selector`, which states the ticket's impact first and
@@ -640,8 +640,8 @@ If this session restarts: read this file first, then continue from the first uni
     stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
     pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
 
-57. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
-    The second half of decision 56. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
+66. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
+    The second half of decision 65. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
     Nick get a full reviewer call in every first round; the two the index marks haiku run on a new role
     `reviewer_mech`. Nick gets the in-flight snapshot. (b) Contrarian Carl runs after the others
     (`review_carl`, opus, the same tier as the plan's `plan_carl`: one rule for Carl in both stages, since he
@@ -654,9 +654,9 @@ If this session restarts: read this file first, then continue from the first uni
     files. (e) The PR text is told the counts across all rounds, is forbidden to claim nothing remains, and
     the driver appends its own list of every finding the change does not fix. Known gaps: a re-ship does
     not rewrite the body of a pull request that already exists; a small follow-up round keeps only Sage,
-    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 58.) Cost: three more reviewer calls and one Carl call per first
+    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 67.) Cost: three more reviewer calls and one Carl call per first
     round, and more cards.
-58. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
+67. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
     triage sees the plan's non-goals numbered (`N1`, `N2`, ...) and a `non_goal` deferral must give that
     number in `non_goal`. `_check_non_goals` accepts it only when the number is in the plan and puts the
     non-goal's own words in the reason; otherwise the item becomes `not_worth_it` and gets a card. (b) Plan:
@@ -666,7 +666,7 @@ If this session restarts: read this file first, then continue from the first uni
     real, not that the non-goal or principle truly covers the finding; the quoted words are there so the
     human can judge that.
 
-62. **A card carries an `impact` line: why the answer matters (2026-12-05, from the human; #676).** Every
+68. **A card carries an `impact` line: why the answer matters (2026-12-05, from the human; #676).** Every
     card-writing prompt asks for `impact`, one sentence in business terms on what the human gains or risks
     depending on the answer, not what the code does. `build_card` copies it, the markdown card shows it as
     "Why it matters", the rebuttal round may rewrite it (`_MODEL_FIELDS`), and a repair reply that leaves it
@@ -676,7 +676,7 @@ If this session restarts: read this file first, then continue from the first uni
     labels the source; the markdown card shows only a real `impact`, since it already shows risk and outcome.
     Per-option business impact and merging overlapping cards are #639, not this decision.
 
-63. **Review cards merge overlaps and explain the recommendation (2026-12-05; unattended; #639).** At review, cards
+69. **Review cards merge overlaps and explain the recommendation (2026-12-05; unattended; #639).** At review, cards
     that raise the same gap become one card with a `covers` list, and one answer applies to all of them. A
     matcher call proposes the groups. The driver accepts a group only when the findings share kind, options,
     recommended option and files, and never merges CRITICAL or security findings. A reply of `split` re-asks
@@ -688,7 +688,7 @@ If this session restarts: read this file first, then continue from the first uni
     check, the per-finding titles on the card, `split`, and the no-auto-answer rule are the guards. The
     finding-level "same thing" key is not built here; #667 is where a shared helper should go.
 
-64. **Options name the tickets they affect (2026-12-05; unattended; #679).** An option may carry `affects`, the other
+70. **Options name the tickets they affect (2026-12-05; unattended; #679).** An option may carry `affects`, the other
     tickets it would change, shown as `Affects #N: how`. The sibling set (fleet, depends-on, open issues and PRs)
     is saved in flow data, computed once per flow and never refreshed. The open list comes from a new
     `Provider.list_open`, not `in-flight-snapshot.py --bodies-out`: the script reads the wrong repo, ignores the
@@ -700,6 +700,18 @@ If this session restarts: read this file first, then continue from the first uni
     and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
     unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
     needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
+71. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
+    The merge queue, flow3 and the direct route (`/merge-and-cleanup`) take one ticketed line per repo, under
+    `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`), implemented once in `scripts/workflow/merge_line.py`.
+    flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed. This amends decision 20. Lock order is merge
+    line, then check slot, as decision 56 states; checks run inside the line use gate priority. Two human decisions,
+    recorded as given: (a) **no holder limit.** The 30 min deadline covers waiting for the line only; the check, gh
+    and command timeouts and the 1800 s check-slot fail-open bound the holder. (b) **base-verified under the literal
+    rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` for
+    both merge methods. It means flow3's full check passed on the branch tip that merged, and it trusts that nothing
+    else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
+    repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
+    amendment has the details (re-entry env, D4 refusal, mixed-version window).
 
 ## Spend (notional USD, real model calls)
 
