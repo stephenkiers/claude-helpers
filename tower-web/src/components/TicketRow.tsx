@@ -200,8 +200,19 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
         </button>
       </div>
       <CommandState phase={cmd.phase} error={cmd.error} />
+      {cmd.phase === "failed" && repeatsMoved(cmd.error) && (
+        <p className="text-sm text-amber-700">
+          If this repeats, deciding again will not help: use Send back with
+          notes to re-ship.
+        </p>
+      )}
     </div>
   );
+}
+
+function repeatsMoved(error: string | null | undefined): boolean {
+  if (!error) return false;
+  return error.includes("branch moved") || error.trim().endsWith("decide again");
 }
 
 function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
