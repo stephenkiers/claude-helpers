@@ -500,6 +500,18 @@ def require_clean(wt: Path) -> None:
         raise dirty_stop(files)
 
 
+def _keep_partial(ctx: Ctx, message: str) -> Optional[str]:
+    """
+    Commit a stop's partial work. A failed commit (a hook rejects it, or git fails) is recorded and returns None,
+    so it never replaces the stop that is in flight; the tree then stays dirty and the stop says so.
+    """
+    try:
+        return commit(ctx, message + " (partial)")
+    except (gitops.GitError, OSError) as exc:
+        ctx.flow.event("error", stage="salvage", reason=str(exc)[:300])
+        return None
+
+
 def _salvage(ctx: Ctx, allowed: Sequence[str], protected: Sequence[str], message: str) -> None:
     """
     A stop is about to leave write_call. The tree was clean when it started, so what is dirty now is the
@@ -509,9 +521,9 @@ def _salvage(ctx: Ctx, allowed: Sequence[str], protected: Sequence[str], message
         violations = path_violations(gitops.changed_files(ctx.worktree), allowed, protected)
         if violations:
             gitops.revert_paths(ctx.worktree, violations)
-        commit(ctx, message + " (partial)")
     except (gitops.GitError, OSError) as exc:
         ctx.flow.event("error", stage="salvage", reason=str(exc)[:300])
+    _keep_partial(ctx, message)
 
 
 def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
@@ -664,7 +676,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
         if violations:
             gitops.revert_paths(wt, violations)
             if protected_used:
-                commit(ctx, message + " (partial)")
+                _salvage(ctx, allowed, protected, message)
                 raise _stop(ctx, "protected", "changed protected or out-of-unit paths twice: %s"
                             % ", ".join(violations), evidence,
                             ["reverted %s and retried once with the rule restated" % ", ".join(reverted)])
@@ -675,13 +687,13 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
 
         if isinstance(result.output, dict) and result.output.get("status") == "blocked" and not shortfall:
             # Not a shortfall: keep what it did inside its bounds and say what it needs. No retry.
-            sha = commit(ctx, message + " (partial)")
+            sha = _keep_partial(ctx, message)
             raise blocked_stop(ctx, spec.role, result.output, evidence,
                                ["kept the work it did (%s)" % (sha or "nothing to commit")])
 
         if turn_cap:
             # Order matters: commit first, so done_when (which reads HEAD) sees this attempt's partial work.
-            sha = commit(ctx, message + " (partial)")
+            sha = _keep_partial(ctx, message)
             progress = _progressed(wt, before, gitops.head_sha(wt), allowed, protected)
             if done_when is not None and done_when():
                 _heal(ctx, "unit-shortfall", "every file present after the turn cap; returning for the stage to verify",
@@ -715,7 +727,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
                               evidence, [kept, "retried once on a stronger model"], wt, allowed, start, result)
 
         if shortfall:
-            sha = commit(ctx, message + " (partial)")
+            sha = _keep_partial(ctx, message)
             kept = "kept the partial work (%s)" % (sha or "nothing new to commit")
             if escalated:
                 raise _unfinished(ctx, "the unit is still unfinished after a retry on %s" % result.model,
@@ -752,6 +764,38 @@ def _tree(wt: Path) -> str:
 
 def _is_clean(wt: Path) -> bool:
     return not gitops.changed_files(wt)
+
+
+def _was_clean(wt: Path) -> bool:
+    """Clean before a driver-run command. An unreadable tree counts as not clean, so nothing is settled blind."""
+    try:
+        return _is_clean(wt)
+    except (gitops.GitError, OSError):
+        return False
+
+
+def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> None:
+    """
+    Called after a command the driver ran (the install, or a check), when the tree was clean before it. Whatever
+    the command left changed is the driver's own, not the model's work, so it does not reach the fixer or the
+    stage as a dirty stop. An install keeps what it wrote (a rewritten lockfile the check needs), committed so
+    it is visible in history. A check reverts what it wrote: a check must not change the tree. A failure here is
+    recorded and leaves the tree dirty, so the dirty stop names the files.
+    """
+    wt = ctx.worktree
+    try:
+        files = gitops.changed_files(wt)
+        if not files:
+            return
+        if keep:
+            commit(ctx, "Driver: the %s command changed files; kept by the driver" % source)
+        else:
+            gitops.revert_paths(wt, files)
+    except (gitops.GitError, OSError) as exc:
+        ctx.flow.event("error", stage="driver-changes", reason=str(exc)[:300])
+        return
+    _heal(ctx, "driver-changes", "the %s command changed files; %s" % (source, "committed" if keep else "reverted"),
+          source=source, files=files[:_LISTED_FILES])
 
 
 _NO_MODULE = re.compile(r"No module named ['\"]?([A-Za-z_][\w.]*)")
@@ -823,6 +867,7 @@ def _run_check(ctx: Ctx, mode: str, command: str,
                priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     wt = ctx.worktree
     out = record.check_output_path(ctx.flow, mode, _tree(wt))
+    clean = _was_clean(wt)
 
     def waiting(position: int, limit: int) -> None:
         ctx.flow.event("check-wait", mode=mode, position=position, limit=limit)
@@ -830,6 +875,8 @@ def _run_check(ctx: Ctx, mode: str, command: str,
     run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting, priority=priority)
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                    tree=run.tree, output=run.output_path)
+    if clean:
+        _settle_driver_changes(ctx, "check", keep=False)
     return run
 
 
@@ -1093,8 +1140,11 @@ def _install(ctx: Ctx, tried: List[str]) -> CheckRun:
     install = ctx.cfg.install or ""
     ipath = record.check_output_path(ctx.flow, "install", _tree(wt))
     _heal(ctx, "environment", "running the install command once", install=install)
+    clean = _was_clean(wt)
     irun = checks.run(install, wt, "install", ctx.cfg.check_timeout_secs, ipath)
     tried.append("ran `%s` (exit %d)" % (install, irun.exit_code))
+    if clean:
+        _settle_driver_changes(ctx, "install", keep=True)
     checks.clear_reds(ctx.flow.path)
     return irun
 
