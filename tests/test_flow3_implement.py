@@ -520,7 +520,7 @@ h.test_result("an edit the judge did not classify counts as weakens: reverted an
 # re-entry the judge must still see that edit (from the base saved before the call), not just the later delta.
 b = mkbox("e-salvage", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
 b.script([{"role": "implementer", "label": "test-edits", "write_files": {"tests/test_old.py": NEWWEAK},
-           "mode": "empty", "exit": 1}])
+           "mode": "api_error"}])  # a 404 is not retried, so the call stops
 stopped = False
 try:
     implement.run(b.ctx)

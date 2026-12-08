@@ -416,6 +416,7 @@ _real_write_call = heal.write_call
 
 
 def _crashing_write_call(ctx: Any, spec: Any, allowed: Any, protected: Any, message: Any, done_when: Any = None) -> Any:
+    (b.clone / "tests").mkdir(exist_ok=True)  # the fresh clone has no tests directory yet
     (b.clone / "tests/test_a.py").write_text("# half written\n")
     sh(["git", "add", "-A"], b.clone)
     sh(["git", "commit", "-q", "-m", "half"], b.clone)
