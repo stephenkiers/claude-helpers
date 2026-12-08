@@ -220,7 +220,8 @@ def env_timeout_secs() -> Optional[int]:
 
 
 def execute_check(
-    cmd: str, cwd: Optional[Path], timeout: int = DEFAULT_CHECK_TIMEOUT_SECS, env: Optional[Mapping[str, str]] = None
+    cmd: str, cwd: Optional[Path], timeout: int = DEFAULT_CHECK_TIMEOUT_SECS, env: Optional[Mapping[str, str]] = None,
+    priority: int = check_queue.PRIORITY_NORMAL,
 ) -> CheckResult:
     """
     Execute a shell check command, capturing output. Never raises.
@@ -241,7 +242,7 @@ def execute_check(
         if env is not None and check_queue.holds(cwd, env):
             # The caller (run_checks) already holds this repo's turn and passed it down in env.
             return _run_check_process(cmd, cwd, timeout, env)
-        with check_queue.slot(cwd, label="check") as held:
+        with check_queue.slot(cwd, label="check", priority=priority) as held:
             if held:
                 env = {**(os.environ if env is None else env), **held}
             return _run_check_process(cmd, cwd, timeout, env, held=held)
@@ -286,6 +287,7 @@ def run_checks(
     repo_root: Path,
     timeout: int = DEFAULT_CHECK_TIMEOUT_SECS,
     env: Optional[Mapping[str, str]] = None,
+    priority: int = check_queue.PRIORITY_NORMAL,
 ) -> Tuple[CheckResults, Optional[Unknown]]:
     """
     Execute checks in canonical order, stopping at first failure.
@@ -313,7 +315,7 @@ def run_checks(
 
     non_null_keys = {k for k, v in commands.items() if v is not None}
 
-    with check_queue.slot(repo_root, label="check") as held:
+    with check_queue.slot(repo_root, label="check", priority=priority) as held:
         check_env = env
         if held:
             check_env = {**(os.environ if env is None else env), **held}
@@ -321,7 +323,9 @@ def run_checks(
         for cmd_type in planned_order:
             cmd = commands[cmd_type]
             assert cmd is not None  # planned_order only includes non-null commands
-            check_result = execute_check(cmd, cwd=repo_root, timeout=timeout, env=check_env)
+            check_result = execute_check(
+                cmd, cwd=repo_root, timeout=timeout, env=check_env, priority=priority
+            )
 
             results.executed.append(cmd_type)
             step_result = CheckStepResult(
@@ -677,6 +681,28 @@ def _resolve_key(
         if resolution is not None:
             return resolution
     return None
+
+
+def resolve_named_command(worktree: Path, main_worktree: Optional[Path], key: str) -> Optional[str]:
+    """
+    Return the command configured for a named repo command, or None.
+
+    Public, non-raising entry point for callers such as the check-route guard. Lookup uses the same
+    sources and order as the check resolver: worktree repo-cache.json, main repo-cache.json, worktree
+    project.yaml, then main project.yaml. For key "check" the justfile fallback is also consulted, via
+    resolve_check_detail. Any exception is swallowed and reported as None.
+    """
+    try:
+        if key == "check":
+            return resolve_check_detail(worktree, main_worktree).command
+        worktree_yaml = _read_project_yaml_source(worktree / ".claude" / "project.yaml", "worktree")
+        main_yaml: Optional[_ProjectYaml] = None
+        if main_worktree:
+            main_yaml = _read_project_yaml_source(main_worktree / ".claude" / "project.yaml", "main")
+        resolution = _resolve_key(worktree, main_worktree, key, worktree_yaml, main_yaml, [])
+        return resolution.command if resolution is not None else None
+    except Exception:
+        return None
 
 
 def resolve_check_detail(worktree: Path, main_worktree: Optional[Path] = None, mode: Mode = "full") -> CheckResolution:
@@ -1734,6 +1760,7 @@ def _run_recorded(
     timeout: int,
     force: bool,
     exports: Optional[Tuple[Optional[str], List[str]]],
+    priority: int = check_queue.PRIORITY_NORMAL,
 ) -> _RecordedRun:
     """
     Look up a passing record for `key`; on a miss, execute `commands` in `worktree` and record a pass.
@@ -1764,6 +1791,7 @@ def _run_recorded(
             repo_root=worktree,
             timeout=timeout,
             env=env,
+            priority=priority,
         )
     finally:
         if scratch is not None:
@@ -1963,6 +1991,7 @@ def validate(
     force: bool = False,
     main_worktree: Optional[Path] = None,
     timeout: Optional[int] = None,
+    priority: int = check_queue.PRIORITY_NORMAL,
 ) -> ValidateReport:
     """
     Validate checks idempotently with per-key record caching (ADR-0013 Amendment 11).
@@ -2039,6 +2068,7 @@ def validate(
         timeout,
         force,
         exports=(base, changed),
+        priority=priority,
     )
     mode_executed = run.mode_executed
     satisfied_by = run.satisfied_by

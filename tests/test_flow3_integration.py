@@ -49,6 +49,7 @@ from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import cli, heal, provider, repoconfig, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 
@@ -93,7 +94,7 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
     (clone / ".claude" / "flow.yaml").write_text(
-        "provider: local\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
+        "provider: local\nquestions: {confirm_plan: false}\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
         "  timeout_secs: 60\n" + yaml_extra)
     (clone / "check.py").write_text(CHECK_PY)
     (clone / "README.md").write_text("calculator\n")
@@ -194,9 +195,11 @@ def good_plan():
 
 def plan_calls(questions=None, extra=None):
     """Router, the experts, synthesis (asking `questions` first when given), and an auditor pass."""
-    calls = [{"role": "plan_router", "output": {"experts": ["Rachel", "Tara TypeSafe"]}}]
-    calls += [{"role": "plan_expert", "label": n, "output": {"advice": ["ADVICE-" + n]}}
-              for n in (NICK, "Rachel", "Tara TypeSafe")]
+    picked = ["Rachel", "Tara TypeSafe", "Uncle Bob"]
+    calls = [{"role": "plan_selector", "output": {"stakes": {"summary": "A small change.", "level": "low"},
+                                                  "experts": [{"name": n, "why": "fits"} for n in picked]}}]
+    calls += [{"role": "plan_expert", "label": n, "output": {"advice": ["ADVICE-" + n]}} for n in [NICK] + picked]
+    calls.append({"role": "plan_carl", "output": {"advice": ["ADVICE-Carl"]}})
     if questions:
         calls.append({"role": "plan_synthesis", "output": {"status": "needs_answers", "questions": questions}})
     calls += list(extra or [])
@@ -251,7 +254,7 @@ t0 = time.time()
 proj, origin, REPO = make_sandbox("proj", issues=range(1, 6))
 rc, out, err = call(["init", "--repo-root", str(proj), "--force", "--set", "provider=local",
                      "--set", "check.full=python3 check.py", "--set", "check.tests=python3 check.py {files}",
-                     "--set", "questions.trust=normal"])
+                     "--set", "questions.trust=normal", "--set", "questions.confirm_plan=false"])
 h.test_result("A: init through the CLI", rc == 0, out + err)
 rc, out, err = call(["doctor", "--repo-root", str(proj)])
 h.test_result("A: doctor passes", rc == 0 and "passed" in out, out + err)
@@ -292,7 +295,7 @@ qs = [q("f1", "fact"), q("p1", "architecture"), q("d1", "detail"),
       q("r1", "risk", risk="b rewrites a shared module", rec="a")]
 extra = [
     {"role": "fact_scout", "label": "f1", "output": {"answers": [
-        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "evidence": "README.md line 1"}]}},
+        {"question_id": "f1", "found": True, "option_id": "b", "answer": "B", "quote": "calculator", "evidence": "README.md line 1", "source": "repo"}]}},
     {"role": "resolver", "label": "p1", "output": {"results": [
         {"question_id": "p1", "outcome": "decides", "principle_id": "P-x", "option_id": "a", "reason": "reuse the helper"}]}},
     {"role": "resolver", "label": "d1", "output": {"results": [
@@ -461,4 +464,5 @@ h.test_result("F: the supervisor exits once nothing is left to move",
               wait_for(lambda: subprocess.run(["pgrep", "-f", "fleet supervise " + fid], stdout=subprocess.PIPE).stdout == b"",
                        30) if fid else False, "supervisor still running")
 
+heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

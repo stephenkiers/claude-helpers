@@ -27,6 +27,8 @@ Runs `./install.sh` from the repo root, which:
   guide) is never auto-created from a template (unlike preferences.yaml), only via `/generate-style-guide`
   or manual copying of `prompts/style-guide.json.template`.
 - Registers telemetry hooks in `~/.claude/settings.json` (opt-in via `--with-telemetry`; see below).
+- Registers the `check-route` PreToolUse Bash hook in `~/.claude/settings.json` for all sessions (see
+  "Check routing hook" below).
 
 Because these are file-level symlinks (not directory symlinks), you can drop your own personal or
 project-specific commands/reviewers into `~/.claude/{dir}/` and they will coexist with the repo's
@@ -35,6 +37,29 @@ files untouched.
 **Note on project-specific overrides:** When adopting this helpers repo in an existing project, first
 add `.claude/project.yaml` to `.gitignore` before creating it, so it stays local and never gets
 tracked. See `~/.claude/reviewers/README.md` for the full context on local overrides.
+
+## Check routing hook
+
+The `check-route` hook (`scripts/check-route-guard.py`) is a PreToolUse Bash hook. It sends raw heavy
+check commands (for example `npm test`, `pytest`, `cargo test`) through the repo's per-repo check
+queue (`scripts/check-queue.py`, ADR-0021) instead of letting them run unqueued. It is a convenience
+hook for all sessions. It is **not** a guardrail, and it is outside the control matrix in ADR-0008.
+
+- **What it denies and why:** a heavy check run directly, when the repo's concurrency limit is
+  greater than 0. The deny message (stderr, prefixed `check-route:`) gives the exact rerun form:
+  `cd <repo> && python3 ~/.claude/scripts/check-queue.py run --label <label> -- <command>`. Run that
+  in the background and wait for it, because the queue wait can outlast the Bash tool timeout.
+- **Off switch:** `CLAUDE_CHECK_ROUTE=0` in the environment turns the hook off.
+- **Limit 0:** the hook never denies when the repo's limit is 0.
+- **Fails open:** any internal error allows the command.
+- **Deny only, never rewrite:** the hook never changes or runs the command. It only allows or denies.
+- **Bypasses are expected:** `bash -c`, `eval`, `make`, scripts, and inline env assignments are not
+  classified. Subprocess checks (flow3, the merge queue, `checks validate`, `validation.py`) are not
+  seen by the hook.
+- **Settings lag:** a change to `settings.json` takes about 30 s to hot-load in running sessions.
+- **direnv limit:** a direnv `CLAUDE_CHECK_MAX_CONCURRENT` only reaches sessions started inside the
+  repo, because direnv exports it only there. Sessions started elsewhere use the other limit sources
+  (flow3 `flow.yaml`, the per-repo file, then 1).
 
 ## Steps
 

@@ -19,6 +19,7 @@ analysis; the queue should catch it automatically.
 
 1. **Serialization:** All PRs queue through `merge.lock` (kernel flock on a never-unlinked file in the
    git state directory). Only one PR holds the lock at a time; the others wait.
+   *(Amended #608 PR4, 2026-12-03: the queue, flow3 and the direct route share this one line. See the amendment at the end of this file.)*
 
 2. **Ordering:** Arrival order is proven via ticket files (`tickets/<n:012d>`) created with `O_EXCL`
    under `alloc.lock` (a short-held allocator lock). Tickets are locked, probed, and unlinked as each
@@ -581,7 +582,9 @@ Gate steps now take priority over ordinary checks, and the queue stores its gran
   "same FIFO queue" wording.
 - **Own limit only.** A waiter grants only itself, and only against the limit it recorded when it joined. A
   waiter never grants another ticket, so a change to a setting still applies to later arrivals only.
-- **Legacy tickets.** A ticket without `granted` counts as running if it is among the first N by file name. This
+- **Legacy tickets.** A ticket with neither `granted` nor `priority` counts as running if it is among the first N by
+  file name, N being its recorded limit, or the repo's resolved limit when it has none. A ticket with `priority` but
+  no `granted` is waiting. This
   first-N fallback is temporary, and its removal is tracked in https://github.com/stephenkiers/claude-helpers/issues/626.
   The fallback is removed once no ticket without a `granted` or `priority` field can exist, because tickets written
   before grants have drained. Old-code processes may still over-start during the rollout, because they do not read grants.
@@ -600,3 +603,7 @@ stderr (`merge gate: waiting for a check-queue turn, position N (limit M)`). The
 and `max-wait` events in `events.jsonl` under its state directory. The wait time does not
 count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` amends the shared setting and its
 resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.
+
+The per-repo check queue also has a convenience PreToolUse hook (`scripts/check-route-guard.py`) that routes raw heavy check commands through it for all sessions. It is not a guardrail and fails open; see ADR-0008 Amendment 2026-12-03 (#607).
+
+## Amendment (#608 PR4, 2026-12-03): one merge line

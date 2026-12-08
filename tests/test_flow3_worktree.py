@@ -25,6 +25,7 @@ from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import worktree  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 
@@ -170,4 +171,5 @@ h.test_result("the step record says the base was not checked",
               "not run" in (ctx.flow.path / "steps").joinpath(
                   sorted(p.name for p in (ctx.flow.path / "steps").iterdir() if "worktree" in p.name)[0]).read_text())
 
+heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

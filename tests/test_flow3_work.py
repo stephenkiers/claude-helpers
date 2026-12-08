@@ -3,6 +3,7 @@
 Tests for scripts/flow3/steps/work.py: protected paths, run_unit, and the check fixer.
 No real model is called: FLOW3_CLAUDE_BIN is tests/flow3_fake_claude.py, scripted per scenario.
 """
+import dataclasses
 import json
 import os
 import subprocess
@@ -27,6 +28,7 @@ from scripts.flow3 import context, gitops, heal, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 _counter = {"n": 0}
@@ -143,6 +145,7 @@ def question(qid: str, kind: str = "detail") -> Dict[str, Any]:
             "recommended": "a", "kind": kind, "reversible": True}
 
 from scripts.flow3.steps import work  # noqa: E402
+from scripts.flow3.plan_interfaces import interfaces_text  # noqa: E402
 
 h = Harness("flow3 work")
 DONE = {"status": "done", "summary": "did it"}
@@ -212,6 +215,57 @@ h.test_result("check_fixer: run_unit ends green and committed",
               b.read("src/a.py") == "A = 3\n" and b.runs() == 4 and any("fix the fast check (round 2)" in s for s in b.subjects()),
               str(b.subjects()))
 
+# -- check_spec_tests with check.tests as a mapping (no one command) --------------------------
+def mapping_box(name: str) -> Any:
+    bx = Box(name)
+    cmd = "python3 %s/check.py %s {files}" % (bx.ctl, bx.ctl)
+    cfg = dataclasses.replace(bx.ctx.cfg, check_tests=None, check_tests_by_pattern=(("*", cmd),))
+    bx.ctx = dataclasses.replace(bx.ctx, cfg=cfg)
+    bx.flow.set_data("spec_tests", {"files": ["tests/test_a.py"]})
+    return bx
+
+
+b = mapping_box("w-spec-map1")
+b.results("pass")
+got = work.check_spec_tests(b.ctx, ["src/a.py"])
+h.test_result("check_spec_tests runs the spec tests when check.tests is a mapping", got is not None and got.ok and b.runs() == 1,
+              str(b.runs()))
+b = mapping_box("w-spec-map2")
+# run 1 red, its confirm re-run red, the fixer round, then the second run green: three runs in all
+b.results("fail", "fail", "pass")
+b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
+got = work.check_spec_tests(b.ctx, ["src/a.py"])
+fx2 = [x for x in b.launches() if x["role"] == "fixer"]
+fx2_labels = [x.get("label") for x in fx2]
+h.test_result("check_spec_tests (mapping): a red gets one fixer round and then a second run",
+              got is not None and got.ok and b.runs() == 3 and len(fx2) == 1
+              and "The tests check failed" in fx2[0]["prompt"],
+              "runs=%d fixers=%d labels=%r" % (b.runs(), len(fx2), fx2_labels))
+b = mapping_box("w-spec-map3")
+# run 1 red and its confirm re-run red, the fixer round, then the second run red and its confirm red: four runs
+b.results("fail", "fail", "fail", "fail")
+b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
+stop3 = None
+try:
+    work.check_spec_tests(b.ctx, ["src/a.py"])
+except FlowStop as exc:
+    stop3 = exc
+fx3 = [x for x in b.launches() if x["role"] == "fixer"]
+h.test_result("check_spec_tests (mapping): a second red stops the flow as `check`",
+              stop3 is not None and stop3.cls == "check"
+              and "spec tests fail after the review fixes" in stop3.reason
+              and b.runs() == 4 and len(fx3) == 1,
+              "runs=%d fixers=%d stop=%s" % (b.runs(), len(fx3), stop3 and (stop3.cls, stop3.reason)))
+
+# -- released spec tests are protected again ---------------------------------------------------
+b = Box("w-rel")
+b.flow.set("protected", ["tests/test_a.py"])
+work.set_released(b.flow, ["tests/test_a.py"])
+h.test_result("a released spec test is not protected while the release is set",
+              "tests/test_a.py" not in work.protected_paths(b.ctx) and work.released_paths(b.flow) == ["tests/test_a.py"])
+work.set_released(b.flow, [])
+h.test_result("an emptied release protects the spec test again", "tests/test_a.py" in work.protected_paths(b.ctx))
+
 b = Box("w-fix2")
 b.results("fail", "fail", "pass")
 b.script([{"role": "implementer", "write_files": {"src/a.py": "A = 1\n"}, "output": DONE},
@@ -265,13 +319,10 @@ h.test_result("without a session the original prompt is restated",
 
 # -- helpers ----------------------------------------------------------------------------------
 h.test_result("interfaces_text lists signatures",
-              "f(x) -> int" in work.interfaces_text({"interfaces": [{"name": "f", "signature": "f(x) -> int", "file": "src/a.py"}]}))
+              "f(x) -> int" in interfaces_text({"interfaces": [{"name": "f", "signature": "f(x) -> int", "file": "src/a.py"}]}))
 h.test_result("cap cuts and says so", "cut" in work.cap("x" * 50, 10) and work.cap("x", 10) == "x")
 
 # -- round 2 (spec-blind author): F14 run_spec_tests precondition, F20 one quoted argument per spec file --
-import dataclasses  # noqa: E402
-
-
 def _raises_value(fn: Callable[[], Any]) -> bool:
     try:
         fn()
@@ -304,15 +355,59 @@ h.test_result("F20: a spec file path with a space is passed as one quoted argume
 # -- tests_command_hint: one runnable line per kind, only '<command>' left to fill -------------------
 hints_two = work.tests_command_hint(["tests/test_b.ts", "tests/test_a.py", "tests/test_c.py"], Path("/my repo"))
 h.test_result("tests_command_hint gives one sorted, runnable line per kind with the repo root quoted",
-              hints_two == ["flow3 tests-command '*.py' '<command>' --repo-root '/my repo'",
-                            "flow3 tests-command '*.ts' '<command>' --repo-root '/my repo'"],
+              hints_two == ["python3 -m scripts.flow3 tests-command '*.py' '<command>' --repo-root '/my repo'",
+                            "python3 -m scripts.flow3 tests-command '*.ts' '<command>' --repo-root '/my repo'"],
               "hints=%r" % (hints_two,))
 hints_ext = work.tests_command_hint(["tests/testfile", "tests/my_spec.rs"], Path("/repo"))
 h.test_result("tests_command_hint names a file with no extension by its full path",
-              hints_ext == ["flow3 tests-command '*.rs' '<command>' --repo-root /repo",
-                            "flow3 tests-command tests/testfile '<command>' --repo-root /repo"],
+              hints_ext == ["python3 -m scripts.flow3 tests-command '*.rs' '<command>' --repo-root /repo",
+                            "python3 -m scripts.flow3 tests-command tests/testfile '<command>' --repo-root /repo"],
               "hints=%r" % (hints_ext,))
 
 
+# -- #716: blocked file derivation and release-aware allowed lists (spec-blind round 2) --------------
+h.test_result("716-6 a spec file named in what is returned",
+              work.blocked_files("cannot edit tests/test_a.py", "", ["tests/test_a.py", "tests/test_b.py"], [])
+              == ["tests/test_a.py"])
+h.test_result("716-7 a spec file named only in the check text is returned",
+              work.blocked_files("", "tests/test_b.py:3:1: E741 ambiguous variable name 'l'",
+                                 ["tests/test_a.py", "tests/test_b.py"], []) == ["tests/test_b.py"])
+h.test_result("716-8 a spec file matching a protected pattern is never returned",
+              work.blocked_files("cannot edit tests/test_a.py", "", ["tests/test_a.py", "tests/test_b.py"],
+                                 ["tests/test_a.py"]) == [])
+h.test_result("716-9 a path named in what that is not a spec file is never returned",
+              work.blocked_files("cannot edit src/other.py", "", ["tests/test_a.py"], []) == [])
+h.test_result("716-9 a unique basename in the check text (ruff style `test_a.py:3:1`) returns the full path",
+              work.blocked_files("", "test_a.py:3:1: E741 ambiguous variable name 'l'",
+                                 ["tests/test_a.py", "tests/test_b.py"], []) == ["tests/test_a.py"])
+h.test_result("716-9 a basename shared by two spec files is not enough to name either",
+              work.blocked_files("", "test_a.py:3:1: E741", ["tests/test_a.py", "other/test_a.py"], []) == [])
+h.test_result("716-9 a basename that is only part of a longer name is not a match",
+              work.blocked_files("", "xtest_a.py:3:1", ["tests/test_a.py"], []) == [])
+_b716 = Box("allow716")
+h.test_result("716-31 allowed_with_released with nothing released keeps a no-limit unit no-limit",
+              work.allowed_with_released(_b716.ctx, []) == [])
+_b716.flow.set("protected", ["tests/test_a.py"])
+_ctx716a = context.build(_b716.flow)
+h.test_result("716-27 before a release the spec file is protected",
+              "tests/test_a.py" in work.protected_paths(_ctx716a))
+work.set_released(_b716.flow, ["tests/test_a.py"])
+_ctx716b = context.build(_b716.flow)
+h.test_result("716-27 during a release protected_paths does not list the released file",
+              "tests/test_a.py" not in work.protected_paths(_ctx716b))
+h.test_result("716-27 the fixer allowed list gains the released file",
+              work.allowed_with_released(_ctx716b, ["src/a.py"]) == ["src/a.py", "tests/test_a.py"])
+work.set_released(_b716.flow, [])
+work.set_released(_b716.flow, ["tests/test_a.py"], owner="resume", role="implementer")
+_ctx716c = context.build(_b716.flow)
+h.test_result("716-37 a resume release stays protected for a role it was not released to",
+              "tests/test_a.py" in work.protected_paths(_ctx716c, role="fixer")
+              and "tests/test_a.py" not in work.protected_paths(_ctx716c, role="implementer")
+              and "tests/test_a.py" not in work.protected_paths(_ctx716c),
+              str(work.protected_paths(_ctx716c, role="fixer")))
+work.set_released(_b716.flow, [], owner="resume")
+
+
 if __name__ == "__main__":
+    heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

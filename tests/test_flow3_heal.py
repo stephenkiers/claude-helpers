@@ -59,6 +59,7 @@ from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop  # noqa
 h = Harness("flow3 heal")
 SLEEPS: List[float] = []
 RUNNER_SLEEPS: List[float] = []
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: SLEEPS.append(s)  # type: ignore[assignment]
 runner._sleep = lambda s: RUNNER_SLEEPS.append(s)  # type: ignore[assignment]
 STOPS: List[FlowStop] = []
@@ -472,6 +473,12 @@ h.test_result("failing_text names the failed tests without colour codes or timin
               and "\x1b" not in ft and "more." in ft, ft)
 h.test_result("failing_text is empty for a green run or a red that names no test",
               heal.failing_text(okr) == "" and heal.failing_text(CheckRun(**{**fr.__dict__, "trimmed": "boom\n"})) == "")
+summary_log = ("# t.py\n\u2717 leaker_case.py wrote under the real-telemetry path: x\n"
+               "======\nAGGREGATE SUMMARY\n======\nSuites run:    3\nSuites failed: 1\n  \u2717 test_real_one.py\n")
+h.test_result("failing tests come from the suite summary, not from a self-test's cross-marked line (#717)",
+              heal._failing_tests(summary_log) == ["test_real_one.py"], str(heal._failing_tests(summary_log)))
+h.test_result("without a suite summary every failure line still counts",
+              heal._failing_tests("\u2717 a\nFAIL b\n") == ["a", "b"])
 h.test_result("classify_check: flaky, work, timeout",
               heal.classify_check(fr, okr).cls == "check-flaky"
               and heal.classify_check(fr, None).cls == "check-work"
@@ -799,19 +806,25 @@ u1.script([{"mode": "max_turns", "write_files": partial_files},
 r = heal.write_call(u1.ctx, work_spec(u1), ["src/"], [], "unit 1")
 lines = u1.launches()
 subjects = u1.log_subjects()
-h.test_result("unit-shortfall: max turns keeps partial work, retries on the stronger model, succeeds",
-              r.ok and len(lines) == 2 and lines[0]["model"] == "haiku" and lines[1]["model"] == "sonnet"
+h.test_result("unit-shortfall: max turns with progress continues on the same model, succeeds",
+              r.ok and len(lines) == 2 and lines[0]["model"] == "haiku" and lines[1]["model"] == "haiku"
               and lines[1]["resume"] is None and "already committed" in lines[1]["prompt"]
               and "implement the unit" in lines[1]["prompt"]
               and subjects[:2] == ["unit 1", "unit 1 (partial)"] and gitops.changed_files(u1.clone) == []
               and (u1.clone / "src" / "a.py").exists(), "%s %s" % (subjects, [x["model"] for x in lines]))
 
+# Two progress continuations on haiku, then a no-progress attempt escalates to sonnet, which also
+# reaches max turns with no progress and stops `implement`.
 u2 = Box("short2")
 u2.script([{"mode": "max_turns", "write_files": {"src/a.py": "p1\n"}},
-           {"mode": "max_turns", "write_files": {"src/b.py": "p2\n"}}, {"output": DONE}])
+           {"mode": "max_turns", "write_files": {"src/b.py": "p2\n"}},
+           {"mode": "max_turns"},
+           {"mode": "max_turns"}])
 stop = expect_stop(lambda: heal.write_call(u2.ctx, work_spec(u2), ["src/"], [], "unit 2"), "implement")
-h.test_result("unit-shortfall: second shortfall stops `implement`, partial work kept, two launches",
-              stop is not None and len(u2.launches()) == 2 and u2.log_subjects()[0] == "unit 2 (partial)"
+u2_lines = u2.launches()
+h.test_result("unit-shortfall: progress continues on the same model, no-progress attempt escalates, then stops `implement`",
+              stop is not None and [x["model"] for x in u2_lines] == ["haiku", "haiku", "haiku", "sonnet"]
+              and u2.log_subjects()[:2] == ["unit 2 (partial)", "unit 2 (partial)"]
               and gitops.changed_files(u2.clone) == [], str(stop))
 
 u3 = Box("short3")
@@ -902,6 +915,47 @@ r = heal.write_call(p3.ctx, work_spec(p3), ["src/"], [], "unit o")
 h.test_result("protected: a file outside `allowed` counts and is removed",
               r.ok and not (p3.clone / "docs" / "outside.md").exists() and len(p3.launches()) == 2
               and (p3.clone / "src" / "a.py").exists())
+
+# The stop wording names the last model, and an existing file this unit edited is progress, not "already written".
+w1 = Box("short4")
+w1.script([{"mode": "max_turns", "write_files": {"src/a.py": "p1\n"}},
+           {"mode": "max_turns", "write_files": {"src/b.py": "p2\n"}},
+           {"mode": "max_turns", "write_files": {"src/c.py": "p3\n"}},
+           {"mode": "max_turns", "write_files": {"src/d.py": "p4\n"}}])
+stop = expect_stop(lambda: heal.write_call(w1.ctx, work_spec(w1), ["src/"], [], "unit 4"), "implement")
+h.test_result("unit-shortfall: progress on every launch names the count and the last model",
+              isinstance(stop, heal.UnitUnfinished) and len(w1.launches()) == 4
+              and "ran out of turns 4 times (last attempt on haiku)" in stop.reason, str(stop))
+
+e1 = Box("edit-exist", files={"src/a.py": "a\n", "src/b.py": "b\n"})
+e1_since = e1.head()
+e1.script([{"mode": "max_turns", "write_files": {"src/a.py": "p1\n"}},
+           {"mode": "max_turns", "write_files": {"src/a.py": "p2\n"}},
+           {"mode": "max_turns", "write_files": {"src/a.py": "p3\n"}},
+           {"mode": "max_turns", "write_files": {"src/a.py": "p4\n"}}])
+stop = expect_stop(lambda: heal.write_call(e1.ctx, work_spec(e1), ["src/a.py", "src/b.py"], [], "unit e1"),
+                   "implement")
+e1_lines = e1.launches()
+h.test_result("unit-shortfall: an existing file the unit edited is written, the untouched one is still missing",
+              isinstance(stop, heal.UnitUnfinished) and stop.remaining == ["src/b.py"]
+              and "1 of 2 files written" in stop.reason and len(e1_lines) == 4
+              and "Already written: src/a.py." in e1_lines[1]["prompt"]
+              and "Still missing: src/b.py." in e1_lines[1]["prompt"], str(stop))
+h.test_result("unit-shortfall: a directory unit's remaining says what is unknown, never empty",
+              heal._remaining_for(e1.clone, ["src/"], e1_since, res())[0].startswith(heal.UNKNOWN_REMAINING))
+
+# A protected-path retry after a continuation (no session id) keeps the continuation note.
+pr = Box("prot-cont", files={"locked/secret.txt": "orig\n"}, protected=["locked/"])
+pr.script([{"mode": "max_turns", "write_files": {"src/a.py": "p1\n"}},
+           {"write_files": {"locked/secret.txt": "hacked\n", "src/b.py": "x\n"}, "output": DONE, "session_id": ""},
+           {"write_files": {"src/b.py": "x\n"}, "output": DONE, "session_id": ""}])
+r = heal.write_call(pr.ctx, work_spec(pr), ["src/"], ["locked/"], "unit pr")
+pr_lines = pr.launches()
+h.test_result("protected retry after a continuation keeps the continuation note and the task",
+              r.ok and len(pr_lines) == 3 and pr_lines[2]["resume"] is None
+              and "already committed" in pr_lines[2]["prompt"] and "implement the unit" in pr_lines[2]["prompt"]
+              and "locked/secret.txt" in pr_lines[2]["prompt"]
+              and (pr.clone / "locked" / "secret.txt").read_text() == "orig\n", str([x["prompt"][-160:] for x in pr_lines]))
 
 # =============================================================================================
 # cleanup
@@ -1026,4 +1080,5 @@ h.test_result("round 3: run_once with confirm_red on re-runs a red once", ro_run
 
 
 if __name__ == "__main__":
+    heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

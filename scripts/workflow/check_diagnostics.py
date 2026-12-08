@@ -79,10 +79,15 @@ def make_log_dir() -> Optional[Path]:
     try:
         temp_root = tempfile.gettempdir()
         pattern = str(Path(temp_root) / f"{LOG_DIR_PREFIX}*")
-        old_dirs = sorted(
-            glob.glob(pattern),
-            key=lambda p: Path(p).stat().st_mtime,
-        )
+        def _mtime(p: str) -> float:
+            # A concurrent run may delete a dir between glob and stat; one vanished dir must not
+            # abort pruning for the rest. Treat it as oldest (it is about to be rmtree'd anyway).
+            try:
+                return Path(p).stat().st_mtime
+            except OSError:
+                return 0.0
+
+        old_dirs = sorted(glob.glob(pattern), key=_mtime)
         # Keep the most recent LOG_DIR_RETENTION_COUNT - 1 dirs, so after creating the new one,
         # total count is LOG_DIR_RETENTION_COUNT (e.g., 19 old + 1 new = 20)
         to_delete = old_dirs[:-(LOG_DIR_RETENTION_COUNT - 1)]

@@ -27,6 +27,7 @@ from scripts.flow3.steps import ship  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
 h = Harness("flow3 ship")
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 _n = {"n": 0}
@@ -193,6 +194,35 @@ b.write("z.txt", "z\n")
 ship.run(b.ctx)
 h.test_result("blank pr_text title falls back", (b.pr(1) or {}).get("title") == "Add feature X")
 
+# -- 4c. the PR body lists what the review left unfixed, whatever the model wrote
+b = Box("s4c")
+b.flow.set_data("review", {"rounds": [{
+    "round": 0, "triage": {"doing_it": [], "needs_you": [], "needs_measurement": [],
+                           "deferred": [{"finding_id": "r0-2", "reason": "you chose to file it: filed as #9"}]},
+    "measurements": [],
+    "findings": [{"id": "r0-1", "status": "confirmed", "bucket": "doing_it", "severity": "high", "title": "OPEN-ONE"},
+                 {"id": "r0-2", "status": "confirmed", "bucket": "deferred", "severity": "low", "title": "DEFERRED-ONE"},
+                 {"id": "r0-3", "status": "confirmed", "bucket": "doing_it", "severity": "low", "title": "FIXED-ONE"}]}]})
+b.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": ["r0-3"], "open": ["r0-1"], "head": "c"}]})
+b.script({"mode": "ok", "output": {"title": "Add feature X", "body": "All review findings were fixed."}})
+b.write("z.txt", "z\n")
+ship.run(b.ctx)
+body = (b.pr(1) or {}).get("body", "")
+h.test_result("the driver appends every finding the change does not fix, open and deferred, and not the fixed one",
+              "## Review findings not fixed in this change" in body and "OPEN-ONE (r0-1, high): not fixed" in body
+              and "DEFERRED-ONE (r0-2): deferred, you chose to file it: filed as #9" in body
+              and "FIXED-ONE" not in body and body.rstrip().endswith("Closes #1"), body)
+log = b._log.read_text()
+h.test_result("the PR text call is told what is left, counted across all rounds",
+              "1 are still open and 1 were deferred" in log and "OPEN-ONE" not in log, log[-400:])
+
+b = Box("s4d")
+b.script({"mode": "ok", "output": {"title": "Add feature X", "body": "Body."}})
+b.write("z.txt", "z\n")
+ship.run(b.ctx)
+h.test_result("with nothing left unfixed the body gets no such section",
+              "not fixed in this change" not in (b.pr(1) or {}).get("body", ""))
+
 # -- 5. a red check stops before any push
 b = Box("s5")
 b.script({"mode": "ok", "output": {"title": "T", "body": "B"}})
@@ -208,4 +238,24 @@ h.test_result("stop carries a reason", stop is not None and bool(stop.reason))
 h.test_result("origin has no branch after a red check", not b.origin_has_branch())
 h.test_result("no PR and no pr_text call after a red check", b.pr(1) is None and b.launches() == 0)
 
+# -- F34: ship._units test
+# Test the _units function that extracts unit titles from a plan dict
+plan_dict = {
+    "goal": "Add feature X",
+    "units": [
+        {"id": "u1", "title": "Core module", "files": ["src/a.py"]},
+        {"id": "u2", "title": "Test suite", "files": ["tests/test_a.py"], "after": ["u1"]},
+        {"id": "u3", "files": ["docs"], "after": ["u2"]}  # No title, should use id
+    ]
+}
+# Call ship._units directly with the plan dict
+units_result = ship._units(plan_dict)
+h.test_result("F34: _units extracts unit titles from plan",
+              units_result is not None and len(units_result) == 3,
+              repr(units_result))
+h.test_result("F34: _units returns titles or ids in order",
+              units_result == ["Core module", "Test suite", "u3"],
+              repr(units_result))
+
+heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

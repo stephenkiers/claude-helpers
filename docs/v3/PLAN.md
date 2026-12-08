@@ -140,12 +140,47 @@ Every failure is classified by `heal.py` before anything else happens:
 | `check-flaky` | a test fails then passes on immediate re-run | re-run once (skipped when `check.confirm_red: false`); record the flaky test name | continue |
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
-| `unit-shortfall` | an implementer did not finish its unit | retry once on the stronger model with the partial work kept | stop `implement` |
-| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker |
+| `unit-shortfall` | an implementer or fixer ran out of turns before finishing its unit | a turn-cap stop that committed new in-bounds work continues on the same model, up to `SHORTFALL_CONTINUATIONS` (3), within `hard_usd`. Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on that model. If the continuations run out while each attempt is still making progress, the stage stops with `unit-shortfall` and does not escalate. When every file in the unit is present, the stage verifies (check, or the spec_tests confirm call) instead of continuing. That check is consulted only after a turn-cap stop and after the partial work is committed, and it must not raise. A directory or glob unit never satisfies it, so it always uses its continuations or the escalation. `blocked` is never retried | stop `implement` once the continuations and the escalation are spent, or once the continuations run out with progress (a fixer's unit instead leaves its findings open, decision 29) |
+| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
 | `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
+
+These routes release a spec-test file to a fixer. Each applies to that one attempt only, and neither ever
+covers a path in `protected_paths`, which stays protected:
+
+- (a) a "fix" answer on a risk card (section 7.6, decision 53) releases the named file for the one fix
+  unit it was released for.
+- (b) `resume --release` on an implement stop whose `blocked.needs` is `other_file` releases the blocked
+  spec files for the one stage attempt that the resume starts. The flag is applied and cleared under the
+  run lock, and it is cleared when that attempt ends (done, stop or error), but persists across a park
+  so the blocked worker can resume with the file still released (stored in `fix_progress.resume_released`,
+  separate from the fix-stage release). The release ends at the next dirty stop (decision of 2026-12-07 below).
+  Only the blocked unit or role may edit the released files (N1).
+
+**Decision, 2026-12-07 (blocked-fixer recovery, #716).** A blocked `other_file` implement stop
+can be left in a loop: the human resumes without an edit, and the same fixer block recurs. So a resume
+of such a stop is refused when HEAD and the worktree fingerprint (tracked and untracked changes) are
+unchanged since the stop, and the refusal is shown in flow3, Tower and the CLI. The refusal does not
+apply to `limit`, `merge-contended`, `environment` or `human` stops. A stop without recorded state (written
+before this change) resumes with a notice. `--release` is the way forward when the fixer itself must edit
+the file, and the release is the change: a plain resume is refused when HEAD and the tree are unchanged, but a
+`--release` resume is not refused for an unchanged tree. It is refused only when the same files were already
+released for this stop and nothing changed in the worktree since. Only
+the flow's spec files named by the stop can be released, a `protected_paths` match is always refused, and
+the release is one attempt, not a stored state. Item 4 (least-privilege scope) requires that only the blocked
+unit or role may edit the released files, never other workers in the stage or the check fixer; this is tracked
+in the separate `fix_progress.resume_released_role` key so the fix-stage release (if any) is never confused
+with the resume release.
+
+**Decision, 2026-12-07 (release ends at a dirty stop; merge-gate re-ship; protected files marked).** A
+spec-file release (`resume --release`) ends at the next dirty stop: when the worktree is dirty between steps,
+the flow stops and asks, and the release does not carry into that stop. `--release` must be given again; it is
+accepted on that stop only where the stop is an implement-stage "other file" stop, the same rule as any release. A resume on a dirty worktree is refused until `--commit`. A `resume --commit`
+that creates a commit at the merge stage re-runs ship and returns to the merge gate, so the merge gate always
+judges the committed tree. A spec test whose author call stopped is re-authored on resume. Protected files
+are marked in the commit prompt, never blocked. Tower can commit and release together (`commit_release_resume`).
 
 Each automatic response is bounded as written and recorded in `events.jsonl` with what it did. A stop
 writes `stop.json` and prints one screen: what failed, the evidence file, what was already tried,
@@ -173,7 +208,21 @@ Steps do not ask the human. They return `questions[]` in their output, each with
 
 The resolver handles each question in this order and records every outcome:
 
-1. **Fact:** a scout call checks it and answers. A fact is never asked.
+1. **Fact:** settled in this order: the repo first; then the ticket body and its comments; then the plan.
+   Each answer cites its source (`repo`, `ticket_body`, `comment` or `plan`) and a quote, and the driver
+   checks the quote with `verify_quote` against that source; an answer whose quote does not match is not
+   an answer. A scout answer with no source, or an unknown one, is not settled either. A fact the repo,
+   the ticket and comments, and the plan do not settle is not asked as a plain question. At `spec_tests`,
+   `implement` and `fix` it is a design decision shown as a **proposal card**: accept, accept with changes,
+   or leave untested (at `spec_tests`) or revisit plan (at `implement` and `fix`). That card is always shown,
+   at any trust level. At the plan and review stages a fact stays a plain card; proposals are not offered
+   there (a non-goal of #613). A proposer's parts that come from the ticket or the plan must quote that
+   source; a part without a matching quote is downgraded to a guess. A proposer failure caused by the
+   runner gives a labelled degraded card and a `proposal_failed` event, not a stop. Every stop from
+   the proposer other than a runner stop is re-raised and still stops the flow (`_propose` raises unless `exc.cls == 'runner'`). Failed proposals are
+   not cached.
+   A shape the ticket spells out (field names, flag names, message wording) is copied word for word into
+   the plan's `interfaces`, citing the ticket or comment; the plan synthesis and auditor prompts require it.
 2. **Driver:** some questions are the driver's own bookkeeping (which unit owns a file, what runs first,
    a tool a worker lacks). The driver settles these by its rules and never shows them.
 3. **Principle (only at `questions.trust: normal`):** one call reads the principles files and the
@@ -181,7 +230,15 @@ The resolver handles each question in this order and records every outcome:
    "no principle decides this" and "a principle applies but this case looks like its `revisitIf`".
 4. **Detail with no principle (only at `normal`):** the step's recommended option is taken and
    recorded as `assumed`.
-5. **Everything else (`purpose`, `architecture`, `behaviour`, `risk`, or a `revisitIf` hit):** goes
+5. **Consensus (only at `questions.consensus: apply`, plan only):** when every live stance view favours one
+   option, the card carries no driver panel flag, there are at least 3 live views with Contrarian Carl included,
+   and no view criticises the option or marks it as needing human review, the panel answers the question (decision 63).
+   It never answers a `risk` or `purpose` question, a question touching a protected path, a beyond-ticket or
+   file-it question, a test-change approval, a fact proposal, or a question whose `reversible` is not explicitly
+   `true`. A question id the human overruled in this flow is never answered by the panel again; if the overrule log
+   cannot be read, the panel's agreements are shown, not applied.
+   Consensus never pre-empts must_ask, fact, driver, principle, assumed or epic.
+6. **Everything else (`purpose`, `architecture`, `behaviour`, `risk`, or a `revisitIf` hit):** goes
    to the human. `risk` questions lead with the risk.
 
 `questions.trust` in the repo config is `low` (the default) or `normal`. At `low`, steps 3 and 4 do
@@ -205,13 +262,55 @@ resumed once to supply it):
 - **Ticket and stage:** which ticket, one line on what it is for, and where the flow is.
 - **The decision:** one sentence, in plain words.
 - **Why it has come up:** what the step was doing when it hit this, with the file or behaviour concerned.
-- **Impact:** what changes in the app or codebase under each option, what it costs, and whether it
-  can be undone later.
-- **What the experts think:** which expert favours which option and why, in a line each, with dissent
-  kept visible rather than averaged away.
+- **Why it matters:** the card's `impact`, one sentence in business terms on what changes for the human
+  depending on the answer. Every card-writing prompt asks for it, but it is not required yet: a card
+  without one is still shown. A reader that needs one line (`questions.card_impact`) falls back to the
+  card's `risk`, then its `outcome`, and labels which one it used.
+- **What you get under the recommendation:** the short summary a reader needs first, before the options.
+- **What changes under each option:** each option may carry `impact`, one line in business terms on what the human
+  gets or risks under that option, shown before what changes. What changes in the app or codebase under each option,
+  what it costs, and whether it can be undone later. `consequence` stays literal about what the driver will do.
+  An option may also carry `affects`, `[{issue: int, how: str}]` (the shape Tower's ticket reads), shown as
+  `Affects #N: how`: the other tickets that option would change. Only the first plan synthesis is given the sibling
+  block. The driver keeps an entry only when its issue is in the flow's saved sibling set (fleet, depends-on, and the
+  open issues and PRs, read once per flow) and is not this ticket, at most 5; it drops the rest and journals them
+  once per card. This guarantees the named ticket exists in that set, not that it is relevant. A card is not
+  re-filtered after it is built. A malformed `affects` entry is a schema mismatch like any other field: the reply is
+  resumed once, then the step stops.
+- **What the experts think:** opens with a post-round summary (who moved, who still dissents, and the
+  open point). Then each expert's argument for the option it favours, its criticisms of each option it
+  rejected (what goes wrong under that option), and, after the rebuttal round, its reply to the strongest
+  opposing point and whether it held or moved. Dissent stays visible rather than averaged away.
 - **What we decided before:** principles that bear on it and earlier human answers on the same theme,
-  each with its date, ticket, and the reason given then. Shown as context; never pre-selected.
-- **Recommendation**, and what happens to the rest of the flow while this waits.
+  each with its date, ticket, and the reason given then. Shown as context; never pre-selected. Identical earlier
+  answers show as one line with a count. Duplicates are collapsed before the five-row cap, so the cap shows
+  distinct reasons.
+- **Recommendation**, and what happens to the rest of the flow while this waits. It carries `why_this`
+  (the reason for the choice), `relied_on` (which expert arguments and criticisms decided it), the
+  accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
+
+The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
+accepted costs, dissent and what would change it) are required only on cards that went through the
+rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before. With
+`questions.panel_stances` on, every card carries one view per seated expert and Carl from the stance pass
+(section 7.2, step 4a): a view with its own argument and criticisms, or a typed `no_stance` view that says why the
+expert gave no stance. The card says how many experts answered, shows a `needs_human` reason as a line, and, where
+no live stance favours the recommendation, says so.
+
+Review cards also carry `recommendation_reason`, the reason for the recommendation, including the strongest
+dissent. If the model gives none, the driver fills one in. Review cards always show a dissent line. When no
+expert disagreed, it reads "No expert disagreed with this."
+
+**Merged cards.** Review cards that raise the same gap become one card. The card has `covers`, the list of
+findings it covers, each with its id, lens and title. One answer applies to all of them. Replying `split` (free
+text, or `<card id>: split`) re-asks each covered finding as its own card. A merged card is never auto-answered,
+not by a principle, an epic ruling or a driver default. The decision ledger gets one row per merged card,
+so a repeated question is not over-counted. Each covered finding's outcome lives in the review round's
+`answers`, and `overrule` acts on the card's row only, a documented limit. A `split` reply writes no ledger
+row; the round keeps the covered ids in `split_groups`. The risk and the stakes of a merged card list every
+member's own text, and each option's business impact is restated for all of the findings. A risk paragraph shared by two
+or more cards in one batch is shown once at the top of the batch file, and each of those cards says so in a
+line.
 
 Questions are batched per stage: one batch after planning, one after review, and more only if fixing
 raises something new.
@@ -278,11 +377,13 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 
 | Role | Default model |
 |---|---|
-| plan experts, plan synthesis | sonnet (synthesis: opus) |
+| plan selector, plan experts | sonnet |
+| Contrarian Carl's pass, plan synthesis | opus |
 | spec-blind test author | sonnet |
 | implementer, fixer | haiku, escalating to sonnet |
 | review scouts | haiku |
-| full reviewers, verifier | sonnet |
+| full reviewers, Contrarian Carl's review pass, verifier | sonnet |
+| Code Rot Cody, Consistency Checker (marked haiku in the index) | haiku |
 | triage | opus |
 | resolver, fact scout | sonnet / haiku |
 | PR text | haiku |
@@ -298,18 +399,75 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
 1. The driver reads the issue, the principles, and a file map. The issue's comments are read too and handed
    to the experts, the synthesis and the auditor as comments, apart from the body (decision 51); the driver picks and
    quotes them (scripts/flow3/comments.py).
-2. Three to five experts are chosen from reviewers whose `contexts.plan` is set in
-   `reviewers/index.yaml`: North Star Nick always, the rest by one routing call. Each runs isolated,
-   in parallel, read-only, and returns structured advice, risks, and questions.
+2. One selector call (`plan_selector`) reads the ticket and every reviewer whose `contexts.plan` is set
+   in `reviewers/index.yaml`. It first states what the ticket puts at stake, as `stakes` (what breaks if it is wrong, who
+   would notice, how hard it is to undo), then seats every expert with a strong voice on it. It is
+   never told to prefer fewer. The driver enforces a floor of three and a ceiling of seven domain
+   experts. North Star Nick and Contrarian Carl are always seated and sit outside that count. The
+   seating, with the reason for each seat and whether the selector or the driver chose it, is saved
+   and shown to the human. Each expert runs isolated, in parallel, read-only, and returns structured
+   advice, risks, questions, and what it found beyond the ticket. Nick is also given a snapshot of the
+   repository's open issues and pull requests (`scripts/in-flight-snapshot.py`, github provider only);
+   when the snapshot cannot be made he is told he is blind.
+2a. Contrarian Carl runs after the others (`plan_carl`, on opus) with all of their advice in front of
+   him, and challenges it. His advice goes to the synthesis with the rest, and he takes part in the
+   rebuttal round like any other seat.
 3. Synthesis returns the plan: goal, non-goals, **units** (each with files it may touch, steps,
    acceptance criteria), the **test spec** (behaviour to prove, written against public interfaces),
-   the public interface signatures, and merged questions.
-4. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
-5. **Verification.** One independent auditor call, which did not take part in planning, checks the
+   the public interface signatures, and merged questions. It also returns `settled` (every expert
+   question it settled without asking, and every disagreement it resolved itself), `worth_a_look`
+   (risks and doubts that are not decisions), and `beyond_ticket` (what the experts found that the
+   ticket does not ask for). The driver, not a model, checks the accounting: an expert question id
+   that is neither asked nor listed as settled is shown to the human under "Worth a look".
+3a. **Beyond the ticket.** The panel never decides scope. The same bug in a sibling place is fixed in
+   the same change and listed as decided. Anything wider becomes a card the driver builds, which no
+   principle or default may answer: fix it here, file it as its own issue, or leave it, each with its
+   cost or risk. When the human picks "file it" the driver files the issue itself, at once, and the
+   record carries its number. If filing fails the draft is kept in the flow directory and the record
+   says it is not filed.
+3b. **Above the cards** the human always sees three lists: who advised and why, what was decided
+   without them, and what is worth a look. The same lists are in the plan's step record.
+3c. **A plan that needed no answer still stops once** and asks whether the work should start
+   (`questions.confirm_plan`, default true). "Continue" starts the work with no further call. Anything
+   else is taken as words to revise the plan with, and the question is asked again. A plan for which
+   the human already answered a card is not stopped a second time.
+4a. **Rebuttal round (between synthesis and question resolution).** Experts stay isolated in pass 1: each
+   writes its view without seeing the others. Whether a question is split is decided mechanically, not by
+   a model, from the `expert_views` `favours` values: a question is split when the seated experts favour
+   different option ids, or when a `favours` value matches no option. Each seated expert with a view on a
+   split question gets one `plan_rebuttal` call covering all its split questions, then one synthesis resume
+   (`synthesis-panel`) takes the replies and returns the updated views. The round runs at most once per
+   question id and content (text plus option ids) on every synthesis batch. A question whose text or options
+   change counts as a new question and may get one new round. It never runs on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
+   (`MAX_EXPERTS * MAX_QUESTION_ROUNDS`). Results are saved by question id and reused on re-entry, so a
+   resumed stage does not spend the calls again. Agreement settles nothing by itself; see decision 63. This follows the
+   blind-first, two-pass pattern of `docs/adr/0002-blind-first-two-pass-review.md`: independent views first,
+   then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
+   option before and after the round; the expert's own stance word is advisory. Auditor questions are
+   excluded because the round is called only from the synthesis path, never from the audit path.
+   **Stance pass (opt-in, `questions.panel_stances`, decision 62).** With it on, a stance pass feeds
+   `expert_views` before classification: each seated expert and Carl gives one isolated stance on every fresh
+   question, then split detection runs on the live views with `recommended` as one more party, and the round
+   stays narrow (it calls only experts with a live view on a split question). With `questions.consensus: show` (the default),
+   a card with panel agreement shows the marker "Panel agrees N/N[, K gave no stance]" but the question still goes to the human,
+   except on 1 in 8 questions (a deterministic hold-out on flow and question id), which get no marker so the trial measures
+   unanchored agreement. The marker shows on plan and review cards; only plan answers are applied.
+   With `questions.consensus: apply` (plan only), consensus answers the question and skips the card (decision 63).
+   The visibility rule extends to stance calls: the plan report has a "Stance pass" section (calls
+   made and skipped, who did not answer, turns, cost), and each round writes a journal line. The prompt shows
+   no recommendation, so a stance is the expert's own. An expert that gave no stance is a `no_stance` view
+   (typed by `absent_reason`); `absent` stays the word for an expert who missed the rebuttal round and whose
+   stance still stands, so it still counts and still favours its option. A question on which no expert gave a
+   usable stance keeps the synthesis's own views and is classified as with the flag off (journaled). When a
+   repair call rewrites a stance card, the driver re-attaches the stance views and checks each `favours`
+   against the repaired options; one that names no option becomes `no_stance` and the drop is journaled. Review
+   runs the same pass after triage, with no rebuttal round (section 7.5, step 4b).
+5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
+6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
    was asked, does it honour every answer, is anything in it a decision nobody made. Gaps go back to
    synthesis once; a gap that is really an unasked question goes through the resolver.
-6. The driver validates the plan mechanically: every unit names files, units' files do not overlap
+7. The driver validates the plan mechanically: every unit names files, units' files do not overlap
    unless ordered, every acceptance criterion maps to a unit, the test spec is not empty unless the
    plan declares the change untestable and says why.
 
@@ -368,16 +526,46 @@ relies on the judge's own `edit_weakens` self-report.
 
 1. **Sweep.** Every reviewer with a `review` context (all of them, including the ones v1 only ran
    when named) is covered by about six scout calls, each holding four or five lenses and the same
-   diff. A scout returns, per lens, candidate findings with file and line, or "nothing".
+   diff. A scout returns, per lens, candidate findings with file and line, or "nothing". A follow-up
+   round on a diff of 60 changed lines or fewer has no sweep (`SMALL_DIFF_LINES`, decision 53).
 2. **Promote.** Lenses with candidates get a full blind reviewer call with the persona file and the
-   diff. Security Sage and North Star Nick always get one. Reviewers do not see each other's output
-   or the scouts' candidates from other lenses.
-3. **Verify.** One or two skeptic calls check every finding against the code: confirmed, refuted, or
-   needs measurement.
+   diff. Code Rot Cody, the Consistency Checker, Security Sage and North Star Nick always get one,
+   whatever the scouts found; Nick also gets the snapshot of open issues and pull requests. Reviewers
+   do not see each other's output or the scouts' candidates from other lenses. On a diff of 60 changed
+   lines or fewer, seats are limited to the always-on lenses plus the three lenses with the most scout
+   candidates; the candidates of the unseated lenses become findings, so the verifier still sees them
+   (decision 53).
+2a. **Contrarian Carl, after the others.** One call (`review_carl`) reads the diff and every finding
+   the others returned. He adds what they walked past and names the findings he thinks are wrong,
+   with his reason. A disputed finding carries that reason to the verifier, the Triage Chief and the
+   record. Carl is not one of the swept lenses.
+3. **Verify (the second pass).** One or two skeptic calls check every finding against the code,
+   Carl's included: confirmed, refuted, or needs measurement.
 4. **Triage.** One call sorts confirmed findings into *doing it*, *needs you*, *needs measurement*,
-   *deferred* (with a reason), plus the gut check across findings. *Needs you* items become
-   questions and go through the resolver. *Needs measurement* items whose command the driver can run
+   *deferred* (with a reason and a kind), plus the gut check across findings. The same bug in a
+   sibling place is *doing it*, not deferred. *Needs you* items become questions and go through the
+   resolver.
+4a. **No silent deferral.** Every deferred finding, and every finding the triage left out, becomes a
+   card only the human may answer: fix it here, file it, or leave it, with the cost of fixing and the
+   risk of leaving. The one exception is a deferral of kind `non_goal`, which restates a non-goal the
+   human already accepted in the plan. The triage must name that non-goal by its number, and the driver
+   checks the number against the plan: a deferral that names no real non-goal gets a card like the rest. On "file it" the driver files the issue itself and records its
+   number; if filing fails the draft is kept and the record says it was not filed. At most eight such
+   cards per round, worst severity first; the rest stay deferred with a reason that says they were
+   not asked, and are listed at the merge gate. *Needs measurement* items whose command the driver can run
    safely (read-only, inside the worktree) are run and resolved; the rest are listed at the merge gate.
+4b. **Stance pass (opt-in, `questions.panel_stances`, decision 62).** After triage, each promoted reviewer
+   and Carl gives one isolated stance on every *needs you* question. Code Rot Cody and the Consistency
+   Checker get no seat: they are mechanical roles with no position to take. Each prompt shows the findings
+   behind the questions (detail, suggestion, and the verifier's status and evidence), the seat's own
+   findings this round as its own advice, and no recommendation. The views replace the card's single-lens
+   view; a card on which no expert gave a usable stance keeps the views it would have with the flag off, and
+   the fallback is journaled. A panel against the recommendation is flagged on the card and in the journal.
+   There is no rebuttal round in review.
+4c. **Merge cards.** After triage, overlapping *needs you* cards are merged. A small matcher call proposes
+   groups of finding ids. The driver accepts a group only when every member has the same kind, option ids,
+   recommended option and file set. CRITICAL and security findings are never merged. The round records
+   `cards_before_merge` and `cards_after_merge`. See "Merged cards" in section 6.
 
 ### 7.6 Fix
 
@@ -385,8 +573,15 @@ relies on the judge's own `edit_weakens` self-report.
 paths, driver-owned check). Then one verify call confirms each finding is addressed in the new diff.
 Unaddressed findings get one more round, then are listed at the merge gate as open.
 
-Then the review runs again on the fix diff only (sweep, promote, verify, triage), because fixes
-introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at
+The fix stage also runs the flow's spec tests alone beside its fast check (`work.check_spec_tests`,
+section 7.4 step 1). A red spec test gets one fixer round, then a `check` stop (decision 53).
+
+A spec-test file may be edited by a fix unit only when the human released it: a finding against a spec
+test becomes a risk card ("fix" or "leave"), and "fix" releases that file for that one fix unit. A
+release never covers a path in `protected_paths`, which stays protected (decision 53).
+
+Then the review runs again on the fix diff only (sweep, promote, verify, triage; on a fix diff of 60
+changed lines or fewer there is no sweep, decision 53), because fixes introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at
 two review rounds after the first; anything still open is listed at the merge gate.
 
 ### 7.7 Ship
@@ -403,18 +598,18 @@ any of them here), cost and time. Options: merge, send back with notes (returns 
 
 After approval, `mergegate.py`:
 
-1. Takes a per-repo lock (`flock`). Merges happen one at a time. A second flow waits its turn.
+1. Takes the repo's shared merge line, the same one the merge queue and /merge-and-cleanup use, keyed by the git common dir; waits in arrival order, at most 30 min, then merge-contended.
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
 4. Pushes (a normal push; the branch only moved forward) and merges the way the repo declares: by
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
-   repo's own merge command (section 9), run under the same lock. If base moved during the check, repeat from 2, at most
+   repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most
    three times, then stop `merge-contended`.
-5. Confirms the provider reports the PR merged, removes the worktree, releases the lock.
+5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
-force-push. A stale lock (holder process dead) is detected by pid and taken over.
+force-push. The shared helper reaps a dead holder's ticket. After a merge this stage performed (not a resumed, already-merged PR), flow3 records the new main sha as base-verified, best effort: a failed write is journaled, not fatal.
 
 ## 8. The record, cost, and time
 
@@ -513,119 +708,8 @@ A flow is one process with its state on disk, so a fleet is thin:
 - The slash command `/flow3` is the comfortable front end to the inbox: it shows the cards, takes a
   typed or pasted spoken reply for one ticket or several at once, runs the interpretation, and hands
   the answers to the driver. It contains no flow logic.
-- Merges still happen one at a time under the per-repo lock, each tested on the tree that lands.
+- Merges still happen one at a time in the repo's shared merge line, each tested on the tree that lands.
 - The supervisor has two bounded auto-resume classes: a `limit` stop is resumed once after 15 minutes, and a
   `merge-contended` stop once after 2 minutes, each at most twice per ticket. It also sends `answered` to a parked ticket whose questions
   are all answered and that no driver picked up, after a 60 second grace period. See `EPIC.md`,
   `Self-healing`.
-
-## 11. Build order
-
-Each unit is written by a cheaper model, with tests, and accepted only after the orchestrator reads
-the diff and the tests pass. Units 1 to 4 are the spine; the rest hang off it.
-
-| # | Unit | Proves |
-|---|---|---|
-| 0 | Probes: parallel headless calls (4 at once), a forced `--max-turns` exhaustion, a schema mismatch, a call killed mid-run. Record the real result shapes in `docs/v3/probes.md`. | `heal.py` classifies from real shapes, not guesses |
-| 1 | `runner.py` + fake `claude` binary for tests (`FLOW3_CLAUDE_BIN`) | launch, parse, timeout, retry, limits, resume |
-| 2 | `state.py`, `driver.py` (pure transitions), `record.py`, `cli.py` skeleton | state machine tested without any model; the record is written from the first call |
-| 3 | `repoconfig.py`, `checks.py`, `gitops.py`, `provider.py` (`local` first), `init`, `doctor` | driver-owned facts; per-repo process |
-| 4 | `heal.py` | every row of the section 5 table, by test |
-| 5 | `questions.py`, `voice.py`, `principles.py` | resolver order, complete cards, spoken replies, decision log, suggest |
-| 6 | `steps/plan.py` + prompts | plan validation |
-| 7 | spec tests + `steps/implement.py` + prompts | protected paths, escalation, judge |
-| 8 | `steps/review.py` + prompts | sweep covers every review lens, promote, verify, triage |
-| 9 | `steps/fix.py`, `steps/ship.py`, `mergegate.py`, `provider.py` (`github`) | lock, pinned merge, retry on moved base |
-| 10 | `fleet.py`, inbox, `commands/flow3.md`, `flow3 why`, `flow3 principles init`, docs | fleet, the human surface |
-| 11 | End-to-end on a sandbox repo with real models (`local` provider) | section 13 |
-
-## 12. Last month's hard stops
-
-Measured over one month of v1 flow records across all repos (2026-10-25 to 2026-11-25). Failure rows
-are one distinct reason per flow and step, classified by rule; question splits are extrapolated from
-92 hand-labelled items. Treat the numbers as plus or minus ten points.
-
-### Failure stops (715 rows)
-
-| Cause | Share | What it was | In v3 |
-|---|---|---|---|
-| Machinery | 28% (200) | Malformed receipt lines, fidelity audit and ledger errors, checkpoint handles, unit-record anchors | **Gone by construction.** There are no receipts, audits, or unit records to get wrong. A bad structured output is the `schema` row: one resume with the error. |
-| Environment | 25% (178) | Branch behind base blocking the check, check timeout, skill or agent not registered, primary-checkout drift, cleanup failing after a merge | **Healed.** `base-stale` merges base in and re-checks. No skills or agent registry are involved in launching a step. Cleanup after a confirmed merge is retried and, if it still fails, reported as a warning on a finished flow, never as a failed one. |
-| Work failed | 17% (120) | Fix loop exhausted, implementer delivered part of a unit, final check not run | **Mostly healed.** The human took over two thirds of the time and usually just finished the code or rebased and retried; retry worked about 70% of the time when chosen. v3 does both itself: keep partial work, escalate the model, two fixer rounds. What survives is a real `check` or `implement` stop. |
-| Test-edit approval | 16% (113) | The plan required an existing test to change and the gate stopped to ask, or the anti-cheat gate refused the plan's own edit | **Mostly gone.** See the rule below. |
-| No reason recorded | 12% (86) | A failure counter with nothing written down | **Impossible.** A stop without class and reason cannot be constructed. |
-| Genuine | 3% (18) | Prerequisite ticket not merged, upstream release missing | Still a stop, with the reason. Dependencies named in the issue are checked in 7.1 before any model runs. |
-
-**Existing-test edits.** The plan lists the existing tests it expects to change and why. An edit that
-keeps or tightens what a test asserts (new cases, stricter expectations, renames, moved fixtures) is
-applied without asking and listed at the merge gate. An edit that removes a test or an assertion, or
-loosens an expectation, is a `risk` question that leads with what would no longer be proven. One
-judge call classifies each edit from the diff; when unsure it must say "weakens".
-
-### Questions (about 1,490 items in 766 batches; 69% came from planning)
-
-| Kind | Share | In v3 |
-|---|---|---|
-| Needed the human (product behaviour, privacy and retention, security posture, scope reach, data architecture) | 36% | Asked, batched, with context. |
-| A principle would have answered it | 53% | Resolver step 2, or step 3 when no principle exists yet. |
-| A checkable fact or a rubber-stamp confirmation | 7% | Resolver step 1. Never asked. |
-| Test-edit approvals and other | 4% | The rule above. |
-
-The human picked the recommended or first-listed option 75 to 85% of the time and explicitly
-overruled 8.5%. So taking the recommendation and reporting it, with overrule at the merge gate, would
-have matched roughly four answers in five.
-
-The principle themes that kept recurring, which seed `flow3 principles init` (the human edits or
-drops each one; none is assumed):
-
-1. **Docs follow code.** When code and an ADR or doc disagree, fix the doc in the same change unless
-   that changes direction.
-2. **Smallest change that meets the ticket.** Everything else becomes a filed follow-up, never
-   silently included.
-3. **Fail closed.** Model absent as absent, not as empty. Validate strictly at boundaries.
-4. **Extend what exists.** Reuse the shared helper or module; enforce invariants at the lowest layer
-   (the type or the datastore); one source for a constant.
-5. **Tests prove behaviour.** Strengthened, never weakened; real evidence over throwaway proofs.
-6. **Bounded budgets.** Explicit timeouts and limits; say what is not safe to cancel.
-
-### Expected effect
-
-Machinery, no-reason, most environment, and most test-edit stops go away: roughly 70% of failure
-stops. Because a batch still stops if any one item needs the human, question batches fall by an
-estimated 35 to 50%, not by the 60% of items that are answerable. Overall, stops should fall by
-about half to two thirds. This is an estimate to test against real tickets, not a result.
-
-## 13. Done means
-
-- `just check` is green on the branch (lint, typecheck including `scripts/flow3`, full test suite).
-- Tests cover: every transition in `driver.py`; every row of the section 5 table; the resolver order;
-  no `Stop` without class and reason; protected-path enforcement; the merge lock and pinned merge
-  against the `local` provider; the review sweep including every `review`-context reviewer in the index.
-- One real end-to-end run on a sandbox repository (created under a temporary directory, `local`
-  provider, real models): a small ticket goes from issue text to merged on the sandbox's base, with
-  at least one question answered by a principle, one `assumed`, and one injected check failure healed.
-  The run's `events.jsonl` and a short transcript are saved under `docs/v3/e2e/`.
-- A fleet run on the sandbox: three tickets at once, one of them parked on a question while the others
-  proceed, answered with a free-text reply covering two questions and one direction, all three merged
-  one at a time.
-- A sandbox repo using `merge.method: command` merges correctly, and `flow3 doctor` rejects a repo
-  whose full check is red.
-- For the end-to-end run, `flow3 why` explains one decision from each source (human, principle,
-  assumed, fact).
-- `docs/v3/REPORT.md` says plainly what works, what was not verified, what was cut, and the first
-  things to try by hand.
-- Nothing pushed, no PR opened, nothing outside the worktree changed except flow state under
-  `~/.claude/flow3/` and temporary directories.
-- v1 and v2 are **not deleted** overnight, though their code may be reused, moved, or changed. REPORT
-  lists what v3 makes redundant, with line counts, so removal is one decision after the first real
-  ticket merges through v3.
-
-## 14. What the human should check in the morning
-
-1. Read `docs/v3/REPORT.md`.
-2. `just check`.
-3. In one real repo: `flow3 init`, `flow3 doctor`, `flow3 principles init`, then one small real ticket
-   with the `github` provider. Watch where it stops and whether the question cards are enough to
-   answer cold.
-4. Then a fleet of three small tickets.
-5. Compare the stops against section 12.

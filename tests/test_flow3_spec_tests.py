@@ -29,6 +29,7 @@ from scripts.flow3 import context, gitops, heal, questions, runner, voice  # noq
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
+_REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
 _counter = {"n": 0}
@@ -179,7 +180,8 @@ sha = gitops.head_sha(b.clone)
 h.test_result("the tests are committed", sha != before and b.read("tests/test_a.py") == TEST_BODY
               and b.subjects()[0] == "flow3 #1: spec tests", str(b.subjects()))
 h.test_result("data.spec_tests records files, commit and no skip",
-              b.flow.data("spec_tests") == {"files": ["tests/test_a.py"], "commit": sha, "skipped": ""},
+              b.flow.data("spec_tests") == {"files": ["tests/test_a.py"], "commit": sha, "skipped": "", "untested": [],
+                                              "done": {"tests/test_a.py": {"confirmed": True, "summary": "wrote the tests"}}},
               str(b.flow.data("spec_tests")))
 h.test_result("the spec tests are recorded as protected", b.flow.get("protected") == ["tests/test_a.py"])
 h.test_result("the check is not run", b.runs() == 0)
@@ -206,7 +208,8 @@ b.script([])
 res = spec_tests.run(b.ctx)
 h.test_result("an untestable plan is skipped with its reason and no call",
               res.kind == "done" and b.launches() == []
-              and b.flow.data("spec_tests") == {"files": [], "commit": None, "skipped": "It only changes wording in a doc."},
+              and b.flow.data("spec_tests") == {"files": [], "commit": None, "skipped": "It only changes wording in a doc.",
+                                              "untested": []},
               str(b.flow.data("spec_tests")))
 h.test_result("a skipped stage protects nothing", not b.flow.get("protected"))
 
@@ -287,16 +290,125 @@ h.test_result("the stop names the file, its kind and the command that saves the 
               stop is not None and "crate/src/doubling_test.rs" in stop.reason and "web/a.test.ts" not in stop.reason
               and "flow3 tests-command '*.rs'" in stop.reason and "{names}" in stop.reason, str(stop and stop.reason))
 with_tests(b, [("*.rs", "cargo test -- {names}"), ("*.ts", "bun test {files}")])
-b.script([{"role": "test_author", "output": DONE, "write_files": RUST_FILES}])
+b.script([{"role": "test_author", "output": DONE, "write_files": {f: body}} for f, body in RUST_FILES.items()])
 res = spec_tests.run(b.ctx)
-prompt = b.launches()[0]["prompt"] if b.launches() else ""
-h.test_result("once the command is saved the same stage runs, and the author is shown the matching commands",
-              res.kind == "done" and "cargo test -- {names}" in prompt and "bun test {files}" in prompt, prompt[:400])
+prompts = [x["prompt"] for x in b.launches()]
+h.test_result("once the command is saved the same stage runs, and each file's author call is shown its matching command",
+              res.kind == "done" and len(prompts) == 2 and "cargo test -- {names}" in prompts[0]
+              and "bun test {files}" in prompts[1], str([x[:400] for x in prompts]))
 b = Box("s-fit-one", plan=rust)
 with_tests(b, [], one="bun test {files}")
-b.script([{"role": "test_author", "output": DONE, "write_files": RUST_FILES}])
+b.script([{"role": "test_author", "output": DONE, "write_files": {f: body}} for f, body in RUST_FILES.items()])
 res = spec_tests.run(b.ctx)
 h.test_result("the one-command form is taken to run every file, so nothing stops here", res.kind == "done", str(res))
 
+# -- one author call per file: the summary, unconfirmed files, rows without a file, resumed confirms ----
+b = Box("s-summary", plan=PLAN)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+spec_tests.run(b.ctx)
+journal = "".join(p.read_text() for p in b.flow.path.glob("journal*"))
+h.test_result("the author's summary is kept per file and written to the journal",
+              b.flow.data("spec_tests")["done"]["tests/test_a.py"].get("summary") == "wrote the tests"
+              and "tests/test_a.py: wrote the tests" in journal, journal)
+
+b = Box("s-unconfirmed", plan=PLAN)
+b.script([{"role": "test_author", "mode": "max_turns", "write_files": {"tests/test_a.py": TEST_BODY}},
+          {"role": "test_author", "mode": "max_turns"}])
+res = spec_tests.run(b.ctx)
+h.test_result("a confirm call that runs out of turns leaves the file unconfirmed and says so",
+              res.kind == "done" and b.flow.data("spec_tests")["done"]["tests/test_a.py"]["confirmed"] is False
+              and any(e["kind"] == "spec-tests-unconfirmed" and e.get("files") == ["tests/test_a.py"]
+                      for e in b.flow.events()), str(b.flow.data("spec_tests")))
+
+nofile = copy.deepcopy(PLAN)
+nofile["test_spec"].append({"id": "t2", "behaviour": "NOFILE-ROW behaves", "test_file": ""})
+b = Box("s-nofile", plan=nofile)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+spec_tests.run(b.ctx)
+h.test_result("a test spec row with no test file still reaches the author",
+              "NOFILE-ROW behaves" in b.launches()[0]["prompt"])
+
+twofile = copy.deepcopy(PLAN)
+twofile["test_spec"].append({"id": "t2", "behaviour": "g halves its input", "test_file": "tests/test_b.py"})
+twofile["test_spec"].append({"id": "t3", "behaviour": "NOFILE-TWO row behaves", "test_file": ""})
+b = Box("s-twofile", plan=twofile)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE},
+          {"role": "test_author", "write_files": {"tests/test_b.py": TEST_BODY}, "output": DONE}])
+res = spec_tests.run(b.ctx)
+two_prompts = [x["prompt"] for x in b.launches()]
+h.test_result("a row with no test file reaches the first author only, so it is written once",
+              res.kind == "done" and len(two_prompts) == 2 and "NOFILE-TWO row behaves" in two_prompts[0]
+              and "NOFILE-TWO row behaves" not in two_prompts[1]
+              and "g halves its input" in two_prompts[1] and "g halves its input" not in two_prompts[0],
+              str([x[:300] for x in two_prompts]))
+
+# A flow parked under the old single-call layout (no `file` key) resumes its session with the answers.
+b = Box("s-legacy", plan=PLAN)
+ask = {"status": "needs_answers", "summary": "unclear", "questions": [question("t-q2", "risk")]}
+b.script([{"role": "test_author", "output": ask, "session_id": "author-old"},
+          {"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+spec_tests.run(b.ctx)
+legacy = dict(b.flow.data("spec_tests"))
+legacy.pop("file", None)  # the shape the previous version saved
+b.flow.set_data("spec_tests", legacy)
+questions.apply_reply(b.ctx, "t-q2: a")
+res = spec_tests.run(b.ctx)
+second = b.launches()[1]
+h.test_result("legacy parked state: the answers are taken and the session resumed, not relaunched cold",
+              res.kind == "done" and second["resume"] == "author-old" and "Name A" in second["prompt"]
+              and "phase" not in b.flow.data("spec_tests"), str(b.flow.data("spec_tests")))
+
+# A resumed author call that runs out of turns with its file written goes to the confirm call, not a continuation.
+b = Box("s-resume-cap", plan=PLAN)
+b.script([{"role": "test_author", "output": ask, "session_id": "author-2"},
+          {"role": "test_author", "mode": "max_turns", "write_files": {"tests/test_a.py": TEST_BODY}},
+          {"role": "test_author", "output": DONE}])
+spec_tests.run(b.ctx)
+questions.apply_reply(b.ctx, "t-q2: a")
+res = spec_tests.run(b.ctx)
+h.test_result("a resumed author that hits its cap with the file written confirms instead of continuing",
+              res.kind == "done" and len(b.launches()) == 3 and "ran out of turns" in b.launches()[2]["prompt"],
+              str([x["prompt"][-120:] for x in b.launches()]))
+
+# -- api_error resume test: half-written spec test is committed, full re-run on resume ----
+# When spec-test authoring is interrupted by an api_error, the half-written spec test should be
+# committed as salvage work. On resume, the full author call must be re-run (not resumed from the
+# half-written state) to produce the finished spec.
+b = Box("s-api-error", plan=PLAN)
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": "# half written\n"}, "mode": "api_error"},
+          {"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+# First run causes api_error (may stop or retry internally)
+try:
+    res = spec_tests.run(b.ctx)
+    res_kind = res.kind
+except FlowStop as stop:
+    res_kind = "stopped"
+h.test_result("an api_error on the author call causes a stop",
+              res_kind == "stopped", "res: %s" % (res_kind,))
+h.test_result("the half-written spec test is in HEAD, not only on disk",
+              sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == "# half written",
+              sh(["git", "show", "HEAD:tests/test_a.py"], b.clone))
+# Resume re-runs the full author call (not the confirm call on the half-written file). The old code treated
+# the committed half-written file as finished and launched only the confirm call, whose prompt carries
+# CONFIRM_NOTE ("ran out of turns"). Exact prompt equality with the first author call pins that.
+FRESH_BODY = "from src.a import f\n\n\ndef test_fresh():\n    assert f(3) == 6\n"
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": FRESH_BODY}, "output": DONE}])
+launches_before = len(b.launches())
+res = spec_tests.run(b.ctx)
+h.test_result("resume after api_error succeeds",
+              res.kind == "done", "res: %s" % (res,))
+launches_after = len(b.launches())
+resumed = b.launches()[launches_before:]
+h.test_result("resume launches exactly one call, the full author call again (no resume, not the confirm call)",
+              launches_after - launches_before == 1 and resumed[0].get("resume") is None
+              and resumed[0]["prompt"] == b.launches()[0]["prompt"]
+              and "ran out of turns" not in resumed[0]["prompt"],
+              "launches %d->%d, prompt tail: %s" % (launches_before, launches_after,
+                                                   resumed[0]["prompt"][-120:] if resumed else ""))
+h.test_result("the resumed author's body replaces the half-written file in HEAD",
+              sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == FRESH_BODY.rstrip("\n"),
+              sh(["git", "show", "HEAD:tests/test_a.py"], b.clone))
+
 if __name__ == "__main__":
+    heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

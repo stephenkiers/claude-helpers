@@ -8,8 +8,9 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from scripts.flow3 import consensus, gitops
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import STAGES, Answer, StopInfo
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -152,6 +153,58 @@ def clear_stop(flow: FlowDir) -> None:
         pass
 
 
+STALE_NOTE = "the branch has new commits since this stop, so the evidence may describe an earlier state"
+
+
+def parse_ts(ts: Any) -> Optional[datetime]:
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        parsed = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def head_moved_since(flow: FlowDir, since: Optional[datetime]) -> bool:
+    """True when the flow's worktree has a HEAD commit made after `since` (the stop). False when unknown."""
+    wt = str(flow.get("worktree") or "")
+    if not wt or since is None:
+        return False
+    try:
+        out = gitops.git(["log", "-1", "--format=%cI", "HEAD"], Path(wt), check=False)
+    except (gitops.GitError, OSError):
+        return False
+    committed = parse_ts(out)
+    return committed is not None and committed > since
+
+
+def uncommitted(worktree: str) -> List[str]:
+    """The uncommitted paths in a worktree; empty when there is none or git cannot say.
+    Intentionally empty when `git status` fails: callers that would revert or reset files still go through
+    heal.require_clean, which does raise, so a git error never lets a revert past a dirty tree."""
+    if not worktree or not Path(worktree).is_dir():
+        return []
+    try:
+        return gitops.changed_files(Path(worktree))
+    except (gitops.GitError, OSError):
+        return []
+
+
+def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
+    """The subset of `files` that is protected: the flow's spec tests and the repo's flow.yaml
+    `protected_paths`. Never raises: when flow.yaml cannot be read, only the spec tests are matched."""
+    patterns: List[str] = []
+    try:
+        patterns = [str(p) for p in flow.get("protected") or []]
+        # Lazy import: repoconfig is not needed by the rest of this module.
+        from scripts.flow3 import repoconfig
+        patterns += list(repoconfig.load(Path(str(flow.get("repo_root")))).protected_paths)
+    except Exception:
+        pass  # fall back to whatever could be determined
+    return [f for f in files if gitops.match_any(str(f), patterns)]
+
+
 def stop_screen(flow: FlowDir) -> str:
     """One screen for a stop: class, what failed, where, evidence, what was tried, how to resume."""
     stop = read_stop(flow)
@@ -160,12 +213,38 @@ def stop_screen(flow: FlowDir) -> str:
     tried = [str(t) for t in stop.get("tried") or []]
     tried_text = "\n".join(f"  - {t}" for t in tried) if tried else "  nothing"
     evidence = stop.get("evidence") or "none recorded"
+    # Lines for the fields added with the blocked-fixer record; an old stop.json adds none of them.
+    extra = ""
+    worktree = str(stop.get("worktree") or "")
+    if worktree:
+        extra += f"Worktree:  {worktree}\n"
+    dirty = uncommitted(str(flow.get("worktree") or ""))
+    blocked = stop.get("blocked")
+    if isinstance(blocked, dict):
+        needs = str(blocked.get("needs") or "")
+        what = str(blocked.get("what") or "")
+        files = [f for f in blocked.get("files") or [] if isinstance(f, str)]
+        extra += f"Blocked:   needs {needs}" + (f": {what}" if what else "") + "\n"
+        extra += f"Files:     {', '.join(files) if files else 'none found'}\n"
+        if needs == "other_file" and files and stop.get("stage") == "implement":
+            # A dirty tree needs the commit too, or the release command stops again to ask about it.
+            commit_flag = " --commit" if dirty else ""
+            extra += f"Release:   {stop.get('resume_command', '')} --release{commit_flag}\n"
+    if dirty:
+        protected = set(protected_dirty(flow, dirty))
+        extra += "Uncommitted (commit these?):\n" + "".join(
+            f"  {f}{' (protected)' if f in protected else ''}\n" for f in dirty)
+        extra += f"Commit:    {stop.get('resume_command', '')} --commit\n"
+    stopped_at = next((str(r["ts"]) for r in reversed(flow.events()) if r.get("kind") == "stop" and r.get("ts")), "")
+    if head_moved_since(flow, parse_ts(stopped_at)):
+        extra += f"Note:      {STALE_NOTE}\n"
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"
         f"Class:     {stop.get('cls', '')}\n"
         f"What failed: {stop.get('reason', '')}\n"
         f"Where:     stage {stop.get('stage', '')}\n"
+        f"{extra}"
         f"Evidence:  {evidence}\n"
         f"Already tried:\n{tried_text}\n"
         f"\n"
@@ -191,8 +270,10 @@ def _explain(doc: Dict[str, Any]) -> str:
     source = str(answer.get("source", ""))
     if source == "principle":
         source += f" ({answer.get('principle_id', '')})"
-    if source == "epic":
+    elif source == "epic":
         source = f"your earlier answer in this fleet (ruling {answer.get('ruling_id', '')})"
+    elif source == "consensus":
+        source = consensus.panel_label(answer.get("consensus_experts") or [])
     lines.append(f"Decided by: {source}")
     lines.append(f"Reason: {answer.get('reason', '')}")
     if answer.get("verbatim_path"):

@@ -77,6 +77,11 @@ if __name__ == "__main__":
     h = Harness("CHECK DIAGNOSTICS TEST SUITE")
     test_result = h.test_result
     tmp_root = Path(tempfile.mkdtemp(prefix="diag-test-"))
+    # Private temp root for the whole suite: make_log_dir globs/prunes cleanup-checks-* under
+    # tempfile.gettempdir(), so a shared root lets peer suites (run_all.py runs them concurrently)
+    # create and delete dirs underneath it and perturb the pruning count and log-dir assertions.
+    _saved_tempdir = tempfile.tempdir
+    tempfile.tempdir = str(tmp_root)
 
     try:
         # --- _redact function ---
@@ -238,6 +243,7 @@ if __name__ == "__main__":
                     mock.patch("workflow.checks.execute_check", return_value=check_result), \
                     mock.patch("workflow.procs.caller_chain", return_value=[]), \
                     mock.patch("workflow.procs.live_in", return_value=procs.NOT_LIVE), \
+                    mock.patch.object(Path, "home", return_value=tmp_root), \
                     mock.patch.object(diag, "environment_snapshot", return_value="SNAP"):
                 return apply_cleanup(json.dumps(plan.to_dict()))[0]
 
@@ -275,6 +281,7 @@ if __name__ == "__main__":
     except Exception as e:  # pragma: no cover - surfaces setup problems as a failure
         test_result("apply_cleanup wiring setup", False, repr(e))
     finally:
+        tempfile.tempdir = _saved_tempdir
         shutil.rmtree(tmp_root, ignore_errors=True)
 
     h.summarize_and_exit()

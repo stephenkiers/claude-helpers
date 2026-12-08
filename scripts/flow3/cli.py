@@ -9,15 +9,18 @@ directory (or `--repo-root`), else the only flow with that number.
 """
 
 import argparse
+import contextlib
 import json
+import os
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
-from scripts.flow3 import principles, questions
+from scripts.flow3 import principles, questions, tickets
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
 from scripts.flow3.gitops import GitError
@@ -28,7 +31,7 @@ from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 from scripts.flow3.types import Event
 
-DRIVER = "python3 -m scripts.flow3"
+DRIVER = repoconfig.DRIVER
 BuildCtx = Callable[[FlowDir], Any]
 # A supervisor started by a human resume or merge stays at least this long, so the ticket has taken its run lock.
 KICK_LINGER_SECS = 30.0
@@ -41,6 +44,39 @@ class CliError(Exception):
 def _default_ctx(flow: FlowDir) -> Any:
     from scripts.flow3 import context  # lazy: the context pulls in the provider and repo config
     return context.build(flow)
+
+
+@contextlib.contextmanager
+def _flow_priority(flow: FlowDir) -> Iterator[None]:
+    """Set FLOW3_PRIORITY for the body, from the environment or the ticket registry.
+
+    Env wins when non-blank; else the registry priority (normal when absent). The prior value is
+    restored, or removed, on exit. Any failure reading the flow or the registry yields with the
+    environment unchanged. A non-blank env value is passed through without checking it.
+    If the flow or registry cannot be read, priority falls back to unset with a one-line stderr warning.
+    """
+    before = os.environ.get("FLOW3_PRIORITY")
+    if before and before.strip():
+        priority = before
+    else:
+        try:
+            repo, issue = flow.get("repo"), int(flow.get("issue"))
+            if not isinstance(repo, str) or not repo:
+                raise ValueError("the flow records no repo")
+            priority = tickets.priority_of(repo, issue)
+        except Exception as e:  # fail open on any read failure; the warning below makes it visible
+            print("flow3: priority for %s falls back to unset: %s: %s" % (getattr(flow, "name", "?"), type(e).__name__, e),
+                  file=sys.stderr)
+            yield
+            return
+    os.environ["FLOW3_PRIORITY"] = priority
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("FLOW3_PRIORITY", None)
+        else:
+            os.environ["FLOW3_PRIORITY"] = before
 
 
 # -- parser ----------------------------------------------------------------------------------
@@ -75,6 +111,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("pattern", help="which test files, e.g. '*.rs'")
     p.add_argument("test_command", metavar="command",
                    help="the command; {files} becomes the file paths, {names} their names without the extension")
+    p.add_argument("--no-check", action="store_true",
+                   help="save the command without running it once on a clean base")
     p.add_argument("--repo-root", default=".")
     pr = sub.add_parser("principles", help="starter principles file; candidate principles")
     psub = pr.add_subparsers(dest="pcommand", parser_class=_Parser)
@@ -98,12 +136,21 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("target", nargs="+", help="ISSUE, or REPO ISSUE")
     p.add_argument("--repo-root", default=".")
     p.add_argument("--detach", action="store_true")
+    p.add_argument("--release", action="store_true",
+                   help="let the implement fixer edit the spec files it is blocked on, for one attempt")
+    p.add_argument("--path", dest="paths", action="append", default=[], metavar="P",
+                   help="with --release: a spec file to release (repeatable; default: the blocked files)")
+    p.add_argument("--commit", action="store_true",
+                   help="commit the uncommitted changes in the worktree, then resume. At the merge stage this "
+                        "re-ships the commit, and the merge gate asks again")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
+    p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("inbox", help="everything waiting for you, oldest first")
     _common(p, root=False)
+    p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("answer", help="answer one flow's open questions (your words on stdin)")
@@ -181,6 +228,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("event", choices=("resume", "answered", "merge_decision"))
     p.add_argument("--decision", default="")
     p.add_argument("--notes", default="")
+    p.add_argument("--release", action="store_true")
+    p.add_argument("--path", dest="paths", action="append", default=[])
+    p.add_argument("--commit", action="store_true")
     return parser
 
 
@@ -247,12 +297,17 @@ def _detach(flow: FlowDir, args: List[str]) -> int:
 
 def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engine.StageFn],
            build_ctx: BuildCtx) -> int:
-    if detach:
-        extra = [event.kind]
-        if event.kind == "merge_decision":
-            extra += ["--decision", event.decision, "--notes", event.notes]
-        return _detach(flow, extra)
-    return _run(flow, event, stages, build_ctx)
+    with _flow_priority(flow):
+        if detach:
+            extra = [event.kind]
+            if event.kind == "merge_decision":
+                extra += ["--decision", event.decision, "--notes", event.notes]
+            if event.kind == "resume" and event.release:
+                extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
+            if event.kind == "resume" and event.commit:
+                extra += ["--commit"]
+            return _detach(flow, extra)
+        return _run(flow, event, stages, build_ctx)
 
 
 # -- commands --------------------------------------------------------------------------------
@@ -262,15 +317,20 @@ _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
              "merge.command", "check.tests", "questions.trust", "questions.epic_answers")
+_BOOL_KEYS = ("questions.confirm_plan",)
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:
     key, eq, raw = item.partition("=")
     key = key.strip()
-    if not eq or key not in _LIST_KEYS + _INT_KEYS + _FLOAT_KEYS + _STR_KEYS:
+    if not eq or key not in _LIST_KEYS + _INT_KEYS + _FLOAT_KEYS + _STR_KEYS + _BOOL_KEYS:
         raise CliError("--set takes KEY=VALUE with a key from: %s"
-                       % ", ".join(_STR_KEYS + _LIST_KEYS + _INT_KEYS + _FLOAT_KEYS))
+                       % ", ".join(_STR_KEYS + _LIST_KEYS + _INT_KEYS + _FLOAT_KEYS + _BOOL_KEYS))
     value: Any = raw
+    if key in _BOOL_KEYS:
+        if raw.strip().lower() not in ("true", "false"):
+            raise CliError("--set %s needs true or false, got %r" % (key, raw))
+        value = raw.strip().lower() == "true"
     try:
         if key in _LIST_KEYS:
             value = [v.strip() for v in raw.split(",") if v.strip()]
@@ -336,23 +396,47 @@ def cmd_doctor(args: Any) -> int:
 
 def cmd_tests_command(args: Any) -> int:
     root = _root(args)
-    old_cfg = repoconfig.load(root)
-    path = repoconfig.set_tests_command(root, args.pattern, args.test_command)
+    path, outcome = repoconfig.save_tests_command(root, args.pattern, args.test_command)
     cfg = repoconfig.load(root)
     print("Saved in %s. check.tests now runs:" % path)
     for pattern, command in cfg.check_tests_by_pattern:
         print("  %s  ->  %s" % (pattern, command))
     print("The first pattern that matches a test file is used.")
-    # Check if this was a replacement or a new entry
-    old_had_pattern = any(p == args.pattern for p, _ in old_cfg.check_tests_by_pattern)
-    if old_had_pattern:
+    if outcome == "replaced":
         print("Replaced the command for %s." % args.pattern)
-    # Check for migration case: old one-command check.tests
-    if old_cfg.check_tests and not old_cfg.check_tests_by_pattern:
+    elif outcome == "migrated":
         print("NOTE: the one command was kept under `*` (catch-all). It matches every file, so the fit check "
-              "never stops a spec test of another kind. Replace it with real patterns, e.g. `flow3 tests-command '*.ts' ...`.")
-    print("The command has not been run yet. Try `flow3 doctor --checks` to validate it, then resume the flow.")
-    return 0
+              "never stops a spec test of another kind. Replace it with real patterns, e.g. `%s tests-command '*.ts' ...`."
+              % DRIVER)
+    if args.no_check:
+        print("The command has not been run yet. Try `%s doctor --checks` to validate it, then resume the flow."
+              % DRIVER)
+        return 0
+    print("Checking it: running the install command (if set) and %s once on a clean base, filled in with one "
+          "existing base file that matches %s (the full check still runs at the end of the flow). If no base file "
+          "matches, the command is skipped." % (args.test_command, args.pattern))
+    try:
+        report = repoconfig.check_tests_command(root, args.pattern)
+    except Exception as exc:  # noqa: BLE001 - the saved command must survive a check that cannot run
+        print("The command is saved, but the check could not run: %s." % exc)
+        print("The command stays saved. Next: fix the base or toolchain and re-run `%s tests-command`, or fix the "
+              "command and re-run it, or re-run with `--no-check` to save without validating." % DRIVER)
+        return 1
+    for line in report.lines:
+        print(line)
+    if report.ok and report.tests_skipped:
+        print("The command is saved but was NOT run: no file on the base matches %s, so it is not validated."
+              % args.pattern)
+        return 0
+    if report.ok:
+        print("The check passed: the command ran once on a clean base, on the one existing base file %s that "
+              "matches %s, so it starts and the base is green; it does not prove it selects your spec tests. "
+              "Resume the flow with `%s resume <issue>`." % (report.sample, args.pattern, DRIVER))
+        return 0
+    print("The command is saved, but the check FAILED. The command stays saved. Next: fix the command and re-run "
+          "`%s tests-command`, or fix the base or toolchain and re-run it, or re-run with `--no-check` to save "
+          "without validating." % DRIVER)
+    return 1
 
 
 def _chosen_seeds(args: Any) -> List[principles.Principle]:
@@ -439,19 +523,45 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
         raise CliError("resume takes ISSUE or REPO ISSUE")
     if not raw.isdigit():
         raise CliError("%r is not an issue number" % raw)
+    release = bool(getattr(args, "release", False))
+    paths = tuple(str(p) for p in (getattr(args, "paths", None) or []))
+    if paths and not release:
+        raise CliError("--path needs --release")
     flow = _find(args, int(raw))
+    event = Event("resume", release=release, release_paths=paths,
+                  commit=bool(getattr(args, "commit", False)))
+    # The refusal check runs before the kick: a refused resume must not wake the fleet.
+    refusal, notice = engine.resume_refusal(flow, event, build_ctx)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        # D6: Journal the refusal so the caller sees it in the detached child
+        try:
+            record.journal(flow, f"Resume refused: {refusal}")
+        except (OSError, KeyError, AttributeError):
+            pass  # flow may not be accessible yet
+        return 1
+    # D7: The notice is printed inside _run via engine._run_flow, so don't print it again here
     _kick(flow, force=True)  # before an in-process run: its fleet should watch for what this unblocks
-    return _drive(flow, Event("resume"), args.detach, stages, build_ctx)
+    return _drive(flow, event, args.detach, stages, build_ctx)
+
+
+def _scope_repo(args: Any) -> Optional[str]:
+    """--repo NAME, else the repo of --repo-root when given, else None (every repo)."""
+    if getattr(args, "repo", None):
+        return str(args.repo)
+    if getattr(args, "repo_root", None):
+        return repoconfig.repo_name(_root(args))
+    return None
 
 
 def cmd_status(args: Any) -> int:
-    data = inbox.collect(args.repo)
+    data = inbox.collect(_scope_repo(args))
     print(json.dumps(data, indent=2, sort_keys=True) if args.json else inbox.status_table(data))
     return 0
 
 
 def cmd_inbox(args: Any) -> int:
-    data = inbox.collect(args.repo)
+    data = inbox.collect(_scope_repo(args))
     print(json.dumps(data, indent=2, sort_keys=True) if args.json else inbox.render(data).rstrip("\n"))
     return 0
 
@@ -586,32 +696,67 @@ ABANDONED_DIR = "_abandoned"
 def cmd_abandon(args: Any) -> int:
     """
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
-    leaves `status` and the inbox and the issue can be run again from the start. Nothing is deleted:
-    the record stays readable there, and the ticket's worktree and branch are left as they are.
+    leaves `status` and the inbox. Nothing is deleted: the record stays readable there, and the ticket's
+    worktree and branch are left as they are. A new `run` for the issue reuses that worktree and branch,
+    so the output says how to remove them for a fresh start.
     Only a stopped flow can be abandoned; one that is waiting, running or at the merge gate still has a
-    decision open.
+    decision open. The status is checked again under the run lock, so a resume cannot slip in between.
     """
     flow = _find(args, args.issue)
-    status = flow.flow_state().status
-    if status != "stopped":
-        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+    try:
+        _refuse_unless_stopped(flow)
+    except FileNotFoundError:
+        # Another abandon moved the directory between the lookup and this first read.
+        raise CliError("no flow for issue %d" % args.issue) from None
     name = flow.name
     worktree = flow.get("worktree")
-    left = [("worktree", worktree if worktree and Path(str(worktree)).exists() else None),
-            ("branch", flow.get("branch"))]
+    worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
+    branch = flow.get("branch")
     dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
+    # The timestamp keeps abandoned records of the same issue apart and sortable.
     dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
+            # The lock file moves with the directory: flock follows the open file, so the held lock
+            # stays valid through the rename. The status is read again here, under the lock, because a
+            # resume may have started between the first check and taking the lock.
+            _refuse_unless_stopped(flow)
+            dest = _free_path(dest)
             dest_dir.mkdir(parents=True, exist_ok=True)
             flow.path.rename(dest)
     except LockHeld:
-        raise FlowBusy("another process is already running %s" % name)
+        raise FlowBusy("another process is already running %s" % name) from None
+    except FileNotFoundError:
+        # Another abandon moved the directory after this process looked it up.
+        raise CliError("no flow for issue %d" % args.issue) from None
+    except OSError as e:
+        raise CliError("could not move %s to %s: %s; the flow was not moved and is still at %s"
+                       % (flow.path, dest, e, flow.path)) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
-    kept = ["%s %s" % (k, v) for k, v in left if v]
-    if kept:
-        print("Left in place, for you to remove when you are sure: %s." % ", ".join(kept))
+    print("To undo: mv %s %s" % (shlex.quote(str(dest)), shlex.quote(str(flow.path))))
+    if worktree_path or branch:
+        print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
+              "abandoned work. For a fresh start from the base, first run:" % (DRIVER, args.issue))
+        if worktree_path:
+            print("  git worktree remove %s" % shlex.quote(worktree_path))
+        if branch:
+            print("  git branch -D %s" % shlex.quote(str(branch)))
     return 0
+
+
+def _refuse_unless_stopped(flow: Any) -> None:
+    status = flow.flow_state().status
+    if status != "stopped":
+        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+
+
+def _free_path(path: Path) -> Path:
+    """`path`, or the first `path-1`, `path-2`, ... that does not exist yet."""
+    candidate, n = path, 0
+    while candidate.exists():
+        n += 1
+        candidate = path.with_name("%s-%d" % (path.name, n))
+    return candidate
 
 
 def _overruled_answer(flow: FlowDir, question_id: str) -> Tuple[bool, Optional[str]]:
@@ -758,9 +903,12 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         raise CliError("no flow for issue %d in %s" % (args.issue, args.repo))
     if args.event == "merge_decision":
         event = Event("merge_decision", decision=args.decision, notes=args.notes)
+    elif args.event == "resume":
+        event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:
         event = Event(args.event)
-    return _run(flow, event, stages, build_ctx)
+    with _flow_priority(flow):
+        return _run(flow, event, stages, build_ctx)
 
 
 def main(argv: Optional[List[str]] = None,
@@ -816,7 +964,7 @@ def main(argv: Optional[List[str]] = None,
         raise CliError("unknown command %r" % cmd)
     except SystemExit as exc:  # --help
         return int(exc.code or 0) if isinstance(exc.code, int) else 0
-    except CliError as exc:
+    except (CliError, engine.FlowGone, engine.ResumeRefused) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except (FlowBusy, ConfigError, ProviderError, FileExistsError, GitError, ValueError, RuntimeError) as exc:

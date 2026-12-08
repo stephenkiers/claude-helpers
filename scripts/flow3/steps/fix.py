@@ -15,10 +15,10 @@ A finding against one of the flow's own spec tests is fixed only when the human 
 risk question review asks for it; that unit's fixer may then edit those test files, and no other.
 
 A fixer that reports it is blocked is not retried: its finding is left
-open for the merge gate with the fixer's own reason. Then ONE read-only `fix_verify` call rules on every finding. Findings
-it does not call addressed get one more round (units rebuilt from just those, then one more verify). A
-finding still unaddressed is left out of `fixed`, which is what review.open_findings reads to list it at
-the merge gate.
+open for the merge gate with the fixer's own reason. Then ONE read-only `fix_verify` call rules on every
+finding. Findings it does not call addressed get one more round (units rebuilt from just those, then one
+more verify). A finding still unaddressed is left out of `fixed`, which is what review.open_findings reads
+to list it at the merge gate.
 
 The stage writes data.fix = {"rounds": [{review_round, fixed, open, head}]}, one entry per run. Its
 working state lives in data.fix_progress, which is empty between runs, so a resumed run does not redo a
@@ -26,9 +26,10 @@ finished unit or a finished verify.
 """
 
 import json
+import posixpath
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import gitops, heal, prompts, questions, record, schemas, voice
+from scripts.flow3 import gitops, heal, plan_interfaces, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
@@ -54,10 +55,16 @@ def fixed_ids(ctx: Ctx) -> List[str]:
     return out
 
 
+def _norm_path(p: Any) -> str:
+    """A repo-relative path in one form: forward slashes, normalised, no leading './'."""
+    s = posixpath.normpath(str(p).strip().replace("\\", "/"))
+    return s[2:] if s.startswith("./") else s
+
+
 def _clean_files(files: Any) -> List[str]:
     out: List[str] = []
     for f in files or []:
-        s = str(f).strip()
+        s = _norm_path(f) if str(f).strip() else ""
         if s and s not in out:
             out.append(s)
     return out
@@ -101,7 +108,7 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
             # The one exception: the human answered `fix` on a finding against this flow's own spec
             # tests (review asks that as a risk question). Those files are released for that unit only.
             # A path the repo's flow.yaml protects is never released.
-            spec = {str(x) for x in ctx.flow.get("protected") or []}
+            spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
             if (fid in human_fix and all(x in spec for x in named)
                     and not any(gitops.match_any(x, list(ctx.cfg.protected_paths)) for x in named)):
                 files, release = list(named), list(named)
@@ -160,7 +167,17 @@ class _Stage:
         self.p = p
 
     def save(self) -> None:
-        self.ctx.flow.set_data(PROGRESS, self.p)
+        # The release is written by work.set_released, not kept in self.p, so it is carried over here from
+        # the stored record: the fix release and its owner, and any one-attempt resume release.
+        stored = self.ctx.flow.data(PROGRESS)
+        kept = {"released": list(stored.get("released") or []), "released_by": stored.get("released_by"),
+                "resume_released": stored.get("resume_released")}
+        kept = {k: v for k, v in kept.items() if v is not None}
+        self.ctx.flow.set_data(PROGRESS, {**self.p, **kept})
+
+    def _release(self, paths: List[str]) -> None:
+        """Set (or, with []), end the spec-test release. Written at once so protected_paths sees it."""
+        work.set_released(self.ctx.flow, paths)
 
     def log(self, text: str) -> None:
         self.p["log"].append(text)
@@ -185,30 +202,40 @@ class _Stage:
         allowed = work.list_text(unit["files"], "Any file except the protected paths below.")
         return prompts.render("fix_unit", items=body, allowed=allowed,
                               protected=work.list_text(work.protected_paths(self.ctx)),
+                              interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(self.ctx)),
                               directions=voice.directions_text(self.ctx.flow))
 
     def run_unit(self, unit: Doc) -> bool:
         """Run one unit. True when the stage parked for the human."""
-        ctx, p = self.ctx, self.p
         uid = str(unit["id"])
-        u = p["units"].setdefault(uid, {"asked": 0})
         # Spec test files the human released for this unit's findings stop being protected while the
-        # unit's fixer runs (work.protected_paths reads this), and are protected again once it ends.
+        # unit's fixer runs (work.protected_paths reads this). The release ends when the unit ends, on every
+        # exit except a park: the finally below clears it, so a stop or a crash cannot leave it set.
         released = list(unit.get("release") or [])
-        if released != (p.get("released") or []):
-            p["released"] = released
-            if released:
-                self.log("Fix %s may edit spec test file(s) the human released: %s." % (uid, ", ".join(released)))
-            self.save()  # saved before the fixer runs: protected_paths reads it from the flow
+        if released:
+            self.log("Fix %s may edit spec test file(s) the human released: %s." % (uid, ", ".join(released)))
+        self._release(released)
+        parked = False
+        try:
+            parked = self._run_unit_body(unit, uid)
+        finally:
+            if not parked:
+                self._release([])
+        return parked
+
+    def _run_unit_body(self, unit: Doc, uid: str) -> bool:
+        ctx, p = self.ctx, self.p
+        u = p["units"].setdefault(uid, {"asked": 0})
         try:
             result = self._work_unit(unit, u)
         except heal.UnitUnfinished as stop:
             # A fixer that could not finish is not a stop: its work so far is committed, the
             # verifier rules on each finding, and what it left stays open for the merge gate.
             left = "; ".join(stop.remaining) or "(not stated)"
-            self.log("Fix %s was left unfinished after a retry on a stronger model. Left: %s" % (uid, left))
+            self.log("Fix %s was left unfinished. Left: %s" % (uid, left))
             ctx.flow.event("heal", cls="unit-shortfall", action="fix left open for the merge gate", unit=uid)
             p["pending"] = {}
+            self._release([])  # the unit's fixer is done: its check fixer must not edit released files
             if ctx.cfg.check_per_unit:
                 work.check_unit(ctx, unit["files"])
             u["unfinished"] = True
@@ -226,7 +253,7 @@ class _Stage:
             if result is None:
                 return True
             summary = str((result.output or {}).get("summary") or "")
-        p["released"] = []
+        self._release([])
         head = gitops.head_sha(self.wt)
         u["done"] = True
         u["commit"] = head if head != u.get("base") else None
@@ -246,10 +273,12 @@ class _Stage:
         message = "flow3 #%d fix %s: %s" % (ctx.issue, uid, ", ".join(unit["ids"]) or "notes from the merge gate")
         pend = p["pending"]
         if pend.get("unit") == uid:
+            implement_stage.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
             answers = questions.take_answers(ctx, STAGE)
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", pend.get("session"), prompt,
-                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 raise blocked
             result = cast(CallResult, result)
@@ -265,7 +294,7 @@ class _Stage:
                                tried=["answered %d rounds of questions" % (u["asked"] - 1)])
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
-                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]},
+                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]}, propose=True,
                 repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
                                                      [str(f) for f in unit["files"]], message, "fix-unit-%s-repair" % uid))
             if cards:
@@ -275,10 +304,12 @@ class _Stage:
                 return None
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", result.session_id, prompt,
-                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 raise blocked
             result = cast(CallResult, result_new)
+        self._release([])  # the unit's fixer is finished: the per-unit check fixer must not see the release
         if ctx.cfg.check_per_unit:
             work.check_unit_or_blocked(ctx, unit["files"])  # a blocked fixer leaves the red for the merge gate
         return result

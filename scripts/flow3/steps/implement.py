@@ -15,7 +15,7 @@ card is open and picks up from the saved phase when the answers arrive.
 import json
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, prompts, questions, record, repoconfig, schemas, voice
+from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -79,7 +79,7 @@ def _unit_prompt(ctx: Ctx, plan: Dict[str, Any], unit: Dict[str, Any],
         "implementer", unit_id=str(unit["id"]), title=str(unit.get("title") or ""),
         files=work.list_text(unit["files"]),
         steps="\n".join("%d. %s" % (n, s) for n, s in enumerate(unit.get("steps") or [], 1)) or "(none)",
-        acceptance=_acceptance_text(plan, unit), interfaces=work.interfaces_text(plan),
+        acceptance=_acceptance_text(plan, unit), interfaces=plan_interfaces.interfaces_text(plan),
         protected=work.list_text(work.protected_paths(ctx)), directions=voice.directions_text(ctx.flow),
         handoffs=_handoffs_text(handoffs or [], str(unit["id"])))
 
@@ -107,7 +107,8 @@ def worker_repair(ctx: Ctx, role: str, session: Optional[str], prompt: str, allo
         notes = "\n".join("- %s lacks: %s" % (i["id"], ", ".join(i["missing"])) for i in incomplete)
         text = ("Some of your questions came back incomplete, so no card can be shown for them:\n%s\n"
                 "Restate each of those questions in full: a ticket title and purpose, the decision, why it "
-                "matters, a risk if it matters, and at least two options, each with an id, a label and a "
+                "has come up, a risk if it matters, an impact (one sentence, in business terms: what the "
+                "human gains or risks depending on the answer), and at least two options, each with an id, a label and a "
                 "consequence. Put them in the questions field and do not edit any file." % notes)
         result, blocked = work.guard_blocked(work.resume_worker, ctx, role, session, prompt, text, allowed,
                                              message, label)
@@ -115,6 +116,17 @@ def worker_repair(ctx: Ctx, role: str, session: Optional[str], prompt: str, allo
             raise blocked
         return [q for q in (cast(Any, result).output or {}).get("questions") or [] if isinstance(q, dict)]
     return repair
+
+
+def check_revisit(stage: str, answers: Dict[str, Answer]) -> None:
+    """
+    Stop the flow when a human picked the third option, revisit_plan, on a question. Call it before the
+    batch is consumed: the batch stays open, so the stop repeats on every re-run until the human answers again.
+    """
+    a = questions.revisit_requested(answers)
+    if a is not None:
+        raise FlowStop("human", "you asked to revisit the plan at question %s (at %s); the flow stays stopped "
+                                "until the plan is revised" % (a.question_id, stage))
 
 
 def _local_repair(qs: List[Dict[str, Any]]) -> Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]:
@@ -195,8 +207,9 @@ class _Stage:
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
             pre = gitops.head_sha(wt)
             spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
-            result = heal.write_call(ctx, spec, files, work.protected_paths(ctx),
-                                     "flow3 #%d: edit existing tests" % ctx.issue)
+            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx, role="implementer"),
+                                     "flow3 #%d: edit existing tests" % ctx.issue,
+                                     done_when=lambda: work.unit_files_touched(ctx, files, pre))
             if work.needs_answers(result):
                 raise FlowStop("implement", "the implementer asked questions while editing existing tests",
                                evidence=json.dumps((result.output or {}).get("questions"))[:500])
@@ -237,7 +250,7 @@ class _Stage:
             [("apply", "Apply the edit", "The test changes as the implementer wrote it; what it proved before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code must satisfy it as written.")],
             "keep") for p in pending]
-        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs))
+        auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs), propose=True)
         if cards:
             self.park("waiting_edits")
             return True
@@ -309,10 +322,14 @@ class _Stage:
         if pend.get("kind") == "judge" and pend.get("unit") == uid:
             return self._after_judge_answers(unit)
         if pend.get("kind") == "worker" and pend.get("unit") == uid:
+            check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
             answers = questions.take_answers(ctx, STAGE)
             result, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", pend.get("session"), prompt,
-                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
+                # done_when reads u['base']; it is set by `u['base'] = gitops.head_sha(self.wt)`
+                # before any park, so it is never empty here.
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked)
             result = cast(CallResult, result)
@@ -333,7 +350,7 @@ class _Stage:
                                tried=["answered %d rounds of questions" % (u["asked"] - 1)])
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(
-                ctx, STAGE, qs, owner=self._owner(unit),
+                ctx, STAGE, qs, owner=self._owner(unit), propose=True,
                 repair=worker_repair(ctx, "implementer", result.session_id, prompt, [str(f) for f in unit["files"]],
                                      message, "implement-unit-%s-repair" % uid))
             if cards:
@@ -342,7 +359,8 @@ class _Stage:
                 return True
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", result.session_id, prompt,
-                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid)
+                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
+                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked)
             result = cast(CallResult, result_new)
@@ -552,8 +570,8 @@ class _Stage:
                 "the spec tests could not be run, so their red result says nothing about the code. The judge "
                 "said: %s The command was `%s`. No code or test was changed over it. If that command is wrong "
                 "for these files (%s), save the right one with:\n\n%s\n\nIf the command is right and the test files "
-                "are not part of any test target, tell the flow what to do with `flow3 say <issue> TEXT` and resume."
-                % (reason, run.command, ", ".join(files), hint_lines),
+                "are not part of any test target, tell the flow what to do with `%s say <issue> TEXT` and resume."
+                % (reason, run.command, ", ".join(files), hint_lines, repoconfig.DRIVER),
                 evidence=run.output_path or None, tried=["one judge call; no fixer"])
         if verdict == "code_wrong":
             self._fix_code(unit, failure, "The spec tests are red. A judge found the tests are right and the code is "
@@ -573,7 +591,7 @@ class _Stage:
             [("apply", "Change the test", "The test is edited as the judge describes; what it checked before is no longer checked."),
              ("keep", "Keep the test as it is", "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again.")],
             "keep")
-        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]))
+        auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
         d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure}
         if cards:
             self.park("waiting_judge")
@@ -630,8 +648,8 @@ class _Stage:
         uid = str(unit["id"])
         base = config.model_for("fixer", ctx.cfg.models)
         task = "%s\n\nCheck output (trimmed):\n%s" % (lead, failure or "(none)")
-        allowed = self._fix_files(unit, final=True)
-        protected = work.protected_paths(ctx)
+        allowed = work.allowed_with_released(ctx, self._fix_files(unit, final=True), role="fixer")
+        protected = work.protected_paths(ctx, role="fixer")
         fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
         _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
@@ -712,14 +730,126 @@ class _Stage:
         record.journal(ctx.flow, "Implemented %d unit(s)." % len(d["done_units"]))
 
 
-def run(ctx: Ctx) -> StageResult:
-    """Run the implement stage. Safe to re-enter; returns needs_human when a card is open."""
-    stage = _Stage(ctx)
-    if stage.d.get("phase") == "done":
-        return StageResult("done", {})
+BLOCKED_QID = "blocked-spec-files"
+
+
+def _rebuilt_stop(pend: Dict[str, Any], prefix: str = "") -> "heal.Blocked":
+    """The stop the card replaced, for an answer that leaves it standing. Its recorded block is kept as it was."""
+    stop = heal.Blocked(str(pend["cls"]), prefix + str(pend["reason"]), evidence=pend.get("evidence"),
+                        tried=list(pend.get("tried") or []))
+    rec = dict(pend["record"])
+    stop.needs, stop.what, stop.worker_reason, stop.role = (
+        str(rec.get("needs") or ""), str(rec.get("what") or ""), str(rec.get("said") or ""), str(rec.get("role") or ""))
+    setattr(stop, "preset_record", rec)
+    return stop
+
+
+def _fingerprint(ctx: Ctx) -> List[str]:
+    try:
+        return [gitops.head_sha(ctx.worktree), gitops.worktree_fingerprint(ctx.worktree)]
+    except (gitops.GitError, OSError):
+        return []
+
+
+def _blocked_card(ctx: Ctx, stage: "_Stage", stop: "heal.Blocked") -> Tuple[Optional[StageResult], bool]:
+    """
+    #716 item 4: a worker blocked on `other_file` whose block names spec test files becomes a card, not a
+    dead stop. Any other block, and a block naming no spec file, stays the stop it was. A path from
+    flow.yaml `protected_paths` is never in the card's files, so it is never offered for release.
+    """
+    if getattr(stop, "needs", "") != "other_file":
+        raise stop
+    rec = work.blocked_record(ctx, stop)
+    spec = [str(f) for f in ctx.flow.get("protected") or []]
+    # Only what the worker itself named counts: a red check that merely mentions a spec file is not a request
+    # to edit it. And if it named anything else too (a source file, a protected path), a release cannot answer it.
+    named = work.blocked_files(str(rec.get("what") or ""), "", spec, ctx.cfg.protected_paths)
+    files = [f for f in rec.get("files") or [] if f in named]
+    if not files or work.names_other_paths(str(rec.get("what") or ""), spec):
+        raise stop
+    said = str(rec.get("said") or "")
+    tail = str(rec.get("log_tail") or "")[-1500:]
+    listed = ", ".join(files)
+    text = "The %s cannot finish without editing protected spec test file(s): %s. What should happen?" % (
+        rec.get("role") or "worker", listed)
+    q = _question(
+        BLOCKED_QID, text,
+        "The %s reported it is blocked: %s%s" % (rec.get("role") or "worker", said,
+                                                  ("\n\nLast red check output:\n" + tail) if tail else ""),
+        "A released spec test can be edited so that it passes; what it checked before may no longer be checked.",
+        [("release", "Let the worker edit them for one attempt",
+          "%s become editable for this attempt only, then protected again; a weaker test is possible." % listed),
+         ("fixed", "I fixed it, continue",
+          "Make the edit AND commit it in the worktree first; the stage runs again on your change. If nothing "
+          "changed it stops, and an uncommitted edit stops to ask about committing."),
+         ("stop", "Leave it stopped", "The flow stops with this reason, as before; resume from Tower or the CLI later.")],
+        "release")
+    auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
+    stage.d["blocked_card"] = {"cls": stop.cls, "reason": stop.reason, "evidence": stop.evidence,
+                               "tried": list(stop.tried), "record": rec, "files": files,
+                               "fingerprint": _fingerprint(ctx), "qid": BLOCKED_QID}
+    ctx.flow.event("heal", cls="blocked", action="blocked spec files put to the human as a card", files=files)
+    if cards:
+        return stage.park("waiting_blocked"), False
+    stage.save()
+    return None, _settle_blocked_card(ctx, stage, auto)
+
+
+def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, Answer]] = None) -> bool:
+    """Act on the answer to the blocked-files card. True when a release was granted; raises the stop otherwise."""
+    pend = stage.d.pop("blocked_card")
+    stage.save()
+    if answers is None:
+        check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
+        answers = questions.take_answers(ctx, STAGE)
+    ans = answers.get(str(pend.get("qid")))
+    choice = ans.option_id if ans is not None else "stop"
+    if choice == "fixed":
+        now = _fingerprint(ctx)
+        if not now or now == pend.get("fingerprint"):
+            raise _rebuilt_stop(pend, "you said you fixed it, but nothing changed in the worktree. ")
+        record.journal(ctx.flow, "The human fixed the blocked file(s) by hand; the stage continues.")
+        return False
+    if choice == "release":
+        files = [str(f) for f in pend["files"] if not gitops.match_any(str(f), ctx.cfg.protected_paths)]
+        if files:
+            work.set_released(ctx.flow, files, owner="resume", role=str(pend["record"].get("role") or "") or None)
+            # The stop built if this attempt blocks again records it, so a repeat --release is refused (#716).
+            ctx.flow.set_data("card_release", {"files": files})
+            ctx.flow.event("release", paths=files, stage=STAGE, via="card")
+            record.journal(ctx.flow, "Released for one attempt (card): %s." % ", ".join(files))
+            return True
+    raise _rebuilt_stop(pend)
+
+
+def _body(stage: "_Stage") -> StageResult:
     if stage.edits():
         return StageResult("needs_human", {})
     if stage.units():
         return StageResult("needs_human", {})
     stage.finish()
     return StageResult("done", {})
+
+
+def run(ctx: Ctx) -> StageResult:
+    """Run the implement stage. Safe to re-enter; returns needs_human when a card is open."""
+    stage = _Stage(ctx)
+    if stage.d.get("phase") == "done":
+        return StageResult("done", {})
+    released = False
+    result: Optional[StageResult] = None
+    try:
+        if stage.d.get("blocked_card"):
+            released = _settle_blocked_card(ctx, stage)
+        try:
+            result = _body(stage)
+        except heal.Blocked as stop:
+            if released:
+                raise  # the one released attempt is spent: a second block is the stop, not another card
+            parked, released = _blocked_card(ctx, stage, stop)
+            result = parked if parked is not None else _body(stage)
+        return result
+    finally:
+        # The card's release lasts the stage attempt it was granted for; a park keeps it for the answer.
+        if released and (result is None or result.kind != "needs_human"):
+            work.set_released(ctx.flow, [], owner="resume")

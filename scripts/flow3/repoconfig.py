@@ -27,17 +27,21 @@ from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 CONFIG_RELPATH = ".claude/flow.yaml"
+# How the user runs this driver; the name every next-step hint shows. Not `flow3`, which is not installed.
+DRIVER = "python3 -m scripts.flow3"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
-_QUESTION_KEYS = ("trust", "epic_answers")
+_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
+_CONSENSUS = ("show", "apply")
 _COMMENT_KEYS = ("trust_org_members",)
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
 EpicAnswers = Literal["apply", "suggest", "off"]
+Consensus = Literal["show", "apply"]
 TESTS_PLACEHOLDER = "{files}"
 # For runners that select tests by name and not by path (cargo, go): the files' names without the extension.
 NAMES_PLACEHOLDER = "{names}"
@@ -122,6 +126,14 @@ class RepoConfig:
     questions_trust: Trust = "low"
     # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
     questions_epic_answers: EpicAnswers = "suggest"
+    # A plan that needed no answer from the human still stops once and asks whether to continue, with the
+    # decisions the plan made on its own shown beside it. False: such a plan goes straight on.
+    questions_confirm_plan: bool = True
+    # Every seated expert and Carl give a stance on every open question (plan and review). Costs one call per
+    # expert per batch.
+    questions_panel_stances: bool = False
+    # Whether to show panel consensus on eligible questions (show) or apply it as an answer (apply).
+    questions_consensus: Consensus = "show"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
 
@@ -201,6 +213,11 @@ def _tests_rules(value: Any) -> Tuple[Optional[str], Tuple[Tuple[str, str], ...]
 class DoctorReport:
     ok: bool
     lines: Tuple[str, ...]
+    # Set by check_tests_command when no base file matched the pattern, so the tests command never ran.
+    # ok is still True then: a skip is not a failure, but a caller must not report that the command ran.
+    tests_skipped: bool = False
+    # The base file the tests command was filled in with, or "" when none was used.
+    sample: str = ""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -249,6 +266,15 @@ def check_epic_answers(value: Any) -> str:
     """The one validation of `questions.epic_answers` (apply, suggest or off); used by parse and by init."""
     if value not in _EPIC_ANSWERS:
         raise ConfigError("questions.epic_answers: must be apply, suggest or off, got %r" % (value,))
+    return str(value)
+
+
+def check_consensus(value: Any, panel_stances: bool) -> str:
+    """The one validation of `questions.consensus` (show or apply); used by parse and by init."""
+    if value not in _CONSENSUS:
+        raise ConfigError("questions.consensus: must be show or apply, got %r" % (value,))
+    if value == "apply" and not panel_stances:
+        raise ConfigError("questions.consensus: apply needs questions.panel_stances: true (consensus reads the stance views)")
     return str(value)
 
 
@@ -308,6 +334,13 @@ def parse(text: str) -> RepoConfig:
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
     epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
+    confirm_plan: Any = qst.get("confirm_plan", True)
+    if not isinstance(confirm_plan, bool):
+        raise ConfigError("questions.confirm_plan: expected true or false")
+    panel_stances: Any = qst.get("panel_stances", False)
+    if not isinstance(panel_stances, bool):
+        raise ConfigError("questions.panel_stances: expected true or false")
+    consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
@@ -354,6 +387,9 @@ def parse(text: str) -> RepoConfig:
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern,
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
+                      questions_confirm_plan=confirm_plan,
+                      questions_panel_stances=panel_stances,
+                      questions_consensus=cast(Consensus, consensus),
                       comments_trust_org_members=comments_trust)
 
 
@@ -379,8 +415,8 @@ def load(repo_root: Path) -> RepoConfig:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        raise ConfigError("no flow.yaml at %s or %s (run `flow3 init`)"
-                          % (external_config_file(repo_root), CONFIG_RELPATH))
+        raise ConfigError("no flow.yaml at %s or %s (run `%s init`)"
+                          % (external_config_file(repo_root), CONFIG_RELPATH, DRIVER))
     return parse(text)
 
 
@@ -405,8 +441,9 @@ def repo_name(repo_root: Path) -> str:
     The repo's name for state directories: the last path component of the origin URL without `.git`,
     else the directory name. Always a safe single path component.
     """
-    name = repo_identity.repo_name(repo_root)
-    assert name is not None
+    name = repo_identity.repo_name(repo_root, strict=False)
+    if name is None:
+        raise ConfigError("could not determine repo identity")
     return name
 
 
@@ -415,8 +452,9 @@ def repo_key(repo_root: Path) -> str:
     The repo's name for config kept outside the repo: `<owner>.<name>` from the origin URL, so two
     repos with the same name under different owners do not share a file. Falls back to repo_name.
     """
-    key = repo_identity.repo_key(repo_root)
-    assert key is not None
+    key = repo_identity.repo_key(repo_root, strict=False)
+    if key is None:
+        raise ConfigError("could not determine repo identity")
     return key
 
 
@@ -579,6 +617,11 @@ def render(values: Dict[str, Any]) -> str:
               "  # In a fleet, an answer you gave to one ticket is reused for the same question in another:",
               "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
               "  epic_answers: %s" % _q(epic_value),
+              "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
+              "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
+              "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch.",
+              "  panel_stances: %s" % ("true" if (values.get("questions") or {}).get("panel_stances", False) is True else "false"),
+              "  consensus: show   # show (default) | apply: see USING",
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
@@ -627,7 +670,8 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
     Doctor notes on the check limit, built from the resolved source so they never contradict it.
     The flow.yaml and file notes appear only when flow.yaml is the source; the per-repo file is read at
     most once, and only on that path (resolve_limit did not reach it there). Never raises from the
-    check_queue lookups; a failed lookup just yields no notes.
+    check_queue lookups. If a lookup fails (OSError or ValueError), the result is a single note saying the
+    check limit could not be determined, so the caller can tell the notes are missing rather than absent.
     """
     notes: List[str] = []
     cfg_limit = cfg.check_max_concurrent
@@ -638,8 +682,8 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
         repo_limit = None
         if limit.source == "flow.yaml" and cfg_limit is not None:
             repo_limit = check_queue.read_repo_limit(repo_root)
-    except Exception:  # noqa: BLE001 - a broken limit lookup must not fail the doctor
-        return notes
+    except (OSError, ValueError) as exc:
+        return ["note check limit could not be determined (%s)" % exc]
     if cfg_limit is not None:
         if limit.source == "flow.yaml":
             notes.append("note check.max_concurrent is %d: at most %s of this repo runs at a time on this "
@@ -674,6 +718,65 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
     return notes
 
 
+_RETIRED_PRINCIPLE = "P-smallest-change"
+
+
+def _principle_migration_lines(repo_root: Path, principles_path: str) -> List[str]:
+    """
+    A WARN line when the repo's principles file still carries the retired `P-smallest-change` principle
+    (replaced by `P-sibling-fix`; see docs/v3/USING.md). Checks the in-repo file and the external one.
+    Never fails the doctor: the migration is a hand edit the human makes.
+    """
+    candidates = [repo_root / (principles_path or DEFAULT_PRINCIPLES), external_principles_file(repo_root)]
+    for path in candidates:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if _RETIRED_PRINCIPLE in text:
+            return ["WARN principles: %s still has `%s`. Replace it by hand with `P-sibling-fix` (see the "
+                    "principle migration note in docs/v3/USING.md)." % (path, _RETIRED_PRINCIPLE)]
+    return []
+
+
+def _merge_line_notes(repo_root: Path) -> List[str]:
+    """
+    A doctor note naming the merge line this repo's merges share. A note only, never a failure: on any
+    exception it returns no notes, so a broken lookup never fails the doctor.
+    """
+    try:
+        from scripts.workflow import merge_line
+        return ['note merge line: %s (shared by flow3, the merge queue and /merge-and-cleanup; one merge at a '
+                'time, in arrival order)' % merge_line.state_dir_for(repo_root)]
+    except Exception:  # noqa: BLE001 - a broken lookup must not fail the doctor
+        return []
+
+
+# Test-file kinds a repo may mix; one `check.tests` command cannot run more than one of them.
+_TEST_KINDS = (
+    ("Python", re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$")),
+    ("JavaScript/TypeScript", re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")),
+    ("Go", re.compile(r"_test\.go$")),
+)
+
+
+def _test_kinds(repo_root: Path, ref: str) -> List[str]:
+    """The kinds of test file tracked at `ref` (see _TEST_KINDS), or [] when the tree cannot be listed."""
+    listing = _git_out(repo_root, ["ls-tree", "-r", "--name-only", ref])
+    if not listing:
+        return []
+    names = listing.splitlines()
+    return [kind for kind, pattern in _TEST_KINDS if any(pattern.search(n) for n in names)]
+
+
+def _base_ref(repo_root: Path, base: str) -> str:
+    """The ref to check out for the base: origin/<base> when it exists, else <base>; "" when neither does."""
+    for candidate in ("origin/" + base, base):
+        if _git_out(repo_root, ["rev-parse", "--verify", "--quiet", candidate + "^{commit}"]):
+            return candidate
+    return ""
+
+
 def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     """
     Prove the repo's flow.yaml works: load it, find the base, make a throwaway worktree of the base,
@@ -693,11 +796,7 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
             lines.append("WARN tests: check.tests `%s` has a pipe, `;` or `&&`; a pipe or chain can hide the test "
                          "command's exit code, so a failure may read as a pass" % command)
 
-    ref = ""
-    for candidate in ("origin/" + cfg.base, cfg.base):
-        if _git_out(repo_root, ["rev-parse", "--verify", "--quiet", candidate + "^{commit}"]):
-            ref = candidate
-            break
+    ref = _base_ref(repo_root, cfg.base)
     if not ref:
         lines.append("FAIL base: branch %r not found (tried origin/%s and %s)" % (cfg.base, cfg.base, cfg.base))
         return DoctorReport(False, tuple(lines))
@@ -753,6 +852,9 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                                                        else "low (default)"))
         if cfg.questions_epic_answers != "suggest":
             lines.append("note questions.epic_answers is %s" % cfg.questions_epic_answers)
+    if ok and cfg.questions_consensus == "apply":
+        lines.append("note questions.consensus is apply: plan questions may be answered by a unanimous panel "
+                     "that includes Carl, listed at the merge gate with an overrule command. Config at %s" % config_file(repo_root))
     if ok and cfg.comments_trust_org_members:
         lines.append("note comments.trust_org_members is on: comments by GitHub organisation members count as "
                      "project members when planning")
@@ -767,14 +869,23 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                          "check.confirm_red: false to skip that re-run if the check is slow.")
     if ok:
         lines.extend(_limit_notes(cfg, repo_root))
+        lines.extend(_merge_line_notes(repo_root))
+    kinds = _test_kinds(repo_root, ref) if ok and not cfg.check_tests_by_pattern else []
+    if len(kinds) > 1:
+        lines.append("WARN tests: this repo has %s test files, but check.tests %s. One command cannot run both; make "
+                     "check.tests a mapping from file pattern to command (`*.py: ...`, `*.test.ts: ...`)."
+                     % (" and ".join(kinds), "is one command" if cfg.check_tests else "is not set"))
     if ok and cfg.check_tests:
         lines.append("note check.tests is one command for every test file. If this repo has tests in more than "
                      "one language, make it a mapping from file pattern to command (`tests-command`), so a "
                      "ticket in the other language is not measured with the wrong runner.")
     # Check for catch-all patterns in check.tests_by_pattern
     if ok and cfg.check_tests_by_pattern:
+        # Several probe paths, with and without directories: a catch-all such as `**/*` or `*` must match
+        # every one, and a pattern that only fits one shape (`*.zzz`, `x*`) must not be flagged.
+        probes = ("a/b/x.zzz", "a/x.qqq")
         for pattern in [p for p, _ in cfg.check_tests_by_pattern]:
-            if gitops.match_any("x.zzz", [pattern]):
+            if all(gitops.match_any(probe, [pattern]) for probe in probes):
                 lines.append("note the pattern %r in check.tests matches every file, so the fit check never stops "
                              "a spec test of another kind. Replace it with real patterns such as `*.ts`." % pattern)
     if ok and not has_tests(cfg):
@@ -797,10 +908,78 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     elif ok:
         lines.append("ok   merge: squash with the head commit pinned, through the %s provider" % cfg.provider)
     if ok:
+        lines += _principle_migration_lines(repo_root, cfg.principles)
         lines.append("ok   worktree: removed")
         record = {"config_hash": config_hash(repo_root), "base_sha": base_sha, "ts": time.time()}
         atomic_write_text(_doctor_file(repo_root), json.dumps(record, indent=1) + "\n")
     return DoctorReport(ok, tuple(lines))
+
+
+def git_ls_files(wt: Path) -> List[str]:
+    """The tracked files of the checkout at `wt`, relative to its root, in git's order."""
+    return [line for line in gitops.git(["ls-files"], wt).splitlines() if line]
+
+
+def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
+    """
+    Run the `check.tests` command saved for `pattern` once on a throwaway worktree of the base, after
+    install (if set), with {files}/{names} filled with the first base file matching `pattern`. When no
+    base file matches, the tests step is skipped: only a `skip tests` line is added, and the report is ok
+    with tests_skipped=True and sample="" (install still runs if set). A run that happens reports the file
+    it used in sample. Never runs check.fast or check.full and never writes doctor.json. Stops at the first
+    failure.
+    """
+    lines: List[str] = []
+    try:
+        cfg = load(repo_root)
+    except ConfigError as exc:
+        return DoctorReport(False, ("FAIL config: %s" % exc,))
+    command = next((c for p, c in cfg.check_tests_by_pattern if p == pattern), None)
+    if command is None:
+        return DoctorReport(False, ("FAIL tests: no check.tests command is saved for %s" % pattern,))
+    ref = _base_ref(repo_root, cfg.base)
+    if not ref:
+        return DoctorReport(False, ("FAIL base: branch %r not found (tried origin/%s and %s)"
+                                    % (cfg.base, cfg.base, cfg.base),))
+
+    tmp = Path(tempfile.mkdtemp(prefix="flow3-testscheck-"))
+    wt = tmp / "base"
+    ok = True
+    try:
+        try:
+            gitops.git(["worktree", "add", "--detach", str(wt), ref], repo_root)
+        except gitops.GitError as exc:
+            return DoctorReport(False, ("FAIL worktree: %s" % exc,))
+        lines.append("ok   worktree: throwaway checkout of %s" % ref)
+        steps: List[Tuple[str, str, str]] = []
+        if cfg.install:
+            steps.append(("install", cfg.install, "install"))
+        # Run the command on one real base file that matches the pattern, so only that spec runs. With no
+        # such file there is nothing to measure: the run is skipped, not sent to the whole suite.
+        sample = next((f for f in git_ls_files(wt) if gitops.match_any(f, [pattern])), None)
+        if sample is None:
+            lines.append("skip tests: no file on the base matches %s, so `%s` was not run" % (pattern, command))
+        else:
+            steps.append(("tests", fill_tests_command(command, wt, [sample]), "tests"))
+        skipped = sample is None
+        for mode, step_command, label in steps:
+            res = checks.run(step_command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"))
+            if res.ok:
+                lines.append("ok   %s: `%s` passed in %.1fs" % (label, step_command, res.duration_secs))
+            else:
+                why = "timed out after %ds" % cfg.check_timeout_secs if res.timed_out else \
+                    "exited %d" % res.exit_code
+                lines.append("FAIL %s: `%s` %s on the untouched base. %s"
+                             % (label, step_command, why, _last_line(res.trimmed)))
+                ok = False
+                break
+    finally:
+        try:
+            gitops.remove_worktree(repo_root, wt)
+        except gitops.GitError:
+            pass
+        shutil.rmtree(str(tmp), ignore_errors=True)
+    return DoctorReport(ok, tuple(lines), tests_skipped=skipped, sample=sample or "")
 
 
 def doctor_passed(repo_root: Path) -> bool:
@@ -914,8 +1093,20 @@ def _splice_tests(text: str, rules: Dict[str, str], old_at: int, old_stop: int,
     m = _KEY_LINE.match(old_line)
     if m:
         rest = m.group(3)  # What's after the colon
-        if " #" in rest:
-            old_comment = " #" + rest.split(" #", 1)[1]
+        # A ' #' only starts a comment outside a quoted value: `"pytest {files} # slow"` is part of the command.
+        # Only a quote at the value's first non-space character opens one, as in YAML; an apostrophe in a
+        # plain value (`bun test don't`) is just text.
+        value_start = len(rest) - len(rest.lstrip())
+        quote = ""
+        for i, ch in enumerate(rest):
+            if quote:
+                if ch == quote:
+                    quote = ""
+            elif i == value_start and ch in ("'", '"'):
+                quote = ch
+            elif ch == "#" and i > 0 and rest[i - 1] in (" ", "\t"):
+                old_comment = " " + rest[i:]
+                break
 
     # Build new block lines
     new_block = _tests_lines(rules, indent)
@@ -945,9 +1136,20 @@ def carry_doctor_pass(repo_root: Path, new_hash: str) -> None:
 
 
 def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
+    """Save the command as `save_tests_command` does, and return only the file's path."""
+    return save_tests_command(repo_root, pattern, command)[0]
+
+
+TestsSaveOutcome = Literal["added", "replaced", "migrated"]
+
+
+def save_tests_command(repo_root: Path, pattern: str, command: str) -> Tuple[Path, TestsSaveOutcome]:
     """
-    Save `command` as the `check.tests` command for files matching `pattern`, in the flow.yaml in force,
-    and return that file's path. The rest of the file, comments included, is left as it is.
+    Save `command` as the `check.tests` command for files matching `pattern`, in the flow.yaml in force.
+    Returns (that file's path, outcome): "added" for a new pattern, "replaced" when the pattern was already
+    there (including saving `*` over a one-command check.tests), or "migrated" when a one-command
+    check.tests was kept under `*` to make room for a real pattern. The rest of the file, comments included,
+    is left as it is.
 
     The new pattern goes first, so it wins over a broader one already there. A one-command
     `check.tests` is kept as the last entry under the pattern `*`, so every other file runs as before.
@@ -966,11 +1168,18 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        raise ConfigError("no flow.yaml at %s (run `flow3 init`)" % path)
+        raise ConfigError("no flow.yaml at %s (run `%s init`)" % (path, DRIVER))
     cfg = parse(text)
     passed_before = doctor_passed(repo_root)
 
     rules = _merged_tests_rules(cfg, pattern, command)
+    outcome: TestsSaveOutcome
+    if any(p == pattern for p, _ in cfg.check_tests_by_pattern) or (pattern == "*" and cfg.check_tests):
+        outcome = "replaced"
+    elif cfg.check_tests and not cfg.check_tests_by_pattern:
+        outcome = "migrated"
+    else:
+        outcome = "added"
 
     lines = text.splitlines()
     start = next((i for i, line in enumerate(lines) if re.match(r"^check\s*:\s*(#.*)?$", line)), None)
@@ -1033,8 +1242,8 @@ def set_tests_command(repo_root: Path, pattern: str, command: str) -> Path:
         raise _by_hand(path, rules, "the `check:` block would hold %d `tests:` keys" % tests_keys)
 
 
-    new_hash = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
     atomic_write_text(path, new_text)
+    # Hash the bytes actually on disk, the same way config_hash() will later check them.
     if passed_before:
-        carry_doctor_pass(repo_root, new_hash)
-    return path
+        carry_doctor_pass(repo_root, config_hash(repo_root))
+    return path, outcome

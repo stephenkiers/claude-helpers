@@ -70,6 +70,10 @@ Check that the plan took account of them: a comment from a project member that c
    question? If none of those, the plan chose for the human. That is an `unasked_question` gap, even when
    the plan took the recommended option and the choice is reversible. The same holds when the plan delivers
    less than the ticket's own acceptance criteria or moves part of the ticket to a non-goal or follow-up.
+6. Does `interfaces` carry every concrete name or shape the ticket states (field names, types, CLI flag
+   names, a message's wording), including any a project member's comment states? Each must appear there
+   verbatim, citing "from the ticket" or "from comment N". A missing one is a `plan_gap`, because the
+   spec-blind test author sees only `interfaces` and `test_spec`.
 
 ## What to return
 
@@ -80,7 +84,7 @@ Check that the plan took account of them: a comment from a project member that c
   sentence), `context` (what the plan does now and why it matters, naming the file or behaviour),
   `options` (at least two, each with `id`, `label`, `consequence`), `recommended`, `kind` (purpose,
   architecture, behaviour, risk, detail or fact), `reversible`, `expert_views` (you may list
-  yourself), `themes`, and `risk` for kind risk. If a fact can be checked by reading the code, check
+  yourself), `themes`, `impact` (one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does), and `risk` for kind risk. If a fact can be checked by reading the code, check
   it yourself instead of asking.
 
 Do not nitpick style. Report only what would make the result wrong, incomplete, or an unmade decision.

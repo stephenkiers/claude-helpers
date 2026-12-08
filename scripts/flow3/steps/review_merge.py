@@ -1,0 +1,228 @@
+"""
+Merging review cards (#639, PLAN.md 7.5): when several needs_you findings raise the same decision, the human
+answers one merged card instead of many.
+
+Only cards of the same kind, with the same option ids, the same recommended option and the same file set are
+candidates. Critical and security findings are never merged. One matcher call proposes the groups, and the
+driver accepts a group only when its own structural check passes. Any failure means no merging: every finding
+keeps its own card. A merged card carries `covers` and a `split` option; the review step fans its answer out
+to every covered finding.
+"""
+
+import json
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, TypedDict
+
+from scripts.flow3 import prompts, questions, record, schemas
+from scripts.flow3.context import Ctx
+from scripts.flow3.types import CallSpec, FlowStop
+
+Doc = Dict[str, Any]
+Key = Tuple[str, Tuple[str, ...], str, FrozenSet[str]]
+Item = Tuple[Doc, Doc, List[str]]
+
+
+class CardCover(TypedDict):
+    finding_id: str
+    title: str
+    lens: str
+
+
+# Merged card id (the first finding's id) to the ids of the findings its answer covers.
+ReviewGroups = Dict[str, List[str]]
+
+
+def mergeable(f: Doc) -> bool:
+    """Critical and security findings always keep their own card."""
+    return f.get("severity") != "critical" and "security" not in str(f.get("lens") or "").lower()
+
+
+def structure_key(q: Doc, files: List[str]) -> Key:
+    """What two cards must share to be merged. The recommended option is included, so a group whose
+    members recommend different options is rejected."""
+    options = tuple(sorted(str(o.get("id")) for o in q.get("options") or [] if isinstance(o, dict)))
+    return (str(q.get("kind") or ""), options, str(q.get("recommended") or ""),
+            frozenset(x.strip() for x in files if x.strip()))
+
+
+def identity(ids: List[str]) -> ReviewGroups:
+    """Every finding on its own card."""
+    return {i: [i] for i in ids}
+
+
+def partition_ok(groups: ReviewGroups, ids: List[str]) -> bool:
+    """Every finding is covered exactly once, and each card id is the first id of its list."""
+    flat = [i for members in groups.values() for i in members]
+    return (len(flat) == len(set(flat)) and set(flat) == set(ids)
+            and all(members and key == members[0] for key, members in groups.items()))
+
+
+def _view(q: Doc, f: Doc, files: List[str]) -> Doc:
+    return {
+        "finding_id": str(f.get("id") or q.get("id")), "kind": q.get("kind"), "question": q.get("question"),
+        "context": q.get("context"), "files": files,
+        "options": [{"id": o.get("id"), "label": o.get("label"), "consequence": o.get("consequence")}
+                    for o in q.get("options") or [] if isinstance(o, dict)],
+        "title": f.get("title"), "detail": f.get("detail"), "lens": f.get("lens"),
+    }
+
+
+def propose(ctx: Ctx, n: int, views: List[Doc]) -> Optional[List[List[str]]]:
+    """One matcher call. None when it fails: the caller then merges nothing."""
+    prompt = prompts.render("card_matcher", cards=json.dumps(views, indent=2, sort_keys=True))
+    spec = CallSpec(role="card_matcher", prompt=prompt, schema=schemas.CARD_MATCHER, cwd=ctx.worktree,
+                    tools=(), label="card-matcher-%d" % n)
+    try:
+        out = questions.model_call(ctx, spec).output or {}
+    except Exception as exc:  # noqa: BLE001 - any matcher failure means no merge, never a stopped run (D1)
+        why = exc.reason if isinstance(exc, FlowStop) else "%s: %s" % (type(exc).__name__, exc)
+        record.journal(ctx.flow, "Could not group the review cards (%s); each finding is asked on its own card." % why)
+        return None
+    return [[str(i) for i in g.get("finding_ids") or []] for g in out.get("groups") or [] if isinstance(g, dict)]
+
+
+def check_groups(proposed: List[List[str]], order: List[str], keys: Dict[str, Key],
+                 allowed: Set[str]) -> Tuple[ReviewGroups, List[List[str]]]:
+    """Accept the proposed groups that pass the structural check. Returns the groups (in `order`, every id
+    in exactly one) and the proposals that were rejected for differing structure."""
+    position = {i: p for p, i in enumerate(order)}
+    used: Set[str] = set()
+    accepted: Dict[str, List[str]] = {}
+    rejected: List[List[str]] = []
+    for ids in proposed:
+        members: List[str] = []
+        for i in ids:
+            if i in allowed and i in position and i not in used and i not in members:
+                members.append(i)
+        members.sort(key=lambda i: position[i])
+        if len(members) < 2:
+            continue
+        used.update(members)  # a rejected group's members stay singletons, and are not offered again
+        if len({keys.get(i) for i in members}) != 1 or keys.get(members[0]) is None:
+            rejected.append(members)
+            continue
+        accepted[members[0]] = members
+    covered = {i for members in accepted.values() for i in members}
+    groups: ReviewGroups = {}
+    for i in order:
+        if i in accepted:
+            groups[i] = accepted[i]
+        elif i not in covered:
+            groups[i] = [i]
+    return groups, rejected
+
+
+def _fix_text(f: Doc) -> str:
+    return str(f.get("suggestion") or "").strip() or "%s: %s" % (f.get("title"), f.get("detail"))
+
+
+def _dedupe(rows: List[Doc], keys: Tuple[str, ...]) -> List[Doc]:
+    seen: Set[Tuple[str, ...]] = set()
+    out: List[Doc] = []
+    for r in rows:
+        k = tuple(str(r.get(x) or "") for x in keys)
+        if k not in seen:
+            seen.add(k)
+            out.append(r)
+    return out
+
+
+def merge_question(members: List[Item]) -> Doc:
+    """One question for a group of findings. `members` are (built question, finding, named files)."""
+    first = members[0][0]
+    count = len(members)
+    findings = [f for _, f, _ in members]
+    titles = [str(f.get("title") or "") for f in findings]
+    files: List[str] = []
+    for _, _, named in members:
+        files.extend(x for x in named if x not in files)
+    merged: Doc = dict(first)
+    merged["id"] = first["id"]
+    merged["question"] = "%s (one answer for %d findings: %s)?" % (
+        str(first.get("question") or "").strip().rstrip("?"), count, "; ".join(titles))
+    merged["context"] = ("These %d findings from different reviewers raise the same decision. %s %s" % (
+        count, " ".join("%s (%s): %s." % (q["id"], f.get("lens"), f.get("title")) for q, f, _ in members),
+        str(first.get("context") or ""))).strip()
+    kind = str(first.get("kind") or "")
+    options: List[Doc] = []
+    for o in first.get("options") or []:
+        o = dict(o)
+        if o.get("id") == "fix":
+            fixes = "; ".join("%s: %s" % (q["id"], _fix_text(f)) for q, f, _ in members)
+            tail = ("A checker then reads the change. It can be undone by reverting the commit."
+                    if kind == "risk" else "")
+            o["consequence"] = ("%s may be changed to fix these %d findings: %s. %s"
+                                % (", ".join(files), count, fixes, tail)).strip()
+            o["impact"] = "You get all %d fixed in this ticket: %s." % (count, "; ".join(titles))
+        else:
+            o["consequence"] = "%s This applies to all %d findings." % (o.get("consequence") or "", count)
+            if str(o.get("impact") or "").strip():
+                o["impact"] = "%s This applies to all %d findings." % (str(o["impact"]).strip(), count)
+        options.append(o)
+    options.append({
+        "id": questions.SPLIT_OPTION, "label": "Ask me about each finding separately",
+        "consequence": ("Nothing is decided yet; each of the %d findings is then handled on its own card, "
+                        "and a standing rule may settle some of them without asking you." % count),
+        "impact": "You spend a little more time now to answer each finding on its own."})
+    merged["options"] = options
+    for field in ("risk", "impact"):
+        # Every member's own text, so a merged card never hides a second finding's risk or stakes.
+        rows = _dedupe([{"id": str(q["id"]), "text": str(q.get(field) or "").strip()}
+                        for q, _, _ in members if str(q.get(field) or "").strip()], ("text",))
+        if len(rows) > 1:
+            merged[field] = " ".join("%s: %s" % (r["id"], r["text"]) for r in rows)
+        elif rows:
+            merged[field] = rows[0]["text"]
+    merged["reversible"] = all(bool(q.get("reversible", True)) for q, _, _ in members)
+    merged["expert_views"] = _dedupe([v for q, _, _ in members for v in q.get("expert_views") or []],
+                                     ("expert", "favours", "why"))
+    themes: List[str] = []
+    for q, _, _ in members:
+        themes.extend(t for t in q.get("themes") or [] if t not in themes)
+    merged["themes"] = themes
+    merged["covers"] = [CardCover(finding_id=str(q["id"]), title=str(f.get("title") or ""),
+                                  lens=str(f.get("lens") or "")) for q, f, _ in members]
+    reason = first.get("recommendation_reason")
+    if isinstance(reason, dict):
+        reason = dict(reason)
+        reason["relied_on"] = _dedupe(
+            [r for q, _, _ in members
+             for r in (q.get("recommendation_reason") or {}).get("relied_on") or [] if isinstance(r, dict)],
+            ("expert", "part", "option"))
+        reason["dissent"] = next((str((q.get("recommendation_reason") or {}).get("dissent") or "")
+                                  for q, _, _ in members
+                                  if str((q.get("recommendation_reason") or {}).get("dissent") or "").strip()), "")
+        merged["recommendation_reason"] = reason
+    return merged
+
+
+def group(ctx: Ctx, n: int, items: List[Item]) -> Tuple[List[Doc], ReviewGroups]:
+    """Merge compatible cards. `items` are (built question, finding, named files) in needs_you order.
+    Returns one question per group, and the card id to covered finding ids map."""
+    plain = [q for q, _, _ in items]
+    ids = [str(q["id"]) for q in plain]
+    keys: Dict[str, Key] = {str(q["id"]): structure_key(q, named) for q, f, named in items if mergeable(f)}
+    counts: Dict[Key, int] = {}
+    for k in keys.values():
+        counts[k] = counts.get(k, 0) + 1
+    shared = {i for i, k in keys.items() if counts[k] >= 2}
+    if not shared:
+        return plain, identity(ids)
+    views = [_view(q, f, named) for q, f, named in items if str(q["id"]) in shared]
+    proposed = propose(ctx, n, views)
+    if proposed is None:
+        return plain, identity(ids)
+    # Any mergeable id may appear in a proposal, so a group naming a card that differs in structure is
+    # rejected as a whole rather than quietly trimmed (D1).
+    groups, rejected = check_groups(proposed, ids, keys, set(keys))
+    if not partition_ok(groups, ids):
+        record.journal(ctx.flow, "Merging the review cards failed its own check; each finding is asked on its "
+                                 "own card.")
+        return plain, identity(ids)
+    for ids_rejected in rejected:
+        record.journal(ctx.flow, "The matcher grouped %s, but they differ in kind, options, recommendation or "
+                                 "files; they are asked separately." % ", ".join(ids_rejected))
+    by_id = {str(q["id"]): it for q, it in zip(plain, items)}
+    out: List[Doc] = []
+    for cid, members in groups.items():
+        out.append(merge_question([by_id[i] for i in members]) if len(members) > 1 else by_id[cid][0])
+    return out, groups

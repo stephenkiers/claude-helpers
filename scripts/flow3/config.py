@@ -9,10 +9,17 @@ from typing import Dict, Mapping, Tuple
 
 # role -> default model alias
 MODELS: Dict[str, str] = {
-    "plan_router": "haiku",
+    # Reads the ticket and the whole expert index, states what the ticket puts at stake, and seats the experts.
+    "plan_selector": "sonnet",
     "plan_expert": "sonnet",
+    # Contrarian Carl, after the others: he reads every expert's advice before he writes his own.
+    # One rule for Carl in both stages: opus, since he makes one judgment call per stage (plan and review).
+    "plan_carl": "opus",
     "plan_synthesis": "opus",
     "plan_auditor": "sonnet",
+    "plan_rebuttal": "sonnet",
+    "plan_stances": "sonnet",
+    "review_stances": "sonnet",
     "test_author": "sonnet",
     "implementer": "haiku",
     "fixer": "haiku",
@@ -21,12 +28,16 @@ MODELS: Dict[str, str] = {
     "conflict_resolver": "sonnet",
     "review_scout": "haiku",
     "reviewer": "sonnet",
+    "reviewer_mech": "haiku",
+    "review_carl": "opus",
     "verifier": "sonnet",
     "triage": "opus",
     "fix_verify": "sonnet",
     "resolver": "sonnet",
     "epic_matcher": "sonnet",
+    "card_matcher": "sonnet",
     "fact_scout": "haiku",
+    "proposer": "sonnet",
     "voice": "sonnet",
     "pr_text": "haiku",
 }
@@ -36,10 +47,15 @@ STRONGER: Dict[str, str] = {"haiku": "sonnet", "sonnet": "opus", "opus": "opus"}
 
 # role -> (max_turns, timeout_secs)
 LIMITS: Dict[str, Tuple[int, int]] = {
-    "plan_router": (6, 180),
+    "plan_selector": (8, 300),
     "plan_expert": (30, 900),
+    "plan_carl": (30, 900),
     "plan_synthesis": (30, 1200),
     "plan_auditor": (25, 900),
+    # one expert, all of that expert's split questions, per call; a judgement call with no tool use expected.
+    "plan_rebuttal": (8, 600),
+    "plan_stances": (8, 600),
+    "review_stances": (8, 600),
     "test_author": (40, 1200),
     "implementer": (60, 1800),
     "fixer": (40, 1200),
@@ -48,16 +64,25 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "conflict_resolver": (30, 900),
     "review_scout": (15, 600),
     "reviewer": (25, 900),
+    "reviewer_mech": (25, 900),
+    "review_carl": (25, 900),
     "verifier": (30, 900),
     "triage": (15, 900),
     "fix_verify": (20, 600),
     "resolver": (10, 300),
     "epic_matcher": (10, 300),
+    "card_matcher": (10, 300),
     "fact_scout": (15, 300),
+    "proposer": (15, 300),
     "voice": (6, 300),
     "pr_text": (6, 180),
 }
 DEFAULT_LIMITS: Tuple[int, int] = (20, 600)
+# Same-model retries after a turn-cap stop that committed new in-bounds work; together with hard_usd it
+# bounds a unit that keeps making a little progress.
+SHORTFALL_CONTINUATIONS = 3
+# The turn budget of spec_tests' confirm call for a file whose author call ran out of turns.
+CONFIRM_TURNS = 12
 
 # Shared cap on concurrent model calls across every flow on this machine (PLAN.md section 10).
 DEFAULT_SLOTS = 6

@@ -142,6 +142,7 @@ h.test_result("invalid event raises, state unchanged", raised and flow.flow_stat
 # 7. resume_command, cli
 h.test_result("resume_command", engine.resume_command(flow) == "python3 -m scripts.flow3 resume proj 6")
 ROOT.mkdir(parents=True, exist_ok=True)
+_REAL_DOCTOR_PASSED = repoconfig.doctor_passed  # restored before the summary
 repoconfig.doctor_passed = lambda root: True  # type: ignore[assignment]  # the cli gate; doctor has its own tests
 rc = cli.main(["start", "9", "--repo-root", str(ROOT), "--title", "From cli"], stages=make_stages({}), build_ctx=ctx)
 h.test_result("cli start reaches gate, exit 0", rc == 0)
@@ -155,4 +156,6 @@ h.test_result("cli status/stop-screen/why", cli.main(["status", "--repo", "proj"
               and cli.main(["why", "10", "nothing", "--repo", "proj"]) == 0)
 rc = cli.main(["resume", "proj", "10"], stages=make_stages({}), build_ctx=ctx)
 h.test_result("cli resume completes", rc == 0 and record.read_stop(FlowDir.find("proj", 10)) is None)  # type: ignore[arg-type]
+repoconfig.doctor_passed = _REAL_DOCTOR_PASSED
+
 h.summarize_and_exit()

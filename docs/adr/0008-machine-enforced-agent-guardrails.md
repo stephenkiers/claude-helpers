@@ -420,7 +420,7 @@ directions are listed in the ledger below.
 **Parser contract.** The splitter is a single pass with three quote states (unquoted, single-quoted,
 double-quoted), following `shlex` posix escape rules: a backslash is literal in single quotes; inside double
 quotes only `\"`, `\\`, `\$`, `` \` `` and backslash-newline are escapes; unquoted, a backslash escapes the
-next character.
+next character. The splitter now lives in `scripts/shell_split.py`, shared with `flow-bash-guard.py` (moved 2026-12-03, #607; the rules are unchanged).
 - No operator splits inside single quotes. Inside double quotes `; && || | & ( ) { } \n` do not split, but
   `$(...)` and backticks are still extracted and recursed into.
 - `<(` and `>(` are ordinary groups whose body is recursed into, as they already were.
@@ -452,7 +452,7 @@ this change did not re-verify that value). The time tests in `tests/test_flow_gu
 derive their bound from that default. They use a fixed 5 s wall-clock bound per case, an order of magnitude
 below the default and far above the expected sub-second runtime.
 
-**Command-prefix normaliser.** One table, `TRANSPARENT_PREFIXES` in `scripts/flow-bash-guard.py`, holds the
+**Command-prefix normaliser.** One table, `TRANSPARENT_PREFIXES` in `scripts/flow-bash-guard.py` (moved to `scripts/shell_split.py` 2026-12-03, #607; the table and its rules are unchanged), holds the
 whole closed set. Each entry is a `(kind, word)` pair the normaliser dispatches on, and the normaliser reads
 the table at call time:
 - `assignment`: leading `NAME=value` tokens are dropped (no arguments);
@@ -837,3 +837,65 @@ The other first-entry sites listed under Follow-ups still carry the old pipeline
   (ticket 293) vector above.
 - #475: fleet fast-forward handling in the primary-checkout-drift compare (`head-advanced`); see the
   2026-11-16 amendment.
+
+## Amendment 2026-12-03 (#607): check-route-guard is a convenience hook, not a guardrail
+
+`scripts/check-route-guard.py` is a PreToolUse Bash hook registered by `install.sh` for **every**
+session. It routes raw heavy check commands through the per-repo check queue (ADR-0021, "Per-repo check
+queue gates merge-queue steps"). It is a convenience hook. It is **not** a guardrail, it is outside the
+control matrix above, and it is not a guardrail bypass.
+
+- **Fail-open is intentional.** Any internal error, parse fault, or unresolved command allows the call.
+  The hook only denies or allows. It never rewrites or runs the Bash command it inspects. Its own side work is
+  resolving the repo's check commands (which reads the repo's config and may run git) and writing its
+  per-worktree route cache. The off switch is `CLAUDE_CHECK_ROUTE=0`.
+  The hook never denies when the repo's limit is 0.
+- **Applies to every session**, not only agent sessions. It is not tied to any agent's frontmatter.
+  It is recorded under ADR-0008 for discoverability. Placement decided by the human reviewer on #607
+  (review note "Decide now"): the hook is advisory, outside the guardrail control matrix above, and the
+  mutants exemption below stands.
+- **Per-call cost, accepted.** The hook runs on every Bash call. The static `classify` (with lazy imports)
+  runs first. Repo-command resolution runs on every Bash call that misses the static HEAVY table, which is
+  most calls. It is bounded by the per-worktree mtime-keyed cache and by the 60 s negative cache
+  (`NEGATIVE_CACHE_TTL_S`). A cold or failed resolve costs at most one `RESOLVE_DEADLINE_S` (3 s) wait
+  per TTL window only while the watched config mtimes stay the same and the cache write succeeds. An mtime
+  change invalidates both positive and negative entries early, so repeated edits to watched files can
+  trigger repeated resolves, each paying up to 3 s. If the cache directory is unwritable (read-only, full,
+  or owned by another user), the negative entry is never persisted, and every Bash call that misses the
+  static HEAVY table resolves again; when that resolve times out, each such call pays the 3 s deadline again. This is an accepted residual; the hook writes nothing to
+  stderr for it, because the hook prints to stderr only to deny. This cost is accepted; no precheck is added.
+- **3 s deadline rationale (`RESOLVE_DEADLINE_S`).** Resolution runs on the hot path of most Bash calls, so
+  it needs a hard ceiling. The 3 s value is a chosen latency budget, not a measured one: it bounds how long
+  a cache miss can delay one call, and a slow or broken resolver costs one such wait per
+  `NEGATIVE_CACHE_TTL_S` (60 s) window, subject to the caveats in the bullet above (an mtime change or an
+  unwritable cache directory can make it pay more often). A resolve that exceeds it is treated as failed, the call is allowed
+  (fail-open), and the failure is cached as a negative entry.
+- **Bypasses are expected:** `bash -c`, `eval`, `make`, scripts, and file-targeted
+  runs (any argument with a source-file suffix in `TEST_FILE_SUFFIXES` (.py, .ts, .tsx, .js, .jsx, .mjs,
+  .cjs, .rs), a `::` test id, or a name containing `.test.` or `.spec.`) are not classified. Inline env
+  assignments such as `FOO=1 npm test` are classified and denied. The hook is
+  advisory routing for a careless caller, not an enforcement point.
+- **Subprocess checks are not seen.** Checks run by flow3, the merge queue, `checks validate`, and
+  `validation.py` are invoked as subprocesses and never pass through the hook. The check queue sets
+  `CLAUDE_CHECK_QUEUE_HELD` on its own routed children (`HELD_ENV` in `scripts/workflow/check_queue.py`),
+  so a nested check run under a held command is not queued again and the hook allows it. Separately,
+  `validation.py`'s `build_validation_env` allowlist drops `CLAUDE_CHECK_QUEUE_HELD`, so checks that
+  `validation.py` launches do not inherit it, and those checks never pass through the Bash hook anyway.
+  See `docs/v3/PROGRESS.md` decision 55. This is a known residual, not a gap the hook can close.
+- **Heavy table.** The heavy-command table is exempt from the mutants file
+  (`tests/test_flow_bash_guard_mutants.py`). The hook is advisory and fails open, so mutants do not apply.
+  Every HEAVY entry has a deny test. The file-targetable rules are the seven `EXEMPT_RULES`: `npm test`,
+  `npm t`, `npm run test`, `pytest`, `uv run pytest`, `python -m pytest` and `bun test`. A file-targeted
+  form of each is allowed. The tests in `tests/test_check_route_guard.py` cover `pytest`, `uv run pytest`,
+  `bun test` and `npm test` today; file-targeted allow cases for `npm t`, `npm run test` and
+  `python -m pytest` are still to be added (that file is protected in this step).
+- **Shared parser.** The parser now lives in `scripts/shell_split.py`, shared with `flow-bash-guard.py`.
+  `flow-bash-guard.py` still fails closed, including when the import of `shell_split` fails. The
+  #403-#405 amendment's parser text is unchanged; only its home moved.
+- **Settings lag.** A change to `~/.claude/settings.json` takes about 30 s to hot-load, as recorded in
+  the 2026-10-30 (#402) amendment.
+- **direnv limit.** A direnv-set `CLAUDE_CHECK_MAX_CONCURRENT` only reaches sessions started inside the
+  repo. Other sessions use the remaining limit sources.
+
+Setup and the rerun form are in `commands/setup-local.md` ("Check routing hook"). The queue design and
+the check-queue section of ADR-0021 are the reference for the limit and the deny rationale.

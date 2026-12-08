@@ -11,11 +11,13 @@ import fcntl
 import json
 import os
 import re
+import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
+from scripts.flow3 import tickets
 from scripts.flow3.paths import flow_home, repo_dir
 from scripts.flow3.types import FlowState, StopInfo
 from scripts.workflow.fsutil import atomic_write_text
@@ -38,10 +40,18 @@ def _now_iso() -> str:
 
 
 def _stop_from_dict(raw: Dict[str, Any]) -> StopInfo:
+    # Fields added after stop.json was first written read with their defaults, so old files still load.
+    blocked = raw.get("blocked")
+    released = raw.get("released")
     return StopInfo(
         cls=str(raw["cls"]), reason=str(raw["reason"]), stage=str(raw["stage"]),
         evidence=raw.get("evidence"), tried=tuple(str(t) for t in raw.get("tried") or ()),
         resume_command=str(raw["resume_command"]),
+        blocked=dict(blocked) if isinstance(blocked, dict) else None,
+        worktree=str(raw.get("worktree") or ""),
+        head=str(raw.get("head") or ""),
+        tree=str(raw.get("tree") or ""),
+        released=tuple(str(p) for p in released) if isinstance(released, list) else (),
     )
 
 
@@ -83,6 +93,10 @@ class FlowDir:
         }
         flow = cls(path)
         atomic_write_text(path / "state.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        try:
+            tickets.ensure(repo, issue, title, state="launched", source="flow3", lock_retries=tickets.CREATE_LOCK_RETRIES)
+        except Exception as exc:
+            print(f"flow3: warning: #{issue} was not added to the ticket registry: {exc}", file=sys.stderr)
         return flow
 
     @classmethod

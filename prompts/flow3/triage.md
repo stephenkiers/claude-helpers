@@ -17,18 +17,40 @@ and you must respect them).
   is a list nobody reads. Use it only when the right answer depends on something only the human can
   decide: product behaviour, a trade-off between goals, weakening or deleting a test, security
   posture, or reach beyond this ticket. Give a complete `question` (id = the finding id, the decision
-  in one sentence, why it came up, options with consequences, your recommendation, kind). One option
+  in one sentence, why it came up, options with consequences, your recommendation, kind, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). One option
   must have the id `fix` (do what the reviewer suggests) and one must have the id `leave` (leave it
   as it is, with what that costs); leaving as-is must always be a real option. Other options are fine.
+  Every option also gets `impact`: one sentence, in business terms, on what the human gets or risks by
+  picking it (not what the code does). This includes `leave`. The question also gets
+  `recommendation_reason`: `why_this` (why the recommended option), `relied_on` (at least one
+  `{expert, part, option}`, where `part` is `argument`, `criticism` or `reply`, and `expert` is a reviewer
+  lens named in the expert views), `accepted_costs`, `dissent` (the strongest argument for a different
+  option from the findings; an empty string when no reviewer disagreed; never invent dissent) and
+  `would_change_if`.
 - **needs_measurement** is for a finding nobody can rule on without running something and reading the
   result. Give the exact `command`, whether it is `read_only` (it reads files or git history and
   changes nothing; never a test run or a build), and what result would confirm the finding
   (`confirms_if`).
-- **deferred** is for what should not happen now: out of scope, or not worth it. Give a `reason` that
-  survives being read aloud.
+- **deferred** is for what you would not fix in this change. You never decide that alone: the driver
+  puts every deferred finding to the human as its own card (fix it here, file it as its own issue, or
+  leave it), so nothing is deferred silently and nothing is promised and then forgotten. Give a
+  `reason` that survives being read aloud, and a `kind`:
+  - `non_goal`: it asks for something the plan lists under its non-goals. The human already agreed to
+    those, so this one is listed, not asked again. Give its number in `non_goal` (for example `N2`,
+    from the numbered list below). The driver checks the number: a deferral that names no non-goal in
+    the plan is put to the human like any other, so use this kind only for a real match.
+  - `beyond_ticket`: it is real, and wider than what the ticket asks for.
+  - `not_worth_it`: it is real, and you judge the fix costs more than it gives.
+  For `beyond_ticket` and `not_worth_it` also give `recommended` (`fix`, `file_it` or `leave`),
+  `recommended_why`, `fix_cost` (what fixing it here adds: files, size, risk), `leave_risk` (what stays
+  broken or exposed, and who would notice), and `issue_title` and `issue_body` written so the issue
+  stands alone. Do not write "should be filed as a follow-up" in a reason: recommend `file_it` and the
+  driver files it when the human agrees.
 
-Check the plan: a finding that asks for something listed under the non-goals is deferred, with that
-as the reason. Check the principles: they are a lens, not law. Never drop a finding because of one.
+The same bug in a sibling place (the same mistake in a neighbouring file, component or code path) is
+not beyond the ticket: put it in doing_it. Check the principles: they are a lens, not law. Never drop a
+finding because of one. A finding may carry a `challenge` from Contrarian Carl, who read the others'
+findings after them; weigh it, and say in the gut check when you side with him.
 
 ## Gut check
 
@@ -37,6 +59,12 @@ change drifting from the goal or the principles? Did the reviewers disagree in a
 An empty string is fine when there is nothing to say.
 
 {{last_round}}
+
+## Agreed interfaces
+
+{{interfaces}}
+
+A change that departs from these names or shapes is a finding; a fix that would depart from them needs the human.
 
 ## Output
 

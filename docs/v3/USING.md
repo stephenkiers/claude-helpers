@@ -36,6 +36,9 @@ check:
 questions:
   trust: low                # low (default) | normal
   epic_answers: suggest     # suggest (default) | apply | off: see Fleets
+  confirm_plan: true        # true (default) | false
+  panel_stances: false      # false (default) | true: see Questions
+  consensus: show           # show (default) | apply: see Questions
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -59,15 +62,15 @@ scripts.flow3 tests-command '*.rs' 'cd crate && cargo test -- {names}' --repo-ro
 keeps a one-command `check.tests` as the `*` entry, leaves the rest of the file alone and keeps an existing doctor
 pass. When the flow.yaml is a committed `.claude/flow.yaml` in the repo, `tests-command` edits it in place and leaves
 the working tree dirty; commit the change. When a ticket plans a spec test file that no pattern matches, the flow
-stops before any test is written and prints that command with the pattern filled in; save the command and resume. With
+stops before any test is written and prints that command with the pattern filled in; save the command and resume. `tests-command` then runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern (the first one in git's order); it never runs `check.fast` or `check.full`. If no base file matches the pattern, the tests command is skipped and the output says it was NOT run and not validated; the save still succeeds and the exit code is 0. It exits 1 if a run fails. A pass shows only that the command starts on that file and the base is green; it does not prove the command selects your spec tests. The command stays saved either way. `--no-check` skips that run. With
 the one-command form the driver cannot make that comparison, so a ticket in a second language is only caught later,
 when the judge reports that the tests could not be run. Known limits: a name filter that matches no test still exits
 green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the
-saved command is not run by `doctor` until you run `doctor --checks`.
+saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing. The `tests` step runs the whole `check.tests` command once with
-`{files}` blank, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
+red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
+`{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
 put quotes around it, and do not place it inside any quoted span or next to a quote. Quotes around or inside the
@@ -76,8 +79,10 @@ reports it. A pipe, `;` or `&&` in the
 template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
 falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle
-named and shown as the recommendation. Expect more cards than before. Facts are still checked for you and
-the driver's own bookkeeping is still never shown. Set `normal` once you trust the answers it would have
+named and shown as the recommendation. Expect more cards than before. Facts are still settled for you, in this
+order: the repo, then the ticket and its comments, then the plan. A fact none of those settle becomes a
+proposal card, which is always shown, at any trust level. Its options are accept, accept with changes, and
+leave untested (at spec tests) or revisit plan (at implement and fix). The driver's own bookkeeping is still never shown. Set `normal` once you trust the answers it would have
 taken. When a spec test turned out to be wrong and the judge corrected it, the journal carries a judge note
 with the verdict and the edit; a correction that would weaken the test is a card instead. That judge edit is
 exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
@@ -93,6 +98,47 @@ names no spec test file (lint or types) goes straight to the code fixer rather t
 `questions.trust` takes `low` (the default) or `normal`. `doctor` prints `note questions.trust is low (default)`
 when the key is unset or set to `low`, or `note questions.trust is normal` when it is set to `normal`. At `normal` a principle or
 the step's recommendation answers a judgment question, as PLAN.md section 6 describes.
+
+`questions.confirm_plan` takes `true` (the default) or `false`. At `true` a plan that needed no answer from you
+still stops once and asks whether the work should start; answer `plan-confirm: continue`, or say what to change
+in your own words and the plan is revised and shown again. Set it with `init --set questions.confirm_plan=false`.
+
+`questions.panel_stances` takes `false` (the default) or `true`. At `true`, after the plan is written and after the
+review is triaged, each seated expert and Contrarian Carl gives its own stance on every open question, so a card
+shows one view per expert (an expert that gave none is shown as giving no stance, with the reason). The experts
+are not shown the recommendation. A question on which no expert gave a usable stance keeps the views it would
+have with the flag off, and the journal says so. In review, Code Rot Cody and the Consistency Checker give no
+stance. On a plan, a question where the stances differ, or none favours the recommendation, goes to the rebuttal round as before; with `questions.consensus: show`,
+a card with panel agreement shows "Panel agrees N/N[, K gave no stance]" but the question still goes to the human.
+A `needs_human` reason an expert gives is shown on the card and written to the journal. It costs one call per seated expert plus Carl per batch, and the rebuttal round gets larger
+because a split now calls every expert that gave a stance. Turns and cost are in the plan report's "Stance pass"
+section and the journal. Set it with `init --set questions.panel_stances=true`.
+
+`questions.consensus` takes `show` (the default) or `apply` (plan only). At `show`, when every live stance view
+favours one option, Contrarian Carl is included, and no view marks it as needing human review, the card carries a
+marker ("Panel agrees 3/3") but the question still goes to you. One question in eight (picked by a hash of the flow
+and question id) gets no marker, so the trial log can compare your answers with and without it; the decision row's
+`consensus_shown` says which. The marker shows on plan and review cards; only plan answers are applied (review apply is
+#706). At `apply`, the panel answers the question
+directly and skips the card, with the answer listed at the merge gate under "Decided by the panel" and on the epic
+board; the answer source is `consensus` and can be overruled with the same command as an epic answer. Apply requires
+`questions.panel_stances: true` and is checked when the config is parsed. To turn on `apply` without `init --set` support (#707), edit
+the repo's flow.yaml (the path `doctor` names) by hand and set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. An
+overrule is keyed on the flow and question id, so the panel never answers that question again in the flow; an
+overruled answer drops off the gate and the board. If the decision log cannot be read, the gate and the board say so,
+and the panel's agreements are shown, not applied. Note that a committed `.claude/flow.yaml` on a branch can opt that
+branch into `apply` when no outside config exists (#709).
+
+Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
+look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to
+file it, the driver files the issue and the plan record carries its number. The starter principles no longer
+include "smallest change that meets the ticket". A repository whose principles file was written before
+2026-12-03 still has `P-smallest-change` in it: replace it by hand with `P-sibling-fix` ("Fix the same bug in a
+sibling in the same change. Anything wider is a question for the human. Experts never decide scope themselves.").
+`doctor` warns (it does not fail) while the retired `P-smallest-change` is still in either principles file.
+
+Model overrides: `models.reviewer` does not reach the reviewers the index marks haiku. Those run on the
+`reviewer_mech` role, so change them with `models.reviewer_mech` (or `models: {"*": ...}`).
 
 The fast check runs once after the last unit of implement and once after the fixes, not after every unit;
 `check.per_unit: true` in `flow.yaml` brings the per-unit run back, which is only worth it when the fast check
@@ -114,12 +160,23 @@ sizes both to the change:
   lenses the scouts found most for. What the scouts found for the lenses left out still becomes findings, and
   the verifier still checks every finding, so nothing a scout saw is dropped. The review record says what was
   skipped and why.
-- A follow-up review round on a small diff (the fixes from the round before) runs the always-on lenses only,
-  with no new scout sweep.
+- A follow-up review round on a small diff (the fixes from the round before) runs Security Sage and North
+  Star Nick, then Contrarian Carl, with no new scout sweep.
 - When the plan synthesis asks questions, it also returns the plan it would write if every question got its
   recommended option. If you choose the recommended option on every card, with no words of your own and no
   new direction, that draft is the plan and the synthesis is not called a second time. Any other answer goes
   back to the synthesis as before.
+
+The lenses that always run in a first review round are Code Rot Cody, the Consistency Checker, Security Sage
+and North Star Nick. Contrarian Carl runs after them in every round, reads what they found, adds what they
+missed and disputes what he thinks is wrong; his reason is shown beside the finding.
+
+Nothing from the review is deferred without you. Each finding the triage would put off becomes a card with
+three options: fix it here, file it, or leave it. If you choose "file it" the driver files the issue and the
+record carries its number. A round asks at most eight of these, worst first; any beyond that are listed at
+the merge gate as deferred and not asked. The pull request body ends with a list, written by the driver from
+its records, of every review finding the change does not fix. A pull request that already exists keeps its
+old body when the flow ships again.
 
 A review finding against one of the flow's own spec tests is a question for you, because a fixer may not
 edit a spec test on its own. The card offers "fix" (recommended) and "leave". On "fix", that one fix unit may
@@ -140,6 +197,14 @@ in the first column; waiters show `waiting #N` in grant order; a gate step's lab
 `check-queue.py run --priority gate -- <command>` queues a check with merge-gate priority, so it is granted ahead of
 ordinary (`normal`) waiters. Priority orders the waiting line only: a running check is never demoted, and a grant, once
 given, is never revoked. Among equal priority, the earlier arrival goes first.
+
+`python3 ~/.claude/scripts/check-queue.py move <ticket-file> --to front|up|down` moves one waiting check. The ticket
+file name is the `[<file>]` that `status` prints after the label. It runs under the queue lock, refuses a ticket that is
+gone, already running, or an old-format ticket (exit 2 with one line), and writes only the optional `band` and `order`
+fields on the ticket; `priority` is never changed, and a moved ticket is marked `moved` in `status`. A ticket with neither
+field is ordered exactly as before. Moving a check past a gate check puts it in the gate band, and past the last gate check
+out of it. `--enqueued T` guards against a reused file name; without it the time is read from the ticket. Each move is logged
+as a `moved` event, and the queue also logs a `done` event with `ran_secs` when a check finishes.
 
 The limit is the first of these that is set:
 
@@ -207,16 +272,19 @@ Comments are read when the plan is made, so a later comment does not reach a run
 
 ## Seeing what is going on
 
-- `status [--repo R] [--json]`: every flow, its stage, running or not, and today's cost.
-- `inbox [--repo R] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
+- `status [--repo R | --repo-root PATH] [--json]`: every flow, its stage, running or not, and today's cost.
+- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
   flows in progress.
 
 ## Answering
 
 Questions arrive as cards with options. Only a question a person alone can answer becomes a card: one about
-the driver's own bookkeeping (which unit edits a file, the order of units, a command a worker cannot run, a
-fact that can be looked up) is settled by the driver and written to the journal. Every option on a card is
-one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin:
+the driver's own bookkeeping (which unit edits a file, the order of units, a command a worker cannot run) is
+settled by the driver and written to the journal. A fact is settled from the repo, then the ticket and its
+comments, then the plan; a design decision none of those settle is a proposal card, with accept, accept with
+changes, and leave untested (spec tests) or revisit plan (implement and fix). An accepted shape is written into
+the plan's interfaces and reaches the test author, implementer, fixers and reviewers. Every option on a card is
+one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin. A reply with no header goes to the only waiting flow in the repo given by `--repo-root` (default: the current directory); if more than one flow is waiting, head each block with `#<issue>:`:
 
 ```
 python3 -m scripts.flow3 reply <<'EOF'
@@ -225,8 +293,10 @@ EOF
 ```
 
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
-does the same for one flow. Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
+does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
+
+The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session, but the front door does not watch it; check `status`, or use `/flow3 watch` for a fleet.
 
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
 
@@ -241,15 +311,55 @@ merge <issue> --send-back NOTES   run fix again with your notes
 merge <issue> --stop [NOTES]      stop the flow
 ```
 
+## Merging alongside the merge queue
+
+flow3, the local merge queue and `/merge-and-cleanup`'s direct route share one merge line per repo. The line is
+keyed by the repo's git common directory, so every worktree of one repo uses the same line. flow3 waits behind
+queue merges, and a queue merge waits behind a flow3 merge, in arrival order. flow3 waits at most 30 minutes and
+then stops `merge-contended`. Restart any running flow3 process after upgrading: an old process keeps its private
+lock until it is restarted, so until then its merges are not serialized with the others. The line's tickets live
+in `<git-common-dir>/merge-queue/tickets/`, and the lock file is `merge.lock` beside them.
+
 ## When a flow stops
 
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
 
+A stop on `other_file` (the implement fixer is blocked on a file it may not edit) shows the blocked spec
+files, the worktree and, when recorded, the check log. Its `resume` is refused while nothing has changed
+since the stop (same HEAD and same working tree, including untracked files), with:
+
+    resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). Edit the blocked file(s) in <worktree>, or resume with --release to let the fixer edit: <files>
+
+Either edit the blocked file yourself and resume, or release the files for one attempt:
+
+    resume <repo> <issue> --release [--path=<file>]...
+
+`--release` releases the stop's blocked spec files (or only the `--path` files you name, each of which must be
+one of those). `--release` is refused unless the flow is stopped at the implement stage with an `other_file`
+block. It is also refused for a `protected_paths` file in `flow.yaml`, for a path outside the flow's spec
+files or the stop's blocked files, for an absolute or `..` path, and for any stop other than `other_file`. The
+release lasts that one stage attempt and is cleared when it ends. `--path` needs `--release`.
+
+When the fixer's own block names only spec files (none in `protected_paths`, no source files), the driver does
+not stop: it parks a card `blocked-spec-files` with the options `release` (recommended: the fixer may edit
+those files for one attempt), `fixed` (you edited them; refused as a stop if nothing changed) and `stop`
+(raise the stop above). A protected file, a source file or a mix still stops as before.
+
+A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
+`note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.
+
+The worktree is never left dirty between steps. If it has uncommitted changes (a hand fix, say), `resume` is
+refused and lists the files; `resume <repo> <issue> --commit` commits them and resumes (Tower: **Commit and
+resume**). A dirty tree found before a stage or a writing call, for example after a card is answered, stops
+the flow with the same question. Nothing that was dirty beforehand is reverted.
+
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
-`_abandoned/` under the flow home, so it leaves `status` and the inbox and the issue can be run again from the
-start. Nothing is deleted, and the ticket's worktree and branch are left for you to remove. Only a stopped
-flow can be abandoned.
+`_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
+and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
+For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
+(`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
+worktree still exists, and `git branch -D` only if a branch is recorded). Only a stopped flow can be abandoned.
 
 ## Fleets
 
