@@ -2925,9 +2925,10 @@ def _gate_reuse_status_lines(state_dir: Path, since: Optional[datetime]) -> List
     judged = [r for r in records if r.get("gate_reuse") != "miss:deps-not-covered"]
     seen = [r for r in judged if r.get("gate_reuse_full_record_seen") is True]
     unknown = sum(1 for r in judged if r.get("gate_reuse_full_record_seen") is None)
+    excluded_note = f" (excluded, cannot hit: {excluded})" if excluded else ""
     lines.append(
         f"Opportunity: {len(seen)}/{len(judged)} runs had a full record for the tested tree "
-        f"(unknown: {unknown}) (excluded, cannot hit: {excluded})"
+        f"(unknown: {unknown}){excluded_note}"
     )
 
     seen_reused = sum(1 for r in seen if r.get("gate_reuse") == "reused")
