@@ -76,7 +76,7 @@ Before sending, check whether any line of the human's text is exactly the heredo
 
 Run it in a Bash call with `run_in_background: true`; see "Waiting for a started flow".
 
-Use `reply` only when several flows are waiting, and then every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. `reply` is global: a reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to (default: the current directory, which after the `cd` is the claude-helpers checkout), so it can land on the wrong flow.
+When one flow is waiting, prefer `answer <issue>` (the safe path). `reply` is still allowed for a single flow with no header, when that ticket is the only one with open questions. When several flows are waiting, `reply` is required, every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. `reply` is global: a reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to (default: the current directory, which after the `cd` is the claude-helpers checkout), so it can land on the wrong flow.
 
 A reply is either `<card id>: <option id>` lines or free text. A reply for one ticket needs no header when
 that ticket is the only one with open questions. Otherwise each block starts with `#<issue>:`:
