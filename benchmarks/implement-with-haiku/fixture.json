@@ -1,0 +1,17 @@
+{
+  "fixture_version": 4,
+  "base_sha": "42ba226aa84cce0d4c77939785a68806fa243b8d",
+  "plan_sha256": "fc55fdfe1cf726e4b2edd56baf8eb1b696f5e185d2e60d03bb2cadf03e585232",
+  "expected_units": 3,
+  "target_config": {
+    "repo_cache": {
+      "commands": {
+        "check": "just check",
+        "test": null,
+        "typecheck": null
+      },
+      "checkTimeoutSecs": 900
+    },
+    "project_yaml": "commands:\n  check_minimum: just check-minimum\n"
+  }
+}

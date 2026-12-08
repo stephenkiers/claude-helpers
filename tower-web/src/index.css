@@ -41,8 +41,14 @@
     --color-amber-600: var(--color-amber-300);
     --color-amber-700: var(--color-amber-300);
     --color-amber-800: var(--color-amber-200);
+    /* amber surfaces go dark, so the light amber text above stays readable */
+    --color-amber-50: var(--color-amber-950);
+    --color-amber-100: var(--color-amber-900);
     --color-green-50: var(--color-green-900);
-    --color-blue-50: var(--color-blue-900);
+    --color-blue-50: var(--color-blue-950);
+    --color-blue-100: var(--color-blue-900);
+    --color-blue-700: var(--color-blue-300);
+    --color-blue-800: var(--color-blue-200);
     --repo-red-bg: #7f1d1d;
     --repo-red-fg: #fee2e2;
     --repo-orange-bg: #7c2d12;
@@ -70,6 +76,11 @@
 
   .bg-white {
     background-color: #111;
+  }
+
+  /* amber-200 is also the dark-mode amber-800 text colour: override only the background */
+  .bg-amber-200 {
+    background-color: var(--color-amber-900);
   }
 
   .bg-amber-300 {
