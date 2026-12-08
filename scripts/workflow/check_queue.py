@@ -853,7 +853,16 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
                 highest = max(highest, int(path.stem))
             except ValueError:
                 continue
-        name = "%010d.json" % (highest + 1)
+        # Monotonic: never reissue a number, even after the queue drains, so a name always
+        # identifies one ticket. The last issued number is kept in the 'seq' file (no .json suffix,
+        # so tickets are not read from it).
+        seq_path = state_dir / "seq"
+        try:
+            last_issued = int(seq_path.read_text().strip())
+        except (OSError, ValueError):
+            last_issued = 0
+        number = max(highest, last_issued) + 1
+        name = "%010d.json" % number
         body = {"pid": pid, "started": start_time, "cwd": str(cwd), "label": label,
                 "enqueued": enqueue_time, "limit": limit, "limit_source": limit_source,
                 "priority": priority}
@@ -864,6 +873,9 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
         if holder is not None:
             holder.append(name)
 
+        seq_tmp = state_dir / "seq.tmp"
+        seq_tmp.write_text(str(number))
+        os.replace(str(seq_tmp), str(seq_path))
         os.replace(str(tmp), str(state_dir / name))
         return name, enqueue_time
 
@@ -891,15 +903,23 @@ def _owns(state_dir: Path, name: str, enqueued: Optional[float]) -> bool:
 
 
 def _remove_own(state_dir: Path, name: str, enqueued: Optional[float]) -> bool:
-    """Remove the ticket `name` under the lock only when it is still ours (see _owns); True when removed."""
-    with _locked(state_dir):
-        if not _owns(state_dir, name, enqueued):
-            return False
-        try:
-            (state_dir / name).unlink()
-        except OSError:
-            return False
-        return True
+    """
+    Remove the ticket `name` under the lock only when it is still ours (see _owns); True when removed.
+
+    Best-effort and never raises: a queue fault (lock, unlink) returns False. A leftover ticket is
+    pruned once its owner exits, so a failed removal does not need to be reported to the caller.
+    """
+    try:
+        with _locked(state_dir):
+            if not _owns(state_dir, name, enqueued):
+                return False
+            try:
+                (state_dir / name).unlink()
+            except OSError:
+                return False
+            return True
+    except OSError:
+        return False
 
 
 def _log_done(state_dir: Path, name: str) -> None:
@@ -962,11 +982,13 @@ def _wants_ahead(fn: Callable[..., None]) -> bool:
     return positional >= 3
 
 
-def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool) -> str:
+def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool,
+                enqueued: Optional[float] = None) -> str:
     """
     Decide this ticket's fate under one locked section, from a fresh re-read of the tickets.
 
-    Returns 'vanished' when the ticket is gone; 'granted' when it is running (already granted, or
+    Returns 'vanished' when the ticket is gone, or when the file under `name` is not ours (its pid
+    or enqueue time differ: the name was reused); 'granted' when it is running (already granted, or
     legacy first-N) or when next_to_grant picks it, in which case 'granted' is written to the ticket;
     'timeout' when it is not granted and the deadline has passed (the ticket is removed); else 'wait'.
     Only the waiter grants its own ticket, and a granted ticket is never removed as timed out.
@@ -975,6 +997,10 @@ def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool) -
         tickets = _read_tickets(state_dir)
         index = next((i for i, t in enumerate(tickets) if t["_file"] == name), None)
         if index is None:
+            return "vanished"
+        # Check ownership inline (not _owns: it takes the lock again). A reused name is not ours.
+        owner = tickets[index]
+        if owner.get("pid") != os.getpid() or (enqueued is not None and owner.get("enqueued") != enqueued):
             return "vanished"
         if is_running(tickets, index, limit):
             return "granted"
@@ -992,22 +1018,32 @@ def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool) -
             os.replace(str(tmp), str(ticket_path))
             return "granted"
         if deadline_passed:
-            _remove(state_dir, name)
+            # Still under the lock and ownership is confirmed above: unlink our own ticket only.
+            try:
+                (state_dir / name).unlink()
+            except OSError:
+                pass
             return "timeout"
         return "wait"
 
 
 def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait],
-                 wants_ahead: bool, last_key: Optional[WaitKey]) -> WaitKey:
+                 wants_ahead: bool, last_key: Optional[WaitKey],
+                 enqueued: Optional[float] = None) -> WaitKey:
     """
     Report this waiter's position and who is ahead, when either changed since `last_key`.
 
     Reads the position under the lock, calls on_wait (with the Ahead list when wants_ahead) and logs
-    a 'wait' event whose 'ahead' is the ticket directly ahead. Returns the key reported now, to be
+    a 'wait' event whose 'ahead' is the ticket directly ahead. When the file under `name` is not this
+    process's ticket (a reused name), nothing is reported. Returns the key reported now, to be
     passed back as `last_key` on the next pass.
     """
     with _locked(state_dir):
         tickets = _read_tickets(state_dir)
+        owned = any(t.get("_file") == name and t.get("pid") == os.getpid() and
+                    (enqueued is None or t.get("enqueued") == enqueued) for t in tickets)
+        if not owned:
+            return (0, ())
         ahead = tickets_ahead(tickets, name, limit)
         names = [str(t.get("_file")) for t in grant_order(tickets, limit)]
         position = 1 + names.index(name) if name in names else 1
@@ -1041,7 +1077,8 @@ def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWai
 
 
 def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait],
-               deadline: Optional[float] = None, wants_ahead: bool = False) -> bool:
+               deadline: Optional[float] = None, wants_ahead: bool = False,
+               enqueued: Optional[float] = None) -> bool:
     """
     Block until this ticket is granted a slot, reporting position changes.
 
@@ -1057,7 +1094,7 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait]
     while True:
         deadline_passed = deadline is not None and time.monotonic() >= deadline
         _prune(state_dir)
-        outcome = _grant_self(state_dir, name, limit, deadline_passed)
+        outcome = _grant_self(state_dir, name, limit, deadline_passed, enqueued)
 
         if outcome == "granted":
             return True
@@ -1087,7 +1124,7 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait]
             return False
 
         # Still waiting: report position and who is ahead when either changed
-        last_key = _report_wait(state_dir, name, limit, on_wait, wants_ahead, last_key)
+        last_key = _report_wait(state_dir, name, limit, on_wait, wants_ahead, last_key, enqueued)
         time.sleep(POLL_SECONDS)
 
 
@@ -1183,7 +1220,7 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
 
                     # Wait for our turn
                     got_turn = _wait_turn(state_dir, name, resolved, on_wait_fn, deadline,
-                                          wants_ahead=wants_ahead)
+                                          wants_ahead=wants_ahead, enqueued=enqueued)
                     if got_turn:
                         # We got a turn; build the new HELD list
                         new_held_keys = held_keys + [key]
@@ -1198,7 +1235,7 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
                 except Exception:
                     # Queue operation failed (but not system interruptions); drop our ticket, fail open
                     if state_dir is not None and (name or holder):
-                        _remove(state_dir, name or holder[0])
+                        _remove_own(state_dir, name or holder[0], enqueued)
                     state_dir = None
                     name = ""
                     result = Held({}, None, None)
@@ -1206,7 +1243,7 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
         # Setup failed or was interrupted: drop our ticket. Ctrl-C and exit requests still stop the
         # caller; any other fault fails open and the body runs unqueued.
         if state_dir is not None and (name or holder):
-            _remove(state_dir, name or holder[0])
+            _remove_own(state_dir, name or holder[0], enqueued)
         if not isinstance(exc, Exception):
             raise
         state_dir = None
