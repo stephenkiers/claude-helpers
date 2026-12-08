@@ -315,6 +315,8 @@ def t5() -> None:
 def t6() -> None:
     b = stopped("t6a", blocked_impl("the worker needs a product decision"))
     (b.clone / "README.md").write_text("changed\n")
+    # Committed: resume refuses a dirty worktree (#811), which is not what this case is about.
+    sh(["git", "commit", "-qam", "hand edit"], b.clone)
     calls: List[str] = []
     rc, err = resume(b, calls, "--release")
     h.test_result("T6 --release naming no files on a changed worktree says it released nothing",
@@ -394,6 +396,8 @@ def t8() -> None:
                   "rc=%s err=%r calls=%r" % (rc, err, calls))
 
     (b.clone / "README.md").write_text("changed\n")
+    # Committed: resume refuses a dirty worktree (#811), which is not what this case is about.
+    sh(["git", "commit", "-qam", "hand edit"], b.clone)
     calls = []
     rc, err = resume(b, calls, "--release")
     h.test_result("T8 after a tracked edit the same resume runs the implement stage",

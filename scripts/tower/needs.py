@@ -59,6 +59,9 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     "flow": item.get("flow"), "stage": item.get("stage"), "since": item.get("since"),
                     "reason": item.get("reason"), "epic": epic_by_issue.get(issue),
                     "cls": item.get("cls"), "evidence": item.get("evidence"),
+                    "blocked": item.get("blocked"), "worktree": item.get("worktree"),
+                    "dirty": item.get("dirty") or [],
+                    "dirty_protected": item.get("dirty_protected") or [],
                 }
         entries.extend(best.values())
     entries.sort(key=_sort_key)

@@ -140,11 +140,12 @@ def run(ctx: Ctx) -> StageResult:
     branch = str(ctx.flow.get("branch"))
     base = ctx.cfg.base
     gitops.fetch(wt)
+    # commit first: a base merge is never started over uncommitted files
+    committed = heal.commit(ctx, "Issue #%d: %s" % (ctx.issue, ctx.flow.get("title")))
     synced = False
     if gitops.is_behind(wt, "origin/" + base):
         synced = heal.sync_base(ctx)
 
-    committed = heal.commit(ctx, "Issue #%d: %s" % (ctx.issue, ctx.flow.get("title")))
     check = heal.check(ctx, "fast")
     gitops.push(wt, branch)
     head = gitops.head_sha(wt)

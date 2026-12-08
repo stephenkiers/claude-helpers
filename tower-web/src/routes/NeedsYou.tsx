@@ -7,7 +7,8 @@ import type { NeedsEntry, Snapshot } from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
   const hidden = snapshot.view.repos[e.repo]?.shown === false;
-  return !hidden || e.priority === "urgent";
+  // A stop is never hidden (scripts/tower/needs.py): a quietly failed ticket must reach the human.
+  return !hidden || e.priority === "urgent" || e.kind === "stop";
 }
 
 function keyOf(e: NeedsEntry): string {
@@ -19,6 +20,13 @@ function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
   return rows.find((r) => r.name === e.flow)?.worktree ?? null;
 }
 
+// The flow statuses the Board search uses, so `status:` means the same on both pages.
+const STATUS_OF: Record<NeedsEntry["kind"], string> = {
+  question: "waiting_human",
+  merge_gate: "merge_gate",
+  stop: "stopped",
+};
+
 function needsFields(e: NeedsEntry): SearchFields {
   return {
     issue: e.issue,
@@ -28,6 +36,7 @@ function needsFields(e: NeedsEntry): SearchFields {
     repo: e.repo,
     epic: e.epic ?? null,
     kind: e.kind,
+    status: STATUS_OF[e.kind],
     reason: e.reason,
   };
 }

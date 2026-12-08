@@ -6,6 +6,8 @@ export type CommandKind =
   | "merge"
   | "resume"
   | "release_resume"
+  | "commit_resume"
+  | "commit_release_resume"
   | "add"
   | "set_priority"
   | "pause"
@@ -107,6 +109,10 @@ export interface NeedsEntry {
   blocked?: StopBlocked | null;
   /** The stopped ticket's worktree path, for a stop entry. */
   worktree?: string | null;
+  /** Uncommitted files in a stopped ticket's worktree. */
+  dirty?: string[] | null;
+  /** The subset of `dirty` that is protected (marked in the commit prompt, not blocked). */
+  dirty_protected?: string[] | null;
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;
@@ -196,6 +202,8 @@ export interface CommandPayloads {
   merge: { issue: number; action: MergeAction; notes?: string };
   resume: { issue: number };
   release_resume: { issue: number };
+  commit_resume: { issue: number };
+  commit_release_resume: { issue: number };
   add: {
     issue: number;
     title: string;
@@ -496,6 +504,8 @@ export interface FlowDetail {
     evidence?: unknown;
     blocked?: StopBlocked | null;
     worktree?: string | null;
+    dirty?: string[] | null;
+    dirty_protected?: string[] | null;
   } | null;
   open_questions: {
     id: string;

@@ -781,7 +781,8 @@ def _blocked_card(ctx: Ctx, stage: "_Stage", stop: "heal.Blocked") -> Tuple[Opti
         [("release", "Let the worker edit them for one attempt",
           "%s become editable for this attempt only, then protected again; a weaker test is possible." % listed),
          ("fixed", "I fixed it, continue",
-          "Make the edit in the worktree first; the stage runs again on your change. If nothing changed it stops."),
+          "Make the edit AND commit it in the worktree first; the stage runs again on your change. If nothing "
+          "changed it stops, and an uncommitted edit stops to ask about committing."),
          ("stop", "Leave it stopped", "The flow stops with this reason, as before; resume from Tower or the CLI later.")],
         "release")
     auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
