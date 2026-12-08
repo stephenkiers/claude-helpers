@@ -478,6 +478,8 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
 
 
 _LISTED_FILES = 20
+# How many saved copies of reverted check changes a flow keeps; the oldest are removed first.
+_SAVED_COPIES = 10
 
 
 def files_summary(files: Sequence[str]) -> str:
@@ -804,6 +806,8 @@ def _save_discarded(ctx: Ctx, files: List[str]) -> str:
         target = dest / "untracked" / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(ctx.worktree / rel), str(target), follow_symlinks=False)
+    for old in sorted(dest.parent.iterdir(), key=lambda p: (len(p.name), p.name))[:-_SAVED_COPIES]:
+        shutil.rmtree(str(old), ignore_errors=True)
     return str(dest)
 
 
@@ -954,6 +958,12 @@ def _run_check(ctx: Ctx, mode: str, command: str,
         return run
     changed, saved = _settle_driver_changes(ctx, "check", keep=False)
     if run.ok and changed:
+        if saved and not gitops.git(["ls-files", "--"] + changed, wt, check=False) and _was_clean(wt):
+            # Only new files, such as a report or a cache: no code change can fix that, so no fixer is called.
+            reason = ("the check passed but left new files that git does not ignore: %s. Add them to .gitignore "
+                      "(or .git/info/exclude), then resume. They were removed; copies are at %s"
+                      % (", ".join(changed[:_LISTED_FILES]), saved))
+            raise _stop(ctx, "environment", reason, run.output_path, [], resumable=True)
         # The check passed only with edits it made itself. Those are reverted, so this pass is of a tree nobody
         # checked: it is not a pass, and no tree is recorded for it.
         note = ("the check passed only by changing files: %s; those changes were reverted (saved at %s)"

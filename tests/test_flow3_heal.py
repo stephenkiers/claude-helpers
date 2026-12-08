@@ -1098,6 +1098,24 @@ h.test_result("autofix: a check that passes only by changing files is not a pass
               not ac_run.ok and ac_run.tree == "" and gitops.changed_files(ac.clone) == []
               and "passed only by changing files" in Path(ac_run.output_path).read_text(), repr(ac_run))
 
+# A passing check that only leaves new, un-ignored files stops at once and names them.
+nf = Box("new-files")
+try:
+    heal._run_check(nf.ctx, "fast", "echo r > report.xml && exit 0")
+    nf_stop = None
+except FlowStop as exc:
+    nf_stop = exc
+h.test_result("new files: a passing check that only adds un-ignored files stops and names them",
+              nf_stop is not None and nf_stop.cls == "environment" and nf_stop.resumable
+              and "report.xml" in nf_stop.reason and ".gitignore" in nf_stop.reason
+              and gitops.changed_files(nf.clone) == [], repr(nf_stop))
+
+# Saved copies of reverted check changes are capped.
+for _ in range(heal._SAVED_COPIES + 2):
+    heal._run_check(nf.ctx, "fast", "echo r > report.xml; exit 1")
+h.test_result("new files: saved copies are capped",
+              len(list((nf.ctx.flow.path / "driver-changes").iterdir())) == heal._SAVED_COPIES)
+
 # A tree that was dirty before the check is left alone, and nothing is saved or reverted.
 dt = Box("dirty-before")
 (dt.clone / "README.md").write_text("human edit\n")
