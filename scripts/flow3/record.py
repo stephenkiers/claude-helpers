@@ -245,6 +245,8 @@ def stop_screen(flow: FlowDir) -> str:
     if worktree:
         extra += f"Worktree:  {worktree}\n"
     dirty = uncommitted(str(flow.get("worktree") or ""))
+    # An unfinished merge, rebase or conflict refuses every resume, so none of the resume lines below is offered then.
+    busy = git_in_progress(flow)
     blocked = stop.get("blocked")
     if isinstance(blocked, dict):
         needs = str(blocked.get("needs") or "")
@@ -253,23 +255,22 @@ def stop_screen(flow: FlowDir) -> str:
         extra += f"Blocked:   needs {needs}" + (f": {what}" if what else "") + "\n"
         extra += f"Files:     {', '.join(files) if files else 'none found'}\n"
         released = {str(f) for f in stop.get("released") or []}
-        if needs == "other_file" and files and stop.get("stage") == "implement":
+        if needs == "other_file" and files and stop.get("stage") == "implement" and not busy:
             if set(files) <= released:
                 extra += "Release:   already applied for these files; edit them in the worktree, then resume\n"
             else:
                 # A dirty tree needs the commit too, or the release command stops again to ask about it.
                 commit_flag = " --commit" if dirty else ""
                 extra += f"Release:   {stop.get('resume_command', '')} --release{commit_flag}\n"
-    busy = git_in_progress(flow) if dirty else ""
+    if busy:
+        extra += f"Git:       not offered: {busy}. Finish or abort it first, then resume\n"
     resume_cmd = str(stop.get("resume_command", "") or "")
     if dirty:
         protected = set(protected_dirty(flow, dirty))
         extra += "Uncommitted (commit these?):\n" + "".join(
             f"  {f}{' (protected)' if f in protected else ''}\n" for f in dirty)
-        if busy:
-            # --commit would be refused here, so the screen says what to do instead of offering it.
-            extra += f"Commit:    not offered: {busy}. Finish or abort it, then resume\n"
-        else:
+        if not busy:
+            # Under an unfinished git operation --commit is refused, so the Git line above replaces this one.
             merge_note = (" This pushes the commit and the merge gate will ask again."
                           if stop.get("stage") in ("merge", "merge_gate") else "")
             extra += f"Commit:    {resume_cmd} --commit{merge_note}\n"

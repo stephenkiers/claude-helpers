@@ -225,6 +225,16 @@ export function ReleaseResumeButton(props: {
   );
 }
 
+/** An unfinished git operation: every resume is refused until it is finished or aborted, so no resume is offered. */
+function GitInProgressNote(props: { what: string }) {
+  return (
+    <p className="text-sm text-amber-800" data-testid="stop-git-in-progress">
+      Not offered: {props.what}. Finish or abort it in the worktree, then
+      resume.
+    </p>
+  );
+}
+
 /** The "should I commit this?" question: the uncommitted files and the one action that commits them. */
 export function CommitResume(props: {
   repo: string;
@@ -254,15 +264,7 @@ export function CommitResume(props: {
   const cmd = useCommand(repo, { onSettled: refresh });
   const protectedSet = new Set(protectedFiles ?? []);
   const mergeStage = stage === "merge" || stage === "merge_gate";
-  if (gitInProgress)
-    return (
-      <div className="space-y-1">
-        <p className="text-sm text-amber-800" data-testid="stop-git-in-progress">
-          Not offered: {gitInProgress}. Finish or abort it in the worktree, then
-          resume.
-        </p>
-      </div>
-    );
+  if (gitInProgress) return <GitInProgressNote what={gitInProgress} />;
   return (
     <div className="space-y-1">
       <p className="text-sm text-amber-800">
@@ -340,6 +342,7 @@ export function StopActions(props: {
     stage === "implement" &&
     blocked?.needs === "other_file" &&
     blocked.files.length > 0;
+  if (gitInProgress) return <GitInProgressNote what={gitInProgress} />;
   if (dirty && dirty.length > 0)
     return (
       <CommitResume
