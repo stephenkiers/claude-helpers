@@ -184,6 +184,7 @@ class _Stage:
         self.d = d
         self.spec_files: List[str] = [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
         self._red_spec_files: Optional[List[str]] = None
+        self._none_left = False  # set by _measure_last: no unit is left to run
         # A protected path is never a unit's to change, and never an "existing test edit". Two kinds are
         # dropped, and they are told apart:
         # - a spec test the spec_tests stage has already written (in flow['protected']). Its work is done, so
@@ -415,24 +416,24 @@ class _Stage:
             if self.one_unit(unit, final=(uid == last)):
                 return True
         if not pending and self.spec_files:
-            self._measure_last()
+            return self._measure_last(order)
         return False
 
-    def _measure_last(self) -> None:
+    def _measure_last(self, order: List[Dict[str, Any]]) -> bool:
         """
-        Every unit was done without running (satisfied by the spec tests, or handled by the human), so no unit
-        reached _diagnose and the spec tests would never be measured. They are measured here. A red stops the
-        flow: no judge and no fixer, since no unit is left to run, so no unit's files can limit a fixer.
+        No unit is left to run (each is done, satisfied by the spec tests, or handled by the human), so no unit
+        will reach _diagnose. The spec tests are measured here and a red goes to the judge as usual. A fixer may
+        edit the files of all units; when there are none, _fix_code stops instead. True when the stage parked.
         """
+        self._none_left = True
+        pend = self.d["pending"]
+        if pend.get("kind") == "judge":
+            unit = next((u for u in order if str(u["id"]) == str(pend.get("unit"))), order[-1])
+            return self._after_judge_answers(unit)
         run = self._measure_specs()
         if run is not None and not run.ok:
-            names = self._failing_specs(run)
-            raise FlowStop("check", "the spec tests (%s) are red, and no unit is left to run, so no agent is sent to "
-                           "change them and no unit's files can limit a fixer. Fix the code or the test by hand in the "
-                           "worktree %s, commit it there, then run `%s resume %d`."
-                           % (", ".join(names), self.wt, repoconfig.DRIVER, self.ctx.issue),
-                           evidence=run.output_path or None,
-                           tried=["the spec tests on their own, with no judge and no fixer"])
+            return self._judge(order[-1], run)
+        return False
 
     def _hand_stop(self, unit: Dict[str, Any], names: List[str]) -> None:
         """
@@ -606,9 +607,7 @@ class _Stage:
         (bounded by MAX_JUDGE_ROUNDS).
         """
         before = gitops.head_sha(self.wt)
-        _, blocked = work.check_unit_or_blocked(self.ctx, self._fix_files(unit, final))
-        if blocked is not None:
-            raise blocked
+        self._check_with_fixer(self._fix_files(unit, final))
         if self.spec_files and gitops.head_sha(self.wt) != before:
             run = self._measure_specs()
             if run is not None and not run.ok:
@@ -617,7 +616,7 @@ class _Stage:
 
     def _fix_files(self, unit: Dict[str, Any], final: bool) -> List[str]:
         """Files a check fixer may edit: the unit's, or every unit's when one check covers the stage."""
-        if not final or self.ctx.cfg.check_per_unit:
+        if not final or (self.ctx.cfg.check_per_unit and not self._none_left):
             return [str(f) for f in unit["files"]]
         out: List[str] = []
         for other in ordered_units(self.plan):
@@ -821,7 +820,16 @@ class _Stage:
         task = "%s\n\nCheck output (trimmed):\n%s" % (lead, failure or "(none)")
         allowed = work.allowed_with_released(ctx, self._fix_files(unit, final=True), role="fixer")
         protected = work.protected_paths(ctx, role="fixer")
-        fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
+        if not allowed:
+            # An empty allow-list would mean "any file except protected" to heal. The pending card is dropped,
+            # so the resume after the hand fix measures again instead of replaying this.
+            self.d["pending"] = {}
+            self.save()
+            raise FlowStop("check", "%s\n\nNo file is left that an agent may change, so no fixer is started. Fix it by "
+                           "hand in the worktree %s, commit it there, then run `%s resume %d`."
+                           % (lead, self.wt, repoconfig.DRIVER, ctx.issue),
+                           evidence=failure or None, tried=["measured the spec tests; no fixer"])
+        fspec =work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
         _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
                                         "flow3 #%d: fix code the judge found wrong" % ctx.issue)
@@ -860,16 +868,35 @@ class _Stage:
     def _green(self, unit: Dict[str, Any]) -> bool:
         ctx, d, wt = self.ctx, self.d, self.wt
         uid = str(unit["id"])
+        if uid in d["done_units"]:
+            return False  # measured with no unit left to run: its record stays as it was
         u = d["units"][uid]
         head = gitops.head_sha(wt)
         base = str(u.get("base") or d["start_head"])
         u["commit"] = head if head != base else None
         u["files"] = [f for f in gitops.git(["diff", "--name-only", base, head], wt).splitlines() if f]
         u["heals"] = _heal_count(ctx) - int(u.get("heals_before") or 0)
-        if uid not in d["done_units"]:
-            d["done_units"].append(uid)
+        d["done_units"].append(uid)
         self.save()
         return False
+
+    def _check_with_fixer(self, allowed: List[str]) -> None:
+        """
+        The fast check, with fixers limited to `allowed`. An empty allow-list would mean "any file except
+        protected" to heal, so then no fixer is built and a red check stops the flow with its output.
+        """
+        if allowed:
+            _, blocked = work.check_unit_or_blocked(self.ctx, allowed)
+            if blocked is not None:
+                raise blocked
+            return
+        run = heal.check(self.ctx, "fast", fixer=None, raise_on_fail=False)
+        if not run.ok:
+            output = work.cap(run.trimmed or work.read_text(run.output_path or ""), 1500)
+            raise FlowStop("check", "no file is left that an agent may change, and the fast check is red, so no "
+                           "fixer is started. Fix it by hand in the worktree %s, commit it there, then run `%s "
+                           "resume %d`." % (self.wt, repoconfig.DRIVER, self.ctx.issue),
+                           tried=["the fast check, with no fixer"], evidence=output or run.output_path or None)
 
     # -- step 5: wrap up --------------------------------------------------------------------
 
@@ -879,20 +906,7 @@ class _Stage:
         for u in ordered_units(self.plan):
             allowed += [str(f) for f in u["files"] if str(f) not in allowed]
         # A recorded pass for an unchanged tree is reused, so this only runs when something changed.
-        if allowed:
-            _, blocked = work.check_unit_or_blocked(ctx, allowed)
-            if blocked is not None:
-                raise blocked
-        else:
-            # No file is left that an agent may change. An empty allow-list would mean "any file except protected"
-            # to heal, so no fixer is built here: the check runs with fixer=None, and a red check stops the flow
-            # with its output.
-            run = heal.check(ctx, "fast", fixer=None, raise_on_fail=False)
-            if not run.ok:
-                output = work.cap(run.trimmed or work.read_text(run.output_path or ""), 1500)
-                raise FlowStop("check", "no file is left that an agent may change, and the fast check is red, so no "
-                               "fixer is started. Fix it by hand on the branch, then resume.",
-                               tried=["the fast check, with no fixer"], evidence=output or run.output_path or None)
+        self._check_with_fixer(allowed)
         d["phase"] = "done"
         self.save()
         sections: List[Tuple[str, str]] = []

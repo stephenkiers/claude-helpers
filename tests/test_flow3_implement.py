@@ -569,18 +569,27 @@ h.test_result("the dropped protected file is journaled for the human",
 pl = mkplan(two=False)
 pl["units"][0]["files"] = ["docs/principles.md"]
 b = mkbox("i-protresume", pl)
-stop = expect_stop(lambda: implement._Stage(b.ctx), "implement")
+b.script([])
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
 h.test_result("a protected-only unit stops, and the evidence names the resume remedy and the file",
               stop is not None and "resume" in str(stop.evidence) and "docs/principles.md" in str(stop.evidence),
               str(stop and stop.evidence))
 h.test_result("the stop is recorded on the unit before it is raised",
-              b.flow.data("implement").get("handed_to_human") == ["u1"], str(b.flow.data("implement")))
+              [x["unit"] for x in b.flow.data("implement").get("handed_to_human")] == ["u1"],
+              str(b.flow.data("implement")))
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("resume with no commit stops again and does not mark the unit done",
+              stop is not None and b.flow.data("implement").get("done_units") == [], str(stop and stop.reason))
+(b.clone / "docs").mkdir(exist_ok=True)
+(b.clone / "docs" / "principles.md").write_text("by hand\n")
+sh(["git", "add", "-A"], b.clone)
+sh(["git", "commit", "-q", "-m", "hand edit"], b.clone)
 second: Optional[FlowStop] = None
 try:
     implement._Stage(b.ctx)
 except FlowStop as exc:
     second = exc
-h.test_result("resume after the hand edit does not stop again: the unit is done and journaled as handled",
+h.test_result("resume after the committed hand edit does not stop: the unit is done and journaled as handled",
               second is None and b.flow.data("implement").get("done_units") == ["u1"]
               and "Unit u1: handled by the human on resume" in journal(b), str(second and second.reason))
 n = len(b.launches())
@@ -602,6 +611,18 @@ h.test_result("a unit whose only file is a written spec test is marked done with
               and "satisfied by the spec tests" in journal(b), str(raised and raised.reason))
 h.test_result("the spec-only unit's spec test is not told to a human to edit by hand",
               "by hand" not in journal(b), journal(b))
+
+# No unit left to run and red spec tests: they are judged, and with no unit file no fixer is started.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["tests/test_a.py"]
+b = mkbox("i-speconly-red", pl)
+b.spec_results("fail", "fail")
+b.script([{"role": "judge", "label": "judge-u1",
+           "output": {"verdict": "code_wrong", "reason": "f is missing", "edit_weakens": False, "test_edit": ""}}])
+stop = expect_stop(lambda: implement.run(b.ctx), "check")
+h.test_result("red spec tests with no unit left are judged, then stop with no fixer",
+              stop is not None and "f is missing" in stop.reason and labels(b) == ["judge-u1"],
+              "%s %s" % (stop and stop.reason, labels(b)))
 
 # A unit already in done_units is filtered without a journal line or a stop.
 pl = mkplan(two=False)
