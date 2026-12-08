@@ -234,11 +234,16 @@ checks that the branch has not moved since you looked. The check covers moves ma
 handled; the merge stage may still merge base into the branch before merging, so the merged commit is not
 guaranteed to equal the sha on the card.
 
-- **A refusal says "decide again".** The branch moved. Look again (the card warns "The branch changed since
-  you looked. Review it again.") and decide again.
+- **A refusal says "decide again".** Tower refused the merge, and the row shows the command error, for example
+  "#N's branch moved to X since the decision (was Y); decide again". The same "decide again" ending is also
+  used when the flow was replaced or has left the merge gate. The card keeps showing the recorded short sha.
+  Look again and decide again.
 - **If it keeps repeating**, the branch no longer matches the shipped commit, for example after a commit you
   added by hand at the gate. Deciding again will not help, because the recorded head changes only when flow3
   ships. Use **Send back** with notes instead: it re-runs the flow, re-ships and records a new head.
+- **The card warning** "The branch changed since you looked. Review it again." appears only when the recorded
+  head or flow changes while **Confirm merge** is open. In that case nothing is sent. It does not appear after a
+  refusal.
 - **A row with no recorded head** shows "Not checked: no recorded head" and merges unchecked.
 - **Send back and Stop are not blocked by a moved branch.** They work whatever the branch has done.
 
