@@ -130,7 +130,7 @@ if [ -n "$MC_ORIGIN_URL" ]; then
     | sed -E 's#^[a-zA-Z+]+://([^/@]*@)?##; s#^[^/@]*@##; s#/+$##; s#\.git$##' \
     | sed -E 's#.*[/:]([^/:]+/[^/:]+)$#\1#' | tr '/' '.' | sed 's/[^A-Za-z0-9._-]/_/g')"
   # Uniqueness: the first 8 hex characters of the hash of the FULL original URL separate hosts,
-  # case variants, and "a-b/c" from "a/b-c". Validated as hex; an empty or failed hash stops here,
+  # case variants, and "a.b/c" from "a/b.c". Validated as hex; an empty or failed hash stops here,
   # so the slug can never silently become a bare shared value.
   MC_HASH="$(printf '%s\n' "$MC_ORIGIN_URL" | git hash-object --stdin | cut -c1-8)"
   printf '%s' "$MC_HASH" | grep -Eq '^[0-9a-f]{8}$' || { echo 'cannot hash repo identity' >&2; exit 1; }
