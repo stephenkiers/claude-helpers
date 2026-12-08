@@ -377,9 +377,10 @@ def _head_or_empty(flow: FlowDir) -> str:
 
 
 def _merge_run_start(flow: FlowDir) -> Tuple[str, str]:
-    """(HEAD now, the reference the merge gate judged) at the start of a merge-stage run. The merge stage reads the
-    reference from `merge_run` and refuses to go on when HEAD has moved off it. Never raises: an empty pair
-    records nothing at the end of the run."""
+    """(HEAD now, the reference the merge gate judged) at the start of a merge-stage run. This catches a commit made
+    before the run began. It does not catch one made during the run, before the merge stage sets `judged`: the merge
+    stage does not compare HEAD with the reference. Never raises: an empty pair records nothing at the end of the
+    run."""
     try:
         reference = _merge_reference(flow)
         start = _head_or_empty(flow)
