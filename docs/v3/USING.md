@@ -123,7 +123,7 @@ and question id) gets no marker, so the trial log can compare your answers with 
 directly and skips the card, with the answer listed at the merge gate under "Decided by the panel" and on the epic
 board; the answer source is `consensus` and can be overruled with the same command as an epic answer. Apply requires
 `questions.panel_stances: true` and is checked when the config is parsed. To turn on `apply` without `init --set` support (#707), edit
-the outside file `<config home>/<owner>.<name>.flow.yaml`; if it does not exist yet, copy the whole `.claude/flow.yaml` there first, then set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. An
+the outside file `<config home>/<owner>.<name>.flow.yaml`; if it does not exist yet, copy `.claude/flow.yaml` there first, then delete every key you do not want to grant (everything in the outside file takes effect, including the command keys), then set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. An
 overrule is keyed on the flow and question id, so the panel never answers that question again in the flow; an
 overruled answer drops off the gate and the board. If the decision log cannot be read, the gate and the board say so,
 and the panel's agreements are shown, not applied. Trust-widening keys take effect only from the outside file
@@ -133,7 +133,7 @@ and the panel's agreements are shown, not applied. Trust-widening keys take effe
 reset to the safe value for each of them: trust goes to `low`, `epic_answers` `apply` becomes `suggest`
 (`off` stays), `confirm_plan` is forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
 the budgets are capped at the defaults. `doctor`, `run` and `fleet start` print a `WARN` naming each key
-that was ignored. To move a key, copy the whole `.claude/flow.yaml` to the outside path and edit it there. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection that cannot set questions.consensus or comments.trust_org_members. Agents can never
+that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, then delete every key you do not want to grant: everything in the outside file takes effect, including the ignored keys listed here and the command keys. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection that cannot set questions.consensus or comments.trust_org_members. Agents can never
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
 written; that gap is open (#729).
 

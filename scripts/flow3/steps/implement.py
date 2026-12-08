@@ -158,7 +158,8 @@ class _Stage:
         self.plan: Dict[str, Any] = ctx.flow.data("plan").get("plan") or {}
         d = ctx.flow.data(STAGE)
         for key, default in (("done_units", []), ("test_edits", []), ("judgements", []), ("rounds", 0),
-                             ("units", {}), ("pending", {}), ("pending_edits", [])):
+                             ("units", {}), ("pending", {}), ("pending_edits", []), ("handed_to_human", []),
+                             ("journaled_drops", [])):
             d.setdefault(key, default)
         d.setdefault("phase", "start")
         d.setdefault("start_head", gitops.head_sha(self.wt))
@@ -170,40 +171,90 @@ class _Stage:
         self.d = d
         self.spec_files: List[str] = [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
         self._red_spec_files: Optional[List[str]] = None
-        # A protected path is never a unit's to change, and never an "existing test edit": the spec
-        # tests there are already written. Without this a plan that lists one sends a worker a unit
-        # that contradicts its own protected list.
-        # Every dropped path is journaled and named as a change the human must make by hand. A unit left
-        # with no files stops the flow: an empty allow-list means "any file except protected" to heal, so
-        # running it would give the worker the whole repo.
+        # A protected path is never a unit's to change, and never an "existing test edit". Two kinds are
+        # dropped, and they are told apart:
+        # - a spec test the spec_tests stage has already written (in flow['protected']). Its work is done, so
+        #   a unit left with only these is marked done, not run and not stopped.
+        # - any other protected path (the driver config, the principles file, the repo's protected_paths).
+        #   A unit left with no files stops the flow once, and the human makes the change by hand.
+        # A unit left with no files is never run: an empty allow-list means "any file except protected" to
+        # heal, so running it would give the worker the whole repo.
         guarded = work.protected_paths(ctx)
+        fixed = repoconfig.always_protected(ctx.cfg) + list(ctx.cfg.protected_paths)
+        spec_paths = set(self.spec_files) | set(str(p) for p in ctx.flow.get("protected") or [])
+        spec_guard = [p for p in guarded if p in spec_paths and not gitops.match_any(p, fixed)]
+        human_guard = [p for p in guarded if p not in spec_guard]
+        handled = set(str(x) for x in d["handed_to_human"])
         for unit in self.plan.get("units") or []:
             if not isinstance(unit, dict):
                 continue
+            uid = str(unit.get("id"))
             files = [str(f) for f in unit.get("files") or []]
-            dropped = [f for f in files if gitops.match_any(f, guarded)]
+            dropped = [f for f in files if repoconfig.is_always_protected(f, ctx.cfg) or gitops.match_any(f, guarded)]
+            dropped_human = [f for f in dropped
+                             if repoconfig.is_always_protected(f, ctx.cfg) or gitops.match_any(f, human_guard)]
+            dropped_spec = [f for f in dropped if f not in dropped_human]
             unit["files"] = [f for f in files if f not in dropped]
+            if uid in d["done_units"]:
+                continue  # already done: the filter above is all it needs, no journal and no stop
+            if uid in handled:
+                # The human made the change and resumed: the unit is handled, and the flow goes on.
+                d["done_units"].append(uid)
+                self.save()
+                record.journal(ctx.flow, "Unit %s: handled by the human on resume" % uid)
+                continue
             for f in dropped:
-                record.journal(ctx.flow, "Unit %s: %s is protected, so the agent will not edit it. The human must "
-                                         "make that change by hand, or replan." % (unit.get("id"), f))
-            if dropped and not unit["files"]:
-                names = ", ".join(dropped)
+                key = "%s|%s" % (uid, f)
+                if key in d["journaled_drops"]:
+                    continue
+                d["journaled_drops"].append(key)
+                if f in dropped_human:
+                    record.journal(ctx.flow, "Unit %s: %s is protected, so the agent will not edit it. The human "
+                                             "must make that change by hand, then resume." % (uid, f))
+                else:
+                    record.journal(ctx.flow, "Unit %s: %s is a spec test the spec_tests stage already wrote, so the "
+                                             "agent does not edit it." % (uid, f))
+            if dropped_spec and not dropped_human and not unit["files"]:
+                # Every file left was a spec test, and those are already written: the unit's work is done.
+                d["done_units"].append(uid)
+                self.save()
+                record.journal(ctx.flow, "Unit %s: satisfied by the spec tests the spec_tests stage already wrote "
+                                         "(%s)" % (uid, ", ".join(dropped_spec)))
+                continue
+            if dropped_human and not unit["files"]:
+                # Stop once. The unit is recorded first, so the next entry (after the human's hand edit and
+                # resume) marks it handled instead of stopping again.
+                if uid not in d["handed_to_human"]:
+                    d["handed_to_human"].append(uid)
+                self.save()
+                names = ", ".join(dropped_human)
                 raise FlowStop("implement",
                                "unit %s names only protected file(s) (%s); an agent cannot edit them"
-                               % (unit.get("id"), names),
+                               % (uid, names),
                                tried=["dropped the protected file(s) from the unit"],
-                               evidence="The human must make the change to %s by hand, or replan the ticket "
-                                        "so the unit names a file an agent may change." % names)
+                               evidence="Make the change to %s by hand and commit it, then run `%s resume %d`: "
+                                        "the unit is then marked handled and the flow goes on. Or abandon the "
+                                        "flow and run the ticket again, so it is replanned."
+                                        % (names, repoconfig.DRIVER, ctx.issue))
         edits = []
         for e in self.plan.get("existing_test_edits") or []:
             if not isinstance(e, dict):
                 continue
-            if gitops.match_any(str(e.get("file")), guarded):
-                record.journal(ctx.flow, "Existing-test edit to %s is protected, so the agent will not make it. "
-                                         "The human must make that change by hand, or replan." % e.get("file"))
+            name = str(e.get("file"))
+            if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_any(name, guarded):
+                key = "edit|%s" % name
+                if key not in d["journaled_drops"]:
+                    d["journaled_drops"].append(key)
+                    if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_any(name, human_guard):
+                        record.journal(ctx.flow, "Existing-test edit to %s is protected, so the agent will not make it. "
+                                                 "The human must make that change by hand, then resume." % name)
+                    else:
+                        record.journal(ctx.flow, "Existing-test edit to %s is a spec test the spec_tests stage already "
+                                                 "wrote, so the agent does not make it." % name)
                 continue
             edits.append(e)
         self.plan["existing_test_edits"] = edits
+        self.save()
 
     def save(self) -> None:
         self.ctx.flow.set_data(STAGE, self.d)
@@ -327,7 +378,10 @@ class _Stage:
         order = ordered_units(self.plan)
         if not order:
             raise FlowStop("implement", "the plan has no units to implement")
-        last = str(order[-1]["id"])
+        # The final unit is the last one still to run: a unit already done (or satisfied by spec tests) must not
+        # take the final check away from the unit that actually lands last.
+        pending = [str(u["id"]) for u in order if str(u["id"]) not in self.d["done_units"]]
+        last = pending[-1] if pending else ""
         for unit in order:
             uid = str(unit["id"])
             if uid in self.d["done_units"]:

@@ -565,6 +565,79 @@ h.test_result("no implementer call is made for that unit, so no write call with 
 h.test_result("the dropped protected file is journaled for the human",
               "docs/principles.md" in journal(b) and "by hand" in journal(b), journal(b))
 
+# Stop, then the human makes the change by hand and resumes: the unit is handled and the flow goes on.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["docs/principles.md"]
+b = mkbox("i-protresume", pl)
+stop = expect_stop(lambda: implement._Stage(b.ctx), "implement")
+h.test_result("a protected-only unit stops, and the evidence names the resume remedy and the file",
+              stop is not None and "resume" in str(stop.evidence) and "docs/principles.md" in str(stop.evidence),
+              str(stop and stop.evidence))
+h.test_result("the stop is recorded on the unit before it is raised",
+              b.flow.data("implement").get("handed_to_human") == ["u1"], str(b.flow.data("implement")))
+second: Optional[FlowStop] = None
+try:
+    implement._Stage(b.ctx)
+except FlowStop as exc:
+    second = exc
+h.test_result("resume after the hand edit does not stop again: the unit is done and journaled as handled",
+              second is None and b.flow.data("implement").get("done_units") == ["u1"]
+              and "Unit u1: handled by the human on resume" in journal(b), str(second and second.reason))
+n = len(b.launches())
+res = implement.run(b.ctx)
+h.test_result("the flow continues past the handled unit with no implementer call for it",
+              labels(b) == [] and len(b.launches()) == n, str(labels(b)))
+
+# A unit left with only spec tests (already written) is done, with no stop and no empty-allow-list run.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["tests/test_a.py"]
+b = mkbox("i-speconly", pl)
+raised: Optional[FlowStop] = None
+try:
+    implement._Stage(b.ctx)
+except FlowStop as exc:
+    raised = exc
+h.test_result("a unit whose only file is a written spec test is marked done with no FlowStop",
+              raised is None and b.flow.data("implement").get("done_units") == ["u1"]
+              and "satisfied by the spec tests" in journal(b), str(raised and raised.reason))
+h.test_result("the spec-only unit's spec test is not told to a human to edit by hand",
+              "by hand" not in journal(b), journal(b))
+
+# A unit already in done_units is filtered without a journal line or a stop.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["docs/principles.md"]
+b = mkbox("i-protdone", pl)
+b.flow.set_data("implement", {"done_units": ["u1"]})
+raised = None
+try:
+    implement._Stage(b.ctx)
+except FlowStop as exc:
+    raised = exc
+h.test_result("a unit already done is not stopped or journaled again for its protected file",
+              raised is None and "docs/principles.md" not in journal(b), str(raised and raised.reason))
+
+# Each dropped (unit, file) pair is journaled once across re-entries.
+pl = mkplan(two=True)
+pl["units"][0]["files"] = ["src/b.py", "docs/principles.md"]
+b = mkbox("i-jdedupe", pl)
+implement._Stage(b.ctx)
+implement._Stage(b.ctx)
+h.test_result("a dropped unit file is journaled once across re-entries",
+              journal(b).count("Unit u2: docs/principles.md is protected") == 1, journal(b))
+
+b = mkbox("i-editjournal", mkplan(two=False, edits=[{"file": "tests/test_a.py", "why": "rename helper"}]))
+implement._Stage(b.ctx)
+h.test_result("an existing-test edit to a written spec test is journaled as already written, not as a hand edit",
+              "already wrote" in journal(b) and "by hand" not in journal(b), journal(b))
+
+# A mixed-case name of the driver config is still always protected: no unit runs with it.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = [".Claude/flow.yaml"]
+b = mkbox("i-casecfg", pl)
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("a unit naming .Claude/flow.yaml stops and no agent is run for it",
+              stop is not None and ".Claude/flow.yaml" in stop.reason and labels(b) == [], str(stop and stop.reason))
+
 
 def tree(b: Box) -> str:
     return sh(["git", "rev-parse", "HEAD^{tree}"], b.clone)

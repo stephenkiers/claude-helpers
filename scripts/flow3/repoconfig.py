@@ -437,13 +437,20 @@ def always_protected(cfg: RepoConfig) -> List[str]:
     """
     raw = cfg.principles
     normal = posixpath.normpath(raw.replace("\\", "/"))
-    if normal.startswith("./"):
-        normal = normal[2:]
     out: List[str] = []
     for path in (CONFIG_RELPATH, raw, normal):
         if path not in out:
             out.append(path)
     return out
+
+
+def is_always_protected(path: str, cfg: RepoConfig) -> bool:
+    """
+    True when `path` matches an always-protected path, ignoring case. The user's platform (macOS) is
+    case-insensitive by default, so `.Claude/flow.yaml` names the same file as `.claude/flow.yaml`.
+    """
+    folded = [p.casefold() for p in always_protected(cfg)]
+    return gitops.match_any(path.casefold(), folded)
 
 
 def config_file(repo_root: Path) -> Path:
@@ -504,8 +511,9 @@ def ignored_lines(cfg: RepoConfig, repo_root: Path) -> List[str]:
         return []
     outside = external_config_file(repo_root)
     lines = ["WARN in-repo config: %d trust-widening key(s) ignored; the config in force is the in-repo %s, "
-             "which cannot widen trust; to use them, copy the whole %s to %s and edit it there (that file "
-             "replaces the in-repo one entirely)" % (len(cfg.ignored), CONFIG_RELPATH, CONFIG_RELPATH, outside)]
+             "which cannot widen trust; to use them, copy it to %s, then delete every key you do not want to "
+             "grant: everything in the outside file takes effect, including the ignored keys listed here and the "
+             "command keys." % (len(cfg.ignored), CONFIG_RELPATH, outside)]
     for key, value in cfg.ignored:
         lines.append("WARN ignored %s: %s; put it in %s to use it" % (key, value, outside))
     return lines

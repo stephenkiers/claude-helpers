@@ -211,6 +211,36 @@ h.test_result("a plan naming .claude/flow.yaml as a test file does not author it
               res.kind == "done" and b.read(".claude/flow.yaml") == config_before
               and ".claude/flow.yaml" not in (b.flow.data("spec_tests").get("files") or []),
               str(b.flow.data("spec_tests")))
+h.test_result("the behaviour aimed at the protected file is recorded as left untested",
+              any(u.get("question_id") == "t2" and ".claude/flow.yaml" in str(u.get("text"))
+                  for u in b.flow.data("spec_tests").get("untested") or []), str(b.flow.data("spec_tests")))
+
+# A protected test file named in a different case is still protected (macOS is case-insensitive).
+cased = copy.deepcopy(PLAN)
+cased["test_spec"].append({"id": "t3", "behaviour": "the driver config, cased", "test_file": ".Claude/flow.yaml"})
+b = Box("s-case", plan=cased)
+config_before = b.read(".claude/flow.yaml")
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+res = spec_tests.run(b.ctx)
+h.test_result("a plan naming .Claude/flow.yaml as a test file does not author it or touch the config",
+              res.kind == "done" and b.read(".claude/flow.yaml") == config_before
+              and b.flow.data("spec_tests").get("files") == ["tests/test_a.py"]
+              and any(u.get("question_id") == "t3" for u in b.flow.data("spec_tests").get("untested") or []),
+              str(b.flow.data("spec_tests")))
+
+# A plan whose only test_spec row names a protected file: no author, a stop that names the file.
+only = copy.deepcopy(PLAN)
+only["test_spec"] = [{"id": "t2", "behaviour": "the driver config", "test_file": ".claude/flow.yaml"}]
+b = Box("s-only-protected", plan=only)
+b.script([])
+stop = None
+try:
+    spec_tests.run(b.ctx)
+except FlowStop as exc:
+    stop = exc
+h.test_result("a plan whose only test file is protected stops, naming that file, with no author call",
+              stop is not None and stop.cls == "implement" and ".claude/flow.yaml" in stop.reason
+              and "no spec test file" not in stop.reason and b.launches() == [], str(stop and stop.reason))
 
 # -- untestable --------------------------------------------------------------------------------
 untestable = copy.deepcopy(PLAN)

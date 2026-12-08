@@ -88,6 +88,13 @@ If this session restarts: read this file first, then continue from the first uni
     edited without the edit judge. Implement drops protected paths from unit file lists and from
     `existing_test_edits`. Found by the first real run: the plan put new tests in the existing test
     file and the implementer was told both to edit it and never to edit it.
+    Amendment (#709): the protected paths dropped from a unit are split. A spec test already written by the
+    spec_tests stage is not the human's to change: a unit left with only such files is marked done and
+    journaled "satisfied by the spec tests", with no stop. A unit left with no files after dropping the
+    driver config, the principles file or a repo protected path (matched ignoring case) stops once, and
+    the stop records the unit in `handed_to_human`. The human makes the change by hand and runs `resume`;
+    the next entry marks the unit handled and the flow goes on. Units already in `done_units` are only
+    filtered. Each dropped (unit, file) pair is journaled once.
 24. **A finding in a protected file is left open, not sent to a fixer.** The fix stage strips protected
     paths from each finding's files; a finding with nothing left is recorded as blocked and shown open
     at the merge gate. Found by a real fleet run: the fix unit listed a spec test as both allowed and
