@@ -26,7 +26,7 @@ import json, os, sys, time
 from pathlib import Path
 sys.path.insert(0, {root!r})
 sys.path.insert(0, {tests!r})
-out = Path(__file__).resolve().parent
+out = Path(__file__).resolve().parent.parent
 with open(str(out / "started"), "a") as f:
     f.write("%d\\n" % os.getpid())
 
@@ -60,7 +60,8 @@ class Case:
         self.tmpdir = self.dir / "tmp"
         self.sentinel.mkdir()
         self.tmpdir.mkdir()
-        self.probe = self.dir / "test_probe.py"
+        (self.dir / "tests").mkdir()
+        self.probe = self.dir / "tests" / "test_probe.py"
         self.probe.write_text(PROBE.format(root=str(ROOT), tests=str(ROOT / "tests")))
         self.env = {k: v for k, v in os.environ.items()
                     if k != "CLAUDE_TESTS_ISOLATED" and not k.startswith("CLAUDE_CHECK_")}
