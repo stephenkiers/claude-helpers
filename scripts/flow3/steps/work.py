@@ -133,7 +133,7 @@ def allowed_with_released(ctx: Ctx, allowed: Sequence[str], role: Optional[str] 
     cfg_protected = list(ctx.cfg.protected_paths)
 
     def never_released(path: str) -> bool:
-        return repoconfig.is_always_protected(path, ctx.cfg) or gitops.match_any(path, cfg_protected)
+        return repoconfig.is_always_protected(path, ctx.cfg) or gitops.match_protected(path, cfg_protected)
 
     # Include fix-stage released files unconditionally
     progress = ctx.flow.data("fix_progress")
@@ -235,7 +235,7 @@ def blocked_files(what: str, check_text: str, spec_files: Sequence[str], cfg_pro
     text = "%s\n%s" % (what or "", check_text or "")
     out: List[str] = []
     for path in files:
-        if path in out or gitops.match_any(path, cfg_protected):
+        if path in out or gitops.match_protected(path, cfg_protected):
             continue
         base = PurePosixPath(path).name
         names = [path]
@@ -303,7 +303,7 @@ def release_refusal(ctx: Ctx, paths: Sequence[str], recorded: Sequence[str]) -> 
         if (not path or path.startswith("/") or PurePosixPath(path).is_absolute()
                 or ".." in PurePosixPath(path).parts or "\0" in path or "\n" in path):
             return "resume refused: %s is not a relative path in the worktree" % raw
-        if gitops.match_any(path, ctx.cfg.protected_paths):
+        if gitops.match_protected(path, ctx.cfg.protected_paths):
             return "resume refused: %s is protected by flow.yaml and is never released" % path
         if path not in spec:
             return "resume refused: %s is not one of this flow's spec test files" % path

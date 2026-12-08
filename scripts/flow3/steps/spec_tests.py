@@ -274,9 +274,11 @@ def run(ctx: Ctx) -> StageResult:
         if protected:
             raise FlowStop("implement", "every spec test file the plan names is protected (%s), so no spec test can be "
                            "written" % ", ".join(protected), tried=["no test author call"],
-                           evidence="Abandon this flow (`%s abandon %d`) and run the ticket again so it is replanned, "
-                                    "with a note that the spec test must go in a file an agent may write."
-                                    % (repoconfig.DRIVER, ctx.issue))
+                           evidence="No author is given a protected file, so this flow cannot write its spec tests. Run "
+                                    "`%s abandon %d`, then `%s run %d` to replan the ticket; the plan must name a spec "
+                                    "test file that no protected path covers. The protected files are not handed to the "
+                                    "author, so write those behaviours' tests by hand only if you want them."
+                                    % (repoconfig.DRIVER, ctx.issue, repoconfig.DRIVER, ctx.issue))
         raise FlowStop("implement", "the plan names no spec test file", tried=["no test author call"])
 
     # Before a test is written: every spec test file must have a command that can run it. No model call.

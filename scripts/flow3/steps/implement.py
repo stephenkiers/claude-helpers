@@ -55,7 +55,7 @@ def matches_protected(path: str, patterns: List[str]) -> bool:
     gitops.match_any, ignoring case: a protected path (the repo's protected_paths, the principles file, the
     driver config) is protected whatever case the plan or the repo used. PROGRESS.md asks for this.
     """
-    return gitops.match_any(path.casefold(), [p.casefold() for p in patterns if p])
+    return gitops.match_protected(path, patterns)
 
 
 def is_protected(path: str, ctx: Ctx) -> bool:
@@ -428,8 +428,9 @@ class _Stage:
         if run is not None and not run.ok:
             names = self._failing_specs(run)
             raise FlowStop("check", "the spec tests (%s) are red, and no unit is left to run, so no agent is sent to "
-                           "change them and no unit's files can limit a fixer. Fix the code or the test by hand on the "
-                           "branch, then resume." % ", ".join(names),
+                           "change them and no unit's files can limit a fixer. Fix the code or the test by hand in the "
+                           "worktree %s, commit it there, then run `%s resume %d`."
+                           % (", ".join(names), self.wt, repoconfig.DRIVER, self.ctx.issue),
                            evidence=run.output_path or None,
                            tried=["the spec tests on their own, with no judge and no fixer"])
 
@@ -884,10 +885,9 @@ class _Stage:
                 raise blocked
         else:
             # No file is left that an agent may change. An empty allow-list would mean "any file except protected"
-            # to heal, so no fixer runs: a red check stops the flow with its output.
-            run, blocked = work.check_unit_or_blocked(ctx, [], raise_on_fail=False, use_fixer=False)
-            if blocked is not None:
-                raise blocked
+            # to heal, so no fixer is built here: the check runs with fixer=None, and a red check stops the flow
+            # with its output.
+            run = heal.check(ctx, "fast", fixer=None, raise_on_fail=False)
             if not run.ok:
                 output = work.cap(run.trimmed or work.read_text(run.output_path or ""), 1500)
                 raise FlowStop("check", "no file is left that an agent may change, and the fast check is red, so no "
