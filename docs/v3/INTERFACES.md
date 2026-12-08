@@ -110,6 +110,7 @@ Pure: no I/O, no clock. `resume_command` is only copied into a `StopInfo`. Trans
 | waiting_human at S | `answered` | S, running | run_stage S |
 | running at S | `stage_failed` | S, stopped, `stop` set | stop |
 | stopped at S | `resume` | S, running, `stop` cleared | run_stage S |
+| stopped/merge_gate/running at merge or merge_gate | `resume` with `commit` (or HEAD moved past ship) | ship, running | run_stage ship |
 | waiting_human | `resume` | unchanged | park |
 | merge_gate | `resume` | unchanged | merge_gate |
 | done | any | unchanged | finish |
@@ -132,7 +133,7 @@ class ResumeRefused(Exception)                  # message is the refusal text; n
 `StopInfo` (types.py) gains defaulted fields after its existing ones: `blocked` (dict or None: `needs`, `what`,
 `said`, `files`, and `log` or `log_tail`), `worktree` (str), `head` (str), `tree` (str, the `worktree_fingerprint`,
 not a git tree id) and `released` (tuple of paths released for the attempt that produced the stop). `Event`
-gains `blocked` (set on `stage_failed`), `release` (bool) and `release_paths` (tuple). Old stop.json and state.json
+gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
 files load with these defaults.
 
 `resume_refusal` refuses, on a stopped flow, `--release` unless the stop is `other_file` at `implement` and the
@@ -141,9 +142,9 @@ current values is refused. A stop with empty `head`/`tree` resumes with a notice
 `head` and `tree` on the stop before `write_stop`. Release is set with `work.set_released(flow, paths, owner="resume")`
 and cleared when that attempt ends. A leftover `resume`-owned release is swept at the start of the next `run_flow`.
 
-`cli.py` `resume <repo> <issue> [--release] [--path=P]...` (`--path` needs `--release`) runs `resume_refusal` before
+`cli.py` `resume <repo> <issue> [--release] [--path=P]... [--commit]` (`--path` needs `--release`) runs `resume_refusal` before
 the kick and before any detached driver starts. A refusal prints to stderr and exits 1. The detached `drive`
-subcommand forwards both flags, and the engine re-checks under the lock. Tower runs `resume --release --detach`
+subcommand forwards `--release`, `--path` and `--commit`, and the engine re-checks under the lock. Tower runs `resume --release --detach`
 through `flow3cli.Gateway.release_resume`, which never passes `--path`. Tower's **Commit, release and resume**
 runs `resume --commit --release --detach` through `flow3cli.Gateway.commit_release_resume` (kind
 `commit_release_resume`), offered only where a release is offered.
