@@ -736,7 +736,7 @@ class _Stage:
         d = self.d
         unit, key = _test_fix_key(row)
         base = d.get("test_fix_base")
-        if not _same_fix(base, unit, key):
+        if base is None or not _same_fix(base, unit, key):
             return []
         d.pop("test_fix_base", None)
         self.save()
