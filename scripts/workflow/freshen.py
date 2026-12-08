@@ -211,6 +211,15 @@ def _stash_snapshot(worktree: Path) -> Dict[str, str]:
     return snap
 
 
+def _stash_ref_for(worktree: Path, sha: str) -> str:
+    """The stash@{n} name of the entry with this commit sha, or the sha itself if it is not listed."""
+    out = git.run_git_command(["stash", "list", "--format=%H"], cwd=Path(worktree))
+    for index, line in enumerate(out.splitlines()):
+        if line.strip() == sha:
+            return f"stash@{{{index}}}"
+    return sha
+
+
 def _new_autostash_entries(worktree: Path, before: Dict[str, str]) -> List[str]:
     """Commit shas of autostash entries that were not in the snapshot taken before the rebase."""
     after = _stash_snapshot(worktree)
@@ -441,9 +450,10 @@ def _freshen(
 
         if unmerged or new_autostash:
             if new_autostash:
+                ref = _stash_ref_for(worktree, new_autostash[0])
                 reason = (
                     "autostash did not re-apply cleanly; your changes are in autostash "
-                    f"stash commit {new_autostash[0]}"
+                    f"entry {ref} (commit {new_autostash[0]})"
                 )
             else:
                 reason = "autostash did not re-apply cleanly; no stash entry was found"
