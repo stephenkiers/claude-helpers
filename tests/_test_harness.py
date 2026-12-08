@@ -1,6 +1,9 @@
 """Shared harness for this repo's invariant test scripts (no pytest dependency)."""
 
 import os
+import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -8,6 +11,49 @@ from pathlib import Path
 from typing import NoReturn, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def needs_isolation() -> bool:
+    """True when a tests/test_*.py file is started directly and is not already isolated."""
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not main_file:
+        return False
+    path = Path(main_file).resolve()
+    is_suite = path.parent.name == "tests" and re.fullmatch(r"test_.*\.py", path.name) is not None
+    return is_suite and os.environ.get("CLAUDE_TESTS_ISOLATED") != "1"
+
+
+def run_isolated(argv: list[str]) -> int:
+    """Re-run the test file in argv[0] as a child under run_all.suite_env(tmp); return its exit code."""
+    from run_all import suite_env  # tests/ is on sys.path when a suite is run directly
+
+    main_file = str(Path(argv[0]).resolve())
+    tmp = Path(tempfile.mkdtemp(prefix="claude-test-iso-"))
+    try:
+        env = suite_env(tmp)
+        child = subprocess.Popen([sys.executable, main_file, *argv[1:]], env=env)
+
+        def forward(signum, _frame):
+            try:
+                child.send_signal(signum)
+            except OSError:
+                pass
+
+        previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            code = child.wait()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        if code < 0:
+            return 128 - code
+        return code
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if needs_isolation():
+    sys.exit(run_isolated(sys.argv))
 
 SCRIPT = REPO_ROOT / "scripts" / "run-metrics.py"
 
