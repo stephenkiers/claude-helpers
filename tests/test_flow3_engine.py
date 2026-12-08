@@ -195,15 +195,17 @@ def _ship_here(c: Any) -> StageResult:
 
 
 def _hold_line(f: FlowDir) -> None:
-    """What mergegate does once it holds the merge line: the engine records the merge head only after this."""
-    f.set_data("merge_run", {**(f.data("merge_run") or {}), "held": True})
+    """What mergegate does once the stage has judged its tree: it records the commit it pushed as `judged` in the
+    merge run. The engine records the merge head only when that commit is still the branch's HEAD."""
+    head = _git(Path(str(f.get("worktree"))), "rev-parse", "HEAD")
+    f.set_data("merge_run", {**(f.data("merge_run") or {}), "judged": head})
 
 
 def _base_sync_then_stop(c: Any) -> StageResult:
-    """The merge stage syncs base (a commit it makes itself), then stops."""
+    """The merge stage syncs base (a commit it makes itself), judges and pushes it, then stops."""
     f = _flow_of(c)
-    _hold_line(f)
     _commit(Path(str(f.get("worktree"))), "base merged")
+    _hold_line(f)
     raise FlowStop("merge-contended", "another merge held the merge line", tried=["waited"])
 
 
@@ -211,9 +213,9 @@ def _merged_unconfirmed(c: Any) -> StageResult:
     """The base sync and a fix commit the merge stage made, then `_confirm_merged` stops: the PR is merged."""
     f = _flow_of(c)
     wt = Path(str(f.get("worktree")))
-    _hold_line(f)
     _commit(wt, "base merged")
     _commit(wt, "fix before confirm")
+    _hold_line(f)
     raise FlowStop("merge", "the provider does not report PR #5 as merged; it said open")
 
 
