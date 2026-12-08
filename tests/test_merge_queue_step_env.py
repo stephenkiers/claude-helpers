@@ -16,7 +16,6 @@ from workflow.merge_queue import (
     run_step,
     _scratch_step_env,
     _verify_base_in_scratch,
-    gate_setup_env,
     _phase_run_gate_and_assertions,
     MergeQueueConfig,
     Step,
