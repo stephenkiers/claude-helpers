@@ -4,16 +4,18 @@
 
 All six branches are built and committed locally. Nothing was pushed, and no pull request or issue was touched.
 
-**Before publishing, you need to rebase the stack.** `origin/main` gained three commits during the build (#801, #808, #811), and a trial merge conflicts in `docs/tower/USING.md`, `scripts/flow3/cli.py`, `scripts/tower/flow3cli.py` and `tests/run_all.py`. All check results below are from the old base.
+The stack is rebased onto `main` at `d7d63401` (a local copy; a fetch was not possible). Conflicts in `docs/tower/USING.md`, `scripts/flow3/cli.py`, `scripts/tower/flow3cli.py` and `tests/run_all.py` were resolved by keeping both sides. One related fix went into #786: `drive --detach` now passes on the `--commit` option that #811 added.
+
+After the rebase, `check-minimum` passed on #783, #784, #637 and #785. #786 failed the six environmental suites below plus `test_tower_server_extra`, a socket timing race in the test (passed three times alone, and in the full run on top). `just check` on top fails only the six environmental suites (6 of 457). `npm run check` passed on every branch (332 tests on top). The check table further down is from before the rebase.
 
 | Branch | Commit | Status | Why |
 |---|---|---|---|
-| `feature/783-tower-requires` | `d4aa57bd` | Ready to review | All Acceptance lines met |
-| `feature/784-tower-pull-in-requirements` | `3a29ebbc` | Ready to review | All met; the GitHub "blocked by" call has not run against real GitHub |
-| `feature/637-tower-epic-tickets` | `6b5b80fc` | Ready to review | All met; the sub-issue and close-issue calls have not run against real GitHub |
-| `feature/785-tower-requires-ui` | `e0da9bbb` | Ready to review | All met |
-| `feature/786-tower-fleet-parity` | `9eda1bad` | **Needs you** | All met, but decide whether the open "must ask" leak (below) is acceptable |
-| `feature/787-remove-flow3-fleet` | `9ae16c82` | **Blocked from merging** | Must not merge before #608, whose regression tests include the flow3 fleet suite. `just check` is also not green in the sandbox |
+| `feature/783-tower-requires` | `b1623c24` | Ready to review | All Acceptance lines met |
+| `feature/784-tower-pull-in-requirements` | `ef7d03b3` | Ready to review | All met; the GitHub "blocked by" call has not run against real GitHub |
+| `feature/637-tower-epic-tickets` | `a45beb64` | Ready to review | All met; the sub-issue and close-issue calls have not run against real GitHub |
+| `feature/785-tower-requires-ui` | `b094df62` | Ready to review | All met |
+| `feature/786-tower-fleet-parity` | `2ab24407` | **Needs you** | All met, but decide whether the open "must ask" leak (below) is acceptable |
+| `feature/787-remove-flow3-fleet` | `02e85973` | **Blocked from merging** | Must not merge before #608, whose regression tests include the flow3 fleet suite. `just check` is also not green in the sandbox |
 
 This report is one further commit on top of `feature/787-remove-flow3-fleet`.
 
@@ -121,7 +123,7 @@ The adversary pass fixed seven bugs, including stops that stayed hidden after a 
 
 Still open:
 
-- **A "must ask" question can still be answered automatically in `apply` mode.** This predates #786 (`scripts/flow3/questions.py`), which I left narrow because other branches change it. Consider a follow-up issue.
+- **A "must ask" question can still be answered automatically in `apply` mode.** This affects only repos that set `questions.epic_answers: apply` (the default is `suggest`). It predates #786 (`scripts/flow3/questions.py`), which I left narrow because other branches change it. Consider a follow-up issue.
 - A ticket moved to another epic may not be checked against all its rulings, and overruling after a move does not supersede the old ruling.
 - A corrupt `heals.json` resets retry counts.
 - A failing answer send is retried every tick without limit (it stays visible), and "answered but not resumed" may false-alarm.
@@ -142,13 +144,7 @@ Decisions: no config key was fleet-only; historical mentions in `docs/v3/REPORT.
 
 ## Publishing the stack
 
-Not run. First rebase from the top branch, resolving the four conflicts, then check:
-
-```bash
-git switch feature/787-remove-flow3-fleet
-git rebase --update-refs origin/main
-just check
-```
+Not run. Run `just check` outside the sandbox first, and rebase again if `main` has moved (`git rebase --update-refs origin/main` from the top branch).
 
 Then push and open the pull requests, bottom to top:
 
