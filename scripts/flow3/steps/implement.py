@@ -727,6 +727,7 @@ class _Stage:
         verdict = "keeps_or_tightens" if (not row["edit_weakens"] and row["verdict"] == "test_wrong") else "weakens"
         for f in changed:
             self.d["test_edits"].append({"file": f, "verdict": verdict, "reason": row["reason"], "applied": True})
+        self.save()
 
     def _abandon_test_fix(self, row: Dict[str, Any]) -> List[str]:
         """
