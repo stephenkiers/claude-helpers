@@ -1339,7 +1339,8 @@ def _protected_named(ctx: Ctx, q: Dict[str, Any]) -> List[str]:
             parts += [str(opt.get("label") or ""), str(opt.get("consequence") or "")]
     named: List[str] = []
     for token in _PATH_TOKEN.findall(" ".join(parts)):
-        token = token.strip(".,;:")
+        # Trailing punctuation only on the right: a leading dot is part of a path such as .claude/flow.yaml.
+        token = token.rstrip(".,;:").lstrip(",;:")
         if ("/" in token or "." in token) and token not in named and gitops.match_any(token, protected):
             named.append(token)
     return named

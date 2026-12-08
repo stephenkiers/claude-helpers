@@ -53,7 +53,12 @@ def _test_files(ctx: Ctx, plan: Dict[str, Any]) -> List[str]:
     files: List[str] = []
     always = repoconfig.always_protected(ctx.cfg)
     for item in plan.get("test_spec") or []:
-        path = _target(ctx, str(item.get("test_file") or "") if isinstance(item, dict) else "")
+        named = str(item.get("test_file") or "") if isinstance(item, dict) else ""
+        # Check the name the plan gave before _target moves it: .claude/flow.yaml exists in the base, so
+        # _target would hand the author .claude/flow_spec.yaml, which no protected pattern matches.
+        if named and gitops.match_any(named, always):
+            continue
+        path = _target(ctx, named)
         if path and gitops.match_any(path, always):
             continue
         if path and path not in files:

@@ -89,9 +89,10 @@ def p1_principles_forms_are_normalised_for_protection():
 
 def p2_work_protects_normalised_principles():
     for raw in ("./docs/p.md", "docs//p.md"):
-        repo = make_repo("p2" + str(abs(hash(raw))), in_repo=BASE + "principles: %s\n" % raw)
+        name = "p2" + str(abs(hash(raw)))
+        repo = make_repo(name, in_repo=BASE + "principles: %s\n" % raw)
         cfg = repoconfig.load(repo)
-        flow = FlowDir.create("p2", 1, "Ticket p2", repo)
+        flow = FlowDir.create(name, 1, "Ticket p2", repo)
         paths = work.protected_paths(Ctx(flow=flow, cfg=cfg, repo_root=repo, provider=None))
         h.test_result("P2 work.protected_paths covers principles %s" % raw,
                       paths[:2] == [".claude/flow.yaml", raw] and "docs/p.md" in paths, str(paths))
