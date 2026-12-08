@@ -225,18 +225,96 @@ export function ReleaseResumeButton(props: {
   );
 }
 
-/** The recovery actions of one stop: the blocked-fixer pair, or the plain Resume. */
+/** The "should I commit this?" question: the uncommitted files and the one action that commits them. */
+export function CommitResume(props: {
+  repo: string;
+  issue: number;
+  files: string[];
+  /** Dirty files that are protected (spec tests, protected paths): marked, never blocked. */
+  protectedFiles?: string[] | null;
+  /** Spec files released for one attempt when the stop qualifies for release; absent otherwise. */
+  releaseFiles?: string[] | null;
+  disabled?: boolean;
+}) {
+  const { repo, issue, files, protectedFiles, releaseFiles, disabled } = props;
+  const refresh = useRefreshAfter(repo);
+  const cmd = useCommand(repo, { onSettled: refresh });
+  const protectedSet = new Set(protectedFiles ?? []);
+  return (
+    <div className="space-y-1">
+      <p className="text-sm text-amber-800">
+        The worktree has uncommitted changes. Commit them?
+      </p>
+      <ul className="list-disc pl-5 text-xs" data-testid="stop-dirty-files">
+        {files.map((f) => (
+          <li key={f}>
+            <code>{protectedSet.has(f) ? `${f} (protected)` : f}</code>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="rounded border border-amber-600 px-3 py-1 text-amber-800 disabled:opacity-50"
+        disabled={disabled || cmd.busy || cmd.sent}
+        onClick={() => cmd.send({ kind: "commit_resume", payload: { issue } })}
+      >
+        Commit and resume
+      </button>
+      {releaseFiles && releaseFiles.length > 0 ? (
+        <div className="space-y-1">
+          <button
+            type="button"
+            className="rounded border border-amber-600 px-3 py-1 text-amber-800 disabled:opacity-50"
+            disabled={disabled || cmd.busy || cmd.sent}
+            onClick={() =>
+              cmd.send({ kind: "commit_release_resume", payload: { issue } })
+            }
+          >
+            Commit, release and resume
+          </button>
+          <p
+            className="text-xs text-slate-600"
+            data-testid="stop-release-files"
+          >
+            Releases for one attempt: {releaseFiles.join(", ")}
+          </p>
+        </div>
+      ) : null}
+      <CommandState phase={cmd.phase} error={cmd.error} />
+    </div>
+  );
+}
+
+/** The recovery actions of one stop: commit first when dirty, else the blocked-fixer pair or Resume. */
 export function StopActions(props: {
   repo: string;
   issue: number;
+  stage: string | null | undefined;
   blocked?: StopBlocked | null;
+  dirty?: string[] | null;
+  dirtyProtected?: string[] | null;
   disabled?: boolean;
 }) {
-  const { repo, issue, blocked, disabled } = props;
+  const { repo, issue, stage, blocked, dirty, dirtyProtected, disabled } =
+    props;
+  // The server accepts a release only for the implement stage.
+  const offerRelease =
+    stage === "implement" &&
+    blocked?.needs === "other_file" &&
+    blocked.files.length > 0;
+  if (dirty && dirty.length > 0)
+    return (
+      <CommitResume
+        repo={repo}
+        issue={issue}
+        files={dirty}
+        protectedFiles={dirtyProtected}
+        releaseFiles={offerRelease && blocked ? blocked.files : null}
+        disabled={disabled}
+      />
+    );
   if (!blocked)
     return <ResumeButton repo={repo} issue={issue} disabled={disabled} />;
-  const offerRelease =
-    blocked.needs === "other_file" && blocked.files.length > 0;
   return (
     <div className="space-y-2">
       <FixedItResumeButton repo={repo} issue={issue} disabled={disabled} />

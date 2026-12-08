@@ -581,7 +581,7 @@ _c12 = _repo716("f716-12")
 _fl12 = _start716("f716-12", 12, _c12, _blocked716("cannot edit tests/test_a.py"))
 (_c12 / "tests" / "test_a.py").write_text("a = 2\n")
 _calls12 = []
-_rc12, _err12 = _resume716(["resume", "f716-12", "12"], _c12, _calls12, _done716)
+_rc12, _err12 = _resume716(["resume", "f716-12", "12", "--commit"], _c12, _calls12, _done716)
 h.test_result("716-12 an uncommitted edit to a tracked file lets resume run the stage once",
               _rc12 == 0 and _calls12.count("implement") == 1, "rc=%s err=%r calls=%r" % (_rc12, _err12, _calls12))
 
@@ -758,7 +758,7 @@ h.test_result("716-24 a plain resume of an unchanged other_file stop with no nam
               "rc=%s err=%r calls=%r" % (_rc24b, _err24b, _calls24b))
 (_c24b / "src" / "app.py").write_text("x = 2\n")
 _calls24c = []
-_rc24c, _err24c = _resume716(["resume", "f716-24b", "125"], _c24b, _calls24c, _done716)
+_rc24c, _err24c = _resume716(["resume", "f716-24b", "125", "--commit"], _c24b, _calls24c, _done716)
 h.test_result("716-24 the same stop resumes once the worktree changed",
               _rc24c == 0 and "implement" in _calls24c, "rc=%s err=%r calls=%r" % (_rc24c, _err24c, _calls24c))
 
@@ -950,7 +950,7 @@ _c35 = _repo716("f716-35")
 _fl35 = _start716("f716-35", 37, _c35, _blocked716("cannot edit tests/test_a.py"))
 (_c35 / "tests" / "test_a.py").write_text("a = 2\n")
 _calls35 = []
-_rc35, _err35 = _resume716(["resume", "f716-35", "37"], _c35, _calls35, _done716)
+_rc35, _err35 = _resume716(["resume", "f716-35", "37", "--commit"], _c35, _calls35, _done716)
 h.test_result("716-35 D1: plain resume fires the stage after worktree changes",
               _rc35 == 0 and "implement" in _calls35 and NOTHING716 not in _err35,
               "rc=%s err=%r calls=%r" % (_rc35, _err35, _calls35))

@@ -140,6 +140,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="let the implement fixer edit the spec files it is blocked on, for one attempt")
     p.add_argument("--path", dest="paths", action="append", default=[], metavar="P",
                    help="with --release: a spec file to release (repeatable; default: the blocked files)")
+    p.add_argument("--commit", action="store_true",
+                   help="commit the uncommitted changes in the worktree, then resume. At the merge stage this "
+                        "re-ships the commit, and the merge gate asks again")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
@@ -227,6 +230,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--notes", default="")
     p.add_argument("--release", action="store_true")
     p.add_argument("--path", dest="paths", action="append", default=[])
+    p.add_argument("--commit", action="store_true")
     return parser
 
 
@@ -300,6 +304,8 @@ def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engin
                 extra += ["--decision", event.decision, "--notes", event.notes]
             if event.kind == "resume" and event.release:
                 extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
+            if event.kind == "resume" and event.commit:
+                extra += ["--commit"]
             return _detach(flow, extra)
         return _run(flow, event, stages, build_ctx)
 
@@ -522,7 +528,8 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     if paths and not release:
         raise CliError("--path needs --release")
     flow = _find(args, int(raw))
-    event = Event("resume", release=release, release_paths=paths)
+    event = Event("resume", release=release, release_paths=paths,
+                  commit=bool(getattr(args, "commit", False)))
     # The refusal check runs before the kick: a refused resume must not wake the fleet.
     refusal, notice = engine.resume_refusal(flow, event, build_ctx)
     if refusal is not None:
@@ -897,7 +904,7 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.event == "merge_decision":
         event = Event("merge_decision", decision=args.decision, notes=args.notes)
     elif args.event == "resume":
-        event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths))
+        event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:
         event = Event(args.event)
     with _flow_priority(flow):

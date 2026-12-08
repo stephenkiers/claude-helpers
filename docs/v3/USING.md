@@ -349,6 +349,11 @@ those files for one attempt), `fixed` (you edited them; refused as a stop if not
 A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
 `note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.
 
+The worktree is never left dirty between steps. If it has uncommitted changes (a hand fix, say), `resume` is
+refused and lists the files; `resume <repo> <issue> --commit` commits them and resumes (Tower: **Commit and
+resume**). A dirty tree found before a stage or a writing call, for example after a card is answered, stops
+the flow with the same question. Nothing that was dirty beforehand is reverted.
+
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
 and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.

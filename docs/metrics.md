@@ -105,6 +105,11 @@ Every event emitted by `run-metrics.py` carries these fields:
   a subset of `executed`, `passed`, each a non-negative integer. Set via `--checks-executed`/
   `--checks-passed` on `command-end`/`stage-end`.
 - `token_confidence` (string) — confidence level of token counts (e.g., `"low"`, `"high"`)
+- `swept` (boolean, only ever `true`) — present only on a `stage.end`/`command.end` that `session-end`
+  synthesized for a stage or command that was still open when the session ended (always with
+  `outcome.status = "interrupted"`). Its `elapsed_seconds` runs from the begin to the session end, not
+  to a real end of work, so timing consumers (e.g. the implement benchmark) should exclude events
+  with `swept: true`. Absent on every explicitly ended event; never written as `false`.
 
 ## Hook Wiring
 
@@ -284,11 +289,16 @@ entry belongs to the current session before it's read, cleared, or resolved.
   `--command-id`, else falling back to the reserved `"unknown"` entry) and updates that entry's
   `stage_id`, `stage`, and `stage_began_at`, leaving its `command_id`/`command`/`command_began_at`
   intact.
-- **`stage-end`:** Clears the resolved entry's `stage_id`/`stage`/`stage_began_at` fields back to
-  null (its command may still be in flight; sibling entries are never touched). Reads `stage_id` and
-  `command_id` via the resolution rule below if not explicitly provided, and — only when the
-  resolution is a genuine name match (not a mismatch) — uses `stage_began_at` to compute
-  `elapsed_seconds`.
+- **`stage-end`:** Removes the stage from the entry's `open_stages` map (by stage_id key), or clears
+  legacy single-field format if present (its command may still be in flight; sibling entries are never
+  touched). Open stages are stored in a uuid4-keyed map to support overlapping stages on the same
+  entry without collision; `stage-id` given in `--stage-id` closes that exact stage, while `--stage`
+  without `--stage-id` matches by name and closes the most-recently-begun (LIFO) among name matches,
+  leaving other open stages intact. Reads stage_id/command_id via the resolution rule below if not
+  explicitly provided, and — only when the resolution is a genuine name match (not a mismatch) —
+  uses `stage_began_at` to compute `elapsed_seconds`. Stage names in `/implement-with-haiku`:
+  plan-sizing, round1-join, integration-gate, fanout, round2-apply, round3-followup, round4-closure,
+  judge-sonnet, judge-opus, round4-cleanup, final-check.
 - **`command-end`:** Pops only the resolved entry from the dict (the state file itself survives with
   any sibling entries intact — command lifecycle is complete only for that one entry). Reads
   `command_id` via the resolution rule below if not explicitly provided, and — only on a genuine
@@ -389,9 +399,14 @@ When `CLAUDE_CODE_SESSION_ID` is unset or empty (session_id resolves to `"unknow
 ### Graceful Degradation on Concurrent Lifecycles
 
 Nested and sibling commands within one session are a supported, first-class case: each gets its own
-entry in the `commands` dict, keyed by `command_id`, so they don't clobber each other. Only one stage
-is assumed active *per command entry* at a time, and that narrower assumption is backed by
-Compare-And-Swap (CAS) guards: a `*-end` call whose resolved id no longer matches the target entry's
+entry in the `commands` dict, keyed by `command_id`, so they don't clobber each other. Within one
+command entry, stages are tracked in an `open_stages` map keyed by `stage_id` (each value holds
+`stage`, `stage_began_at` and `_monotonic_ns`), so several stages can be open at once, for example
+concurrent Round 2 and Round 3 stages or fanout. The map is read and written under the existing
+session-state flock. The legacy single fields `stage_id`, `stage` and `stage_began_at` are kept as a
+mirror of the latest-begun open stage, for compatibility. Clearing by `--stage-id` is exact; clearing
+by stage name picks the latest-begun match (LIFO). A name that matches no open stage closes nothing, resolves
+to `unknown`, and leaves `state_mismatch` null. Compare-and-swap (CAS) guards still back this: a `*-end` call whose resolved id no longer matches the target entry's
 recorded id (a concurrent write already changed it) will silently skip its destructive clear/pop
 operation and log a stderr warning. This ensures that a genuinely concurrent write's state survives
 untouched, though the skipped `*-end` call will have emitted an event with resolved (often
