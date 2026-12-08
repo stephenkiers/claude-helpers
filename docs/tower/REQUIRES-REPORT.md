@@ -14,10 +14,10 @@ After the rebase, `check-minimum` passed on #783, #784, #637 and #785. #786 fail
 | `feature/784-tower-pull-in-requirements` | `ef7d03b3` | Ready to review | All met; the GitHub "blocked by" call has not run against real GitHub |
 | `feature/637-tower-epic-tickets` | `a45beb64` | Ready to review | All met; the sub-issue and close-issue calls have not run against real GitHub |
 | `feature/785-tower-requires-ui` | `b094df62` | Ready to review | All met |
-| `feature/786-tower-fleet-parity` | `2ab24407` | **Needs you** | All met, but decide whether the open "must ask" leak (below) is acceptable |
-| `feature/787-remove-flow3-fleet` | `02e85973` | **Blocked from merging** | Must not merge before #608, whose regression tests include the flow3 fleet suite. `just check` is also not green in the sandbox |
+| `feature/786-tower-fleet-parity` | `67537f5a` | Ready to review | All met; the "must ask" leak is fixed |
+| `feature/787-remove-flow3-fleet` | `e11caeda` | **Blocked from merging** | Must not merge before #608, whose regression tests include the flow3 fleet suite. `just check` is also not green in the sandbox |
 
-This report is one further commit on top of `feature/787-remove-flow3-fleet`.
+This report is in the commits on top of `feature/787-remove-flow3-fleet`.
 
 ## Check results
 
@@ -114,16 +114,17 @@ Built: an epic group (tickets directly required by the lowest-numbered live epic
 | Acceptance line | Met | Proof |
 |---|---|---|
 | The "Self-healing" stop scenarios pass as Tower tests | Yes | `tests/test_tower_fleet_parity.py`, `test_tower_heals.py` |
-| An answer is suggested on a sibling's matching card, never outside the epic | Yes, with the fake matcher; see the leak below | same, `tower-web` `epic-ui.test.tsx` |
+| An answer is suggested on a sibling's matching card, never outside the epic | Yes, with the fake matcher | same, `tower-web` `epic-ui.test.tsx` |
 | `USING.md` documents each; `EPIC.md` marked as moving to Tower | Yes at #786; #787 then folds `EPIC.md` into `USING.md` | docs |
 
 Existing tests changed: `test_flow3_siblings` and `test_flow3_affects`, for the new relations and labels.
 
 The adversary pass fixed seven bugs, including stops that stayed hidden after a failed resume, a double resume, running more flows than the limit, and answers crossing epics when a ticket moved mid-sweep.
 
+Fixed after the build, at your request: a card marked for you alone (`must_ask`) now only ever gets a suggestion, even with `questions.epic_answers: apply` (test in `tests/test_flow3_epic.py`). Cards already open before this change do not carry the mark.
+
 Still open:
 
-- **A "must ask" question can still be answered automatically in `apply` mode.** This affects only repos that set `questions.epic_answers: apply` (the default is `suggest`). It predates #786 (`scripts/flow3/questions.py`), which I left narrow because other branches change it. Consider a follow-up issue.
 - A ticket moved to another epic may not be checked against all its rulings, and overruling after a move does not supersede the old ruling.
 - A corrupt `heals.json` resets retry counts.
 - A failing answer send is retried every tick without limit (it stays visible), and "answered but not resumed" may false-alarm.
