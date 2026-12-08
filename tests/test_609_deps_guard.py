@@ -171,7 +171,7 @@ def test_status_opportunity_excludes_deps_not_covered_runs():
 
 
 def test_status_warning_line_is_prefix_plus_detail():
-    """The status warning line is exactly 'Gate reuse config warning: <detail>' (no reason token)."""
+    """The status warning line is exactly 'Gate reuse config warning: <reason>: <detail>'."""
     import contextlib
     import io
     from workflow import merge_queue
@@ -194,8 +194,8 @@ def test_status_warning_line_is_prefix_plus_detail():
         for name, value in saved.items():
             setattr(merge_queue, name, value)
     warning_lines = [line for line in buf.getvalue().splitlines() if line.startswith("Gate reuse config warning")]
-    h.test_result("status warning line is exactly 'Gate reuse config warning: <detail>'",
-                  warning_lines == ["Gate reuse config warning: DETAIL-TEXT"], f"lines={warning_lines}")
+    h.test_result("status warning line is exactly 'Gate reuse config warning: <reason>: <detail>'",
+                  warning_lines == ["Gate reuse config warning: deps-unstamped: DETAIL-TEXT"], f"lines={warning_lines}")
 
 
 for test in (test_absent_stamp_detail_says_run_deps_ensure, test_deps_ensure_ignores_pr_worktree_scripts_package,

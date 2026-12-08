@@ -455,7 +455,7 @@ Installs must be frozen-lockfile installs and must not rewrite tracked files. A 
 
 `deps ensure` covers only JavaScript manifests and lockfiles. In other repos, keep the repo's own frozen install in `gate_setup`, for example `uv sync --frozen`. Gate reuse cannot hit in those repos yet, because the deps stamp does not cover their lockfiles (`deps-not-covered`).
 
-Run `merge_queue status` to see reuse warnings for your config. It first prints an informational line, `Gate reuse check resolved from: worktree <path>; main worktree <path>`, showing where the reuse check was resolved. Then it prints `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <detail>` line per problem.
+Run `merge_queue status` to see reuse warnings for your config. It first prints an informational line, `Gate reuse check resolved from: worktree <path>; main worktree <path>`, showing where the reuse check was resolved. Then it prints `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <reason>: <detail>` line per problem.
 
 ## Exit Codes
 
