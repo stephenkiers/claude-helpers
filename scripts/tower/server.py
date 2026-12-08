@@ -59,7 +59,7 @@ _TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-web, then reload."
-ENRICH_LIMIT = 3  # Enrichment (similar decisions, merge-gate head) is capped at the first 3 entries; also needs.queue's top.
+ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 
 
@@ -150,6 +150,11 @@ def list_assets(dist: Path) -> Dict[str, Path]:
 
 class TowerApp:
     """Socket-free request handling. ``port`` must be the bound port (Host/Origin checks use it)."""
+
+    # (repo, flow, reason) head-read failures already logged by this process; bounded, cleared when full.
+    _WARNED_CAP = 512
+    _warned: set = set()
+    _warned_lock = threading.Lock()
 
     def __init__(self, port: int, dist_dir: PathArg = None, home: PathArg = None) -> None:
         self.port = int(port)
@@ -480,7 +485,13 @@ class TowerApp:
             except subprocess.TimeoutExpired:
                 reason = "git timed out"
             if reason is not None:
-                log.warning("tower: %s: cannot read the head of flow %s: %s", repo, name, reason)
+                key = (repo, name, reason)
+                with TowerApp._warned_lock:
+                    if key not in TowerApp._warned:
+                        if len(TowerApp._warned) >= TowerApp._WARNED_CAP:
+                            TowerApp._warned.clear()
+                        TowerApp._warned.add(key)
+                        log.warning("tower: %s: cannot read the head of flow %s: %s", repo, name, reason)
         cache[(repo, name)] = head
         return head
 
