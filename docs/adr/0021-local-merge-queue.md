@@ -608,7 +608,7 @@ The per-repo check queue also has a convenience PreToolUse hook (`scripts/check-
 
 ## Amendment (#608 PR4, 2026-12-03): one merge line
 
-Summary of `docs/v3/PROGRESS.md` decision 65 (#608 PR4, 2026-12-03), which amends decision 20's flow3 lock and restates decision 56's lock order:
+Summary of `docs/v3/PROGRESS.md` decision 71 (#608 PR4, 2026-12-03), which amends decision 20's flow3 lock and restates decision 56's lock order:
 
 - **One line per repo.** The merge queue, flow3 and the direct route (`/merge-and-cleanup`) all take one ticketed
   line per repo, under `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`). The line is implemented once,
@@ -621,9 +621,10 @@ Summary of `docs/v3/PROGRESS.md` decision 65 (#608 PR4, 2026-12-03), which amend
   flow3 writes `base-verified/<new main sha>` for both merge methods. It means flow3's full check passed on the branch
   tip that merged, and it trusts that nothing else moved main between the merge and the fetch. Harden it later if a
   problem is seen. The evidence is one private repo. Spec-blind tests and an adversary pass are required before merge
-  and were not yet done as of decision 65.
-- **Details.** Decision 65 names the re-entry env, the D4 refusal and the mixed-version window and points to the
-  2026-12-03 amendment for them. Those details are not stated in decision 65 and are not restated here.
+  and were not yet done as of decision 71.
+- **Details.** The re-entry env, the D4 direct-route refusal and the mixed-version window are not restated in this ADR.
+  For them, read the code: the `HELD_ENV` handling in `scripts/workflow/merge_line.py` and the direct-route refusal
+  in `scripts/workflow/merge.py`.
 
 ## Amendment (#610, 2026-12): waiting visibility and freshen
 
