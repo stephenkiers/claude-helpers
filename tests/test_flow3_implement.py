@@ -1130,11 +1130,13 @@ try:
 except FlowStop:
     pass
 work.set_released(b.flow, [], owner="resume")  # the release ended with the stopped attempt
+# b.script() starts a new launch log, so the first attempt's judge launch is read before it is replaced.
+judged_before = [x for x in b.launches() if x.get("label") == "edit-judge"]
 b.script([{"role": "edit_judge", "output": {"edits": [{"file": RELEASED, "verdict": "keeps_or_tightens",
                                                       "reason": "ok"}]}},
           w("unit-u1", "src/a.py")])
 res = implement.run(b.ctx)
-judged = [x for x in b.launches() if x.get("label") == "edit-judge"]
+judged = judged_before + [x for x in b.launches() if x.get("label") == "edit-judge"]
 te_rel = b.flow.data("implement").get("test_edits") or []
 h.test_result("a file edited under a release is still judged on re-entry and recorded in test_edits",
               res.kind == "done" and len(judged) == 2 and RELEASED in judged[-1]["prompt"]
@@ -1156,11 +1158,13 @@ try:
 except FlowStop:
     pass
 work.set_released(b.flow, [], owner="resume")
+# b.script() starts a new launch log, so the judge launch of the stopped attempt is read before it is replaced.
+judged_before = [x for x in b.launches() if x.get("label") == "edit-judge"]
 b.script([{"role": "edit_judge", "output": {"edits": [{"file": RELEASED, "verdict": "keeps_or_tightens",
                                                       "reason": "ok"}]}},
           w("unit-u1", "src/a.py")])
 res = implement.run(b.ctx)
-judged = [x for x in b.launches() if x.get("label") == "edit-judge"]
+judged = judged_before + [x for x in b.launches() if x.get("label") == "edit-judge"]
 te_later = b.flow.data("implement").get("test_edits") or []
 h.test_result("a file edited under a release on a later attempt is judged on re-entry and recorded in test_edits",
               res.kind == "done" and len(judged) == 2 and RELEASED in judged[-1]["prompt"]
