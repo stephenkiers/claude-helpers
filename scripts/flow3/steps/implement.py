@@ -96,6 +96,15 @@ def _question(qid: str, text: str, context: str, risk: str, options: List[Tuple[
             "themes": ["tests"]}
 
 
+def _test_fix_key(row: Dict[str, Any]) -> Tuple[str, List[str]]:
+    """The unit and the sorted files a judge-directed test fix is for: its test_fix_base is keyed by these."""
+    return str(row["unit"]), sorted(str(f) for f in row["files"])
+
+
+def _same_fix(base: Any, unit: str, files: List[str]) -> bool:
+    return isinstance(base, dict) and base.get("unit") == unit and base.get("files") == files
+
+
 def worker_repair(ctx: Ctx, role: str, session: Optional[str], prompt: str, allowed: List[str], message: str,
                   label: str) -> Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]:
     """
@@ -202,8 +211,11 @@ class _Stage:
             answers = questions.take_answers(ctx, STAGE)
             self._settle_edits(answers)
             return False
+        files = [str(e["file"]) for e in wanted]
+        # The only paths this call may change. The judge, the revert and the record are limited to them, so a
+        # commit a human makes between a stop and the re-entry (it falls inside edit_base..HEAD) is never judged.
+        scope = work.allowed_with_released(ctx, files, role="implementer")
         if "edit_range" not in d:
-            files = [str(e["file"]) for e in wanted]
             unit = {"id": EDITS_UNIT, "title": "Edit existing tests as the plan says", "files": files,
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
             if "edit_base" not in d:
@@ -227,9 +239,9 @@ class _Stage:
             d.pop("edit_base", None)
             self.save()
             return False
-        verdicts = self._judge_edits(pre, post, wanted)
+        verdicts = self._judge_edits(pre, post, wanted, scope)
         pending: List[Dict[str, Any]] = []
-        changed = [f for f in gitops.git(["diff", "--name-only", pre, post], wt).splitlines() if f]
+        changed = self._changed(pre, post, scope)
         for f in changed:
             v = verdicts.get(f)
             if v is not None and v.get("verdict") == "keeps_or_tightens":
@@ -265,9 +277,10 @@ class _Stage:
         self._settle_edits(auto)
         return False
 
-    def _judge_edits(self, pre: str, post: str, wanted: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    def _judge_edits(self, pre: str, post: str, wanted: List[Dict[str, Any]],
+                     scope: List[str]) -> Dict[str, Dict[str, Any]]:
         ctx = self.ctx
-        diff = work.cap(gitops.git(["diff", pre, post], self.wt))
+        diff = work.cap(gitops.git(["diff", pre, post, "--"] + scope, self.wt))
         why = work.list_text(["%s: %s" % (e.get("file"), e.get("why")) for e in wanted])
         spec = CallSpec(role="edit_judge", prompt=prompts.render("edit_judge", edits=why, diff=diff),
                         schema=schemas.EDIT_JUDGE, cwd=self.wt, tools=(), label="edit-judge")
@@ -276,6 +289,12 @@ class _Stage:
             raise FlowStop("runner", "the test-edit judge returned no usable result",
                            evidence=(result.result_text or result.subtype or "")[:300] or None)
         return {str(e.get("file")): e for e in result.output.get("edits") or [] if isinstance(e, dict)}
+
+    def _changed(self, ref: str, to: str, paths: List[str]) -> List[str]:
+        """Files changed between two commits, limited to `paths`: a commit outside them is not this stage's."""
+        if not paths:
+            return []
+        return [f for f in gitops.git(["diff", "--name-only", ref, to, "--"] + paths, self.wt).splitlines() if f]
 
     def _restore(self, ref: str, path: str) -> None:
         if gitops.git(["ls-tree", ref, "--", path], self.wt):
@@ -628,18 +647,22 @@ class _Stage:
             try:
                 self._edit_tests(row)
             except FlowStop:
-                # The answer is consumed. Record that the edit did not land and spend the round, so a
-                # resume does not replay the same apply and stop the same way.
+                # The answer is consumed. Record that the edit did not land (or did, for what was committed
+                # before the stop) and spend the round, so a resume does not replay the same apply and stop the
+                # same way.
+                partial = self._abandon_test_fix(row)
                 for f in row["files"]:
                     d["test_edits"].append({"file": f, "verdict": "weakens", "reason": row["reason"],
-                                            "applied": False})
+                                            "applied": str(f) in partial})
                 d["pending"] = {}
                 self._spend_round()
                 raise
             self._spend_round()
         else:
+            partial = self._abandon_test_fix(row)
             for f in row["files"]:
-                d["test_edits"].append({"file": f, "verdict": "weakens", "reason": row["reason"], "applied": False})
+                d["test_edits"].append({"file": f, "verdict": "weakens", "reason": row["reason"],
+                                        "applied": str(f) in partial})
             self._fix_code(unit, str(pend.get("failure") or "(none)"),
                            "The spec tests are red. The human ruled the test right, so the code must satisfy it as "
                            "written: %s" % row["reason"])
@@ -683,25 +706,41 @@ class _Stage:
         spec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, files, protected),
                                 "fix-test-%s" % row["unit"])
         d = self.d
-        if "test_fix_base" not in d:
+        unit, key = _test_fix_key(row)
+        if not _same_fix(d.get("test_fix_base"), unit, key):
             # Saved before the call, for the same reason as edit_base: a stop that leaves this fixer's partial
-            # edit committed must not hide that edit from the record of what changed.
-            d["test_fix_base"] = gitops.head_sha(self.wt)
+            # edit committed must not hide that edit from the record of what changed. Keyed to the unit and
+            # files, so a base saved for another row is never reused here.
+            d["test_fix_base"] = {"unit": unit, "files": key, "sha": gitops.head_sha(self.wt)}
             self.save()
-        before = str(d["test_fix_base"])
+        before = str(d["test_fix_base"]["sha"])
         _, blocked = work.guard_blocked(heal.write_call, ctx, spec, files, protected,
                                         "flow3 #%d: correct the spec test the judge found wrong" % ctx.issue)
         if blocked is not None:
             raise blocked
         d.pop("test_fix_base", None)
         self.save()
-        changed = [f for f in gitops.git(["diff", "--name-only", before, "HEAD"], self.wt).splitlines() if f]
+        changed = self._changed(before, "HEAD", files)
         if not changed:
             raise FlowStop("check", "the judge directed an edit to %s, but the fixer made no change to it. The "
                            "judge said: %s" % (", ".join(files), row["reason"]), tried=["the judge's test edit"])
         verdict = "keeps_or_tightens" if (not row["edit_weakens"] and row["verdict"] == "test_wrong") else "weakens"
         for f in changed:
             self.d["test_edits"].append({"file": f, "verdict": verdict, "reason": row["reason"], "applied": True})
+
+    def _abandon_test_fix(self, row: Dict[str, Any]) -> List[str]:
+        """
+        The row's test fix is abandoned: drop its base and return the files it committed before it stopped. A
+        base saved for another unit or set of files is not this row's, so it is left alone.
+        """
+        d = self.d
+        unit, key = _test_fix_key(row)
+        base = d.get("test_fix_base")
+        if not _same_fix(base, unit, key):
+            return []
+        d.pop("test_fix_base", None)
+        self.save()
+        return self._changed(str(base["sha"]), "HEAD", key)
 
     def _green(self, unit: Dict[str, Any]) -> bool:
         ctx, d, wt = self.ctx, self.d, self.wt

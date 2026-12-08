@@ -1061,6 +1061,64 @@ for tag, what, prot in (("cfg-protected", "cannot edit tests/test_a.py", ["docs/
     h.test_result("a %s block stays a plain stop: no card is opened" % tag,
                   stop is not None and questions.open_batch(b.flow) is None, str(stop))
 
+# -- a human's commit made while the flow is stopped is never judged or reverted (edit_base scope) ----
+def hand_commit(bx: Box, rel: str, text: str, msg: str) -> None:
+    p = bx.clone / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    sh(["git", "add", "--", rel], bx.clone)
+    sh(["git", "commit", "-q", "-m", msg], bx.clone)
+
+
+b = mkbox("r1-2-hand-commit", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {"tests/test_old.py": NEWWEAK},
+           "mode": "api_error"}])  # a 404 is not retried, so the call stops with its partial edit committed
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+hand_commit(b, "src/b.py", "y = 3\n", "human fix to b")
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {}, "output": DONE},
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/test_old.py", "verdict": "keeps_or_tightens",
+                                                        "reason": "ok"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+judged = [x for x in b.launches() if x.get("label") == "edit-judge"]
+h.test_result("a human commit made while the edit call was stopped survives the re-entry and is not judged",
+              res.kind == "done" and b.read("src/b.py") == "y = 3\n" and len(judged) == 1
+              and "src/b.py" not in judged[0]["prompt"] and questions.open_batch(b.flow) is None,
+              "%s %s" % (res.kind, labels(b)))
+
+# -- test_fix_base: scoped to the row, so a human commit or another row's base is never recorded -------
+FIX_ROW = {"unit": "u1", "files": ["tests/test_a.py"], "verdict": "test_wrong", "edit_weakens": False,
+           "test_edit": "use a valid id", "reason": "the id is invalid", "round": 0}
+
+b = mkbox("r1-18-stop-reenter", mkplan(two=False))
+b.script([{"role": "fixer", "label": "fix-test-u1", "output": blocked("shell", "npm test", "Cannot run.")}])
+try:
+    implement._Stage(b.ctx)._edit_tests(FIX_ROW)
+except Exception:
+    pass
+base18 = b.flow.data("implement").get("test_fix_base")
+hand_commit(b, "src/b.py", "y = 3\n", "human fix to b")
+b.script([w("fix-test-u1", "tests/test_a.py", FIXED_TEST, role="fixer")])
+implement._Stage(b.ctx)._edit_tests(FIX_ROW)
+te18 = b.flow.data("implement")["test_edits"]
+h.test_result("a blocked test fix keeps its base for the same row, and a re-entry records only the test file",
+              isinstance(base18, dict) and [e["file"] for e in te18] == ["tests/test_a.py"]
+              and b.read("src/b.py") == "y = 3\n" and "test_fix_base" not in b.flow.data("implement"),
+              "%s %s" % (base18, te18))
+
+b = mkbox("r1-18-other-row", mkplan(two=False))
+stale = {"unit": "u9", "files": ["tests/test_a.py"], "sha": gitops.head_sha(b.clone)}
+b.flow.set_data("implement", {"test_fix_base": stale})
+hand_commit(b, "src/b.py", "y = 4\n", "unrelated commit")
+b.script([w("fix-test-u1", "tests/test_a.py", FIXED_TEST, role="fixer")])
+implement._Stage(b.ctx)._edit_tests(FIX_ROW)
+te_other = b.flow.data("implement")["test_edits"]
+h.test_result("a stale base saved for another unit is not reused: unrelated commits are not recorded as test edits",
+              [e["file"] for e in te_other] == ["tests/test_a.py"], str(te_other))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
