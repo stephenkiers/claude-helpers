@@ -183,14 +183,61 @@ proj = make_repo("proj")
 REPO = repoconfig.repo_name(proj)
 os.environ["FLOW3_STAGES"] = REAL_STAGE_ENV
 call(["doctor", "--repo-root", str(proj)])
-plan({str(i): {"plan": {"mode": "done", "secs": 1.5}} for i in (1, 2, 3)})
+# Tickets 1 and 2 hold at their plan stage until a release file exists, so both slots stay busy on purpose.
+REL1, REL2 = TMP / "release-1", TMP / "release-2"
+plan({"1": {"plan": {"mode": "done", "hold": str(REL1)}},
+      "2": {"plan": {"mode": "done", "hold": str(REL2)}},
+      "3": {"plan": {"mode": "done", "secs": 0.1}}})
 fid, _ = new_fleet(proj, "1,2,3", 2)
-rc = run_fleet(fid, lambda: all(status(REPO, i) == "merge_gate" for i in (1, 2, 3)))
+
+
+def log_rows():
+    """Every fake-stage log line as (issue, stage, what, time), in the order they were written."""
+    if not LOG.exists():
+        return []
+    rows = []
+    for line in LOG.read_text().splitlines():
+        t, issue, stage, what = line.split()
+        rows.append((int(issue), stage, what, float(t)))
+    return rows
+
+
+def log_index(pred):
+    return [k for k, row in enumerate(log_rows()) if pred(row)]
+
+
+def stage_started(issue, stage):
+    return bool(log_index(lambda r: r[0] == issue and r[1] == stage and r[2] == "start"))
+
+
+cap = {"passes": 0, "third_early": False, "released": False}
+
+
+def tick_cap():
+    # One supervisor pass while both slots are held: the third ticket must not have started yet.
+    if cap["released"] or not (stage_started(1, "plan") and stage_started(2, "plan")):
+        return
+    if stage_started(3, "plan"):
+        cap["third_early"] = True
+    cap["passes"] += 1
+    if cap["passes"] >= 3:
+        REL1.touch()
+        REL2.touch()
+        cap["released"] = True
+
+
+rc = run_fleet(fid, lambda: all(status(REPO, i) == "merge_gate" for i in (1, 2, 3)), on_tick=tick_cap)
 per = spans()
 h.test_result("all three tickets reach the merge gate", all(status(REPO, i) == "merge_gate" for i in (1, 2, 3)),
               tail_logs())
 h.test_result("never more than --max run at once, and two do run together", max_overlap(per) == 2, str(per))
-h.test_result("the third waited for a slot", min(s for s, _ in per[3]) >= min(e for _, e in per[1] + per[2]) - 0.05)
+h.test_result("the third did not start while both slots were held", not cap["third_early"] and cap["passes"] >= 3,
+              str(cap))
+first_release_end = log_index(lambda r: r[0] in (1, 2) and r[1] == "plan" and r[2] == "end")
+third_start = log_index(lambda r: r[0] == 3 and r[1] == "plan" and r[2] == "start")
+h.test_result("the third waited for a slot: it started after a held ticket released",
+              bool(first_release_end) and bool(third_start) and min(third_start) > min(first_release_end),
+              str(log_rows()))
 text = fleet.status_text(fleet.load_fleet(fid))
 h.test_result("fleet status shows each ticket's state and flow", "#1" in text and "merge_gate" in text, text)
 rc, out, err = call(["fleet", "status", fid])
@@ -221,24 +268,30 @@ call(["doctor", "--repo-root", str(proj3)])
 LOG.unlink()
 plan({})
 fid, _ = new_fleet(proj3, "1>2", 3)
-seen = {"waited": False, "merged": False}
+seen = {"gate_passes": 0, "early": False, "merged": False, "merge_rc": None}
 
 
 def tick3():
-    if status(REPO3, 1) == "merge_gate" and not seen["merged"]:
-        seen["waited"] = FlowDir.find(REPO3, 2) is None  # 1 is at the gate, not done: 2 must not exist yet
-        time.sleep(0.6)
-        seen["waited"] = seen["waited"] and FlowDir.find(REPO3, 2) is None
+    # Count supervisor passes while A sits at the merge gate; B must not exist during any of them.
+    if seen["merged"] or status(REPO3, 1) != "merge_gate":
+        return
+    if FlowDir.find(REPO3, 2) is not None:
+        seen["early"] = True
+    seen["gate_passes"] += 1
+    if seen["gate_passes"] >= 3:
         seen["merged"] = True
-        call(["merge", "1", "--repo", REPO3, "--merge", "--wait"])
+        seen["merge_rc"] = call(["merge", "1", "--repo", REPO3, "--merge", "--wait"])[0]
 
 
 run_fleet(fid, lambda: status(REPO3, 2) == "merge_gate", on_tick=tick3)
-per = spans()
-h.test_result("B did not start while A sat at the merge gate", seen["waited"], str(seen))
+h.test_result("B did not start while A sat at the merge gate", not seen["early"] and seen["gate_passes"] >= 3,
+              str(seen))
+h.test_result("the merge of #1 returns rc 0", seen["merge_rc"] == 0, str(seen))
+a_ends = log_index(lambda r: r[0] == 1 and r[2] == "end")
+b_starts = log_index(lambda r: r[0] == 2 and r[2] == "start")
 h.test_result("B started only after A was merged and done",
               status(REPO3, 1) == "done" and status(REPO3, 2) == "merge_gate"
-              and min(s for s, _ in per[2]) >= max(e for _, e in per[1]) - 0.05, tail_logs())
+              and bool(a_ends) and bool(b_starts) and max(a_ends) < min(b_starts), tail_logs())
 
 # ---- a stopped prerequisite blocks its dependants; the supervisor exits on its own -------------------
 proj4 = make_repo("proj4")

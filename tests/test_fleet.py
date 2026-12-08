@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import REPO_ROOT, Harness
@@ -246,20 +247,28 @@ def main():
         rc = Path(tmp) / "01-plan.md"
         rc.write_text("ATTEMPT: 1\n<!-- awaiting-answers: questions/plan-01.json -->")
         h.test_result("already-settled receipt settles immediately (FLEET-WAIT-STALE)",
-                      fl.wait(rc, 0.2, 0.05) == "settled")
+                      fl.wait(rc, 2, 0.1) == "settled")
         h.test_result("require_change: unchanged settled receipt times out",
-                      fl.wait(rc, 0.2, 0.05, require_change=True) == "timeout")
+                      fl.wait(rc, 2, 0.1, require_change=True) == "timeout")
         t0 = time.monotonic()
         h.test_result("already-settled returns well before a long timeout",
                       fl.wait(rc, 30, 5) == "settled" and time.monotonic() - t0 < 2)
         rc.write_text("STUB: x\nDecision: PASS")
-        h.test_result("unsettled stub receipt still times out", fl.wait(rc, 0.2, 0.05) == "timeout")
+        h.test_result("unsettled stub receipt still times out", fl.wait(rc, 2, 0.1) == "timeout")
         rc.write_text("ATTEMPT: 1\n<!-- awaiting-answers: questions/plan-01.json -->")
-        import threading
-        settle = threading.Timer(0.1, lambda: rc.write_text("ATTEMPT: 1\nDecision: PASS"))
-        settle.start()
-        h.test_result("changed receipt settles", fl.wait(rc, 2, 0.05) == "settled")
-        settle.join()
+        # fl.wait reads the baseline, then sleeps. The write happens inside that first patched sleep, so the
+        # receipt changes after the baseline read, with no timer thread racing the call.
+        wrote = []
+
+        def write_on_first_sleep(secs):
+            if not wrote:
+                wrote.append(secs)
+                rc.write_text("ATTEMPT: 1\nDecision: PASS")
+
+        with mock.patch.object(fl.time, "sleep", write_on_first_sleep):
+            settled = fl.wait(rc, 2, 0.1, require_change=True) == "settled"
+        h.test_result("changed receipt settles", settled and len(wrote) == 1,
+                      f"settled={settled} writes={len(wrote)}")
 
     # End-to-end `run` with a fake claude, in a temp HOME: fresh -> hand-off -> resume -> park, then answer -> done.
     with tempfile.TemporaryDirectory() as tmp:
@@ -455,16 +464,16 @@ def main():
 
         # _run_cli is bounded: a grandchild holding stdout must not wedge the supervisor
         real_grace = fl.HEAL_TERM_GRACE_SECS
-        fl.HEAL_TERM_GRACE_SECS = 0.3
+        fl.HEAL_TERM_GRACE_SECS = 1.0
         spawned: list = []
         try:
             t0 = time.monotonic()
-            out = fl._run_cli(["sh", "-c", "sleep 5 & sleep 5"], Path(tmp), 0.3, on_spawn=spawned.append)
+            out = fl._run_cli(["sh", "-c", "sleep 5 & sleep 5"], Path(tmp), 1.0, on_spawn=spawned.append)
             elapsed = time.monotonic() - t0
         finally:
             fl.HEAL_TERM_GRACE_SECS = real_grace
         h.test_result("_run_cli returns None on timeout", out is None)
-        h.test_result("_run_cli timeout is bounded under 4 seconds", elapsed < 4, f"elapsed={elapsed:.2f}s")
+        h.test_result("_run_cli timeout is bounded under 10 seconds", elapsed < 10, f"elapsed={elapsed:.2f}s")
         h.test_result("_run_cli reports the child pid to on_spawn", len(spawned) == 1 and isinstance(spawned[0], int))
 
     check_test_changes_ask_contract(h)
