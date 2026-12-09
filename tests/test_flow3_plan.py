@@ -54,8 +54,12 @@ def make_ctx(trust="normal", confirm=False, stances=False):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s%s}\n"
-                                                % (trust, "true" if confirm else "false", ", panel_stances: true" if stances else ""))
+    text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s%s}\n"
+            % (trust, "true" if confirm else "false", ", panel_stances: true" if stances else ""))
+    (clone / ".claude" / "flow.yaml").write_text(text)
+    # trust and confirm_plan only count from the outside file
+    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+    repoconfig.external_config_file(clone).write_text(text)
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
@@ -719,7 +723,7 @@ h.test_result("the principles seed carries the sibling rule and no longer the sm
 h.test_result("planning templates share a byte-identical comments block (D15)",
               len(set(_blocks)) == 1)
 
-# A question "settled by a principle" must name a principle that is in the principles file (decision 58)
+# A question "settled by a principle" must name a principle that is in the principles file (decision 67)
 def _settled_by(evidence):
     return {"principle_ids": ["P-reuse"], "syn": {"plan": {"settled": [
         {"question": "Add Z?", "chosen": "yes", "basis": "principle", "evidence": evidence}]}}}

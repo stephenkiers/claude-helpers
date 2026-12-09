@@ -84,8 +84,15 @@ def sh(args, cwd):
                           stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
 
-def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=False, dep_of=None):
-    """A bare origin, a clone with a tiny project and a real check, flow.yaml, and local-provider issues."""
+def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=False, dep_of=None,
+                 widened_trust=False):
+    """A bare origin, a clone with a tiny project and a real check, flow.yaml, and local-provider issues.
+
+    Only a sandbox that needs widened trust (widened_trust=True) also writes the outside config;
+    every other sandbox runs on the committed .claude/flow.yaml alone, under the clamp.
+    Widened-trust sandboxes: proj (Scenarios A, B, C and D, which need trust normal and confirm_plan off),
+    cmdproj (Scenario E) and fleetproj (Scenario F), each of which runs to the merge gate with confirm_plan off.
+    redproj (Scenario C, red base) runs on the in-repo file alone: it stops before any model call."""
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
     sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
@@ -93,9 +100,14 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text(
-        "provider: local\nquestions: {confirm_plan: false}\ncheck:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
-        "  timeout_secs: 60\n" + yaml_extra)
+    confirm = "questions: {confirm_plan: false}\n" if widened_trust else ""
+    sandbox_text = ("provider: local\n" + confirm + "check:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
+                    "  timeout_secs: 60\n" + yaml_extra)
+    (clone / ".claude" / "flow.yaml").write_text(sandbox_text)
+    if widened_trust:
+        # trust and confirm_plan only count from the outside file, so the same text goes there too
+        repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+        repoconfig.external_config_file(clone).write_text(sandbox_text)
     (clone / "check.py").write_text(CHECK_PY)
     (clone / "README.md").write_text("calculator\n")
     (clone / ".gitignore").write_text("__pycache__/\n")
@@ -251,7 +263,7 @@ h = Harness("Flow v3 integration")
 t0 = time.time()
 
 # ---- Scenario A: the happy path -------------------------------------------------------------------
-proj, origin, REPO = make_sandbox("proj", issues=range(1, 6))
+proj, origin, REPO = make_sandbox("proj", issues=range(1, 6), widened_trust=True)
 rc, out, err = call(["init", "--repo-root", str(proj), "--force", "--set", "provider=local",
                      "--set", "check.full=python3 check.py", "--set", "check.tests=python3 check.py {files}",
                      "--set", "questions.trust=normal", "--set", "questions.confirm_plan=false"])
@@ -395,7 +407,8 @@ h.test_result("D: merging after the send-back lands the fix on origin",
 MERGE_CMD = ("merge:\n  method: command\n  command: 'git push -q origin {head}:{base} && "
              "sed -i.bak \"s/\\\"state\\\": \\\"open\\\"/\\\"state\\\": \\\"merged\\\"/\" "
              "\"$(git remote get-url origin)/flow3/prs/{pr}.json\"'\n")
-cproj, corigin, CREPO = make_sandbox("cmdproj", issues=(7,), yaml_extra=MERGE_CMD)
+cproj, corigin, CREPO = make_sandbox("cmdproj", issues=(7,), yaml_extra=MERGE_CMD,
+                              widened_trust=True)  # runs to the gate with confirm_plan off
 rc, out, err = call(["doctor", "--repo-root", str(cproj)])
 h.test_result("E: doctor passes with a merge command", rc == 0, out + err)
 script(plan_calls() + work_calls("5") + review_finding_calls("5"))
@@ -411,7 +424,8 @@ h.test_result("E: the repo's own merge command lands the change and the provider
               out[-800:] + err[-800:])
 
 # ---- Scenario F: a fleet of two tickets, the second depending on the first -----------------------------
-fproj, forigin, FREPO = make_sandbox("fleetproj", issues=(8, 9), dep_of={9: 8})
+fproj, forigin, FREPO = make_sandbox("fleetproj", issues=(8, 9), dep_of={9: 8},
+                              widened_trust=True)  # runs to the gate with confirm_plan off
 rc, out, err = call(["doctor", "--repo-root", str(fproj)])
 h.test_result("F: doctor passes", rc == 0, out + err)
 

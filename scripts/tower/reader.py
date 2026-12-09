@@ -129,6 +129,19 @@ def snapshot(repo: str) -> Dict[str, Any]:
     return out
 
 
+def _blocked_view(raw: Any) -> Optional[Dict[str, Any]]:
+    """The stop's blocked record with only the known string and list fields kept, or None when absent."""
+    if not isinstance(raw, dict):
+        return None
+    out: Dict[str, Any] = {}
+    for key in ("needs", "what", "said", "log", "log_tail"):
+        if isinstance(raw.get(key), str):
+            out[key] = raw[key]
+    files = raw.get("files")
+    out["files"] = [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
+    return out
+
+
 def _items(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """The question, merge gate or stop this flow contributes (at most one), shaped like inbox.collect."""
     base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
@@ -151,9 +164,13 @@ def _items(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> 
         return {"merge_gates": item}
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
+        wt = stop.get("worktree") if isinstance(stop.get("worktree"), str) and stop.get("worktree") else None
         item.update(since=inbox._last_ts(events, "stop") or row["last_activity"], cls=str(stop.get("cls") or ""),
                     reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
-                    resume_command=str(stop.get("resume_command") or ""))
+                    resume_command=str(stop.get("resume_command") or ""),
+                    blocked=_blocked_view(stop.get("blocked")), worktree=wt or worktree_path(row),
+                    dirty=record.uncommitted(wt or worktree_path(row) or ""))
+        item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
         return {"stops": item}
     return {}
 
@@ -425,6 +442,11 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     out.update(_heals_stops(events))
     out.update(_questions(path, flow, repo))
     stop = record.read_stop(fd) if st.status == "stopped" else None
+    if isinstance(stop, dict):
+        stop = dict(stop)
+        stop["blocked"] = _blocked_view(stop.get("blocked"))
+        stop["dirty"] = record.uncommitted(str(stop.get("worktree") or doc.get("worktree") or ""))
+        stop["dirty_protected"] = record.protected_dirty(fd, stop["dirty"])
     out["stop"] = stop if isinstance(stop, dict) else None
     return out
 

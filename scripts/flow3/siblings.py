@@ -1,5 +1,5 @@
 """
-The sibling set (#679, PROGRESS.md decision 64): the tickets a plan question's options may name in `affects`.
+The sibling set (#679, PROGRESS.md decision 70): the tickets a plan question's options may name in `affects`.
 
 The driver reads three sources once per flow, on the first plan entry, and saves them in flow data under
 `questions.SIBLINGS_KEY`: the ticket's fleet (`epic_rulings.fleet_of`), the tickets it depends on, and the

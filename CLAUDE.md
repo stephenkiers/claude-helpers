@@ -51,7 +51,7 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   `scripts/flow-accept.py`, `scripts/spike-effort.py`, `scripts/precedent-log.py`,
   `scripts/precedent-digest.py`, `scripts/flow-ledger.py`, `scripts/primary-checkout-drift.py`,
   `scripts/flow-verify-receipt.py`, `scripts/review-ruling.py`, `scripts/unit-sizing.py`,
-  `scripts/unit-progress.py`, `scripts/flow-render-questions.py`, `scripts/flow_driver/`, `scripts/flow3/`, `scripts/tower/`, `scripts/test-cleanup-check.py`, `scripts/test-change-check.py`, and `scripts/wait-files.py`. Requires
+  `scripts/unit-progress.py`, `scripts/flow-render-questions.py`, `scripts/flow_driver/`, `scripts/flow3/`, `scripts/tower/`, `scripts/test-cleanup-check.py`, `scripts/test-change-check.py`, `scripts/wait-files.py`, `scripts/bench-implement.py`, and `scripts/bench-supervise.py`. Requires
   `pip install -r requirements-dev.txt` to get `mypy==1.16.1`. Type-checks the workflow CLI layer
   and all its dependencies at signature level, targeting Python 3.10+. `flow-verify-receipt.py` also
   opts into `strict-equality` with an inline `# mypy: strict-equality`.
@@ -82,7 +82,7 @@ count against the check timeout. The limit comes from, in order, `CLAUDE_CHECK_M
 in the repo's `flow.yaml`, then the per-repo file `<config home>/<owner>.<name>.repo.json` (the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` when that is set, else `~/.claude/claude-helpers`; the queue state directory follows it) (`{"check": {"max_concurrent": 2}}`,
 written by `python3 scripts/check-queue.py limit N`), then 1 by default. `flow.yaml` wins over the file, and `doctor` notes a
 disagreement. A repo with no `origin` has no file. Opt out with `CLAUDE_CHECK_MAX_CONCURRENT=0` or 0 in the file. A bad
-source prints one stderr line and falls through to the next. A ticket keeps the limit it enqueued with.
+source prints one stderr line and falls through to the next. A ticket keeps the limit it enqueued with. `check-queue.py move <ticket-file> --to front|up|down` reorders one waiting check under the queue lock by writing the ticket's optional `band` and `order` fields (never `priority`); Tower's lineup drives it, and the per-repo limit, through commands the orchestrator runs via `check_queue.move` and `write_repo_limit` (see `docs/tower/USING.md`).
 `python3 scripts/check-queue.py status` shows the queue. See `docs/v3/USING.md`.
 Environment overrides are `CLAUDE_CHECK_MAX_CONCURRENT` (the limit), `CLAUDE_CHECK_QUEUE_MAX_WAIT` (the ceiling, default
 3600s), and `CLAUDE_CHECK_QUEUE_DIR` (the state directory). A wait prints one stderr line (`check queue: waiting, position N

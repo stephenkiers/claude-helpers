@@ -113,10 +113,18 @@ def _now_iso() -> str:
 
 
 def _stop_from_dict(raw: Dict[str, Any]) -> StopInfo:
+    # Fields added after stop.json was first written read with their defaults, so old files still load.
+    blocked = raw.get("blocked")
+    released = raw.get("released")
     return StopInfo(
         cls=str(raw["cls"]), reason=str(raw["reason"]), stage=str(raw["stage"]),
         evidence=raw.get("evidence"), tried=tuple(str(t) for t in raw.get("tried") or ()),
         resume_command=str(raw["resume_command"]),
+        blocked=dict(blocked) if isinstance(blocked, dict) else None,
+        worktree=str(raw.get("worktree") or ""),
+        head=str(raw.get("head") or ""),
+        tree=str(raw.get("tree") or ""),
+        released=tuple(str(p) for p in released) if isinstance(released, list) else (),
     )
 
 

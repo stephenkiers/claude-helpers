@@ -93,10 +93,36 @@ def main():
             f"modules={modules} unmapped={unmapped}",
         )
 
+        modules, unmapped = selector.map_files_to_tests(["docs/" + "unnamed-by-any-" + "test.md"])
+        test_result(
+            "a doc that no test names selects nothing and is not unmapped",
+            modules == [] and unmapped == [],
+            f"modules={modules} unmapped={unmapped}",
+        )
+        modules, unmapped = selector.map_files_to_tests(["other/notes.txt"])
+        test_result("a non-Python, non-doc file is unmapped", modules == [] and unmapped == ["other/notes.txt"],
+                    f"modules={modules} unmapped={unmapped}")
+
+        for named_only in ("tower-web/src/" + "Unnamed462.tsx", "docs/v3/e2e/" + "unnamed-462.txt", "ruff.toml"):
+            modules, unmapped = selector.map_files_to_tests([named_only])
+            test_result(f"{named_only} is never unmapped (its other consumers are gates that always run)",
+                        unmapped == [], f"modules={modules} unmapped={unmapped}")
+        modules, unmapped = selector.map_files_to_tests(["mypy.ini"])
+        test_result("mypy.ini selects the tests that name it", "test_workflow_mypy_support.py" in modules
+                    and unmapped == [], f"modules={modules} unmapped={unmapped}")
+        modules, unmapped = selector.map_files_to_tests(["install.sh"])
+        test_result("a tool file a test names by path selects that test, not the full suite",
+                    "test_check_route_install.py" in modules and unmapped == [],
+                    f"modules={modules} unmapped={unmapped}")
+        modules, unmapped = selector.map_files_to_tests(["tests/run_all.py"])
+        test_result("tests/run_all.py stays unmapped (it runs every suite)", unmapped == ["tests/run_all.py"],
+                    f"modules={modules} unmapped={unmapped}")
+
         modules, unmapped = selector.map_files_to_tests(["commands/merge-and-cleanup.md"])
         test_result(
-            "a non-Python file is unmapped",
-            modules == [] and unmapped == ["commands/merge-and-cleanup.md"],
+            "a command doc maps to the tests that name it plus the doc-convention suites (no full-suite fallback)",
+            "test_command_doc_shell_conventions.py" in modules and "test_merge_and_cleanup.py" in modules
+            and unmapped == [],
             f"modules={modules} unmapped={unmapped}",
         )
 
@@ -342,8 +368,8 @@ def main():
 
     rc, calls = _run_main(["tests/test_workflow_checks_cli.py"])
     test_result(
-        "mapped changes run only the mapped test modules, each as a standalone script",
-        rc == 0 and calls[-1] == ["python3", "tests/test_workflow_checks_cli.py"],
+        "mapped changes run only the mapped test modules, through run_all.py (parallel, isolated HOME)",
+        rc == 0 and calls[-1] == ["python3", "tests/run_all.py", "test_workflow_checks_cli.py"],
         f"rc={rc} calls={calls}",
     )
 

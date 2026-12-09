@@ -4,9 +4,11 @@ import { getSnapshot } from "../api";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { PrioritySelect } from "../components/PrioritySelect";
+import { SearchBox } from "../components/SearchBox";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import { PRIORITIES, toPriority } from "../priority";
+import { matchesQuery, type SearchFields } from "../search";
 import {
   isReadable,
   type Priority,
@@ -15,6 +17,7 @@ import {
 } from "../types";
 
 const COLUMNS = [
+  "needs_action",
   "queued",
   "worktree",
   "plan",
@@ -26,11 +29,15 @@ const COLUMNS = [
   "merge_gate",
   "merge",
   "done",
-  "stopped",
 ] as const;
+const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
 /** Flow statuses that wait on the human ("Needs me only"). */
 const NEEDS_ME = new Set(["waiting_human", "merge_gate", "stopped"]);
+
+/** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
+const columnOf = (i: BoardItem) =>
+  i.status !== null && NEEDS_ME.has(i.status) ? "needs_action" : i.stage;
 
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
@@ -50,7 +57,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         priority: toPriority(r.priority),
         created: typeof r.created === "string" ? r.created : "",
         status: r.status,
-        stage: r.status === "stopped" ? "stopped" : r.stage,
+        stage: r.stage,
         flow: r.name,
         stale: r.stale === true,
         baseSecs: r.in_state_secs ?? 0,
@@ -99,6 +106,18 @@ function sortItems(items: BoardItem[], order: string): BoardItem[] {
   });
 }
 
+function boardFields(i: BoardItem): SearchFields {
+  return {
+    issue: i.issue,
+    title: i.title,
+    stage: i.stage,
+    priority: i.priority,
+    repo: i.repo,
+    status: i.status,
+    epic: i.epic,
+  };
+}
+
 function Select({
   label,
   value,
@@ -143,6 +162,7 @@ export function Board() {
     return () => clearInterval(t);
   }, []);
 
+  const [query, setQuery] = useState("");
   const [epic, setEpic] = useState("");
   const [priority, setPriority] = useState("");
   const [needsMe, setNeedsMe] = useState(false);
@@ -181,21 +201,30 @@ export function Board() {
 
   const hiddenRepo = (r: string) => snap.view?.repos?.[r]?.shown === false;
   const epics = [...new Set(all.map((i) => i.epic).filter((e) => e !== null))];
-  const visible = all.filter(
+
+  // Pre-search visible: filters without the search predicate
+  const preSearchVisible = all.filter(
     (i) =>
       !hiddenRepo(i.repo) &&
       (epic === "" || i.epic === epic) &&
       (priority === "" || i.priority === priority) &&
       (!needsMe || (i.status !== null && NEEDS_ME.has(i.status))),
   );
+
+  // Apply search to the pre-search visible list
+  const visible = preSearchVisible.filter((i) =>
+    matchesQuery(boardFields(i), query),
+  );
+
   const elapsed = Math.max(
     0,
     Math.floor((Date.now() - snapQ.dataUpdatedAt) / 1000),
   );
   const isOld = (i: BoardItem) => i.stage === "done" && (i.baseSecs ?? 0) > DAY;
-  const collapsed = visible.filter(isOld).length;
+  const searching = query.trim() !== "";
+  const collapsed = !searching ? visible.filter(isOld).length : 0;
   const sorted = sortItems(
-    visible.filter((i) => !isOld(i)),
+    visible.filter((i) => !isOld(i) || searching),
     order,
   );
   const open = all.find((i) => i.key === selected) ?? null;
@@ -208,6 +237,12 @@ export function Board() {
   return (
     <div className="space-y-3">
       <div data-testid="filters" className="flex flex-wrap items-center gap-3">
+        <SearchBox
+          query={query}
+          onChange={setQuery}
+          shown={visible.length}
+          total={preSearchVisible.length}
+        />
         <Select
           label="Epic"
           value={epic}
@@ -243,13 +278,15 @@ export function Board() {
           <section
             key={col}
             data-testid={`column-${col}`}
-            className="w-56 shrink-0 space-y-2"
+            className={`w-56 shrink-0 space-y-2 ${col === "needs_action" ? "rounded border border-blue-300 bg-blue-50 p-2" : ""}`}
           >
-            <h3 className="text-xs font-semibold uppercase text-slate-500">
-              {col.replace("_", " ")}
+            <h3
+              className={`text-xs font-semibold uppercase ${col === "needs_action" ? "text-blue-800" : "text-slate-500"}`}
+            >
+              {COLUMN_LABEL[col] ?? col.replace("_", " ")}
             </h3>
             {sorted
-              .filter((i) => i.stage === col)
+              .filter((i) => columnOf(i) === col)
               .map((i) => (
                 <TicketCard
                   key={i.key}

@@ -102,7 +102,7 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
         # that names only protected files is left open for the human instead of handing a fixer a
         # unit that contradicts its own protected list.
         guarded = work.protected_paths(ctx)
-        files = [x for x in named if not gitops.match_any(x, guarded)]
+        files = [x for x in named if not gitops.match_protected(x, guarded)]
         release: List[str] = []
         if named and not files:
             # The one exception: the human answered `fix` on a finding against this flow's own spec
@@ -110,7 +110,7 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
             # A path the repo's flow.yaml protects is never released.
             spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
             if (fid in human_fix and all(x in spec for x in named)
-                    and not any(gitops.match_any(x, list(ctx.cfg.protected_paths)) for x in named)):
+                    and not any(gitops.match_protected(x, list(ctx.cfg.protected_paths)) for x in named)):
                 files, release = list(named), list(named)
             else:
                 blocked.append(fid)
@@ -167,8 +167,13 @@ class _Stage:
         self.p = p
 
     def save(self) -> None:
-        # The release is written by work.set_released, not kept in self.p, so it is carried over here.
-        self.ctx.flow.set_data(PROGRESS, {**self.p, "released": work.released_paths(self.ctx.flow)})
+        # The release is written by work.set_released, not kept in self.p, so it is carried over here from
+        # the stored record: the fix release and its owner, and any one-attempt resume release.
+        stored = self.ctx.flow.data(PROGRESS)
+        kept = {"released": list(stored.get("released") or []), "released_by": stored.get("released_by"),
+                "resume_released": stored.get("resume_released")}
+        kept = {k: v for k, v in kept.items() if v is not None}
+        self.ctx.flow.set_data(PROGRESS, {**self.p, **kept})
 
     def _release(self, paths: List[str]) -> None:
         """Set (or, with []), end the spec-test release. Written at once so protected_paths sees it."""

@@ -62,11 +62,11 @@ scripts.flow3 tests-command '*.rs' 'cd crate && cargo test -- {names}' --repo-ro
 keeps a one-command `check.tests` as the `*` entry, leaves the rest of the file alone and keeps an existing doctor
 pass. When the flow.yaml is a committed `.claude/flow.yaml` in the repo, `tests-command` edits it in place and leaves
 the working tree dirty; commit the change. When a ticket plans a spec test file that no pattern matches, the flow
-stops before any test is written and prints that command with the pattern filled in; save the command and resume. With
+stops before any test is written and prints that command with the pattern filled in; save the command and resume. `tests-command` then runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern (the first one in git's order); it never runs `check.fast` or `check.full`. If no base file matches the pattern, the tests command is skipped and the output says it was NOT run and not validated; the save still succeeds and the exit code is 0. It exits 1 if a run fails. A pass shows only that the command starts on that file and the base is green; it does not prove the command selects your spec tests. The command stays saved either way. `--no-check` skips that run. With
 the one-command form the driver cannot make that comparison, so a ticket in a second language is only caught later,
 when the judge reports that the tests could not be run. Known limits: a name filter that matches no test still exits
 green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the
-saved command is not run by `doctor` until you run `doctor --checks`.
+saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
 red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
@@ -123,11 +123,19 @@ and question id) gets no marker, so the trial log can compare your answers with 
 directly and skips the card, with the answer listed at the merge gate under "Decided by the panel" and on the epic
 board; the answer source is `consensus` and can be overruled with the same command as an epic answer. Apply requires
 `questions.panel_stances: true` and is checked when the config is parsed. To turn on `apply` without `init --set` support (#707), edit
-the repo's flow.yaml (the path `doctor` names) by hand and set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. An
+the outside file `<config home>/<owner>.<name>.flow.yaml`; if it does not exist yet, copy `.claude/flow.yaml` there first, then delete every key you do not want to grant (everything in the outside file takes effect, including the command keys), then set `questions.consensus: apply` under the `questions` key. The merge gate shows each panel answer with its voters and an `overrule` command naming the other options. An
 overrule is keyed on the flow and question id, so the panel never answers that question again in the flow; an
 overruled answer drops off the gate and the board. If the decision log cannot be read, the gate and the board say so,
-and the panel's agreements are shown, not applied. Note that a committed `.claude/flow.yaml` on a branch can opt that
-branch into `apply` when no outside config exists (#709).
+and the panel's agreements are shown, not applied. Trust-widening keys take effect only from the outside file
+`<config home>/<owner>.<name>.flow.yaml`. These keys are `questions.trust`, `questions.epic_answers`,
+`questions.confirm_plan`, `questions.consensus`, `comments.trust_org_members`, `budget.soft_usd` and
+`budget.hard_usd`. An in-repo `.claude/flow.yaml` (on a branch you check out, or one a ticket merged) is
+reset to the safe value for each of them: trust goes to `low`, `epic_answers` `apply` becomes `suggest`
+(`off` stays), `confirm_plan` is forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
+the budgets are capped at the defaults. `doctor`, `run` and `fleet start` print a `WARN` naming each key
+that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, then delete every key you do not want to grant: everything in the outside file takes effect, including the ignored keys listed here and the command keys. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection that cannot set questions.consensus or comments.trust_org_members. Agents can never
+edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
+written; that gap is open (#729).
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to
@@ -198,6 +206,14 @@ in the first column; waiters show `waiting #N` in grant order; a gate step's lab
 ordinary (`normal`) waiters. Priority orders the waiting line only: a running check is never demoted, and a grant, once
 given, is never revoked. Among equal priority, the earlier arrival goes first.
 
+`python3 ~/.claude/scripts/check-queue.py move <ticket-file> --to front|up|down` moves one waiting check. The ticket
+file name is the `[<file>]` that `status` prints after the label. It runs under the queue lock, refuses a ticket that is
+gone, already running, or an old-format ticket (exit 2 with one line), and writes only the optional `band` and `order`
+fields on the ticket; `priority` is never changed, and a moved ticket is marked `moved` in `status`. A ticket with neither
+field is ordered exactly as before. Moving a check past a gate check puts it in the gate band, and past the last gate check
+out of it. `--enqueued T` guards against a reused file name; without it the time is read from the ticket. Each move is logged
+as a `moved` event, and the queue also logs a `done` event with `ran_secs` when a check finishes.
+
 The limit is the first of these that is set:
 
 1. `CLAUDE_CHECK_MAX_CONCURRENT` in the environment.
@@ -264,8 +280,8 @@ Comments are read when the plan is made, so a later comment does not reach a run
 
 ## Seeing what is going on
 
-- `status [--repo R] [--json]`: every flow, its stage, running or not, and today's cost.
-- `inbox [--repo R] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
+- `status [--repo R | --repo-root PATH] [--json]`: every flow, its stage, running or not, and today's cost.
+- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
   flows in progress.
 
 ## Answering
@@ -276,7 +292,7 @@ settled by the driver and written to the journal. A fact is settled from the rep
 comments, then the plan; a design decision none of those settle is a proposal card, with accept, accept with
 changes, and leave untested (spec tests) or revisit plan (implement and fix). An accepted shape is written into
 the plan's interfaces and reaches the test author, implementer, fixers and reviewers. Every option on a card is
-one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin:
+one the driver can carry out, and a card that names a unit says what that unit is under **Terms**. Answer with `reply`, reading stdin. A reply with no header goes to the only waiting flow in the repo given by `--repo-root` (default: the current directory); if more than one flow is waiting, head each block with `#<issue>:`:
 
 ```
 python3 -m scripts.flow3 reply <<'EOF'
@@ -285,7 +301,7 @@ EOF
 ```
 
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
-does the same for one flow. Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
+does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
 
 The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session, but the front door does not watch it; check `status`, or use `/flow3 watch` for a fleet.
@@ -303,10 +319,48 @@ merge <issue> --send-back NOTES   run fix again with your notes
 merge <issue> --stop [NOTES]      stop the flow
 ```
 
+## Merging alongside the merge queue
+
+flow3, the local merge queue and `/merge-and-cleanup`'s direct route share one merge line per repo. The line is
+keyed by the repo's git common directory, so every worktree of one repo uses the same line. flow3 waits behind
+queue merges, and a queue merge waits behind a flow3 merge, in arrival order. flow3 waits at most 30 minutes and
+then stops `merge-contended`. Restart any running flow3 process after upgrading: an old process keeps its private
+lock until it is restarted, so until then its merges are not serialized with the others. The line's tickets live
+in `<git-common-dir>/merge-queue/tickets/`, and the lock file is `merge.lock` beside them.
+
 ## When a flow stops
 
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
+
+A stop on `other_file` (the implement fixer is blocked on a file it may not edit) shows the blocked spec
+files, the worktree and, when recorded, the check log. Its `resume` is refused while nothing has changed
+since the stop (same HEAD and same working tree, including untracked files), with:
+
+    resume refused: nothing changed in the worktree since this stop (same HEAD and working tree). Edit the blocked file(s) in <worktree>, or resume with --release to let the fixer edit: <files>
+
+Either edit the blocked file yourself and resume, or release the files for one attempt:
+
+    resume <repo> <issue> --release [--path=<file>]...
+
+`--release` releases the stop's blocked spec files (or only the `--path` files you name, each of which must be
+one of those). `--release` is refused unless the flow is stopped at the implement stage with an `other_file`
+block. It is also refused for a `protected_paths` file in `flow.yaml`, for a path outside the flow's spec
+files or the stop's blocked files, for an absolute or `..` path, and for any stop other than `other_file`. The
+release lasts that one stage attempt and is cleared when it ends. `--path` needs `--release`.
+
+When the fixer's own block names only spec files (none in `protected_paths`, no source files), the driver does
+not stop: it parks a card `blocked-spec-files` with the options `release` (recommended: the fixer may edit
+those files for one attempt), `fixed` (you edited them; refused as a stop if nothing changed) and `stop`
+(raise the stop above). A protected file, a source file or a mix still stops as before.
+
+A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
+`note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.
+
+The worktree is never left dirty between steps. If it has uncommitted changes (a hand fix, say), `resume` is
+refused and lists the files; `resume <repo> <issue> --commit` commits them and resumes (Tower: **Commit and
+resume**). A dirty tree found before a stage or a writing call, for example after a card is answered, stops
+the flow with the same question. Nothing that was dirty beforehand is reverted.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree

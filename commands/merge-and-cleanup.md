@@ -298,8 +298,20 @@ Exit 0: read the number in `phase3_exit`; non-zero means Phase 3 failed — prin
 The `just merge` subprocess timeout defaults to 1800s and is configurable per-repo by exporting
 `MERGE_APPLY_TIMEOUT_SECS` (a positive integer, in seconds; anything else falls back to the default).
 
+**Direct-route order and refusals:** The direct route's merge runs under the repo's shared merge line, the same
+one the merge queue and flow3 use (keyed by the git common directory). It runs these steps in order:
+
+1. **Already-merged guard.** If this worktree's lock file already exists from a prior or concurrent merge, refuse. The lock file is `~/.claude/state/merge-locks/<digest>.lock`, where `<digest>` is the first 16 hex characters of the SHA-256 of the worktree's resolved absolute path. The guard checks this file rather than the PR's MERGED state because the check is local and cheap, with no GitHub call; it is kept after a successful or uncertain merge as the durable "already merged" marker. To recover from a lock left by a crashed run, delete the file only when the PR is not merged and no merge-and-cleanup run is active for this worktree.
+2. **Shared line.** Take the merge line. If another holder keeps it past 30 minutes, refuse with **line busy**. Nothing is merged.
+3. **Fetch.** Fetch the base branch. If the fetch fails, refuse with `could not fetch origin/<base>: <git error>; check network/remote access and re-run`. If the base branch cannot be determined, refuse with `could not determine the base branch: <error>`. Nothing is merged.
+4. **Behind-the-base refusal.** If the branch is behind the base, refuse with `branch is behind origin/<base>; merge the base in, push, and run the merge again`. Update the branch and re-run. If the ancestry compare fails, refuse with `could not compare HEAD with origin/<base> (<error>); check the git state and re-run`.
+5. **One full check.** Run the full check once on the tree, inside the line at gate priority. This is the only check for this merge; it is not repeated.
+6. **Merge.** On the gh path, the merge is head-pinned, so what lands is what was checked. On the `just merge` path, what lands is what the `just merge` recipe merges.
+
+The check, gh and command timeouts bound the holder. The 30 minute limit covers waiting for the line only.
+
 **Queue re-check:** If a merge-queue configuration is active, `merge apply` performs a live check before
-acquiring the merge lock. If the PR's target branch has moved to the queue's base between Phase 1 and Phase 3,
+taking the merge line. If the PR's target branch has moved to the queue's base between Phase 1 and Phase 3,
 or if the queue config has changed, the merge is refused before any lock or gate runs: a non-zero apply exit,
 with the queue message in `apply_result.json`'s `.error` (printed by the failure branch below).
 

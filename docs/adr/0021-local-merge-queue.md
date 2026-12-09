@@ -19,6 +19,7 @@ analysis; the queue should catch it automatically.
 
 1. **Serialization:** All PRs queue through `merge.lock` (kernel flock on a never-unlinked file in the
    git state directory). Only one PR holds the lock at a time; the others wait.
+   *(Amended #608 PR4, 2026-12-03: the queue, flow3 and the direct route share this one line. See the amendment at the end of this file.)*
 
 2. **Ordering:** Arrival order is proven via ticket files (`tickets/<n:012d>`) created with `O_EXCL`
    under `alloc.lock` (a short-held allocator lock). Tickets are locked, probed, and unlinked as each
@@ -604,3 +605,5 @@ count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` am
 resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.
 
 The per-repo check queue also has a convenience PreToolUse hook (`scripts/check-route-guard.py`) that routes raw heavy check commands through it for all sessions. It is not a guardrail and fails open; see ADR-0008 Amendment 2026-12-03 (#607).
+
+## Amendment (#608 PR4, 2026-12-03): one merge line

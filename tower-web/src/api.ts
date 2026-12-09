@@ -1,6 +1,8 @@
 import type { RepoColor } from "./components/repoColors";
 import type {
+  CheckLimit,
   CheckLog,
+  CheckMoveRequest,
   CommandKind,
   CommandPayloads,
   CommandRecord,
@@ -170,6 +172,24 @@ export function getFlowLog(
 export async function getCheckQueue(): Promise<LineupTicket[]> {
   const data = await request<unknown>("/api/check-queue");
   return Array.isArray(data) ? (data as LineupTicket[]) : [];
+}
+
+export async function getCheckLimits(): Promise<CheckLimit[]> {
+  const data = await request<unknown>("/api/check-queue/limits");
+  return Array.isArray(data) ? (data as CheckLimit[]) : [];
+}
+
+export function moveCheck(
+  body: CheckMoveRequest,
+): Promise<{ id: string; repo: string }> {
+  return post<{ id: string; repo: string }>("/api/check-queue/move", body);
+}
+
+export function setCheckLimit(body: {
+  repo: string;
+  value: number;
+}): Promise<{ id: string }> {
+  return post<{ id: string }>("/api/check-queue/limit", body);
 }
 
 export function getDisk(repo: string): Promise<DiskRow[]> {
