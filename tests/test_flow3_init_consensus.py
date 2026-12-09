@@ -158,13 +158,19 @@ def t8_in_repo_apply_is_written_and_ignored():
     h.test_result("T8 loads show and lists the ignored key",
                   c.questions_consensus == "show" and ("questions.consensus", "apply") in c.ignored, str(c))
     h.test_result("T8 NOTE names the ignored key", any(
-        x.startswith("NOTE") and "questions.consensus" in x for x in out.splitlines()), out)
+        x.startswith("NOTE") and "cannot widen" in x and "questions.consensus" in x
+        for x in out.splitlines()), out)
+    apply_lines = [x for x in out.splitlines() if APPLY_NOTICE in x]
+    h.test_result("T8 apply notice says it is ignored in an in-repo file", len(apply_lines) == 1
+                  and "ignored in an in-repo file" in apply_lines[0], out)
     h.test_result("T8 does not claim init cannot set it", "cannot set questions.consensus" not in out, out)
 
 
 def t9_apply_is_announced():
     rc, out, err = init(make_repo("t9apply"), CHECK, STANCES, APPLY)
     h.test_result("T9 apply is announced", rc == 0 and APPLY_NOTICE in out, out + err)
+    h.test_result("T9 outside-file apply notice is not marked ignored", all(
+        "ignored in an in-repo file" not in x for x in out.splitlines() if APPLY_NOTICE in x), out)
     rc, out, err = init(make_repo("t9show"), CHECK, STANCES, "questions.consensus=show")
     h.test_result("T9 show is not announced", rc == 0 and APPLY_NOTICE not in out, out + err)
 
