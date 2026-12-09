@@ -823,7 +823,7 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
     recorded_pr = int(flow.get("pr") or flow.data("ship").get("pr") or 0)
     pr = args.pr if args.pr is not None else (recorded_pr or 0)
 
-    def left(reason: str, hint_pr: int | None = None) -> int:
+    def left(reason: str, hint_pr: Optional[int] = None) -> int:
         hint = pr if hint_pr is None else hint_pr
         cmd = "python3 -m scripts.flow3 merged-elsewhere %d --repo %s" % (args.issue, repo)
         # With no PR known, a bare command would repeat the same failure, so show the placeholder.
