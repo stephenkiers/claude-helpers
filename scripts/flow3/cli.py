@@ -316,8 +316,8 @@ _LIST_KEYS = ("protected_paths", "merge.pre_merge", "merge.post_merge")
 _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
-             "merge.command", "check.tests", "questions.trust", "questions.epic_answers")
-_BOOL_KEYS = ("questions.confirm_plan",)
+             "merge.command", "check.tests", "questions.trust", "questions.epic_answers", "questions.consensus")
+_BOOL_KEYS = ("questions.confirm_plan", "questions.panel_stances", "comments.trust_org_members")
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:
@@ -382,8 +382,12 @@ def cmd_init(args: Any) -> int:
             print("NOTE: %s sets %s, which an in-repo flow.yaml cannot widen; they are ignored. To use them, copy "
                   "it to %s, then delete every key you do not want to grant: everything in the outside file takes "
                   "effect, including the ignored keys listed here and the command keys. `init` writes a fresh file "
-                  "from detection that cannot set questions.consensus or comments.trust_org_members."
+                  "from detection (including with --force), so copying keeps your edits and `init` does not."
                   % (target, ", ".join(key for key, _ in ignored), repoconfig.external_config_file(root)))
+    if (values.get("questions") or {}).get("consensus") == "apply":
+        print("NOTE: questions.consensus is apply: plan questions may be answered by a unanimous panel that includes "
+              "Carl, listed at the merge gate with an overrule command."
+              + (" (ignored in an in-repo file)" if in_repo else ""))
     print("Detected: %s" % detected)
     if missing:
         print("NOTE: no check command was found or given, so `check.full` is a comment. Set it "
