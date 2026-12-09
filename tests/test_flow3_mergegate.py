@@ -553,6 +553,41 @@ h.test_result("failed metadata write leaves no ticket file", not ticket_files(b.
 h.test_result("failed metadata write closes the ticket fd", open_fds() == fds_before,
               "before %d after %d" % (fds_before, open_fds()))
 
+# -- approved head: a merge decision for one commit never merges another
+b = Box("ghead-moved")
+b.flow.set_data("merge_expect", {"head": gitops.head_sha(b.wt)})
+(b.wt / "late.txt").write_text("late\n")
+gitops.commit_all(b.wt, "added after approval")
+res = mergegate.run(b.ctx)
+h.test_result("a branch moved since approval is not merged and goes back to ship",
+              res.info.get("reship") is True and "x.txt" not in b.main_files() and b.runs("full") == 0,
+              str((res, b.main_files())))
+
+b = Box("ghead-same")
+b.flow.set_data("merge_expect", {"head": gitops.head_sha(b.wt)[:7]})
+b.move_base()
+mergegate.run(b.ctx)
+h.test_result("the approved head still merges when the driver itself merged the base in",
+              "x.txt" in b.main_files() and b.flow.data("merge").get("merged") is True, str(b.main_files()))
+
+b = Box("ghead-during")
+b.flow.set_data("merge_expect", {"head": gitops.head_sha(b.wt)})
+real_check = heal.check
+
+
+def check_then_commit(ctx: Any, *a: Any, **k: Any) -> Any:
+    out = real_check(ctx, *a, **k)
+    (b.wt / "during.txt").write_text("during\n")
+    gitops.commit_all(b.wt, "committed while the check ran")
+    return out
+
+
+heal.check = check_then_commit  # type: ignore[assignment]
+res = mergegate.run(b.ctx)
+heal.check = real_check  # type: ignore[assignment]
+h.test_result("a commit made during the check is not merged",
+              res.info.get("reship") is True and "x.txt" not in b.main_files(), str((res, b.main_files())))
+
 heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
 
 # -- Consensus tests (#693) --
