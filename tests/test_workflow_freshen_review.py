@@ -296,4 +296,54 @@ def _r10_foreign_rebase_not_aborted() -> None:
     assert git_path(repo, "rebase-merge").is_dir(), "foreign rebase marker was removed"
 
 
+@case("R11 an amend after a freshen rebase keeps the lease record and names its lease_sha in a fresh result (direction: keep the record)")
+def _r11_amend_keeps_record_fresh() -> None:
+    repo = make_repo(push=True)
+    original = remote_sha(repo)
+    advance_base(repo)
+    r1 = freshen(repo, rebase_pushed=True)
+    assert r1.action == "rebased", f"first run: {r1.action} {r1.reason}"
+    sh(["git", "commit", "-q", "--amend", "-m", "amended"], repo)
+    r = freshen(repo)
+    assert r.action == "fresh", f"action={r.action} reason={r.reason}"
+    assert r.lease_sha is None, f"an amended branch must not reuse the lease: {r.lease_sha}"
+    assert original in r.reason, f"recorded lease_sha not named: {r.reason}"
+    assert lease_on_disk(repo), "lease record was deleted after an amend"
+
+
+@case("R12 a rebased_head failure on a stale branch skips, keeps the record and names lease_sha (direction: report lease_sha)")
+def _r12_amend_then_stale_skip() -> None:
+    repo = make_repo(push=True)
+    original = remote_sha(repo)
+    advance_base(repo)
+    r1 = freshen(repo, rebase_pushed=True)
+    assert r1.action == "rebased", f"first run: {r1.action} {r1.reason}"
+    sh(["git", "commit", "-q", "--amend", "-m", "amended"], repo)
+    advance_base(repo, name="m2.txt", text="m2\n")
+    before = head(repo)
+    r = freshen(repo, rebase_pushed=True)
+    assert r.action == "skipped", f"action={r.action} reason={r.reason}"
+    assert r.reason.startswith("remote branch ahead of HEAD"), f"reason={r.reason}"
+    assert original in r.reason, f"recorded lease_sha not named: {r.reason}"
+    assert f"--force-with-lease=feature:{original}" in r.reason, f"no push hint: {r.reason}"
+    assert r.lease_sha is None, f"lease_sha={r.lease_sha}"
+    assert head(repo) == before, "HEAD moved on a skip"
+    assert lease_on_disk(repo), "lease record was deleted when only rebased_head failed"
+
+
+@case("R13 a lease record is still deleted once the remote has moved off lease_sha")
+def _r13_remote_moved_deletes() -> None:
+    repo = make_repo(push=True)
+    advance_base(repo)
+    r1 = freshen(repo, rebase_pushed=True)
+    assert r1.action == "rebased", f"first run: {r1.action} {r1.reason}"
+    sh(["git", "commit", "-q", "--amend", "-m", "amended"], repo)
+    push_from_elsewhere(repo, "feature", "x.txt", "x\n")
+    advance_base(repo, name="m3.txt", text="m3\n")
+    r = freshen(repo, rebase_pushed=True)
+    assert r.action == "skipped", f"action={r.action} reason={r.reason}"
+    assert "lease record" not in r.reason, f"reason={r.reason}"
+    assert not lease_on_disk(repo), "a record whose remote moved was kept"
+
+
 h.summarize_and_exit()

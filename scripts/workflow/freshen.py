@@ -126,17 +126,10 @@ def _offline_lease_ok(worktree: Path, rec: dict) -> bool:
     """The ancestry checks of read_valid_lease that need no remote, for skip paths that carry a record."""
     try:
         lease_sha = rec.get("lease_sha")
-        rebased_head = rec.get("rebased_head")
         return (
             isinstance(lease_sha, str)
             and not git.is_ancestor(lease_sha, "HEAD", cwd=Path(worktree))
-            and (
-                rebased_head is None
-                or (
-                    isinstance(rebased_head, str)
-                    and git.is_ancestor(rebased_head, "HEAD", cwd=Path(worktree))
-                )
-            )
+            and _rebased_head_ok(worktree, rec.get("rebased_head"))
         )
     except Exception:
         return False
@@ -150,13 +143,25 @@ def _carry_checked(worktree: Path, branch: str) -> Tuple[Optional[str], Optional
     return branch, rec["lease_sha"]
 
 
+def _rebased_head_ok(worktree: Path, rebased_head: Any) -> bool:
+    """rebased_head is null (killed between the two writes) or still an ancestor of HEAD."""
+    return rebased_head is None or (
+        isinstance(rebased_head, str)
+        and git.is_ancestor(rebased_head, "HEAD", cwd=Path(worktree))
+    )
+
+
 def read_valid_lease(worktree: Path, branch: str, remote_sha: Optional[str]) -> Optional[dict]:
     """
     Return the lease record only while it still describes this branch: same branch, the remote
-    still sits at lease_sha, and lease_sha is not an ancestor of HEAD (the local rebase is still
-    in effect). rebased_head may be null when the process was killed after the rebase but before
-    the second write; otherwise it must be an ancestor of HEAD. Any other record is deleted.
-    Missing or unreadable records return None.
+    still sits at lease_sha, lease_sha is not an ancestor of HEAD (the local rebase is still in
+    effect), and rebased_head is null (the process was killed after the rebase but before the
+    second write) or an ancestor of HEAD.
+
+    When only the rebased_head condition fails (the rebased commits were amended or rebased again),
+    the lease is not valid but the record is kept on disk, so a skip can report the recorded
+    lease_sha and the human can still push by hand (see stale_lease_note). Any other invalid record
+    is deleted. Missing or unreadable records return None.
     """
     try:
         path = lease_record_path(worktree)
@@ -169,25 +174,40 @@ def read_valid_lease(worktree: Path, branch: str, remote_sha: Optional[str]) -> 
         return None
 
     lease_sha = record.get("lease_sha")
-    rebased_head = record.get("rebased_head")
-    valid = (
+    remote_holds = (
         record.get("branch") == branch
         and remote_sha is not None
         and isinstance(lease_sha, str)
         and remote_sha == lease_sha
         and not git.is_ancestor(lease_sha, "HEAD", cwd=Path(worktree))
-        and (
-            rebased_head is None
-            or (
-                isinstance(rebased_head, str)
-                and git.is_ancestor(rebased_head, "HEAD", cwd=Path(worktree))
-            )
-        )
     )
-    if valid:
+    if remote_holds and _rebased_head_ok(worktree, record.get("rebased_head")):
         return record
-    _remove_lease(worktree)
+    if not remote_holds:
+        _remove_lease(worktree)
     return None
+
+
+def stale_lease_note(worktree: Path, branch: str) -> str:
+    """
+    Text for a skip reason when a lease record for this branch is on disk but its rebased_head is no
+    longer an ancestor of HEAD (amended or rebased again). Empty when there is no such record.
+    """
+    rec = _read_record_raw(worktree, branch)
+    if rec is None:
+        return ""
+    try:
+        if git.is_ancestor(rec["lease_sha"], "HEAD", cwd=Path(worktree)):
+            return ""
+        if _rebased_head_ok(worktree, rec.get("rebased_head")):
+            return ""
+    except Exception:
+        return ""
+    return (
+        f"; a lease record from an earlier freshen rebase is kept: recorded lease_sha {rec['lease_sha']}, "
+        "but the rebased commits were amended or rebased again, so it is not used; check the branch and "
+        f"push by hand with --force-with-lease={branch}:{rec['lease_sha']}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -443,11 +463,13 @@ def _freshen(
     # The lease record on disk, read once and kept only if it passes the offline checks. Every skip
     # below reports it, so a skip never hides a known lease. Reading never deletes the record.
     carried = _carry_checked(worktree, branch)
+    # A record kept only because rebased_head failed is not carried, but its lease_sha is named.
+    note = stale_lease_note(worktree, branch)
 
     # (d) fetch origin/<base>
     fetch_err = merge.fetch_base(worktree, base)
     if fetch_err is not None:
-        return _skip(f"fetch failed: {fetch_err}", base, *carried)
+        return _skip(f"fetch failed: {fetch_err}{note}", base, *carried)
 
     # (e) already up to date with origin/<base>
     if git.is_ancestor(f"origin/{base}", "HEAD", cwd=worktree):
@@ -456,12 +478,13 @@ def _freshen(
             ok, remote_sha = _ls_remote_sha(worktree, branch)
             if not ok:
                 # Unknown remote state: keep the record on disk and report the skip.
-                return _skip("ls-remote failed", base, *carried)
+                return _skip("ls-remote failed" + note, base, *carried)
             lease = read_valid_lease(worktree, branch, remote_sha)
         reason = f"up to date with origin/{base}"
         if lease is not None:
             reason += f"; rebased locally in an earlier run, remote still at {lease['lease_sha']}"
             return FreshenResult("fresh", reason, base, branch, lease["lease_sha"])
+        reason += stale_lease_note(worktree, branch)
         return FreshenResult("fresh", reason, base, None, None)
 
     # (f) stacked branch (ancestry-only, ported from shipit.md step 3). Scans every local branch,
@@ -476,20 +499,20 @@ def _freshen(
         if git.is_ancestor(other, "HEAD", cwd=worktree) and not git.is_ancestor(
             other, f"origin/{base}", cwd=worktree
         ):
-            return _skip(f"stacked on {other}; use /stack-sync", base, *carried)
+            return _skip(f"stacked on {other}; use /stack-sync{note}", base, *carried)
 
     # (f2) the stack cache says this branch is stacked (fail closed on an unreadable cache)
     try:
         is_stacked, parent = _cached_stack_parent(worktree)
     except Exception:
-        return _skip("internal error: stack cache unreadable", base, *carried)
+        return _skip("internal error: stack cache unreadable" + note, base, *carried)
     if is_stacked:
-        return _skip(f"stacked on {parent}; use /stack-sync", base, *carried)
+        return _skip(f"stacked on {parent}; use /stack-sync{note}", base, *carried)
 
     # (g) pushed state
     ok, remote_sha = _ls_remote_sha(worktree, branch)
     if not ok:
-        return _skip("ls-remote failed", base, *carried)
+        return _skip("ls-remote failed" + note, base, *carried)
 
     pushed = False
     rec: Optional[dict] = None
@@ -500,7 +523,7 @@ def _freshen(
     else:
         rec = read_valid_lease(worktree, branch, remote_sha)
         if rec is None:
-            return _skip("remote branch ahead of HEAD", base)
+            return _skip("remote branch ahead of HEAD" + stale_lease_note(worktree, branch), base)
         pushed = True
 
     # (h) pushed without authorization: report, change nothing
