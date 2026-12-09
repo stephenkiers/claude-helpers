@@ -298,4 +298,21 @@ with _case(name) as root:
         f"stdout={proc.stdout!r}",
     )
 
+name = "T15: an exception while diagnosing prints a resolution-error warning in the status shape"
+try:
+    import io
+    from contextlib import redirect_stdout
+    from workflow import merge_queue as _mq
+    out = io.StringIO()
+    with patch.object(_mq, "load_and_validate_config", return_value=_config()), \
+            patch.object(_mq, "resolve_config_path", return_value=Path("merge-queue.json")), \
+            patch.object(_mq, "_main_worktree_of", return_value=None), \
+            patch.object(_mq, "diagnose_gate_step", side_effect=RuntimeError("boom")), \
+            redirect_stdout(out):
+        _mq._print_gate_reuse_config_lines()
+    lines = out.getvalue().splitlines()
+    h.test_result(name, WARNING + "resolution-error: RuntimeError: boom" in lines, f"lines={lines}")
+except Exception:
+    h.test_result(name, False, traceback.format_exc())
+
 h.summarize_and_exit()

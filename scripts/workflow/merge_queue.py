@@ -3057,7 +3057,7 @@ def _print_gate_reuse_config_lines() -> None:
         print(f"Gate reuse check resolved from: worktree {cwd}; main worktree {main_worktree or 'unresolved'}")
         problems = diagnose_gate_step(config, cwd, main_worktree)
     except Exception as e:
-        print(f"Gate reuse config warning: {type(e).__name__}: {e}")
+        print(f"Gate reuse config warning: resolution-error: {type(e).__name__}: {e}")
         return
     if not problems:
         print("Gate reuse config: reuse can hit for this step")
