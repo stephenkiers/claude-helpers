@@ -207,6 +207,29 @@ def test_t4_dirtying_setup():
         h.test_result("T4: the gate step is not run", not marker.exists())
 
 
+def test_t4_head_moving_setup():
+    with tempfile.TemporaryDirectory() as tmp:
+        work = _setup_git_repo(Path(tmp))
+        marker = Path(tmp) / "gate-ran"
+        config = MergeQueueConfig(
+            base="main",
+            steps=[Step(cmd=f"touch {shlex.quote(str(marker))}")],
+            gate_setup=["git commit --allow-empty -m x"],
+        )
+        git_env = {
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        }
+        with patch.dict(os.environ, git_env):
+            kick, _sha, _fields = _run_phase7(work, Path(tmp) / "state", Miss("no-record", "x"), config)
+        h.test_result("T4: a setup that moves HEAD kicks back with reason 'HEAD moved during gate_setup'",
+                      kick is not None and kick.outcome == MergeOutcome.KICKBACK
+                      and kick.reason == "HEAD moved during gate_setup",
+                      f"kick={kick}")
+        h.test_result("T4: the gate marker is not created when HEAD moved during gate_setup",
+                      not marker.exists())
+
+
 def test_t5_one_queue_turn():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -253,7 +276,7 @@ def test_t5_one_queue_turn():
 
 
 for test in (test_t2_order_and_reuse, test_t3_setup_failure_and_timeout,
-             test_t4_dirtying_setup, test_t5_one_queue_turn):
+             test_t4_dirtying_setup, test_t4_head_moving_setup, test_t5_one_queue_turn):
     try:
         test()
     except Exception:
