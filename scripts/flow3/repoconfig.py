@@ -653,6 +653,9 @@ def render(values: Dict[str, Any]) -> str:
     if trust_value not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % trust_value)
     epic_value = check_epic_answers((values.get("questions") or {}).get("epic_answers") or "suggest")
+    qvals = values.get("questions") or {}
+    stances_value = qvals.get("panel_stances", False) is True
+    consensus_value = check_consensus(qvals.get("consensus", "show"), stances_value)
     full = chk.get("full")
     fast = chk.get("fast") or full
     lines = [
@@ -732,11 +735,11 @@ def render(values: Dict[str, Any]) -> str:
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
               "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
               "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch.",
-              "  panel_stances: %s" % ("true" if (values.get("questions") or {}).get("panel_stances", False) is True else "false"),
+              "  panel_stances: %s" % ("true" if stances_value else "false"),
               "  # consensus: show (default) | apply: see USING. Trust-widening keys (questions.trust, epic_answers,",
               "  # confirm_plan, consensus, comments.trust_org_members, and budget above the defaults) work only from the",
               "  # outside file; in this repo file they are capped and a doctor or run warns.",
-              "  consensus: show",
+              "  consensus: %s" % consensus_value,
               "comments:",
               "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
