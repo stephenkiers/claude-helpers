@@ -284,6 +284,15 @@ echo "✓ Merge queue configured at $(printf '%s' "$INIT_JSON" | jq -r '.path')"
 MC_STATE_DIR=<state dir printed in Phase 1>   # substitute the literal path; never re-derive it
 case "$MC_STATE_DIR" in /tmp/merge-and-cleanup.*.pr-*) ;; *) echo "ERROR: bad state dir" >&2; exit 1;; esac
 printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$' || { echo "ERROR: bad state dir" >&2; exit 1; }
+# Re-verify we own the state directory before writing into it (same guard as Phases 3 and 4)
+if [ -L "$MC_STATE_DIR" ]; then
+  echo "ERROR: $MC_STATE_DIR is a symlink — refusing to use it as a state directory" >&2
+  exit 1
+fi
+if [ ! -O "$MC_STATE_DIR" ]; then
+  echo "ERROR: $MC_STATE_DIR is not owned by the current user — refusing to use it" >&2
+  exit 1
+fi
 printf 'queue\n' > "$MC_STATE_DIR/route"
 jq -n now > "$MC_STATE_DIR/queue_started_at"
 echo "QUEUE_ROUTE: PR #$PR_NUM targets the queue base — routing through /queued-merge. This may wait behind other PRs already in the queue."
@@ -564,6 +573,16 @@ esac
 # Cross-check: verify the state dir exists and pr_num matches (same as Phase 4)
 if [ ! -d "$MC_STATE_DIR" ]; then
   echo "ERROR: State directory $MC_STATE_DIR not found — Phase 1 may not have run" >&2
+  exit 1
+fi
+# Re-verify we own the state directory before reading anything from it (same guard as Phases 3 and 4;
+# the queue wait is long, so the directory may have been replaced since Phase 1)
+if [ -L "$MC_STATE_DIR" ]; then
+  echo "ERROR: $MC_STATE_DIR is a symlink — refusing to use it as a state directory" >&2
+  exit 1
+fi
+if [ ! -O "$MC_STATE_DIR" ]; then
+  echo "ERROR: $MC_STATE_DIR is not owned by the current user — refusing to use it" >&2
   exit 1
 fi
 if [ "$(cat "$MC_STATE_DIR/pr_num" 2>/dev/null)" != "$PR_NUM" ]; then
