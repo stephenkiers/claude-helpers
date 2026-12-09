@@ -38,6 +38,8 @@ MODELS: Dict[str, str] = {
     "epic_matcher": "sonnet",
     "card_matcher": "sonnet",
     "fact_scout": "haiku",
+    # North Star Nick's three lens scouts (adrs, docs, in-flight): they sweep sources and quote, no judgement.
+    "north_star_scout": "haiku",
     "proposer": "sonnet",
     "voice": "sonnet",
     "pr_text": "haiku",
@@ -76,6 +78,8 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "epic_matcher": (10, 300),
     "card_matcher": (10, 300),
     "fact_scout": (15, 300),
+    # The adrs lens sweeps about 28 records, so it needs more turns than fact_scout's (15, 300).
+    "north_star_scout": (30, 600),
     "proposer": (15, 300),
     "voice": (6, 300),
     "pr_text": (6, 180),
@@ -86,6 +90,10 @@ DEFAULT_LIMITS: Tuple[int, int] = (20, 600)
 SHORTFALL_CONTINUATIONS = 3
 # The turn budget of spec_tests' confirm call for a file whose author call ran out of turns.
 CONFIRM_TURNS = 12
+# North Star: an open issues/PR snapshot older than this is refreshed before a scout reads it (seconds).
+IN_FLIGHT_MAX_AGE_SECS = 3600
+# North Star: attempts at a review-stage scout call before its lens is raised rather than retried again.
+NORTH_STAR_REVIEW_ATTEMPTS = 2
 
 # Shared cap on concurrent model calls across every flow on this machine (PLAN.md section 10).
 DEFAULT_SLOTS = 6
