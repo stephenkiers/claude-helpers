@@ -190,18 +190,19 @@ def _decide(config, work, tested_sha, base_sha):
     )
 
 
-def _run_phase7(cwd, state_dir, outcome, run_step_mock, append_mock, config):
+def _run_phase7(cwd, state_dir, outcome, run_step_mock, append_mock, config, held=None):
     """
     Run Phase 7 with the gate decision and the side effects replaced. decide_gate_reuse is patched to
     return `outcome`; run_step, append_queue_log and ensure_state_dir are patched so nothing reaches the
-    real queue state. Git and the tree checks run for real in `cwd`.
+    real queue state. Git and the tree checks run for real in `cwd`. The gate slot yields `held` (default
+    empty), standing in for the check-queue env a real turn hands the steps.
     """
     head = _git(cwd, "rev-parse", "HEAD")
 
     @contextmanager
     def _no_queue_gate_slot(slot_cwd):
         # The steps run inside one gate slot; the check queue is not under test here.
-        yield {}
+        yield dict(held or {})
 
     with ExitStack() as stack:
         stack.enter_context(patch("workflow.merge_queue.decide_gate_reuse", return_value=outcome))
@@ -875,7 +876,8 @@ with tempfile.TemporaryDirectory() as tmp:
     miss = Miss("no-record", "placeholder: the gate must run")
     run_step = MagicMock(return_value=MagicMock(success=True))
     append = MagicMock()
-    _run_phase7(work, state, miss, run_step, append, config)
+    held = {"CLAUDE_CHECK_QUEUE_HELD": "test-held-key"}
+    _run_phase7(work, state, miss, run_step, append, config, held=held)
     test_result(
         "Phase 7 no-scratch guard: run_step is called once",
         run_step.call_count == 1,
@@ -883,10 +885,11 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     for call_idx, call in enumerate(run_step.call_args_list):
         test_result(
-            f"Phase 7 no-scratch guard: call {call_idx + 1} has no scratch env",
-            "SCRATCH_ONLY" not in (call.kwargs.get("env") or {})
+            f"Phase 7 no-scratch guard: call {call_idx + 1} env is os.environ plus exactly the held keys",
+            call.kwargs.get("env") == {**os.environ, **held}
             and call.kwargs.get("settings") is None and len(call.args) <= 5,
-            f"kwargs={sorted(call.kwargs)} args={len(call.args)}",
+            f"kwargs={sorted(call.kwargs)} args={len(call.args)} "
+            f"extra={sorted(set(call.kwargs.get('env') or {}) - set(os.environ))}",
         )
 
 print("[Test 30] Trailer: the default trailer is unchanged and gate=reused marks a reused gate")
