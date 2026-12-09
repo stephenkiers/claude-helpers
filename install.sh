@@ -180,7 +180,10 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
         fi
     done
     # Profile repo drift (flow3 #700): read-only, no network. Lines start profile-*.
-    if command -v python3 >/dev/null 2>&1; then
+    # With no profile_repo: recorded in preferences.yaml there is nothing to check, so add no lines
+    # and do not run python at all (the module may not be present in every checkout).
+    if command -v python3 >/dev/null 2>&1 \
+        && grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
         if PROFILE_OUT=$(cd "$REPO_DIR" && python3 -m scripts.flow3 profile check 2>&1); then
             PROFILE_RC=0
         else
