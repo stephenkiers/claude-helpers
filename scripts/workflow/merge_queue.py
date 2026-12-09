@@ -1712,7 +1712,9 @@ def _phase_verify_base(
         else:
             # Try to verify the base by running gate in scratch worktree
             # M9: Thread lock_fd_to_inherit through to _verify_base_in_scratch
-            verify_outcome = _verify_base_in_scratch(base_sha, config, lock_fd_to_inherit=lock_fd_to_inherit)
+            failure: Dict[str, str] = {}
+            verify_outcome = _verify_base_in_scratch(base_sha, config, lock_fd_to_inherit=lock_fd_to_inherit, failure=failure)
+            setup_note = _gate_setup_failure_note(failure)
             if verify_outcome == VerifyBaseOutcome.VERIFIED:
                 # Gate passed; write verified record
                 os.makedirs(verified_path.parent, exist_ok=True)
@@ -1727,6 +1729,7 @@ def _phase_verify_base(
                     worktree=worktree,
                     orig_head=orig_head,
                     reason="Base verification infrastructure failed; retry later",
+                    details=setup_note or None,
                 )
             else:
                 # Gate failed; write failed record only on first failure
@@ -1734,10 +1737,13 @@ def _phase_verify_base(
                     os.makedirs(failed_path.parent, exist_ok=True)
                     _touch_record(failed_path)
 
+                details = f"Unverified: {', '.join(poison_shas[:3])}..."
+                if setup_note:
+                    details += f"; {setup_note}"
                 return _kickback(
                     pr, branch, worktree, orig_head,
                     "Base has unverified commits; run 'merge-queue bootstrap' or 'merge-queue reverify'",
-                    details=f"Unverified: {', '.join(poison_shas[:3])}..."
+                    details=details
                 )
 
     return None
@@ -2466,11 +2472,20 @@ def _scratch_step_env(config: MergeQueueConfig) -> Dict[str, str]:
     return env
 
 
+def _gate_setup_failure_note(failure: Dict[str, str]) -> str:
+    """One line naming the failed gate_setup log from a base verification, or "" when none failed."""
+    if not failure.get("log"):
+        return ""
+    cause = {"timeout": "timed out", "error": "could not run"}.get(failure.get("cause", ""), "failed")
+    return f"gate_setup {cause}; see {failure['log']}"
+
+
 def _verify_base_in_scratch(
     base_sha: str,
     config: MergeQueueConfig,
     lock_fd_to_inherit: Optional[int] = None,
     main_worktree: Optional[Path] = None,
+    failure: Optional[Dict[str, str]] = None,
 ) -> VerifyBaseOutcome:
     """
     Verify the base by running the main gate in a scratch worktree.
@@ -2482,9 +2497,15 @@ def _verify_base_in_scratch(
 
     Returns:
     - VERIFIED: base verified (all gates passed)
-    - GATE_FAILED: base failed gate (gate step or setup failed)
-    - INFRA_ERROR: infrastructure error (worktree creation, clone, etc. failed, or gate_setup is
-      configured and the main worktree cannot be resolved)
+    - GATE_FAILED: base failed gate (a gate step or scratch_setup failed, or a gate_setup command
+      exited non-zero)
+    - INFRA_ERROR: infrastructure error (worktree creation, clone, etc. failed; gate_setup is
+      configured and the main worktree cannot be resolved; or a gate_setup command timed out or
+      could not be run). Retryable: the caller writes no base-failed record.
+
+    When a gate_setup command fails and `failure` is passed, it is filled with "log" (that
+    command's base-verify-gate-setup-<i>.log path) and "cause" ("exit", "timeout" or "error"),
+    so the caller can name the log.
     """
     state_dir = ensure_state_dir()
     scratch_dir = get_scratch_dir()
@@ -2558,7 +2579,13 @@ def _verify_base_in_scratch(
                 log_path = state_dir / "logs" / f"base-verify-gate-setup-{i}.log"
                 outcome = run_step(setup_cmd, scratch_dir, log_path, timeout_secs=config.mutation_timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=gate_setup_env(run_env, main_worktree))
                 if not outcome.success:
-                    return VerifyBaseOutcome.GATE_FAILED
+                    # A timeout or a run error says nothing about the base code (gate_setup is usually an
+                    # install, cold after `git clean`): retryable. A non-zero exit stays a gate failure.
+                    transient = bool(outcome.timed_out or outcome.error)
+                    if failure is not None:
+                        failure["log"] = str(log_path)
+                        failure["cause"] = "timeout" if outcome.timed_out else ("error" if outcome.error else "exit")
+                    return VerifyBaseOutcome.INFRA_ERROR if transient else VerifyBaseOutcome.GATE_FAILED
 
             # Run gate steps, each with the same timeout Phase 7 gives it
             for i, step in enumerate(config.steps):
@@ -3134,7 +3161,11 @@ def _cmd_bootstrap(argv: List[str]) -> int:
             print(f"Verifying base {base_sha[:8]}...")
             # M9: Thread lock fd if configured to inherit
             lock_fd_to_pass = merge_lock_fd if config.inherit_lock_fd else None
-            verify_outcome = _verify_base_in_scratch(base_sha, config, lock_fd_to_inherit=lock_fd_to_pass)
+            failure: Dict[str, str] = {}
+            verify_outcome = _verify_base_in_scratch(base_sha, config, lock_fd_to_inherit=lock_fd_to_pass, failure=failure)
+            setup_note = _gate_setup_failure_note(failure)
+            if setup_note:
+                print(setup_note, file=sys.stderr)
             if verify_outcome == VerifyBaseOutcome.VERIFIED:
                 # Write base-verified record
                 state_dir = ensure_state_dir()

@@ -445,6 +445,8 @@ Do not pass `--base` to `deps ensure`. The manifest gate would exit 4 on any PR 
 
 `deps ensure` exits 5 (skipped) in a repo with no JavaScript lockfile and no `commands.install`.
 
+In base verification (the scratch checkout), a `gate_setup` command that times out or cannot be run is a retryable infrastructure error: the base is not marked failed, and the message names `base-verify-gate-setup-<i>.log`. A command that exits non-zero marks the base failed, so later PRs are kicked back until `merge-queue reverify` passes.
+
 ### Custom install commands
 
 By default `deps ensure` uses the lockfile's frozen install (such as `npm ci`). For a custom install, set `commands.install` in the **main worktree's** `.claude/project.yaml`. `deps ensure` reads that file. A PR worktree's copy of `.claude/project.yaml` is ignored.

@@ -631,7 +631,10 @@ install dependencies in the gate, and it adds `gate_setup`, a config key that ru
   frozen-lockfile install)`.
 - **Scratch.** `gate_setup` also runs in the scratch checkout after `scratch_setup`, in base verification. Its logs are
   `base-verify-gate-setup-<i>.log`. If `gate_setup` is set and the main worktree does not resolve, scratch returns
-  `INFRA_ERROR`.
+  `INFRA_ERROR`. A setup command that times out or cannot be run also returns `INFRA_ERROR` (retryable, no
+  `base-failed` record), because an install that is cold after `git clean` can fail on a registry or network blip
+  that says nothing about the base. A setup command that exits non-zero returns `GATE_FAILED`, as before. Either
+  way the kickback or retry message names that command's `base-verify-gate-setup-<i>.log`.
 - **Unchanged.** The #491 guards run in their existing order. The post-gate HEAD and tree re-checks, the reuse
   `HEAD^{tree}` re-check, and the Phase 8 and Phase 9 checks are unchanged.
 
