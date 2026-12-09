@@ -86,14 +86,17 @@ def agreed(qid):
     return question(qid, ("a", "a", "a"))
 
 
-def make_batch(qs, held=()):
-    """A real open batch from `resolve`; the ids in `held` are held out, all others are not."""
+def make_batch(qs, held=(), stage="plan", overruled=()):
+    """A real open batch from `resolve`; the ids in `held` are held out, all others are not. The ids in
+    `overruled` were overruled by the human in this flow before the batch is resolved."""
     ctx = make_ctx()
+    for qid in overruled:
+        principles.mark_overruled(ctx.repo, ctx.flow.name, qid, "b", "I want B")
     script()
     real = consensus.held_out
     consensus.held_out = lambda flow_name, qid: qid in held
     try:
-        questions.resolve(ctx, "plan", qs)
+        questions.resolve(ctx, stage, qs)
     finally:
         consensus.held_out = real
     return ctx
@@ -358,6 +361,8 @@ def test_t13_unreadable_overrules_block_the_group():
 
     assert res["answered"] == [] and rows_of(ctx) == []
     assert open_ids(ctx) == ["Q1", "Q2"]
+    assert "approve-panel: your earlier overrules could not be read" in res["summary"]
+    assert "answer these cards one by one: Q1: a, Q2: a" in res["summary"]
 
 
 def test_t14_except_with_no_id_approves_nothing():
@@ -472,6 +477,24 @@ def test_t21_every_agreed_card_excluded_gets_its_own_summary():
 
     assert res["answered"] == [] and rows_of(ctx) == []
     assert "every card the panel agreed on was excluded or answered on its own line" in res["summary"]
+
+
+def test_t22_an_overruled_pick_is_never_offered_by_the_group_at_review_or_plan():
+    for stage in ("plan", "review"):
+        ctx = make_batch([agreed("Q1"), agreed("Q2")], stage=stage, overruled=("Q1",))
+        card = cards_of(ctx)["Q1"]
+        assert card["consensus_eval"]["overruled"] is True, stage
+        assert card["consensus_eval"]["shown"] is True, stage
+        assert "overrule_unknown" not in card["consensus_eval"], stage
+        assert cards_of(ctx)["Q2"]["consensus_eval"].get("overruled") is not True, stage
+        assert questions.panel_group(batch_of(ctx)["cards"]) == ["Q2"], stage
+
+        script(NOTHING_PLACED)
+        res = questions.apply_reply(ctx, "approve-panel")
+
+        assert sorted(res["answered"]) == ["Q2"], stage
+        assert row_ids(ctx) == ["Q2"], stage
+        assert open_ids(ctx) == ["Q1"], stage
 
 
 if __name__ == "__main__":
