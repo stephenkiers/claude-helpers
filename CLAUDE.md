@@ -76,7 +76,7 @@ The `/expert-flow` implement and fix step agents run the check through `checks v
 in the background, from the worktree, with the timeout `resolve-check` reports, never through `timeout`.
 
 Both check runners (`scripts/workflow/checks.py` `execute_check` and flow3's `scripts/flow3/checks.py` `run`), and the
-merge queue's gate steps (`run_gate_step`), wait
+merge queue's gate (`gate_slot`: one turn covers `gate_setup` and every gate step, in Phase 7 and in scratch base verification), wait
 in a per-repo first-in-first-out queue (`scripts/workflow/check_queue.py`) before running a check; the wait does not
 count against the check timeout. The limit comes from, in order, `CLAUDE_CHECK_MAX_CONCURRENT`, then `check.max_concurrent`
 in the repo's `flow.yaml`, then the per-repo file `<config home>/<owner>.<name>.repo.json` (the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` when that is set, else `~/.claude/claude-helpers`; the queue state directory follows it) (`{"check": {"max_concurrent": 2}}`,
