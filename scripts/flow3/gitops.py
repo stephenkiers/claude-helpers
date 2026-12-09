@@ -4,6 +4,7 @@ shell). Nothing here ever force-pushes: Flow v3 merges base into the branch rath
 """
 
 import fnmatch
+import hashlib
 import os
 import shutil
 import subprocess
@@ -47,6 +48,64 @@ def head_sha(cwd: Path) -> str:
 def tree_id(cwd: Path, ref: str = "HEAD") -> str:
     """The git tree id of ref (what a check ran against)."""
     return git(["rev-parse", ref + "^{tree}"], cwd)
+
+
+def worktree_fingerprint(cwd: Path) -> str:
+    """
+    A hex sha256 over HEAD, the porcelain status, the binary diff against HEAD, and the bytes of every
+    untracked file (so an edit to an untracked file changes it too). It changes when a tracked file is
+    edited, an untracked file appears or is edited, or HEAD moves. It writes no objects and no index (no
+    temporary index, no `git add`), and git runs with no optional locks, so it never takes the index lock
+    or refreshes the index. Raises GitError when git fails; callers fail soft to "".
+    """
+    head = head_sha(cwd)
+    status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain=v1", "-z",
+                            "--untracked-files=all"], cwd=str(cwd),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if status.returncode != 0:
+        raise GitError("git status failed: %s" % status.stderr.decode("utf-8", "replace").strip())
+    patch = subprocess.run(["git", "--no-optional-locks", "diff", "HEAD", "--binary"], cwd=str(cwd),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if patch.returncode != 0:
+        raise GitError("git diff failed: %s" % patch.stderr.decode("utf-8", "replace").strip())
+    digest = hashlib.sha256()
+    for part in (head.encode("utf-8"), status.stdout, patch.stdout):
+        digest.update(part)
+        digest.update(b"\0")
+    for entry in status.stdout.split(b"\0"):
+        if not entry.startswith(b"?? "):
+            continue
+        rel = entry[3:]
+        path = cwd / os.fsdecode(rel)
+        digest.update(rel)
+        digest.update(b"\0")
+        digest.update(_untracked_bytes(path))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _untracked_bytes(path: Path) -> bytes:
+    """The content of an untracked file for the fingerprint: a symlink's target text, a regular file's
+    bytes, and nothing for anything that vanished between git status and here.
+
+    D3: Hash in 1 MiB chunks instead of reading the whole file into memory."""
+    try:
+        if os.path.islink(str(path)):
+            return os.fsencode(os.readlink(str(path)))
+        if os.path.isfile(str(path)):
+            # D3: Hash in 1 MiB chunks to avoid loading large files into memory
+            digest = hashlib.sha256()
+            chunk_size = 1024 * 1024  # 1 MiB
+            with open(str(path), "rb") as fh:
+                while True:
+                    chunk = fh.read(chunk_size)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+            return digest.digest()
+    except OSError:
+        return b"unreadable"
+    return b""
 
 
 def worktree_path_for(repo_root: Path, issue: int, slug: str) -> Path:
@@ -220,12 +279,22 @@ def match_any(path: str, patterns: Sequence[str]) -> bool:
     True when a pattern equals path, is a directory prefix of it (`docs/` or `docs` matches
     `docs/a/b.md`), or matches by fnmatch (`*` and `**` may span directories).
     """
+    path = path[2:] if path.startswith("./") else path
     for pattern in patterns:
         if not pattern:
             continue
+        pattern = pattern[2:] if pattern.startswith("./") else pattern
         base = pattern.rstrip("/")
         if path == pattern or path == base or path.startswith(base + "/"):
             return True
         if fnmatch.fnmatchcase(path, pattern):
             return True
     return False
+
+
+def match_protected(path: str, patterns: Sequence[str]) -> bool:
+    """
+    match_any, ignoring case: a protected path matches whatever case the plan or the repo used (PROGRESS.md).
+    Use it for every protected_paths check, so `Secrets/x` and `secrets/x` are the same protected file.
+    """
+    return match_any(path.casefold(), [p.casefold() for p in patterns if p])

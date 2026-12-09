@@ -214,10 +214,20 @@ class StopInfo:
     evidence: Optional[str]
     tried: Tuple[str, ...]
     resume_command: str
+    # The structured block a blocked fixer leaves ({needs, what, said, files, log|log_tail}), or None.
+    blocked: Optional[Dict[str, Any]] = None
+    # The flow's worktree path, the HEAD sha, and the D12 worktree fingerprint at the stop ("" when unknown).
+    worktree: str = ""
+    head: str = ""
+    tree: str = ""
+    # The spec files released for the attempt that produced this stop (empty when none).
+    released: Tuple[str, ...] = ()
 
 
 def make_stop(cls: str, reason: str, stage: str, resume_command: str,
-              evidence: Optional[str] = None, tried: Optional[List[str]] = None) -> StopInfo:
+              evidence: Optional[str] = None, tried: Optional[List[str]] = None,
+              blocked: Optional[Dict[str, Any]] = None, worktree: str = "", head: str = "",
+              tree: str = "", released: Optional[List[str]] = None) -> StopInfo:
     """Build a StopInfo. Raises ValueError for an unknown class or an empty reason or resume command."""
     if cls not in STOP_CLASSES:
         raise ValueError(f"unknown stop class: {cls!r}")
@@ -226,7 +236,9 @@ def make_stop(cls: str, reason: str, stage: str, resume_command: str,
     if not resume_command.strip():
         raise ValueError("a stop requires a resume command")
     return StopInfo(cls=cls, reason=reason.strip(), stage=stage, evidence=evidence,
-                    tried=tuple(tried or ()), resume_command=resume_command)
+                    tried=tuple(tried or ()), resume_command=resume_command,
+                    blocked=blocked, worktree=worktree, head=head, tree=tree,
+                    released=tuple(released or ()))
 
 
 @dataclass(frozen=True)
@@ -276,7 +288,10 @@ class Event:
       "stage_failed"   stage, stop_cls, reason, evidence, tried
       "answered"                                the open batch has been answered
       "merge_decision" decision ("merge" | "send_back" | "stop"), notes
-      "resume"                                  the human (or fleet) re-entered the flow
+      "resume"                                  the human (or fleet) re-entered the flow; release and
+                                                release_paths ask for the one-attempt spec-file release
+      "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
+                                                checked it
     """
 
     kind: str
@@ -288,6 +303,12 @@ class Event:
     tried: Tuple[str, ...] = ()
     decision: str = ""
     notes: str = ""
+    # stage_failed: the blocked record the stage raised with (None when there is none).
+    blocked: Optional[Dict[str, Any]] = None
+    # resume: release the blocked spec files for one stage attempt; release_paths narrows the set.
+    commit: bool = False  # resume: commit what is uncommitted in the worktree first
+    release: bool = False
+    release_paths: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

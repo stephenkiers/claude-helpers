@@ -36,6 +36,14 @@ def sh(args, cwd):
 _COUNTER = [0]
 
 
+def write_config(repo_root, text):
+    """Write the config both in-repo and to the outside file (trust settings only count outside)."""
+    (repo_root / ".claude" / "flow.yaml").write_text(text)
+    ext = repoconfig.external_config_file(repo_root)
+    ext.parent.mkdir(parents=True, exist_ok=True)
+    ext.write_text(text)
+
+
 def make_ctx(with_principles=True, title="Questions ticket", trust="normal"):
     """A sandbox repo (bare origin + clone), a local-provider issue, a flow, and its Ctx."""
     _COUNTER[0] += 1
@@ -47,7 +55,7 @@ def make_ctx(with_principles=True, title="Questions ticket", trust="normal"):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
+    write_config(clone, "provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
     (clone / "README.md").write_text("hi\n")
     if with_principles:
         (clone / "docs").mkdir()
@@ -230,6 +238,17 @@ h.test_result("a detail naming a protected path becomes a risk for the human, wi
               [c["id"] for c in human] == ["pp1"] and human[0]["kind"] == "risk" and "tests/test_spec_thing.py" in human[0]["risk"]
               and questions.card_missing(human[0]) == [] and "pp1" not in auto, repr((auto, human)))
 h.test_result("a protected path named only in the context does not escalate", "pp2" in auto, repr(auto))
+
+# The driver's own config is always protected, with no entry in the repo's protected list: a question whose
+# option says to edit .claude/flow.yaml reaches the human as a risk.
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+cfg_opts = [{"id": "a", "label": "Edit .claude/flow.yaml", "consequence": "Sets the retry limit in .claude/flow.yaml."},
+            {"id": "b", "label": "Leave it", "consequence": "Keeps the current limit."}]
+auto, human = questions.resolve(ctx, "plan", [q("cf1", "detail", question="Should the retry limit change?", options=cfg_opts)])
+h.test_result("a detail whose option edits .claude/flow.yaml becomes a risk for the human, with no resolver call",
+              [c["id"] for c in human] == ["cf1"] and human[0]["kind"] == "risk" and ".claude/flow.yaml" in human[0]["risk"]
+              and "cf1" not in auto and invocations("resolver") == [], repr((auto, human)))
 
 # With no principles at all, no resolver call is made.
 ctx = make_ctx(with_principles=False)
@@ -1046,7 +1065,7 @@ consensus.held_out = lambda flow_name, question_id: False
 # Test 22: With panel_stances off, resolver is identical to before this change
 ctx22 = make_ctx(title="Consensus test 22", with_principles=False)
 # Modify the config to ensure panel_stances is off (default)
-(ctx22.repo_root / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n")
+write_config(ctx22.repo_root, "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n")
 script([])  # Empty script, all human
 auto22, human22 = questions.resolve(ctx22, "plan", [q("q22", "architecture")])
 rows22_no_stances = principles.read_decisions(ctx22.repo)
@@ -1059,7 +1078,7 @@ h.test_result("Test 22: No consensus keys in rows when panel_stances is off",
 
 # Test 23: With stances on and show mode, eligible card with agreement renders marker, stays asked
 ctx23 = make_ctx(title="Consensus test 23", with_principles=False)
-(ctx23.repo_root / ".claude" / "flow.yaml").write_text(
+write_config(ctx23.repo_root,
     "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: show}\n")
 # Set up stances that agree on option 'a'
 script([
@@ -1082,7 +1101,7 @@ h.test_result("Test 23: Consensus evaluation sets consensus_eval and consensus k
 
 # Test 25: Every eligible card's decision row carries consensus_pick and consensus_voters
 ctx25 = make_ctx(title="Consensus test 25", with_principles=False)
-(ctx25.repo_root / ".claude" / "flow.yaml").write_text(
+write_config(ctx25.repo_root,
     "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: show}\n")
 script([
     {"role": "resolver", "label": "resolve-q25", "output": {
@@ -1104,7 +1123,7 @@ h.test_result("Test 25: Every eligible card's row carries consensus_pick and con
 
 # Test 27: Review question with agreement shows marker but card is still asked (no apply in review)
 ctx27 = make_ctx(title="Consensus test 27", with_principles=False)
-(ctx27.repo_root / ".claude" / "flow.yaml").write_text(
+write_config(ctx27.repo_root,
     "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: apply}\n")
 script([
     {"role": "resolver", "label": "resolve-q27-review", "output": {
@@ -1134,7 +1153,7 @@ def agree_script(qid):
 
 def consensus_ctx(title, mode):
     c = make_ctx(title=title, with_principles=False)
-    (c.repo_root / ".claude" / "flow.yaml").write_text(
+    write_config(c.repo_root,
         "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: %s}\n"
         % mode)
     return context.build(c.flow)

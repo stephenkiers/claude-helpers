@@ -212,8 +212,11 @@ source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo "ERROR: c
 (cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli merge queue-init --cwd "$WT")
 ```
 
-Then ask with `AskUserQuestion` via the Ask block from `~/.claude/prompts/flow-reference.md` (header `Merge queue`), showing the proposed `config` JSON and
-`path` from that output in the first option's `preview` (inside a flow, the question file carries
+If that output's `warnings` list is non-empty, show each warning next to the config preview in plain
+words, for example: "this queue will always re-run the check because ...". The warnings do not block
+setup: they describe how the queue will behave, and the user may still choose **Set up**.
+
+Then ask with `AskUserQuestion` via the Ask block from `~/.claude/prompts/flow-reference.md` (header `Merge queue`), showing the proposed `config` JSON, `path`, and any warnings from that output in the first option's `preview` (inside a flow, the question file carries
 the same `preview`; the answer comes back from `answers/merge-<SEQ>.json` on resume):
 
 1. **Set up merge queue, then use /queued-merge** — writes the config shown, then merges this PR through the queue (the first enqueue also verifies the current base by running the gate once — expect it to take about twice as long).
@@ -238,11 +241,16 @@ if [ "$(printf '%s' "$INIT_JSON" | jq -r '.written // false')" != "true" ]; then
   exit 1
 fi
 echo "✓ Merge queue configured at $(printf '%s' "$INIT_JSON" | jq -r '.path')"
+printf '%s' "$INIT_JSON" | jq -r '.warnings[]? | "Merge queue warning: \(.)"'
 MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
 printf 'queue\n' > "$MC_STATE_DIR/route"
 jq -n now > "$MC_STATE_DIR/queue_started_at"
 echo "QUEUE_ROUTE: PR #$PR_NUM targets the queue base — routing through /queued-merge. This may wait behind other PRs already in the queue."
 ```
+
+If that printed any `Merge queue warning:` lines, show each one to the user in plain words, as for the
+dry run. A dry run with no detected steps returns no warnings, so a gate command the user supplied with
+`--step` is only diagnosed here. The warnings do not block the merge.
 
 Then invoke the `queued-merge` skill via the `Skill` tool with the PR number as its argument, and
 continue to Phase 2Q.
@@ -288,18 +296,37 @@ move on to Phase 4, which reads the result from disk (`$MC_STATE_DIR/apply_resul
 ```bash
 python3 "$HOME/.claude/scripts/wait-files.py" mark --phase merge:apply --state-dir <STATE_DIR>
 # ... launch the Phase 3 block with run_in_background: true ...
+# Status read: a separate foreground Bash call, run from the PR worktree ($WT), never chained to wait-files.py.
+# <merge-queue script> = command -v merge-queue, else $HOME/.claude/scripts/merge-queue.
+( cd "$WT" && <merge-queue script> position --pr <PR number>; python3 "$HOME/.claude/scripts/check-queue.py" status ) || true
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase merge:apply --state-dir <STATE_DIR> \
   --deadline <MERGE_APPLY_TIMEOUT_SECS + 300> --exists "apply=/tmp/merge-and-cleanup.pr-<PR number>/phase3_exit"
 ```
-Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6.
+Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6. The status read's exit code is ignored: it never counts toward the once-only re-issue allowance above, and it never causes a re-merge. Run the status read after the launch, before the first `wait`, and again after each exit 3 before re-issuing the `wait`.
+
+Repeat both status-read outputs to the user as plain reply text, for example: `Waiting: merge line: waiting, 2 ahead (next: PR #9). Check queue: ...`.
+
+On the direct route the full check runs before the ticket is taken, so `merge line: not in line yet` while the check queue shows our worktree is expected, not a fault. The status read reports the line position only; it does not change the merge.
 
 Exit 0: read the number in `phase3_exit`; non-zero means Phase 3 failed — print its error output and stop without Phase 4. Exit 4 is the deadline hard stop (in a flow, a FAILED receipt with `Reason: child-wait deadline: phase merge:apply, outstanding apply, attempt <n>`); check `gh pr view <PR number> --json state` before anything else, since the merge may have landed after all, and never re-run the merge yourself.
 
 The `just merge` subprocess timeout defaults to 1800s and is configurable per-repo by exporting
 `MERGE_APPLY_TIMEOUT_SECS` (a positive integer, in seconds; anything else falls back to the default).
 
+**Direct-route order and refusals:** The direct route's merge runs under the repo's shared merge line, the same
+one the merge queue and flow3 use (keyed by the git common directory). It runs these steps in order:
+
+1. **Already-merged guard.** If this worktree's lock file already exists from a prior or concurrent merge, refuse. The lock file is `~/.claude/state/merge-locks/<digest>.lock`, where `<digest>` is the first 16 hex characters of the SHA-256 of the worktree's resolved absolute path. The guard checks this file rather than the PR's MERGED state because the check is local and cheap, with no GitHub call; it is kept after a successful or uncertain merge as the durable "already merged" marker. To recover from a lock left by a crashed run, delete the file only when the PR is not merged and no merge-and-cleanup run is active for this worktree.
+2. **Shared line.** Take the merge line. If another holder keeps it past 30 minutes, refuse with **line busy**. Nothing is merged.
+3. **Fetch.** Fetch the base branch. If the fetch fails, refuse with `could not fetch origin/<base>: <git error>; check network/remote access and re-run`. If the base branch cannot be determined, refuse with `could not determine the base branch: <error>`. Nothing is merged.
+4. **Behind-the-base refusal.** If the branch is behind the base, refuse with `branch is behind origin/<base>; merge the base in, push, and run the merge again`. Update the branch and re-run. If the ancestry compare fails, refuse with `could not compare HEAD with origin/<base> (<error>); check the git state and re-run`.
+5. **One full check.** Run the full check once on the tree, inside the line at gate priority. This is the only check for this merge; it is not repeated.
+6. **Merge.** On the gh path, the merge is head-pinned, so what lands is what was checked. On the `just merge` path, what lands is what the `just merge` recipe merges.
+
+The check, gh and command timeouts bound the holder. The 30 minute limit covers waiting for the line only.
+
 **Queue re-check:** If a merge-queue configuration is active, `merge apply` performs a live check before
-acquiring the merge lock. If the PR's target branch has moved to the queue's base between Phase 1 and Phase 3,
+taking the merge line. If the PR's target branch has moved to the queue's base between Phase 1 and Phase 3,
 or if the queue config has changed, the merge is refused before any lock or gate runs: a non-zero apply exit,
 with the queue message in `apply_result.json`'s `.error` (printed by the failure branch below).
 

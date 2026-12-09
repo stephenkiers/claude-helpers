@@ -70,8 +70,15 @@ def _match(cwd: Optional[str], flows: Dict[str, Dict[str, Any]]) -> Optional[Dic
 
 
 def build(repos: List[str], now: Optional[float] = None,
-          status: Callable[..., Any] = check_queue.status) -> List[Dict[str, Any]]:
-    """Every live ticket, per queue running first and then waiting in grant order; never raises."""
+          status: Callable[..., Any] = check_queue.status,
+          repo_for_key: Optional[Callable[[str], Optional[str]]] = None) -> List[Dict[str, Any]]:
+    """Every live ticket, per queue running first and then waiting in grant order; never raises.
+
+    Each row also carries what an edit needs: the queue ``key``, the ticket file name (``ticket``), its
+    ``enqueued`` time, its effective ``band``, whether it was ``moved``, whether it is ``movable``, the Tower
+    repo a command for it goes to (``tower_repo``, from ``repo_for_key``) and the queue's typical run time and
+    wait ceiling. Still no pid or start time.
+    """
     now = time.time() if now is None else now
     try:
         queues = status(None)
@@ -89,6 +96,9 @@ def build(repos: List[str], now: Optional[float] = None,
         running = [t for t in (entry.get("running") or []) if isinstance(t, dict)]
         waiting = [t for t in (entry.get("waiting") or []) if isinstance(t, dict)]
         rows: List[Dict[str, Any]] = []
+        tower_repo = repo_for_key(key) if repo_for_key is not None else None
+        typical = check_queue.typical_run_secs(key)
+        ceiling = check_queue.max_wait_ceiling()
         for state, t in [("running", t) for t in running] + [("waiting", t) for t in waiting]:
             cwd = t.get("cwd") if isinstance(t.get("cwd"), str) else None
             enq, granted = _num(t.get("enqueued")), _num(t.get("granted"))
@@ -107,6 +117,15 @@ def build(repos: List[str], now: Optional[float] = None,
                                  if state == "running" and since is not None else None),
                 "flow": _match(_real(cwd), flows),
                 "behind": None,
+                "key": key,
+                "ticket": str(t.get("_file") or ""),
+                "enqueued": enq,
+                "band": check_queue.band_of(t),
+                "moved": "band" in t or "order" in t,
+                "movable": state == "waiting" and "priority" in t and enq is not None,
+                "tower_repo": tower_repo,
+                "typical_secs": round(typical, 1) if typical is not None else None,
+                "ceiling_secs": ceiling,
             })
         position = 0
         for i, row in enumerate(rows):
@@ -132,11 +151,12 @@ class Lineup:
         self._value: List[Dict[str, Any]] = []
         self._built = False
 
-    def get(self, repos: List[str]) -> List[Dict[str, Any]]:
+    def get(self, repos: List[str],
+            repo_for_key: Optional[Callable[[str], Optional[str]]] = None) -> List[Dict[str, Any]]:
         with self._lock:  # one slow status call makes later callers wait for it, not repeat it
             if self._built and time.monotonic() - self._at < self._ttl:
                 return self._value
-            self._value = build(repos)
+            self._value = build(repos, repo_for_key=repo_for_key)
             self._at = time.monotonic()
             self._built = True
             return self._value
