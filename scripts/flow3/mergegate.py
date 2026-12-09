@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import checks, config, gitops, heal, panel_decided, record
+from scripts.flow3 import checks, config, gitops, heal, north_star, panel_decided, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -131,6 +131,12 @@ def _deferred(ctx: Ctx) -> List[str]:
     return lines
 
 
+def _north_star_unread(ctx: Ctx) -> List[str]:
+    return ["- %s: blind after two attempts in review (%s). Nick judged the change without it."
+            % (lens, reason or "no reason recorded")
+            for lens, reason in north_star.raised_lenses(north_star.load_state(ctx))]
+
+
 def _measurements(ctx: Ctx) -> List[str]:
     lines: List[str] = []
     for rnd in ctx.flow.data("review").get("rounds") or []:
@@ -199,6 +205,7 @@ def screen(ctx: Ctx) -> str:
     out += _section("What changed", _plan_units(ctx) + _diff_stat(ctx))
     out += _section("Check", _last_check(ctx))
     out += _section("Findings", _findings(ctx))
+    out += _section("North Star lenses Nick could not read", _north_star_unread(ctx))
     out += _section("Deferred, with reasons", _deferred(ctx))
     out += _section("Measurements not run", _measurements(ctx))
     out += _section("Existing tests edited without asking you", _test_edits(ctx))
