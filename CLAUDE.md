@@ -57,7 +57,8 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   opts into `strict-equality` with an inline `# mypy: strict-equality`.
 - `just test` — `python3 tests/run_all.py`, the existing custom test runner. It runs suites in parallel
   (`--jobs`, default: CPU count; `just test` takes no flag, so pass it directly for a serial run), and
-  the wall-clock-bounded suites listed in `SERIAL_ONLY` in `tests/run_all.py` run alone after the pool.
+  suites listed in `SERIAL_ONLY` in `tests/run_all.py` run alone after the pool. That set is currently
+  empty; it holds only suites that cannot run in the pool (shared fixed paths, or asserts that cannot tolerate load).
 - `scripts/check-pseudonyms.py` (run by `just lint`) — fails with `file:line` only if a tracked file contains a term from the local, uncommitted `~/.claude/pseudonyms.txt` (override: `CLAUDE_PSEUDONYMS_FILE`); skips silently when the file is absent, so forks are unaffected.
 - `just fix` — `ruff check . --fix` for what's auto-fixable.
 

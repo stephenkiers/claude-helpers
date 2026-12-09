@@ -82,6 +82,9 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
             return new, Action("merge_gate")
         if stage == "merge":
+            if event.info.get("reship"):
+                # The branch left the approved commit: ship it again so the merge gate asks about the new head.
+                return _run(state, "ship")
             new = dataclasses.replace(state, stage="done", status="done")
             return new, Action("finish")
         raise _bad(state, event)

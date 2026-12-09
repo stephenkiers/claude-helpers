@@ -30,7 +30,8 @@
 //   - An option's "Select this option" button (inside the option's group, named by its label) POSTs kind
 //     "answer_option", payload {issue, card: card.id, option: option.id}.
 //   - Merge gate entry: buttons "Merge", "Send back" and "Stop" and a textbox with name /notes/i. They POST
-//     kind "merge", payload {issue, action: "merge" | "send_back" | "stop", notes?: <trimmed notes>}.
+//     kind "merge", payload {issue, action: "merge" | "send_back" | "stop", notes?: <trimmed notes>,
+//     flow: <entry.flow>, head?: <entry.head, only with action "merge" and only when the entry has one>}.
 //     "Merge" first turns into "Confirm merge" / "Cancel"; only "Confirm merge" posts. "Send back" is disabled
 //     until the notes are non-empty. Once a decision is accepted every decision button is disabled; a refused
 //     POST shows the error (role=alert) and offers the buttons again.
@@ -353,7 +354,7 @@ test("merge asks for confirmation before anything is posted", async () => {
   expect(commandsPosted()[0]).toEqual({
     repo: "alpha",
     kind: "merge",
-    payload: { issue: 20, action: "merge" },
+    payload: { issue: 20, action: "merge", flow: "12-ticket-aaaa" },
   });
 });
 
@@ -374,6 +375,7 @@ test("send back needs notes and sends them trimmed", async () => {
     issue: 20,
     action: "send_back",
     notes: "fix the naming",
+    flow: "12-ticket-aaaa",
   });
 });
 
@@ -381,7 +383,11 @@ test("stop sends, then every decision button is disabled", async () => {
   const t = mergeGate();
   await userEvent.click(t.getByRole("button", { name: "Stop" }));
   await waitFor(() => expect(commandsPosted()).toHaveLength(1));
-  expect(commandsPosted()[0]?.payload).toEqual({ issue: 20, action: "stop" });
+  expect(commandsPosted()[0]?.payload).toEqual({
+    issue: 20,
+    action: "stop",
+    flow: "12-ticket-aaaa",
+  });
   await waitFor(() =>
     expect(t.getByRole("button", { name: "Stop" })).toBeDisabled(),
   );

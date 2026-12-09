@@ -159,8 +159,11 @@ def _items(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> 
                         markdown=questions.render_md(batch), note=note)
         return {"questions": item}
     if row["status"] == "merge_gate":
+        head = flow.data("ship").get("head")
         item.update(since=inbox._last_ts(events, "merge_gate") or row["last_activity"],
-                    see="%s gate %d" % (inbox.DRIVER, row["issue"]))
+                    created=row["created"],
+                    see="%s gate %d" % (inbox.DRIVER, row["issue"]),
+                    head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
         return {"merge_gates": item}
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
@@ -192,6 +195,7 @@ def worktree_path(flow: Dict[str, Any]) -> Optional[str]:
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,200}$")
 _LOG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,200}\.log$")
 _JOURNAL_HEAD = re.compile(r"^## (\S+)\s*$")
+_HEAD_RE = re.compile(r"[0-9a-f]{7,64}")  # used with fullmatch: a trailing newline does not pass
 MAX_JOURNAL = 500
 MAX_LOG_BYTES = 256 * 1024
 _MAX_EST_CHECK_SECS = 6 * 3600.0

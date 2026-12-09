@@ -192,6 +192,8 @@ def _parser() -> argparse.ArgumentParser:
     group.add_argument("--merge", dest="do_merge", action="store_true")
     group.add_argument("--send-back", dest="send_back", metavar="NOTES", default=None)
     group.add_argument("--stop", dest="stop", nargs="?", const="", default=None, metavar="NOTES")
+    p.add_argument("--expect-head", dest="expect_head", metavar="SHA", default=None,
+                   help="with --merge: merge only if the branch is still at this commit, else ship it again")
     p.add_argument("--wait", action="store_true")
     p = sub.add_parser("overrule", help="record that you overrule an earlier answer")
     p.add_argument("issue", type=int)
@@ -723,7 +725,11 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     status = flow.flow_state().status
     if status != "merge_gate":
         raise CliError("%s is %s, not at the merge gate" % (flow.name, status))
+    expect = (args.expect_head or "").lower()
+    if args.expect_head is not None and not (args.do_merge and re.fullmatch(r"[0-9a-f]{7,64}", expect)):
+        raise CliError("--expect-head goes with --merge and needs a hex commit sha")
     if args.do_merge:
+        flow.set_data("merge_expect", {"head": expect} if expect else {})
         event = Event("merge_decision", decision="merge")
     elif args.send_back is not None:
         notes = args.send_back.strip()

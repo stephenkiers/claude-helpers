@@ -3,8 +3,10 @@ Fake stage functions for the CLI, inbox and fleet tests. Not a test file: select
 FLOW3_STAGES=tests.flow3_fake_stages (the registry's test seam).
 
 What each stage does comes from a JSON file named by FLOW3_FAKE_PLAN:
-    {"<issue>": {"<stage>": {"mode": "done" | "needs_human" | "stop", "secs": 0.5}}}
-A missing entry means mode "done", no delay. FLOW3_FAKE_LOG, when set, gets one line per stage start and
+    {"<issue>": {"<stage>": {"mode": "done" | "needs_human" | "stop", "secs": 0.5,
+                             "hold": "<path>", "hold_secs": 120}}}
+A missing entry means mode "done", no delay. With "hold", the stage logs start, then blocks until the path
+exists; if hold_secs (default 120) passes first it raises FlowStop so a broken test fails loudly. FLOW3_FAKE_LOG, when set, gets one line per stage start and
 end ("<time> <issue> <stage> start|end") so a test can check how many tickets ran at once.
 """
 
@@ -52,6 +54,13 @@ def _make(stage: str) -> Callable[[Any], StageResult]:
         spec = _plan(issue, stage)
         _log(issue, stage, "start")
         try:
+            hold = spec.get("hold")
+            if hold:
+                deadline = time.time() + float(spec.get("hold_secs") or 120)
+                while not os.path.exists(hold):
+                    if time.time() >= deadline:
+                        raise FlowStop("runner", "fake hold timed out at %s for #%d" % (stage, issue))
+                    time.sleep(0.05)
             time.sleep(float(spec.get("secs") or 0))
             mode = str(spec.get("mode") or "done")
             if mode == "stop":
