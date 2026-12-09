@@ -269,11 +269,34 @@ def test_pr_worktree_diagnosis_uses_the_guard_rule():
                           "reuse can hit" not in out and f"warning: {reason}:" in out, f"out={out!r}")
 
 
+def test_unstamped_detail_is_a_pasteable_gate_setup_entry():
+    """r2-34: the deps-unstamped detail gives a JSON list entry to paste into gate_setup, and the raw command."""
+    import json
+    from types import SimpleNamespace
+    with tempfile.TemporaryDirectory() as tmp:
+        work = _repo(Path(tmp), NPM)
+        _write_stamp(work, '{"command": "npm ci", "lockfile_sha256": "x", "manifest_sha256": "y"}\n')
+        config = SimpleNamespace(gate_reuse_disabled=False, steps=[], steps_dropped=0, gate_setup=["npm test"])
+        for label, main in (("main checkout", work), ("PR worktree", None)):
+            if main is None:
+                _write_stamp(work, json.dumps({"command": "npm ci", "lockfile_sha256": "x", "manifest_sha256": "0" * 64}))
+            details = [p.detail for p in gate_reuse._diagnose(config, work, main) if p.reason == "deps-unstamped"]
+            entry = json.dumps(GATE_SETUP_DEPS_ENSURE)
+            ok = len(details) == 1 and f"add this entry to the gate_setup list in merge-queue.json: {entry}" in details[0]
+            h.test_result(f"{label}: the detail says 'add this entry to the gate_setup list' with the JSON entry",
+                          ok, f"details={details}")
+            h.test_result(f"{label}: the JSON entry parses back to GATE_SETUP_DEPS_ENSURE",
+                          json.loads(f"[{entry}]") == [GATE_SETUP_DEPS_ENSURE], entry)
+            h.test_result(f"{label}: the detail still contains the raw command",
+                          len(details) == 1 and f"(shell command: {GATE_SETUP_DEPS_ENSURE})" in details[0],
+                          f"details={details}")
+
+
 for test in (test_absent_stamp_detail_says_run_deps_ensure, test_deps_ensure_ignores_pr_worktree_scripts_package,
              test_stamped_main_checkout_without_deps_ensure_warns,
              test_queued_merge_doc_publishes_the_shipped_deps_ensure_string,
              test_status_opportunity_excludes_deps_not_covered_runs, test_status_warning_line_is_prefix_plus_detail,
-             test_pr_worktree_diagnosis_uses_the_guard_rule):
+             test_pr_worktree_diagnosis_uses_the_guard_rule, test_unstamped_detail_is_a_pasteable_gate_setup_entry):
     try:
         test()
     except Exception:

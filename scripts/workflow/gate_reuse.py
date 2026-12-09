@@ -14,6 +14,7 @@ This module must not import merge_queue at load time, because merge_queue import
 runtime use of merge_queue (is_tree_clean) is a lazy import inside the decision.
 """
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Literal, Optional, Union
@@ -394,7 +395,7 @@ def _diagnose(
                 problems.append(StepMatchProblem(
                     "deps-unstamped",
                     "the main checkout's deps stamp does not show that PR worktrees get one; "
-                    f"set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
+                    f"{_gate_setup_entry_advice(has_deps_ensure)}; "
                     "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
                 ))
         else:
@@ -408,12 +409,21 @@ def _diagnose(
                     f"{miss.detail}; the stamp must exist in the PR worktree before its check record is written "
                     "and before the queue decides, so run deps ensure when the worktree is created or before "
                     "checks validate (gate_setup runs only after a miss and cannot supply it); "
-                    f"set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
+                    f"{_gate_setup_entry_advice(has_deps_ensure)}; "
                     "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
                 ))
             elif miss is not None:
                 problems.append(StepMatchProblem(miss.reason, miss.detail))
     return problems
+
+
+def _gate_setup_entry_advice(present: bool) -> str:
+    """The pasteable gate_setup list entry for deps ensure, with the raw shell command it holds."""
+    verb = "keep this entry in" if present else "add this entry to"
+    return (
+        f"{verb} the gate_setup list in merge-queue.json: {json.dumps(GATE_SETUP_DEPS_ENSURE)} "
+        f"(shell command: {GATE_SETUP_DEPS_ENSURE})"
+    )
 
 
 def _tracked_guarded_paths(worktree: Path, tested_sha: str) -> List[str]:
