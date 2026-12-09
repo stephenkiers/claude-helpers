@@ -138,6 +138,13 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
         if refusal is not None:
             return refusal, None
     refusal, notice = _stop_refusal(flow, event, build_ctx)
+    if refusal is None and event.commit and not stopped:
+        # A commit is only made for a stopped flow. At merge_gate, running or waiting_human the commit would be
+        # local and unpushed (the gate judges the old head), or would sweep up a merge in progress or half-written
+        # model output without the path check. A commit already made by hand at the merge stages is re-shipped
+        # without --commit (see _moved_since_ship).
+        return ("resume refused: --commit applies only to a stopped flow (this flow is %s). Resume without "
+                "--commit, or commit the changes by hand and then resume." % state.status), notice
     if refusal is None and stopped:
         refusal = _dirty_refusal(flow, event)
     return refusal, notice
