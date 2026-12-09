@@ -69,11 +69,12 @@ h.test_result("r0-3 branch mismatch exits 3 and changes nothing", rc == 3 and ra
 h.test_result("r0-3 the 'close it later' hint keeps --pr 7",
               "scripts.flow3 merged-elsewhere 1 --repo r3 --pr 7" in out, out + err)
 
-# ---- r0-36: no PR known prints a placeholder, not a command that fails the same way ---------------
+# ---- r0-36: no PR known says to pass --pr, and the printed command carries no placeholder ----------
 make_flow("r36", pr=None)
 rc, out, err = run(["1", "--repo", "r36"], {})
-h.test_result("r0-36 no PR known: exit 3 and the hint carries the --pr <N> placeholder",
-              rc == 3 and "--repo r36 --pr <N>" in out, "%s %s" % (rc, out + err))
+h.test_result("r0-36 no PR known: exit 3, says to pass --pr, and the hint has no <N> placeholder",
+              rc == 3 and "pass --pr" in out and "merged-elsewhere 1 --repo r36" in out and "<N>" not in out,
+              "%s %s" % (rc, out + err))
 
 # ---- r0-14: --pr 0 and negative numbers are refused by the parser -----------------------------------
 flow = make_flow("r14", pr=5)
