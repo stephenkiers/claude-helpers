@@ -185,13 +185,24 @@ def good_plan():
     }
 
 
+NICK_LENSES = ("adrs", "docs", "in-flight")  # Nick's north-star lenses (north_star.LENSES)
+
+
+def nick_scouts():
+    """Nick's three north-star scouts, one per lens, each reading its source and finding nothing new, so no lens is blind."""
+    return [{"role": "north_star_scout", "label": lens,
+             "output": {"sources_read": ["docs/principles.md"], "unreadable": [], "related": []}}
+            for lens in NICK_LENSES]
+
+
 def plan_calls(questions=None, extra=None):
-    """Router, the experts, synthesis (asking `questions` first when given), and an auditor pass."""
+    """Router, the experts, Nick's scouts, synthesis (asking `questions` first when given), and an auditor pass."""
     picked = ["Rachel", "Tara TypeSafe", "Uncle Bob"]
     calls = [{"role": "plan_selector", "output": {"stakes": {"summary": "A small change.", "level": "low"},
                                                   "experts": [{"name": n, "why": "fits"} for n in picked]}}]
     calls += [{"role": "plan_expert", "label": n, "output": {"advice": ["ADVICE-" + n]}} for n in [NICK] + picked]
     calls.append({"role": "plan_carl", "output": {"advice": ["ADVICE-Carl"]}})
+    calls += nick_scouts()
     if questions:
         calls.append({"role": "plan_synthesis", "output": {"status": "needs_answers", "questions": questions}})
     calls += list(extra or [])
@@ -218,11 +229,13 @@ def review_finding_calls(tag="1"):
     """Round one: Security Sage reports one high finding in src/calc.py; the fixer and its verifier follow."""
     finding = {"id": "m", "lens": "Security Sage", "file": "src/calc.py", "line": 2, "severity": "high", "title": "No docstring",
                "detail": "add has no docstring", "suggestion": "Add a docstring to add"}
+    # Nick's scouts run again in review when the repo has changed since the plan, so after the fixer's commit
+    # the second round needs a second set of three; the extra set is simply left unused when it does not run.
     return [{"role": "reviewer", "label": "Security Sage", "output": {"findings": [finding]}},
             {"role": "fixer", "write_files": {"src/calc.py": 'def add(a, b):\n    """Add two numbers."""\n    return a + b\n# ticket %s\n' % tag},
              "output": DONE},
             {"role": "fix_verify", "output": {"results": [
-                {"finding_id": "r0-1", "addressed": True, "evidence": "docstring present"}]}}]
+                {"finding_id": "r0-1", "addressed": True, "evidence": "docstring present"}]}}] + nick_scouts() + nick_scouts()
 
 
 def q(qid, kind="architecture", rec="a", **extra):
@@ -259,6 +272,8 @@ h.test_result("A: run reaches the merge gate", rc == 0 and fl is not None and st
 
 rc, out, err = call(["gate", "1", "--repo", REPO])
 h.test_result("A: gate screen renders", rc == 0 and "MERGE GATE" in out, out + err)
+h.test_result("A: every north-star lens was read, so the gate screen has no section of lenses Nick could not read",
+              "North Star lenses Nick could not read" not in out, out[-800:])
 rc, out, err = call(["status", "--repo", REPO])
 h.test_result("A: status shows the flow at the gate", rc == 0 and "merge_gate" in out, out)
 rc, out, err = call(["inbox", "--repo", REPO])

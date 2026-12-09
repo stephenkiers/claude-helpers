@@ -97,6 +97,19 @@ def invocations(role=None):
 NICK = "North Star Nick"
 CARL = "Contrarian Carl"
 PICKED = ["Rachel", "Tara TypeSafe", "Uncle Bob"]
+LENSES = ("adrs", "docs", "in-flight")  # Nick's three north-star lenses (north_star.LENSES)
+
+
+def scout_ok(lens, related=None):
+    """A scripted north_star_scout reply that reads its source and finds the given related items."""
+    return {"role": "north_star_scout", "label": lens,
+            "output": {"sources_read": ["docs/principles.md"], "unreadable": [], "related": related or []}}
+
+
+def scouts_ok():
+    """Nick's three scouts, one per lens. The adrs lens finds one item, so a test can see it reach Nick's prompt."""
+    rel = [{"id": "ADR-1", "where": "docs/adr/0001.md", "says": "NICK-SAYS-ADR keep one helper", "touches": "src/mod.py"}]
+    return [scout_ok(lens, rel if lens == "adrs" else None) for lens in LENSES]
 
 
 def router(names=None):
@@ -105,8 +118,9 @@ def router(names=None):
 
 
 def experts(names=None):
+    """The isolated experts, then Nick's three scouts. The scouts go last so exps[0] is still an expert."""
     return [{"role": "plan_expert", "label": n, "output": {"advice": ["ADVICE-" + n]}}
-            for n in (names or [NICK] + PICKED)]
+            for n in (names or [NICK] + PICKED)] + scouts_ok()
 
 
 def good_plan():
@@ -202,7 +216,7 @@ h.test_result("validate_plan: an untestable reason excuses an empty test_spec", 
 
 # ---- seating -----------------------------------------------------------------------------------
 ctx = make_ctx()
-script([router(["Rachel"]), synth_done(), AUDIT_PASS] , default={"output": {"advice": ["x"]}})
+script([router(["Rachel"])] + scouts_ok() + [synth_done(), AUDIT_PASS], default={"output": {"advice": ["x"]}})
 plan.run(ctx)
 chosen = ctx.flow.data("plan")["chosen"]
 seats = ctx.flow.data("plan")["seating"]["seats"]
@@ -214,7 +228,7 @@ h.test_result("the seating says who chose each seat",
 
 ctx = make_ctx()
 many = ["Rachel", "Tara TypeSafe", "Sam System", "Mozart", "Ariadne", "Uncle Bob", "Security Sage", NICK]
-script([router(many), synth_done(), AUDIT_PASS], default={"output": {"advice": ["x"]}})
+script([router(many)] + scouts_ok() + [synth_done(), AUDIT_PASS], default={"output": {"advice": ["x"]}})
 plan.run(ctx)
 chosen = ctx.flow.data("plan")["chosen"]
 h.test_result("the selector may seat seven domain experts; Nick is first, Carl is last and outside the count",
@@ -222,7 +236,8 @@ h.test_result("the selector may seat seven domain experts; Nick is first, Carl i
               and len(invocations("plan_expert")) == 8 and len(invocations("plan_carl")) == 1, repr(chosen))
 
 ctx = make_ctx()
-script([router(["Nobody Real", "Data Scientist Dana"]), synth_done(), AUDIT_PASS], default={"output": {"advice": ["x"]}})
+script([router(["Nobody Real", "Data Scientist Dana"])] + scouts_ok() + [synth_done(), AUDIT_PASS],
+       default={"output": {"advice": ["x"]}})
 plan.run(ctx)
 chosen = ctx.flow.data("plan")["chosen"]
 h.test_result("unknown and named-only experts are ignored; the floor is still met",
@@ -245,6 +260,13 @@ exp_calls = invocations("plan_expert")
 h.test_result("experts ran isolated: no expert prompt holds another's advice",
               len(exp_calls) == 4 and all("ADVICE-" not in c["prompt"] for c in exp_calls)
               and all("--resume" not in c["argv"] for c in exp_calls))
+scout_calls = invocations("north_star_scout")
+h.test_result("Nick's north-star scouts run once per lens, in the plan stage",
+              sorted(r["label"] for r in scout_calls) == sorted(LENSES), repr([r["label"] for r in scout_calls]))
+nick_prompts = [c["prompt"] for c in exp_calls if c["label"] == NICK]
+h.test_result("Nick's prompt carries the scouts' findings and no other expert's prompt does",
+              len(nick_prompts) == 1 and "NICK-SAYS-ADR" in nick_prompts[0]
+              and not any("NICK-SAYS-ADR" in c["prompt"] for c in exp_calls if c["label"] != NICK))
 syn = invocations("plan_synthesis")
 h.test_result("synthesis saw every expert's advice, once",
               len(syn) == 1 and all(("ADVICE-" + n) in syn[0]["prompt"] for n in [NICK] + PICKED))

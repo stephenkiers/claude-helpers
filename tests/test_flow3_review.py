@@ -108,10 +108,23 @@ def counts() -> Dict[str, int]:
     return out
 
 
+NICK = "North Star Nick"
+NICK_LENSES = ("adrs", "docs", "in-flight")  # Nick's north-star lenses (north_star.LENSES)
+
+
+def nick_scouts() -> List[Dict[str, Any]]:
+    """Nick's three north-star scouts, one per lens. The adrs lens finds one item, so a test can see it reach Nick."""
+    rel = [{"id": "ADR-1", "where": "docs/adr/0001.md", "says": "NICK-SAYS-ADR keep one helper", "touches": "src/a.py"}]
+    return [{"role": "north_star_scout", "label": lens,
+             "output": {"sources_read": ["docs/adr/0001.md"], "unreadable": [], "related": rel if lens == "adrs" else []}}
+            for lens in NICK_LENSES]
+
+
 def scouts(lens_candidates: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """Six identical scout answers; a lens name outside a call's group is dropped by the stage."""
+    """Six identical review scout answers, then Nick's north-star scouts (a full round runs Nick too).
+    A lens name outside a call's group is dropped by the stage."""
     out = {"lenses": [{"lens": k, "candidates": v} for k, v in lens_candidates.items()]}
-    return [{"role": "review_scout", "output": out} for _ in range(6)]
+    return [{"role": "review_scout", "output": out} for _ in range(6)] + nick_scouts()
 
 
 def finding(title: str, severity: str = "medium", file: str = "src/a.py", line: int = 3) -> Dict[str, Any]:
@@ -251,6 +264,10 @@ h.test_result("promote: blind, no reviewer prompt holds another reviewer's candi
               and "NOTE-BOGUS" not in "".join(by_label.values())
               and not any("T-UB" in p or "T-RACHEL" in p or "T-SAGE" in p for p in by_label.values())
               and "UNIQUE_DIFF_MARK" in by_label["Security Sage"], "")
+h.test_result("Nick's north-star lenses are built once through north_star: three scout calls, and the adrs item is in his prompt only",
+              sorted(r["label"] for r in invocations("north_star_scout")) == sorted(NICK_LENSES)
+              and "NICK-SAYS-ADR" in by_label.get(NICK, "") and "NICK-SAYS-ADR" not in by_label.get("Uncle Bob", ""),
+              str([r["label"] for r in invocations("north_star_scout")]))
 rnd = data(box)["rounds"][0]
 fnd = {f["id"]: f for f in rnd["findings"]}
 h.test_result("promote: ids assigned by the driver in lens order, lens set to the reviewer name",
@@ -324,7 +341,7 @@ c0 = box.commit("src/a.py", "ROUND0_CONTENT = 1\n")
 box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [], "triage": {},
                                          "measurements": [], "gut_check": "", "answers": {}}]})
 box.commit("src/b.py", "ROUND1_CONTENT = 2\n" + BIG)
-script([])
+script(nick_scouts())
 res = review.run(box.ctx)
 sweeps = invocations("review_scout")
 rr = data(box)["rounds"]
@@ -506,7 +523,7 @@ box = Box()
 c0 = box.commit("src/a.py", "ROUND0 = 1\n")
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
 box.commit("src/a.py", "ROUND0 = 1\n# a comment-only fix\n")
-script([])
+script(nick_scouts())
 res = review.run(box.ctx)
 called = reviewer_labels()
 text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
