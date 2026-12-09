@@ -274,11 +274,11 @@ def _propose_queue_steps(target_worktree: Path) -> Tuple[List[str], Optional[str
     """
     Pick gate steps for a new queue config from what the repo already runs.
 
-    Prefers repo-cache `commands.check`, then a justfile `check` recipe. Never proposes
-    `just merge`: that recipe may itself merge the PR, which the queue does on its own.
-    Returns (steps, source) — ([], None) when nothing is detectable.
-    The check resolves through resolve_check_detail(mode="full") first, so the proposed step is
-    byte-equal to the command the gate itself runs.
+    Sources, in order: the full check from resolve_check_detail(mode="full"), so the proposed step
+    is byte-equal to the command the gate itself runs; then repo-cache `commands.check`; then a
+    justfile `check` recipe. Never proposes `just merge` from any source (that recipe may itself
+    merge the PR, which the queue does on its own): a `just merge` candidate falls through to the
+    next source. Returns (steps, source) — ([], None) when nothing is detectable.
     """
     from .checks import resolve_check_detail
 
@@ -290,7 +290,7 @@ def _propose_queue_steps(target_worktree: Path) -> Tuple[List[str], Optional[str
         cache_data, err = read_repo_cache(cache_file)
         if not err and cache_data:
             check_cmd = cache_data.commands.get("check")
-            if isinstance(check_cmd, str) and check_cmd.strip():
+            if isinstance(check_cmd, str) and check_cmd.strip() and check_cmd.strip() != "just merge":
                 return [check_cmd.strip()], "repo-cache"
     justfile = target_worktree / "justfile"
     if justfile.exists():
