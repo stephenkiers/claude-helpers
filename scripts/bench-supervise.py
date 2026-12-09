@@ -68,6 +68,14 @@ NO_RETRY_CLASSES = ("fixture", "harness", "code-under-test")
 HEAL_TIMEOUT_SECS = 1800
 BENCH_TIMEOUT_SECS = 6 * 3600
 KILL_GRACE_SECS = 30
+# Runs a script as `python script args...` would, but with SIGTERM raising SystemExit.
+SIGTERM_SHIM = """\
+import os, runpy, signal, sys
+signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+sys.argv = sys.argv[1:]
+sys.path[0] = os.path.dirname(os.path.abspath(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 # Same dummy tokens as bench-implement.py's claude_env: a stray `gh` call fails fast.
 HEAL_ENV_TOKENS = {"GH_TOKEN": "bench-disabled", "GITHUB_TOKEN": "bench-disabled"}
 HEAL_DISALLOWED_TOOLS = ["Bash(git push:*)", "Bash(gh:*)"]
@@ -174,44 +182,63 @@ def resolves_into(link: Path, checkout: Path) -> bool:
     return root == real or root in real.parents
 
 
-def _group_alive(pgid: int) -> bool:
+def _signal_group(pgid: int, sig: int) -> None:
     try:
-        os.killpg(pgid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):  # macOS: EPERM when only zombies remain
+        pass
+
+
+def _stop_group(proc: "subprocess.Popen[str]") -> None:
+    """SIGTERM proc's group, give it KILL_GRACE_SECS to clean up, then SIGKILL what is left."""
+    try:
+        _signal_group(proc.pid, signal.SIGTERM)
+        proc.communicate(timeout=KILL_GRACE_SECS)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        _signal_group(proc.pid, signal.SIGKILL)
+    try:
+        proc.communicate(timeout=KILL_GRACE_SECS)
+    except subprocess.TimeoutExpired:
+        pass  # a process that left the group still holds a pipe; do not hang on it
 
 
 def run_in_group(cmd: List[str], timeout: float, **kw: Any) -> "subprocess.CompletedProcess[str]":
-    """Run cmd in its own process group; on timeout stop the whole group.
+    """Run cmd in its own process group; stop the whole group on timeout or interrupt.
 
     subprocess.run only SIGKILLs its direct child, which orphans the measured
     `claude` grandchild. Here the child leads a new session, so its group holds
-    every descendant. On timeout the group gets SIGTERM, then SIGKILL after
-    KILL_GRACE_SECS, and the TimeoutExpired is re-raised.
+    its descendants. The new session also means the terminal's Ctrl-C no longer
+    reaches them, so any exception here stops the group before it propagates.
     """
     proc = subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, **kw)
-    pgid = proc.pid
     try:
         out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        deadline = time.monotonic() + KILL_GRACE_SECS
-        while _group_alive(pgid) and time.monotonic() < deadline:
-            time.sleep(0.5)
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.communicate()
+    except BaseException:
+        _stop_group(proc)
         raise
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def with_cleanup_on_sigterm(cmd: List[str]) -> List[str]:
+    """Turn [python, script, args...] into the same run with SIGTERM raised as SystemExit.
+
+    Python's default SIGTERM action skips `finally` blocks; raising instead lets
+    bench-implement.py's run_once remove its worktree, temp dir and branches.
+    """
+    return [cmd[0], "-c", SIGTERM_SHIM, *cmd[1:]]
+
+
+def exit_on_signals() -> None:
+    """Make SIGTERM and SIGHUP unwind the supervisor, so run_in_group stops its child group.
+
+    A signal that is already ignored (nohup) stays ignored.
+    """
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) == signal.SIG_DFL:
+            signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
 
 
 def file_sha256(path: Path) -> Optional[str]:
@@ -470,7 +497,7 @@ class Supervisor:
         attempt_dir.mkdir(parents=True, exist_ok=True)
         try:
             if self.runner is subprocess.run:
-                r = run_in_group(cmd, BENCH_TIMEOUT_SECS, cwd=str(self.repo))
+                r = run_in_group(with_cleanup_on_sigterm(cmd), BENCH_TIMEOUT_SECS, cwd=str(self.repo))
             else:
                 r = self.runner(cmd, cwd=str(self.repo), capture_output=True, text=True, timeout=BENCH_TIMEOUT_SECS)
             rc, out, err = r.returncode, r.stdout or "", r.stderr or ""
@@ -692,6 +719,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             p.error(f"cannot read git state of {checkout}: {e}")
         sha = args.tooling_sha if (args.tooling_sha and not interleaved) else head
         sides[batch] = Side(batch, checkout, sha)
+    exit_on_signals()
     return Supervisor(
         repo=repo, out_dir=out_dir, schedule=schedule, sides=sides,
         max_attempts=args.max_attempts, heal=not args.no_heal, heal_model=args.heal_model,
