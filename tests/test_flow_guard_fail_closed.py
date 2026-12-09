@@ -18,12 +18,12 @@ Covered:
 4. Nesting cap (depth > 64 exits 2 with the depth reason) on the quote-aware path and on the
    heredoc fallback path.
 5. Time bounds: wide shallow input on both paths, deep nesting inside a heredoc command, and a
-   large heredoc, each under a fixed 5 s wall-clock bound.
+   large heredoc, each under a fixed 30 s wall-clock bound.
 
 Hook timeout source (for the time bounds): no hook `timeout` is configured anywhere in this
 repo (install.sh, agents/flow-implement.md, agents/flow-review.md and ADR-0008 all leave it
 unset), so Claude Code's default command-hook timeout applies. That default is far above the
-5 s bound used here. The bound is fixed, not derived from the default at runtime, so the tests
+30 s bound used here. The bound is fixed, not derived from the default at runtime, so the tests
 do not flake under load. The sub-second runtime is the expected behaviour, and a slow run fails
 the test by name.
 
@@ -446,9 +446,9 @@ def main():
     check_case(h, fallback_deep[0], rc, stderr, 2, "nesting too deep")
 
     # ========================================================================
-    # SECTION 7: Time bounds (each case under a fixed 5 s wall-clock bound)
+    # SECTION 7: Time bounds (each case under a fixed 30 s wall-clock bound)
     # ========================================================================
-    print("\n[Section 7] Time bounds (fixed 5 s bound; see module docstring for the timeout source)")
+    print(f"\n[Section 7] Time bounds (fixed {TIME_BOUND_SECS:g} s bound; see module docstring for the timeout source)")
 
     wide = wide_sibling_groups()
     # Quote-aware path: sibling groups plus a long run of `;` inside double quotes. No

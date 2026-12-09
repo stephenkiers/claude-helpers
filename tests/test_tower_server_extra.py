@@ -674,6 +674,6 @@ h.test_result("precedents.similar runs only for cards of the first 3 entries",
 gate_positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge_gate"]
 h.test_result("merge gates sit at position 4 or later in this fixture",
               bool(gate_positions) and min(gate_positions) >= 3, str(gate_positions))
-h.test_result("_head_of is never called for a merge gate past the top 3", head_calls == [], str(head_calls))
+h.test_result("_head_of is never called while building the snapshot, for any entry", head_calls == [], str(head_calls))
 
 h.summarize_and_exit()

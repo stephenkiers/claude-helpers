@@ -131,7 +131,7 @@ floor logic), not the append-only `events.jsonl` log. That gap was closed by
 [#160](https://github.com/stephenkiers/claude-helpers/issues/160), which added real `command-begin`/
 `command-end` around the whole command and `stage-begin`/`stage-end` around two named stages,
 `round1-join` and `integration-gate` (the fanout and round4 phases were deliberately left
-uninstrumented — see #160 for why). The `usage-check --seam` mechanism described above remains a
+uninstrumented — see #160 for why). *(Superseded by the 2026-12 amendment below, which instruments the fanout and round4 stages.)* The `usage-check --seam` mechanism described above remains a
 distinct, unaffected mechanism regardless: it was never reading from `events.jsonl` and still isn't.
 Subagent `agent.begin`/`agent.end` telemetry is captured by hooks independently of anything in this
 command doc and is unaffected by any of this.
@@ -365,3 +365,15 @@ This ADR reserves "the spec was wrong" for a human. The flow3 driver (`scripts/f
 - **What diverges.** When a red spec-test measurement is judged `test_wrong` and the judge self-reports `edit_weakens: false`, the judge's edit is applied without a human, and recorded in the stage's `test_edits` and the journal.
 - **What does not.** A weakening edit, and any `spec_wrong` verdict, still go to a human card. This is not governed by `questions.trust` (PROGRESS decisions 47 and 48), so it also applies at `low`.
 - **Caveat.** The `edit_weakens` flag is the judge's own report. The merge gate lists the recorded edits so a human can overrule them there.
+
+## Amendment (2026-12): instrumentation and benchmark protocol for /implement-with-haiku optimization (#596)
+
+Phase 1 adds telemetry instrumentation and a benchmark protocol to measure the effect of optimization changes on the `/implement-with-haiku` command. This amendment records the stage markers, affirms no changes to the ledger structure, and specifies the measurement protocol.
+
+**Stage markers.** New `stage-begin`/`stage-end` telemetry markers are added for fan-out and Round 4 timing, reversing [#160](https://github.com/stephenkiers/claude-helpers/issues/160)'s deliberate omission. The stage names are: `plan-sizing`, `round1-join`, `integration-gate`, `fanout`, `round2-apply`, `round3-followup`, `round4-closure`, `judge-sonnet`, `judge-opus`, `round4-cleanup`, `final-check`. These markers enable per-phase measurement of elapsed time and resource usage. No ledger stage ID, STEP_ID, or round order is changed by this amendment; the ledger structure remains stable (the ledger's `integration-gate` and `round1-join` rows remain and continue to record as before).
+
+**Overlap-safe stage state.** To support overlapping stages that run concurrently, telemetry state now stores open stages in a uuid4-keyed map per command entry, rather than a single set of `stage_id`/`stage`/`stage_began_at` fields. The old single-field format remains readable for backward compatibility and is treated as a single map entry. `stage-end --stage-id <id>` closes exactly that stage by key; `stage-end --stage <name>` without `--stage-id` matches by name and closes the most-recently-begun (LIFO) among matches, leaving other open stages intact.
+
+**Benchmark protocol.** The measurement protocol runs in two phases: Phase 1 (this change) adds instrumentation; Phase 2 builds and runs benchmarks on proposals qualifying after the Phase 1 merge. Phase 1 baseline and candidates are established as follows: (a) the human records `base_sha` and `plan_sha256` in a `fixture.json`, along with `expected_units` and `target_config`; (b) proposals list threshold requirements and stages to measure; (c) two runs per side (before and after an optimization) are executed with `scripts/bench-implement.py run --tooling-sha <sha> --batch <before|after> --runs 2`; (d) thresholds are committed in `proposals.json` before measuring the baseline, and only proposals meeting their thresholds are built in Phase 2. Each run produces a JSON record with `tooling_sha`, `base_sha`, `fixture_version`, `started_at`, `ended_at`, `stages` (a dict mapping stage name to elapsed seconds), `units`, `job_count`, `load` (min/mean/max), `serial_test_loop_seconds`, and other metrics. Valid runs have `valid: true` and no entries in `invalid_reasons`.
+
+**Unchanged.** The command's ledger contract (`/implement-with-haiku`'s recorded STEP_ID and round sequence), the pause checkpoint mechanics (`--pause`, `round1-join`), and the fix-loop contract all remain as defined in prior amendments to this ADR.

@@ -410,14 +410,12 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
     beyond: Dict[str, Any] = d.setdefault("beyond", {})
     for b in syn.get("beyond_ticket") or []:
         if isinstance(b, dict) and str(b.get("id") or ""):
-            # Driver owns beyond ids: re-id on collision to ensure uniqueness across runs.
+            # Same id means same finding. The synthesis re-lists findings when it is resumed with the human's
+            # answers, so a repeat must never become a new question. Once a finding is asked or answered its stored
+            # text and recorded outcome are kept; before that, the newer wording replaces the pending one.
             bid = str(b["id"])
-            if bid in beyond or bid in (d.get("beyond_asked") or []):
-                # Collision: generate a unique driver-owned id by appending a counter.
-                counter = 1
-                while "%s-%d" % (bid, counter) in beyond:
-                    counter += 1
-                bid = "%s-%d" % (bid, counter)
+            if bid in (d.get("beyond_asked") or []) or bid in (d.get("beyond_out") or {}):
+                continue
             beyond[bid] = b
     d["syn"] = syn
     d["session"] = result.session_id or d.get("session")
@@ -1771,7 +1769,7 @@ def run(ctx: Ctx) -> StageResult:
                 _note_answers(d, answers)
                 _apply_beyond(ctx, d, answers)
                 # The beyond-the-ticket cards in this batch are answered; mark them so they are not asked again
-                # and a re-listed finding is re-id'd on collision.
+                # and a re-listed finding is recognised by its id (see _take).
                 asked_now = list(d.get("beyond_asked") or [])
                 for q in d.get("batch_extra") or []:
                     qid = str(q.get("id") or "")

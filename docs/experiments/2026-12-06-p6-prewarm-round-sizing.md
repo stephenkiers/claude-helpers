@@ -80,12 +80,20 @@ percent. Even a perfect pre-warm would not have qualified.
   decision uses the in-batch figure, as the rule required.
 - **Archive tip.** The tag is the head of the PR branch as it stood at the gate. The benchmark ran the same
   14 commits rebased onto a newer `main`; the content under test is the same.
-- **The three slow after-side runs are not explained.** After runs 3, 6 and 8 took 747 s, 1441 s and
-  1679 s. For run 3, about 470 s was covered by no recorded stage. Run 6 spent almost all its time in
-  Round 1. Run 8 spent it in fanout and Round 3. None of this was traced to a cause. Ordinary API noise
-  does not fit: 3 of 8 after runs were slow and 0 of 8 before runs were, in interleaved order. A plausible
-  but untested lead is that a detached runner holding a check-queue slot starves a later check. This is a
-  hypothesis, not a finding.
+- **Idle waiting in the slow after-side runs** (traced 2026-12-07). After runs 3, 6 and 8 took 747 s,
+  1441 s and 1679 s. Runs 6 and 8 were mostly idle waiting. In run 6 the orchestrator's wait on subagent
+  report files ran on after the subagents had finished, about 18 of its 24 minutes, including about 18
+  minutes in Round 1. In run 8 the same kind of wait took about 21 of its 28 minutes, about 8 minutes each
+  in fanout and Round 3 follow-up (issue #757). Run 8 also had a hung setup command. In run 3, a hung setup
+  shell command ran until the harness stopped it at its background time limit, about 300 s (about 5 minutes).
+  That explains about 300 s of the roughly 470 s of run 3 that no stage covers. The remaining roughly 170 s
+  is unexplained. Why those commands hung is unknown.
+- **Whether P6 caused any of it.** P6 changes no report or wait instruction, and run 6's stall came before
+  P6 launches its runner. No before run had these stalls (0 of 8). Chance is the likeliest reading for the
+  report stalls, but that is not established, and P6 has not been ruled out for the hung commands. An
+  earlier version of this record said chance did not fit and suggested that the runner starved a check of
+  its queue slot. The main transcripts of runs 3, 6 and 8 show no check-queue wait (subagent transcripts
+  were not searched).
 - **Two after runs recorded no prewarm outcome**, and one was recorded as a miss with the outcome absent.
   These may be an instrumentation gap rather than real misses. Either way the hit rate is below the rule,
   and the mean gap fails on its own.
@@ -108,5 +116,5 @@ integration gate or a later round changed shape), and the premise that the gap i
 - `commands/implement-with-haiku.md` keeps its current, non-pre-warm Round 1 to fanout path.
 - The benchmark method (interleaved ABBA, a rule fixed before measuring, an outlier rule that excludes no
   misses) worked and should be reused for P3 (#650, optimistic final check).
-- P3 also overlaps work with a detached runner. Check its runs for the same slow-run pattern before
-  judging it, in case the unexplained slowdown above has a shared cause.
+- Idle waits like those above (#757) can swamp a timing difference. Fix or account for them before judging
+  P3, and check each slow run for them.

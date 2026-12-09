@@ -107,14 +107,20 @@ export function newNeedsKeys(
   return out;
 }
 
-/** Notifiable needs: the full set, never fewer than the server's top plus its counts beyond the top. */
+/** Notifiable needs plus all stops: the full set including all stop entries (even from hidden repos), never fewer than the server's top plus its counts beyond the top. */
 export function needsCount(snapshot: Snapshot): number {
-  const full = allNeeds(snapshot).filter((e) =>
-    isNotifiable(snapshot, e),
-  ).length;
-  const top = snapshot.needs.top.filter((e) =>
-    isNotifiable(snapshot, e),
-  ).length;
+  const full = allNeeds(snapshot).filter((e) => {
+    // Always count stops (even from hidden repos)
+    if (e.kind === "stop") return true;
+    // Otherwise check if notifiable
+    return isNotifiable(snapshot, e);
+  }).length;
+  const top = snapshot.needs.top.filter((e) => {
+    // Always count stops (even from hidden repos)
+    if (e.kind === "stop") return true;
+    // Otherwise check if notifiable
+    return isNotifiable(snapshot, e);
+  }).length;
   let rest = 0;
   for (const kinds of Object.values(snapshot.needs.rest)) {
     for (const n of Object.values(kinds)) rest += n;

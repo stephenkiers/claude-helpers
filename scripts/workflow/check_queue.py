@@ -506,6 +506,43 @@ def _ticket_priority(t: Dict[str, object]) -> int:
     return PRIORITY_NORMAL
 
 
+def _num_field(t: Dict[str, object], name: str) -> Optional[float]:
+    """A finite int or float field of the ticket (never a bool), else None."""
+    value = t.get(name)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value == value and abs(value) != float("inf") else None
+
+
+def _ticket_band(t: Dict[str, object]) -> int:
+    """The band a ticket is ordered by: its `band` field when it is an int, else its priority."""
+    value = t.get("band")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return _ticket_priority(t)
+
+
+def band_of(t: Dict[str, object]) -> int:
+    """The band a ticket is ordered by (public form of the grant-order band): `band`, else its priority."""
+    return _ticket_band(t)
+
+
+def _ticket_order(t: Dict[str, object]) -> float:
+    """The ticket's `order` field when it has one, else the sequence number in its file name (0 when it has none)."""
+    explicit = _num_field(t, "order")
+    if explicit is not None:
+        return explicit
+    try:
+        return float(int(Path(str(t.get("_file", ""))).stem))
+    except ValueError:
+        return 0.0
+
+
+def _order_key(t: Dict[str, object]) -> Tuple[int, float, str]:
+    """The grant-order sort key: band (high first), order, then file name to break a tie."""
+    return (-_ticket_band(t), _ticket_order(t), str(t.get("_file", "")))
+
+
 def is_running(tickets: List[Dict[str, object]], index: int, fallback_limit: int = DEFAULT_LIMIT) -> bool:
     """
     Whether the ticket at 0-based `index` in the file-ordered `tickets` holds a slot.
@@ -532,12 +569,16 @@ def is_running(tickets: List[Dict[str, object]], index: int, fallback_limit: int
 
 
 def grant_order(tickets: List[Dict[str, object]], fallback_limit: int = DEFAULT_LIMIT) -> List[Dict[str, object]]:
-    """The ungranted, non-running tickets, in the order they will be granted: by priority (high first), then file name.
+    """The ungranted, non-running tickets, in the order they will be granted: by band (high first), then order.
+
+    A ticket's band is its `band` field when it has one, else its priority; its order is its `order` field
+    when it has one, else its file's sequence number. A ticket with neither field sorts by priority, then
+    file name, exactly as before `move` existed.
 
     `fallback_limit` is passed to is_running for legacy tickets with no recorded limit."""
     waiting = [t for i, t in enumerate(tickets)
                if "granted" not in t and not is_running(tickets, i, fallback_limit)]
-    return sorted(waiting, key=lambda t: (-_ticket_priority(t), str(t.get("_file", ""))))
+    return sorted(waiting, key=_order_key)
 
 
 def next_to_grant(tickets: List[Dict[str, object]], limit: int,
@@ -555,6 +596,150 @@ def next_to_grant(tickets: List[Dict[str, object]], limit: int,
     if running >= bound:
         return None
     return str(head["_file"])
+
+
+class MoveResult(NamedTuple):
+    """The outcome of `move`: ok with the new 1-based waiting position, or a refusal `reason`."""
+    ok: bool
+    position: Optional[int] = None
+    from_position: Optional[int] = None
+    crossed_band: bool = False
+    # 'gone' | 'running' | 'legacy' when not ok
+    reason: str = ""
+
+
+MOVE_TARGETS = ("front", "up", "down")
+MOVE_REASONS = {"gone": "no longer waiting (the check finished or was replaced)",
+                "running": "already running",
+                "legacy": "an old-format ticket cannot be moved"}
+
+
+def move(key: str, ticket: str, enqueued: object, to: str,
+         fallback_limit: int = DEFAULT_LIMIT) -> MoveResult:
+    """
+    Move the waiting ticket file `ticket` of queue `key` to the front, or one place up or down the grant order.
+
+    Everything runs under the queue lock, on a fresh read. The ticket must still exist with the same
+    `enqueued` time (file names are reused once a queue drains), must not be granted ('running'), and must
+    have a 'priority' field (a legacy ticket is refused). A move crosses bands freely: the ticket takes the
+    `band` of the neighbour it passes and an `order` between its new neighbours. Only `band` and `order`
+    are written (atomically); `granted`, `pid`, `limit` and `priority` are never touched and no ticket is
+    removed. A move that changes nothing (already first or last) succeeds without a write or an event.
+    A `moved` event records the from and to positions. Raises ValueError for a bad `to` or ticket name.
+    """
+    if to not in MOVE_TARGETS:
+        raise ValueError("to must be one of: %s" % ", ".join(MOVE_TARGETS))
+    if not re.fullmatch(r"[0-9]{1,20}\.json", str(ticket)):
+        raise ValueError("bad ticket name: %r" % (ticket,))
+    state_dir = queue_root() / key
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", str(key)) or str(key).startswith("."):
+        raise ValueError("bad queue key: %r" % (key,))
+    with _locked(state_dir):
+        tickets = _read_tickets(state_dir)
+        target = next((t for t in tickets if t["_file"] == ticket), None)
+        if target is None or target.get("enqueued") != enqueued:
+            return MoveResult(False, reason="gone")
+        if "granted" in target:
+            return MoveResult(False, reason="running")
+        if "priority" not in target:
+            return MoveResult(False, reason="legacy")
+        line = grant_order(tickets, fallback_limit)
+        names = [str(t["_file"]) for t in line]
+        if ticket not in names:
+            return MoveResult(False, reason="running")
+        old = names.index(ticket)
+        new = {"front": 0, "up": max(0, old - 1), "down": min(len(line) - 1, old + 1)}[to]
+        if new == old:
+            return MoveResult(True, position=old + 1, from_position=old + 1)
+        rest = [t for t in line if t["_file"] != ticket]
+        prev = rest[new - 1] if new > 0 else None
+        nxt = rest[new] if new < len(rest) else None
+        passed = rest[new] if new < old else rest[new - 1]  # the neighbour it moved past
+        band = _ticket_band(passed)
+        in_band_prev = prev is not None and _ticket_band(prev) == band
+        in_band_next = nxt is not None and _ticket_band(nxt) == band
+        if in_band_prev and in_band_next:
+            assert prev is not None and nxt is not None
+            order = (_ticket_order(prev) + _ticket_order(nxt)) / 2.0
+        elif in_band_next:
+            assert nxt is not None
+            order = _ticket_order(nxt) - 1.0
+        else:
+            assert prev is not None
+            order = _ticket_order(prev) + 1.0
+        crossed = band != _ticket_band(target)
+        path = state_dir / ticket
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return MoveResult(False, reason="gone")
+        if not isinstance(data, dict) or "granted" in data:
+            return MoveResult(False, reason="gone" if not isinstance(data, dict) else "running")
+        data["band"] = band
+        data["order"] = order
+        tmp = state_dir / (ticket + ".tmp")
+        tmp.write_text(json.dumps(data))
+        os.replace(str(tmp), str(path))
+        _log_event(state_dir, {"event": "moved", "ticket": ticket, "label": str(data.get("label") or ""),
+                               "to": to, "from_position": old + 1, "position": new + 1,
+                               "crossed_band": crossed, "at": time.time()})
+        return MoveResult(True, position=new + 1, from_position=old + 1, crossed_band=crossed)
+
+
+class LimitState(NamedTuple):
+    """The concurrency limit of a repo and whether `write_repo_limit` could change it."""
+    value: int
+    source: LimitSource
+    editable: bool
+    # why it is read-only, '' when editable
+    reason: str
+
+
+def limit_state(cwd: Path) -> LimitState:
+    """The repo's resolved limit, and whether setting the per-repo file would take effect. Never raises."""
+    resolved = resolve_limit(cwd)
+    if resolved.source == "env":
+        return LimitState(resolved.value, resolved.source, False,
+                          "set by the %s environment variable" % LIMIT_ENV)
+    if resolved.source == "flow.yaml":
+        return LimitState(resolved.value, resolved.source, False, "set by check.max_concurrent in flow.yaml")
+    if repo_limit_file(cwd) is None:
+        return LimitState(resolved.value, resolved.source, False,
+                          "this repo has no origin remote, so it has no per-repo limit file")
+    return LimitState(resolved.value, resolved.source, True, "")
+
+
+def max_wait_ceiling() -> Optional[float]:
+    """The wait ceiling in seconds from the environment (default 3600), or None when it is disabled."""
+    try:
+        value = float(os.environ.get(MAX_WAIT_ENV, "3600"))
+    except ValueError:
+        value = 3600.0
+    return value if value > 0 else None
+
+
+def typical_run_secs(key: str, sample: int = 20) -> Optional[float]:
+    """The median run time of the last `sample` finished checks of queue `key` (from its `done` events), or None."""
+    try:
+        lines = (queue_root() / key / "events.jsonl").read_text().splitlines()[-400:]
+    except (OSError, UnicodeDecodeError):
+        return None
+    secs: List[float] = []
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("event") == "done":
+            value = ev.get("ran_secs")
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+                secs.append(float(value))
+    secs = secs[-sample:]
+    if not secs:
+        return None
+    secs.sort()
+    mid = len(secs) // 2
+    return secs[mid] if len(secs) % 2 else (secs[mid - 1] + secs[mid]) / 2.0
 
 
 def _ahead_of(t: Dict[str, object]) -> Ahead:
@@ -646,6 +831,9 @@ def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: L
     ('limit_source') and its 'priority'. A waiter keeps that snapshot for its whole wait.
     The ticket gets a 'granted' timestamp later, when it is granted a slot.
 
+    Earlier moves can leave a waiter of the same band with an `order` above the new sequence number;
+    the new ticket then takes an order just above the last one, so there is no tie.
+
     If holder is provided, appends the ticket name to it before os.replace, so the caller
     knows the name even if interrupted.
     """
@@ -664,6 +852,10 @@ def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: L
         body = {"pid": pid, "started": start_time, "cwd": str(cwd), "label": label,
                 "enqueued": enqueue_time, "limit": limit, "limit_source": limit_source,
                 "priority": priority}
+        last = max((_ticket_order(t) for t in _read_tickets(state_dir)
+                    if "granted" not in t and _ticket_band(t) == priority), default=0.0)
+        if last >= highest + 1:
+            body["order"] = last + 1.0
         tmp = state_dir / (name + ".tmp")
         tmp.write_text(json.dumps(body))
 
@@ -680,6 +872,17 @@ def _remove(state_dir: Path, name: str) -> None:
     try:
         (state_dir / name).unlink()
     except OSError:
+        pass
+
+
+def _log_done(state_dir: Path, name: str) -> None:
+    """Log a `done` event with how long the check ran (granted to now), for typical_run_secs. Never raises."""
+    try:
+        data = json.loads((state_dir / name).read_text())
+        granted = data.get("granted") if isinstance(data, dict) else None
+        if isinstance(granted, (int, float)) and not isinstance(granted, bool):
+            _log_event(state_dir, {"event": "done", "ticket": name, "ran_secs": round(time.time() - granted, 1)})
+    except Exception:
         pass
 
 
@@ -982,6 +1185,7 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
     finally:
         # Final cleanup: remove our ticket if still there
         if state_dir is not None and name:
+            _log_done(state_dir, name)
             _remove(state_dir, name)
 
 
