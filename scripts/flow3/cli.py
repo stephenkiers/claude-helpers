@@ -412,8 +412,8 @@ def cmd_init(args: Any) -> int:
                   % (target, ", ".join(key for key, _ in ignored), repoconfig.external_config_file(root)))
     if (values.get("questions") or {}).get("consensus") == "apply":
         if in_repo:
-            print("NOTE: questions.consensus: apply is ignored in an in-repo file; the effective value is show. To turn "
-                  "it on, put it in %s." % repoconfig.external_config_file(root))
+            print("NOTE: questions.consensus is apply, but it is ignored in an in-repo file; the effective value is "
+                  "show. To turn it on, put it in %s." % repoconfig.external_config_file(root))
         else:
             print("NOTE: questions.consensus is apply: plan questions may be answered by a unanimous panel that includes "
                   "Carl, listed at the merge gate with an overrule command.")
