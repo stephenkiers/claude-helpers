@@ -121,11 +121,11 @@ and question id) gets no marker, so the trial log can compare your answers with 
 `consensus_shown` says which. The marker shows on plan and review cards; only plan answers are applied (review apply is
 #706).
 
-When an open card is eligible for the group (marked, not overruled, not merged), `show` opens questions.md with a count line: "<N> the panel agreed on, <M> need you."
+When an open card is eligible for the group (marked (shown, not held out, not a split), not overruled, not excluded because earlier overrules could not be read, and not merged), `show` opens questions.md with a count line: "<N> the panel agreed on, <M> need you."
 When two or more agreeing cards are open, they are listed at the top under "The panel agreed on these", and the reply
 `approve-panel` records the panel's pick on each as your answer (source human, `answered_in_group: true`). `approve-panel
 except Q3` leaves Q3 open (ids ignore case). An id that is not an open question makes the group approve nothing, and the
-reply says which id. A `Q3: b` line answers Q3 your way. Held-out, split, overruled and merged cards are never included,
+reply says which id. A `Q3: b` line answers Q3 your way. Held-out, split, overruled, merged, and cards whose earlier overrules could not be read are never included,
 and mixing the token with free text does not apply it. Grouped approval works at both plan and review for those cards. A decision row's `consensus_split` gives the split reason; a `recommended_differs` split now logs the panel's
 unanimous pick in `consensus_pick`. At `apply`, the panel answers the question
 directly and skips the card, with the answer listed at the merge gate under "Decided by the panel" and on the epic
