@@ -52,6 +52,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -66,6 +67,10 @@ HEAL_CLASSES = ("env", "fixture", "harness", "code-under-test", "model-noise")
 NO_RETRY_CLASSES = ("fixture", "harness", "code-under-test")
 HEAL_TIMEOUT_SECS = 1800
 BENCH_TIMEOUT_SECS = 6 * 3600
+KILL_GRACE_SECS = 30
+# Same dummy tokens as bench-implement.py's claude_env: a stray `gh` call fails fast.
+HEAL_ENV_TOKENS = {"GH_TOKEN": "bench-disabled", "GITHUB_TOKEN": "bench-disabled"}
+HEAL_DISALLOWED_TOOLS = ["Bash(git push:*)", "Bash(gh:*)"]
 INSTALL_TIMEOUT_SECS = 600
 LINK_DIRS = ("commands", "reviewers", "prompts", "agents", "scripts")
 PROBE_LINK = Path("commands") / "implement-with-haiku.md"
@@ -167,6 +172,46 @@ def resolves_into(link: Path, checkout: Path) -> bool:
         return False
     root = checkout.resolve()
     return root == real or root in real.parents
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def run_in_group(cmd: List[str], timeout: float, **kw: Any) -> "subprocess.CompletedProcess[str]":
+    """Run cmd in its own process group; on timeout stop the whole group.
+
+    subprocess.run only SIGKILLs its direct child, which orphans the measured
+    `claude` grandchild. Here the child leads a new session, so its group holds
+    every descendant. On timeout the group gets SIGTERM, then SIGKILL after
+    KILL_GRACE_SECS, and the TimeoutExpired is re-raised.
+    """
+    proc = subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, **kw)
+    pgid = proc.pid
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + KILL_GRACE_SECS
+        while _group_alive(pgid) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def file_sha256(path: Path) -> Optional[str]:
@@ -424,7 +469,10 @@ class Supervisor:
             cmd += ["--telemetry-log", str(self.telemetry_log)]
         attempt_dir.mkdir(parents=True, exist_ok=True)
         try:
-            r = self.runner(cmd, cwd=str(self.repo), capture_output=True, text=True, timeout=BENCH_TIMEOUT_SECS)
+            if self.runner is subprocess.run:
+                r = run_in_group(cmd, BENCH_TIMEOUT_SECS, cwd=str(self.repo))
+            else:
+                r = self.runner(cmd, cwd=str(self.repo), capture_output=True, text=True, timeout=BENCH_TIMEOUT_SECS)
             rc, out, err = r.returncode, r.stdout or "", r.stderr or ""
         except subprocess.TimeoutExpired:
             rc, out, err = 124, "", f"bench run timed out after {BENCH_TIMEOUT_SECS}s"
@@ -456,10 +504,12 @@ class Supervisor:
             "--model", self.heal_model,
             "--output-format", "json",
             "--permission-mode", "bypassPermissions",
+            "--disallowedTools", *HEAL_DISALLOWED_TOOLS,
         ]
+        heal_env = dict(self.child_env(), **HEAL_ENV_TOKENS)
         try:
             r = self.runner(cmd, cwd=str(self.out_dir), capture_output=True, text=True,
-                            timeout=HEAL_TIMEOUT_SECS, env=self.child_env())
+                            timeout=HEAL_TIMEOUT_SECS, env=heal_env)
         except (OSError, subprocess.TimeoutExpired) as e:
             return "stop", f"heal agent did not finish: {type(e).__name__}", None
         (attempt_dir / "heal.json").write_text(r.stdout or "")
