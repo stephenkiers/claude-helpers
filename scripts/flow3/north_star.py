@@ -285,7 +285,7 @@ def _holds(ctx: Ctx, lens: str, item: Dict[str, Any], base_sha: Optional[str], t
     where = str(item.get("where") or "").strip()
     if lens == "in-flight":
         m = re.match(r"#(\d+)", where)
-        return bool(m) and re.search(r"#%s(?!\d)" % m.group(1), table) is not None
+        return m is not None and re.search(r"#%s(?!\d)" % m.group(1), table) is not None
     if not base_sha:
         return False
     rel = _safe_rel(re.split(r"[:#]", where, 1)[0])
