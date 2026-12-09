@@ -14,12 +14,14 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
-from scripts.flow3 import engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
+from scripts.flow3 import driver as driver_mod, engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions, tickets
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -35,6 +37,10 @@ DRIVER = repoconfig.DRIVER
 BuildCtx = Callable[[FlowDir], Any]
 # A supervisor started by a human resume or merge stays at least this long, so the ticket has taken its run lock.
 KICK_LINGER_SECS = 30.0
+# merged-elsewhere: exit code for a flow left in place, and how hard to try for the run lock.
+MERGED_ELSEWHERE_LEFT = 3
+LOCK_TRIES = 3
+LOCK_RETRY_SECS = 0.5
 
 
 class CliError(Exception):
@@ -90,6 +96,17 @@ def _common(p: argparse.ArgumentParser, root: bool = True) -> None:
     p.add_argument("--repo", default=None, help="repo name (default: the current directory's repo)")
     if root:
         p.add_argument("--repo-root", default=".", help="the repo checkout (default: .)")
+
+
+def positive_int(text: str) -> int:
+    """A PR number: an integer above zero. Zero or a negative number is refused by argparse."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("%r is not a number" % text) from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError("%r must be a positive PR number" % text)
+    return value
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -175,6 +192,8 @@ def _parser() -> argparse.ArgumentParser:
     group.add_argument("--merge", dest="do_merge", action="store_true")
     group.add_argument("--send-back", dest="send_back", metavar="NOTES", default=None)
     group.add_argument("--stop", dest="stop", nargs="?", const="", default=None, metavar="NOTES")
+    p.add_argument("--expect-head", dest="expect_head", metavar="SHA", default=None,
+                   help="with --merge: merge only if the branch is still at this commit, else ship it again")
     p.add_argument("--wait", action="store_true")
     p = sub.add_parser("overrule", help="record that you overrule an earlier answer")
     p.add_argument("issue", type=int)
@@ -188,6 +207,13 @@ def _parser() -> argparse.ArgumentParser:
     _common(p)
     p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
+    _common(p)
+    p = sub.add_parser("merged-elsewhere",
+                       help="close a flow whose PR was merged outside flow3; checks the PR itself")
+    p.add_argument("issue", type=int)
+    p.add_argument("--branch", default=None, help="the branch you expect the flow to record")
+    p.add_argument("--pr", type=positive_int, default=None, help="the merged PR (default: the flow's recorded PR)")
+    p.add_argument("--quiet", action="store_true", help="say nothing when there is no flow or it is already done")
     _common(p)
     p = sub.add_parser("why", help="explain a decision by id, or list what mentions a file")
     p.add_argument("issue", type=int)
@@ -706,7 +732,11 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     status = flow.flow_state().status
     if status != "merge_gate":
         raise CliError("%s is %s, not at the merge gate" % (flow.name, status))
+    expect = (args.expect_head or "").lower()
+    if args.expect_head is not None and not (args.do_merge and re.fullmatch(r"[0-9a-f]{7,64}", expect)):
+        raise CliError("--expect-head goes with --merge and needs a hex commit sha")
     if args.do_merge:
+        flow.set_data("merge_expect", {"head": expect} if expect else {})
         event = Event("merge_decision", decision="merge")
     elif args.send_back is not None:
         notes = args.send_back.strip()
@@ -729,7 +759,9 @@ def cmd_abandon(args: Any) -> int:
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
     leaves `status` and the inbox. Nothing is deleted: the record stays readable there, and the ticket's
     worktree and branch are left as they are. A new `run` for the issue reuses that worktree and branch,
-    so the output says how to remove them for a fresh start.
+    so the output says how to remove them for a fresh start. The hint lists only what still exists: the
+    worktree if its directory exists, the branch if `refs/heads/<branch>` exists in the flow's repo root
+    (or git cannot say). For a flow merged by hand, use `merged-elsewhere` instead.
     Only a stopped flow can be abandoned; one that is waiting, running or at the merge gate still has a
     decision open. The status is checked again under the run lock, so a resume cannot slip in between.
     """
@@ -743,6 +775,8 @@ def cmd_abandon(args: Any) -> int:
     worktree = flow.get("worktree")
     worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
     branch = flow.get("branch")
+    repo_root = flow.get("repo_root")
+    branch_state = _branch_state(repo_root, str(branch)) if branch else "absent"
     dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
     # The timestamp keeps abandoned records of the same issue apart and sortable.
     dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
@@ -765,13 +799,181 @@ def cmd_abandon(args: Any) -> int:
                        % (flow.path, dest, e, flow.path)) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
     print("To undo: mv %s %s" % (shlex.quote(str(dest)), shlex.quote(str(flow.path))))
-    if worktree_path or branch:
+    show_branch = branch_state in ("exists", "unknown")
+    if worktree_path or show_branch:
         print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
               "abandoned work. For a fresh start from the base, first run:" % (DRIVER, args.issue))
         if worktree_path:
             print("  git worktree remove %s" % shlex.quote(worktree_path))
-        if branch:
+        if show_branch:
             print("  git branch -D %s" % shlex.quote(str(branch)))
+    return 0
+
+
+def _branch_state(repo_root: Any, branch: str) -> str:
+    """'exists' or 'absent' for refs/heads/<branch> in the repo checkout; 'unknown' when git cannot say."""
+    if not repo_root:
+        return "unknown"
+    try:
+        rc = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", "refs/heads/" + branch],
+                            capture_output=True, timeout=30, check=False).returncode
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if rc == 0:
+        return "exists"
+    if rc == 1:
+        return "absent"
+    return "unknown"
+
+
+def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
+    """
+    Close a flow whose pull request was merged outside flow3 (by hand, or taken over before flow3 opened
+    a PR). flow3 does not merge or check the code itself: it asks the flow's provider for the PR's state,
+    and closes the flow only when that state is `merged`. The flow's status is re-read under its run lock.
+
+    Outcomes and exit codes:
+      0  closed now (prints the PR, the previous status and stage, and the post-merge commands not run);
+         or already done (one line, silent under --quiet); or no flow for the issue in that repo, or the
+         flow moved away (e.g. abandoned) during the close (one 'no flow' line, silent under --quiet).
+         Running it again after a close changes nothing.
+      3  left in place, with the reason and the command to run later: no PR is known (pass --pr); the PR
+         is not merged (open, closed, ...); the provider could not say (any error); the flow records a
+         branch other than --branch; or a driver holds the run lock after LOCK_TRIES tries.
+    A different --branch is accepted only when the flow recorded no PR and --pr is given (a ticket taken
+    over and finished on the caller's own branch). Refused for a recorded PR, a mismatch prints no command.
+    The printed command keeps --branch.
+      1  an error (the flow is not changed).
+    A flow left in place is not changed at all. A PR named by --pr is checked, and its number is kept in
+    the record next to the flow's recorded PR, if any.
+    """
+    repo = _repo_of(args)
+    quiet = bool(getattr(args, "quiet", False))
+    flow = FlowDir.find(repo, args.issue)
+    if flow is None:
+        if not quiet:
+            print("no flow for #%d in %s; nothing to do" % (args.issue, repo))
+        return 0
+    if flow.flow_state().status == "done":
+        if not quiet:
+            print("%s is already done; nothing to do" % flow.name)
+        return 0
+
+    recorded_branch = str(flow.get("branch") or "")
+    recorded_pr = int(flow.get("pr") or flow.data("ship").get("pr") or 0)
+    pr = args.pr if args.pr is not None else (recorded_pr or 0)
+
+    def left(reason: str, hint_pr: Optional[int] = None) -> int:
+        hint = pr if hint_pr is None else hint_pr
+        cmd = "python3 -m scripts.flow3 merged-elsewhere %d --repo %s" % (args.issue, repo)
+        # The command must run as printed: no placeholder. With no PR known, the reason says to pass --pr N,
+        # and the command runs as it is once that number is added.
+        if hint:
+            cmd += " --pr %d" % hint
+        if args.branch:
+            cmd += " --branch %s" % shlex.quote(args.branch)
+        print("%s left in place: %s. To close it later: %s" % (flow.name, reason, cmd))
+        return MERGED_ELSEWHERE_LEFT
+
+    def wrong_branch(branch: str, flow_pr: int) -> Optional[int]:
+        """The exit code when `branch`, the flow's recorded one, rules out closing; else None."""
+        if not (args.branch and branch and branch != args.branch):
+            return None
+        reason = "its branch is %s, not %s" % (branch, args.branch)
+        if flow_pr:
+            print("%s left in place: %s, and it recorded PR #%d. Check `flow3 status` before closing it."
+                  % (flow.name, reason, flow_pr))
+            return MERGED_ELSEWHERE_LEFT
+        if args.pr is None:
+            return left(reason + "; pass --pr if that branch's merged PR finished this ticket")
+        return None
+
+    refused = wrong_branch(recorded_branch, recorded_pr)
+    if refused is not None:
+        return refused
+
+    if pr == 0:
+        return left("no pull request is known; pass --pr")
+
+    ctx = build_ctx(flow)
+    try:
+        state = ctx.provider.pr_state(pr)
+    except Exception as exc:  # any failure to ask the provider leaves the flow alone
+        return left("its state is unknown: %s" % exc)
+    if state != "merged":
+        return left("PR #%d is %s; nothing was merged, so the flow was not closed" % (pr, state))
+
+    try:
+        post = list(ctx.cfg.post_merge)
+    except Exception:
+        post = []
+
+    try:
+        with contextlib.ExitStack() as stack:
+            locked = False
+            for attempt in range(LOCK_TRIES):
+                if attempt:
+                    time.sleep(LOCK_RETRY_SECS)
+                try:
+                    stack.enter_context(nonblocking_flock(flow.path / ".run.lock"))
+                    locked = True
+                    break
+                except LockHeld:
+                    continue
+            if not locked:
+                return left("a driver is running")
+            # Re-read under the lock: a driver may have finished the flow, or abandon may have moved it.
+            state_now = flow.flow_state()
+            if state_now.status == "done":
+                if not quiet:
+                    print("%s is already done; nothing to do" % flow.name)
+                return 0
+            # A driver may have recorded a branch or PR while this command was asking the provider.
+            fresh_branch = str(flow.get("branch") or "")
+            recorded_pr = int(flow.get("pr") or flow.data("ship").get("pr") or 0)
+            refused = wrong_branch(fresh_branch, recorded_pr)
+            if refused is not None:
+                return refused
+            if args.pr is None and recorded_pr != pr:
+                return left("the recorded PR changed while checking", hint_pr=recorded_pr)
+            prev_status, prev_stage = state_now.status, state_now.stage
+            new_state, _ = driver_mod.step(state_now, Event("merged_elsewhere"), "")
+            flow.set_data("merged_elsewhere", {
+                "pr": pr,
+                "recorded_pr": recorded_pr or None,
+                "at": datetime.now(timezone.utc).isoformat(),
+                "previous_status": prev_status,
+                "previous_stage": prev_stage,
+                "checked_by_flow3": False,
+                "post_merge_not_run": post,
+            })
+            flow.set_flow_state(new_state)
+            flow.event("merged_elsewhere", pr=pr, recorded_pr=recorded_pr or None,
+                       previous_status=prev_status, previous_stage=prev_stage)
+            record.journal(flow, "PR #%d was merged outside flow3; flow3 did not merge or check it. "
+                                 "Closed from %s at %s." % (pr, prev_status, prev_stage))
+    except FileNotFoundError as exc:
+        if flow.path.exists():
+            # Not the flow moving away: a missing file inside it. Report it as an error, not as a close.
+            raise CliError("merged-elsewhere failed on #%d: %s" % (args.issue, exc)) from exc
+        # The flow directory was moved away (e.g. abandoned) during the close.
+        if not quiet:
+            print("no flow for #%d in %s; nothing to do" % (args.issue, repo))
+        return 0
+
+    try:
+        _kick(flow)
+    except Exception as exc:
+        print("flow3: warning: could not kick the fleet supervisor: %s" % exc, file=sys.stderr)
+
+    print("%s: PR #%d was merged outside flow3; the flow is now done (was %s at %s). It stays in status as done; "
+          "there is no undo command." % (flow.name, pr, prev_status, prev_stage))
+    if post:
+        print("Post-merge commands flow3 did not run:")
+        for command in post:
+            print("  %s" % command)
+    else:
+        print("No post-merge commands are configured.")
     return 0
 
 
@@ -979,6 +1181,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_gate(args, ctx_fn)
         if cmd == "merge":
             return cmd_merge(args, stage_map, ctx_fn)
+        if cmd == "merged-elsewhere":
+            return cmd_merged_elsewhere(args, ctx_fn)
         if cmd == "overrule":
             return cmd_overrule(args)
         if cmd == "abandon":

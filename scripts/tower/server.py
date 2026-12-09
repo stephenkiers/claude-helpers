@@ -59,7 +59,7 @@ _TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-web, then reload."
-ENRICH_LIMIT = 3  # Enrichment (similar decisions, merge-gate head) is capped at the first 3 entries; also needs.queue's top.
+ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 
 
@@ -150,6 +150,11 @@ def list_assets(dist: Path) -> Dict[str, Path]:
 
 class TowerApp:
     """Socket-free request handling. ``port`` must be the bound port (Host/Origin checks use it)."""
+
+    # (repo, flow, reason) head-read failures already logged by this process; bounded, cleared when full.
+    _WARNED_CAP = 512
+    _warned: set = set()
+    _warned_lock = threading.Lock()
 
     def __init__(self, port: int, dist_dir: PathArg = None, home: PathArg = None) -> None:
         self.port = int(port)
@@ -358,14 +363,11 @@ class TowerApp:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
         queue = needs.queue(snaps, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
-        heads: Dict[Tuple[str, str], Optional[str]] = {}
         for index, entry in enumerate(queue.get("entries") or []):
             repo = entry.get("repo")
             if index < ENRICH_LIMIT:
                 entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
                                   for card in entry.get("cards") or [] if isinstance(card, dict)]
-                if entry.get("kind") == "merge_gate":
-                    entry["head"] = self._head_of(str(repo), entry.get("flow"), flows, heads)
                 entry["enriched"] = True
             else:
                 entry["cards"] = [dict(card, similar=[]) for card in entry.get("cards") or [] if isinstance(card, dict)]
@@ -456,7 +458,10 @@ class TowerApp:
     @staticmethod
     def _head_of(repo: str, flow_name: Any, flows: Dict[str, List[Dict[str, Any]]],
                  cache: Dict[Tuple[str, str], Optional[str]]) -> Optional[str]:
-        """The HEAD commit of a merge-gate flow's worktree, sent back with a merge decision (or None)."""
+        """The HEAD commit of a flow's worktree, served to the flow detail drawer only (or None).
+
+        Merge-gate entries in the snapshot do not call this; they take their head from needs.queue.
+        """
         name = str(flow_name or "")
         if (repo, name) in cache:
             return cache[(repo, name)]
@@ -464,13 +469,29 @@ class TowerApp:
         row = next((r for r in flows.get(repo) or [] if r.get("name") == name), None)
         wt = row.get("worktree") if row else None
         if isinstance(wt, str) and wt:
+            reason: Optional[str] = None
             try:
                 proc = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True,
                                       timeout=5, check=False)
                 out = proc.stdout.strip()
-                head = out if proc.returncode == 0 and re.match(r"^[0-9a-f]{7,64}$", out) else None
-            except (OSError, subprocess.TimeoutExpired):
-                head = None
+                if proc.returncode != 0:
+                    reason = "git exited %s" % proc.returncode
+                elif re.match(r"^[0-9a-f]{7,64}$", out):
+                    head = out
+                else:
+                    reason = "not a commit sha: %s" % out[:40]
+            except OSError as exc:
+                reason = "git failed: %s" % exc
+            except subprocess.TimeoutExpired:
+                reason = "git timed out"
+            if reason is not None:
+                key = (repo, name, reason)
+                with TowerApp._warned_lock:
+                    if key not in TowerApp._warned:
+                        if len(TowerApp._warned) >= TowerApp._WARNED_CAP:
+                            TowerApp._warned.clear()
+                        TowerApp._warned.add(key)
+                        log.warning("tower: %s: cannot read the head of flow %s: %s", repo, name, reason)
         cache[(repo, name)] = head
         return head
 
