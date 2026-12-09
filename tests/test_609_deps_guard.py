@@ -198,10 +198,82 @@ def test_status_warning_line_is_prefix_plus_detail():
                   warning_lines == ["Gate reuse config warning: deps-unstamped: DETAIL-TEXT"], f"lines={warning_lines}")
 
 
+def _write_stamp(work, text):
+    from workflow import deps as deps_module
+    git_dir = Path(_git(work, "rev-parse", "--absolute-git-dir"))
+    stamp_dir = git_dir / deps_module.STAMP_DIR_NAME
+    stamp_dir.mkdir(parents=True, exist_ok=True)
+    (stamp_dir / deps_module.STAMP_FILE_NAME).write_text(text)
+
+
+def _status_output(config, work):
+    """What `merge_queue status` prints for the gate reuse config, with the real diagnosis on `work` as a PR worktree."""
+    import contextlib
+    import io
+    from workflow import merge_queue
+    names = ("load_and_validate_config", "resolve_config_path", "_worktree_root_or_cwd", "_main_worktree_of")
+    saved = {name: getattr(merge_queue, name) for name in names}
+    try:
+        merge_queue.load_and_validate_config = lambda path: config
+        merge_queue.resolve_config_path = lambda: Path("unused")
+        merge_queue._worktree_root_or_cwd = lambda: work
+        merge_queue._main_worktree_of = lambda cwd: None
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            merge_queue._print_gate_reuse_config_lines()
+    finally:
+        for name, value in saved.items():
+            setattr(merge_queue, name, value)
+    return buf.getvalue()
+
+
+def test_pr_worktree_diagnosis_uses_the_guard_rule():
+    """r2-22: for a PR worktree, the diagnosis reports every stamp state the guard refuses, deps ensure or not."""
+    import json
+    from types import SimpleNamespace
+    current = None
+    cases = [
+        ("stale manifest stamp", "stale", "deps-unstamped"),
+        ("unreadable stamp", "{not json", "deps-not-covered"),
+        ("stamp with lockfile_sha256 none", "none", "deps-not-covered"),
+        ("deps ensure in gate_setup but no stamp", None, "deps-unstamped"),
+    ]
+    for label, stamp, reason in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = _repo(Path(tmp), NPM)
+            from workflow.deps import manifest_sha
+            current = manifest_sha(work)
+            if stamp == "stale":
+                _write_stamp(work, json.dumps({"command": "npm ci", "lockfile_sha256": "x", "manifest_sha256": "0" * 64}))
+            elif stamp == "none":
+                _write_stamp(work, json.dumps({"command": "npm ci", "lockfile_sha256": None, "manifest_sha256": current}))
+            elif stamp is not None:
+                _write_stamp(work, stamp)
+            config = SimpleNamespace(gate_reuse_disabled=False, steps=[], steps_dropped=0,
+                                     gate_setup=[GATE_SETUP_DEPS_ENSURE])
+            guard = gate_reuse._deps_guard(work)
+            problems = gate_reuse.diagnose_gate_step(config, work, None)
+            matching = [p for p in problems if p.reason == reason]
+            h.test_result(f"{label}: the guard refuses with {reason}",
+                          isinstance(guard, Miss) and guard.reason == reason, f"guard={guard}")
+            h.test_result(f"{label}: diagnose_gate_step reports {reason}", len(matching) == 1, f"problems={problems}")
+            if reason == "deps-unstamped":
+                h.test_result(f"{label}: the detail contains GATE_SETUP_DEPS_ENSURE",
+                              len(matching) == 1 and GATE_SETUP_DEPS_ENSURE in matching[0].detail,
+                              f"problems={problems}")
+            else:
+                h.test_result(f"{label}: the detail does not mention deps ensure",
+                              len(matching) == 1 and "deps ensure" not in matching[0].detail, f"problems={problems}")
+            out = _status_output(config, work)
+            h.test_result(f"{label}: status does not print 'reuse can hit'",
+                          "reuse can hit" not in out and f"warning: {reason}:" in out, f"out={out!r}")
+
+
 for test in (test_absent_stamp_detail_says_run_deps_ensure, test_deps_ensure_ignores_pr_worktree_scripts_package,
              test_stamped_main_checkout_without_deps_ensure_warns,
              test_queued_merge_doc_publishes_the_shipped_deps_ensure_string,
-             test_status_opportunity_excludes_deps_not_covered_runs, test_status_warning_line_is_prefix_plus_detail):
+             test_status_opportunity_excludes_deps_not_covered_runs, test_status_warning_line_is_prefix_plus_detail,
+             test_pr_worktree_diagnosis_uses_the_guard_rule):
     try:
         test()
     except Exception:

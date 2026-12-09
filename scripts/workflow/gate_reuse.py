@@ -385,22 +385,34 @@ def _diagnose(
                 "keep your own install in gate_setup"
             )
         problems.append(StepMatchProblem("deps-not-covered", detail))
-    elif not any("deps ensure" in cmd for cmd in config.gate_setup):
+    else:
+        has_deps_ensure = any("deps ensure" in cmd for cmd in config.gate_setup)
         is_main_checkout = main_worktree is not None and worktree.resolve() == main_worktree.resolve()
         if is_main_checkout:
-            # The main checkout's stamp is not evidence that PR worktrees get one, so it does not count.
-            problems.append(StepMatchProblem(
-                "deps-unstamped",
-                "the main checkout's deps stamp does not show that PR worktrees get one; "
-                f"set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
-                "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
-            ))
-        elif installed_state(worktree) == {"stamp": "absent"}:
-            problems.append(StepMatchProblem(
-                "deps-unstamped",
-                f"PR worktrees need a deps stamp for reuse to hit; set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
-                "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
-            ))
+            if not has_deps_ensure:
+                # The main checkout's stamp is not evidence that PR worktrees get one, so it does not count.
+                problems.append(StepMatchProblem(
+                    "deps-unstamped",
+                    "the main checkout's deps stamp does not show that PR worktrees get one; "
+                    f"set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
+                    "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
+                ))
+        else:
+            # A PR worktree is judged by the guard itself, so status never says reuse can hit when the guard
+            # would refuse. gate_setup runs only after a miss, so a deps ensure entry there cannot supply the
+            # stamp this decision reads.
+            miss = _deps_guard(worktree)
+            if miss is not None and miss.reason == "deps-unstamped":
+                problems.append(StepMatchProblem(
+                    "deps-unstamped",
+                    f"{miss.detail}; the stamp must exist in the PR worktree before its check record is written "
+                    "and before the queue decides, so run deps ensure when the worktree is created or before "
+                    "checks validate (gate_setup runs only after a miss and cannot supply it); "
+                    f"set gate_setup to {GATE_SETUP_DEPS_ENSURE}; "
+                    "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
+                ))
+            elif miss is not None:
+                problems.append(StepMatchProblem(miss.reason, miss.detail))
     return problems
 
 

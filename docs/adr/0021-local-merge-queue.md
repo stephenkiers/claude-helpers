@@ -673,7 +673,11 @@ as `Path.home()/.claude/merge-queue-scratch/<sha256(resolved common dir)[:16]>/s
 `diagnose_gate_step` returns `StepMatchProblem(reason, detail)` values and never raises. Reasons: `disabled`,
 `steps-unmappable`, `no-resolved-check`, `command-mismatch`, `tracked-state`, `timeout-skew`, `deps-not-covered`,
 `deps-unstamped`, `resolution-error`. `deps-unstamped` details contain the `GATE_SETUP_DEPS_ENSURE` command.
-`deps-not-covered` details do not mention `deps ensure`.
+`deps-not-covered` details do not mention `deps ensure`. For a PR worktree (not the main checkout), the deps problems
+come from the guard itself (`_deps_guard`), so the diagnosis reports every stamp state the guard refuses, including an
+unreadable stamp, a stamp that records no lockfile and a stale manifest hash. A `deps ensure` entry in `gate_setup` does
+not excuse a missing stamp there: the guard runs before `gate_setup`, which runs only after a miss, so the stamp must
+already exist when the check record is written and the queue decides.
 
 - `queue_init` returns `warnings`. Its `steps_source` is `resolved:<source>` when the step came from
   `resolve_check_detail`.
