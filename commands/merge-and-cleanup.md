@@ -241,11 +241,16 @@ if [ "$(printf '%s' "$INIT_JSON" | jq -r '.written // false')" != "true" ]; then
   exit 1
 fi
 echo "✓ Merge queue configured at $(printf '%s' "$INIT_JSON" | jq -r '.path')"
+printf '%s' "$INIT_JSON" | jq -r '.warnings[]? | "Merge queue warning: \(.)"'
 MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
 printf 'queue\n' > "$MC_STATE_DIR/route"
 jq -n now > "$MC_STATE_DIR/queue_started_at"
 echo "QUEUE_ROUTE: PR #$PR_NUM targets the queue base — routing through /queued-merge. This may wait behind other PRs already in the queue."
 ```
+
+If that printed any `Merge queue warning:` lines, show each one to the user in plain words, as for the
+dry run. A dry run with no detected steps returns no warnings, so a gate command the user supplied with
+`--step` is only diagnosed here. The warnings do not block the merge.
 
 Then invoke the `queued-merge` skill via the `Skill` tool with the PR number as its argument, and
 continue to Phase 2Q.
