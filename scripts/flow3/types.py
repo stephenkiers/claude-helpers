@@ -290,6 +290,8 @@ class Event:
       "merge_decision" decision ("merge" | "send_back" | "stop"), notes
       "resume"                                  the human (or fleet) re-entered the flow; release and
                                                 release_paths ask for the one-attempt spec-file release
+      "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
+                                                checked it
     """
 
     kind: str

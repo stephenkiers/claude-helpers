@@ -10,6 +10,7 @@ Discover, plan and apply functions for single-ticket teardown.
 """
 
 import json
+import re
 import subprocess
 import signal
 import time
@@ -165,9 +166,51 @@ def pr_merged_by_head(
         cache[cache_key] = cached_result
         return cached_result
     else:
-        result = (NOT_MERGED, None, f"MERGED PR headRefOid {merged_oid} != local tip {local_tip}")
+        result = (NOT_MERGED, None, f"MERGED PR #{merged_pr.get('number')} headRefOid {merged_oid} != local tip {local_tip}")
         cache[cache_key] = result
         return result
+
+
+_BEHIND_DETAIL_RE = re.compile(r"^MERGED PR #(\d+) headRefOid ([0-9a-fA-F]+) != local tip ([0-9a-fA-F]+)$")
+
+
+def _behind_merged_pr(detail: str, tip: str, cwd: Path) -> Tuple[str, str]:
+    """
+    Resolve a NOT_MERGED result whose merged PR head differs from the local tip.
+
+    If the local tip is an ancestor of the merged PR's head, every local commit is already in the
+    merged PR (for example commits added on GitHub, not pulled here), so the branch counts as MERGED.
+    A local tip that is not an ancestor keeps NOT_MERGED (the branch has its own commits). A check
+    that cannot run is UNKNOWN. Returns (state, detail).
+    """
+    m = _BEHIND_DETAIL_RE.match(detail)
+    if not m or m.group(3) != tip:
+        return NOT_MERGED, detail
+    number, head = m.group(1), m.group(2)
+
+    def ancestor_rc() -> Optional[int]:
+        try:
+            return subprocess.run(
+                ["git", "merge-base", "--is-ancestor", tip, head],
+                cwd=str(cwd), capture_output=True, timeout=30,
+            ).returncode
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    rc = ancestor_rc()
+    if rc not in (0, 1):
+        # The merged head may not be in the local object store yet: fetch it, then ask again.
+        try:
+            subprocess.run(["git", "fetch", "--quiet", "origin", head],
+                           cwd=str(cwd), capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        rc = ancestor_rc()
+    if rc == 0:
+        return MERGED, f"MERGED PR #{number} (local tip is an ancestor of the merged head)"
+    if rc == 1:
+        return NOT_MERGED, detail
+    return UNKNOWN, f"{detail}; ancestor check could not run"
 
 
 def display_disagreement(
@@ -654,6 +697,8 @@ def discover_ticket(
         branch = git.get_current_branch(cwd=target_path)
         tip = git.get_head_sha(cwd=target_path)
         signal_state, merged_oid, detail = pr_merged_by_head(branch, tip, runner=pr_signal_runner)
+        if signal_state == NOT_MERGED:
+            signal_state, detail = _behind_merged_pr(detail, tip, target_path)
         plan.pr_signal_state = signal_state
         plan.pr_signal_detail = detail
     except Exception as e:
