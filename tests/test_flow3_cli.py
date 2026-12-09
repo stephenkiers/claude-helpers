@@ -330,7 +330,7 @@ tc3 = make_repo("testscmd3")
 subprocess.run(["git", "add", "-A"], cwd=str(tc3), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 subprocess.run(["git", "commit", "-q", "-m", "one-cmd-star"], cwd=str(tc3), check=True, stdout=subprocess.PIPE,
                stderr=subprocess.PIPE)
-rc, out, err = call(["tests-command", "*", "bun test --rerun {files}", "--repo-root", str(tc3)])
+rc, out, err = call(["tests-command", "*", "bun test --rerun {files}", "--repo-root", str(tc3), "--no-check"])
 h.test_result("tests-command '*' over a one-command check.tests is a replace, with no kept-under-* NOTE",
               rc == 0 and "Replaced the command for *.\n" in out and "NOTE:" not in out
               and "  *  ->  bun test --rerun {files}\n" in out and "kept under" not in out, out + err)

@@ -404,8 +404,8 @@ def cmd_tests_command(args: Any) -> int:
         report = repoconfig.check_tests_command(root, args.pattern)
     except Exception as exc:  # noqa: BLE001 - the saved command must survive a check that cannot run
         print("The command is saved, but the check could not run: %s." % exc)
-        print("The command stays saved. Next: fix the base or toolchain and re-run `flow3 tests-command`, or fix the "
-              "command and re-run it, or re-run with `--no-check` to save without validating.")
+        print("The command stays saved. Next: fix the base or toolchain and re-run `%s tests-command`, or fix the "
+              "command and re-run it, or re-run with `--no-check` to save without validating." % DRIVER)
         return 1
     for line in report.lines:
         print(line)
@@ -416,11 +416,11 @@ def cmd_tests_command(args: Any) -> int:
     if report.ok:
         print("The check passed: the command ran once on a clean base, on the one existing base file %s that "
               "matches %s, so it starts and the base is green; it does not prove it selects your spec tests. "
-              "Resume the flow with `flow3 resume <issue>`." % (report.sample, args.pattern))
+              "Resume the flow with `%s resume <issue>`." % (report.sample, args.pattern, DRIVER))
         return 0
     print("The command is saved, but the check FAILED. The command stays saved. Next: fix the command and re-run "
-          "`flow3 tests-command`, or fix the base or toolchain and re-run it, or re-run with `--no-check` to save "
-          "without validating.")
+          "`%s tests-command`, or fix the base or toolchain and re-run it, or re-run with `--no-check` to save "
+          "without validating." % DRIVER)
     return 1
 
 
