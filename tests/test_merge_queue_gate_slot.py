@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
 from _test_harness import Harness
 from workflow import merge_queue
-from workflow.merge_queue import MergeQueueConfig, Step, StepOutcome, VerifyBaseOutcome, gate_slot, _verify_base_in_scratch
+from workflow.merge_queue import MergeQueueConfig, Step, StepOutcome, VerifyBaseOutcome, _verify_base_in_scratch
 
 h = Harness("MERGE QUEUE GATE SLOT")
 
@@ -42,19 +42,44 @@ def fake_slot(*args, **kwargs):
     yield {}
 
 
-# --- gate_slot itself: priority, label, wait line ---
+# --- through the production caller (_verify_base_in_scratch): priority, label, held env, wait line ---
+HELD = {merge_queue.check_queue.HELD_ENV: "held-key"}
+
+
+@contextlib.contextmanager
+def fake_slot_holding(*args, **kwargs):
+    """fake_slot, but yield a held turn so the test can see the held env reach the step."""
+    with fake_slot(*args, **kwargs):
+        yield dict(HELD)
+
+
 run_step = MagicMock(return_value=StepOutcome(success=True))
 append_log = MagicMock()
 stderr = io.StringIO()
 
 with tempfile.TemporaryDirectory() as tmp:
-    work = Path(tmp) / "wt"
-    work.mkdir()
-    with patch.object(merge_queue.check_queue, "slot", fake_slot), \
+    root = Path(tmp).resolve()
+    scratch, state, main = root / "scratch", root / "state", root / "main"
+    (scratch / ".git").mkdir(parents=True)
+    (state / "logs").mkdir(parents=True)
+    main.mkdir()
+    with patch.object(merge_queue.check_queue, "slot", fake_slot_holding), \
+            patch.object(merge_queue, "run_step", run_step), \
             patch.object(merge_queue, "append_queue_log", append_log), \
+            patch.object(merge_queue, "get_scratch_dir", return_value=scratch), \
+            patch.object(merge_queue, "ensure_state_dir", return_value=state), \
+            patch.object(merge_queue.Runner, "run_git", return_value="dummy_sha\n"), \
+            patch.object(merge_queue, "effective_gate_timeout", return_value=60), \
             contextlib.redirect_stderr(stderr):
-        with gate_slot(work) as held_env:
-            pass
+        caller_outcome = _verify_base_in_scratch(
+            "dummy_sha", MergeQueueConfig(base="main", steps=[Step(cmd="true")]), main_worktree=main)
+
+h.test_result("the production caller still runs the step after the turn",
+              run_step.call_count == 1 and caller_outcome == VerifyBaseOutcome.VERIFIED,
+              f"calls={run_step.call_count} outcome={caller_outcome}")
+step_env = run_step.call_args.kwargs.get("env") or {} if run_step.call_args else {}
+h.test_result("the step runs with the held check-queue env",
+              step_env.get(merge_queue.check_queue.HELD_ENV) == "held-key", repr(step_env.get(merge_queue.check_queue.HELD_ENV)))
 
 h.test_result("gate_slot called check_queue.slot once", len(calls) == 1, repr(calls))
 priority = calls[0].get("priority") if calls else None
@@ -62,7 +87,6 @@ h.test_result("gate_slot asks for the gate priority",
               priority == merge_queue.check_queue.PRIORITY_GATE == 1, repr(priority))
 h.test_result("gate_slot asks for the merge-gate label",
               calls[0].get("label") == "merge-gate" if calls else False, repr(calls))
-h.test_result("gate_slot yields the held check-queue env", held_env == {}, repr(held_env))
 
 line = next((ln for ln in stderr.getvalue().splitlines() if ln.startswith("merge gate:")), "")
 h.test_result("the merge-gate wait line carries the position and limit",
