@@ -21,6 +21,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _test_harness  # noqa: E402,F401  (isolates direct runs)
+
 REPO_ROOT = Path(__file__).parent.parent
 script_path = REPO_ROOT / "scripts" / "flow-verify-receipt.py"
 spec = importlib.util.spec_from_file_location("flow_verify_receipt", script_path)

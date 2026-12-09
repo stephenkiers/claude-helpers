@@ -10,8 +10,12 @@ Verifies:
 import re
 import shlex
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _test_harness  # noqa: E402,F401  (isolates direct runs)
 
 CANNED_PORCELAIN = """worktree /main
 detached
