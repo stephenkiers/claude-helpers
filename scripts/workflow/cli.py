@@ -454,6 +454,19 @@ def main() -> None:
         action="store_true",
         help="Interactive run: a stale pushed branch is reported as needs_human"
     )
+    checks_lease_parser = checks_subparsers.add_parser(
+        "lease-record",
+        help="Write the shipit lease record (used by the /shipit stale-base self-heal)"
+    )
+    checks_lease_parser.add_argument("--worktree", default=".", help="Worktree directory (default: cwd)")
+    checks_lease_parser.add_argument("--branch", required=True, help="Branch the lease is for")
+    checks_lease_parser.add_argument("--lease-sha", required=True, help="Remote sha recorded before the rebase (40 hex)")
+    checks_lease_parser.add_argument(
+        "--rebased-head",
+        default=None,
+        help="HEAD after the rebase (40 hex); omit before the rebase has run"
+    )
+    checks_lease_parser.add_argument("--base", required=True, help="Base branch the rebase was onto")
 
     deps_parser = subparsers.add_parser("deps", help="Dependency install precondition")
     deps_subparsers = deps_parser.add_subparsers(dest="deps_action")
@@ -1019,6 +1032,24 @@ def main() -> None:
             print(json.dumps(freshen_result.to_dict()))
             print(freshen_mod.freshen_line(freshen_result), file=sys.stderr)
             sys.exit(freshen_result.exit_code)
+        elif args.checks_action == "lease-record":
+            import re as _re
+            from . import freshen as freshen_mod
+            hex40 = _re.compile(r"[0-9a-f]{40}")
+            if not hex40.fullmatch(args.lease_sha) or (
+                args.rebased_head is not None and not hex40.fullmatch(args.rebased_head)
+            ):
+                print("ERROR: --lease-sha and --rebased-head must be 40-hex shas", file=sys.stderr)
+                sys.exit(2)
+            freshen_mod.write_lease_record(
+                Path(args.worktree).resolve(),
+                args.branch,
+                args.lease_sha,
+                args.rebased_head,
+                args.base,
+            )
+            print(f"LEASE: recorded {args.branch} at {args.lease_sha}", file=sys.stderr)
+            sys.exit(0)
         else:
             checks_parser.print_help()
             sys.exit(1)
