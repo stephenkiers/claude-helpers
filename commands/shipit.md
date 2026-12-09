@@ -407,7 +407,7 @@ REMOTE_OUT=$(git ls-remote --heads origin "$BRANCH") || {
   python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command shipit --outcome failure --failure-class heal_needs_human 2>/dev/null || true
   exit 1
 }
-REMOTE_SHA=$(printf '%s\n' "$REMOTE_OUT" | awk 'NR==1{print $1}')
+REMOTE_SHA=$(printf '%s\n' "$REMOTE_OUT" | head -n 1 | cut -f1)
 echo "PRE_HEAD=$PRE_HEAD"
 echo "REMOTE_SHA=${REMOTE_SHA:-none}"
 # Freshen's own skip reasons are in the freshen file printed by step 2.5 (use its literal path).
