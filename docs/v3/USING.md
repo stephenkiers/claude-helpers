@@ -365,7 +365,7 @@ worktree still exists, and `git branch -D` only if the branch exists in the flow
 outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and
 closes the flow only if that PR is merged. The PR is `--pr N`, else the flow's recorded PR; if neither is known the
 flow is left in place (exit 3). `--branch B` is only a safety check: it refuses a flow that records a different branch.
-`/cleanup` looks up the branch's PR itself with `gh pr view` and passes it as `--pr`. Exit codes: 0 closed, already
+`/cleanup` runs this only when its HEAD-SHA check says the branch was merged, and passes the PR number that check verified as `--pr`. Otherwise it leaves the flow in place, says so, and prints the command to run later. Exit codes: 0 closed, already
 done, or no flow; 3 left in place (it prints the reason and the command to run later); 1 error. The flow stays in
 `status`: its stage and status both become done; the previous stage and status are kept in the
 `merged_elsewhere` data (`previous_stage`, `previous_status`) and in the events.jsonl row; there is no undo command.

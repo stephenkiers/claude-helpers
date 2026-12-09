@@ -764,13 +764,16 @@ IFS= read -r MAIN_WORKTREE <<'FLOW3_EOF'
 <MAIN_WORKTREE printed by Step 1>
 FLOW3_EOF
 
-# Prints one runnable command that closes the flow3 record later. ${1} is the PR number, or <N> when none
-# is verified. It runs from anywhere: from the helpers directory when it is known, else via /flow3.
+# Prints one command that closes the flow3 record later. ${1} is the verified PR number; when it is empty the
+# command omits --pr, and merged-elsewhere then uses the PR the flow recorded (or exits 3 if it has none).
+# It runs from anywhere: from the helpers directory when it is known, else via /flow3.
 flow3_close_cmd() {
+  L_PR_OPT=""
+  if [ -n "${1-}" ]; then L_PR_OPT=" --pr ${1}"; fi
   if [ -n "${CLAUDE_HELPERS_DIR-}" ]; then
-    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1}"
+    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q%s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
   else
-    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1}"
+    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
   fi
 }
 
@@ -779,15 +782,8 @@ flow3_close_cmd() {
 # PR_SIGNAL_PR is the PR number the HEAD-SHA check verified (empty when not merged or not yet known).
 flow3_later() {
   case "$ISSUE_NUM" in ''|*[!0-9]*) return 0 ;; esac
-  L_PR="${PR_SIGNAL_PR-}"
-  if [ -n "$L_PR" ]; then
-    printf 'To close the flow3 record later, run: '
-    flow3_close_cmd "$L_PR"
-  else
-    printf 'To close the flow3 record later, run: '
-    flow3_close_cmd "<N>"
-    printf '(replace <N> with the merged PR number if the flow has none recorded)\n'
-  fi
+  printf 'To close the flow3 record later, run: '
+  flow3_close_cmd "${PR_SIGNAL_PR-}"
 }
 
 source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo "ERROR: could not resolve claude-helpers scripts directory — run /setup-local to (re)install claude-helpers symlinks" >&2; flow3_later; exit 1; }
@@ -832,6 +828,7 @@ echo ""
 echo "Merge Status:"
 echo "  Cache reports: $CACHED_PR_STATE"
 echo "  HEAD-SHA check: $PR_SIGNAL_STATE"
+echo "  Verified merged PR: ${PR_SIGNAL_PR:-none}"
 echo ""
 
 echo "Resources found:"
@@ -1241,8 +1238,8 @@ Repeat its output in the final summary to the user.
 
 This is a new Bash call, so substitute the literals `MAIN_WORKTREE`, `CURRENT_BRANCH`, `ISSUE_NUM`
 (empty when there is no issue number), `PR_SIGNAL_STATE` (the HEAD-SHA check state printed by
-step 2.5: `merged`, `not_merged` or `unknown`) and `PR_SIGNAL_PR` (the PR number step 2.5 verified as
-merged, or empty) from the earlier steps. Text values are read through quoted heredocs, and only the
+step 2.5: `merged`, `not_merged` or `unknown`) and `PR_SIGNAL_PR` (take it from the `Verified merged PR:` line
+that step 2.5 printed: the number, or empty when that line says `none`) from the earlier steps. Text values are read through quoted heredocs, and only the
 quoted `"$CURRENT_BRANCH"` and `"$MAIN_WORKTREE"` variables are used afterwards:
 
 ```bash
@@ -1258,35 +1255,44 @@ IFS= read -r MAIN_WORKTREE <<'FLOW3_EOF'
 FLOW3_EOF
 PR_SIGNAL_STATE="<HEAD-SHA check state from step 2.5: merged, not_merged or unknown>"
 case "$PR_SIGNAL_STATE" in merged|not_merged|unknown) ;; *) PR_SIGNAL_STATE=unknown ;; esac
-PR_SIGNAL_PR="<verified PR number from step 2.5 when merged, or empty>"
+PR_SIGNAL_PR="<the number after 'Verified merged PR:' from step 2.5, or empty when it says none>"
 case "$PR_SIGNAL_PR" in ''|*[!0-9]*) PR_SIGNAL_PR='' ;; esac
 
-# flow3_close_cmd prints one runnable command that closes the flow later (same as in step 2.5).
+# flow3_close_cmd prints one command that closes the flow later (same as in step 2.5). --pr is omitted when empty.
 flow3_close_cmd() {
+  L_PR_OPT=""
+  if [ -n "${1-}" ]; then L_PR_OPT=" --pr ${1}"; fi
   if [ -n "${CLAUDE_HELPERS_DIR-}" ]; then
-    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1}"
+    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q%s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
   else
-    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q --pr %s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1}"
+    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
   fi
 }
 
 if [ "$PR_SIGNAL_STATE" != "merged" ]; then
-  # Not merged: the flow is left alone, and the user is told only when a flow exists and is not done.
-  # Read-only lookup. Silent (exit 0) if the helpers cannot be resolved, there is no flow, or it is done.
-  source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" >/dev/null 2>&1 || exit 0
-  FLOW3_NAME=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -c '
+  # Not merged: the flow is left alone. The user is told when a flow exists and is not done, or when the
+  # lookup itself fails (so an open flow3 record is never hidden). Silent only when there is no flow or it is done.
+  FLOW3_NAME="LOOKUP_FAILED"
+  if source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" >/dev/null 2>&1; then
+    FLOW3_NAME=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -c '
 import argparse, sys
-from scripts.flow3 import cli
-from scripts.flow3.state import FlowDir
 try:
+    from scripts.flow3 import cli
+    from scripts.flow3.state import FlowDir
     issue = int(sys.argv[1])
     repo = cli._repo_of(argparse.Namespace(repo=None, repo_root=sys.argv[2]))
     flow = FlowDir.find(repo, issue)
     if flow is not None and flow.flow_state().status != "done":
         print(flow.name)
 except Exception:
-    pass
-' "$ISSUE_NUM" "$MAIN_WORKTREE" 2>/dev/null) || FLOW3_NAME=""
+    print("LOOKUP_FAILED")
+' "$ISSUE_NUM" "$MAIN_WORKTREE" 2>/dev/null) || FLOW3_NAME="LOOKUP_FAILED"
+  fi
+  if [ "$FLOW3_NAME" = "LOOKUP_FAILED" ]; then
+    printf 'could not check the flow3 record for #%s; if one is open, close it later with: ' "$ISSUE_NUM"
+    flow3_close_cmd "$PR_SIGNAL_PR"
+    exit 0
+  fi
   if [ -z "$FLOW3_NAME" ]; then exit 0; fi
 
   # The reason follows the state. Neither state says that a merged PR exists or that the branch has extra work.
@@ -1295,14 +1301,8 @@ except Exception:
     *) FLOW3_REASON="could not check whether the branch was merged" ;;
   esac
   echo "$FLOW3_NAME left in place: $FLOW3_REASON (HEAD-SHA check: $PR_SIGNAL_STATE)"
-  if [ -n "$PR_SIGNAL_PR" ]; then
-    printf 'To close it later, run: '
-    flow3_close_cmd "$PR_SIGNAL_PR"
-  else
-    printf 'To close it later, run: '
-    flow3_close_cmd "<N>"
-    printf '(replace <N> with the merged PR number if the flow has none recorded)\n'
-  fi
+  printf 'To close it later, run: '
+  flow3_close_cmd "$PR_SIGNAL_PR"
   exit 0
 fi
 
@@ -1324,12 +1324,13 @@ exit 0
 Exit 0 means closed, already done, or no flow. Exit 3 means the flow was left in place; the output gives
 the reason and the command to close it later, and that command runs from the claude-helpers directory
 (or with `/flow3`). The not-merged branch (`PR_SIGNAL_STATE` is `not_merged` or `unknown`) prints one line
-only when a flow exists and is not done, and it stays silent otherwise, as `--quiet` does on the merged
-path. Its reason depends on the state: `not_merged` means no merged PR matches the branch's HEAD (none
+when a flow exists and is not done, and a different line when the lookup itself fails (with the command to
+close the flow later). It stays silent otherwise, as `--quiet` does on the merged path. Its reason depends on the state: `not_merged` means no merged PR matches the branch's HEAD (none
 merged, the PR is open or closed, or the branch differs from what was merged); `unknown` means the check
 could not tell (for example, gh failed). Neither reason says that a merged PR exists or that the branch
-has extra work. The later command includes `--pr`; when no PR number is verified it shows `<N>`, which
-the user replaces with the merged PR number if the flow has none recorded.
+has extra work. The later command includes `--pr <N>` only when a merged PR number is verified; otherwise it
+omits `--pr`, so `merged-elsewhere` uses the PR the flow recorded (or exits 3 if it has none, and then the user
+runs it again with `--pr N`).
 
 ### 2.6. Detect Stacked Children & Sync/Restack
 
@@ -1659,7 +1660,7 @@ python3 "$HOME/.claude/scripts/run-metrics.py" command-end --command cleanup --o
 | flow3 driver running (step 2.5b) | Leave the flow as it is and print the `merged-elsewhere` command to run later; cleanup still succeeds |
 | PR not merged or unknown (step 2.5b) | Report that the flow was left in place and why; cleanup still succeeds |
 | flow3 command errored (step 2.5b) | Report the `flow3 step failed` line with its output; cleanup still succeeds (never fails because of this step) |
-| Cleanup failed before 2.5b (any `exit 1` in step 2.5) | Print the later command (with `--pr N` only when the HEAD-SHA check said merged and gh finds the branch's PR); the flow is not closed. The `No items` exits are normal ends that go on to 2.5b, so they print nothing here |
+| Cleanup failed before 2.5b (any `exit 1` in step 2.5) | Print the later command (with `--pr N` only when the HEAD-SHA check verified a merged PR; otherwise the command omits `--pr`); the flow is not closed. The `No items` exits are normal ends that go on to 2.5b, so they print nothing here |
 | **Shell stuck in deleted dir** | See recovery section below |
 
 ### Recovery: Shell Stuck in Deleted Directory

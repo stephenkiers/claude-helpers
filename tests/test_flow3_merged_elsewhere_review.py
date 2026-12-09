@@ -148,4 +148,8 @@ h.test_result("r1-3 a PR recorded during the check: exit 3, flow status and stag
 h.test_result("r1-3 the hint names the newly recorded PR (--pr 6) and not the old one (--pr 5)",
               "--pr 6" in out and "--pr 5" not in out, out + err)
 
+cleanup_doc = (ROOT / "commands" / "cleanup.md").read_text(encoding="utf-8")
+h.test_result("r2-7 step 2.5 prints the verified PR number ('Verified merged PR:') so step 2.5b can receive it",
+              'echo "  Verified merged PR: ${PR_SIGNAL_PR:-none}"' in cleanup_doc, "")
+
 h.summarize_and_exit()
