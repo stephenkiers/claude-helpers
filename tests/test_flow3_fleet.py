@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """
 The Flow v3 fleet: parsing, the --max cap, parking, ordering, blocking (fake stages, no model calls).
-
-SERIAL ONLY: the supervisor launches real `python3 -m scripts.flow3` child processes and polls, so this
-file needs real wall-clock time (about 30 seconds) and is timing-sensitive under heavy parallel load.
 """
 import contextlib
 import io
@@ -30,7 +27,7 @@ os.environ["FLOW3_FLEET_POLL"] = "0.2"
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, fleet, repoconfig  # noqa: E402
+from scripts.flow3 import cli, fleet, inbox, repoconfig  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from tests import flow3_fake_stages  # noqa: E402
@@ -96,7 +93,7 @@ class Done(Exception):
     """Raised from the supervisor's sleep hook when the scenario has what it wanted."""
 
 
-def run_fleet(fleet_id, until, on_tick=None, limit=90.0):
+def run_fleet(fleet_id, until, on_tick=None, limit=240.0):
     """Supervise in this process (children are real subprocesses) until `until()` is true."""
     t0 = time.time()
 
@@ -183,11 +180,11 @@ proj = make_repo("proj")
 REPO = repoconfig.repo_name(proj)
 os.environ["FLOW3_STAGES"] = REAL_STAGE_ENV
 call(["doctor", "--repo-root", str(proj)])
-# Tickets 1 and 2 hold at their plan stage until a release file exists, so both slots stay busy on purpose.
-REL1, REL2 = TMP / "release-1", TMP / "release-2"
-plan({"1": {"plan": {"mode": "done", "hold": str(REL1)}},
-      "2": {"plan": {"mode": "done", "hold": str(REL2)}},
-      "3": {"plan": {"mode": "done", "secs": 0.1}}})
+# Tickets 1 and 2 hold at their plan stage until RELEASE exists, so both slots stay busy on purpose.
+RELEASE = TMP / "release-cap"
+plan({"1": {"plan": {"hold": str(RELEASE)}},
+      "2": {"plan": {"hold": str(RELEASE)}},
+      "3": {}})
 fid, _ = new_fleet(proj, "1,2,3", 2)
 
 
@@ -210,19 +207,23 @@ def stage_started(issue, stage):
     return bool(log_index(lambda r: r[0] == issue and r[1] == stage and r[2] == "start"))
 
 
-cap = {"passes": 0, "third_early": False, "released": False}
+def in_fleet_doc(doc, issue):
+    key = str(issue)
+    return key in (doc.get("launched") or []) or key in (doc.get("attempts") or {})
+
+
+cap = {"counted": 0, "cap_broken": False, "released": False}
 
 
 def tick_cap():
-    # One supervisor pass while both slots are held: the third ticket must not have started yet.
+    # Once tickets 1 and 2 have both started plan, each further pass must show no ticket 3 launch or attempt.
     if cap["released"] or not (stage_started(1, "plan") and stage_started(2, "plan")):
         return
-    if stage_started(3, "plan"):
-        cap["third_early"] = True
-    cap["passes"] += 1
-    if cap["passes"] >= 3:
-        REL1.touch()
-        REL2.touch()
+    if in_fleet_doc(fleet.load_fleet(fid), 3):
+        cap["cap_broken"] = True
+    cap["counted"] += 1
+    if cap["counted"] >= 3:
+        RELEASE.touch()
         cap["released"] = True
 
 
@@ -230,14 +231,12 @@ rc = run_fleet(fid, lambda: all(status(REPO, i) == "merge_gate" for i in (1, 2, 
 per = spans()
 h.test_result("all three tickets reach the merge gate", all(status(REPO, i) == "merge_gate" for i in (1, 2, 3)),
               tail_logs())
+h.test_result("the cap held: 3 was never launched or attempted while 1 and 2 held plan",
+              not cap["cap_broken"] and cap["counted"] >= 3, str(cap))
 h.test_result("never more than --max run at once, and two do run together", max_overlap(per) == 2, str(per))
-h.test_result("the third did not start while both slots were held", not cap["third_early"] and cap["passes"] >= 3,
-              str(cap))
-first_release_end = log_index(lambda r: r[0] in (1, 2) and r[1] == "plan" and r[2] == "end")
-third_start = log_index(lambda r: r[0] == 3 and r[1] == "plan" and r[2] == "start")
-h.test_result("the third waited for a slot: it started after a held ticket released",
-              bool(first_release_end) and bool(third_start) and min(third_start) > min(first_release_end),
-              str(log_rows()))
+h.test_result("ticket 3 started no earlier than the earliest last-stage end of 1 or 2",
+              3 in per and min(s for s, _ in per[3]) >= min(max(e for _, e in per[1]), max(e for _, e in per[2])),
+              str(per))
 text = fleet.status_text(fleet.load_fleet(fid))
 h.test_result("fleet status shows each ticket's state and flow", "#1" in text and "merge_gate" in text, text)
 rc, out, err = call(["fleet", "status", fid])
@@ -268,23 +267,24 @@ call(["doctor", "--repo-root", str(proj3)])
 LOG.unlink()
 plan({})
 fid, _ = new_fleet(proj3, "1>2", 3)
-seen = {"gate_passes": 0, "early": False, "merged": False, "merge_rc": None}
+seen = {"passes": 0, "waited": True, "merged": False, "merge_rc": None}
 
 
 def tick3():
-    # Count supervisor passes while A sits at the merge gate; B must not exist during any of them.
+    # Count supervisor passes while A sits at the merge gate; B must be absent during every one of them.
     if seen["merged"] or status(REPO3, 1) != "merge_gate":
         return
-    if FlowDir.find(REPO3, 2) is not None:
-        seen["early"] = True
-    seen["gate_passes"] += 1
-    if seen["gate_passes"] >= 3:
+    doc = fleet.load_fleet(fid)
+    if FlowDir.find(REPO3, 2) is not None or in_fleet_doc(doc, 2):
+        seen["waited"] = False
+    seen["passes"] += 1
+    if seen["passes"] >= 3 and not inbox.is_running(FlowDir.find(REPO3, 1)):
         seen["merged"] = True
         seen["merge_rc"] = call(["merge", "1", "--repo", REPO3, "--merge", "--wait"])[0]
 
 
 run_fleet(fid, lambda: status(REPO3, 2) == "merge_gate", on_tick=tick3)
-h.test_result("B did not start while A sat at the merge gate", not seen["early"] and seen["gate_passes"] >= 3,
+h.test_result("B did not start while A sat at the merge gate", seen["waited"] and seen["passes"] >= 3,
               str(seen))
 h.test_result("the merge of #1 returns rc 0", seen["merge_rc"] == 0, str(seen))
 a_ends = log_index(lambda r: r[0] == 1 and r[2] == "end")
