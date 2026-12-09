@@ -871,8 +871,7 @@ def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[D
     if views:
         for q, _, _ in built:
             supplied = views.get(str(q["id"]))
-            if supplied and not questions.live_views({"expert_views": supplied}) \
-                    and not any(questions._kept_on_panel(v) for v in supplied):
+            if supplied and not questions.live_views({"expert_views": supplied}):
                 record.journal(ctx.flow, "Review stance pass fell back on `%s`: no expert gave a usable stance, so "
                                          "the card keeps the views it has with the stance pass off." % q["id"])
                 continue
@@ -1128,21 +1127,30 @@ def _rebutted_map(rb: ReviewRebuttalState, qs: Mapping[str, Doc]) -> Dict[str, L
     return out
 
 
-def _rebuttal_view_map(rb: ReviewRebuttalState, by_id: Dict[str, Doc], views: Mapping[str, List[Doc]],
-                       qs: Mapping[str, Doc]) -> Dict[str, List[Doc]]:
+def _unanswered_seats(rb: ReviewRebuttalState, rview: Mapping[str, List[Doc]]) -> List[str]:
     """
-    The views by finding id after the rebuttal round: the rebutted questions' views (_rebutted_map) over the stance-pass
-    views. Pure: it makes no calls and journals nothing. `by_id` is kept for the callers' shape; the questions come from `qs`.
+    The seats that were called and got a reply, but whose every asked question came out `absent` with no-positions
+    (rebuttal_views cases e and f: an unknown option, or no usable criticism). They count as not answered, as the
+    cards show them.
     """
-    out: Dict[str, List[Doc]] = {fid: list(vs) for fid, vs in views.items()}
-    out.update(_rebutted_map(rb, qs))
+    out: List[str] = []
+    for seat, fids in rb["asked"].items():
+        if seat in rb["failed"] or not fids:
+            continue
+        key = questions.normalise_name(seat)
+        got = [v for fid in fids for v in rview.get(fid) or []
+               if questions.normalise_name(str(v.get("expert") or "")) == key]
+        if len(got) == len(fids) and all(v.get("stance") == "absent" and v.get("absent_reason") == ABSENT_NO_POSITIONS
+                                         for v in got):
+            out.append(seat)
     return out
 
 
-def _rebuttal_prompt(ctx: Ctx, name: str, fids: List[str], qs: Mapping[str, Doc], by_id: Dict[str, Doc]) -> str:
+def _rebuttal_prompt(ctx: Ctx, entry: Doc, name: str, fids: List[str], qs: Mapping[str, Doc], by_id: Dict[str, Doc]) -> str:
     """
-    One expert's rebuttal prompt: its own stance and the other experts' stances and criticisms on each split question
-    it holds a view on, with the findings behind them. The triage recommendation is never shown.
+    One expert's rebuttal prompt: its persona and the human's directions, its own stance and the other experts' stances
+    and criticisms on each split question it holds a view on, with the findings behind them. The triage recommendation
+    is never shown.
     """
     me = questions.normalise_name(name)
     own: List[Doc] = []
@@ -1160,7 +1168,8 @@ def _rebuttal_prompt(ctx: Ctx, name: str, fids: List[str], qs: Mapping[str, Doc]
                                              for v in theirs]})
     found = [_found_view(by_id[fid]) for fid in fids]
     return prompts.render(
-        "review_rebuttal", title=str(ctx.flow.get("title") or ""),
+        "review_rebuttal", expert=name, persona=common.persona_text(entry), directions=voice.directions_text(ctx.flow),
+        title=str(ctx.flow.get("title") or ""),
         body="Goal: %s" % str((ctx.flow.data("plan").get("plan") or {}).get("goal") or "(no goal recorded)"),
         findings=json.dumps(found, indent=2),
         own=json.dumps({"you": name, "questions": own}, indent=2),
@@ -1211,7 +1220,7 @@ def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Map
             rb["failed"][name] = ABSENT_ROSTER
             continue
         try:
-            text = _rebuttal_prompt(ctx, name, fids, qs, by_id)
+            text = _rebuttal_prompt(ctx, entries[name], name, fids, qs, by_id)
             specs[name] = CallSpec(role="review_rebuttal", prompt=text, schema=schemas.BY_ROLE["review_rebuttal"],
                                    cwd=ctx.worktree, tools=(), allowed_tools=(), label="rebuttal:%s" % name)
         except Exception as exc:  # noqa: BLE001 - one expert's prompt failure does not end the round
@@ -1279,7 +1288,7 @@ def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Map
                 qid = pos.get("question_id") if isinstance(pos, dict) else None
                 dropped.append("%s's position on `%s` (not a question this expert was asked, or no reason given)"
                                % (seat, str(qid).replace("`", "'")))
-    rview = _rebuttal_view_map(rb, by_id, views, qs)
+    rview = _rebutted_map(rb, qs)
     moved: List[str] = []
     withdrawn: List[str] = []
     for fid in rb["split"]:
@@ -1291,10 +1300,11 @@ def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Map
                 withdrawn.append(label)
     skipped = sum(1 for c in rb["failed"].values() if c in ABSENT_SKIPS)
     made = len(set(rb["sent"]) | set(rb["answers"]))
+    unanswered = len(_unanswered_seats(rb, rview))
     rb["summary"] = ("%d split, %d unanimous; %d call(s) made, %d not answered, %d skipped, %d turns, $%.4f; "
                      "moved: %s; withdrawn: %s." % (
-                         len(rb["split"]), len(rb["unanimous"]), made, len(rb["failed"]) - skipped, skipped,
-                         rb["turns"], rb["cost"], ", ".join(moved) or "none", ", ".join(withdrawn) or "none"))
+                         len(rb["split"]), len(rb["unanimous"]), made, len(rb["failed"]) - skipped + unanswered,
+                         skipped, rb["turns"], rb["cost"], ", ".join(moved) or "none", ", ".join(withdrawn) or "none"))
     _save(flow, cur, "rebutted")
     record.journal(flow, "Review rebuttal round %d: %s" % (n, rb["summary"]))
     for line in dropped:
