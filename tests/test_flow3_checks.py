@@ -77,7 +77,7 @@ nogit.mkdir()
 res = checks.run("true", nogit, "install", 30, TMP / "logs" / "plain.log")
 h.test_result("tree is empty outside a git repo", res.ok and res.tree == "")
 
-res = checks.run("echo $FLOW3_X", clone, "fast", 30, TMP / "logs" / "env.log", env={"FLOW3_X": "seen"})
+res = checks.run("echo $FLOW3_X", clone, "fast", 30, TMP / "logs" / "env.log", env={"FLOW3_X": "seen"})  # keeps-home: checks.run merges this over os.environ
 h.test_result("env is passed through", "seen" in res.trimmed)
 
 marker = TMP / "child.pid"

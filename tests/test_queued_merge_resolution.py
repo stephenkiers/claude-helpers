@@ -7,6 +7,7 @@ Verifies:
 - Absolute --git-common-dir paths
 """
 
+import os
 import re
 import shlex
 import subprocess
@@ -184,7 +185,8 @@ branch refs/heads/bugfix/5678
             ["python3", str(script_path)],
             env={
                 "PR_HEAD": pr_head,
-                "WORKTREE_LIST": porcelain_output
+                "WORKTREE_LIST": porcelain_output,
+                "HOME": os.environ["HOME"],
             },
             capture_output=True,
             text=True,

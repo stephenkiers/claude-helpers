@@ -629,7 +629,7 @@ def case_determinism(h):
         # PYTHONHASHSEED is read once at interpreter startup, so an in-process run ignores it. These
         # runs must be real subprocesses (run_digest_e2e) or the determinism check is vacuous.
         for seed in ("1", "2"):
-            env = {"PYTHONHASHSEED": seed}
+            env = {"PYTHONHASHSEED": seed}  # keeps-home: run_digest_e2e merges this over os.environ and sets HOME
             runs[seed] = {
                 "default": run_digest_e2e(fx.home, ["owner/name"], env=env),
                 "match": run_digest_e2e(fx.home, ["owner/name", "--match", str(pending), "--top", "5"], env=env),

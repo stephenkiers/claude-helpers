@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as d:
         subprocess.run(cmd, cwd=main, env=env, check=True, capture_output=True)
     run = lambda cwd: subprocess.run(  # noqa: E731
         [sys.executable, "-m", "scripts.workflow.cli", "worktree", "detect-parent", "--cwd", str(cwd)],
-        cwd=REPO_ROOT, env={**env, "PYTHONPATH": str(REPO_ROOT)}, capture_output=True, text=True)
+        cwd=REPO_ROOT, env={**env, "PYTHONPATH": str(REPO_ROOT)}, capture_output=True, text=True)  # keeps-home: env sets a temp HOME
     r = run(main)
     t("CLI: canonical layout prints the worktrees dir", r.returncode == 0 and r.stdout.strip() == str(main.parent), r.stderr)
     r = run(root / "not-a-repo")

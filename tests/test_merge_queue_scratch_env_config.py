@@ -468,7 +468,7 @@ if __name__ == "__main__":
         with patch.dict(os.environ, {"NOT_IN_ENV": "should_not_appear"}):
             log = Path(tmp) / "step.log"
             # Pass only PATH in the env (needed for /bin/echo to work)
-            step_env = {"PATH": "/bin:/usr/bin"}
+            step_env = {"PATH": "/bin:/usr/bin", "HOME": os.environ["HOME"]}
 
             outcome = run_step('/bin/echo "$NOT_IN_ENV|$PATH"', Path(tmp), log, env=step_env)
             log_content = log.read_text().strip()

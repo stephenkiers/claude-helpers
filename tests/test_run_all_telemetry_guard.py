@@ -93,7 +93,7 @@ def test_env_carries_temp_home_and_user_base():
         expected = subprocess.run(
             [sys.executable, "-c", "import site; print(site.getusersitepackages())"],
             capture_output=True, text=True,
-            env={**run_all.os.environ, "PYTHONUSERBASE": run_all.REAL_USER_BASE},
+            env={**run_all.os.environ, "PYTHONUSERBASE": run_all.REAL_USER_BASE},  # keeps-home: spreads os.environ via run_all
         ).stdout.strip()
         if out[2] != expected:
             return False, f"user site-packages {out[2]} != {expected}"
