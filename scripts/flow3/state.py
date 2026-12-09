@@ -25,7 +25,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from scripts.flow3 import tickets
-from scripts.flow3.paths import flow_home, repo_dir
+from scripts.flow3.paths import flow_home
+from scripts.flow3.paths import repo_dir as _repo_dir
 from scripts.flow3.types import FlowState, StopInfo
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
 
@@ -35,6 +36,11 @@ STATE_VERSION = 1
 SUBDIRS = ("calls", "steps", "human", "decisions", "checks")
 CREATE_LOCK_WAIT_SECS = 10.0
 CREATE_LOCK_POLL_SECS = 0.05
+
+
+def repo_dir(repo: str) -> Path:
+    """The repo's flow directory with symlinks resolved, so flow paths match where atomic_write_text writes."""
+    return Path(os.path.realpath(str(_repo_dir(repo))))
 
 
 @contextmanager
