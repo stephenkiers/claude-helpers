@@ -827,6 +827,9 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
       3  left in place, with the reason and the command to run later: no PR is known (pass --pr); the PR
          is not merged (open, closed, ...); the provider could not say (any error); the flow records a
          branch other than --branch; or a driver holds the run lock after LOCK_TRIES tries.
+    A different --branch is accepted only when the flow recorded no PR and --pr is given (a ticket taken
+    over and finished on the caller's own branch). Refused for a recorded PR, a mismatch prints no command.
+    The printed command keeps --branch.
       1  an error (the flow is not changed).
     A flow left in place is not changed at all. A PR named by --pr is checked, and its number is kept in
     the record next to the flow's recorded PR, if any.
@@ -854,11 +857,27 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
         # and the command runs as it is once that number is added.
         if hint:
             cmd += " --pr %d" % hint
+        if args.branch:
+            cmd += " --branch %s" % shlex.quote(args.branch)
         print("%s left in place: %s. To close it later: %s" % (flow.name, reason, cmd))
         return MERGED_ELSEWHERE_LEFT
 
-    if args.branch and recorded_branch and recorded_branch != args.branch:
-        return left("its branch is %s, not %s" % (recorded_branch, args.branch))
+    def wrong_branch(branch: str, flow_pr: int) -> Optional[int]:
+        """The exit code when `branch`, the flow's recorded one, rules out closing; else None."""
+        if not (args.branch and branch and branch != args.branch):
+            return None
+        reason = "its branch is %s, not %s" % (branch, args.branch)
+        if flow_pr:
+            print("%s left in place: %s, and it recorded PR #%d. Check `flow3 status` before closing it."
+                  % (flow.name, reason, flow_pr))
+            return MERGED_ELSEWHERE_LEFT
+        if args.pr is None:
+            return left(reason + "; pass --pr if that branch's merged PR finished this ticket")
+        return None
+
+    refused = wrong_branch(recorded_branch, recorded_pr)
+    if refused is not None:
+        return refused
 
     if pr == 0:
         return left("no pull request is known; pass --pr")
@@ -899,8 +918,9 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
             # A driver may have recorded a branch or PR while this command was asking the provider.
             fresh_branch = str(flow.get("branch") or "")
             recorded_pr = int(flow.get("pr") or flow.data("ship").get("pr") or 0)
-            if args.branch and fresh_branch and fresh_branch != args.branch:
-                return left("its branch is %s, not %s" % (fresh_branch, args.branch))
+            refused = wrong_branch(fresh_branch, recorded_pr)
+            if refused is not None:
+                return refused
             if args.pr is None and recorded_pr != pr:
                 return left("the recorded PR changed while checking", hint_pr=recorded_pr)
             prev_status, prev_stage = state_now.status, state_now.stage

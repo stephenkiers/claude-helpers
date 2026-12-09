@@ -60,14 +60,24 @@ def raw(flow):
     return (flow.path / "state.json").read_bytes()
 
 
-# ---- r0-3 / r0-17 / r0-42 / r0-53: the mismatch hint keeps the --pr the caller passed -----------
+# ---- r0-3 / r3-1: a mismatch against a recorded PR prints no command that could skip the check ------
 flow = make_flow("r3", branch="a")
 before = raw(flow)
 rc, out, err = run(["1", "--repo", "r3", "--branch", "b", "--pr", "7"])
 h.test_result("r0-3 branch mismatch exits 3 and changes nothing", rc == 3 and raw(flow) == before,
               "%s %s" % (rc, out + err))
-h.test_result("r0-3 the 'close it later' hint keeps --pr 7",
-              "scripts.flow3 merged-elsewhere 1 --repo r3 --pr 7" in out, out + err)
+h.test_result("r3-1 no close command is printed", "merged-elsewhere" not in out, out + err)
+
+# ---- r3-26: taken over before a PR was recorded, finished on the caller's own branch ----------------
+flow = make_flow("r26", pr=None, branch="a")
+before = raw(flow)
+rc, out, err = run(["1", "--repo", "r26", "--branch", "b"], {})
+h.test_result("r3-26 no PR given: left in place, and the hint keeps --branch",
+              rc == 3 and raw(flow) == before and "merged-elsewhere 1 --repo r26 --branch b" in out, out + err)
+rc, out, err = run(["1", "--repo", "r26", "--branch", "b", "--pr", "7"], {7: "open"})
+h.test_result("r3-26 an unmerged PR does not close it", rc == 3 and raw(flow) == before, out + err)
+rc, out, err = run(["1", "--repo", "r26", "--branch", "b", "--pr", "7"], {7: "merged"})
+h.test_result("r3-26 a merged PR closes it", rc == 0 and flow.flow_state().status == "done", out + err)
 
 # ---- r0-36: no PR known says to pass --pr, and the printed command carries no placeholder ----------
 make_flow("r36", pr=None)

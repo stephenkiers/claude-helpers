@@ -763,6 +763,8 @@ FLOW3_EOF
 IFS= read -r MAIN_WORKTREE <<'FLOW3_EOF'
 <MAIN_WORKTREE printed by Step 1>
 FLOW3_EOF
+ISSUE_NUM="<ISSUE_NUM or empty>"
+case "$ISSUE_NUM" in ''|*[!0-9]*) ISSUE_NUM='' ;; esac
 
 # Prints one command that closes the flow3 record later. ${1} is the verified PR number; when it is empty the
 # command omits --pr, and merged-elsewhere then uses the PR the flow recorded (or exits 3 if it has none).
@@ -775,6 +777,7 @@ flow3_close_cmd() {
   else
     printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
   fi
+  if [ -z "${1-}" ]; then echo "(If flow3 recorded no PR for this ticket, add: --pr <merged PR number>)"; fi
 }
 
 # Prints the exact command to close the flow3 record later. Never fails.
@@ -1267,6 +1270,7 @@ flow3_close_cmd() {
   else
     printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
   fi
+  if [ -z "${1-}" ]; then echo "(If flow3 recorded no PR for this ticket, add: --pr <merged PR number>)"; fi
 }
 
 if [ "$PR_SIGNAL_STATE" != "merged" ]; then
@@ -1314,7 +1318,7 @@ if [ "$FLOW3_CODE" -ne 0 ] && [ "$FLOW3_CODE" -ne 3 ]; then
   printf '%s\n' "$FLOW3_OUT"
 elif [ -n "$FLOW3_OUT" ]; then
   printf '%s\n' "$FLOW3_OUT"
-  if [ "$FLOW3_CODE" -eq 3 ]; then
+  if [ "$FLOW3_CODE" -eq 3 ] && [[ "$FLOW3_OUT" == *"To close it later"* ]]; then
     echo "Run that command from $CLAUDE_HELPERS_DIR (or with /flow3)."
   fi
 fi
