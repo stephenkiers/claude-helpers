@@ -11,6 +11,7 @@ Tests the observable behavior of the merge queue guard:
 Run with: python3 tests/test_merge_queue_guard.py
 """
 
+import contextlib
 import sys
 import json
 import os
@@ -470,8 +471,13 @@ if __name__ == "__main__":
                     queue_base=None,
                     message=""
                 )
-                with mock.patch("workflow.merge._check_just_merge") as mock_just:
-                    with mock.patch("workflow.merge._run_merge_gate_checks") as mock_gate_checks:
+                # apply_merge takes the merge line and refuses a branch behind the base before the check;
+                # this plain temp-dir fixture gets past the guard, so pin both seams.
+                with mock.patch("workflow.merge._merge_line_turn", side_effect=lambda plan: contextlib.nullcontext()), \
+                        mock.patch("workflow.merge._behind_base", return_value=None), \
+                        mock.patch("workflow.merge._head_sha", return_value="abc123"):
+                    with mock.patch("workflow.merge._check_just_merge") as mock_just:
+                      with mock.patch("workflow.merge._run_merge_gate_checks") as mock_gate_checks:
                         with mock.patch("workflow.merge._run_gh_pr_merge") as mock_merge:
                             mock_just.return_value = False
                             mock_gate_checks.return_value = (True, False, "")

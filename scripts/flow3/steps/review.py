@@ -9,20 +9,25 @@ a stop or a crash) never redoes a finished phase:
     data.review = {"rounds": [<finished round>...], "phase": <last saved phase>, "current": {...} or absent}
 
 `current` is the round in progress: {"round", "from", "to", then, as phases finish, "sweep", "findings",
-"verified", "triage", "answers_in" (answers taken), "measurements"}.
+"verified", "triage", "answers_in" (answers taken), "measurements"}. When cards were asked, `current` also holds
+"groups" (card id -> the finding ids its answer covers; a missing map means one card per finding),
+"cards_before_merge" and "cards_after_merge" (counts of cards), and "split" (merged card ids the human split).
 """
 
 import json
+import re
 import shlex
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Set, Tuple
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, principles, prompts, questions, record, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
-from scripts.flow3.steps import common
-from scripts.flow3.types import Answer, CallSpec, StageResult
+from scripts.flow3.steps import common, review_merge
+from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
+from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_PROMPT, ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode,
+                                 Answer, CallSpec, FlowStop, StageResult, absent_code)
 
 STAGE = "review"
 READ_TOOLS = ("Read", "Grep", "Glob")
@@ -30,7 +35,21 @@ DIFF_CAP = 60000
 MAX_PARALLEL = 6
 SWEEP_GROUPS = 6
 VERIFY_BATCH_LIMIT = 12
-ALWAYS_PROMOTED = ("Security Sage", "North Star Nick")
+# Full reviewers every first round gets, whatever the scouts found. These are the reviewers the older
+# review always ran (Code Rot Cody, the Consistency Checker, North Star Nick) plus Security Sage.
+ALWAYS_PROMOTED = ("Code Rot Cody", "Consistency Checker", "Security Sage", "North Star Nick")
+# A small follow-up diff (a fix round) is read by these only; the fix verifier has ruled on each fix.
+FOLLOW_UP_ALWAYS = ("Security Sage", "North Star Nick")
+# Contrarian Carl is not a lens in the sweep: he runs after the others, every round, with their findings.
+CARL = "Contrarian Carl"
+# How Carl is listed in a round's `promoted`: written by `run` and stripped by `_stance_seats`.
+CARL_AFTER_SUFFIX = " (after the others)"
+# Mechanical roles that are promoted but hold no judgment on a decision, so they get no stance call.
+NO_STANCE_SEATS = ("Code Rot Cody", "Consistency Checker")
+NICK = "North Star Nick"
+# Deferred findings put to the human as cards in one round, worst first. The rest stay deferred and say so.
+MAX_DEFER_CARDS = 8
+_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 # A diff of at most this many changed lines is small: its panel is capped (see `panel`).
 SMALL_DIFF_LINES = 60
 # Full reviewers a small first-round diff gets beyond the always-on ones.
@@ -38,6 +57,8 @@ SMALL_PANEL = 3
 BUCKETS = ("needs_you", "doing_it", "needs_measurement", "deferred")
 MEASURE_TIMEOUT_SECS = 120
 MEASURE_OUTPUT_CHARS = 4000
+# A stance call's retry policy (MAX_RESUMABLE_ATTEMPTS, and stops about the run that never count) is shared with
+# plan's rounds: scripts/flow3/retry.py.
 
 Doc = Dict[str, Any]
 
@@ -70,7 +91,8 @@ def changed_lines(diff: str) -> int:
                 if (ln.startswith("+") and not ln.startswith("+++")) or (ln.startswith("-") and not ln.startswith("---"))])
 
 
-def panel(lenses: List[Doc], sweep: Dict[str, List[Doc]], small: bool) -> List[str]:
+def panel(lenses: List[Doc], sweep: Dict[str, List[Doc]], small: bool,
+          always: Tuple[str, ...] = ALWAYS_PROMOTED) -> List[str]:
     """
     The lenses that get a full reviewer, in lens order. The always-on lenses are always in. A diff that
     is not small adds every lens whose scout found a candidate. A small diff adds only the SMALL_PANEL
@@ -78,11 +100,11 @@ def panel(lenses: List[Doc], sweep: Dict[str, List[Doc]], small: bool) -> List[s
     into findings, so nothing a scout raised is dropped.
     """
     names = [str(e["name"]) for e in lenses]
-    with_cands = [n for n in names if sweep.get(n) and n not in ALWAYS_PROMOTED]
+    with_cands = [n for n in names if sweep.get(n) and n not in always]
     if small:
         ranked = sorted(with_cands, key=lambda n: -len(sweep[n]))  # stable: ties keep lens order
         with_cands = ranked[:SMALL_PANEL]
-    return [n for n in names if n in ALWAYS_PROMOTED or n in with_cands]
+    return [n for n in names if n in always or n in with_cands]
 
 
 def _lens_text(entry: Doc) -> str:
@@ -246,14 +268,15 @@ def _sweep(ctx: Ctx, lenses: List[Doc], diff: str, files: List[str]) -> Dict[str
 
 
 def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], diff: str,
-             files: List[str], small: bool = False) -> Tuple[List[Doc], List[str]]:
+             files: List[str], small: bool = False, extra: Optional[Dict[str, str]] = None
+             ) -> Tuple[List[Doc], List[str]]:
     """
     Full blind reviewers for the lenses `panel` picks. Returns the driver-numbered findings and the names
     of the reviewers that ran. On a small diff, the candidates of a lens that got no reviewer become
     findings as they stand, for the verifier to rule on.
     """
     text, note = _cap_diff(diff)
-    names = panel(lenses, sweep, small)
+    names = panel(lenses, sweep, small, FOLLOW_UP_ALWAYS if small and n > 0 else ALWAYS_PROMOTED)
     chosen = [e for e in lenses if str(e["name"]) in names]
     directions = voice.directions_text(ctx.flow)
     specs = []
@@ -265,8 +288,11 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
             for c in cands) or "(none: the pre-pass found nothing for your lens; review the diff yourself)"
         prompt = prompts.render("reviewer", reviewer_name=name, persona=common.persona_text(e), candidates=leads,
                                 files="\n".join(files), diff=text, note=note, directions=directions,
-                                interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)))
-        specs.append(_spec(ctx, "reviewer", prompt, schemas.REVIEWER, name))
+                                interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
+                                extra=(extra or {}).get(name, ""))
+        # A reviewer the index marks as mechanical (model: haiku) runs on the cheap role.
+        role = "reviewer_mech" if str(e.get("model") or "") == "haiku" else "reviewer"
+        specs.append(_spec(ctx, role, prompt, schemas.REVIEWER, name))
     outputs = _call_all(ctx, specs)
     findings: List[Doc] = []
     for e, out in zip(chosen, outputs):
@@ -296,8 +322,43 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
     return findings, names
 
 
+def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) -> int:
+    """
+    Contrarian Carl, after the others, with every finding so far in front of him. His own findings are
+    appended (numbered on from the others); a finding he disputes carries his reason in `challenge`, which
+    the verifier and the Triage Chief both read. Returns how many findings he disputed.
+    """
+    entry = next((e for e in common.reviewers("review") if str(e.get("name")) == CARL), None)
+    if entry is None:
+        record.journal(ctx.flow, "Contrarian Carl is not in the roster; skipping his pass.")
+        return 0
+    text, note = _cap_diff(diff)
+    prompt = prompts.render(
+        "review_carl", persona=common.persona_text(entry),
+        findings=json.dumps([_finding_view(f) for f in findings], indent=2) if findings else "(the others found nothing)",
+        files="\n".join(files), diff=text, note=note, directions=voice.directions_text(ctx.flow))
+    out = _call_all(ctx, [_spec(ctx, "review_carl", prompt, schemas.REVIEW_CARL, "carl-%d" % n)])[0]
+    by_id = {str(f["id"]): f for f in findings}
+    disputed = 0
+    for c in out.get("challenges") or []:
+        f = by_id.get(str(c.get("finding_id"))) if isinstance(c, dict) else None
+        if f is not None and str(c.get("why") or "").strip() and "challenge" not in f:
+            f["challenge"] = "%s disputes this: %s" % (CARL, str(c["why"]).strip())
+            disputed += 1
+    for raw in out.get("findings") or []:
+        if not isinstance(raw, dict):
+            continue
+        f = dict(raw)
+        f["id"] = "r%d-%d" % (n, len(findings) + 1)
+        f["lens"] = CARL
+        if f.get("severity") not in ("critical", "high", "medium", "low"):
+            f["severity"] = "medium"
+        findings.append(f)
+    return disputed
+
+
 def _finding_view(f: Doc) -> Doc:
-    keys = ("id", "lens", "file", "line", "severity", "title", "detail", "suggestion")
+    keys = ("id", "lens", "file", "line", "severity", "title", "detail", "suggestion", "challenge")
     return {k: f[k] for k in keys if k in f}
 
 
@@ -379,7 +440,7 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc]) -> Doc:
         views.append(v)
     prompt = prompts.render(
         "triage", goal=str(plan.get("goal") or "(no plan goal recorded)"),
-        non_goals="\n".join("- %s" % g for g in plan.get("non_goals") or []) or "(none)",
+        non_goals="\n".join("- N%d: %s" % (i + 1, g) for i, g in enumerate(plan.get("non_goals") or [])) or "(none)",
         principles=principles.as_text(goal, plist) or "(none recorded)",
         directions=voice.directions_text(ctx.flow), last_round=last_text,
         interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
@@ -422,27 +483,166 @@ def _spec_test_items(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> None:
             "options": [
                 {"id": "fix", "label": "Let a fixer edit the test",
                  "consequence": "One fixer may edit %s for this finding only: %s A checker then reads the "
-                                "change. It can be undone by reverting the commit." % (where, _fix_text(f))},
+                                "change. It can be undone by reverting the commit." % (where, _fix_text(f)),
+                 "impact": ("You get this finding fixed in this ticket, but the test that proves the ticket "
+                            "works on its own may end up proving less.")},
                 {"id": "leave", "label": "Leave as-is",
-                 "consequence": "The test stays as written; the finding is deferred and listed at the merge gate."},
+                 "consequence": "The test stays as written; the finding is deferred and listed at the merge gate.",
+                 "impact": ("You keep that independent proof as it is, and the ticket ships with this finding "
+                            "open.")},
             ],
             "recommended": "fix", "kind": "risk", "reversible": True,
             "risk": ("The test was written before the code so that it proves the code independently. A fixer "
                      "that edits it could also make it prove less."),
+            "impact": ("Yes gets the finding fixed now but loosens the independent proof that the ticket works; "
+                       "no keeps that proof and ships with the finding open."),
+            "expert_views": [{"expert": str(f.get("lens")), "favours": "fix", "why": str(f.get("title"))}],
+            "recommendation_reason": {
+                "why_this": ("The finding is about the spec test itself, and only a fixer you allow can change "
+                             "it; a checker reads the edit afterwards."),
+                "relied_on": [{"expert": str(f.get("lens")), "part": "argument", "option": "fix"}],
+                "accepted_costs": ["The spec test may prove less after the edit."],
+                "dissent": "",
+                "would_change_if": "The fix would remove or loosen an assertion instead of correcting it."},
             "themes": ["review", "spec-tests"]}})
+
+
+# -- deferrals -------------------------------------------------------------------------------
+
+def _deferral_question(item: Doc, f: Doc) -> Doc:
+    """The card for a finding the Triage Chief would defer: fix it here, file it, or leave it."""
+    rec = item.get("recommended") if item.get("recommended") in schemas.DEFER_OPTIONS else common.FILE_OPTION
+    reason = str(item.get("reason") or "").strip() or "no reason given"
+    why = str(item.get("recommended_why") or "").strip() or reason
+    where = "%s%s" % (f.get("file") or "(no file)", (":%s" % f["line"]) if f.get("line") else "")
+    return {
+        "question": "A reviewer found this and it would not be fixed in this change: %s. What should happen to it?"
+                    % str(f.get("title") or "").rstrip("."),
+        "context": ("%s reported it in %s (severity %s): %s The checker's ruling: %s. The Triage Chief would "
+                    "defer it because: %s" % (f.get("lens"), where, f.get("severity"), f.get("detail"),
+                                              f.get("evidence") or f.get("status") or "confirmed", reason)),
+        "options": [
+            {"id": common.FIX_OPTION, "label": "Fix it in this change",
+             "consequence": "A fixer makes the change now: %s %s" % (
+                 _fix_text(f), str(item.get("fix_cost") or "It adds to this pull request.").strip())},
+            {"id": common.FILE_OPTION, "label": "File it as its own issue",
+             "consequence": "The driver files an issue now, so it is tracked, and this change goes on without it. "
+                            "Until that issue is done: %s" % (str(item.get("leave_risk") or reason).strip())},
+            {"id": common.LEAVE_OPTION, "label": "Leave it",
+             "consequence": "Nothing is fixed and nothing is filed. It is listed at the merge gate and in the pull "
+                            "request text. %s" % str(item.get("leave_risk") or "").strip()},
+        ],
+        "recommended": rec, "kind": "behaviour", "reversible": True, "must_ask": True,
+        "outcome": why,
+        "expert_views": [{"expert": str(f.get("lens")), "favours": common.FIX_OPTION, "why": str(f.get("title"))},
+                         {"expert": "Triage Chief", "favours": rec, "why": why}],
+        "themes": ["review", "deferral"],
+    }
+
+
+def _apply_non_goal_checks(triage: Doc, non_goals: List[str], by_id: Dict[str, Doc]) -> None:
+    """
+    Validate and apply non-goal deferrals. A deferral may skip its card as a `non_goal` only when it names
+    one of the plan's own non-goals by its number (`non_goal: "N2"`). The driver checks that here, so the
+    label cannot be used to bury a finding: one that names no real non-goal becomes an ordinary deferral
+    and is asked like the rest. A real one has the non-goal's own words put in its reason, so the record
+    shows what the human had agreed to. High/critical findings cannot be non-goal-deferred; they are shown
+    to the human. Modifies triage in place.
+    """
+    for item in triage["deferred"]:
+        if item.get("kind") != "non_goal":
+            continue
+        m = re.fullmatch(r"\s*N?(\d+)\s*", str(item.get("non_goal") or ""))
+        pos = int(m.group(1)) if m else 0
+        if 1 <= pos <= len(non_goals):
+            # Check severity: high/critical findings require human approval, not non-goal deferral
+            fid = str(item.get("finding_id") or "")
+            f = by_id.get(fid) if fid else None
+            severity = str(f.get("severity") or "").lower() if f else ""
+            if severity in ("high", "critical"):
+                item["kind"] = "not_worth_it"
+                item["reason"] = ("%s (this is a %s-severity finding; it cannot be deferred as a non-goal)"
+                                  % (item.get("reason"), severity))
+            else:
+                item["reason"] = 'the plan\'s non-goal "%s": %s' % (non_goals[pos - 1], item.get("reason"))
+        else:
+            item["kind"] = "not_worth_it"
+            item["reason"] = "%s (the triage called this a non-goal, but it names no non-goal in the plan)" % item.get("reason")
+
+
+def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) -> None:
+    """
+    No finding is deferred silently. Every deferred item that is not a non-goal the human already agreed to
+    in the plan moves to `needs_you` as a card nothing but the human may answer, worst severity first, at
+    most MAX_DEFER_CARDS a round. What is over the cap stays deferred and its reason says it was not asked.
+    """
+    _apply_non_goal_checks(triage, non_goals, by_id)
+    wanted = [i for i in triage["deferred"] if i.get("kind") != "non_goal" and str(i.get("finding_id")) in by_id]
+    wanted.sort(key=lambda i: _SEVERITY_ORDER.get(str(by_id[str(i["finding_id"])].get("severity")), 2))
+    for pos, item in enumerate(wanted):
+        if pos >= MAX_DEFER_CARDS:
+            item["reason"] = "%s (not put to you: more than %d findings were deferred this round)" % (
+                item.get("reason"), MAX_DEFER_CARDS)
+            continue
+        f = by_id[str(item["finding_id"])]
+        triage["deferred"].remove(item)
+        triage["needs_you"].append({"finding_id": str(f["id"]), "deferral": dict(item),
+                                    "question": _deferral_question(item, f)})
+
+
+
+
+def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
+    """
+    File the issue for a deferral the human chose to track. Returns the reason line for the record.
+    Records intent first (before filing) so a crash does not lose the choice.
+    """
+    filed: Doc = cur.setdefault("filed", {})
+    fid = str(f["id"])
+    if fid not in filed:
+        d = item.get("deferral") or {}
+        title = str(d.get("issue_title") or "").strip() or str(f.get("title") or "")[:80]
+        where = "%s%s" % (f.get("file") or "", (":%s" % f["line"]) if f.get("line") else "")
+        raw_body = str(d.get("issue_body") or "").strip() or "%s\n\n%s" % (f.get("detail"), _fix_text(f))
+        body = "%s\n\nFound by %s while reviewing the change for #%s%s. Filed because the human chose to track it separately." % (
+            common.sanitize_body(raw_body), f.get("lens"), ctx.issue, " (%s)" % where if where else "")
+        # Record intent first, before filing, so a crash does not lose the choice
+        filed[fid] = {"intent": "file", "title": title}
+        _save(ctx.flow, cur, "filing")
+        # Now make the call and record the result
+        result = common.file_issue(ctx, fid, title, body, "review finding %s" % fid)
+        filed[fid] = result
+        _save(ctx.flow, cur, "filing")
+    got = filed[fid]
+    if got.get("issue"):
+        return "you chose to file it: filed as #%s" % got["issue"]
+    return "you chose to file it, but it could NOT be filed (%s); the draft is at %s" % (got.get("error"), got.get("draft"))
 
 
 # -- needs_you -------------------------------------------------------------------------------
 
-def _build_question(item: Doc, f: Doc) -> Doc:
-    """A complete QUESTION for a needs_you item; options always include `fix` and `leave`."""
+def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] = None,
+                    dropped: Optional[List[str]] = None) -> Doc:
+    """
+    A complete QUESTION for a needs_you item; options always include `fix` and `leave`. `views` (given only when
+    the stance pass ran) maps a finding id to its stance views; when the finding has at least one live view, they
+    are the card's expert views in place of the model's views and the single-lens fallback, re-checked against the
+    options of the question built here (questions.reattach_stance_views; what that drops is added to `dropped`).
+    With no live stance view the card keeps the views it would have with the stance pass off.
+    """
     raw = item.get("question") if isinstance(item.get("question"), dict) else {}
     q: Doc = dict(raw or {})
+    if not item.get("deferral"):
+        q.pop("must_ask", None)  # only the driver's own deferral cards are must-ask
     q["id"] = str(f["id"])
     q["question"] = str(q.get("question") or "").strip() or "Fix this finding: %s?" % f.get("title")
     q["context"] = str(q.get("context") or "").strip() or (
         "A reviewer (%s) reported this in %s: %s" % (f.get("lens"), f.get("file"), f.get("detail")))
-    options = [dict(o) for o in q.get("options") or [] if isinstance(o, dict) and o.get("id")]
+    q.pop("covers", None)
+    # `split` is reserved for merged cards (#639); a model-supplied one on a single finding is dropped.
+    options = [{k: o[k] for k in ("id", "label", "consequence", "impact", "needs_text") if k in o}
+               for o in q.get("options") or []
+               if isinstance(o, dict) and o.get("id") and o.get("id") != questions.SPLIT_OPTION]
     have = {str(o["id"]) for o in options}
     if "fix" not in have:
         options.insert(0, {"id": "fix", "label": "Fix it",
@@ -453,55 +653,322 @@ def _build_question(item: Doc, f: Doc) -> Doc:
     for o in options:
         o["label"] = str(o.get("label") or o["id"])
         o["consequence"] = str(o.get("consequence") or "(no consequence given)")
+        if not str(o.get("impact") or "").strip():
+            o["impact"] = _fallback_impact(str(o["id"]), f)
     q["options"] = options
     ids = [str(o["id"]) for o in options]
     q["recommended"] = q.get("recommended") if q.get("recommended") in ids else "fix"
     q["kind"] = q.get("kind") if q.get("kind") in ("purpose", "architecture", "behaviour", "risk", "detail", "fact") \
         else "behaviour"
     q["reversible"] = bool(q.get("reversible", True))
-    views = [v for v in q.get("expert_views") or [] if isinstance(v, dict) and v.get("expert") and v.get("why")]
-    if not views:
-        views = [{"expert": str(f.get("lens")), "favours": "fix", "why": str(f.get("title"))}]
-    q["expert_views"] = [{"expert": str(v["expert"]), "favours": str(v.get("favours") or ""), "why": str(v["why"])}
-                         for v in views]
+    supplied = (views or {}).get(str(f["id"]))
+    if supplied and questions.live_views({"expert_views": supplied}):
+        q.pop("panel", None)  # the driver owns `panel`; a review card never has a rebuttal round
+        q["expert_views"] = questions.reattach_stance_views(q, supplied, dropped)["expert_views"]
+    else:
+        own = [v for v in q.get("expert_views") or [] if isinstance(v, dict) and v.get("expert") and v.get("why")]
+        if not own:
+            own = [{"expert": str(f.get("lens")), "favours": "fix", "why": str(f.get("title"))}]
+        q["expert_views"] = [{"expert": str(v["expert"]), "favours": str(v.get("favours") or ""),
+                              "why": str(v["why"])} for v in own]
     if q["kind"] == "risk" and not str(q.get("risk") or "").strip():
         q["risk"] = str(f.get("detail"))
     q.setdefault("themes", ["review"])
+    q["recommendation_reason"] = _reason(q.get("recommendation_reason"), q)
     return q
 
 
-def _ask(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> Tuple[Dict[str, Answer], bool]:
-    """Resolve the needs_you questions. (answers reached, whether cards now wait for the human)."""
-    qs = [_build_question(item, by_id[str(item["finding_id"])]) for item in triage["needs_you"]]
+def _fallback_impact(option_id: str, f: Doc) -> str:
+    if option_id == "fix":
+        return "You get this finding fixed in this ticket: %s." % f.get("title")
+    if option_id == "leave":
+        return "You ship with this finding open; it is listed at the merge gate."
+    return "No business impact was given for this option; see what changes below."
+
+
+def _dissent(q: Doc) -> str:
+    """The first expert view that favours another option than the recommended one, or empty."""
+    rec = str(q.get("recommended"))
+    other = next((v for v in q.get("expert_views") or [] if v.get("favours") != rec), None)
+    return "%s favours %s: %s" % (other["expert"], other["favours"], other["why"]) if other else ""
+
+
+def _reason(given: Any, q: Doc) -> Doc:
+    """The model's recommendation reasoning when complete, else one built from the expert views."""
+    r = given if isinstance(given, dict) else {}
+    relied = r.get("relied_on")
+    if (str(r.get("why_this") or "").strip() and str(r.get("would_change_if") or "").strip()
+            and isinstance(relied, list) and relied):
+        out = dict(r)
+        if not str(out.get("dissent") or "").strip():
+            out["dissent"] = _dissent(q)
+        return out
+    views = q["expert_views"]
+    first = views[0]
+    rec = str(q["recommended"])
+    other = next((v for v in views if v["favours"] != rec), None)
+    dissent = str(r["dissent"]) if isinstance(r.get("dissent"), str) else (
+        "%s favours %s: %s" % (other["expert"], other["favours"], other["why"]) if other else "")
+    return {"why_this": "The reviewer (%s) recommends this: %s" % (first["expert"], first["why"]),
+            "relied_on": [{"expert": first["expert"], "part": "argument", "option": rec}],
+            "accepted_costs": [], "dissent": dissent,
+            "would_change_if": "A reviewer shows the finding is wrong, or that fixing it costs more than leaving it."}
+
+
+def _repair_item(item: Doc, f: Doc) -> Doc:
+    """The triage item a repaired card is rebuilt from: a deferral card keeps its deferral, others start clean."""
+    return {"deferral": item["deferral"], "question": _deferral_question(item["deferral"], f)} \
+        if item.get("deferral") else {}
+
+
+def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[Dict[str, List[Doc]]] = None,
+         merge: bool = True) -> Tuple[Dict[str, Answer], bool, Dict[str, List[str]]]:
+    """
+    Resolve the needs_you questions. (answers reached, whether cards now wait for the human, card id ->
+    the finding ids that card covers). Compatible findings share one card when `merge` is true. `views` is the
+    stance views by finding id (None when the stance pass did not run); both the first build and the repair get them.
+    """
+    items = {str(item["finding_id"]): item for item in triage["needs_you"]}
+    dropped: List[str] = []
+    built = [(_build_question(item, by_id[fid], views, dropped), by_id[fid], _named_files(item, by_id[fid]))
+             for fid, item in items.items()]
+    _journal_dropped(ctx, dropped)
+    if views:
+        for q, _, _ in built:
+            supplied = views.get(str(q["id"]))
+            if supplied and not questions.live_views({"expert_views": supplied}):
+                record.journal(ctx.flow, "Review stance pass fell back on `%s`: no expert gave a usable stance, so "
+                                         "the card keeps the views it has with the stance pass off." % q["id"])
+                continue
+            mismatch = questions.panel_mismatch(q) if supplied else None
+            if mismatch:
+                record.journal(ctx.flow, "Review question %s: %s" % (q["id"], mismatch))
+    if merge:
+        qs, groups = review_merge.group(ctx, n, built)
+    else:
+        qs, groups = [q for q, _, _ in built], review_merge.identity(list(items))
 
     def repair(incomplete: List[Doc]) -> List[Doc]:
-        wanted = {str(i["id"]) for i in incomplete}
-        return [_build_question({}, by_id[i]) for i in wanted if i in by_id]
+        wanted = [str(i["id"]) for i in incomplete]
+        out: List[Doc] = []
+        lost: List[str] = []
+        for cid in dict.fromkeys(wanted):
+            members = groups.get(cid) or ([cid] if cid in by_id else [])
+            if len(members) >= 2:
+                out.append(review_merge.merge_question(
+                    [(_build_question(_repair_item(items.get(m, {}), by_id[m]), by_id[m], views, lost), by_id[m],
+                      _named_files(items.get(m, {}), by_id[m]))
+                     for m in members if m in by_id]))
+            elif cid in by_id:
+                out.append(_build_question(_repair_item(items.get(cid, {}), by_id[cid]), by_id[cid], views, lost))
+        _journal_dropped(ctx, lost)
+        return out
 
     auto, cards = questions.resolve(ctx, STAGE, qs, repair=repair)
-    return auto, bool(cards)
+    return auto, bool(cards), groups
 
 
-def _apply_answers(triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc]) -> Doc:
-    """Move each needs_you item by its answer: `fix` to doing_it, anything else to deferred."""
-    stored: Doc = {}
-    for item in list(triage["needs_you"]):
-        fid = str(item["finding_id"])
-        a = answers.get(fid)
-        if a is None:
+def _journal_dropped(ctx: Ctx, dropped: List[str]) -> None:
+    for line in dropped:
+        record.journal(ctx.flow, "Review stance pass: dropped %s." % line)
+
+
+def _stance_seats(cur: Doc) -> List[str]:
+    """
+    The reviewers promoted this round (CARL_AFTER_SUFFIX stripped), Carl included when he ran. The mechanical roles
+    in NO_STANCE_SEATS are left out.
+    """
+    seats: List[str] = []
+    seen: Set[str] = set()
+    skip = {questions.normalise_name(n) for n in NO_STANCE_SEATS}
+    for raw in cur.get("promoted") or []:
+        name = str(raw)
+        if name.endswith(CARL_AFTER_SUFFIX):
+            name = name[:-len(CARL_AFTER_SUFFIX)]
+        name = name.strip()
+        key = questions.normalise_name(name)
+        if name and key not in seen and key not in skip:
+            seen.add(key)
+            seats.append(name)
+    return seats
+
+
+def _found_view(f: Doc) -> Doc:
+    """A finding as a stance prompt shows it: what it says, the suggested fix, and the verifier's ruling."""
+    keys = ("id", "lens", "file", "line", "severity", "title", "detail", "suggestion", "status", "evidence")
+    return {k: f[k] for k in keys if k in f}
+
+
+def _stance_prompt(ctx: Ctx, entry: Doc, name: str, qs: List[Doc], by_id: Dict[str, Doc]) -> str:
+    """
+    One expert's stance prompt: the open questions and the findings behind them (detail, suggestion and the
+    verifier's status and evidence), with no other expert's view and no recommendation. The expert's own advice is
+    the findings its own lens reported this round.
+    """
+    found = json.dumps([_found_view(by_id[str(q["id"])]) for q in qs], indent=2)
+    context = "Ticket: %s\n\nThe findings behind the questions:\n%s" % (ctx.flow.get("title") or "", found)
+    shown = [{"id": str(q["id"]), "question": q.get("question"), "context": q.get("context"),
+              "options": q.get("options") or []} for q in qs]
+    me = questions.normalise_name(name)
+    mine = [_found_view(f) for f in by_id.values() if questions.normalise_name(str(f.get("lens") or "")) == me]
+    own = json.dumps(mine, indent=2) if mine else "(you reported no findings this round)"
+    return prompts.render("panel_stances", expert=name, persona=common.persona_text(entry), stage_context=context,
+                          own_advice=own, directions=voice.directions_text(ctx.flow), questions=json.dumps(shown, indent=2))
+
+
+def _stances(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> None:
+    """
+    The stance pass: one isolated call per seat (the promoted reviewers and Carl) on every needs_you question.
+    The roster is the bound: one call per seat, never repeated on resume, so there is no cap check. State is
+    `cur["stances"]`, saved before the calls are submitted and after each reply (raw output), so a resume calls only
+    the seats with no answer yet. A stance is turned into a view by questions.stance_views, never here.
+    """
+    flow = ctx.flow
+    st = cur.get("stances")
+    if not isinstance(st, dict):
+        st = {"seats": _stance_seats(cur), "sent": [], "answers": {}, "failed": {}, "attempts": {}, "turns": 0,
+              "cost_usd": 0.0, "complete": False}
+        cur["stances"] = st
+    failed: Dict[str, AbsentCode] = {str(n): absent_code(c) or ABSENT_CALL for n, c in (st.get("failed") or {}).items()}
+    st["failed"] = failed  # a saved free-text value reads as a failed call
+    entries = {str(e["name"]): e for e in common.reviewers("review")}
+    qs = [_build_question(item, by_id[str(item["finding_id"])]) for item in triage["needs_you"]]
+    specs: Dict[str, CallSpec] = {}
+    for name in st["seats"]:
+        if name in st["answers"] or name in st["failed"]:
             continue
-        f = by_id[fid]
-        stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source}
-        triage["needs_you"].remove(item)
-        if a.option_id == "fix":
-            note = _fix_text(f)
-            if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
-                note += " Human note: %s" % a.text.strip()
-            triage["doing_it"].append({"finding_id": fid, "fix": note,
-                                       "files": _named_files(item, f) or [str(f.get("file") or "")]})
-        else:
-            triage["deferred"].append({"finding_id": fid, "reason": "you answered: %s" % (a.text or a.option_id)})
-    return stored
+        if name not in entries:
+            st["failed"][name] = ABSENT_ROSTER
+            continue
+        try:
+            text = _stance_prompt(ctx, entries[name], name, qs, by_id)
+            specs[name] = CallSpec(role="review_stances", prompt=text, schema=schemas.BY_ROLE["review_stances"],
+                                   cwd=ctx.worktree, tools=(), allowed_tools=(), label="stances:%s" % name)
+        except Exception as exc:  # noqa: BLE001 - one expert's prompt failure does not end the pass
+            st["failed"][name] = ABSENT_PROMPT
+            record.journal(flow, "Review stance pass: %s's request could not be prepared (%s)."
+                           % (name, " ".join(str(exc).split())[:300]))
+    st["sent"] = sorted(set(st["sent"]) | set(specs))
+    _save(flow, cur, "triaged")
+    stop: Optional[FlowStop] = None
+    attempts: Dict[str, int] = st["attempts"]
+    if specs:
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
+            futures = {pool.submit(heal.call, ctx, spec): name for name, spec in specs.items()}
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    result = future.result()
+                except FlowStop as exc:
+                    st["turns"] += int(getattr(exc, "turns", 0) or 0)
+                    st["cost_usd"] += float(getattr(exc, "cost_usd", 0.0) or 0.0)
+                    if exc.resumable:
+                        if counts_as_attempt(exc):
+                            attempts[name] = attempts.get(name, 0) + 1
+                            if attempts[name] >= MAX_RESUMABLE_ATTEMPTS:
+                                st["failed"][name] = ABSENT_CALL
+                        if name not in st["failed"] and stop is None:
+                            stop = exc
+                    else:
+                        st["failed"][name] = ABSENT_CALL
+                    record.journal(flow, "Review stance pass: %s's call stopped (%s, attempt %d)%s."
+                                   % (name, exc.cls, attempts.get(name, 0),
+                                      "; marked absent" if name in st["failed"] else "; will retry on resume"))
+                    _save(flow, cur, "triaged")
+                    continue
+                except Exception as exc:  # noqa: BLE001 - one expert's failure does not end the pass
+                    st["failed"][name] = ABSENT_CALL
+                    record.journal(flow, "Review stance pass: %s's call raised (%s)."
+                                   % (name, " ".join(str(exc).split())[:300]))
+                    _save(flow, cur, "triaged")
+                    continue
+                st["turns"] += result.num_turns
+                st["cost_usd"] += result.cost_usd
+                if result.ok and isinstance(result.output, dict):
+                    st["answers"][name] = result.output
+                else:
+                    st["failed"][name] = ABSENT_NO_OUTPUT
+                _save(flow, cur, "triaged")
+    if stop is not None:
+        raise stop
+    st["complete"] = True
+    _save(flow, cur, "triaged")
+    skipped = sum(1 for c in st["failed"].values() if c in ABSENT_SKIPS)
+    made = len(set(st["sent"]) | set(st["answers"]))
+    record.journal(flow, "Review stance pass: %d call(s) made, %d not answered, %d skipped, %d turns, $%.4f."
+                   % (made, len(st["failed"]) - skipped, skipped, st["turns"], st["cost_usd"]))
+    for name, out in st["answers"].items():
+        for stance in out.get("stances") or []:
+            human = stance.get("needs_human") if isinstance(stance, dict) else None
+            reason = str(human.get("reason") or "").strip() if isinstance(human, dict) else ""
+            if reason:
+                record.journal(flow, "Review stance pass: %s asks for a human decision on `%s`: %s."
+                               % (name, str(stance.get("question_id")).replace("`", "'"), " ".join(reason.split())[:300]))
+    dropped: List[str] = []
+    for item in triage["needs_you"]:
+        questions.stance_views(_build_question(item, by_id[str(item["finding_id"])]), st["answers"], st["failed"],
+                               list(st["seats"]), dropped)
+    _journal_dropped(ctx, dropped)
+
+
+def _stance_view_map(cur: Doc, triage: Doc, by_id: Dict[str, Doc]) -> Dict[str, List[Doc]]:
+    """The saved stance answers as views by finding id, one per seat, absent ones typed (never invented)."""
+    st = cur["stances"]
+    out: Dict[str, List[Doc]] = {}
+    for item in triage["needs_you"]:
+        f = by_id[str(item["finding_id"])]
+        q = _build_question(item, f)
+        failed: Dict[str, AbsentCode] = {str(n): absent_code(c) or ABSENT_CALL for n, c in st["failed"].items()}
+        out[str(f["id"])] = cast(List[Doc], questions.stance_views(q, st["answers"], failed, list(st["seats"])))
+    return out
+
+
+def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc],
+                   groups: Optional[Dict[str, List[str]]] = None) -> Tuple[Doc, List[str]]:
+    """
+    Move each needs_you item by its answer: `fix` to doing_it, anything else to deferred. `file_it` on a
+    deferral card files the issue first, and the deferred reason carries its number. One answer covers
+    every finding in its card's group (a card with no group covers itself). `split` decides nothing: the
+    card's findings stay in needs_you. Only a card that covers more than one finding can be split. Each answer
+    is stored before the item is moved, and deferred items are added before removing from needs_you, so a crash
+    does not lose an item. Returns (answers stored per finding, split card ids).
+    """
+    if groups is None:
+        groups = review_merge.identity([str(i["finding_id"]) for i in triage["needs_you"]])
+    stored: Doc = {}
+    split: List[str] = []
+    for cid, a in answers.items():
+        if a.option_id == questions.SPLIT_OPTION and len(groups.get(cid, [cid])) > 1:
+            split.append(cid)
+            continue
+        for fid in groups.get(cid, [cid]):
+            item = next((i for i in triage["needs_you"] if str(i["finding_id"]) == fid), None)
+            if item is None:
+                continue
+            f = by_id[fid]
+            stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source, "card": cid}
+            if any(str(x.get("finding_id")) == fid for x in triage["doing_it"] + triage["deferred"]):
+                # A crash after the item reached its bucket but before it left needs_you: do not add it (or file
+                # its issue) a second time, only finish the move.
+                triage["needs_you"].remove(item)
+                continue
+            if a.option_id == "fix":
+                note = _fix_text(f)
+                if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
+                    note += " Human note: %s" % a.text.strip()
+                triage["doing_it"].append({"finding_id": fid, "fix": note,
+                                           "files": _named_files(item, f) or [str(f.get("file") or "")]})
+            elif a.option_id == "file_it" and item.get("deferral"):
+                triage["deferred"].append({"finding_id": fid, "reason": _file_deferral(ctx, cur, item, f),
+                                           "kind": (item["deferral"] or {}).get("kind") or "beyond_ticket"})
+            else:
+                triage["deferred"].append({"finding_id": fid,
+                                           "reason": "you answered: %s" % (a.text or a.option_id)})
+            # Save the item in its destination bucket durably before removing from needs_you, so a crash does not
+            # lose it
+            _save(ctx.flow, cur, "filing")
+            triage["needs_you"].remove(item)
+    return stored, split
 
 
 # ---------------------------------------------------------------------------------------------
@@ -535,9 +1002,16 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
         ("Round %d: lenses with candidates" % rnd["round"], ", ".join(with_cands) or "none"),
         ("Round %d: promoted to a full reviewer" % rnd["round"], ", ".join(promoted) or "none"),
     ]
-    lines = ["- %s [%s, %s] %s:%s %s" % (f["id"], f.get("severity"), f.get("status"), f.get("file"),
-                                         f.get("line", ""), f.get("title")) for f in rnd["findings"]]
+    lines = ["- %s [%s, %s] %s:%s %s (%s)%s" % (
+        f["id"], f.get("severity"), f.get("status"), f.get("file"), f.get("line", ""), f.get("title"),
+        f.get("lens"), (". %s" % f["challenge"]) if f.get("challenge") else "") for f in rnd["findings"]]
     out.append(("Round %d: findings" % rnd["round"], "\n".join(lines) or "none"))
+    st = rnd.get("stances")
+    if isinstance(st, dict):
+        out.append(("Round %d: stance pass" % rnd["round"],
+                    "%d seat(s); %d answered, %d not answering; turns: %d; cost_usd: %.4f." % (
+                        len(st.get("seats") or []), len(st.get("answers") or {}), len(st.get("failed") or {}),
+                        st.get("turns") or 0, float(st.get("cost_usd") or 0.0))))
     for b in BUCKETS:
         items = triage.get(b) or []
         text = "\n".join("- %s: %s" % (i.get("finding_id"), i.get("fix") or i.get("reason") or i.get("command") or "")
@@ -556,6 +1030,16 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
     ans = rnd["answers"]
     out.append(("Round %d: questions and answers" % rnd["round"], "\n".join(
         "- %s: %s (%s)" % (k, v["text"], v["source"]) for k, v in ans.items()) or "none"))
+    before = int(rnd.get("cards_before_merge") or 0)
+    if before:
+        lines = ["%d findings needed you; they were asked as %d cards." % (before, int(rnd.get("cards_after_merge") or 0))]
+        lines += ["- %s covers %s" % (cid, ", ".join(ids)) for cid, ids in (rnd.get("groups") or {}).items()
+                  if len(ids) >= 2]
+        lines += ["- %s was split at your request" % cid for cid in rnd.get("split") or []]
+        text = "\n".join(lines)
+    else:
+        text = "none"
+    out.append(("Round %d: cards asked" % rnd["round"], text))
     return out
 
 
@@ -573,7 +1057,12 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "triage": triage, "measurements": cur.get("measurements", []),
                 "gut_check": triage.get("gut_check", ""), "answers": cur.get("answers", {}),
                 "sweep": cur.get("sweep", {}), "promoted": list(cur.get("promoted") or []), "last_round": last,
-                "size": dict(cur.get("size") or {})}
+                "size": dict(cur.get("size") or {}), "groups": dict(cur.get("groups") or {}),
+                "cards_before_merge": int(cur.get("cards_before_merge") or 0),
+                "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or []),
+                "split_groups": dict(cur.get("split_groups") or {})}
+    if "stances" in cur:
+        rnd["stances"] = cur["stances"]
     data = dict(flow.data(STAGE))
     data["rounds"] = list(data.get("rounds") or []) + [rnd]
     data.pop("current", None)
@@ -586,7 +1075,9 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                              rnd["round"], len(findings), len([f for f in findings if f.get("status") != "refuted"]),
                              doing, len(triage.get("needs_you") or []), len(triage.get("needs_measurement") or []),
                              len(triage.get("deferred") or []),
-                             "; last round allowed, so only the fixes you asked for are run" if last and doing else ""))
+                             "; last round allowed, so only the fixes you asked for are run" if last and doing else "")
+                   + ((" You were asked %d cards for %d findings." % (rnd["cards_after_merge"], rnd["cards_before_merge"]))
+                      if rnd["cards_before_merge"] > 0 else ""))
     info: Doc = {"fix_needed": bool((doing and not last) or _unhandled_sendback(flow))}
     if last and human_fix_ids(rnd):
         info["human_fix"] = True
@@ -634,7 +1125,7 @@ def run(ctx: Ctx) -> StageResult:
     if not diff.strip():
         return _empty_round(ctx, cur)
     files = gitops.diff_names(wt, str(cur["from"]), str(cur["to"]))
-    lenses = common.reviewers("review")
+    lenses = [e for e in common.reviewers("review") if str(e.get("name")) != CARL]
 
     # A small diff gets a smaller panel. A small follow-up diff (a fix round) skips the scouts too:
     # the fix verifier has already ruled on each finding, so only the always-on reviewers read it.
@@ -646,9 +1137,17 @@ def run(ctx: Ctx) -> StageResult:
         cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)
         _save(flow, cur, "swept")
     if "findings" not in cur:
-        cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small)
+        cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small,
+                                                    {NICK: common.in_flight_snapshot(ctx, cur)})
+        cur.pop("in_flight", None)  # the snapshot is on disk; do not keep a copy in every round's state
         _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
+    if "carl" not in cur and cur.get("phase") != "verified" and cur.get("phase") != "triaged" \
+            and cur.get("phase") != "waiting_answers" and cur.get("phase") != "answered" \
+            and cur.get("phase") != "measured":
+        cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
+        cur["promoted"] = list(cur.get("promoted") or []) + [CARL + CARL_AFTER_SUFFIX]
+        _save(flow, cur, "carl")
     if "verified" not in cur:
         if findings:
             _verify(ctx, findings, diff, files)
@@ -659,21 +1158,65 @@ def run(ctx: Ctx) -> StageResult:
             "doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""}
         cur["answers"] = {}
         _spec_test_items(ctx, cur["triage"], {str(f["id"]): f for f in findings})
+        _deferral_cards(cur["triage"], {str(f["id"]): f for f in findings},
+                        [str(g) for g in (ctx.flow.data("plan").get("plan") or {}).get("non_goals") or []])
         _save(flow, cur, "triaged")
     triage: Doc = cur["triage"]
     by_id = {str(f["id"]): f for f in findings}
 
     if triage["needs_you"] and not cur.get("asked"):
-        auto, waiting = _ask(ctx, triage, by_id)
+        views: Optional[Dict[str, List[Doc]]] = None
+        if ctx.cfg.questions_panel_stances:
+            st = cur.get("stances")
+            if not (isinstance(st, dict) and st.get("complete")):
+                _stances(ctx, cur, triage, by_id)
+            views = _stance_view_map(cur, triage, by_id)
+        auto, waiting, groups = _ask(ctx, n, triage, by_id, views)
         cur["asked"] = True
+        cur["groups"] = groups
+        cur["cards_before_merge"] = len(triage["needs_you"])
+        cur["cards_after_merge"] = len(groups)
         if waiting:
             _save(flow, cur, "waiting_answers")
             return StageResult("needs_human")
-        cur["answers"] = _apply_answers(triage, auto, by_id)
+        cur["answers"] = _apply_answers(ctx, cur, triage, auto, by_id, groups)[0]
         _save(flow, cur, "answered")
     elif triage["needs_you"] and cur.get("asked"):
-        taken = questions.take_answers(ctx, STAGE)
-        cur["answers"] = _apply_answers(triage, taken, by_id)
+        pending = [str(i["finding_id"]) for i in triage["needs_you"]]
+        groups = cur.get("groups") or review_merge.identity(pending)
+        if "cards_before_merge" not in cur:
+            cur["cards_before_merge"] = cur["cards_after_merge"] = len(pending)
+        if not cur.get("split_pending"):
+            taken = questions.take_answers(ctx, STAGE)
+            stored, split = _apply_answers(ctx, cur, triage, taken, by_id, groups)
+            cur["answers"] = {**cur.get("answers", {}), **stored}
+            if split:
+                regrouped: Dict[str, List[str]] = {}
+                for cid, members in groups.items():
+                    if cid in split:
+                        regrouped.update({m: [m] for m in members})
+                        cur["cards_after_merge"] = int(cur["cards_after_merge"]) + len(members) - 1
+                    else:
+                        regrouped[cid] = members
+                cur["groups"] = regrouped
+                cur["split"] = list(cur.get("split") or []) + split
+                cur["split_groups"] = {**(cur.get("split_groups") or {}),
+                                       **{cid: list(groups[cid]) for cid in split if cid in groups}}
+                # Saved before the re-ask: the batch is already consumed, so a stop during the re-ask
+                # must not lose the answers just applied or the findings waiting to be asked again.
+                cur["split_pending"] = True
+                _save(flow, cur, "split")
+        if cur.get("split_pending"):
+            st = cur.get("stances")
+            views = _stance_view_map(cur, triage, by_id) if isinstance(st, dict) and st.get("complete") \
+                else None
+            auto, waiting, _ = _ask(ctx, n, triage, by_id, views, merge=False)
+            cur.pop("split_pending", None)
+            if waiting:
+                _save(flow, cur, "waiting_answers")
+                return StageResult("needs_human")
+            cur["answers"] = {**cur["answers"],
+                              **_apply_answers(ctx, cur, triage, auto, by_id, cur.get("groups") or groups)[0]}
         _save(flow, cur, "answered")
 
     if "measurements" not in cur:

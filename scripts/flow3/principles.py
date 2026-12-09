@@ -158,10 +158,12 @@ SEED_THEMES: List[Principle] = [
         "The disagreement means the code is wrong, or fixing the doc would change the project's direction.",
         SEED_SCOPE),
     Principle(
-        "P-smallest-change", "Smallest change that meets the ticket",
-        "Do what the ticket asks and nothing else; everything else becomes a filed follow-up, never silently included.",
-        "A small change is easy to review, easy to revert, and easy to trust.",
-        "The ticket cannot be met without the wider change.",
+        "P-sibling-fix", "Fix the sibling, ask about the rest",
+        "Fix the same bug in a sibling in the same change. Anything wider is a question for the human. "
+        "Experts never decide scope themselves.",
+        "A bug fixed in one place and left in its twin comes back as a second ticket; a silent widening or a "
+        "silent narrowing takes a decision away from the person who owns it.",
+        "The sibling fix would need a change the ticket's own fix does not (a migration, a new dependency).",
         SEED_SCOPE),
     Principle(
         "P-fail-closed", "Fail closed",

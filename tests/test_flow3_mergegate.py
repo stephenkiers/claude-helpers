@@ -21,10 +21,13 @@ os.environ["FLOW3_HOME"] = str(TMP / "home")
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import config, context, gitops, heal, mergegate, runner  # noqa: E402
-from scripts.flow3.paths import repo_dir  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
+from scripts.workflow.merge_line import state_dir_for  # noqa: E402
+from scripts.workflow import merge as merge_mod  # noqa: E402
+from scripts.workflow import merge_line  # noqa: E402
+from scripts.workflow.merge_line import DuplicateTicket  # noqa: E402
 
 h = Harness("flow3 mergegate")
 _REAL_SLEEPS = (heal._sleep, runner._sleep, mergegate._sleep)  # restored before the summary
@@ -113,6 +116,12 @@ class Box:
         return p.read_text() if p.exists() else ""
 
 
+def ticket_files(repo: Path) -> List[Path]:
+    """The merge-line ticket files for this repo (<git-common-dir>/merge-queue/tickets/)."""
+    d = state_dir_for(repo) / "tickets"
+    return sorted(d.iterdir()) if d.exists() else []
+
+
 def stops(fn: Any) -> Optional[FlowStop]:
     try:
         fn()
@@ -185,7 +194,8 @@ h.test_result("local branch deleted", subprocess.run(
     ["git", "rev-parse", "--verify", "--quiet", "refs/heads/" + b.branch], cwd=str(b.clone),
     stdout=subprocess.PIPE).returncode != 0)
 h.test_result("the PR is merged and the issue closed", b.ctx.provider.pr_state(1) == "merged")
-h.test_result("the lock info file is gone", not (repo_dir(b.ctx.repo) / "merge.lock.json").exists())
+h.test_result("no ticket file remains in merge_line.state_dir_for(b.ctx.repo_root)/tickets",
+              not ticket_files(b.clone))
 h.test_result("one full check ran", b.runs("full") == 1, str(b.runs("full")))
 
 # -- 3. the exact tree already passed the full check: it is reused
@@ -198,7 +208,7 @@ h.test_result("a check_reused event was recorded", any(e.get("kind") == "check_r
 
 # -- 4. lock: wait for a live holder, then proceed
 b = Box("g4")
-lock_path = repo_dir(b.ctx.repo) / "merge.lock"
+lock_path = state_dir_for(b.clone) / "merge.lock"
 lock_path.parent.mkdir(parents=True, exist_ok=True)
 stack = contextlib.ExitStack()
 stack.enter_context(nonblocking_flock(lock_path))
@@ -215,11 +225,12 @@ mergegate.run(b.ctx)
 mergegate._sleep = lambda s: None  # type: ignore[assignment]
 h.test_result("waited once for the holder, then merged", waits == [mergegate.LOCK_POLL_SECS]
               and "x.txt" in b.main_files(), str(waits))
-h.test_result("the wait was journaled", "Waiting for the merge lock" in b.journal())
+h.test_result("the wait was journaled", "Waiting for the merge line" in b.journal())
 
 # -- 5. lock: bounded wait ends in merge-contended
 b = Box("g5")
-lock_path = repo_dir(b.ctx.repo) / "merge.lock"
+lock_path = state_dir_for(b.clone) / "merge.lock"
+lock_path.parent.mkdir(parents=True, exist_ok=True)
 holder = contextlib.ExitStack()
 holder.enter_context(nonblocking_flock(lock_path))
 old_wait = mergegate.LOCK_WAIT_SECS
@@ -234,11 +245,11 @@ h.test_result("nothing merged while contended", "x.txt" not in b.main_files())
 b = Box("g6")
 dead = subprocess.Popen([sys.executable, "-c", "pass"])
 dead.wait()
-info = repo_dir(b.ctx.repo) / "merge.lock.json"
-info.parent.mkdir(parents=True, exist_ok=True)
-info.write_text(json.dumps({"pid": dead.pid, "flow": "old-flow", "since": "2026-01-01T00:00:00+00:00"}))
+ticket = state_dir_for(b.clone) / "tickets" / ("%012d" % 1)
+ticket.parent.mkdir(parents=True, exist_ok=True)
+ticket.write_text(json.dumps({"pid": dead.pid, "flow": "old-flow", "since": "2026-01-01T00:00:00+00:00"}))
 mergegate.run(b.ctx)
-h.test_result("takeover is journaled", "Took over the merge lock from a dead process" in b.journal()
+h.test_result("takeover is journaled", "Took over the merge line from a dead process" in b.journal()
               and "old-flow" in b.journal())
 h.test_result("merge proceeded after takeover", "x.txt" in b.main_files())
 
@@ -278,9 +289,9 @@ mergegate._base_moved = real_moved  # type: ignore[assignment]
 h.test_result("keeps moving stops merge-contended", stop is not None and stop.cls == "merge-contended", str(stop))
 h.test_result("tried MAX_MERGE_ATTEMPTS times", b.runs("full") == config.MAX_MERGE_ATTEMPTS, str(b.runs("full")))
 h.test_result("our file never landed", "x.txt" not in b.main_files())
-h.test_result("the lock was released after the stop", not (repo_dir(b.ctx.repo) / "merge.lock.json").exists())
+h.test_result("the lock was released after the stop", not ticket_files(b.clone))
 try:
-    with nonblocking_flock(repo_dir(b.ctx.repo) / "merge.lock"):
+    with nonblocking_flock(state_dir_for(b.clone) / "merge.lock"):
         again = True
 except Exception:  # noqa: BLE001
     again = False
@@ -299,9 +310,11 @@ script = TMP / "g10-merge.py"
 script.write_text("import json, os, sys\n"
                   "keys = ['FLOW3_PR', 'FLOW3_BRANCH', 'FLOW3_BASE', 'FLOW3_HEAD']\n"
                   "open(sys.argv[1], 'w').write(json.dumps({k: os.environ.get(k) for k in keys}))\n"
-                  "lock = os.path.join(sys.argv[2], 'merge.lock.json')\n"
-                  "open(sys.argv[1] + '.lockseen', 'w').write(str(os.path.exists(lock)))\n")
-b = Box("g10", ["method: command", "command: \"python3 %s %s %s {pr}\"" % (script, envfile, repo_dir("g10"))])
+                  "tickets = sys.argv[2]\n"
+                  "open(sys.argv[1] + '.lockseen', 'w').write(str(os.path.isdir(tickets) and bool(os.listdir(tickets))))\n")
+# the Box clone is TMP/g10, so its git common dir (and the merge-queue state dir) is TMP/g10/.git/merge-queue
+b = Box("g10", ["method: command", "command: \"python3 %s %s %s {pr}\"" % (
+    script, envfile, TMP / "g10" / ".git" / "merge-queue" / "tickets")])
 stop = stops(lambda: mergegate.run(b.ctx))
 seen = json.loads(envfile.read_text()) if envfile.exists() else {}
 h.test_result("command got the FLOW3_ env", seen.get("FLOW3_PR") == "1" and seen.get("FLOW3_BRANCH") == b.branch
@@ -382,5 +395,257 @@ h.test_result("data.merge keeps the warnings and merged is true",
               b.flow.data("merge").get("merged") is True and b.flow.data("merge").get("warnings") == warns)
 h.test_result("the merge itself landed", "x.txt" in b.main_files())
 
+# -- 13. merge line invariants, exercised through merge_line directly:
+#   - merge_line does not leak fds on failure
+#   - on_reap runs after alloc.lock is released
+#   - a duplicate PR is refused (DuplicateTicket / "already in the merge line")
+# TODO: move these tests to tests/test_merge_line.py; they live here for now.
+def open_fds() -> int:
+    return len(os.listdir("/dev/fd"))
+
+
+def make_ticket_file(state: Path, num: int, pr: int) -> Path:
+    """An unlocked (dead) ticket file for pr, at tickets/<num>."""
+    tdir = state / "tickets"
+    tdir.mkdir(parents=True, exist_ok=True)
+    p = tdir / ("%012d" % num)
+    p.write_text(json.dumps({"pr": pr, "branch": "b%d" % pr, "worktree": "w", "enqueued_at": 0}))
+    return p
+
+
+class _AllowGuard:
+    decision = "allow"
+    message = ""
+
+
+# 13a. a second acquire for the same PR raises DuplicateTicket
+b = Box("g13a")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+alloc = st / "alloc.lock"
+n1, fd1 = merge_line.acquire_ticket(st, alloc, 7, "b7", "w7")
+dup: Optional[DuplicateTicket] = None
+try:
+    merge_line.acquire_ticket(st, alloc, 7, "b7", "w7")
+except DuplicateTicket as exc:
+    dup = exc
+merge_line.release_ticket(st, alloc, n1, -1, fd1)
+h.test_result("second acquire for the same PR raises DuplicateTicket", dup is not None and dup.ticket == n1
+              and dup.pr == 7, str(dup))
+
+# 13b. mergegate.run maps a live duplicate to merge-contended
+b = Box("g13b")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+live = contextlib.ExitStack()
+live.enter_context(nonblocking_flock(make_ticket_file(st, 1, 1)))  # a live ticket naming PR 1
+stop = stops(lambda: mergegate.run(b.ctx))
+live.close()
+h.test_result("mergegate maps DuplicateTicket to merge-contended", stop is not None
+              and stop.cls == "merge-contended", str(stop))
+h.test_result("the duplicate refusal runs no merge", "x.txt" not in b.main_files())
+
+# 13c. apply_merge maps DuplicateTicket to a refusal (real hold(), no seam)
+b = Box("g13c")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+live = contextlib.ExitStack()
+real_guard = merge_mod.queue_guard
+try:
+    live.enter_context(nonblocking_flock(make_ticket_file(st, 1, 42)))
+    merge_mod.queue_guard = lambda pr, wt: _AllowGuard()  # type: ignore[assignment]
+    plan = json.dumps({"pr_number": 42, "head_ref": "b42", "target_worktree": str(b.clone)})
+    _, unk = merge_mod.apply_merge(plan)
+finally:
+    merge_mod.queue_guard = real_guard  # type: ignore[assignment]
+    live.close()
+h.test_result("apply_merge refuses a duplicate PR with 'already in the merge line'", unk is not None
+              and "already in the merge line" in unk.reason, str(unk))
+
+# 13c2. a token in the fetch URL is redacted from the git fetch error text
+SECRET = "SECRETTOKEN123"
+real_run_git = merge_mod.git.run_git_command
+
+
+def _fail_fetch(args: Any, cwd: Any = None, *a: Any, **k: Any) -> Any:
+    raise RuntimeError(f"fatal: unable to access 'https://x-access-token:{SECRET}@github.com/acme/w.git/': 401")
+
+
+merge_mod.git.run_git_command = _fail_fetch  # type: ignore[assignment]
+try:
+    fetch_err = merge_mod._fetch_base(Path("."), "main")
+finally:
+    merge_mod.git.run_git_command = real_run_git  # type: ignore[assignment]
+h.test_result("git fetch error redacts the token in the URL", fetch_err is not None and SECRET not in fetch_err
+              and "github.com" in fetch_err, str(fetch_err))
+
+# 13d. on_reap runs after alloc.lock is released (a probe takes alloc.lock non-blocking)
+b = Box("g13d")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+alloc = st / "alloc.lock"
+make_ticket_file(st, 1, 9)  # dead: no lock held
+seen: List[str] = []
+
+
+def on_reap_probe(data: Dict[str, Any]) -> None:
+    try:
+        with nonblocking_flock(alloc):
+            seen.append("free")
+    except Exception as exc:  # noqa: BLE001
+        seen.append("held: " + type(exc).__name__)
+
+
+n2, fd2 = merge_line.acquire_ticket(st, alloc, 2, "b2", "w2", on_reap=on_reap_probe)
+merge_line.release_ticket(st, alloc, n2, -1, fd2)
+h.test_result("on_reap runs after alloc.lock is released", seen == ["free"], str(seen))
+
+# 13e. unbounded wait: a sleep that raises closes the merge.lock fd
+b = Box("g13e")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+alloc = st / "alloc.lock"
+blocker = contextlib.ExitStack()
+blocker.enter_context(nonblocking_flock(make_ticket_file(st, 1, 3)))  # live lower ticket
+me, me_fd = merge_line.acquire_ticket(st, alloc, 4, "b4", "w4")  # ticket 2
+
+
+def boom(_secs: float) -> None:
+    raise RuntimeError("sleep interrupted")
+
+
+fds_before = open_fds()
+raised: Optional[RuntimeError] = None
+try:
+    merge_line.wait_turn(st, alloc, st / "merge.lock", me, sleep=boom)
+except RuntimeError as exc:
+    raised = exc
+fds_after = open_fds()
+blocker.close()
+merge_line.release_ticket(st, alloc, me, -1, me_fd)
+h.test_result("unbounded wait: sleep error propagates", raised is not None and "sleep interrupted" in str(raised))
+h.test_result("unbounded wait: merge.lock fd is closed on the raise", fds_after == fds_before,
+              "before %d after %d" % (fds_before, fds_after))
+
+# 13f. a forced os.write failure while writing ticket metadata leaves no ticket and no fd
+b = Box("g13f")
+st = state_dir_for(b.clone)
+merge_line.ensure_dirs(st)
+alloc = st / "alloc.lock"
+real_write = os.write
+
+
+def failing_write(fd: int, data: bytes) -> int:
+    raise OSError(28, "forced write failure")
+
+
+fds_before = open_fds()
+werr: Optional[OSError] = None
+os.write = failing_write  # type: ignore[assignment]
+try:
+    merge_line.acquire_ticket(st, alloc, 5, "b5", "w5")
+except OSError as exc:
+    werr = exc
+finally:
+    os.write = real_write  # type: ignore[assignment]
+h.test_result("forced write failure propagates", werr is not None, str(werr))
+h.test_result("failed metadata write leaves no ticket file", not ticket_files(b.clone), str(ticket_files(b.clone)))
+h.test_result("failed metadata write closes the ticket fd", open_fds() == fds_before,
+              "before %d after %d" % (fds_before, open_fds()))
+
+# -- approved head: a merge decision for one commit never merges another
+b = Box("ghead-moved")
+b.flow.set_data("merge_expect", {"head": gitops.head_sha(b.wt)})
+(b.wt / "late.txt").write_text("late\n")
+gitops.commit_all(b.wt, "added after approval")
+res = mergegate.run(b.ctx)
+h.test_result("a branch moved since approval is not merged and goes back to ship",
+              res.info.get("reship") is True and "x.txt" not in b.main_files() and b.runs("full") == 0,
+              str((res, b.main_files())))
+
+b = Box("ghead-same")
+b.flow.set_data("merge_expect", {"head": gitops.head_sha(b.wt)[:7]})
+b.move_base()
+mergegate.run(b.ctx)
+h.test_result("the approved head still merges when the driver itself merged the base in",
+              "x.txt" in b.main_files() and b.flow.data("merge").get("merged") is True, str(b.main_files()))
+
+b = Box("ghead-during")
+b.flow.set_data("merge_expect", {"head": gitops.head_sha(b.wt)})
+real_check = heal.check
+
+
+def check_then_commit(ctx: Any, *a: Any, **k: Any) -> Any:
+    out = real_check(ctx, *a, **k)
+    (b.wt / "during.txt").write_text("during\n")
+    gitops.commit_all(b.wt, "committed while the check ran")
+    return out
+
+
+heal.check = check_then_commit  # type: ignore[assignment]
+res = mergegate.run(b.ctx)
+heal.check = real_check  # type: ignore[assignment]
+h.test_result("a commit made during the check is not merged",
+              res.info.get("reship") is True and "x.txt" not in b.main_files(), str((res, b.main_files())))
+
 heal._sleep, runner._sleep, mergegate._sleep = _REAL_SLEEPS
-h.summarize_and_exit()
+
+# -- Consensus tests (#693) --
+# Test 33: merge gate screen lists each consensus answer under "Decided by the panel"
+# with an overrule command naming the issue, the question id and the other option ids
+
+# This test verifies that:
+# - The merge gate screen includes "Decided by the panel" section for consensus rows
+# - Consensus answers are not dropped by the source filter
+# - Consensus answers are not repeated under "Decisions made without you"
+# - The overrule command is formatted correctly
+
+from scripts.flow3 import record  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
+
+b_consensus = Box("g-consensus")
+# Record a consensus answer through the real decision writer
+card_consensus = {"id": "q_consensus", "decision": "Should we use consensus?", "kind": "architecture",
+                  "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]}
+record.write_decision(b_consensus.flow, card_consensus,
+                      Answer(question_id="q_consensus", option_id="yes", text="Yes", source="consensus",
+                             reason="Panel agrees 3/3", consensus_experts=("alice", "bob", "carol")), "plan")
+
+screen_text = mergegate.screen(b_consensus.ctx)
+panel_part, _, generic_part = screen_text.partition("Decisions made without you")
+h.test_result("Test 33: merge gate lists consensus answer under 'Decided by the panel'",
+              "Decided by the panel" in panel_part and "q_consensus" in panel_part
+              and "alice, bob, carol" in panel_part, screen_text)
+h.test_result("Test 33: the overrule command names the issue, the question id and the other option ids",
+              "overrule %s q_consensus no " % b_consensus.flow.get("issue") in panel_part, screen_text)
+h.test_result("Test 33: consensus answer not repeated in 'Decisions made without you'",
+              "q_consensus" not in generic_part, screen_text)
+
+# Test 33b: an overruled panel answer is not listed as standing, and the section count drops with it
+from scripts.flow3 import panel_decided, principles  # noqa: E402
+
+card_over = {"id": "q_over", "decision": "Overrule me?", "kind": "architecture",
+             "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]}
+record.write_decision(b_consensus.flow, card_over,
+                      Answer(question_id="q_over", option_id="yes", text="Yes", source="consensus",
+                             reason="Panel agrees 3/3", consensus_experts=("alice", "bob", "carol")), "plan")
+h.test_result("Test 33b: before the overrule both panel answers are listed",
+              "Decided by the panel (2)" in mergegate.screen(b_consensus.ctx), mergegate.screen(b_consensus.ctx))
+principles.mark_overruled(b_consensus.ctx.repo, b_consensus.flow.name, "q_over", "no", "Need a different approach")
+screen_over = mergegate.screen(b_consensus.ctx)
+panel_over = screen_over.partition("Decisions made without you")[0]
+h.test_result("Test 33b: the overruled answer is gone from 'Decided by the panel' and the count is 1",
+              "Decided by the panel (1)" in panel_over and "q_over" not in panel_over
+              and "q_consensus" in panel_over, screen_over)
+
+# Test 33c: when the decision log cannot be read, the gate says so instead of silently listing every answer
+_real_overruled_ids = panel_decided.overruled_ids
+panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read, so overrules "
+                                                       "are not reflected here: boom")
+try:
+    screen_err = mergegate.screen(b_consensus.ctx)
+finally:
+    panel_decided.overruled_ids = _real_overruled_ids
+h.test_result("Test 33c: the gate shows the read-error note in the panel section",
+              "Note: the decision log could not be read" in screen_err.partition("Decisions made without you")[0],
+              screen_err)

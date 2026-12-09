@@ -177,14 +177,24 @@ on — long enough to hit a foreground Bash call's timeout ceiling even though t
 proceeding fine. A backgrounded call has no such ceiling. Collect it in the same turn with a
 foreground file wait, then move to Phase 4, which reads the result from disk.
 
-**Waiting:** follow `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier — never end your turn while the background enqueue is outstanding; block on its exit-status file with `wait-files.py` in the foreground. Once the PR number is resolved (Phase 1 already resolved it the same way, so the earlier exits do not occur in practice), the block's `trap` writes `<git common dir>/queued-merge-state/phase3-exit-pr-<PR number>` atomically on every exit path. `<STATE_DIR>` is `FLOW_DIR` when set, otherwise `<git common dir>/queued-merge-state`. Run `mark` immediately before the launch (an exit file from an earlier run predates the mark, so it reads as stale), then repeat `wait` until it exits 0 or 4 (exit 3: re-issue it at once):
+**Waiting:** follow `~/.claude/prompts/join-barrier-pattern.md` § Waiting for the barrier — never end your turn while the background enqueue is outstanding; block on its exit-status file with `wait-files.py` in the foreground. Once the PR number is resolved (Phase 1 already resolved it the same way, so the earlier exits do not occur in practice), the block's `trap` writes `<git common dir>/queued-merge-state/phase3-exit-pr-<PR number>` atomically on every exit path. `<STATE_DIR>` is `FLOW_DIR` when set, otherwise `<git common dir>/queued-merge-state`. Run `mark` immediately before the launch (an exit file from an earlier run predates the mark, so it reads as stale), then run the status read once, then repeat `wait` until it exits 0 or 4 (exit 3: run the status read again, then re-issue the `wait` at once):
 ```bash
 python3 "$HOME/.claude/scripts/wait-files.py" mark --phase queued-merge:enqueue --state-dir <STATE_DIR>
 # ... launch the Phase 3 block with run_in_background: true ...
+# Status read: a separate foreground Bash call, run from the PR worktree, never chained to wait-files.py.
+# <merge-queue script> = command -v merge-queue, else $HOME/.claude/scripts/merge-queue.
+( cd <PR worktree> && <merge-queue script> position --pr <PR number>; python3 "$HOME/.claude/scripts/check-queue.py" status ) || true
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase queued-merge:enqueue --state-dir <STATE_DIR> \
   --deadline 3600 --exists "enqueue=<git common dir>/queued-merge-state/phase3-exit-pr-<PR number>"
 ```
-Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6.
+Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6. The status read's exit code is ignored: it never counts toward the once-only re-issue allowance above, and it never causes a re-enqueue.
+
+Repeat both status-read outputs to the user as plain reply text, for example: `Waiting: merge line: waiting, 2 ahead (next: PR #9). Check queue: ...`.
+
+How to read the status:
+- `merge line: not in line yet` right after launch means the enqueue is still in preflight.
+- `merge line: first in line` means this PR is next: it is rebasing, verifying main, or running the gate. The check-queue rows show whether a check holds or waits for a slot. Those rows are repo-wide, so the cwd column identifies our gate.
+- The read refreshes once per wait slice (about 9 minutes). Do not add a shorter polling loop.
 
 Exit 0: go to Phase 4, which reads the queue's result file whatever the exit status. Exit 4 is the deadline hard stop (in a flow, a FAILED receipt with `Reason: child-wait deadline: phase queued-merge:enqueue, outstanding enqueue, attempt <n>`); check `gh pr view <PR number> --json state` before anything else, and never re-enqueue the PR yourself.
 
@@ -349,6 +359,13 @@ OUTCOME=$(printf '%s' "$RESULT_JSON" | jq -r '.outcome // "unknown"' 2>/dev/null
 REASON=$(printf '%s' "$RESULT_JSON" | jq -r '.reason // ""' 2>/dev/null)
 DETAILS=$(printf '%s' "$RESULT_JSON" | jq -r '.details // ""' 2>/dev/null)
 
+# Clean up the start-time scratch file (Phase 4 has consumed it). This runs before the case
+# statement below, because every branch of that case exits.
+GIT_COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+QUEUED_MERGE_STATE_DIR="$GIT_COMMON_DIR/queued-merge-state"
+START_TIME_FILE="$QUEUED_MERGE_STATE_DIR/start-time-pr-${PR_NUM}"
+rm -f "$START_TIME_FILE"
+
 # Report the outcome (lowercase enum values from merge_queue.py)
 case "$OUTCOME" in
   merged)
@@ -389,12 +406,70 @@ case "$OUTCOME" in
     exit 1
     ;;
 esac
+```
 
-# Clean up the start-time scratch file (Phase 4 has consumed it)
-GIT_COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-QUEUED_MERGE_STATE_DIR="$GIT_COMMON_DIR/queued-merge-state"
-START_TIME_FILE="$QUEUED_MERGE_STATE_DIR/start-time-pr-${PR_NUM}"
-rm -f "$START_TIME_FILE"
+## Configuration
+
+The queue reads `merge-queue.json` from the local per-machine location described in ADR-0021
+(`--config`, then `MERGE_QUEUE_CONFIG`, then `<container>/merge-queue.json`). Keys:
+
+- `base` (required): the repo's default branch.
+- `steps` (required, non-empty): gate steps, run in order in the PR worktree. A string, or `{cmd, timeout_secs}`.
+- `gate_setup` (optional, list of non-empty strings): commands run in the PR worktree before the gate, **only when gate reuse misses**. Typically a dependency install. Each command runs in the same check-queue slot as the gate steps, under `mutation_timeout_secs`.
+- `scratch_setup`, `scratch_env_strip`, `scratch_env`: scratch-checkout setup and environment.
+- `inherit_lock_fd`, `allow_unverified`, `mutation_timeout_secs`, `pr_merge_poll_secs`: see ADR-0021.
+- `gate_reuse_disabled` (optional boolean): kill switch that forces the gate steps to run.
+- `cleanup`: accepted and ignored.
+
+Unknown keys are rejected. A machine with an older claude-helpers rejects `gate_setup` as an unknown key, so update every machine before adding it to a config.
+
+### `gate_setup` example
+
+A JavaScript repo whose gate is `just install && just check` in one step. Before:
+
+```json
+{
+  "base": "main",
+  "steps": ["just install && just check"]
+}
+```
+
+After: the install moves out of the gate into `gate_setup`, which runs only on a reuse miss, and the deps guard makes a reuse hit prove that dependencies were installed for this manifest:
+
+```json
+{
+  "base": "main",
+  "gate_setup": ["cd \"$CLAUDE_HELPERS_DIR\" && PYTHONPATH=\"$CLAUDE_HELPERS_DIR\" python3 -m scripts.workflow.cli deps ensure --worktree \"$OLDPWD\" --main-worktree \"$MERGE_QUEUE_MAIN_WORKTREE\""],
+  "steps": ["just check"]
+}
+```
+
+A reuse hit also needs a passing full-mode check record for the shipped tree. `/shipit` writes only minimum-mode records when the repo declares `check_minimum`, so in such a repo the gate still runs in full until a full-mode record exists (#773, which decides which caller writes that record). The `Gate reuse config` status line judges the config only; it does not check whether such a record exists.
+
+The queue sets two variables for `gate_setup` only:
+
+- `CLAUDE_HELPERS_DIR`: the directory that contains `scripts/workflow`, so the `deps ensure` call works from any repo's PR worktree and from the scratch checkout.
+- `MERGE_QUEUE_MAIN_WORKTREE`: the main worktree. In scratch, if the main worktree cannot be resolved, the base verification returns `INFRA_ERROR`. In the PR's own gate, the variable is removed when the main worktree cannot be resolved, and a `gate_setup` failure is then a retryable internal error (`Setup setup-<i> failed with no main worktree resolved; retry later`), not a kickback.
+
+The shipped `deps ensure` string runs from `$CLAUDE_HELPERS_DIR` (`cd "$CLAUDE_HELPERS_DIR" && ...`) and passes the PR worktree as `--worktree "$OLDPWD"`, the directory the `gate_setup` command started in (the PR worktree). This keeps a target repo's own `scripts/` package from shadowing the installed one. Copy the string exactly as shown above.
+
+Do not pass `--base` to `deps ensure`. The manifest gate would exit 4 on any PR that changes `package.json` and kick it back.
+
+`deps ensure` exits 5 (skipped) in a repo with no JavaScript lockfile and no `commands.install`. In `gate_setup` that non-zero exit is a failure: it kicks the PR back in Phase 7 and fails scratch base verification. Do not put `deps ensure` in `gate_setup` in such a repo.
+
+In base verification (the scratch checkout), a `gate_setup` command that times out or cannot be run is a retryable infrastructure error: the base is not marked failed, and the message names `base-verify-gate-setup-<i>.log`. A command that exits non-zero marks the base failed, so later PRs are kicked back until `merge-queue reverify` passes.
+
+### Custom install commands
+
+By default `deps ensure` uses the lockfile's frozen install (such as `npm ci`). For a custom install, set `commands.install` in the **main worktree's** `.claude/project.yaml`. `deps ensure` reads that file. A PR worktree's copy of `.claude/project.yaml` is ignored.
+
+Installs must be frozen-lockfile installs and must not rewrite tracked files. A `gate_setup` command that dirties the tree or moves HEAD kicks the PR back (`Tree became dirty during gate_setup`, `HEAD moved during gate_setup`).
+
+### Non-JavaScript repos
+
+`deps ensure` covers only JavaScript manifests and lockfiles. In other repos, keep the repo's own frozen install in `gate_setup`, for example `uv sync --frozen`. Gate reuse cannot hit in those repos yet, because the deps stamp does not cover their lockfiles (`deps-not-covered`).
+
+Run `merge_queue status` to see reuse warnings for your config. It first prints an informational line, `Gate reuse check resolved from: worktree <path>; main worktree <path>`, showing where the reuse check was resolved. Then it prints `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <reason>: <detail>` line per problem.
 
 ## Exit Codes
 

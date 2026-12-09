@@ -44,8 +44,8 @@ QUESTION_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk
 # Kinds that always go to the human unless a principle may decide them (see questions.py).
 HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
-ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic")
-AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic"]
+ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic", "consensus")
+AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic", "consensus"]
 # Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
 # the source a fact scout may name.
 SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
@@ -214,10 +214,20 @@ class StopInfo:
     evidence: Optional[str]
     tried: Tuple[str, ...]
     resume_command: str
+    # The structured block a blocked fixer leaves ({needs, what, said, files, log|log_tail}), or None.
+    blocked: Optional[Dict[str, Any]] = None
+    # The flow's worktree path, the HEAD sha, and the D12 worktree fingerprint at the stop ("" when unknown).
+    worktree: str = ""
+    head: str = ""
+    tree: str = ""
+    # The spec files released for the attempt that produced this stop (empty when none).
+    released: Tuple[str, ...] = ()
 
 
 def make_stop(cls: str, reason: str, stage: str, resume_command: str,
-              evidence: Optional[str] = None, tried: Optional[List[str]] = None) -> StopInfo:
+              evidence: Optional[str] = None, tried: Optional[List[str]] = None,
+              blocked: Optional[Dict[str, Any]] = None, worktree: str = "", head: str = "",
+              tree: str = "", released: Optional[List[str]] = None) -> StopInfo:
     """Build a StopInfo. Raises ValueError for an unknown class or an empty reason or resume command."""
     if cls not in STOP_CLASSES:
         raise ValueError(f"unknown stop class: {cls!r}")
@@ -226,7 +236,9 @@ def make_stop(cls: str, reason: str, stage: str, resume_command: str,
     if not resume_command.strip():
         raise ValueError("a stop requires a resume command")
     return StopInfo(cls=cls, reason=reason.strip(), stage=stage, evidence=evidence,
-                    tried=tuple(tried or ()), resume_command=resume_command)
+                    tried=tuple(tried or ()), resume_command=resume_command,
+                    blocked=blocked, worktree=worktree, head=head, tree=tree,
+                    released=tuple(released or ()))
 
 
 @dataclass(frozen=True)
@@ -276,7 +288,10 @@ class Event:
       "stage_failed"   stage, stop_cls, reason, evidence, tried
       "answered"                                the open batch has been answered
       "merge_decision" decision ("merge" | "send_back" | "stop"), notes
-      "resume"                                  the human (or fleet) re-entered the flow
+      "resume"                                  the human (or fleet) re-entered the flow; release and
+                                                release_paths ask for the one-attempt spec-file release
+      "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
+                                                checked it
     """
 
     kind: str
@@ -288,6 +303,12 @@ class Event:
     tried: Tuple[str, ...] = ()
     decision: str = ""
     notes: str = ""
+    # stage_failed: the blocked record the stage raised with (None when there is none).
+    blocked: Optional[Dict[str, Any]] = None
+    # resume: release the blocked spec files for one stage attempt; release_paths narrows the set.
+    commit: bool = False  # resume: commit what is uncommitted in the worktree first
+    release: bool = False
+    release_paths: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -325,7 +346,7 @@ class Answer:
     question_id: str
     option_id: str  # the chosen option's id, or "" when the answer is free text only
     text: str  # the answer in words (the option label, or what the human said)
-    source: AnswerSource  # who answered: human, principle, assumed, fact, driver, or epic (an earlier answer)
+    source: AnswerSource  # who answered: human, principle, assumed, fact, driver, epic (an earlier answer), or consensus
     principle_id: str = ""  # set when source == "principle"
     reason: str = ""  # why: the principle's statement, the fact found, the human's words (quoted)
     verbatim_path: str = ""  # human/<timestamp>.md when source == "human"
@@ -335,6 +356,8 @@ class Answer:
     # contract recorded in the plan's interfaces. "" means record `text`.
     shape: str = ""
     ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
+    # the voters, when source == "consensus"
+    consensus_experts: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
@@ -344,7 +367,17 @@ class Answer:
         3. a non-empty settled_from is only allowed when source == 'fact'.
         4. source == 'epic' requires a non-empty ruling_id.
         5. a non-empty ruling_id is only allowed when source == 'epic'.
+        6. source == 'consensus' requires at least 3 voters in consensus_experts, each non-blank and distinct
+           (compared without surrounding whitespace and case), and a non-empty option_id.
+        7. any other source with non-empty consensus_experts is invalid.
+
+        consensus_experts may be given as any iterable of names (a list, a generator); it is stored as a tuple of str.
+        A plain string is rejected rather than split into letters.
         """
+        if isinstance(self.consensus_experts, str):
+            raise ValueError("consensus_experts must be a sequence of names, not one string")
+        if not isinstance(self.consensus_experts, tuple) or not all(isinstance(x, str) for x in self.consensus_experts):
+            object.__setattr__(self, "consensus_experts", tuple(str(x) for x in self.consensus_experts))
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
         if self.settled_from not in SETTLED_FROM:
@@ -355,3 +388,14 @@ class Answer:
             raise ValueError("an epic answer requires the ruling_id it reuses")
         if self.ruling_id and self.source != "epic":
             raise ValueError("only an epic answer may name a ruling_id")
+        if self.source == "consensus":
+            if len(self.consensus_experts) < 3:
+                raise ValueError(f"a consensus answer requires at least 3 voters, got {len(self.consensus_experts)}")
+            if any(not v.strip() for v in self.consensus_experts):
+                raise ValueError("a consensus answer's voters must all be named")
+            if len({v.strip().lower() for v in self.consensus_experts}) != len(self.consensus_experts):
+                raise ValueError("a consensus answer's voters must be distinct")
+            if not self.option_id:
+                raise ValueError("a consensus answer requires the option_id the panel agreed on")
+        if self.source != "consensus" and self.consensus_experts:
+            raise ValueError(f"only consensus source may have consensus_experts, not {self.source!r}")

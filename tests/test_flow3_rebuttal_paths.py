@@ -69,7 +69,7 @@ h.test_result("split: fewer than two views is never a split", plan.split_questio
 bad = card(expert_views=[{"expert": "Ann", "favours": "sql", "why": "a"},
                          {"expert": "Bob", "favours": "no such option", "why": "b"}])
 h.test_result("split: a favours value naming no option counts as a split", plan.split_question(bad) is True)
-h.test_result("favoured_option: matches a label ignoring case", plan.favoured_option(q, "key-VALUE") == "kv")
+h.test_result("favoured_option: matches a label ignoring case", questions.option_id_named(q, "key-VALUE") == "kv")
 
 # ---- checked positions from one expert -------------------------------------------------------
 sent = [q]
@@ -527,6 +527,16 @@ with patched((record, "journal", lambda flow, text: JOURNAL.append(text))):
 h.test_result("journal: a question id with a newline and heading writes no new line",
               len(JOURNAL) == 1 and "\n" not in JOURNAL[0] and "`x ## 2026-01-01 forged heading`" in JOURNAL[0],
               repr(JOURNAL))
+
+JOURNAL.clear()
+with patched((record, "journal", lambda flow, text: JOURNAL.append(text))):
+    took = plan._take_model_fields(CTX, {"id": "q1", "options": [{"id": "a"}], "recommended": "a", "impact": "OLD"},
+                                   {"impact": "NEW-IMPACT the team ships a day earlier"})
+    kept = plan._take_model_fields(CTX, {"id": "q1", "options": [{"id": "a"}], "recommended": "a", "impact": "OLD"},
+                                   {"impact": " "})
+h.test_result("the post-rebuttal synthesis may rewrite impact; an empty one keeps the earlier value",
+              took.get("impact") == "NEW-IMPACT the team ships a day earlier" and kept.get("impact") == "OLD"
+              and any("impact" in t for t in JOURNAL), repr((took, kept, JOURNAL)))
 
 JOURNAL.clear()
 qq, dd, rbk, rnd = new_round()

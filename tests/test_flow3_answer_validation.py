@@ -49,6 +49,61 @@ def test_valid_answers():
     assert make("human").source == "human"
 
 
+def test_consensus_fewer_than_three_experts():
+    expect_error("at least 3", "consensus", consensus_experts=("a", "b"))
+
+
+def test_consensus_zero_experts():
+    expect_error("at least 3", "consensus", consensus_experts=())
+
+
+def test_non_consensus_with_consensus_experts():
+    expect_error("only consensus", "human", consensus_experts=("a", "b", "c"))
+
+
+def test_consensus_blank_voter():
+    expect_error("must all be named", "consensus", consensus_experts=("a", " ", "c"))
+
+
+def test_consensus_duplicate_voters():
+    expect_error("must be distinct", "consensus", consensus_experts=("alice", "bob", " Alice"))
+
+
+def test_consensus_needs_option_id():
+    try:
+        Answer(question_id="q1", option_id="", text="yes", source="consensus", consensus_experts=("a", "b", "c"))
+    except ValueError as e:
+        assert "option_id" in str(e), str(e)
+        return
+    raise AssertionError("no ValueError for a consensus answer without an option_id")
+
+
+def test_consensus_experts_from_any_iterable():
+    ans = make("consensus", consensus_experts=(name for name in ["a", "b", "c"]))
+    assert ans.consensus_experts == ("a", "b", "c")
+
+
+def test_consensus_experts_rejects_plain_string():
+    expect_error("not one string", "consensus", consensus_experts="abc")
+
+
+def test_consensus_experts_serialized_as_tuple():
+    import json
+    ans = make("consensus", consensus_experts=("a", "b", "c"))
+    assert ans.consensus_experts == ("a", "b", "c")
+    # Simulate JSON round-trip
+    data = json.loads(json.dumps({
+        "question_id": "q1",
+        "option_id": "a",
+        "text": "yes",
+        "source": "consensus",
+        "consensus_experts": ["alice", "bob", "carol"]
+    }))
+    ans2 = Answer(**data)
+    assert ans2.consensus_experts == ("alice", "bob", "carol")
+    assert isinstance(ans2.consensus_experts, tuple)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

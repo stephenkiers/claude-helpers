@@ -22,13 +22,17 @@ import logging
 import secrets
 import subprocess
 import threading
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
-from . import colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets, timeline
+from scripts.workflow import check_queue
+
+from . import (colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets,
+               timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import atomic_write_json, read_json
 from .supervisor import SupervisorError
@@ -55,7 +59,7 @@ _TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-web, then reload."
-ENRICH_LIMIT = 3  # Enrichment (similar decisions, merge-gate head) is capped at the first 3 entries; also needs.queue's top.
+ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 
 
@@ -147,6 +151,11 @@ def list_assets(dist: Path) -> Dict[str, Path]:
 class TowerApp:
     """Socket-free request handling. ``port`` must be the bound port (Host/Origin checks use it)."""
 
+    # (repo, flow, reason) head-read failures already logged by this process; bounded, cleared when full.
+    _WARNED_CAP = 512
+    _warned: set = set()
+    _warned_lock = threading.Lock()
+
     def __init__(self, port: int, dist_dir: PathArg = None, home: PathArg = None) -> None:
         self.port = int(port)
         self.home = Path(home) if home is not None else tower_home()
@@ -162,6 +171,13 @@ class TowerApp:
         # Set by `up`: starts and stops orchestrators from the page. None means the page can only read.
         self.supervisor: Any = None
         self._lineup = lineup.Lineup()
+        # Duration of the previous snapshot build, in ms (None until the first build finishes).
+        # Stored as (finished_at_perf_counter, ms) under _timing_lock so an older build never replaces a newer one.
+        self._timing_lock = threading.Lock()
+        self._last_snapshot: Optional[Tuple[float, float]] = None
+        self._keys: Dict[str, str] = {}
+        self._keys_at = -1e9
+        self._keys_lock = threading.Lock()
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -264,10 +280,12 @@ class TowerApp:
         gets: Dict[str, Callable[[Dict[str, List[str]]], Any]] = {
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
-            "/api/check-queue": self._check_queue, "/api/command": self._command_status}
-        posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {"/api/command": self._command, "/api/view": self._view,
-                                                      "/api/orchestrator": self._orchestrator,
-                                                      "/api/repo": self._register_repo}
+            "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
+            "/api/command": self._command_status}
+        posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
+            "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
+            "/api/repo": self._register_repo,
+            "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
         if method == "POST" and path in posts:
@@ -307,6 +325,7 @@ class TowerApp:
         return doc
 
     def snapshot(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
+        start = timings.clock()
         now = datetime.now(timezone.utc)
         repos = self.known_repos()
         view = self._view_doc()
@@ -315,7 +334,9 @@ class TowerApp:
         flows: Dict[str, List[Dict[str, Any]]] = {}
         by_status: Dict[str, int] = {}
         repo_errors: Dict[str, str] = {}
+        measured: List[Tuple[str, float, int]] = []
         for repo in repos:
+            repo_t0 = timings.clock()
             try:  # one repo's bad state must not take the whole board down
                 snap = reader.snapshot(repo)
                 rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
@@ -334,20 +355,19 @@ class TowerApp:
                 log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))
                 repo_errors[repo] = exc_line(exc)
                 snaps[repo], ticket_rows[repo], flows[repo] = {"repo": repo, "flows": []}, [], []
+                measured.append((repo, timings.elapsed_ms(repo_t0, timings.clock()), 0))
                 continue
             snaps[repo], ticket_rows[repo], flows[repo] = snap, rows, out_rows
+            measured.append((repo, timings.elapsed_ms(repo_t0, timings.clock()), len(out_rows)))
             for row in out_rows:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
         queue = needs.queue(snaps, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
-        heads: Dict[Tuple[str, str], Optional[str]] = {}
         for index, entry in enumerate(queue.get("entries") or []):
             repo = entry.get("repo")
             if index < ENRICH_LIMIT:
                 entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
                                   for card in entry.get("cards") or [] if isinstance(card, dict)]
-                if entry.get("kind") == "merge_gate":
-                    entry["head"] = self._head_of(str(repo), entry.get("flow"), flows, heads)
                 entry["enriched"] = True
             else:
                 entry["cards"] = [dict(card, similar=[]) for card in entry.get("cards") or [] if isinstance(card, dict)]
@@ -408,15 +428,40 @@ class TowerApp:
                 "color": colors.valid_color(view_color),
                 "issue_url_base": issue_links.issue_url_base(repo, cfg_home),
             }
-        return {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
-                "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
-                "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
-                "repo_meta": repo_meta}
+        repo_timings: Dict[str, Dict[str, Any]] = {}
+        for repo in repos:
+            t = timings.latest_tick(repo)
+            alive = bool(orchestrators[repo].get("alive"))
+            poll_secs = t["poll_secs"]
+            repo_timings[repo] = {
+                "tick_ms": t["tick_ms"],
+                "read_ms": t["read_ms"],
+                "poll_secs": poll_secs,
+                "threshold_ms": timings.threshold_ms(poll_secs),
+                "slow": bool(alive) and timings.slow(t["read_ms"], poll_secs),
+            }
+        with self._timing_lock:
+            previous = self._last_snapshot
+        timing_doc = {"snapshot_ms": previous[1] if previous is not None else None, "repos": repo_timings}
+        result = {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
+                  "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
+                  "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
+                  "repo_meta": repo_meta, "timings": timing_doc}
+        finished = timings.clock()
+        with self._timing_lock:
+            if self._last_snapshot is None or finished > self._last_snapshot[0]:
+                self._last_snapshot = (finished, timings.elapsed_ms(start, finished))
+        for repo, repo_ms, flow_count in measured:
+            timings.record(repo, timings.KIND_SNAPSHOT, repo_ms, flow_count)
+        return result
 
     @staticmethod
     def _head_of(repo: str, flow_name: Any, flows: Dict[str, List[Dict[str, Any]]],
                  cache: Dict[Tuple[str, str], Optional[str]]) -> Optional[str]:
-        """The HEAD commit of a merge-gate flow's worktree, sent back with a merge decision (or None)."""
+        """The HEAD commit of a flow's worktree, served to the flow detail drawer only (or None).
+
+        Merge-gate entries in the snapshot do not call this; they take their head from needs.queue.
+        """
         name = str(flow_name or "")
         if (repo, name) in cache:
             return cache[(repo, name)]
@@ -424,19 +469,97 @@ class TowerApp:
         row = next((r for r in flows.get(repo) or [] if r.get("name") == name), None)
         wt = row.get("worktree") if row else None
         if isinstance(wt, str) and wt:
+            reason: Optional[str] = None
             try:
                 proc = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True,
                                       timeout=5, check=False)
                 out = proc.stdout.strip()
-                head = out if proc.returncode == 0 and re.match(r"^[0-9a-f]{7,64}$", out) else None
-            except (OSError, subprocess.TimeoutExpired):
-                head = None
+                if proc.returncode != 0:
+                    reason = "git exited %s" % proc.returncode
+                elif re.match(r"^[0-9a-f]{7,64}$", out):
+                    head = out
+                else:
+                    reason = "not a commit sha: %s" % out[:40]
+            except OSError as exc:
+                reason = "git failed: %s" % exc
+            except subprocess.TimeoutExpired:
+                reason = "git timed out"
+            if reason is not None:
+                key = (repo, name, reason)
+                with TowerApp._warned_lock:
+                    if key not in TowerApp._warned:
+                        if len(TowerApp._warned) >= TowerApp._WARNED_CAP:
+                            TowerApp._warned.clear()
+                        TowerApp._warned.add(key)
+                        log.warning("tower: %s: cannot read the head of flow %s: %s", repo, name, reason)
         cache[(repo, name)] = head
         return head
 
     def _check_queue(self, _query: Dict[str, List[str]]) -> Any:
         """The live check queue as a list of tickets (running first, then waiting), joined to flows. Read-only."""
-        return self._lineup.get(self.known_repos())
+        return self._lineup.get(self.known_repos(), self._repo_for_key)
+
+    def _repo_roots(self) -> Dict[str, str]:
+        """Tower repo name -> the checkout its orchestrator was started on (from control.json)."""
+        out: Dict[str, str] = {}
+        for repo in self.known_repos():
+            control = read_json(self.home / repo / "control.json", default={})
+            root = control.get("repo_root") if isinstance(control, dict) else None
+            if isinstance(root, str) and root:
+                out[repo] = root
+        return out
+
+    def _repo_for_key(self, key: str) -> Optional[str]:
+        """The Tower repo whose checkout owns check queue ``key``, or None. Cached briefly (it runs git)."""
+        now = time.monotonic()
+        with self._keys_lock:
+            if now - self._keys_at > 30.0:
+                keys: Dict[str, str] = {}
+                for repo, root in self._repo_roots().items():
+                    k = check_queue.queue_key(Path(root))
+                    if k is not None:
+                        keys.setdefault(k, repo)
+                self._keys, self._keys_at = keys, now
+            return self._keys.get(key)
+
+    def _check_limits(self, _query: Dict[str, List[str]]) -> Any:
+        """The concurrency limit of every repo Tower has a checkout for, and whether Tower may change it."""
+        out: List[Dict[str, Any]] = []
+        for repo, root in self._repo_roots().items():
+            st = check_queue.limit_state(Path(root))
+            out.append({"repo": repo, "value": st.value, "source": st.source, "editable": st.editable,
+                        "reason": st.reason, "min": 0, "max": commands.CHECK_LIMIT_MAX})
+        return out
+
+    def _submit(self, repo: str, kind: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            commands.validate(kind, payload)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        if not orchestrator.liveness(repo)["alive"]:
+            raise ApiError(409, "no orchestrator running for %s" % repo)
+        try:
+            cid = commands.submit(repo, kind, payload)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {"id": cid, "repo": repo}
+
+    def _check_move(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Queue a move of one waiting check as a command; the repo is the one whose checkout owns the queue key."""
+        payload = {k: data.get(k) for k in ("key", "ticket", "enqueued", "to")}
+        key = payload["key"]
+        if not isinstance(key, str):
+            raise ApiError(400, "check_move: key must be a queue key")
+        with self._keys_lock:
+            self._keys_at = -1e9  # a move acts on what the page showed: look the owner up fresh
+        repo = self._repo_for_key(key)
+        if repo is None:
+            raise ApiError(404, "no Tower repo owns check queue %s" % key)
+        return self._submit(repo, "check_move", payload)
+
+    def _check_limit(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Queue a change of one repo's per-repo check limit as a command."""
+        return self._submit(self._repo(data.get("repo")), "check_limit", {"value": data.get("value")})
 
     def _precedents(self, query: Dict[str, List[str]]) -> Any:
         return precedents.load(self._repo(self._param(query, "repo")))

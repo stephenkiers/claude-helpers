@@ -11,8 +11,11 @@ command left running by a crash is finished as an interrupted error on the next 
 never replayed. Commands that call flow3 get ``receipts/<command id>.json``.
 
 Liveness: while it holds the lock the orchestrator keeps ``<repo>/orchestrator.json``
-(``pid``, ``running``, ``last_tick``, ``last_error``). ``liveness(repo)`` reads it; the API refuses
-commands for a repo with no live orchestrator.
+(``pid``, ``running``, ``last_tick``, ``last_error``, ``last_tick_ms``, ``last_read_ms``, ``poll_secs``).
+``liveness(repo)`` reads it; the API refuses commands for a repo with no live orchestrator.
+
+Timings: ``run_forever`` appends one ``tick`` record per tick (even a tick that raises) to
+``<repo>/timings.jsonl`` via ``timings.record``. A direct ``tick`` call writes no timing record.
 
 Launches: a dry-run launch leaves the ticket queued. A failed launch is retried with backoff and the
 ticket becomes ``launch_failed`` after ``tickets.MAX_LAUNCH_ATTEMPTS``; a launched ticket that shows
@@ -41,14 +44,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from . import commands, precedents, reader, tickets, timeline
+from scripts.workflow import check_queue
+
+from . import commands, precedents, reader, tickets, timeline, timings
 from .paths import repo_dir
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .util import exc_line, one_line, parse_iso
 
 DEFAULT_MAX_RUNNING = 2
 LAUNCH_GRACE_SECS = 300
-GATEWAY_KINDS = ("resume", "reply", "answer_option", "merge")
+# In live mode, record any flow dir that has no registry row every this many ticks (about 1 min at a
+# 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
+BACKFILL_EVERY_TICKS = 12
+GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge")
 log = logging.getLogger("tower")
 
 
@@ -155,6 +163,9 @@ class Orchestrator:
         self.cfg: dict[str, Any] = dict(cfg or {})
         self._lock: Optional[contextlib.ExitStack] = None
         self._flows: list[dict[str, Any]] = []
+        self.last_read_ms: Optional[float] = None
+        self.last_flow_count: Optional[int] = None
+        self._ticks_run = 0  # ticks run by run_forever on this instance (drives BACKFILL_EVERY_TICKS)
 
     # ---- the one-per-repo lock ----------------------------------------------------------------------
     def acquire(self) -> None:
@@ -324,7 +335,20 @@ class Orchestrator:
         return out
 
     def _check_merge(self, p: dict[str, Any]) -> None:
-        """Refuse a merge decision that no longer matches the flow it was made for."""
+        """Refuse a merge decision that no longer matches the flow it was made for.
+
+        Both `flow` and `head` in the payload are optional. `flow` is the flow dir name
+        the decision was made for; if it is given and the issue's current flow has a
+        different name, the merge is refused. `head` is the commit the human looked at
+        (flow3's ship.head). A missing head skips the commit check. When present, head
+        matches when the worktree HEAD starts with it (validate requires at least 7 hex
+        chars). The check proves the branch had not moved before the decision was
+        handled. It does not prove the merged commit equals it, since base may be merged in.
+
+        Every refusal raises a ValueError ending in 'decide again', except a missing flow
+        ('no flow found for #N') and an unreadable worktree ('cannot read the head commit ...').
+        A refused merge never reaches gateway.merge.
+        """
         issue = p["issue"]
         flow = self._flow_for(issue, refresh=True)
         if flow is None:
@@ -336,13 +360,46 @@ class Orchestrator:
             raise ValueError("#%s is not at its merge gate (now %s/%s); decide again"
                              % (issue, flow.get("stage"), flow.get("status")))
         head = p.get("head")
-        if head:
+        if head and p["action"] == "merge":
             actual = _git_head(reader.worktree_path(flow))
             if actual is None:
                 raise ValueError("cannot read the head commit of #%s's worktree to check it" % issue)
             if not actual.startswith(head):
                 raise ValueError("#%s's branch moved to %s since the decision (was %s); decide again"
                                  % (issue, actual[:12], head[:12]))
+
+    def _dry(self) -> bool:
+        return bool(getattr(self.gateway, "dry_run", False))
+
+    def _check_move(self, p: dict[str, Any]) -> dict[str, Any]:
+        """Move one waiting check through ``check_queue.move`` (the queue owns the edit). A dry run records only."""
+        if self._dry():
+            return {"ok": True, "error": None, "gateway": {"dry_run": True}}
+        root = Path(self.repo_root)
+        if check_queue.queue_key(root) != p["key"]:
+            return {"ok": False, "error": "that check is not in this repo's queue"}
+        try:
+            res = check_queue.move(p["key"], p["ticket"], p["enqueued"], p["to"],
+                                   fallback_limit=check_queue.resolve_limit(root).value)
+        except ValueError as exc:
+            return {"ok": False, "error": _one_line(exc)}
+        if not res.ok:
+            return {"ok": False, "error": check_queue.MOVE_REASONS.get(res.reason, res.reason)}
+        return {"ok": True, "error": None, "position": res.position, "crossed_band": res.crossed_band}
+
+    def _check_limit(self, p: dict[str, Any]) -> dict[str, Any]:
+        """Set the per-repo check limit when nothing above it would shadow the file. A dry run records only."""
+        if self._dry():
+            return {"ok": True, "error": None, "gateway": {"dry_run": True}}
+        root = Path(self.repo_root)
+        state = check_queue.limit_state(root)
+        if not state.editable:
+            return {"ok": False, "error": "the limit is read-only here: %s" % state.reason}
+        try:
+            check_queue.write_repo_limit(root, p["value"])
+        except ValueError as exc:
+            return {"ok": False, "error": _one_line(exc)}
+        return {"ok": True, "error": None, "value": p["value"]}
 
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
@@ -359,6 +416,10 @@ class Orchestrator:
             self._write_control(bool(p["paused"]))
         elif kind == "retire_precedent":
             precedents.set_retired(repo, p["decision_key"], bool(p["retired"]))
+        elif kind == "check_move":
+            return self._check_move(p)
+        elif kind == "check_limit":
+            return self._check_limit(p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)
@@ -367,12 +428,20 @@ class Orchestrator:
             try:
                 if kind == "resume":
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
+                elif kind == "commit_resume":
+                    out = self._gw(self.gateway.commit_resume, repo, issue, priority=prio)
+                elif kind == "release_resume":
+                    out = self._gw(self.gateway.release_resume, repo, issue, priority=prio)
+                elif kind == "commit_release_resume":
+                    out = self._gw(self.gateway.commit_release_resume, repo, issue, priority=prio)
                 elif kind == "answer_option":
                     out = self._gw(self.gateway.answer_option, repo, issue, p["card"], p["option"], priority=prio)
                 else:
                     self._check_merge(p)
+                    # flow3 checks the approved head again under the merge lock; the check above can go stale.
+                    expect = {"expect_head": p["head"]} if p["action"] == "merge" and p.get("head") else {}
                     out = self._gw(self.gateway.merge, repo, issue, p["action"], p.get("notes") or "",
-                                   priority=prio)
+                                   priority=prio, **expect)
             except Exception as exc:
                 out = {"ok": False, "error": _one_line(exc)}
             self._receipt(cid, str(kind), issue, out)
@@ -414,8 +483,16 @@ class Orchestrator:
 
     def tick(self, now: datetime) -> dict[str, Any]:
         """One pass: timeline, commands, done tickets, launches. See the module docstring."""
+        self.last_read_ms = None
+        self.last_flow_count = None
+        read_total = 0.0
+
+        t0 = timings.clock()
         snap = reader.snapshot(self.repo)
+        read_total += timings.clock() - t0
+        self.last_read_ms = timings.elapsed_ms(0.0, read_total)
         flows = [f for f in snap.get("flows") or [] if isinstance(f, dict)]
+        self.last_flow_count = len([f for f in flows if f.get("status") != "unreadable"])
         self._flows = flows
         timeline.observe(self.repo, [f for f in flows if f.get("status") != "unreadable"], now)
 
@@ -423,7 +500,11 @@ class Orchestrator:
         consumed = self._consume()
 
         # Commands may have changed nothing on disk in flow3, but re-read so done/launch see fresh state.
-        flows = [f for f in reader.snapshot(self.repo).get("flows") or []
+        t1 = timings.clock()
+        second = reader.snapshot(self.repo).get("flows") or []
+        read_total += timings.clock() - t1
+        self.last_read_ms = timings.elapsed_ms(0.0, read_total)  # both reads, summed
+        flows = [f for f in second
                  if isinstance(f, dict) and f.get("status") != "unreadable"]
         self._flows = flows
         by_issue: dict[int, list[dict[str, Any]]] = {}
@@ -477,6 +558,16 @@ class Orchestrator:
                 "expired": consumed["expired"], "rejected": consumed["rejected"], "launched": launched,
                 "dry_run_launches": dry, "done": done, "launch_errors": launch_errors}
 
+    def _periodic_backfill(self) -> None:
+        """Record a backfill row for each flow dir with no registry row (live mode only). Never raises
+        for a busy, corrupt or unwritable registry: it is logged and the next pass retries."""
+        if getattr(self.gateway, "dry_run", False) is True:
+            return
+        try:
+            tickets.backfill(self.repo)
+        except Exception as exc:  # a failed backfill must never fail the tick
+            log.warning("tower: %s: ticket registry backfill skipped: %s", self.repo, _one_line(exc))
+
     def run_forever(self, poll_secs: float = 5, max_ticks: Optional[int] = None,
                     stop: Optional[threading.Event] = None) -> None:
         """acquire(), then tick repeatedly (sleeping poll_secs between); release on return.
@@ -488,6 +579,7 @@ class Orchestrator:
         try:
             n = 0
             while (max_ticks is None or n < max_ticks) and not (stop is not None and stop.is_set()):
+                start = timings.clock()
                 try:
                     self.tick(datetime.now(timezone.utc))
                 except Exception as exc:
@@ -496,7 +588,17 @@ class Orchestrator:
                     with contextlib.suppress(Exception):
                         self._write_status(last_error=one_line(msg),
                                            last_error_at=datetime.now(timezone.utc).isoformat())
+                finally:
+                    ms = timings.elapsed_ms(start, timings.clock())
+                    timings.record(self.repo, timings.KIND_TICK, ms, self.last_flow_count,
+                                   read_ms=self.last_read_ms)
+                    with contextlib.suppress(Exception):
+                        self._write_status(last_tick_ms=ms, last_read_ms=self.last_read_ms,
+                                           poll_secs=poll_secs)
                 n += 1
+                self._ticks_run += 1
+                if self._ticks_run % BACKFILL_EVERY_TICKS == 0:
+                    self._periodic_backfill()
                 if max_ticks is not None and n >= max_ticks:
                     break
                 if stop is not None:

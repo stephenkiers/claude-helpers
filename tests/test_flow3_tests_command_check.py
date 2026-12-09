@@ -24,8 +24,8 @@ from scripts.flow3.paths import repo_dir  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 
 MARKER = TMP / "full-check-ran"
-HINT = ("The command has not been run yet. Try `python3 -m scripts.flow3 doctor --checks` to validate it, "
-        "then resume the flow.")
+HINT = ("The command has not been run yet. Try `%s doctor --checks` to validate it, "
+        "then resume the flow." % cli.DRIVER)
 
 
 def sh(args, cwd):

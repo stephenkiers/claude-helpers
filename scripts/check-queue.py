@@ -5,6 +5,7 @@ Usage:
   check-queue.py run [--priority {gate,normal}] [--max N] [--label TEXT] -- <command...>
   check-queue.py status [--all]
   check-queue.py limit [N]
+  check-queue.py move <ticket> --to {front,up,down} [--enqueued T] [--cwd REPO]
 
 run     waits for a turn in the queue of the repo containing the current directory, then runs the
         command with CLAUDE_CHECK_QUEUE_HELD set and exits with the command's exit code. One command
@@ -15,12 +16,16 @@ limit   with no N, prints the effective concurrency limit for this repo and wher
         With N (an integer >= 0), writes check.max_concurrent=N into the repo's .repo.json and then
         prints the effective limit, so a value shadowed by env or flow.yaml is visible.
 
+move    moves one waiting ticket (its file name, as shown by Tower) to the front or one place up or down the
+        grant order, across the gate band. It never touches a running ticket, never removes one, and
+        refuses a ticket that is gone, running or legacy. --enqueued guards against a reused file name.
+
 The limit defaults to 1 when nothing is configured. Precedence, highest first: the CLAUDE_CHECK_MAX_CONCURRENT
 environment variable, then check.max_concurrent in flow.yaml, then the repo's .repo.json, then the default of 1.
 A limit of 0 is the opt-out: the queue is bypassed and the command runs at once.
 
 Exit codes: the command's own for run (130 or 143 when stopped by a signal while waiting); 0 for
-status and limit; 2 for a usage error, or for limit when N is invalid, the repo has no origin remote,
+status and limit; 2 for a usage error, a refused move, or for limit when N is invalid, the repo has no origin remote,
 or the existing .repo.json does not parse.
 """
 
@@ -138,6 +143,34 @@ def _limit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _move(args: argparse.Namespace) -> int:
+    """Move one waiting ticket and say where it went."""
+    cwd = Path(args.cwd) if args.cwd else Path.cwd()
+    key = check_queue.queue_key(cwd)
+    if key is None:
+        print("check-queue.py move: %s is not in a git repo" % cwd, file=sys.stderr)
+        return 2
+    enqueued: object = args.enqueued
+    if enqueued is None:
+        # No guard given: take the time from the ticket as it is now.
+        for group in check_queue.status(cwd).get(key, {}).values():
+            for t in group:
+                if t.get("_file") == args.ticket:
+                    enqueued = t.get("enqueued")
+    try:
+        res = check_queue.move(key, args.ticket, enqueued, args.to,
+                               fallback_limit=check_queue.resolve_limit(cwd).value)
+    except ValueError as exc:
+        print("check-queue.py move: %s" % exc, file=sys.stderr)
+        return 2
+    if not res.ok:
+        print("check-queue.py move: %s" % check_queue.MOVE_REASONS.get(res.reason, res.reason), file=sys.stderr)
+        return 2
+    crossed = " (crossed the gate band)" if res.crossed_band else ""
+    print("moved %s from waiting #%s to waiting #%s%s" % (args.ticket, res.from_position, res.position, crossed))
+    return 0
+
+
 def _status(args: argparse.Namespace) -> int:
     """Print the running and waiting tickets."""
     data = check_queue.status(None if args.all else Path.cwd())
@@ -159,6 +192,10 @@ def _status(args: argparse.Namespace) -> int:
                 label = str(t.get("label") or "-")
                 if t.get("priority") == check_queue.PRIORITY_GATE:
                     label += " gate"
+                if "band" in t or "order" in t:
+                    label += " moved"
+                if t.get("_file"):
+                    label += " [%s]" % t["_file"]
                 print("  %-12s pid %s  %s  %s  %s  %s" % (where, t.get("pid"), age, lim_text,
                                                        label, t.get("cwd")))
     return 0
@@ -178,7 +215,14 @@ def main(argv: List[str]) -> int:
     st.add_argument("--all", action="store_true")
     lim = sub.add_parser("limit")
     lim.add_argument("value", nargs="?", default=None)
+    mv = sub.add_parser("move")
+    mv.add_argument("ticket")
+    mv.add_argument("--to", choices=list(check_queue.MOVE_TARGETS), required=True)
+    mv.add_argument("--enqueued", type=float, default=None)
+    mv.add_argument("--cwd", default=None)
     args = parser.parse_args(argv)
+    if args.cmd == "move":
+        return _move(args)
     if args.cmd == "run":
         return _run(args)
     if args.cmd == "limit":

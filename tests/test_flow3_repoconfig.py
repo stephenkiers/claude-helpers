@@ -111,6 +111,9 @@ h.test_result("wrong type: commit_hooks", raises("check: {full: x}\ncommit_hooks
 h.test_result("wrong type: format", raises("check: {full: x}\nformat: [a]\n", "format"))
 h.test_result("wrong type: check.base", raises("check: {full: x, base: sometimes}\n", "check.base"))
 h.test_result("wrong type: timeout bool", raises("check: {full: x, timeout_secs: true}\n", "check.timeout_secs"))
+h.test_result("budget.hard_usd .nan is rejected", raises("check: {full: x}\nbudget: {hard_usd: .nan}\n", "budget.hard_usd"))
+h.test_result("budget.soft_usd .nan is rejected", raises("check: {full: x}\nbudget: {soft_usd: .nan}\n", "budget.soft_usd"))
+h.test_result("budget.hard_usd .inf is rejected", raises("check: {full: x}\nbudget: {hard_usd: .inf}\n", "budget.hard_usd"))
 
 # check.per_unit and check.confirm_red (#571)
 h.test_result("check.per_unit defaults off and check.confirm_red defaults on",
@@ -399,6 +402,35 @@ rep = repoconfig.doctor(nt, run_checks=True)
 h.test_result("doctor --checks FAILS on a missing check.tests program, exit 127",
               not rep.ok and any(x.startswith("FAIL tests:") and "127" in x for x in rep.lines), "\n".join(rep.lines))
 
+
+# questions.confirm_plan
+h.test_result("questions.confirm_plan defaults to True",
+              repoconfig.parse("check: {full: x}\n").questions_confirm_plan is True)
+h.test_result("questions.confirm_plan parses false",
+              repoconfig.parse("check: {full: x}\nquestions:\n  confirm_plan: false\n").questions_confirm_plan is False)
+h.test_result("questions.confirm_plan must be a boolean",
+              raises(BASE_YAML + "questions:\n  confirm_plan: maybe\n", "questions.confirm_plan"))
+h.test_result("template round trip keeps questions.confirm_plan false",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}, "questions": {"confirm_plan": False}})).questions_confirm_plan is False)
+h.test_result("template writes confirm_plan true by default",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}})).questions_confirm_plan is True)
+
+# questions.panel_stances
+h.test_result("questions.panel_stances defaults to False",
+              repoconfig.parse("check: {full: x}\n").questions_panel_stances is False)
+h.test_result("questions.panel_stances parses true",
+              repoconfig.parse("check: {full: x}\nquestions:\n  panel_stances: true\n").questions_panel_stances is True)
+h.test_result("questions.panel_stances: a string is rejected with the stated message",
+              raises(BASE_YAML + 'questions:\n  panel_stances: "yes"\n', "questions.panel_stances: expected true or false"))
+h.test_result("questions.panel_stance (a typo) is still rejected", raises(BASE_YAML + "questions:\n  panel_stance: true\n", "panel_stance"))
+h.test_result("the template writes panel_stances false by default",
+              "  panel_stances: false" in repoconfig.render({"check": {"full": "x"}}).splitlines())
+h.test_result("the template writes panel_stances true when the values set it",
+              "  panel_stances: true" in repoconfig.render({"check": {"full": "x"}, "questions": {"panel_stances": True}}).splitlines())
+h.test_result("template round trip keeps questions.panel_stances true",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}, "questions": {"panel_stances": True}})).questions_panel_stances is True)
+h.test_result("template round trip keeps questions.panel_stances false by default",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}})).questions_panel_stances is False)
 
 # comments.trust_org_members
 h.test_result("comments.trust_org_members defaults to False",
@@ -793,5 +825,55 @@ h.test_result("flow.yaml 2 against a repo file of 3: the note names 2 for flow.y
               rep.ok and want in rep.lines and "note check limit is 2 (from flow.yaml)" in rep.lines,
               "\n".join(rep.lines))
 
+# questions.consensus
+h.test_result("questions.consensus defaults to show",
+              repoconfig.parse("check: {full: x}\n").questions_consensus == "show")
+h.test_result("questions.consensus: apply with panel_stances: true parses",
+              repoconfig.parse("check: {full: x}\nquestions:\n  panel_stances: true\n  consensus: apply\n").questions_consensus == "apply")
+h.test_result("questions.consensus: apply without panel_stances raises ConfigError naming both keys",
+              raises("check: {full: x}\nquestions:\n  consensus: apply\n", "consensus") and raises("check: {full: x}\nquestions:\n  consensus: apply\n", "panel_stances"))
+h.test_result("questions.consensus: apply with panel_stances: false raises ConfigError",
+              raises("check: {full: x}\nquestions:\n  panel_stances: false\n  consensus: apply\n", "consensus"))
+h.test_result("questions.consensus with invalid value raises ConfigError",
+              raises("check: {full: x}\nquestions:\n  consensus: invalid\n", "consensus"))
+h.test_result("the template contains a commented consensus: show line",
+              "consensus: show" in repoconfig.render({"check": {"full": "x"}}) and "# consensus: show (default)" in repoconfig.render({"check": {"full": "x"}}))
+# consensus doctor note
+green_consensus = limit_repo("green_consensus")
+CONSENSUS_APPLY = 'provider: local\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n  consensus: apply\n'
+(green_consensus / ".claude" / "flow.yaml").write_text(CONSENSUS_APPLY)
+sh(["git", "add", "-A"], green_consensus)
+sh(["git", "commit", "-q", "-m", "consensus"], green_consensus)
+sh(["git", "push", "-q", "origin", "main"], green_consensus)
+# consensus: apply is trust-widening, so it is only honoured from the outside file
+repoconfig.external_config_file(green_consensus).parent.mkdir(parents=True, exist_ok=True)
+repoconfig.external_config_file(green_consensus).write_text(CONSENSUS_APPLY)
+rep = repoconfig.doctor(green_consensus)
+h.test_result("doctor notes consensus: apply and names the outside config file path",
+              rep.ok and any("consensus" in x and "apply" in x and str(repoconfig.external_config_file(green_consensus)) in x
+                             for x in rep.lines),
+              "\n".join(rep.lines))
+green_no_consensus = limit_repo("green_plain")
+rep_no = repoconfig.doctor(green_no_consensus)
+h.test_result("doctor does not note consensus when it is show (default)",
+              rep_no.ok and not any(x.startswith("note") and "consensus" in x for x in rep_no.lines),
+              "\n".join(rep_no.lines))
+
+
+# doctor: a repo with test files of more than one kind needs a per-pattern check.tests (#717)
+mixed, _ = make_repo("mixed", {"tests/test_a.py": "x = 1\n", "web/a.test.ts": "export {}\n"})
+write_cfg(mixed, "true", '  tests: "pytest {files}"\n')
+rep_mixed = repoconfig.doctor(mixed)
+h.test_result("doctor warns when a repo mixes Python and TypeScript tests under one check.tests command",
+              rep_mixed.ok and any(x.startswith("WARN tests:") and "Python and JavaScript/TypeScript" in x
+                                   for x in rep_mixed.lines), "\n".join(rep_mixed.lines))
+write_cfg(mixed, "true", '  tests:\n    "*.py": "pytest {files}"\n    "*.test.ts": "vitest run {files}"\n')
+rep_map = repoconfig.doctor(mixed)
+h.test_result("doctor does not warn about mixed test kinds once check.tests has per-pattern entries",
+              rep_map.ok and not any("mixes" in x or "test files, but" in x for x in rep_map.lines), "\n".join(rep_map.lines))
+single, _ = make_repo("single_kind", {"tests/test_a.py": "x = 1\n"})
+write_cfg(single, "true", '  tests: "pytest {files}"\n')
+h.test_result("doctor does not warn when every test file is one kind",
+              not any(x.startswith("WARN tests:") and "test files, but" in x for x in repoconfig.doctor(single).lines))
 
 h.summarize_and_exit()

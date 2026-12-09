@@ -4,6 +4,9 @@ Public API:
   atomic_write_json(path, data)   temp file in the same directory + os.replace
   read_json(path, default=None)   parsed JSON, or default when the file is missing or corrupt
   append_jsonl(path, row)         one line appended under an flock
+  append_jsonl_bounded(path, row, keep, high_water)
+                                  append under the same flock, then trim in place to the newest
+                                  ``keep`` lines once the file holds more than ``high_water``
   read_jsonl(path)                (rows, bad_line_numbers); skips blank and bad lines
   locked(path, blocking=True)     context manager holding an exclusive flock on a lock file
   LockBusy                        raised by locked(..., blocking=False) when already held
@@ -109,16 +112,128 @@ def append_jsonl(path: PathLike, row: Any) -> None:
         os.close(fd)
 
 
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        view = view[n:]
+
+
+def _pwrite_all(fd: int, data: bytes, offset: int) -> None:
+    view = memoryview(data)
+    pos = offset
+    while view:
+        n = os.pwrite(fd, view, pos)
+        view = view[n:]
+        pos += n
+
+
+def _read_range(fd: int, start: int, end: int) -> bytes:
+    chunks = []
+    pos = start
+    while pos < end:
+        chunk = os.pread(fd, min(_CHUNK, end - pos), pos)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        pos += len(chunk)
+    return b"".join(chunks)
+
+
+def _count_newlines(fd: int, start: int, end: int) -> int:
+    total = 0
+    pos = start
+    while pos < end:
+        chunk = os.pread(fd, min(_CHUNK, end - pos), pos)
+        if not chunk:
+            break
+        total += chunk.count(b"\n")
+        pos += len(chunk)
+    return total
+
+
+# Per-process advisory cache of line counts, keyed by path: {path: (st_ino, size, line_count)}.
+# Only trusted while the inode matches and the file has not shrunk; otherwise a full count is done.
+# It is per process: another process trimming the same file can make it drift, so a trim may
+# happen a little early or late. Data is never lost, because a trim always keeps the newest lines.
+_LINE_COUNTS: dict[str, tuple[int, int, int]] = {}
+_CHUNK = 1 << 16
+
+
+def append_jsonl_bounded(path: PathLike, row: Any, keep: int, high_water: int) -> None:
+    """Append ``row`` under the same flock as ``append_jsonl``, then bound the file.
+
+    If the file then holds more than ``high_water`` lines, it is trimmed to its newest ``keep``
+    non-blank lines, in their original order. Line counts are cached per path and only the bytes
+    appended since the last call are counted, so a normal append does not re-read the file.
+
+    The trim is best-effort and never truncates first: the kept bytes are written over offset 0
+    with ``os.pwrite``, then the file is cut to their length and fsynced. A failed write leaves
+    the old data in place rather than an empty file.
+
+    Readers that take the shared flock (``read_jsonl`` does) never see the pwrite/ftruncate seam,
+    because the trim runs under the exclusive lock.
+
+    The line count in ``_LINE_COUNTS`` is a per-process advisory cache. Another process trimming
+    the same file can make it drift, so a trim may happen a little early or late. Data is never
+    lost, because the trim always keeps the newest ``keep`` lines.
+
+    The trim is done on the same inode, not a temp file plus ``os.replace``: appenders lock the
+    inode, so after a replace a concurrent appender would hold the lock on the old inode and its
+    row would be lost.
+
+    Raises ``ValueError`` if ``keep < 1`` or ``high_water < keep``.
+    """
+    if keep < 1:
+        raise ValueError("keep must be >= 1, got %r" % (keep,))
+    if high_water < keep:
+        raise ValueError("high_water (%r) must be >= keep (%r)" % (high_water, keep))
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    key = str(p)
+    line = (json.dumps(row) + "\n").encode("utf-8")
+    fd = os.open(key, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        cached = _LINE_COUNTS.get(key)  # read under the lock; trusted only if inode and size agree
+        try:
+            os.lseek(fd, 0, os.SEEK_END)
+            _write_all(fd, line)
+            st = os.fstat(fd)
+            size, ino = st.st_size, st.st_ino
+            if cached is not None and cached[0] == ino and cached[1] <= size:
+                # Only the bytes since the cached size (including the row just appended) are counted.
+                count = cached[2] + _count_newlines(fd, cached[1], size)
+            else:
+                count = _count_newlines(fd, 0, size)
+            if count > high_water:
+                lines = [ln for ln in _read_range(fd, 0, size).splitlines(keepends=True) if ln.strip()]
+                kept = lines[-keep:]
+                data = b"".join(kept)
+                _pwrite_all(fd, data, 0)  # old data stays intact until the new bytes are down
+                os.ftruncate(fd, len(data))
+                os.fsync(fd)
+                size, count = len(data), len(kept)
+            _LINE_COUNTS[key] = (ino, size, count)
+        except BaseException:
+            _LINE_COUNTS.pop(key, None)  # cache is unknown after a failed write or trim
+            raise
+    finally:
+        os.close(fd)  # closing releases the flock
+
+
 def read_jsonl(path: PathLike) -> tuple[list[Any], list[int]]:
     """Return ``(rows, bad_line_numbers)`` for a JSON-lines file.
 
     Blank lines are skipped silently; a line that is not valid JSON is skipped and its 1-based
-    line number reported. A missing file gives ``([], [])``.
+    line number reported. A missing file gives ``([], [])``. The read holds a shared flock for its
+    whole duration, so it never sees a trim in progress from ``append_jsonl_bounded``.
     """
     rows: list[Any] = []
     bad: list[int] = []
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)  # released when the file is closed
             for n, line in enumerate(fh, 1):
                 if not line.strip():
                     continue

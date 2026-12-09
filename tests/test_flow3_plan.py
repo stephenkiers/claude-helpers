@@ -24,7 +24,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import comments as issue_comments  # noqa: E402
-from scripts.flow3 import voice, context, heal, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3 import voice, context, heal, questions, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.provider import IssueComment  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import plan, worktree  # noqa: E402
@@ -43,7 +43,7 @@ def sh(args, cwd):
 _COUNTER = [200]
 
 
-def make_ctx(trust="normal"):
+def make_ctx(trust="normal", confirm=False, stances=False):
     """A sandbox repo with principles, a local-provider issue, a flow, and a ready worktree."""
     _COUNTER[0] += 1
     issue = _COUNTER[0]
@@ -54,7 +54,12 @@ def make_ctx(trust="normal"):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
+    text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s%s}\n"
+            % (trust, "true" if confirm else "false", ", panel_stances: true" if stances else ""))
+    (clone / ".claude" / "flow.yaml").write_text(text)
+    # trust and confirm_plan only count from the outside file
+    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+    repoconfig.external_config_file(clone).write_text(text)
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
@@ -90,11 +95,13 @@ def invocations(role=None):
 
 
 NICK = "North Star Nick"
-PICKED = ["Rachel", "Tara TypeSafe"]
+CARL = "Contrarian Carl"
+PICKED = ["Rachel", "Tara TypeSafe", "Uncle Bob"]
 
 
 def router(names=None):
-    return {"role": "plan_router", "output": {"experts": names if names is not None else PICKED}}
+    return {"role": "plan_selector", "output": {"stakes": {"summary": "IMPACT-SUMMARY a small change.", "level": "low"},
+                                               "experts": [{"name": n, "why": "WHY-" + n} for n in (names if names is not None else PICKED)]}}
 
 
 def experts(names=None):
@@ -198,23 +205,28 @@ ctx = make_ctx()
 script([router(["Rachel"]), synth_done(), AUDIT_PASS] , default={"output": {"advice": ["x"]}})
 plan.run(ctx)
 chosen = ctx.flow.data("plan")["chosen"]
-h.test_result("Nick is always seated, and a thin router answer is topped up to three",
-              chosen[0] == NICK and len(chosen) == 3 and len(set(chosen)) == 3, repr(chosen))
+seats = ctx.flow.data("plan")["seating"]["seats"]
+h.test_result("Nick is always seated, and a thin selector answer is topped up to three domain experts, Carl last",
+              chosen[0] == NICK and chosen[-1] == CARL and len(chosen) == 5 and len(set(chosen)) == 5, repr(chosen))
+h.test_result("the seating says who chose each seat",
+              [x["by"] for x in seats] == ["driver", "selector", "driver", "driver", "driver"]
+              and seats[1]["why"] == "WHY-Rachel" and "floor" in seats[2]["why"], repr(seats))
 
 ctx = make_ctx()
 many = ["Rachel", "Tara TypeSafe", "Sam System", "Mozart", "Ariadne", "Uncle Bob", "Security Sage", NICK]
 script([router(many), synth_done(), AUDIT_PASS], default={"output": {"advice": ["x"]}})
 plan.run(ctx)
 chosen = ctx.flow.data("plan")["chosen"]
-h.test_result("the expert count is clamped to five, Nick first", len(chosen) == 5 and chosen[0] == NICK
-              and len(invocations("plan_expert")) == 5, repr(chosen))
+h.test_result("the selector may seat seven domain experts; Nick is first, Carl is last and outside the count",
+              len(chosen) == 9 and chosen[0] == NICK and chosen[-1] == CARL
+              and len(invocations("plan_expert")) == 8 and len(invocations("plan_carl")) == 1, repr(chosen))
 
 ctx = make_ctx()
 script([router(["Nobody Real", "Data Scientist Dana"]), synth_done(), AUDIT_PASS], default={"output": {"advice": ["x"]}})
 plan.run(ctx)
 chosen = ctx.flow.data("plan")["chosen"]
-h.test_result("unknown and named-only experts are ignored; the panel is still three",
-              len(chosen) == 3 and "Data Scientist Dana" not in chosen and NICK in chosen, repr(chosen))
+h.test_result("unknown and named-only experts are ignored; the floor is still met",
+              len(chosen) == 5 and "Data Scientist Dana" not in chosen and NICK in chosen, repr(chosen))
 
 # ---- happy path: isolation, record, re-entry ---------------------------------------------------------
 ctx = make_ctx()
@@ -231,13 +243,13 @@ h.test_result("the record shows the units, the advice and the audit",
               "u1" in record_text and "ADVICE-Rachel" in record_text and "Verdict: pass" in record_text)
 exp_calls = invocations("plan_expert")
 h.test_result("experts ran isolated: no expert prompt holds another's advice",
-              len(exp_calls) == 3 and all("ADVICE-" not in c["prompt"] for c in exp_calls)
+              len(exp_calls) == 4 and all("ADVICE-" not in c["prompt"] for c in exp_calls)
               and all("--resume" not in c["argv"] for c in exp_calls))
 syn = invocations("plan_synthesis")
 h.test_result("synthesis saw every expert's advice, once",
               len(syn) == 1 and all(("ADVICE-" + n) in syn[0]["prompt"] for n in [NICK] + PICKED))
 h.test_result("one router, one synthesis, one audit",
-              len(invocations("plan_router")) == 1 and len(invocations("plan_auditor")) == 1)
+              len(invocations("plan_selector")) == 1 and len(invocations("plan_auditor")) == 1)
 h.test_result("an issue with no comments says so in every planning prompt",
               all("(no comments)" in c["prompt"] for c in exp_calls + syn + invocations("plan_auditor")))
 before = len(invocations())
@@ -253,7 +265,7 @@ script([router()] + experts() + [synth_done(), AUDIT_PASS])
 res = plan.run(ctx)
 seen = invocations("plan_expert") + invocations("plan_synthesis") + invocations("plan_auditor")
 h.test_result("comments reach every expert, the synthesis and the auditor",
-              res.kind == "done" and len(seen) == 5
+              res.kind == "done" and len(seen) == 6
               and all("COMMENT-ONE" in c["prompt"] and "COMMENT-TWO" in c["prompt"] for c in seen))
 p0 = seen[0]["prompt"]
 h.test_result("each comment is labelled with its number, author, membership and date",
@@ -261,7 +273,7 @@ h.test_result("each comment is labelled with its number, author, membership and 
               and "### Comment 2 of 2, by drive-by (not a project member), 2026-03-02" in p0, p0[-900:])
 h.test_result("comments come after the ticket body, under their own heading",
               p0.index("Add a thing to src/mod.py.") < p0.index("## Comments on the ticket") < p0.index("COMMENT-ONE"))
-h.test_result("the router does not get the comments", "COMMENT-ONE" not in invocations("plan_router")[0]["prompt"])
+h.test_result("the router does not get the comments", "COMMENT-ONE" not in invocations("plan_selector")[0]["prompt"])
 
 
 def _cm(n, body="b"):
@@ -286,7 +298,7 @@ n_exp = len(invocations("plan_expert"))
 script([synth_done(), AUDIT_PASS])
 res = plan.run(ctx)
 h.test_result("re-entry after a stop repeats no router or expert call",
-              res.kind == "done" and n_exp == 3 and invocations("plan_expert") == [] and invocations("plan_router") == [])
+              res.kind == "done" and n_exp == 4 and invocations("plan_expert") == [] and invocations("plan_selector") == [])
 
 # ---- auto-answered questions resume the synthesis session ------------------------------------------
 ctx = make_ctx()
@@ -318,6 +330,23 @@ res = plan.run(ctx)
 h.test_result("an assumed detail does not park", res.kind == "done" and len(invocations("plan_synthesis")) == 2
               and questions.open_batch(ctx.flow) is None)
 
+
+# ---- the impact sentence reaches the card ------------------------------------------------------------
+ictx = make_ctx()
+script([router()] + experts() + [synth_asks(q("i1", "architecture", impact="IMPACT-TEXT users keep their saved filters")),
+                                  verdict("i1")])
+ires = plan.run(ictx)
+ibatch = questions.open_batch(ictx.flow) or {}
+icard = next(iter(ibatch.get("cards") or []), {})
+h.test_result("a plan question's impact sentence is on its card and in the markdown",
+              ires.kind == "needs_human" and icard.get("impact") == "IMPACT-TEXT users keep their saved filters"
+              and "**Why it matters:** IMPACT-TEXT" in (ictx.flow.path / "questions.md").read_text(), repr(icard)[:400])
+# Every plan prompt that writes questions asks for `impact`, Carl's included (he writes questions in the experts' format).
+for _name in ("plan_expert.md", "plan_carl.md", "plan_synthesis.md"):
+    _text = (ROOT / "prompts" / "flow3" / _name).read_text()
+    h.test_result("%s asks for a question's impact in business terms" % _name,
+                  "`impact`" in _text and "gains or risks" in _text)
+
 # ---- a human question parks, then resumes without redoing experts -----------------------------------
 ctx = make_ctx()
 script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
@@ -334,7 +363,7 @@ script([synth_done(), AUDIT_PASS])
 res = plan.run(ctx)
 syn = invocations("plan_synthesis")
 h.test_result("after the reply the plan finishes without re-running experts or the router",
-              res.kind == "done" and invocations("plan_expert") == [] and invocations("plan_router") == []
+              res.kind == "done" and invocations("plan_expert") == [] and invocations("plan_selector") == []
               and len(syn) == 1 and "--resume" in syn[0]["argv"])
 h.test_result("the human's answer reached the synthesis", "Option B" in syn[0]["prompt"] or "Chosen option: b" in syn[0]["prompt"])
 h.test_result("the batch was consumed", questions.open_batch(ctx.flow) is None)
@@ -491,41 +520,20 @@ plan_with_settled["settled"] = [
     {"question": "Should we use X or Y?", "chosen": "X", "basis": "simplicity", "evidence": "RFC-123"},
     {"question": "Should we add Z?", "chosen": "yes", "basis": "principle", "evidence": "P-reuse"}
 ]
-sections = plan._render_plan(plan_with_settled)
-section_dict = {name: text for name, text in sections}
-h.test_result("settled items render as 'Decisions made for you' section",
-              "Decisions made for you" in section_dict and
-              "Should we use X or Y?" in section_dict.get("Decisions made for you", "") and
-              "Chose X" in section_dict.get("Decisions made for you", ""))
-
-# Malformed settled (not a list) renders nothing.
-plan_malformed_settled_str = good_plan()
-plan_malformed_settled_str["settled"] = "not a list"
-sections_str = plan._render_plan(plan_malformed_settled_str)
-section_dict_str = {name: text for name, text in sections_str}
-h.test_result("malformed settled (string) does not crash and renders nothing",
-              "Decisions made for you" not in section_dict_str)
-
-# Malformed settled (list of non-dicts) renders nothing.
-plan_malformed_settled_list = good_plan()
-plan_malformed_settled_list["settled"] = ["not a dict", 123, None]
-sections_list = plan._render_plan(plan_malformed_settled_list)
-section_dict_list = {name: text for name, text in sections_list}
-h.test_result("malformed settled (non-dict items) does not crash and renders nothing",
-              "Decisions made for you" not in section_dict_list)
-
-# Malformed settled (dict without question) is skipped.
-plan_incomplete_settled = good_plan()
-plan_incomplete_settled["settled"] = [
-    {"chosen": "X", "basis": "simplicity"},  # missing question
-    {"question": "Valid one", "chosen": "Y", "basis": "test", "evidence": ""}
-]
-sections_incomplete = plan._render_plan(plan_incomplete_settled)
-section_dict_incomplete = {name: text for name, text in sections_incomplete}
-h.test_result("settled items without question are skipped",
-              "Decisions made for you" in section_dict_incomplete and
-              "Valid one" in section_dict_incomplete.get("Decisions made for you", "") and
-              "X" not in section_dict_incomplete.get("Decisions made for you", ""))
+decided = "\n".join(plan._decided_lines({"syn": {"plan": plan_with_settled}}))
+h.test_result("settled items are listed as decided without the human",
+              "Should we use X or Y? Decided: X (simplicity: RFC-123)" in decided and "Should we add Z?" in decided, decided)
+h.test_result("the plan sections themselves no longer carry the settled list",
+              "Decisions made for you" not in dict(plan._render_plan(plan_with_settled)))
+for bad in ("not a list", ["not a dict", 123, None]):
+    p_bad = good_plan()
+    p_bad["settled"] = bad
+    h.test_result("malformed settled (%s) does not crash and lists nothing" % type(bad).__name__,
+                  plan._decided_lines({"syn": {"plan": p_bad}}) == [])
+p_inc = good_plan()
+p_inc["settled"] = [{"chosen": "X", "basis": "simplicity"}, {"question": "Valid one", "chosen": "Y", "basis": "test"}]
+lines = plan._decided_lines({"syn": {"plan": p_inc}})
+h.test_result("settled items without a question are skipped", len(lines) == 1 and "Valid one" in lines[0], repr(lines))
 
 # ---- _raised_text: render "?" for missing label or consequence ----------
 # Options with missing label or consequence render as "?".
@@ -555,15 +563,285 @@ h.test_result("_raised_text renders '?' for missing label",
 h.test_result("_raised_text renders '?' for missing consequence",
               "Option B (?)" in raised)
 
+# ---- the panel: stakes, seating, Carl after the others ------------------------------------------------
+ctx = make_ctx()
+script([router()] + experts() + [{"role": "plan_carl", "output": {"advice": ["ADVICE-CARL the others are too sure"]}},
+                                 synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+carl = invocations("plan_carl")
+rows = [r["role"] for r in invocations()]
+h.test_result("Carl is called once, after every isolated expert and before the synthesis",
+              res.kind == "done" and len(carl) == 1
+              and max(i for i, r in enumerate(rows) if r == "plan_expert") < rows.index("plan_carl") < rows.index("plan_synthesis"),
+              repr(rows))
+h.test_result("Carl reads every other expert's advice",
+              all(("ADVICE-" + n) in carl[0]["prompt"] for n in [NICK] + PICKED))
+h.test_result("the synthesis reads Carl's advice too",
+              "ADVICE-CARL" in invocations("plan_synthesis")[0]["prompt"])
+rec = next((ctx.flow.path / "steps").glob("*-plan.md")).read_text()
+h.test_result("the record states the stakes and why each expert was seated",
+              "What is at stake, and who advised" in rec and "IMPACT-SUMMARY" in rec and "WHY-Rachel" in rec
+              and "Contrarian Carl (seated by rule)" in rec, rec[:1500])
+h.test_result("the record always has the Decided and Worth-a-look lists, even when empty",
+              "Decisions made for you" in rec and "Worth a look" in rec and "Found beyond the ticket" in rec)
+h.test_result("with confirm_plan false a plan with no questions does not stop", ctx.flow.data("plan").get("waiting") is None)
+
+# ---- a plan with no questions still stops and asks whether to continue --------------------------------
+ctx = make_ctx(confirm=True)
+script([router()] + experts() + [synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+batch = questions.open_batch(ctx.flow) or {}
+cards = batch.get("cards") or []
+md = (ctx.flow.path / "questions.md").read_text() if (ctx.flow.path / "questions.md").exists() else ""
+h.test_result("a plan that needed no answer stops once with the confirm card",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["plan-confirm"]
+              and [o["id"] for o in cards[0]["options"]] == ["continue", "revise"], repr((res, cards)))
+h.test_result("the confirm stop shows who advised, what was decided without the human, and what is worth a look",
+              "## Who advised, and why" in md and "IMPACT-SUMMARY" in md and "## Decided without you" in md
+              and "## Worth a look" in md and md.index("## Who advised") < md.index("plan-confirm"), md[:1200])
+h.test_result("no step record is written before the human confirms",
+              list((ctx.flow.path / "steps").glob("*-plan.md")) == [])
+questions.apply_reply(ctx, "plan-confirm: continue")
+script([])
+res = plan.run(ctx)
+h.test_result("answering continue finishes the plan with no further model call",
+              res.kind == "done" and invocations() == [] and ctx.flow.data("plan").get("confirmed") is True, repr(res))
+
+ctx = make_ctx(confirm=True)
+script([router()] + experts() + [synth_done(), AUDIT_PASS])
+plan.run(ctx)
+script([{"role": "voice", "output": {"answers": [{"question_id": "plan-confirm", "option_id": "revise",
+                                                  "answer": "Change something first", "confidence": "high",
+                                                  "reason_quote": "REVISE-WORDS rename the unit"}],
+                                    "directions": [], "unplaced": []}}])
+questions.apply_reply(ctx, "Change it: REVISE-WORDS rename the unit")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+batch = questions.open_batch(ctx.flow) or {}
+h.test_result("asking for a change resumes the synthesis with the human's words, then asks to confirm again",
+              res.kind == "needs_human" and len(syn) == 1 and "REVISE-WORDS" in syn[0]["prompt"]
+              and "--resume" in syn[0]["argv"] and [c["id"] for c in batch.get("cards") or []] == ["plan-confirm"],
+              repr((res, len(syn))))
+questions.apply_reply(ctx, "plan-confirm: continue")
+script([])
+h.test_result("continue after the revision finishes the plan", plan.run(ctx).kind == "done")
+
+ctx = make_ctx(confirm=True)
+script([router()] + experts() + [synth_asks_with_draft(q("h1", "architecture")), verdict("h1")])
+plan.run(ctx)
+questions.apply_reply(ctx, "h1: a")
+script([AUDIT_PASS])
+res = plan.run(ctx)
+h.test_result("a plan the human already answered a card for is not stopped a second time to confirm",
+              res.kind == "done" and questions.open_batch(ctx.flow) is None, repr(res))
+
+# ---- findings beyond the ticket: a sibling is fixed, anything wider is the human's card ---------------
+def synth_beyond():
+    doc = good_plan()
+    doc["settled"] = [{"question": "Name of the helper?", "chosen": "keep it", "basis": "detail", "ids": ["rachel-q1"],
+                       "raised_by": ["Rachel"], "disagreement": "DISAGREE Tara wanted a rename"}]
+    doc["worth_a_look"] = [{"item": "WORTH-ITEM the cache is never cleared", "raised_by": ["Tara TypeSafe"], "why": "it grows"}]
+    return {"role": "plan_synthesis", "output": {"status": "done", "plan": doc, "beyond_ticket": [
+        {"id": "b1", "finding": "WIDER-FINDING the exporter drops rows.", "where": "src/export.py",
+         "raised_by": ["Rachel"], "same_bug_sibling": False, "recommended": "file_it", "reason": "REASON-B1 unrelated code",
+         "fix_cost": "COST-B1 two more files", "leave_risk": "RISK-B1 exports stay short",
+         "issue_title": "TITLE-B1 exporter drops rows", "issue_body": "BODY-B1 details"},
+        {"id": "s1", "finding": "SIBLING-FINDING the same slip in src/mod2.py.", "where": "src/mod2.py",
+         "raised_by": ["Tara TypeSafe"], "same_bug_sibling": True, "recommended": "fix_here"}]}}
+
+def expert_with_questions():
+    out = experts()
+    out[1]["output"]["questions"] = [q("rachel-q1", "detail"), q("rachel-q2", "behaviour")]
+    return out
+
+ctx = make_ctx()
+script([router()] + expert_with_questions() + [synth_beyond()])
+res = plan.run(ctx)
+batch = questions.open_batch(ctx.flow) or {}
+cards = batch.get("cards") or []
+md = (ctx.flow.path / "questions.md").read_text()
+h.test_result("a finding wider than the ticket becomes a card with fix here, file it, leave it; the sibling does not",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b1"]
+              and [o["id"] for o in cards[0]["options"]] == ["fix", "file_it", "leave"]
+              and cards[0]["recommended"] == "file_it", repr(cards)[:600])
+h.test_result("the card carries the finding, each option's cost or risk, and the reason for the recommendation",
+              all(t in md for t in ("WIDER-FINDING", "COST-B1", "RISK-B1", "TITLE-B1", "REASON-B1")), md)
+h.test_result("the card says who backs the recommendation and who is against it",
+              "Backing the recommendation: Plan synthesis. Against it: nobody." in md, md)
+h.test_result("the sibling fix and the settled disagreement are listed as decided without the human",
+              "SIBLING-FINDING" in md and "DISAGREE Tara wanted a rename" in md
+              and md.index("## Decided without you") < md.index("SIBLING-FINDING") < md.index("# The questions"), md)
+h.test_result("an expert question the synthesis neither asked nor settled is shown as unaccounted for",
+              "WORTH-ITEM" in md and "rachel-q2" in md and "does not say what was done with it" in md
+              and "rachel-q1)" not in md, md)
+questions.apply_reply(ctx, "beyond-b1: file_it")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+data = ctx.flow.data("plan")
+filed = (data.get("filed") or {}).get("b1") or {}
+issue_file = ctx.provider.data / "issues" / ("%s.md" % filed.get("issue"))
+rec = next((ctx.flow.path / "steps").glob("*-plan.md")).read_text()
+h.test_result("choosing file it makes the driver file the issue, and the draft plan is kept",
+              res.kind == "done" and isinstance(filed.get("issue"), int) and issue_file.exists()
+              and "TITLE-B1" in issue_file.read_text() and "BODY-B1" in issue_file.read_text()
+              and len(invocations("plan_synthesis")) == 1, repr((res, filed)))
+h.test_result("the record says what was found beyond the ticket and where it was filed",
+              ("filed as #%s" % filed.get("issue")) in rec and "WIDER-FINDING" in rec, rec[-1500:])
+n_issues = len(list((ctx.provider.data / "issues").glob("*.md")))
+plan._file_followup(ctx, data, "b1", data["beyond"]["b1"])
+h.test_result("a follow-up already filed is not filed a second time",
+              len(list((ctx.provider.data / "issues").glob("*.md"))) == n_issues)
+
+ctx = make_ctx()
+script([router()] + experts() + [synth_beyond()])
+plan.run(ctx)
+questions.apply_reply(ctx, "beyond-b1: fix")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+h.test_result("choosing fix here sends the answer back to the synthesis, and nothing is filed",
+              res.kind == "done" and len(syn) == 1 and "beyond-b1" in syn[0]["prompt"]
+              and not ctx.flow.data("plan").get("filed"), repr((res, len(syn))))
+
+# A finding the human answered is not asked again when the resumed synthesis re-lists it with the same id.
+def synth_relist():
+    out = synth_beyond()
+    lst = out["output"]["beyond_ticket"]
+    lst[0] = dict(lst[0], finding="WIDER-FINDING reworded on the re-list", reason="The human chose leave it")
+    lst.append({"id": "b2", "finding": "NEW-FINDING a second, different problem.", "where": "src/other.py",
+                "raised_by": ["Rachel"], "same_bug_sibling": False, "recommended": "leave_it", "reason": "REASON-B2",
+                "fix_cost": "COST-B2", "leave_risk": "RISK-B2"})
+    return out
+
+ctx = make_ctx()
+script([router()] + experts() + [synth_beyond()])
+plan.run(ctx)
+questions.apply_reply(ctx, "beyond-b1: leave")
+script([synth_relist(), AUDIT_PASS])
+res = plan.run(ctx)
+data = ctx.flow.data("plan")
+cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+h.test_result("a finding answered in round 1 and re-listed with the same id is not asked again; a new one is",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b2"]
+              and sorted(data["beyond"]) == ["b1", "b2", "s1"] and "b1-1" not in data["beyond"], repr((res, cards))[:600])
+h.test_result("the re-listed finding keeps its recorded answer and its original text",
+              data["beyond_out"]["b1"]["choice"] == "leave" and "reworded" not in data["beyond"]["b1"]["finding"],
+              repr(data.get("beyond_out")))
+
+ctx = make_ctx(trust="normal")
+script([router()] + experts() + [synth_asks_with_draft(q("d1", "detail", must_ask=True)), AUDIT_PASS])
+res = plan.run(ctx)
+h.test_result("a model cannot force a card with must_ask: the driver strips it and the detail is settled as before",
+              res.kind == "done", repr(res))
+
 # The three planning templates carry the driver tag and one byte-identical comments block (D15)
 _tmpl = [(ROOT / "prompts" / "flow3" / (n + ".md")).read_text()
-         for n in ("plan_expert", "plan_synthesis", "plan_auditor")]
+         for n in ("plan_expert", "plan_carl", "plan_synthesis", "plan_auditor")]
 h.test_result("planning templates all carry {{comments_tag}}",
               all("{{comments_tag}}" in x for x in _tmpl))
 _blocks = [x[x.index("The text above is the ticket"):
              x.index("recommended option, and name the comment by its number.")] for x in _tmpl]
+h.test_result("the principles seed carries the sibling rule and no longer the smallest-change rule",
+              "P-sibling-fix" in json.dumps(__import__("scripts.flow3.principles", fromlist=["x"]).SEED_THEMES, default=str)
+              and "P-smallest-change" not in json.dumps(__import__("scripts.flow3.principles", fromlist=["x"]).SEED_THEMES, default=str))
 h.test_result("planning templates share a byte-identical comments block (D15)",
               len(set(_blocks)) == 1)
+
+# A question "settled by a principle" must name a principle that is in the principles file (decision 67)
+def _settled_by(evidence):
+    return {"principle_ids": ["P-reuse"], "syn": {"plan": {"settled": [
+        {"question": "Add Z?", "chosen": "yes", "basis": "principle", "evidence": evidence}]}}}
+h.test_result("a question settled by a principle the file does not hold is shown to the human",
+              any("names no principle" in x for x in plan._worth_lines(_settled_by("P-made-up"))))
+h.test_result("a question settled by a real principle is not flagged",
+              not any("names no principle" in x for x in plan._worth_lines(_settled_by("per P-reuse"))))
+
+# ---- the selector's stakes: renamed from `impact`, an older saved record still renders ----------------
+_old = plan._seating_lines({"seating": {"impact": {"summary": "OLD-SUMMARY", "level": "high"}, "seats": []}})
+_new = plan._seating_lines({"seating": {"stakes": {"summary": "NEW-SUMMARY", "level": "low",
+                                                    "what_breaks": "BREAKS"}, "seats": []}})
+h.test_result("the seating record reads `stakes`", "Stakes (low): NEW-SUMMARY" in _new and "If it is wrong: BREAKS" in _new,
+              repr(_new))
+h.test_result("a flow saved before the rename (seating.impact) still shows its stakes",
+              "Stakes (high): OLD-SUMMARY" in _old, repr(_old))
+h.test_result("the selector schema asks for `stakes`, not `impact`",
+              "stakes" in schemas.PLAN_SELECTOR["required"] and "impact" not in schemas.PLAN_SELECTOR["properties"])
+
+# ---- the stance pass with Carl seated: one call per seat, Carl isolated, kill and resume (#684) ----------------
+def stance_entry(name, favs, **kw):
+    entry = {"role": "plan_stances", "label": "stances:" + name}
+    if "mode" in kw:
+        entry.update(kw)
+    else:
+        entry["output"] = {"stances": [{"question_id": qid, "favours": f, "why": "SWHY-%s-%s" % (qid, f), "criticisms": []}
+                                       for qid, f in favs.items()]}
+    return entry
+
+
+def stance_verdict(qid):
+    return {"role": "resolver", "label": qid, "output": {"results": [
+        {"question_id": qid, "outcome": "none", "principle_id": "", "option_id": "", "reason": "n/a"}]}}
+
+
+CARL_ADVICE = {"role": "plan_carl", "output": {"advice": ["ADVICE-CARL the others are too sure"]}}
+SEAT_NAMES = [NICK] + PICKED + [CARL]
+qs2 = [q("s1"), q("s2")]
+
+ctx = make_ctx(stances=True)
+script([router()] + experts() + [CARL_ADVICE, synth_asks(*qs2)]
+       + [stance_entry(n, {"s1": "a", "s2": "a"}) for n in SEAT_NAMES] + [stance_verdict("s1"), stance_verdict("s2")])
+res = plan.run(ctx)
+chosen = ctx.flow.data("plan")["chosen"]
+calls = invocations("plan_stances")
+h.test_result("stances with Carl seated: exactly one plan_stances call per seat, Carl's included",
+              CARL in chosen and len(calls) == len(chosen) == 5
+              and sorted(r["label"].split(":", 1)[1] for r in calls) == sorted(chosen), repr((chosen, [r["label"] for r in calls])))
+carl_p = [r["prompt"] for r in calls if r["label"] == "stances:" + CARL]
+other_p = [r["prompt"] for r in calls if r["label"] != "stances:" + CARL]
+h.test_result("stances with Carl seated: Carl's call is isolated, with every question and no other expert's advice",
+              len(carl_p) == 1 and "s1" in carl_p[0] and "s2" in carl_p[0]
+              and not any("ADVICE-" + n in carl_p[0] for n in PICKED + [NICK])
+              and not any("ADVICE-CARL" in p for p in other_p), "")
+views_final = ctx.flow.data("plan")["stances"]["final"]
+h.test_result("stances with Carl seated: each question has one view per seat and Carl's stance lands",
+              all(sorted(v["expert"] for v in views_final[qid]["views"]) == sorted(chosen) for qid in ("s1", "s2"))
+              and any(v["expert"] == CARL and v.get("favours") == "a" for v in views_final["s1"]["views"]),
+              repr(views_final.get("s1")))
+h.test_result("stances with Carl seated: a stance view of Carl's is marked as a stance, not a panel",
+              all(v.get("origin") == "stance" for v in views_final["s1"]["views"]))
+
+# kill after 2 of 5 stance calls returned, then resume: only the remaining calls are made
+ctx = make_ctx(stances=True)
+os.environ["FLOW3_LIMIT_CEILING_SECS"] = "0"
+try:
+    script([router()] + experts() + [CARL_ADVICE, synth_asks(*qs2)]
+           + [stance_entry(n, {"s1": "a", "s2": "a"}) for n in SEAT_NAMES[:2]]
+           + [stance_entry(n, {}, mode="limit", resets_at=4102444800) for n in SEAT_NAMES[2:]])
+    try:
+        plan.run(ctx)
+        killed = None
+    except FlowStop as exc:
+        killed = exc
+    first_calls = [r["label"] for r in invocations("plan_stances")]
+finally:
+    os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
+h.test_result("kill and resume: a resumable stop stops the stage after the first calls",
+              killed is not None and killed.resumable and len(first_calls) == 5, repr((killed, first_calls)))
+script([stance_entry(n, {"s1": "a", "s2": "a"}) for n in SEAT_NAMES[2:]] + [stance_verdict("s1"), stance_verdict("s2")])
+res = plan.run(ctx)
+second_calls = [r["label"] for r in invocations("plan_stances")]
+h.test_result("kill and resume: the resume calls only the experts that had not returned, so the total is one per seat",
+              res.kind == "needs_human" and sorted(second_calls) == sorted("stances:" + n for n in SEAT_NAMES[2:])
+              and len(first_calls) - len(SEAT_NAMES[2:]) + len(second_calls) == len(SEAT_NAMES), repr((res, second_calls)))
+h.test_result("kill and resume: every seat ends with a live view on both questions",
+              all(len([v for v in ctx.flow.data("plan")["stances"]["final"][qid]["views"] if v.get("stance") != "absent"]) == 5
+                  for qid in ("s1", "s2")))
+
+# a second run on the same saved state makes no stance call
+script([])
+res = plan.run(ctx)
+h.test_result("re-run: a second entry on the same questions makes 0 plan_stances calls", not invocations("plan_stances"), repr(res))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

@@ -99,6 +99,7 @@ to North Star Nick).
   extends ADR-0013 and supersedes ADR-0023 for the loop, state write protocol and resume cascade, keeping its relay, receipt, ledger
   and five-exception contracts; a closed verb set with a disk-only boundary, single-writer state under a non-blocking flock, and
   driver-side ship and merge checks; v2 flows under `flows-v2` and v1 never adopted; lands with the #477 Layer 0 under parent #456
+- [ADR-0027: Shared ticket registry](0027-shared-ticket-registry.md) — Status Proposed; one `tickets.json` per repo owned by `scripts/flow3/tickets.py`, written under flock with a bounded wait (`RegistryBusy` when it runs out); Tower writes only through it.
 
 ## Format
 

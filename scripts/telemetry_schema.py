@@ -16,7 +16,18 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Literal, NamedTuple, Optional, TypedDict, Union, get_args
+from typing import Dict, List, Literal, NamedTuple, Optional, TypedDict, Union, get_args
+
+
+class StageInfoEntry(TypedDict, total=False):
+    """One stage entry in the open_stages map: stage name and begin timestamp.
+
+    _monotonic_ns is recorded when the stage begins and breaks LIFO ties between
+    stages of one command that share a stage_began_at timestamp.
+    """
+    stage: Optional[str]
+    stage_began_at: Optional[str]
+    _monotonic_ns: Optional[int]
 
 
 class CommandStateEntry(TypedDict, total=False):
@@ -26,8 +37,14 @@ class CommandStateEntry(TypedDict, total=False):
     a mismatch guard can verify that the entry belongs to the current session before
     reading, clearing, or resolving it — mirrors AgentBeganAtEntry's session_id guard.
 
-    command and command_began_at are set by command-begin. stage_id, stage, and
-    stage_began_at are set by stage-begin and cleared by stage-end.
+    command and command_began_at are set by command-begin.
+
+    Open stages are stored in the open_stages map, keyed by stage_id (uuid4). Each entry
+    has { "stage": <name>, "stage_began_at": <timestamp> }.
+
+    Legacy single-field format: stage_id, stage, stage_began_at are kept for backward
+    compatibility but are deprecated; they are treated as one open-stages map entry when
+    present.
 
     _monotonic_ns is a strictly monotonic nanosecond timestamp used as a tiebreaker
     when command_began_at or stage_began_at timestamps are equal (ensuring stable
@@ -39,7 +56,22 @@ class CommandStateEntry(TypedDict, total=False):
     stage_id: Optional[str]
     stage: Optional[str]
     stage_began_at: Optional[str]
+    open_stages: Optional[Dict[str, "StageInfoEntry"]]
     _monotonic_ns: Optional[int]
+
+
+class StageMatch(NamedTuple):
+    """One open stage matched by name during stage-end resolution.
+
+    is_legacy is True when the match came from the legacy single-field format
+    (stage_id/stage/stage_began_at on the command entry) rather than open_stages.
+    """
+    command_id: str
+    entry: CommandStateEntry
+    stage_id: Optional[str]
+    began_at: Optional[str]
+    mono_ns: int
+    is_legacy: bool
 
 
 class SessionState(TypedDict, total=False):
@@ -290,7 +322,30 @@ def _sort_by_began_at_desc(entries: list, ts_key: str) -> list:
     Returns:
         A new sorted list, ordered descending by timestamp, with _monotonic_ns as tiebreaker.
     """
-    return sorted(entries, key=lambda x: (x[1].get(ts_key, ""), x[1].get("_monotonic_ns", 0)), reverse=True)
+    return sorted(entries, key=lambda x: (x[1].get(ts_key) or "", x[1].get("_monotonic_ns") or 0), reverse=True)
+
+
+def _mirror_latest_stage(entry: CommandStateEntry) -> None:
+    """Recompute the legacy single-field stage mirror from the entry's open_stages map.
+
+    The mirror (stage_id/stage/stage_began_at) tracks the latest-begun open stage
+    (LIFO by stage_began_at, then the stage's _monotonic_ns). When open_stages is
+    empty the mirror fields are set to None.
+    """
+    open_stages = entry.get("open_stages") or {}
+    if not open_stages:
+        entry["stage_id"] = None
+        entry["stage"] = None
+        entry["stage_began_at"] = None
+        return
+    latest_id, latest_info = sorted(
+        open_stages.items(),
+        key=lambda x: (x[1].get("stage_began_at") or "", x[1].get("_monotonic_ns") or 0),
+        reverse=True,
+    )[0]
+    entry["stage_id"] = latest_id
+    entry["stage"] = latest_info.get("stage")
+    entry["stage_began_at"] = latest_info.get("stage_began_at")
 
 
 def _evict_expired(entries: dict[str, CommandStateEntry], keep_id: Optional[str], now: datetime) -> None:
@@ -386,6 +441,7 @@ def build_event(
     effort=None,
     mode=None,
     reviewer_count=None,
+    swept=None,
 ) -> dict:
     """Build a well-formed telemetry event.
 
@@ -408,6 +464,11 @@ def build_event(
     mode, if provided, must be a string in RUN_MODES ({"local", "pr", "coworker"}).
 
     reviewer_count, if provided, must be a non-negative integer.
+
+    swept is Optional[Literal[True]] — either True or None, never False. It marks a
+    stage.end/command.end synthesized by the session-end sweep for an abandoned
+    (never explicitly ended) stage or command, so consumers can exclude it. It is
+    included in the output only if not None.
 
     resumed_from, if provided, must be a non-empty string (a command_id from a prior
     /implement-with-haiku run that was interrupted and is being resumed after /clear).
@@ -488,6 +549,10 @@ def build_event(
         event["mode"] = mode
     if reviewer_count is not None:
         event["reviewer_count"] = reviewer_count
+    if swept is not None:
+        if swept is not True:
+            raise ValueError("swept must be True or None, never False")
+        event["swept"] = swept
 
     return event
 
@@ -608,6 +673,13 @@ def validate_event(event: dict) -> list:
         reviewer_count = event.get("reviewer_count")
         if not isinstance(reviewer_count, int) or isinstance(reviewer_count, bool) or reviewer_count < 0:
             errors.append(f"reviewer_count must be a non-negative int, got {reviewer_count!r}")
+
+    # Check swept if present: only the literal True is allowed (absent means not swept)
+    if "swept" in event:
+        if event.get("swept") is not True:
+            errors.append(f"swept must be true when present, got {event.get('swept')!r}")
+        elif event.get("event_type") not in ("stage.end", "command.end"):
+            errors.append(f"swept is only valid on stage.end or command.end, got {event.get('event_type')}")
 
     return errors
 
@@ -866,7 +938,7 @@ def resolve_and_clear_command_state(path: Path, session_id: Optional[str], comma
 def resolve_and_set_stage_state(
     path: Path, session_id: Optional[str], command_id_arg: Optional[str], stage_id: str, stage_name: str, began_at: Optional[str] = None
 ) -> str:
-    """Atomically resolve command_id and write stage fields into the state entry.
+    """Atomically resolve command_id and add a stage to the open_stages map.
 
     Single critical section implementing the stage-begin resolution:
     - If --command-id is given and entry exists with matching session_id: use it.
@@ -874,8 +946,8 @@ def resolve_and_set_stage_state(
       - If exactly 1 open entry with matching session_id: use it (innermost/LIFO).
       - If 0 entries or all have wrong session_id: use "unknown" entry (or create it).
 
-    Sets stage_id/stage/stage_began_at on the resolved entry, preserving its
-    command/command_began_at unchanged.
+    Adds stage_id/stage/stage_began_at to the entry's open_stages map, keyed by stage_id.
+    Command fields (command/command_began_at) are preserved unchanged.
 
     began_at (an ISO timestamp) is stashed so a later stage-end can compute elapsed_seconds.
 
@@ -917,12 +989,22 @@ def resolve_and_set_stage_state(
 
         result["command_id"] = command_id
 
-        # Set stage fields on the resolved entry
+        # Add stage to the open_stages map on the resolved entry
         if command_id not in entries:
             entries[command_id] = {"session_id": session_id, "_monotonic_ns": time.monotonic_ns()}
-        entries[command_id]["stage_id"] = stage_id
-        entries[command_id]["stage"] = stage_name
-        entries[command_id]["stage_began_at"] = began_at
+
+        if not entries[command_id].get("open_stages"):
+            entries[command_id]["open_stages"] = {}
+
+        entries[command_id]["open_stages"][stage_id] = {
+            "stage": stage_name,
+            "stage_began_at": began_at,
+            "_monotonic_ns": time.monotonic_ns(),
+        }
+
+        # Dual-write invariant: every open stage lives in open_stages; the legacy
+        # single-field mirror only tracks the latest-begun one.
+        _mirror_latest_stage(entries[command_id])
 
         _evict_expired(entries, keep_id=command_id, now=datetime.now(timezone.utc))
         return {"commands": entries}
@@ -934,10 +1016,11 @@ def resolve_and_set_stage_state(
 def resolve_and_clear_stage_state(
     path: Path, session_id: Optional[str], command_id_arg: Optional[str], stage_id_arg: Optional[str], stage_name: str
 ) -> StageEndResolution:
-    """Atomically resolve command_id/stage_id/state_mismatch and clear stage fields.
+    """Atomically resolve command_id/stage_id/state_mismatch and clear a stage.
 
     Single critical section implementing the stage-end resolution:
     - If --stage-id is given: scan all entries for that stage_id (uuid4, globally unique).
+      Checks both open_stages map and legacy single-field format.
     - If no --stage-id: prefer entries with an open stage whose name matches, so
       sibling open stages with distinct names never collide:
       - Exactly 1 open stage matching the name: use it, state_mismatch = None.
@@ -947,9 +1030,9 @@ def resolve_and_clear_stage_state(
         open stage for this session_id (per the issue's Step 3 truth table; no
         ambient fallback).
 
-    CAS-clears: removes stage_id/stage/stage_began_at ONLY if the entry's own
-    stage_id matches the resolved stage_id. Command fields (command/command_began_at)
-    are never touched — the command lifecycle survives a stage end.
+    Clears: removes the stage from open_stages map (by stage_id key), or clears
+    legacy single-field format if that's where it was stored. Command fields
+    (command/command_began_at) are never touched — the command lifecycle survives a stage end.
 
     The entry's session_id must match the given session_id — a mismatch guard.
 
@@ -967,62 +1050,123 @@ def resolve_and_clear_stage_state(
         state_mismatch = None
         resolved_entry = None
         resolved_cid = None
+        is_legacy_format = False  # Track if resolved from legacy single-field format
 
         if stage_id_arg:
-            # Explicit --stage-id: scan all entries for matching stage_id (uuid4, globally unique)
+            # Explicit --stage-id: scan all entries for matching stage_id
+            # First check open_stages maps
             for cid, entry in entries.items():
-                if entry.get("stage_id") == stage_id_arg and entry.get("session_id") == session_id:
-                    stage_id = stage_id_arg
-                    command_id = cid
-                    resolved_entry = entry
-                    resolved_cid = cid
-                    break
-            else:
-                # Not found: use explicit stage_id_arg, and command_id_arg if given, else UNKNOWN
-                # resolved_cid remains None here; safe because resolved_entry is also None,
-                # so the CAS check below will refuse any eviction (no entry to protect anyway).
+                if entry.get("session_id") == session_id:
+                    open_stages = entry.get("open_stages") or {}
+                    if stage_id_arg in open_stages:
+                        stage_id = stage_id_arg
+                        command_id = cid
+                        resolved_entry = entry
+                        resolved_cid = cid
+                        is_legacy_format = False
+                        break
+
+            # If not found in open_stages maps, check legacy single-field format
+            # For legacy format, allow matching even if session_id doesn't match, since old format
+            # didn't always set session_id on every entry.
+            if resolved_cid is None:
+                for cid, entry in entries.items():
+                    if entry.get("stage_id") == stage_id_arg:
+                        # For legacy format, check session_id only if it's set in the entry
+                        if entry.get("session_id") and entry.get("session_id") != session_id:
+                            # Session mismatch guard: skip this entry
+                            continue
+                        stage_id = stage_id_arg
+                        command_id = cid
+                        resolved_entry = entry
+                        resolved_cid = cid
+                        is_legacy_format = True
+                        break
+
+            # Still not found
+            if resolved_cid is None:
                 stage_id = stage_id_arg
                 command_id = command_id_arg or UNKNOWN
         else:
-            # No --stage-id: prefer an exact stage-name match among entries with an
-            # open stage first (so sibling open stages with distinct names never
-            # collide); preserve today's documented behavior by resolving to UNKNOWN
-            # when no name matches are found, even if entries with open stages exist
-            # for this session (per the issue's Step 3 truth table).
-            name_matches = [
-                (cid, entry) for cid, entry in entries.items()
-                if entry.get("stage") == stage_name and entry.get("stage_id") and entry.get("session_id") == session_id
-            ]
+            # No --stage-id: search for name match from open_stages and legacy format
+            # Collect all name matches with their info
+            # Dual-write invariant: every open stage is in its entry's open_stages map;
+            # the legacy single fields only mirror the latest-begun one. A legacy-only
+            # entry (no open_stages) is still accepted as a match.
+            name_matches: List[StageMatch] = []
+
+            # First collect from open_stages maps
+            for cid, entry in entries.items():
+                if entry.get("session_id") == session_id:
+                    open_stages = entry.get("open_stages") or {}
+                    for map_stage_id, stage_info in open_stages.items():
+                        if stage_info.get("stage") == stage_name:
+                            name_matches.append(StageMatch(
+                                cid, entry, map_stage_id,
+                                stage_info.get("stage_began_at"),
+                                stage_info.get("_monotonic_ns") or 0,
+                                False,
+                            ))
+
+            # Then collect from legacy single-field format, skipping entries whose
+            # open_stages map is non-empty (their stage is already matched above)
+            for cid, entry in entries.items():
+                if entry.get("open_stages"):
+                    continue
+                if entry.get("stage") == stage_name and entry.get("stage_id") and entry.get("session_id") == session_id:
+                    name_matches.append(StageMatch(
+                        cid, entry, None,
+                        entry.get("stage_began_at"),
+                        entry.get("_monotonic_ns") or 0,
+                        True,
+                    ))
 
             if not name_matches:
                 # No name match: resolve to UNKNOWN, leave entries untouched
                 stage_id = UNKNOWN
                 command_id = UNKNOWN
                 state_mismatch = None
-            elif len(name_matches) == 1:
-                command_id, resolved_entry = name_matches[0]
-                resolved_cid = command_id
-                stage_id = resolved_entry.get("stage_id", UNKNOWN)
-                state_mismatch = None
             else:
-                # 2+ matches: LIFO by stage_began_at, with monotonic tiebreaker
-                name_matches = _sort_by_began_at_desc(name_matches, "stage_began_at")
-                command_id, resolved_entry = name_matches[0]
+                # 1 match: use it. 2+ matches: LIFO by stage_began_at, with monotonic tiebreaker.
+                if len(name_matches) > 1:
+                    name_matches.sort(key=lambda x: (x.began_at or "", x.mono_ns), reverse=True)
+                match = name_matches[0]
+                command_id = match.command_id
+                resolved_entry = match.entry
                 resolved_cid = command_id
-                stage_id = resolved_entry.get("stage_id", UNKNOWN)
+                stage_id = match.stage_id if match.stage_id else resolved_entry.get("stage_id", UNKNOWN)
+                is_legacy_format = match.is_legacy
                 state_mismatch = None
 
         result["command_id"] = command_id
         result["stage_id"] = stage_id
         result["state_mismatch"] = state_mismatch
 
-        # CAS-clear: only remove stage fields if entry exists and stage_id matches
-        if resolved_entry and resolved_cid and resolved_cid in entries and entries[resolved_cid].get("stage_id") == stage_id:
-            result["cleared"] = True
-            result["began_at"] = resolved_entry.get("stage_began_at")
-            entries[resolved_cid]["stage_id"] = None
-            entries[resolved_cid]["stage"] = None
-            entries[resolved_cid]["stage_began_at"] = None
+        # CAS-clear: remove from map or clear legacy fields only if stage_id matches
+        if resolved_entry and resolved_cid and resolved_cid in entries:
+            if is_legacy_format:
+                # Clear legacy single-field format
+                if entries[resolved_cid].get("stage_id") == stage_id:
+                    result["cleared"] = True
+                    result["began_at"] = entries[resolved_cid].get("stage_began_at")
+                    entries[resolved_cid]["stage_id"] = None
+                    entries[resolved_cid]["stage"] = None
+                    entries[resolved_cid]["stage_began_at"] = None
+                else:
+                    result["cleared"] = False
+                    result["began_at"] = None
+            else:
+                # Remove from open_stages map
+                open_stages = entries[resolved_cid].get("open_stages") or {}
+                if stage_id in open_stages:
+                    result["cleared"] = True
+                    result["began_at"] = open_stages[stage_id].get("stage_began_at")
+                    del open_stages[stage_id]
+                    # Re-mirror the legacy fields to the new latest-begun stage (or clear them)
+                    _mirror_latest_stage(entries[resolved_cid])
+                else:
+                    result["cleared"] = False
+                    result["began_at"] = None
         else:
             result["cleared"] = False
             result["began_at"] = None
@@ -1216,15 +1360,28 @@ def sweep_open_command_state(path: Path, session_meta_path: Path, session_id: st
                 if entries[cid].get("session_id") == session_id
             ]
             # Sort by command_began_at, reverse (innermost = latest = last in iteration)
-            matching_cids.sort(key=lambda cid: entries[cid].get("command_began_at", ""), reverse=True)
+            matching_cids.sort(key=lambda cid: entries[cid].get("command_began_at") or "", reverse=True)
 
             now = datetime.now(timezone.utc).isoformat()
 
             for cid in matching_cids:
                 entry = entries[cid]
 
-                # Emit stage.end if stage is open
-                if entry.get("stage_id") and entry.get("stage"):
+                # Emit stage.end for stages in open_stages map
+                open_stages = entry.get("open_stages") or {}
+                for map_stage_id, stage_info in open_stages.items():
+                    stage_elapsed = _compute_elapsed_for_sweep(stage_info.get("stage_began_at"), now)
+                    events_to_emit.append({
+                        "event_type": "stage.end",
+                        "command_id": cid,
+                        "stage_id": map_stage_id,
+                        "stage": stage_info.get("stage"),
+                        "elapsed_seconds": stage_elapsed,
+                    })
+
+                # Emit stage.end if legacy single-field stage is open (and not already emitted above)
+                # Legacy format stages would only exist if no open_stages map exists
+                if not open_stages and entry.get("stage_id") and entry.get("stage"):
                     stage_elapsed = _compute_elapsed_for_sweep(entry.get("stage_began_at"), now)
                     events_to_emit.append({
                         "event_type": "stage.end",

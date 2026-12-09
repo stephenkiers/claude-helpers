@@ -157,4 +157,5 @@ h.test_result("cli status/stop-screen/why", cli.main(["status", "--repo", "proj"
 rc = cli.main(["resume", "proj", "10"], stages=make_stages({}), build_ctx=ctx)
 h.test_result("cli resume completes", rc == 0 and record.read_stop(FlowDir.find("proj", 10)) is None)  # type: ignore[arg-type]
 repoconfig.doctor_passed = _REAL_DOCTOR_PASSED
+
 h.summarize_and_exit()

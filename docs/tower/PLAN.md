@@ -44,7 +44,7 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
    ^                  │                          │ consumed by
    └── snapshot <─────┘                  per-repo orchestrator ──CLI──> flow3 (run, resume, reply, merge)
                       reads                      │ writes
-                 flow3 state (read-only)   <repo>/tickets.json, events.jsonl, receipts/
+                 flow3 state (read-only, except tickets.json)   <repo>/events.jsonl, receipts/, $FLOW3_HOME/<repo>/tickets.json (via scripts.flow3.tickets)
 ```
 
 | Part | Module | Job |
@@ -90,13 +90,15 @@ tickets.json                    written by flow3 (FlowDir.create) and by Tower o
 tickets.lock                    write lock for the registry
 ```
 
-Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the ticket registry, which Tower writes only through `scripts.flow3.tickets`. Everything else there changes only through flow3 commands.
+Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the ticket registry, which Tower writes only through `scripts.flow3.tickets`. The exception is recorded in [ADR-0027](../adr/0027-shared-ticket-registry.md). Everything else there changes only through flow3 commands.
 
 ## Ticket registry structure
 
 Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow3` or `backfill`; a missing value means `tower`). The grace check, backoff, requeue, `unseen` count and `next_to_launch` apply to Tower-sourced rows only. The `state` field is authoritative only for `tower` queue handling; every other reader takes status from the flow dir. The `depends_on` field is stored but fleet ordering from it is deferred to #637. At a live (`--live`) orchestrator start, a one-time backfill imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` and auto-discovers any flow directories not yet recorded; a dry-run start skips it. A legacy row that collides with a flow3 or backfill row is merged (Tower's priority, epic and `depends_on` are copied and the row becomes a Tower row, keeping its state); a malformed legacy row is skipped and reported by its position; an unreadable flow directory is reported and the rest are still backfilled. The legacy file is renamed to the first free `tickets.json.migrated[.N]` name, and is left alone when it is the live registry itself.
 
 Tower `add` on a row flow3 started is decided by the flow directory: a live flow is adopted, a done flow is refused, and no flow directory (an abandoned start) means the row is replaced by a fresh Tower queued row. Rows are never pruned; once a repo passes about 1,000 rows, old done and removed rows should be compacted.
+
+If flow3 could not write a registry row when a flow was created (the registry lock was busy or the write failed; flow creation only warns), the flow is missing from the registry until the running orchestrator's periodic backfill records it, within about one minute (every 12 ticks at a 5 s poll, live mode only). Until then the flow gets normal priority and does not appear in registry-based views. Its status still comes from its flow directory `state.json`.
 
 ## Rules that hold everywhere
 
@@ -145,16 +147,27 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 ## The app
 
 - **Needs you** (default). Every waiting ticket is one collapsible row; the top row starts expanded. Enrichment
-  (similar decisions, merge-gate head) is capped at the first 3 entries; later entries carry `enriched: false` and
+  (similar decisions) is capped at the first 3 entries; later entries carry `enriched: false` and
   the UI says "Similar past decisions load for the 3 highest-priority tickets." The list order is sticky with a
-  "Re-sort (N changed)" button. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
+  "Re-sort (N changed)" button.
+
+  **Merge-gate head.** Every merge-gate entry has a `head` key: flow3's `ship.head`, or null when none is recorded. When set, the row shows its short sha. Merge sends it with the flow name,
+  and the orchestrator refuses with "decide again" if the branch moved since the decision. A refusal means look
+  again and decide again. If the refusal keeps repeating because the branch no longer matches the shipped commit
+  (for example after a commit added by hand at the gate), deciding again cannot help, because `ship.head` changes
+  only when the ship stage runs; the way forward is Send back, which re-ships and records a new head. Rows without
+  a head merge unchecked, with a visible note. The check proves the branch had not moved before the decision was
+  handled, not that the merged commit equals it, since the merge stage may still merge base into the branch before
+  merging. Send back and Stop are not blocked by a moved branch. The `/api/flow` drawer still reads the live head
+  and logs a warning when it cannot. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
   then option mini-cards (label, Recommended badge, consequence, option impact, affects chips, supporters ✓, opposers ✗,
   others line, Select this option), then similar decisions. Card order: context, "Why it matters" impact line (impact,
   else risk, else outcome), "Hard to undo" when reversible is false, the decision, the option mini-cards, similar decisions.
   One dictation box per ticket sends free text for that ticket only. After a reply the receipt shows how each card was taken.
-  Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more.
+  Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more. A search box
+  finds tickets by number, text or state.
 - **Board.** Columns are stages. A card shows the issue, title, priority, time in state and a stale mark.
-  Click to set priority. Filter by repo, epic and priority. Order by priority or by arrival.
+  Click to set priority. Filter by repo, epic, priority and search. Order by priority or by arrival.
 - **Precedents.** One repo at a time: every decision with its question, answer, kind, themes and date. A
   decision can be retired from suggestion.
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).

@@ -25,6 +25,7 @@ For each question set:
 
 - `recommended`: one option id.
 - `outcome`: a line or two on what the human gets under the recommended option.
+- `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does (why it matters); do not restate the question. Rewrite it if the rebuttal round changed what is at stake.
 - `recommendation_reason`, with:
   - `why_this`: why the recommended option, in a few plain sentences.
   - `relied_on`: the arguments or criticisms that decided it. Each entry is `{expert, part, option}`,
@@ -37,8 +38,9 @@ For each question set:
 Set `open_point` when the experts still differ on something after the round. Leave it empty when they
 agree.
 
-Agreement among the experts does not settle a question. Each question still goes to the human, so do
-not present the recommendation as decided.
+Agreement among the experts settles nothing by itself. The driver decides, by a fixed rule and only
+when the repo opts in, whether a unanimous panel answers a question. Every view you give must be your
+own, independent reasoning—not the result of trying to agree with others.
 
 Keep each question's `expert_views` exactly as given. The driver overwrites them, so do not rewrite,
 merge or shorten them.

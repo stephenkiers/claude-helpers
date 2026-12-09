@@ -53,6 +53,8 @@ If your advice follows a comment, name the comment by its number.
 
 {{file_map}}
 
+{{extra}}
+
 ## What to return
 
 - `advice`: concrete advice for the plan from your lens, each item one or two sentences that name
@@ -62,6 +64,12 @@ If your advice follows a comment, name the comment by its number.
   question could be answered by reading code, docs or running a command, read it yourself instead,
   or, if you cannot, mark it `kind: "fact"`. Each question needs the fields described in the
   question format below. Return an empty list when you have none.
+- `beyond_ticket`: anything you found that the ticket does not ask for, each with `finding` (one or
+  two plain sentences), `where` (the file, module or behaviour), `same_bug_sibling` (true when it is
+  the ticket's own bug in a sibling place) and `why` it matters. Report everything you find. You
+  never decide scope yourself: do not leave a finding out because it looks out of scope, and do not
+  fold it into your advice as if it were part of the ticket. The same bug in a sibling is fixed in
+  the same change; anything wider is put to the human.
 
 ### Question format
 
@@ -73,11 +81,12 @@ behaviour, risk, detail or fact), `reversible` (can it be undone later), and, wh
 `expert_views` (who favours what and why, with yourself as one entry) and `themes` (short tags).
 For `risk`, also say in `risk` what would no longer be protected or proven.
 
-Two optional fields make the card useful to the human:
+Three optional fields make the card useful to the human:
 
 - In your own `expert_views` entry, add `criticisms`: a list of `{option, problem}` for each option you
   reject, where `problem` says what goes wrong under that option. Give one for every rejected option you
   can name a problem for.
 - On each question, add `outcome`: a line or two on what the human gets under the recommended option.
+- On each question, add `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does (why it matters); do not restate the question.
 
-Both may be left out.
+All three may be left out, but a card without `impact` is harder for the human to answer.

@@ -86,6 +86,10 @@ no second launch is queued. If the flow is done, the add is refused (`issue N is
 there is no flow directory (the run was abandoned), the row is replaced with a fresh Tower queued row.
 Adding an issue Tower already recorded is refused.
 
+If a flow could not be recorded in the registry when it was created, it is missing from the registry
+until the running orchestrator's periodic backfill records it, within about one minute (live mode only).
+Until then it gets normal priority and does not appear in registry-based views.
+
 A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
 `launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
 three failed attempts it stays `launch_failed` until a `requeue` command (`POST /api/command` with
@@ -137,6 +141,21 @@ to that repo's card. Hide is the only way to remove a repo for now.
 
 ## The tabs
 
+- **Stop recovery buttons.** A stopped ticket's stop shows the blocked need, the blocked spec files, the
+  worktree and the check log (opened on demand). On an `other_file` stop, the buttons are:
+  **I fixed it, resume** (replaces plain Resume whenever the stop is blocked; refused with the reason
+  when nothing changed in the worktree), and **Release spec files and resume** (shown only when the stop
+  is `other_file` and names at least one spec file; it releases exactly those files for one attempt, and
+  flow3 refuses any `protected_paths` file). Plain **Resume** remains on stops without a block.
+  The release button stays visible in that case too. If flow3 refuses the release (the files were already
+  released for this stop and the tree is unchanged, or a file is protected), the refusal is shown in the
+  Tower receipt; the server decides, not the button.
+  A worktree with uncommitted changes is refused by a plain resume until the changes are committed:
+  the stop shows **Commit and resume** (flow3 `resume --commit`). When the stop also qualifies for release,
+  the same prompt offers **Commit, release and resume**, which commits the changes and releases the named
+  spec files for one attempt; the button text names those files. A release ends at the next dirty stop, so
+  it must be asked for again there. Protected files in the dirty list are marked "(protected)"; they are
+  shown, never blocked.
 - **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
@@ -145,11 +164,22 @@ to that repo's card. Hide is the only way to remove a repo for now.
   merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
   writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
   when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
-  the top hide a repo's items, except urgent ones.
+  the top hide a repo's items, except urgent ones and stops; stops from hidden repos show and count in
+  the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
-  Pause a repo from its chip: that stops new launches but leaves running flows alone.
+  Pause a repo from its chip: that stops new launches but leaves running flows alone. Search a ticket by number or text; old done tickets appear while searching.
+
+**Search syntax (Needs you and Board):**
+- `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
+- `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
+  Needs you `status:` values are `waiting_human` (questions), `merge_gate`, and `stopped` (stops). Board has no `kind` field.
+- Other words match title, stage, priority, repo and epic; Needs you also searches kind, status, and reason.
+  Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
+- Every word must match (AND). A space works for `_`.
+- Search never shows a hidden repo, except that on Needs you urgent entries and stops from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
+- Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
   state, total time, cost), a per-stage strip with duration, cost and review rounds, the journal
@@ -170,15 +200,52 @@ to that repo's card. Hide is the only way to remove a repo for now.
   which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
   when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
   The answer is cached for about 2 seconds, is separate from `/api/snapshot`, and never includes a
-  pid. Tower writes nothing to the queue; `status` itself removes tickets of dead processes, which is
+  pid. The server never writes ticket files itself; `status` removes tickets of dead processes, which is
   the queue's own housekeeping. Hiding a repo chip hides its checks too; a check with no matching
   flow is hidden when its `<owner>.<name>` key ends in a hidden repo's name.
+  **Moving a waiting check.** A waiting row from a repo Tower has a checkout for shows Move to front, Up
+  and Down. A move is a `check_move` command in Tower's command log (`POST /api/check-queue/move`); the
+  repo's orchestrator runs it by calling `check_queue.move`, which does the whole edit under the queue lock:
+  it checks the ticket still exists with the same enqueue time, is not running, and is not an old-format
+  ticket, then writes only the ticket's `band` and `order` fields (never `priority`, which is shown as
+  `gate`). A check moved past a merge-gate check takes that gate band, so the page asks first, and also warns
+  when the check has waited, or its typical run time is long enough, that moving it behind others could
+  run into the wait ceiling. A moved check shows a `moved` badge. The same edit is available from the
+  terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
+  A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
+  is refused with a plain reason; nothing is ever removed.
+  **Concurrency limit.** The lineup header shows each repo's limit and where it came from. When the limit
+  comes from the per-repo file or the default, you can set it to 0 to 8 (`POST /api/check-queue/limit`, a
+  `check_limit` command that calls `check_queue.write_repo_limit`). It is read-only, with the reason, when
+  `CLAUDE_CHECK_MAX_CONCURRENT` or `flow.yaml` decides it, or when the repo has no `origin` remote. Saving 0
+  warns first that checks then bypass the queue. A new limit applies to checks queued after the change,
+  not to checks already waiting.
 - **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
   rate per kind of question.
 - **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Each visit
   measures again (with `du`), and the last result is kept in `disk-cache.json`.
 
 The page can notify you when a new item needs you, if the browser allows notifications.
+
+## Merge gates
+
+A merge-gate row shows the short sha it will merge (the first 7 characters of the recorded head). Merge
+checks that the branch has not moved since you looked. The check covers moves made before the decision is
+handled; the merge stage may still merge base into the branch before merging, so the merged commit is not
+guaranteed to equal the sha on the card.
+
+- **A refusal says "decide again".** Tower refused the merge, and the row shows the command error, for example
+  "#N's branch moved to X since the decision (was Y); decide again". The same "decide again" ending is also
+  used when the flow was replaced or has left the merge gate. The card keeps showing the recorded short sha.
+  Look again and decide again.
+- **If it keeps repeating**, the branch no longer matches the shipped commit, for example after a commit you
+  added by hand at the gate. Deciding again will not help, because the recorded head changes only when flow3
+  ships. Use **Send back** with notes instead: it re-runs the flow, re-ships and records a new head.
+- **The card warning** "The branch changed since you looked. Review it again." appears only when the recorded
+  head or flow changes while **Confirm merge** is open. In that case nothing is sent. It does not appear after a
+  refusal.
+- **A row with no recorded head** shows "Not checked: no recorded head" and merges unchecked.
+- **Send back and Stop are not blocked by a moved branch.** They work whatever the branch has done.
 
 ## Develop the web app against the Python server
 
@@ -200,6 +267,37 @@ tests, build), and skips with a message when `tower-web/node_modules` is absent.
 runs the Python side and also runs `web-check` when `tower-web/` differs from the merge base with
 `origin/main`. `just check` (the full gate) does not run the web check.
 
+## Timings
+
+Each orchestrator times its ticks and the reads inside them, and the server times each snapshot
+build. Records go to `$TOWER_HOME/<repo>/timings.jsonl`, one JSON line each, with `kind` `tick` or
+`snapshot`, the repo, the duration in milliseconds and the flow count. Tick records also carry
+`read_ms`, the total time spent reading flows in one tick (the tick reads twice, so this is both reads
+summed).
+
+**Footer.** The page footer shows `Snapshot: {n} ms` for the last snapshot build (or `Snapshot: not
+yet measured`), and for each repo `{repo}: tick {n} ms, reads {n} ms`, with `not yet measured` for
+any value not yet recorded.
+
+**Slow-read notice.** A repo's reads are slow when the time spent reading flows in one tick (both
+reads, summed) exceeds 10% of `--poll-secs` (default 5, so 500 ms). A slow repo shows a status notice:
+`Reading flows for {repo} took {read_ms} ms (limit {threshold_ms} ms, 10% of the {poll_secs} s poll).
+Run `tower timings` to see recent reads.` The comparison is strict: a read exactly at the limit is not
+slow. The notice only shows while the repo's orchestrator is running; a stopped orchestrator's last
+read time stays in `orchestrator.json` and in the footer but is not flagged.
+
+**`tower timings`.** Prints the last 100 records per repo and kind, and exits 0:
+
+```sh
+python3 -m scripts.tower timings
+```
+
+The first line says `recent = last 100 records per repo and kind`. Then one row per repo and kind
+with the columns `repo`, `kind`, `n` (records in the window), `median_ms` and `max_ms`. The `kind`
+column is `tick`, `read` or `snapshot`. `read` is not a stored kind: its rows are the `read_ms` values of
+tick records. When nothing has been recorded yet, it prints `no timings
+recorded yet` instead of rows.
+
 ## Where things live
 
 | Path | What |
@@ -213,4 +311,5 @@ runs the Python side and also runs `web-check` when `tower-web/` differs from th
 | `$TOWER_HOME/<repo>/receipts/` | what each reply, answer, resume and merge did |
 | `$TOWER_HOME/<repo>/control.json` | paused flag and repo root |
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
-| `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error |
+| `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
+| `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |

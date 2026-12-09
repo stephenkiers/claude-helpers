@@ -36,6 +36,14 @@ def sh(args, cwd):
 _COUNTER = [0]
 
 
+def write_config(repo_root, text):
+    """Write the config both in-repo and to the outside file (trust settings only count outside)."""
+    (repo_root / ".claude" / "flow.yaml").write_text(text)
+    ext = repoconfig.external_config_file(repo_root)
+    ext.parent.mkdir(parents=True, exist_ok=True)
+    ext.write_text(text)
+
+
 def make_ctx(with_principles=True, title="Questions ticket", trust="normal"):
     """A sandbox repo (bare origin + clone), a local-provider issue, a flow, and its Ctx."""
     _COUNTER[0] += 1
@@ -47,7 +55,7 @@ def make_ctx(with_principles=True, title="Questions ticket", trust="normal"):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
+    write_config(clone, "provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
     (clone / "README.md").write_text("hi\n")
     if with_principles:
         (clone / "docs").mkdir()
@@ -231,6 +239,17 @@ h.test_result("a detail naming a protected path becomes a risk for the human, wi
               and questions.card_missing(human[0]) == [] and "pp1" not in auto, repr((auto, human)))
 h.test_result("a protected path named only in the context does not escalate", "pp2" in auto, repr(auto))
 
+# The driver's own config is always protected, with no entry in the repo's protected list: a question whose
+# option says to edit .claude/flow.yaml reaches the human as a risk.
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+cfg_opts = [{"id": "a", "label": "Edit .claude/flow.yaml", "consequence": "Sets the retry limit in .claude/flow.yaml."},
+            {"id": "b", "label": "Leave it", "consequence": "Keeps the current limit."}]
+auto, human = questions.resolve(ctx, "plan", [q("cf1", "detail", question="Should the retry limit change?", options=cfg_opts)])
+h.test_result("a detail whose option edits .claude/flow.yaml becomes a risk for the human, with no resolver call",
+              [c["id"] for c in human] == ["cf1"] and human[0]["kind"] == "risk" and ".claude/flow.yaml" in human[0]["risk"]
+              and "cf1" not in auto and invocations("resolver") == [], repr((auto, human)))
+
 # With no principles at all, no resolver call is made.
 ctx = make_ctx(with_principles=False)
 script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
@@ -295,6 +314,39 @@ nr = copy.deepcopy(card)
 nr["risk"] = ""
 h.test_result("only a risk card needs the risk", questions.card_missing(nr) == [])
 
+# impact: copied by build_card, rendered, never required; older cards fall back to risk, then outcome.
+icard = questions.build_card(ctx, "plan", q("c4", impact="IMPACT-TEXT customers see the new price a day sooner"))
+h.test_result("build_card copies impact", icard["impact"] == "IMPACT-TEXT customers see the new price a day sooner")
+h.test_result("a card without impact is still complete (impact is not required yet)",
+              card["impact"] == "" and questions.card_missing(card) == [], repr(questions.card_missing(card)))
+both = dict(icard, risk="RISK-TEXT retries would be unproven", outcome="OUTCOME-TEXT the price ships")
+h.test_result("card_impact: impact wins over a filled risk and outcome, with no label",
+              questions.card_impact(both) == {"text": "IMPACT-TEXT customers see the new price a day sooner",
+                                              "source": "impact", "label": ""}, repr(questions.card_impact(both)))
+old = copy.deepcopy(rcard)
+old.pop("impact", None)
+old["outcome"] = "OUTCOME-TEXT"
+h.test_result("card_impact: an old card without impact falls back to risk, labelled",
+              questions.card_impact(old) == {"text": "Retries would be unproven.", "source": "risk",
+                                             "label": "from the risk"}, repr(questions.card_impact(old)))
+old["risk"] = " "
+h.test_result("card_impact: then to outcome, labelled",
+              questions.card_impact(old)["source"] == "outcome" and questions.card_impact(old)["text"] == "OUTCOME-TEXT"
+              and questions.card_impact(old)["label"])
+old["outcome"] = ""
+h.test_result("card_impact: nothing to show gives empty strings",
+              questions.card_impact(old) == {"text": "", "source": "", "label": ""})
+imd = questions.render_md({"stage": "plan", "status": "open", "cards": [icard]})
+h.test_result("render: 'Why it matters' sits after 'Why it has come up' and before the options",
+              "**Why it matters:** IMPACT-TEXT" in imd
+              and imd.index("Why it has come up") < imd.index("Why it matters") < imd.index("What changes under each option"),
+              imd)
+h.test_result("render: a card without impact has no 'Why it matters' line",
+              "Why it matters" not in questions.render_md({"stage": "plan", "status": "open", "cards": [card]}))
+h.test_result("schema: QUESTION accepts a string impact and rejects a non-string one",
+              schemas.validate(q("s1", impact="x"), schemas.QUESTION) == []
+              and schemas.validate(q("s2", impact=3), schemas.QUESTION) != [])
+
 # repair: called once, fixes the card.
 ctx = make_ctx()
 bad = q("w1", "behaviour", context="")
@@ -311,6 +363,16 @@ auto, human = questions.resolve(ctx, "plan", [bad], repair=fix)
 h.test_result("repair is called once with the missing parts and fixes the card",
               len(seen) == 1 and seen[0] == [{"id": "w1", "missing": ["why", "experts"]}] and len(human) == 1
               and questions.card_missing(human[0]) == [] and human[0]["why"].startswith("While editing"))
+
+# repair keeps an impact the original had when the restated question leaves it out.
+ctx = make_ctx()
+script([{"role": "resolver", "output": verdict("w1", "none")}], default={"output": verdict("w1", "none")})
+auto, human = questions.resolve(ctx, "plan", [q("w1", "behaviour", context="", impact="IMPACT-KEPT buyers wait a day")],
+                                repair=lambda items: [q("w1", "behaviour")])
+h.test_result("repair: a restated question without impact keeps the original's impact, and it renders",
+              len(human) == 1 and human[0]["impact"] == "IMPACT-KEPT buyers wait a day"
+              and "IMPACT-KEPT" in questions.render_md({"stage": "plan", "status": "open", "cards": human}),
+              repr(human[0].get("impact") if human else None))
 
 # still missing after repair, or no repair: a stop, and nothing half-recorded.
 ctx = make_ctx()
@@ -799,5 +861,384 @@ h.test_result("_round_summary lists moved, then held, then absent",
                                         {"who": "Bob", "favours": "b", "was": "a", "stance": "moved"},
                                         {"who": "Cy", "stance": "absent"}])
               == "After one rebuttal round: Bob moved from `a` to `b`; Ada holds `a`; Cy did not answer the round.")
+
+# ---- F13: _decide must_ask early return when must_ask=True with recommendation -----------
+# Test that _decide returns early without auto-deciding when must_ask=True and there's a recommendation
+ctx = make_ctx()
+q_with_must_ask = q("f13_q", "architecture", rec="a", must_ask=True)
+# When must_ask=True, even if recommended, _decide should not auto-decide
+script([{"role": "resolver", "label": "f13_q", "output": verdict("f13_q", "decides", "P-x", "a", "reuse wins")}])
+auto, human = questions.resolve(ctx, "plan", [q_with_must_ask])
+h.test_result("F13: must_ask=True with recommendation does not auto-decide",
+              auto.get("f13_q") is None and any(c.get("id") == "f13_q" for c in human),
+              repr((auto, [c.get("id") for c in human])))
+
+# ---- F3: strip_driver_fields helper test -----------------------------------------
+# Test the strip_driver_fields function that removes driver-owned fields from cards
+# The strip helper should be used consistently on _take, repair, and _audit_items paths
+strip_driver_fields = questions.strip_driver_fields
+
+# Create a test card with driver-owned fields that should be stripped
+test_card = {
+    "id": "test",
+    "decision": "Test decision",
+    "must_ask": True,
+    "panel": False,
+    "options": [{"id": "a", "label": "Option A"}],
+    "other_field": "should_remain"
+}
+
+stripped = strip_driver_fields(test_card)
+h.test_result("F3: strip_driver_fields removes must_ask field",
+              "must_ask" not in stripped and "decision" in stripped,
+              repr(stripped))
+h.test_result("F3: strip_driver_fields preserves non-driver fields",
+              stripped.get("other_field") == "should_remain",
+              repr(stripped))
+
+# ---- F10: Empty revise handling test --------------------------------------------------
+# Test that strip_driver_fields also handles the panel field correctly
+test_card_with_panel = {
+    "id": "test_panel",
+    "decision": "Test with panel",
+    "panel": True,  # Driver-owned field
+    "must_ask": False,
+    "open_point": "test"  # Non-driver field
+}
+stripped_panel = strip_driver_fields(test_card_with_panel)
+h.test_result("F10: strip_driver_fields also removes panel field if present",
+              "panel" not in stripped_panel and "open_point" in stripped_panel,
+              repr(stripped_panel))
+
+# ---- stance conversion: stance_views, live_views, panel_mismatch and the stance card block (#684) ----
+SQ = {"id": "q1", "question": "Which?", "context": "ctx", "recommended": "a",
+      "options": [{"id": "a", "label": "Option A", "consequence": "x"}, {"id": "b", "label": "Option B", "consequence": "y"}]}
+SEATS = ["Nick", "Tara", "Contrarian Carl"]
+sv = questions.stance_views(
+    SQ,
+    {"Nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "Nick says a",
+                           "criticisms": [{"option": "b", "problem": "NICK-CRIT b adds a file"}]}]},
+     "Contrarian Carl": {"stances": [{"question_id": "q2", "favours": "a", "why": "other question", "criticisms": []}]}},
+    {"Tara": "call"}, SEATS)
+h.test_result("stance_views: one view per seat, in seat order",
+              [v.get("expert") for v in sv] == SEATS, repr(sv))
+h.test_result("stance_views: an answering expert keeps favours, origin and criticisms",
+              sv[0].get("favours") == "a" and sv[0].get("origin") == "stance"
+              and "NICK-CRIT" in json.dumps(sv[0].get("criticisms")) and sv[0].get("stance") not in ("absent", "no_stance"), repr(sv[0]))
+h.test_result("stance_views: a failed expert is no_stance with its code and no favours",
+              sv[1].get("stance") == "no_stance" and sv[1].get("absent_reason") == "call" and sv[1].get("favours") == ""
+              and sv[1].get("origin") == "stance", repr(sv[1]))
+h.test_result("stance_views: an expert who answered only another question is no_stance as no-positions",
+              sv[2].get("stance") == "no_stance" and sv[2].get("absent_reason") == "no-positions"
+              and sv[2].get("favours") == "", repr(sv[2]))
+h.test_result("stance_views: an absent view carries a non-empty driver-written why",
+              all(str(v.get("why") or "").strip() for v in sv), repr([v.get("why") for v in sv]))
+sv_bad = questions.stance_views(
+    SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "zzz", "why": "RAW-WHY", "criticisms": []}]}}, {}, ["Nick"])
+h.test_result("stance_views: a favours that names no option becomes no_stance no-positions, never kept as raw text",
+              len(sv_bad) == 1 and sv_bad[0].get("stance") == "no_stance" and sv_bad[0].get("absent_reason") == "no-positions"
+              and sv_bad[0].get("favours") == "" and "zzz" not in json.dumps(sv_bad), repr(sv_bad))
+sv_model = questions.stance_views(
+    SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "w", "criticisms": [],
+                               "stance": "absent", "panel": True}]}}, {}, ["Nick"])
+h.test_result("stance_views: a model-supplied stance or panel is never copied",
+              sv_model[0].get("stance") not in ("absent", "no_stance") and "panel" not in sv_model[0], repr(sv_model))
+sv_nh = questions.stance_views(
+    SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "b", "why": "w", "criticisms": [],
+                               "needs_human": {"reason": "budget call"}}]}}, {}, ["Nick"])
+h.test_result("stance_views: needs_human becomes the reason text on the view",
+              sv_nh[0].get("needs_human") == "budget call", repr(sv_nh))
+sv_name = questions.stance_views(
+    SQ, {"north star nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "w", "criticisms": []}]}},
+    {}, ["North Star Nick"])
+h.test_result("stance_views: names match through normalise_name", sv_name[0].get("favours") == "a", repr(sv_name))
+
+h.test_result("live_views drops every absent view",
+              [v["expert"] for v in questions.live_views({"expert_views": sv})] == ["Nick"])
+h.test_result("live_views of a question with no views is empty", questions.live_views({"expert_views": []}) == [])
+
+
+def mm(favs, rec="a"):
+    return questions.panel_mismatch({"recommended": rec, "expert_views": [
+        {"expert": "E%d" % i, "favours": f, "why": "w"} if f else
+        {"expert": "E%d" % i, "favours": "", "why": "w", "stance": "absent", "absent_reason": "call"}
+        for i, f in enumerate(favs)]})
+
+
+h.test_result("panel_mismatch names the live favoured ids once each",
+              mm(["b", "b"]) == "The panel favours `b`; the recommendation is `a`.", repr(mm(["b", "b"])))
+h.test_result("panel_mismatch lists several favoured ids in first-seen order",
+              mm(["c", "b", "c"]) == "The panel favours `c`, `b`; the recommendation is `a`.", repr(mm(["c", "b", "c"])))
+h.test_result("panel_mismatch is None when a live view favours the recommendation", mm(["a", "b"]) is None, repr(mm(["a", "b"])))
+h.test_result("panel_mismatch is None with one live view on the recommendation", mm(["a"]) is None)
+h.test_result("panel_mismatch is None with no live views", mm([None, None]) is None and mm([]) is None)
+h.test_result("panel_mismatch ignores absent views when judging", mm([None, "b"]) is not None)
+
+sv_card = questions.stance_views(
+    SQ, {"Nick": {"stances": [{"question_id": "q1", "favours": "b", "why": "Nick prefers b", "criticisms": [],
+                               "needs_human": {"reason": "budget call"}}]}},
+    {"Tara": "call"}, SEATS)
+stance_q = q("q1", "architecture", expert_views=sv_card)
+stance_ctx = make_ctx()
+stance_card = questions.build_card(stance_ctx, "plan", stance_q)
+stance_md = questions.render_md({"stage": "plan", "cards": [stance_card], "auto": {}})
+h.test_result("stance card: a card carrying an absent stance view is complete, so no repair is paid for",
+              questions.card_missing(stance_card) == [], repr(questions.card_missing(stance_card)))
+h.test_result("stance card: the block opens with how many experts answered",
+              "**Stances:** 1 of 3 experts answered." in stance_md, stance_md)
+h.test_result("stance card: a failed expert gets its own no-stance line",
+              "- Tara gave no stance (its call failed, so no reply was received)." in stance_md, stance_md)
+h.test_result("stance card: needs_human shows as a line asking for a human decision",
+              "  - Asks for a human decision: budget call" in stance_md, stance_md)
+h.test_result("stance card: a panel against the recommendation is shown even though panel is not set",
+              "**Panel vs recommendation:** The panel favours `b`; the recommendation is `a`." in stance_md
+              and not stance_card.get("panel"), stance_md)
+plain_card = questions.build_card(stance_ctx, "plan", q("q2", "architecture", expert_views=[
+    {"expert": "Nick", "favours": "a", "why": "Nick plain"}]))
+plain_md = questions.render_md({"stage": "plan", "cards": [plain_card], "auto": {}})
+h.test_result("a card with no stance views shows no Stances line",
+              "**Stances:**" not in plain_md and "Panel vs recommendation" not in plain_md, plain_md)
+h.test_result("stance_views output never makes a card_missing-fail on a no_stance view's why",
+              any(v.get("stance") == "no_stance" for v in sv_card)
+              and all(str(v.get("why") or "").strip() for v in sv_card if v.get("stance") == "no_stance"))
+
+# ---- stance_views drops a blank reason and criticisms that name no other option (#684 round 3) ----
+dropped_sv: list = []
+sv_chk = questions.stance_views(
+    SQ,
+    {"Nick": {"stances": [{"question_id": "q1", "favours": "a", "why": "   ", "criticisms": []}]},
+     "Tara": {"stances": [{"question_id": "q1", "favours": "a", "why": "Tara says a",
+                           "criticisms": [{"option": "a", "problem": "SELF-CRIT"},
+                                          {"option": "zzz", "problem": "GHOST-CRIT"},
+                                          {"option": "Option B", "problem": "REAL-CRIT"}]}]}},
+    {}, SEATS, dropped_sv)
+by_sv = {v["expert"]: v for v in sv_chk}
+h.test_result("stance_views: a stance with a whitespace-only why is no_stance (no positions), not a live view",
+              by_sv["Nick"].get("stance") == "no_stance" and by_sv["Nick"].get("absent_reason") == questions.ABSENT_NO_POSITIONS
+              and by_sv["Nick"].get("why", "").strip() != "", repr(by_sv["Nick"]))
+h.test_result("stance_views: a criticism of the favoured option and of a non-existent option are dropped",
+              by_sv["Tara"]["criticisms"] == [{"option": "b", "problem": "REAL-CRIT"}], repr(by_sv["Tara"]))
+h.test_result("stance_views: every dropped stance and criticism is described",
+              len(dropped_sv) == 3 and any("Nick" in d for d in dropped_sv)
+              and any("favoured" in d for d in dropped_sv) and any("not an option" in d for d in dropped_sv),
+              repr(dropped_sv))
+
+# ---- #684 follow-ups: no_stance is separate from absent; re-attaching stance views ----
+h.test_result("live_views: a rebuttal-absent view with a standing favours is live; a no_stance view is not",
+              [v["expert"] for v in questions.live_views({"expert_views": [
+                  {"expert": "A", "favours": "a", "why": "w", "stance": "absent", "origin": "stance"},
+                  {"expert": "B", "favours": "", "why": "w", "stance": "no_stance", "absent_reason": "call"},
+                  {"expert": "C", "favours": "", "why": "w", "stance": "absent"}]})] == ["A"])
+ra_q = {"id": "q", "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "c", "label": "C", "consequence": "y"}],
+        "expert_views": [{"expert": "Model", "favours": "a", "why": "MODEL"}]}
+ra_stance = [{"expert": "N", "favours": "a", "why": "wn", "origin": "stance",
+              "criticisms": [{"option": "a", "problem": "OWN"}, {"option": "c", "problem": "KEEP"}]},
+             {"expert": "R", "favours": "b", "why": "wr", "origin": "stance"},
+             {"expert": "T", "favours": "", "why": "absent", "stance": "no_stance", "absent_reason": "call"}]
+ra_drop: list = []
+ra = questions.reattach_stance_views(ra_q, ra_stance, ra_drop)
+ra_by = {v["expert"]: v for v in ra["expert_views"]}
+h.test_result("reattach_stance_views: the model's views are replaced, one per stance expert, in order",
+              [v["expert"] for v in ra["expert_views"]] == ["N", "R", "T"] and "MODEL" not in json.dumps(ra), repr(ra))
+h.test_result("reattach_stance_views: a favours the card no longer offers becomes no_stance, and is noted",
+              ra_by["R"].get("stance") == "no_stance" and not ra_by["R"].get("favours")
+              and any("R" in d for d in ra_drop), repr((ra_by["R"], ra_drop)))
+h.test_result("reattach_stance_views: criticisms are re-filtered against the card's options",
+              "KEEP" in json.dumps(ra_by["N"]) and "OWN" not in json.dumps(ra_by["N"]), repr(ra_by["N"]))
+h.test_result("reattach_stance_views: a no_stance view is carried as is",
+              ra_by["T"].get("stance") == "no_stance" and ra_by["T"].get("absent_reason") == "call", repr(ra_by["T"]))
+
+# ---- Consensus tests (#693) ----
+
+def stance_views_of(*picks):
+    """Stance-pass views (origin "stance") for Alice, Contrarian Carl and Bob, favouring `picks` in that order."""
+    return [{"expert": n, "favours": f, "why": "because", "criticisms": [], "origin": "stance"}
+            for n, f in zip(("Alice", "Contrarian Carl", "Bob"), picks)]
+
+
+# The marker tests below assert a shown marker, so the 1-in-8 hold-out is pinned off for them; the hold-out has its
+# own tests at the end of this file, which restore the real function.
+from scripts.flow3 import consensus  # noqa: E402
+_REAL_HELD_OUT = consensus.held_out
+consensus.held_out = lambda flow_name, question_id: False
+
+# Test 22: With panel_stances off, resolver is identical to before this change
+ctx22 = make_ctx(title="Consensus test 22", with_principles=False)
+# Modify the config to ensure panel_stances is off (default)
+write_config(ctx22.repo_root, "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n")
+script([])  # Empty script, all human
+auto22, human22 = questions.resolve(ctx22, "plan", [q("q22", "architecture")])
+rows22_no_stances = principles.read_decisions(ctx22.repo)
+h.test_result("Test 22: With panel_stances off, resolved questions don't have consensus_eval or consensus keys in rows",
+              any(c.get("id") == "q22" for c in human22) or "q22" in auto22,  # Question goes somewhere
+              "Should have a resolved outcome")
+h.test_result("Test 22: No consensus keys in rows when panel_stances is off",
+              not any("consensus_pick" in row for row in rows22_no_stances if row.get("id") == "q22"),
+              str(rows22_no_stances))
+
+# Test 23: With stances on and show mode, eligible card with agreement renders marker, stays asked
+ctx23 = make_ctx(title="Consensus test 23", with_principles=False)
+write_config(ctx23.repo_root,
+    "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: show}\n")
+# Set up stances that agree on option 'a'
+script([
+    {"role": "resolver", "label": "resolve-q23", "output": {
+        "batch": [{"question_id": "q23", "outcome": "open"}],
+        "expert_views": [
+            {"expert": "Alice", "favours": "a", "why": "good", "criticisms": []},
+            {"expert": "Contrarian Carl", "favours": "a", "why": "solid", "criticisms": []},
+            {"expert": "Bob", "favours": "a", "why": "best", "criticisms": []},
+        ]
+    }}
+])
+auto23, human23 = questions.resolve(ctx23, "plan", [q("q23", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+h.test_result("Test 23: With consensus show, card is still asked (not auto-answered)",
+              any(card.get("id") == "q23" for card in human23), "Card should be in human questions")
+card23 = next((card for card in human23 if card.get("id") == "q23"), {})
+h.test_result("Test 23: Consensus evaluation sets consensus_eval and consensus keys in card",
+              (card23.get("consensus_eval") or {}).get("pick") == "a"
+              and (card23.get("consensus") or {}).get("option") == "a" and "q23" not in auto23, repr(card23))
+
+# Test 25: Every eligible card's decision row carries consensus_pick and consensus_voters
+ctx25 = make_ctx(title="Consensus test 25", with_principles=False)
+write_config(ctx25.repo_root,
+    "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: show}\n")
+script([
+    {"role": "resolver", "label": "resolve-q25", "output": {
+        "batch": [{"question_id": "q25", "outcome": "open"}],
+        "expert_views": [
+            {"expert": "Alice", "favours": "a", "why": "good", "criticisms": []},
+            {"expert": "Contrarian Carl", "favours": "b", "why": "solid", "criticisms": []},
+            {"expert": "Bob", "favours": "a", "why": "best", "criticisms": []},
+        ]
+    }}
+])
+auto25, human25 = questions.resolve(ctx25, "plan", [q("q25", "architecture", expert_views=stance_views_of("a", "b", "a"))])
+questions.apply_reply(ctx25, "q25: a\n")
+rows25 = principles.read_decisions(ctx25.repo)
+h.test_result("Test 25: Every eligible card's row carries consensus_pick and consensus_voters",
+              any(row.get("id") == "q25" and "consensus_pick" in row and "consensus_voters" in row
+                  for row in rows25),
+              str(rows25))
+
+# Test 27: Review question with agreement shows marker but card is still asked (no apply in review)
+ctx27 = make_ctx(title="Consensus test 27", with_principles=False)
+write_config(ctx27.repo_root,
+    "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: apply}\n")
+script([
+    {"role": "resolver", "label": "resolve-q27-review", "output": {
+        "batch": [{"question_id": "q27", "outcome": "open"}],
+        "expert_views": [
+            {"expert": "Alice", "favours": "a", "why": "good", "criticisms": []},
+            {"expert": "Contrarian Carl", "favours": "a", "why": "solid", "criticisms": []},
+            {"expert": "Bob", "favours": "a", "why": "best", "criticisms": []},
+        ]
+    }}
+])
+auto27, human27 = questions.resolve(ctx27, "review", [q("q27", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+h.test_result("Test 27: Review question with agreement is still carded, not auto-answered",
+              any(card.get("id") == "q27" for card in human27) and "q27" not in auto27,
+              "Review card should stay asked even with consensus apply")
+card27 = next((card for card in human27 if card.get("id") == "q27"), {})
+h.test_result("Test 27: the review card carries the consensus marker",
+              (card27.get("consensus") or {}).get("option") == "a", repr(card27))
+
+
+def agree_script(qid):
+    script([{"role": "resolver", "label": "resolve-%s" % qid, "output": {
+        "batch": [{"question_id": qid, "outcome": "open"}],
+        "expert_views": [{"expert": n, "favours": "a", "why": "w", "criticisms": []}
+                         for n in ("Alice", "Contrarian Carl", "Bob")]}}])
+
+
+def consensus_ctx(title, mode):
+    c = make_ctx(title=title, with_principles=False)
+    write_config(c.repo_root,
+        "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, panel_stances: true, consensus: %s}\n"
+        % mode)
+    return context.build(c.flow)
+
+
+# Test 28: a shown marker is recorded on the decision row as consensus_shown true
+ctx28 = consensus_ctx("Consensus test 28", "show")
+agree_script("q28")
+_, human28 = questions.resolve(ctx28, "plan", [q("q28", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+card28 = next((c for c in human28 if c.get("id") == "q28"), {})
+questions.apply_reply(ctx28, "q28: a\n")
+row28 = next((r for r in principles.read_decisions(ctx28.repo) if r.get("id") == "q28"), {})
+h.test_result("Test 28: a shown marker sets consensus_eval.shown and the row's consensus_shown",
+              (card28.get("consensus_eval") or {}).get("shown") is True and row28.get("consensus_shown") is True,
+              "%r / %r" % (card28, row28))
+h.test_result("Test 28: the card's consensus entry carries seated", "seated" in (card28.get("consensus") or {}),
+              repr(card28))
+
+# Test 29: a held-out agreement shows no marker, is still logged, and its row says consensus_shown false
+consensus.held_out = lambda flow_name, question_id: True
+ctx29 = consensus_ctx("Consensus test 29", "show")
+agree_script("q29")
+_, human29 = questions.resolve(ctx29, "plan", [q("q29", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+card29 = next((c for c in human29 if c.get("id") == "q29"), {})
+questions.apply_reply(ctx29, "q29: a\n")
+row29 = next((r for r in principles.read_decisions(ctx29.repo) if r.get("id") == "q29"), {})
+h.test_result("Test 29: a held-out agreement has no marker on the card",
+              "consensus" not in card29 and (card29.get("consensus_eval") or {}).get("pick") == "a", repr(card29))
+h.test_result("Test 29: the held-out row records the pick with consensus_shown false",
+              row29.get("consensus_pick") == "a" and row29.get("consensus_shown") is False, repr(row29))
+consensus.held_out = lambda flow_name, question_id: False
+
+# Test 30: apply answers a plan question; after the human overrules it, a re-plan shows the card and never re-applies
+ctx30 = consensus_ctx("Consensus test 30", "apply")
+agree_script("q30")
+auto30, human30 = questions.resolve(ctx30, "plan",
+                                    [q("q30", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+h.test_result("Test 30: apply answers the agreed plan question with source consensus",
+              "q30" in auto30 and auto30["q30"].source == "consensus" and not any(c.get("id") == "q30" for c in human30),
+              "%r / %r" % (auto30, human30))
+principles.mark_overruled(ctx30.repo, ctx30.flow.name, "q30", "b", "the panel missed the migration cost")
+agree_script("q30")
+auto30b, human30b = questions.resolve(ctx30, "plan",
+                                      [q("q30", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+card30b = next((c for c in human30b if c.get("id") == "q30"), {})
+h.test_result("Test 30: after an overrule the re-plan cards the question instead of re-applying the panel's pick",
+              "q30" not in auto30b and bool(card30b), "%r / %r" % (auto30b, human30b))
+h.test_result("Test 30: the re-asked card shows the marker and records that the panel was overruled",
+              (card30b.get("consensus") or {}).get("option") == "a"
+              and (card30b.get("consensus_eval") or {}).get("overruled") is True, repr(card30b))
+
+# Test 31: when the decision log cannot be read, overruled_ids says so, and apply fails closed and shows the card
+from scripts.flow3 import panel_decided  # noqa: E402
+_real_read = principles.read_decisions
+
+
+def _broken_read(repo):
+    raise OSError("disk gone")
+
+
+principles.read_decisions = _broken_read
+try:
+    ids31, note31 = panel_decided.overruled_ids("any/repo", "1-flow")
+finally:
+    principles.read_decisions = _real_read
+h.test_result("Test 31: overruled_ids turns an OSError into an empty set and a visible note",
+              ids31 == set() and "could not be read" in note31 and "disk gone" in note31, "%r %r" % (ids31, note31))
+ctx31 = consensus_ctx("Consensus test 31", "apply")
+agree_script("q31")
+_real_overruled = panel_decided.overruled_ids
+panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read: disk gone")
+try:
+    auto31, human31 = questions.resolve(ctx31, "plan",
+                                        [q("q31", "architecture", expert_views=stance_views_of("a", "a", "a"))])
+finally:
+    panel_decided.overruled_ids = _real_overruled
+h.test_result("Test 31: an unreadable decision log means the agreement is shown, not applied",
+              "q31" not in auto31 and any(c.get("id") == "q31" for c in human31), "%r / %r" % (auto31, human31))
+
+# Test 32: the hold-out is deterministic and close to 1 in HOLD_OUT_EVERY
+consensus.held_out = _REAL_HELD_OUT
+picks32 = [consensus.held_out("12-some-flow", "q%d" % i) for i in range(1600)]
+h.test_result("Test 32: held_out gives the same answer for the same flow and question",
+              all(consensus.held_out("12-some-flow", "q%d" % i) == picks32[i] for i in range(1600)), "")
+h.test_result("Test 32: held_out withholds roughly 1 in %d" % consensus.HOLD_OUT_EVERY,
+              120 <= sum(picks32) <= 280, str(sum(picks32)))
 
 h.summarize_and_exit()

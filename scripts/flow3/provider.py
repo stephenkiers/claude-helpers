@@ -19,7 +19,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from scripts.flow3 import gitops
 from scripts.flow3.repoconfig import RepoConfig, repo_name
@@ -75,6 +75,13 @@ class PullRequest:
     state: str  # "open" | "merged" | "closed"
 
 
+@dataclass(frozen=True)
+class OpenItem:
+    number: int
+    title: str
+    kind: Literal["issue", "pr"]
+
+
 class Provider:
     name = ""
 
@@ -91,7 +98,15 @@ class Provider:
     def pr_state(self, number: int) -> str:
         raise NotImplementedError
 
+    def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
+        """File a new issue and return its number. Called only for a follow-up a human chose to file."""
+        raise NotImplementedError
+
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:
+        raise NotImplementedError
+
+    def list_open(self, limit: int) -> List[OpenItem]:
+        """Open issues, then open pull requests, at most `limit` of each. Titles only."""
         raise NotImplementedError
 
 
@@ -190,6 +205,37 @@ class LocalProvider(Provider):
         return number
 
     # -- pull requests -----------------------------------------------------------------------
+    def list_open(self, limit: int) -> List[OpenItem]:
+        """Up to `limit` open issues, then up to `limit` open pull requests, newest first.
+
+        An issue file that cannot be read is skipped. `limit <= 0` returns an empty list.
+        """
+        if limit <= 0:
+            return []
+        out: List[OpenItem] = []
+        issues_dir = self.data / "issues"
+        nums = sorted((int(p.stem) for p in issues_dir.glob("*.md") if p.stem.isdigit()), reverse=True)
+        for n in nums:
+            if (issues_dir / ("%d.closed" % n)).exists():
+                continue
+            try:
+                first = self._issue_file(n).read_text(encoding="utf-8").partition("\n")[0]
+            except OSError:
+                continue
+            title = first[1:].strip() if first.startswith("#") else first.strip()
+            out.append(OpenItem(number=n, title=title, kind="issue"))
+            if len(out) >= limit:
+                break
+        prs: List[OpenItem] = []
+        for n in sorted((int(p.stem) for p in (self.data / "prs").glob("*.json") if p.stem.isdigit()),
+                        reverse=True):
+            rec = read_json_object(self._pr_file(n))
+            if rec and rec.get("state") == "open":
+                prs.append(OpenItem(number=n, title=str(rec.get("title") or ""), kind="pr"))
+                if len(prs) >= limit:
+                    break
+        return out + prs
+
     def _lock(self, name: str) -> "_Lock":
         return _Lock(self.data / ("." + name + ".lock"))
 
@@ -351,6 +397,16 @@ class GithubProvider(Provider):
                      state=str(rec.get("state") or "").lower(), depends_on=tuple(dict.fromkeys(deps)),
                      comments=self._as_comments(rec.get("comments")))
 
+    def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
+        text = body
+        if depends_on:
+            text = "Depends on: " + ", ".join("#%d" % d for d in depends_on) + "\n\n" + body
+        url = self._gh(["issue", "create", "--title", title.strip(), "--body", text]).strip().splitlines()[-1:]
+        tail = url[0].rstrip("/").rsplit("/", 1)[-1] if url else ""
+        if not tail.isdigit():
+            raise ProviderError("gh issue create did not return an issue URL")
+        return int(tail)
+
     @staticmethod
     def _as_comments(rows: Any) -> Tuple[IssueComment, ...]:
         """
@@ -419,6 +475,35 @@ class GithubProvider(Provider):
             if _BASE_MOVED.search(str(exc)):
                 raise BaseMoved(str(exc))
             raise
+
+    def list_open(self, limit: int) -> List[OpenItem]:
+        """Up to `limit` open issues, then up to `limit` open pull requests, from `gh ... list`.
+
+        A row that is not an object or has no positive integer `number` is skipped silently. The two
+        lists are read in turn and returned together: if either `gh` call fails, the whole call raises
+        ProviderError and nothing is returned, so the caller records one degraded reason. `limit <= 0`
+        returns an empty list without calling gh.
+        """
+        if limit <= 0:
+            return []
+        out: List[OpenItem] = []
+        for noun, kind in (("issue", "issue"), ("pr", "pr")):
+            rows = self._json([noun, "list", "--state", "open", "--limit", str(limit), "--json",
+                               "number,title"])
+            if not isinstance(rows, list):
+                raise ProviderError("gh %s list: unexpected gh output" % noun)
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    number = int(row.get("number"))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+                if number <= 0:
+                    continue
+                out.append(OpenItem(number=number, title=str(row.get("title") or ""),
+                                    kind="issue" if kind == "issue" else "pr"))
+        return out
 
 
 class _Lock:

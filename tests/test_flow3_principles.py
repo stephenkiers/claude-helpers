@@ -132,4 +132,23 @@ h.test_result("suggest: an overruled principle answer", len(c) == 1 and c[0]["wh
 human = dict(assumed, source="human")
 h.test_result("suggest: overruling a human answer proposes nothing", principles.suggest_candidates([human, over]) == [])
 
+# -- Consensus tests (#693) --
+# Test 35: Overruling a consensus answer with the existing overrule command
+# records a human row and does not call the epic overrule path
+
+consensus_ans = rec(6, ["architecture"], "a", source="consensus", flow="6-cons", id="q6",
+                    voters=["alice", "bob", "carol"], reason="Panel agrees 3/3")
+principles.append_decision(REPO, consensus_ans)
+# Overrule the consensus answer
+principles.mark_overruled(REPO, "6-cons", "q6", "b", "Need different approach")
+rows = principles.read_decisions(REPO)
+# Find the overrule row
+overrule_rows = [r for r in rows if r.get("flow") == "6-cons" and r.get("id") == "q6"]
+h.test_result("Test 35: overruling a consensus answer records a human row",
+              len(overrule_rows) >= 2 and any(r["source"] == "human" and r["overruled"] is True for r in overrule_rows),
+              str(overrule_rows))
+h.test_result("Test 35: the overrule row has the new answer",
+              any(r["source"] == "human" and r["answer"] == "b" for r in overrule_rows),
+              str(overrule_rows))
+
 h.summarize_and_exit()

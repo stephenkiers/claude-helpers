@@ -77,7 +77,7 @@ If this session restarts: read this file first, then continue from the first uni
     a test goes to the human as a risk question.
 19. **A file the edit judge does not rule on counts as weakening** (fail closed).
 20. **Ship appends `Closes #N`** to the PR body; the merge lock is one file per repo with a small info
-    file beside it naming the holder.
+    file beside it naming the holder. (amended by 71)
 21. **The prompt is passed after `--`.** The real binary read a prompt that followed `--tools` as a
     value of that option (found by the first real sandbox run; the fake binary did not care).
 22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. A failing check whose output names a protected spec
@@ -88,6 +88,15 @@ If this session restarts: read this file first, then continue from the first uni
     edited without the edit judge. Implement drops protected paths from unit file lists and from
     `existing_test_edits`. Found by the first real run: the plan put new tests in the existing test
     file and the implementer was told both to edit it and never to edit it.
+    Amendment (#709): the protected paths dropped from a unit are split. A spec test already written by the
+    spec_tests stage is not the human's to change: a unit left with only such files is marked done and
+    journaled "satisfied by the spec tests", with no stop. A unit left with no files after dropping the
+    driver config, the principles file or a repo protected path (all matched ignoring case) stops, in dependency
+    order, and the stop records the unit in `handed_to_human`. The human makes the change by hand, commits it in
+    the worktree and runs `resume`; only a commit that changes those files marks the unit handled. Units already
+    in `done_units` are only filtered. Each dropped (unit, file) pair is journaled once. When no unit is left to
+    run, the spec tests are still measured and a red goes to the judge; a fixer is never started with an empty
+    allow-list, and the flow stops instead.
 24. **A finding in a protected file is left open, not sent to a fixer.** The fix stage strips protected
     paths from each finding's files; a finding with nothing left is recorded as blocked and shown open
     at the merge gate. Found by a real fleet run: the fix unit listed a spec test as both allowed and
@@ -174,6 +183,7 @@ If this session restarts: read this file first, then continue from the first uni
     there is no install; `shell` stops as `environment` naming the command; `human` stops as `human`.
     Every stop quotes the worker's reason. In the fix stage a blocked fix does not stop the flow: the
     finding stays open and reaches the merge gate, because the other fixes are still worth landing.
+    *Amended by #699: `shell` now stops as `implement` — the plan or task asked for a run; the fix is to drop or move that step with `flow3 say <issue>` and resume, or abandon and re-plan.*
 41. **Only a question a person alone can answer becomes a card (#570).** The resolver now returns
     `who` (`human` or `driver`) and, for `driver`, a kind: ownership, ordering, tooling or fact.
     Ownership and ordering are settled by a fixed rule (the worker stays inside its unit and describes
@@ -265,6 +275,8 @@ If this session restarts: read this file first, then continue from the first uni
     risk and purpose always go to the human. Decision 42's prompt-only rule becomes a driver rule.
     `normal` is the resolver as PLAN.md section 6 first described it. Fewer cards is reached by
     opting in to `normal`, not by default.
+    *Amended by 63: a unanimous panel may answer a judgment question under a separate opt-in
+    (`questions.consensus: apply`, plan only); a mechanically checked consensus is a distinct trust source.*
     *Note (2026-11-29): `questions.trust` scopes only the question resolver. The judge's non-weakening
     `test_wrong` edit is exempt (decision 47): it is applied at `low` too, when the judge self-reports
     `edit_weakens: false`. Reason: it is a correction toward the ticket and is recorded in `test_edits`.
@@ -431,6 +443,8 @@ If this session restarts: read this file first, then continue from the first uni
     answered from that ruling with their `overrule` commands, and the board marks such answers "based on a
     superseded ruling". Re-opening downstream answers was rejected: it would reverse answers silently in
     tickets that may be past that step.
+    *Amended by 63: a consensus answer is never a fleet suggestion; it is answered autonomously and listed
+    separately on the merge gate and the board with its own overrule line.*
 59. **Fact questions are settled from sources, else a proposal card; the accepted shape goes into the
     plan (2026-12-02, from the human, ticket #613; numbered 53 on its branch).** Amends PLAN §6 rule 1
     (the old rule was "a fact is never asked"). Each choice:
@@ -518,7 +532,7 @@ If this session restarts: read this file first, then continue from the first uni
     stay isolated in pass 1; whether a question is split is decided mechanically from the `expert_views`
     `favours` values (different option ids, or a value that matches no option); then one synthesis resume
     (`synthesis-panel`) takes the replies. Agreement never settles a question, and the resolver order and
-    decision 48 are unchanged. Cost bound: at most `MAX_REBUTTAL_CALLS = MAX_EXPERTS * MAX_QUESTION_ROUNDS`
+    decision 48 are unchanged. Cost bound: at most `MAX_REBUTTAL_CALLS = (MAX_EXPERTS + 2) * MAX_QUESTION_ROUNDS`
     rebuttal calls per plan stage, and never on auditor questions. Visible: the plan step report has a
     "Rebuttal rounds" section (questions split and unanimous, calls made and skipped, turns, cost, who
     moved), and each round writes a journal line. Reuse: results are saved by question id and reused on
@@ -536,6 +550,190 @@ If this session restarts: read this file first, then continue from the first uni
     After the cap, and for any other stop, the expert is recorded as `call` (its call failed). The card
     maps each code to plain words through `types.absent_text`. A saved round that holds the old `skipped:`
     text is normalised to these codes on load. Pattern: blind-first, two-pass (ADR 0002).
+    *Amended by 63: a unanimous panel may answer a plan question under a separate rule and opt-in.*
+
+62. **An opt-in stance pass puts every seated expert's view on every open question (2026-12-05, #684).**
+    Behind `questions.panel_stances` (default `false`, one bool for plan and review). With it off nothing
+    changes: no call, no state key, no journal line. With it on, after synthesis (plan) or triage (review),
+    each seated expert and Contrarian Carl is asked once per batch for a stance on every open question:
+    `favours`, `why`, one criticism per rejected option, and an optional `needs_human` reason. The calls are
+    isolated: the prompt holds no other expert's view, Carl included. Plan runs it as a "stances" mode of the
+    rebuttal engine, saved in `d["stances"]`; review makes a thin resumable call saved in the round's own
+    `current.stances`. One shared converter in `questions.py` (`stance_views`) turns the replies into views.
+    One fingerprint (`_fingerprint`, which ignores `expert_views`) keys the saved stances. An expert that
+    failed, or omitted a question, or named no option, is a typed absent view (`absent_reason`), never
+    agreement and never an invented `favours`. On plan, `recommended` counts as one more party in split
+    detection, so a panel that agrees against the recommendation opens a rebuttal round, which then sees only
+    the live views (the absent ones are put back on the card afterwards); on review, a panel against
+    `recommended` is flagged on the card and in the journal and nothing else changes. Decision 61 stands:
+    agreement among stances never settles a question, and unanimous and unchecked questions still go to
+    `questions.resolve`. `needs_human` is display only (the card line and a journal line each time it fires);
+    it never sets `must_ask`. Review gets stances only, with no rebuttal round (a follow-up issue, filed with this PR). Cost: one call
+    per seat and Carl per batch, bounded by the roster, counted apart from `MAX_REBUTTAL_CALLS`; turns and
+    cost are journaled and shown in the "Stance pass" report section. Second-order cost: with stances on, more
+    questions split, and a split calls every answering seat in the rebuttal round, so that round is larger
+    than before.
+    Amended after review (2026-12-06): the stance prompts (plan and review) no longer show `recommended`. A
+    view whose expert gave no stance is `no_stance`; `absent` keeps its old meaning (missed the rebuttal round,
+    earlier view and `favours` stand), so a stance expert who misses the rebuttal round still counts and is not
+    shown as giving no stance. A question with no live stance view falls back to the views it has with the flag
+    off, and the fallback is journaled. A repair of a stance card re-attaches the stance views and checks them
+    against the repaired options. Review seats leave out Code Rot Cody and the Consistency Checker, and review
+    prompts carry each finding's detail, suggestion and verifier status and evidence, with the seat's own
+    findings as its own advice. The resumable-retry policy is shared (`scripts/flow3/retry.py`). Merge order
+    with #680: #680 lands first. Review stances are keyed by finding id; #680 merges cards, so whichever of the
+    two lands second re-keys the stance views by card id, and `_reason`/`_dissent` read `live_views`. No
+    merged-card stance test is added here, because merged cards do not exist on this branch.
+    *Amended by 63: a unanimous panel may answer a plan question under a separate rule and opt-in (consensus
+    is an independent rule that runs before the human, using the stance views as its input).*
+
+63. **Panel consensus answers a plan question (2026-12-06, from the human; the driver's rule and listing #693).**
+    When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions below all hold, the
+    panel answers under a separate opt-in (`questions.consensus: apply`, plan only; default `show` marks
+    agreement but does not answer). The rule: all live stance views favour one option X;
+    `recommended == X`; the card carries no driver `panel` (no rebuttal round ran); 3+ live views with Carl;
+    no live view criticises X; no view marks `needs_human`. Denominator (D4): live views only; `recommended`
+    is never counted; a `no_stance` view is shown separately ("Panel agrees N/N, K gave no stance").
+    Trust source (D2): a mechanically checked, unanimous, Carl-included panel, independent of `questions.trust`
+    and listed at the merge gate and epic board with an overrule command (the existing generic one; lane B
+    unchanged). Config boundary (D7): fallback to in-repo `.claude/flow.yaml`, which could opt itself into apply
+    (doctor names the path). Trial log (D9): every eligible card's decision row gets `consensus_pick` (option
+    id or null) and `consensus_voters` (list of names), whether the panel agrees or not. Fingerprint (D10):
+    plan uses a stance-only fingerprint (question text, option id/label/consequence) to detect stale saved stances;
+    the shared rebuttal-round fingerprint is unchanged. Residual: correlated injection via planted question text
+    is mitigated by the kind allow-list (architecture/behaviour/detail only) and reversibility (explicit true),
+    with every answer listed at merge (a human backstop). Follow-ups (D12-D13, out of scope): review apply
+    (#706, after #691/#680), grouping cards for fast approval (#708), fallback trust widening (#709, including a
+    runtime check of a branch-local `.claude/flow.yaml`), `cli.py` `_apply_set` support (#707).
+    *Amendment (2026-12-06, from the #693 review; unattended run, recommended options taken):*
+    - The guards trust fields the synthesis call declares about its own question: `kind`, `reversible` and the paths
+      it names are model-declared. A planted or mis-framed question can be framed so all of them pass, and the
+      stance views read the same framing, so their agreement is correlated with it. The merge-gate and board listing
+      is the backstop for that residual. The per-option `reversible: false` rule in the plan was dropped: the schema
+      carries `reversible` on the question only, so the per-option check could never fire.
+    - Overrules key on (flow, question id), not on the batch, because `overrule` takes only the question id. A
+      question overruled in a flow is never answered by the panel again in that flow; the gate and the board hide
+      overruled answers. When the decision log cannot be read, resolve fails closed (shows the agreements, applies
+      none) and the gate and board show a note.
+    - Trial data: rows recorded before this amendment are anchored (the marker always showed beside a Recommendation
+      naming the same option). From here, 1 in 8 questions is held out (no marker, by hash of flow and question id,
+      as Precedent Pat does) and every decision row records `consensus_shown`. `apply` is justified when, on the
+      held-out rows, the human picks the panel's option at least 95% of the time over at least 40 agreeing questions,
+      with no overrule of an applied answer that changed the shipped behaviour.
+    - Not done: a split stance row logs `consensus_pick: null` even when the live panel was unanimous on a
+      non-recommended option; a later trial-log change can add that pick.
+    - `panel_decided` should become a field of #694's structured gate summary, not a separate text section.
+    - `consensus_seats` and the review-stage marker read the review stance views, so #680's re-keying must cover them.
+    - The stance fingerprint now normalises whitespace and case in each consequence, so stances saved before this
+      change are re-asked once; a re-ask caused only by a changed consequence is journaled.
+    Cross-references: 48, 58, 61, 62.
+    *Amendment (2026-12-06, #709; from the human)*: resolves D7. The in-repo fallback is clamped in
+    `repoconfig.load` (option 1, chosen over a base-ref comparison, a doctor failure, and a base-ref read). When
+    `config_source(repo_root)` is `in_repo`, trust-widening keys are reset to safe values and the ignored ones are
+    recorded. The fallback is read from `repo_root` (context.py:39), not the ticket worktree, so the real paths
+    are a foreign branch checked out at `repo_root` and a merged ticket carrying its own `flow.yaml` edit. The second is
+    closed at its source by always protecting `.claude/flow.yaml` (`work.protected_paths`). The loud WARNs are in
+    `doctor` and at run start (`run` and `fleet start`), per the human's direction. Key table (TRUST_WIDENING):
+    `questions.trust` → low; `questions.epic_answers` apply → suggest; `questions.confirm_plan` → true;
+    `questions.consensus` → show; `comments.trust_org_members` → false; `budget.soft_usd` and `budget.hard_usd`
+    capped at the defaults. Still open, filed as follow-ups: command keys and `protected_paths` still read from
+    the in-repo file (#729); the doctor re-check on resume (#741); config audit in the flow record (#734); and the
+    RepoConfig consensus invariant (#738).
+
+65. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
+    audits found one pattern: experts raised the right things and the plan buried them (questions settled
+    silently, advice turned into a non-goal, findings deferred and never filed). What changed in the plan
+    stage: (a) `plan_router` is replaced by `plan_selector`, which states the ticket's impact first and
+    seats every expert with a strong voice, with no instruction to prefer fewer; floor three, ceiling
+    seven domain experts, Nick and Carl outside the count; the seating and each reason are saved and
+    shown. (b) Contrarian Carl has a real seat again: one `plan_carl` call on opus after the others, with
+    all of their advice. (c) The seed principle `P-smallest-change` is replaced by `P-sibling-fix`:
+    "Fix the same bug in a sibling in the same change. Anything wider is a question for the human.
+    Experts never decide scope themselves." Existing principles files are not rewritten. (d) Each finding
+    wider than the ticket is a driver-built card (fix here, file it, leave it) that nothing but the human
+    may answer; "file it" makes the driver file the issue at once. (e) Cards say who backs the
+    recommendation and who is against it, computed from the experts' favoured options. (f) "Who advised,
+    and why", "Decided without you" and "Worth a look" are always written above the cards and in the step
+    record; the driver itself lists any expert question the synthesis neither asked nor settled, with no
+    extra model call. (g) A plan with no question for the human still stops once and asks whether to
+    continue (`questions.confirm_plan`, default true; single-ticket flow, a fleet may group these later).
+    Not restored yet, said plainly: Nick gets the in-flight snapshot but not his three Haiku scouts;
+    Precedent Pat is not wired in (cards still show earlier decisions from the decision log); the review
+    stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
+    pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
+
+66. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
+    The second half of decision 65. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
+    Nick get a full reviewer call in every first round; the two the index marks haiku run on a new role
+    `reviewer_mech`. Nick gets the in-flight snapshot. (b) Contrarian Carl runs after the others
+    (`review_carl`, opus, the same tier as the plan's `plan_carl`: one rule for Carl in both stages, since he
+    makes one judgment call per stage), sees their findings, adds his own and disputes
+    the ones he thinks are wrong. The verifier is the second pass and rules on his findings too. (c) No
+    silent deferral: every deferred or untriaged finding is a driver-built card (fix, file it, leave) that
+    only the human answers, except kind `non_goal`. "File it" files the issue through the same code the plan
+    stage uses. Cap of eight cards a round, worst first, the rest marked as not asked. (d) The fixer prompts
+    no longer say "smallest change": fix in full, and fix the same mistake in a sibling place in the same
+    files. (e) The PR text is told the counts across all rounds, is forbidden to claim nothing remains, and
+    the driver appends its own list of every finding the change does not fix. Known gaps: a re-ship does
+    not rewrite the body of a pull request that already exists; a small follow-up round keeps only Sage,
+    Nick and Carl. (The third gap, an unchecked `non_goal` label, is closed by decision 67.) Cost: three more reviewer calls and one Carl call per first
+    round, and more cards.
+67. **The driver checks the two labels that let a finding skip the human (2026-12-03).** (a) Review: the
+    triage sees the plan's non-goals numbered (`N1`, `N2`, ...) and a `non_goal` deferral must give that
+    number in `non_goal`. `_check_non_goals` accepts it only when the number is in the plan and puts the
+    non-goal's own words in the reason; otherwise the item becomes `not_worth_it` and gets a card. (b) Plan:
+    a `settled` entry with basis `principle` must name, in `evidence`, the id of a principle in the
+    principles file. One that does not is listed under Worth a look, so the human sees it before the work
+    starts. Both checks are plain Python. Known gap: the driver checks that the label points at something
+    real, not that the non-goal or principle truly covers the finding; the quoted words are there so the
+    human can judge that.
+
+68. **A card carries an `impact` line: why the answer matters (2026-12-05, from the human; #676).** Every
+    card-writing prompt asks for `impact`, one sentence in business terms on what the human gains or risks
+    depending on the answer, not what the code does. `build_card` copies it, the markdown card shows it as
+    "Why it matters", the rebuttal round may rewrite it (`_MODEL_FIELDS`), and a repair reply that leaves it
+    out keeps the original's. The driver-built spec-test card carries a fixed impact line. It is optional:
+    `card_missing` does not require it yet, so a card without it is still shown. For readers that show one
+    impact line (Tower), `questions.card_impact` falls back to the card's `risk`, then its `outcome`, and
+    labels the source; the markdown card shows only a real `impact`, since it already shows risk and outcome.
+    Per-option business impact and merging overlapping cards are #639, not this decision.
+
+69. **Review cards merge overlaps and explain the recommendation (2026-12-05; unattended; #639).** At review, cards
+    that raise the same gap become one card with a `covers` list, and one answer applies to all of them. A
+    matcher call proposes the groups. The driver accepts a group only when the findings share kind, options,
+    recommended option and files, and never merges CRITICAL or security findings. A reply of `split` re-asks
+    each finding. Merged cards are never auto-answered and get one ledger row per card. Each option may carry
+    an `impact` line. Review cards carry `recommendation_reason` with the strongest dissent, or "No expert
+    disagreed with this." Identical "What we decided before" rows collapse to one line with a count, and a
+    risk shared by several cards in a batch is shown once. The round records `cards_before_merge` and
+    `cards_after_merge`. The claim "never merges a distinct decision" is mitigated, not proven: the structural
+    check, the per-finding titles on the card, `split`, and the no-auto-answer rule are the guards. The
+    finding-level "same thing" key is not built here; #667 is where a shared helper should go.
+
+70. **Options name the tickets they affect (2026-12-05; unattended; #679).** An option may carry `affects`, the other
+    tickets it would change, shown as `Affects #N: how`. The sibling set (fleet, depends-on, open issues and PRs)
+    is saved in flow data, computed once per flow and never refreshed. The open list comes from a new
+    `Provider.list_open`, not `in-flight-snapshot.py --bodies-out`: the script reads the wrong repo, ignores the
+    provider and the fake-gh seam, and the bodies file is about 28k unread tokens. Only the first synthesis prompt
+    gets the block (the auditor is a possible follow-up). `filter_affects` runs in `_card_option`, fails closed, and
+    `resolve` journals the drops once per card. The guarantee is membership only: the ticket is in the saved set and
+    is not this one, not that it is relevant. A malformed `affects` entry is a schema mismatch, so it is resumed
+    once and then stops the step. `_prompt_question` is left unchanged because it feeds only the scout, proposer
+    and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
+    unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
+    needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
+71. **One merge line (2026-12-03, #608 PR4; amends ADR-0021 and decision 20's flow3 lock; restates decision 56's lock order).**
+    The merge queue, flow3 and the direct route (`/merge-and-cleanup`) take one ticketed line per repo, under
+    `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`), implemented once in `scripts/workflow/merge_line.py`.
+    flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed. This amends decision 20. Lock order is merge
+    line, then check slot, as decision 56 states; checks run inside the line use gate priority. Two human decisions,
+    recorded as given: (a) **no holder limit.** The 30 min deadline covers waiting for the line only; the check, gh
+    and command timeouts and the 1800 s check-slot fail-open bound the holder. (b) **base-verified under the literal
+    rule.** After a confirmed flow3 merge with `_base_moved` false, flow3 writes `base-verified/<new main sha>` for
+    both merge methods. It means flow3's full check passed on the branch tip that merged, and it trusts that nothing
+    else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
+    repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
+    amendment has the details (re-entry env, D4 refusal, mixed-version window).
 
 ## Spend (notional USD, real model calls)
 

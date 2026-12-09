@@ -34,14 +34,14 @@ PROJECT="${PWD}"
 cd "$(dirname "${D}")" && python3 -m scripts.flow3 <command> ... --repo-root "${PROJECT}"
 ```
 
-Every command takes `--repo-root "${PROJECT}"` except these, which take neither: `status`, `inbox`, `fleet status` and `fleet rulings` take `--repo NAME` or show every repo; `fleet rule`, `fleet supervise` and `drive` (internal) take no repo option at all. Passing `--repo-root` to any of them is an error. `fleet board` does accept `--repo-root`.
+Every command takes `--repo-root "${PROJECT}"` except `fleet status`, `fleet rulings`, `fleet rule`, `fleet supervise` and `drive` (internal). `status` and `inbox` accept it too, and then show only that checkout's repo (without it, or `--repo NAME`, they cover every repo or the named one).
 
 ## Commands
 
 Pass the human's arguments through to the driver as they typed them. The surface:
 
 - `init`, `doctor`: set up and check the repo. `run` refuses until `doctor` has passed.
-- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. It runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern; it never runs `check.fast` or `check.full`. If no base file matches, the tests command is skipped and reported as NOT run, so nothing is validated: say so to the human. It does not prove the command selects the spec tests, only that it starts on that file and the base is green. If it exits 1, show the output and do not resume. Use `--no-check` only when the human asks.
+- `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. After saving, it runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern; it never runs `check.fast` or `check.full`. If no base file matches, the tests command is skipped and reported as NOT run, so nothing is validated: say so to the human. It does not prove the command selects the spec tests, only that it starts on that file and the base is green. If it exits 1, show the output and do not resume (the command stays saved). Use `--no-check` only when the human asks.
 - `wait <issue> [--timeout SECONDS]`: blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate, done or died), or until the timeout passes, when it prints `FLOW running`; see "Watching a flow"
 - `principles init`, `principles suggest`
 - `run <issue> [--detach]`, `resume <issue> [--detach]`
@@ -51,6 +51,7 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`
 - `abandon <issue>`: put a stopped flow away (its record is moved, not deleted). Only when the human asks.
+- `merged-elsewhere <issue> [--repo R | --repo-root P] [--branch B] [--pr N] [--quiet]`: record that the flow's PR was merged outside flow3 (by hand, or by another tool) and mark the flow done. It checks the PR itself and asks the provider for its state. The PR is `--pr N`, else the flow's recorded PR; if neither is known the flow is left in place (exit 3). `--branch B` is only a safety check: it refuses a flow that records a different branch. `/cleanup` runs this only when its HEAD-SHA check says the branch was merged, and passes the PR number that check verified as `--pr`. Otherwise it leaves the flow in place, says so, and prints the command to run later. It closes the flow only if that PR is merged. Exit codes: 0 closed, or nothing to do (already done, or no flow for the issue); 3 left in place, with a reason and the command to run later; 1 error. The flow stays in `status`: its stage and status both become done; the previous stage and status are kept in the `merged_elsewhere` data (`previous_stage`, `previous_status`) and in the events.jsonl row; there is no undo command. Post-merge commands are listed as not run, never run. It works for a flow whose worktree is already gone, so it is how to clear any flow whose PR was merged by hand. It records a merge that already happened; it never answers a merge gate on the human's behalf (`merge <issue> --merge` is still the only way through the gate, and this command does not replace it). `--quiet` suppresses only the no-flow and already-done lines. `/cleanup` closes flow3 records only through this command, which checks the PR itself. `/cleanup` never deletes or moves a flow record, and never edits one directly. A flow closed this way carries `merged_elsewhere` data, not `merge` data.
 - `fleet start 12,13>14 [--max N] [--rule TEXT]`, `fleet status [id]`
 - `fleet board [id] [--wait] [--timeout SECONDS] [--json]`: everything a fleet needs from the human, in one list. `--json` prints the board as JSON
 - `fleet rule <id> TEXT`, `fleet rulings [id]`: state a rule for the whole fleet, and list what is in force
@@ -77,6 +78,8 @@ Before sending, check whether any line of the human's text is exactly the heredo
 
 Use `reply` only when several flows are waiting, and then every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. A reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to. That defaults to the current directory, which after the `cd` is the claude-helpers checkout, so it can land on the wrong flow.
 
+When one flow is waiting, prefer `answer <issue>` (the safe path). `reply` is still allowed for a single flow with no header, when that ticket is the only one with open questions. When several flows are waiting, `reply` is required, every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. `reply` is global: a reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to (default: the current directory, which after the `cd` is the claude-helpers checkout), so it can land on the wrong flow.
+
 A reply is either `<card id>: <option id>` lines or free text. A reply for one ticket needs no header when
 that ticket is the only one with open questions. Otherwise each block starts with `#<issue>:`:
 
@@ -98,8 +101,9 @@ sending one `reply`), do not send it as one `reply`. Split it first:
   Copy each block's text exactly, except that empty lines (no characters at all) at its start and end are
   removed, as `split_reply` does; a line holding only spaces or tabs is kept. Nothing reworded, merged or
   reordered.
-- Send each block on stdin through a quoted heredoc to its own `answer <issue> --repo-root "${PROJECT}" --wait`,
-  in its own background Bash call (`run_in_background: true`). Apply the delimiter check above to every block.
+- Send each block on stdin through a quoted heredoc to its own `answer <issue> --repo-root "${PROJECT}" --wait`, in its own
+  background Bash call (`run_in_background: true`). Apply the delimiter check from "Relaying a human's
+  answer" to every block.
 
 Before sending anything, refuse and ask the human if there is text before the first header, if an issue
 appears in two headers, or if a header names an issue that has no flow. Check that issue's entry in
@@ -109,9 +113,9 @@ keeps that text as a binding direction, as `reply` does.
 If some starts fail, report which tickets were sent and which were not. Never re-send a block that may
 already have been applied.
 
-When a flow stops (exit 2) or during recovery, run `stop-screen <issue> --repo-root "${PROJECT}"` and show it.
-A foreground run already printed it. Do not retry on your own. For a background
-flow, the watch loop in "Watching a flow" also handles the stop.
+When a detached flow stops, or during recovery, run `stop-screen <issue> --repo-root "${PROJECT}"` and show it. A foreground run
+already printed it. Do not retry on your own. For a detached flow, the watch loop in "Watching a flow" also
+handles the stop.
 
 ## Watching a flow
 
@@ -174,7 +178,7 @@ beside it with their choice and their reason.
    Example:
 
    ```bash
-   python3 -m scripts.flow3 answer <issue> --wait <<'FLOW3_ANSWER'
+   python3 -m scripts.flow3 answer <issue> --repo-root "${PROJECT}" --wait <<'FLOW3_ANSWER'
    <the human's words, verbatim>
    FLOW3_ANSWER
    ```
@@ -189,7 +193,7 @@ beside it with their choice and their reason.
      - If the line is missing or unclear, run `status --json` and read only that issue's entry.
      - Exit 0 with 'Some questions are still open' means the answers were saved and the flow is still parked. Go through the same `status --json` fallback, and relay only that issue's open questions.
    - Exit 2: the foreground run already printed the stop screen (cli.py `_run`). Relay it, and do not run `stop-screen <issue>` again.
-   - Exit 1: relay the one stderr line. If that line is FlowBusy ('another process is already running') after `answer`, the answers were kept but the flow was not restarted. Say so, and do not ask the human to re-send. Read that issue's entry in `status --json`: if it is `waiting_human` with no open cards, do not run `resume <issue>`, because `resume` only re-parks a waiting flow and never advances it. Report that the answers were kept and ask the human how to proceed.
+   - Exit 1: relay the one stderr line. If that line is FlowBusy ('another process is already running') after `answer`, the answers were kept but the flow was not restarted. Say so, and do not ask the human to re-send. Read that issue's entry in `status --json`: if it is `waiting_human` with no open cards, do not run `resume <issue>`, because `resume` only re-parks a waiting flow and never advances it. Tell the human that another process is running this flow right now, that their answers are saved and need no re-sending, and that the flow may pick the answers up on its own. Then offer one concrete next step: "I can check `status` again in a minute. Say so, or just wait." Do not end with an open "how to proceed" question.
    - Any other exit code (for example 137 or 143), no output, or exit 1 with a traceback: say the background call was cut off and apply the recovery rule.
 
 4. Recovery. The run ends if the session ends or the call is killed. The lock is released, so this is an interruption, not corruption. Right before acting, run `status --json` and read only that issue's entry. If `status` is `running` and `alive` is `false`, run `resume <issue>` in the same background form. If `alive` is `true` or the read is unclear, never start a second driver; report it, then wait for the next re-invocation or ask the human. If `resume` fails with FlowBusy, report it and stop. This recovery is the only time you run `resume <issue>` without being asked; for a stop, resume only when the human says so.
@@ -197,7 +201,7 @@ beside it with their choice and their reason.
 
 5. Report. Start with one headline line naming only the ticket and its state, with no interpretation and no option choice, for example `#629 is at the merge gate.`. Then show the driver output unchanged. When several calls finish close together, each ticket gets its own headline and its own output, never merged.
 
-6. Detach. If the human types `--detach`, pass it through as typed. Say the run will not be watched and that `status` shows progress. These per-ticket background runs are the interim front-door behaviour; fleets are watched through `watch` and #632's board.
+6. Detach. If the human types `--detach`, pass it through as typed, then watch the flow as in "Watching a flow". That section covers every call that prints `running in the background`; its `FLOW died` rule (resume only when the human says so) applies there, not step 4. These per-ticket background runs are the interim front-door behaviour; fleets are watched through `watch` and #632's board.
 
 ## Rules
 

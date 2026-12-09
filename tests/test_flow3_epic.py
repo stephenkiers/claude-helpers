@@ -42,7 +42,7 @@ def sh(args, cwd):
                           stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
 
-def make_repo(name, extra_yaml=""):
+def make_repo(name, extra_yaml="", outside_yaml=None):
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
     sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
@@ -56,7 +56,12 @@ def make_repo(name, extra_yaml=""):
     sh(["git", "remote", "set-head", "origin", "main"], clone)
     cfg = clone / ".claude" / "flow.yaml"
     cfg.parent.mkdir(parents=True)
-    cfg.write_text('provider: "local"\ncheck:\n  full: "true"\n' + extra_yaml)
+    cfg_text = 'provider: "local"\ncheck:\n  full: "true"\n' + extra_yaml
+    cfg.write_text(cfg_text)
+    if outside_yaml is not None:
+        # Trust-widening values (epic_answers "apply") count only from the outside file.
+        repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+        repoconfig.external_config_file(clone).write_text(outside_yaml)
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     for n in range(1, 10):
@@ -160,7 +165,8 @@ def open_cards(repo, issue):
 
 h = Harness("Flow v3 epic layer")
 
-proj = make_repo("house", 'questions:\n  epic_answers: "apply"\n')
+APPLY_YAML = 'questions:\n  epic_answers: "apply"\n'
+proj = make_repo("house", APPLY_YAML, outside_yaml='provider: "local"\ncheck:\n  full: "true"\n' + APPLY_YAML)
 REPO = repoconfig.repo_name(proj)
 rc, out, err = call(["doctor", "--repo-root", str(proj)])
 h.test_result("doctor passes in the sandbox", rc == 0, out + err)
@@ -467,8 +473,10 @@ h.test_result("fleet start --rule records the rule before anything plans",
 import threading  # noqa: E402
 
 
-def _fresh_epic(name, spec):
-    proj_n = make_repo(name, 'questions:\n  epic_answers: "apply"\n')
+def _fresh_epic(name, spec, outside=True):
+    # outside=False: the committed flow.yaml alone, for tests that never run a sweep or a trust-widening value.
+    proj_n = make_repo(name, APPLY_YAML, outside_yaml=('provider: "local"\ncheck:\n  full: "true"\n' + APPLY_YAML)
+                       if outside else None)
     repo_n = repoconfig.repo_name(proj_n)
     call(["doctor", "--repo-root", str(proj_n)])
     fid_n = fleet.start(repo_n, proj_n, fleet.parse_specs(spec), 3, launch=record_launch)
@@ -486,7 +494,7 @@ def _parked_pair(name):
 
 
 # D14: ledger ids survive a corrupt line and the version is the largest suffix.
-proj_i, repo_i, fid_i = _fresh_epic("ledger-ids", "1")
+proj_i, repo_i, fid_i = _fresh_epic("ledger-ids", "1", outside=False)
 ledger_i = Path(epic.epic_dir(repo_i, fid_i)) / "rulings.jsonl"
 ledger_i.parent.mkdir(parents=True, exist_ok=True)
 ledger_i.write_text(json.dumps({"id": "R1", "source": "stated", "answer_text": "one"}) + "\n"
@@ -509,7 +517,7 @@ h.test_result("the next id is one past the largest suffix and duplicates no exis
               new_i == "R6" and len(ids_i) == len(set(ids_i)) and ids_i.count("R6") == 1, str(ids_i))
 
 # D14: concurrent appenders get distinct ids and every row is kept.
-proj_c, repo_c, fid_c = _fresh_epic("ledger-threads", "1")
+proj_c, repo_c, fid_c = _fresh_epic("ledger-threads", "1", outside=False)
 made_c = []
 errors_c = []
 made_lock = threading.Lock()
@@ -691,7 +699,7 @@ h.test_result("a healthy board carries no fault lines",
 
 # Round 3 follow-up: a torn ledger line, an overrule keyed to its batch, and each module importable first.
 from scripts.flow3 import epic_rulings as er  # noqa: E402
-proj_t, repo_t, fid_t = _fresh_epic("torn-line", "1")
+proj_t, repo_t, fid_t = _fresh_epic("torn-line", "1", outside=False)
 with contextlib.redirect_stderr(io.StringIO()):
     epic.add_ruling(repo_t, fid_t, {"source": "stated", "answer_text": "before the tear"})
 with open(str(er._rulings_path(repo_t, fid_t)), "a") as torn_fh:
@@ -942,7 +950,7 @@ h.test_result("a parked ticket with an empty batch is noted as waiting and is no
               "%s %s" % (row_e, data_e["stops"]))
 
 # A row that is JSON but not a ruling is skipped, named, and its id is never handed out again.
-proj_b, repo_b, fid_b = _fresh_epic("malformed-row", "1")
+proj_b, repo_b, fid_b = _fresh_epic("malformed-row", "1", outside=False)
 ledger_b = er._rulings_path(repo_b, fid_b)
 ledger_b.parent.mkdir(parents=True, exist_ok=True)
 ledger_b.write_text(json.dumps({"id": "R1", "source": "stated", "answer_text": "one"}) + "\n"
@@ -972,5 +980,56 @@ h.test_result("mark_epic_checked returns at once and marks nothing while the bat
               "%s %s" % (returned_k, done_k))
 questions.mark_epic_checked(flow_k, 7)
 h.test_result("with the lock free it marks the open cards", open_cards(repo_k, 1)[0].get("epic_checked") == 7, "")
+
+# -- Consensus tests (#693) --
+# Test 34: epic board's output data and rendered text include "DECIDED BY THE PANEL" section
+# with consensus rows, overrule line, and overruled rows are not listed
+
+from scripts.flow3 import principles  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
+
+proj_cons, repo_cons, fid_cons = _fresh_epic("epic-consensus", "1")
+script([])
+call(["run", "1", "--repo-root", str(proj_cons), "--title", "Wall 1"])
+flow_cons = FlowDir.find(repo_cons, 1)
+# Two answers decided by the panel, written through the real decision writer
+for qid_c in ("q_cons", "q_over"):
+    card_c = {"id": qid_c, "decision": "Use consensus for %s?" % qid_c, "kind": "architecture",
+              "options": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]}
+    record.write_decision(flow_cons, card_c, Answer(question_id=qid_c, option_id="yes", text="Yes",
+                                                    source="consensus", reason="Panel agrees 3/3",
+                                                    consensus_experts=("alice", "bob", "carol")), "plan")
+# The human overrules one of them
+principles.mark_overruled(repo_cons, flow_cons.name, "q_over", "no", "Need a different approach")
+
+# Load the fleet and get the board data
+board_data = epic.board(fleet.load_fleet(fid_cons))
+h.test_result("Test 34: epic board data includes panel_decided key",
+              "panel_decided" in board_data, str(board_data.keys()))
+h.test_result("Test 34: panel_decided lists the consensus row that was not overruled",
+              [row.get("question_id") for row in board_data.get("panel_decided", [])] == ["q_cons"],
+              str(board_data.get("panel_decided", [])))
+
+# Check that the rendered output includes the section
+rendered = epic.render(board_data)
+h.test_result("Test 34: rendered board includes 'DECIDED BY THE PANEL' section",
+              "DECIDED BY THE PANEL" in rendered, rendered)
+h.test_result("Test 34: rendered board includes overrule command for consensus rows",
+              "overrule 1 q_cons <no>" in rendered, rendered)
+h.test_result("Test 34: the overruled consensus row is not listed on the board",
+              "q_over" not in rendered, rendered)
+
+# Test 34b: when the decision log cannot be read, the board shows a note row instead of failing open silently
+from scripts.flow3 import panel_decided  # noqa: E402
+
+_real_overruled_ids = panel_decided.overruled_ids
+panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read, so overrules "
+                                                       "are not reflected here: boom")
+try:
+    rendered_err = epic.render(epic.board(fleet.load_fleet(fid_cons)))
+finally:
+    panel_decided.overruled_ids = _real_overruled_ids
+h.test_result("Test 34b: the board shows the read-error note under DECIDED BY THE PANEL",
+              "#1 note: the decision log could not be read" in rendered_err, rendered_err)
 
 h.summarize_and_exit()

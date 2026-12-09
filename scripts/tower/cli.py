@@ -1,4 +1,4 @@
-"""Tower command line: ``up``, ``add``, ``status``, ``token``.
+"""Tower command line: ``up``, ``add``, ``status``, ``timings``, ``token``.
 
 ``main`` returns the exit code and never raises for a user-facing failure. Every failure is exactly one
 stderr line. ``up`` is a dry run (no flow3 command is ever run) unless ``--live`` is given. ``-h``/``--help``
@@ -9,10 +9,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import threading
+import time
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
 
-from . import commands, tickets
+from . import commands, tickets, timings
 from .flow3cli import Gateway
 from .orchestrator import Orchestrator
 from .paths import repo_dir, tower_home
@@ -35,7 +36,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="tower", description="Tower: a local control surface over flow3 orchestrators.")
-    sub = p.add_subparsers(dest="cmd", parser_class=_Parser, metavar="{up,add,status,token}")
+    sub = p.add_subparsers(dest="cmd", parser_class=_Parser, metavar="{up,add,status,timings,token}")
     up = sub.add_parser("up", help="serve the web UI and run one orchestrator per repo (dry run unless --live)")
     up.add_argument("--port", type=int, default=DEFAULT_PORT, help="port on 127.0.0.1 (default %(default)s)")
     up.add_argument("--live", action="store_true", help="really run flow3 commands")
@@ -51,6 +52,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("--epic", default=None)
     add.add_argument("--title", default=None)
     sub.add_parser("status", help="list each repo's pending commands and tickets")
+    sub.add_parser("timings", help="print the recent median and max duration per repo")
     sub.add_parser("token", help="print the API token")
     return p
 
@@ -131,6 +133,8 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
         serve_started = True
         for t in threads:
             t.start()
+        if args.max_ticks is None:  # a bounded test run never raises a desktop notification
+            threading.Thread(target=_alert_loop, args=(server.app, args.poll_secs), daemon=True).start()
         port = server.server_address[1]
         out.write("Tower: http://127.0.0.1:%d/#%s\n" % (port, server.app.token))
         if dry_run:
@@ -158,6 +162,18 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
                 server.shutdown()
         finally:
             server.server_close()
+
+
+def _alert_loop(app: Any, poll_secs: float) -> None:
+    """Announce each new stop through a macOS notification; never raises."""
+    from .stop_alert import StopAlerter
+    alerter = StopAlerter()
+    while True:
+        try:
+            alerter.poll((app.snapshot().get("needs") or {}).get("entries") or [])
+        except Exception:  # noqa: BLE001 - the alert loop must outlive any one bad snapshot
+            pass
+        time.sleep(max(5.0, float(poll_secs)))
 
 
 def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
@@ -198,6 +214,36 @@ def _cmd_status(out: IO[str]) -> int:
     return 0
 
 
+def _cmd_timings(out: IO[str]) -> int:
+    home = tower_home()
+    try:
+        names = sorted(p.name for p in home.iterdir() if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        names = []
+    rows: list[tuple[str, str, int, float, float]] = []
+    for name in names:
+        try:
+            recent = timings.read_recent(name)
+        except (OSError, ValueError):
+            continue
+        for kind in timings.GROUPS:
+            summary = timings.summarise(recent.get(kind, []))
+            if summary is None:
+                continue
+            rows.append((name, kind, summary["n"], summary["median_ms"], summary["max_ms"]))
+    out.write("recent = last %d records per repo and kind\n" % timings.RECENT)
+    if not rows:
+        out.write("no timings recorded yet\n")
+        return 0
+    width = max(len(r[0]) for r in rows)
+    kwidth = max(len(r[1]) for r in rows)
+    out.write("%s  %s  %s  %s  %s\n" % ("repo".ljust(width), "kind".ljust(kwidth), "n", "median_ms", "max_ms"))
+    for repo, kind, n, median, mx in rows:
+        out.write("%s  %s  %s  %s  %s\n" % (repo.ljust(width), kind.ljust(kwidth), str(n).rjust(3),
+                                             ("%.1f" % median).rjust(9), ("%.1f" % mx).rjust(6)))
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable[..., Any]] = None,
          gateway_factory: Optional[Callable[[bool], Any]] = None, stdout: Optional[IO[str]] = None,
          stderr: Optional[IO[str]] = None) -> int:
@@ -214,13 +260,15 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
                 return 0
             raise
         if args.cmd is None:
-            raise _UsageError("usage: tower up|add|status|token")
+            raise _UsageError("usage: tower up|add|status|timings|token")
         if args.cmd == "up":
             return _cmd_up(args, out, make_server, gateway_factory)
         if args.cmd == "add":
             return _cmd_add(args, out)
         if args.cmd == "status":
             return _cmd_status(out)
+        if args.cmd == "timings":
+            return _cmd_timings(out)
         out.write("%s\n" % ensure_token(Path(tower_home())))
         return 0
     except (_UsageError, ValueError, OSError) as exc:

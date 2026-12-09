@@ -75,6 +75,16 @@ def _load_telemetry_schema():
     return ts
 
 
+def _open_stages_in_state(state_file):
+    """Return {stage_id: stage_info} merged across every command entry's open_stages map."""
+    with open(state_file) as f:
+        state = json.load(f)
+    merged = {}
+    for entry in state.get("commands", {}).values():
+        merged.update(entry.get("open_stages") or {})
+    return merged
+
+
 def _get_single_session_state_file(state_dir):
     """Find and return the single session state file, or (None, error_msg) if not exactly one found."""
     state_files = list(Path(state_dir).glob("*.session.json"))
@@ -2253,12 +2263,16 @@ def test_session_end_sweeps_open_command_and_stage():
             return False, f"expected a swept stage.end for stage_id={stage_id}, events: {events}"
         if stage_end.get("outcome", {}).get("status") != "interrupted":
             return False, f"expected swept stage.end outcome interrupted, got {stage_end.get('outcome')}"
+        if stage_end.get("swept") is not True:
+            return False, f"expected swept stage.end to carry swept: true, got {stage_end.get('swept')!r}"
 
         command_end = next((e for e in events if e["event_type"] == "command.end" and e.get("command_id") == cmd_id), None)
         if command_end is None:
             return False, f"expected a swept command.end for command_id={cmd_id}, events: {events}"
         if command_end.get("outcome", {}).get("status") != "interrupted":
             return False, f"expected swept command.end outcome interrupted, got {command_end.get('outcome')}"
+        if command_end.get("swept") is not True:
+            return False, f"expected swept command.end to carry swept: true, got {command_end.get('swept')!r}"
 
         session_end = next((e for e in events if e["event_type"] == "session.end"), None)
         if session_end is None:
@@ -2272,6 +2286,90 @@ def test_session_end_sweeps_open_command_and_stage():
             return False, f"expected order stage.end < command.end < session.end, got indices {stage_idx}, {command_idx}, {session_idx}"
 
         return True, ""
+
+
+def test_implement_with_haiku_failure_ends_carry_failure_class():
+    """Ratchet: every stage-end/command-end with --outcome failure in implement-with-haiku.md
+    passes --failure-class, which run-metrics.py requires for a failure outcome. Without it the
+    call exits non-zero, and the doc's `2>/dev/null || true` would hide the lost event."""
+    doc = (REPO_ROOT / "commands" / "implement-with-haiku.md").read_text()
+    logical, buf = [], ""
+    for line in doc.split("\n"):
+        if line.rstrip().endswith("\\"):
+            buf += line.rstrip()[:-1] + " "
+            continue
+        logical.append(buf + line)
+        buf = ""
+    calls = [
+        line for line in logical
+        if re.search(r'run-metrics\.py"?\s+(?:stage|command)-end\b', line)
+        and re.search(r"--outcome\s+failure\b", line)
+    ]
+    if not calls:
+        return False, "no --outcome failure stage-end/command-end calls found in implement-with-haiku.md"
+    missing = [line.strip()[:160] for line in calls if not re.search(r"--failure-class\s+\S", line)]
+    if missing:
+        return False, f"{len(missing)} failure end call(s) lack --failure-class: {missing[:3]}"
+    return True, ""
+
+
+def test_explicit_end_events_do_not_carry_swept():
+    """A normal stage-end/command-end never carries swept, even with outcome interrupted."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "test-session-" + uuid.uuid4().hex[:8]
+        env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
+        base = ["--log", str(log_path), "--state-dir", str(state_dir)]
+
+        steps = [
+            ["command-begin", "--command", "explicit-cmd"],
+            ["stage-begin", "--stage", "explicit-stage"],
+            ["stage-end", "--stage", "explicit-stage", "--outcome", "interrupted"],
+            ["command-end", "--command", "explicit-cmd", "--outcome", "success"],
+        ]
+        for step in steps:
+            code, _, stderr = run_script(base + step, env=env)
+            if code != 0:
+                return False, f"{step[0]} failed: {stderr}"
+
+        with open(log_path) as f:
+            events = [json.loads(line) for line in f if line.strip()]
+        ends = [e for e in events if e["event_type"] in ("stage.end", "command.end")]
+        if len(ends) != 2:
+            return False, f"expected one stage.end and one command.end, got {ends}"
+        for event in ends:
+            if "swept" in event:
+                return False, f"explicit {event['event_type']} must not carry swept, got {event}"
+        return True, ""
+
+
+def test_swept_field_schema_validation():
+    """build_event accepts swept=True only; validate_event rejects non-true or misplaced swept."""
+    ts = _load_telemetry_schema()
+    now = datetime.now(timezone.utc).isoformat()
+    event = ts.build_event(
+        "stage.end", session_id="s", timestamp=now, stage="x",
+        outcome=ts.outcome_interrupted(), swept=True,
+    )
+    if event.get("swept") is not True:
+        return False, f"build_event should write swept: true, got {event}"
+    if ts.validate_event(event):
+        return False, f"swept stage.end should validate, got {ts.validate_event(event)}"
+    if "swept" in ts.build_event("stage.end", session_id="s", timestamp=now, stage="x"):
+        return False, "build_event must omit swept when not given"
+    try:
+        ts.build_event("stage.end", session_id="s", timestamp=now, swept=False)
+        return False, "build_event should reject swept=False"
+    except ValueError:
+        pass
+    if not ts.validate_event({**event, "swept": False}):
+        return False, "validate_event should reject swept: false"
+    if not ts.validate_event({**event, "swept": "true"}):
+        return False, "validate_event should reject a non-bool swept"
+    if not ts.validate_event({**event, "event_type": "stage.begin"}):
+        return False, "validate_event should reject swept on a non-end event"
+    return True, ""
 
 
 def test_agent_elapsed_survives_command_end():
@@ -4677,6 +4775,657 @@ def test_t7_internal_firings_do_not_inflate_floor_count():
         return True, ""
 
 
+def test_overlapping_stages_with_explicit_stage_id():
+    """Two overlapping stages with explicit stage-id: stage-begin A, stage-begin B,
+    stage-end A with explicit stage-id leaves B open."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "test-session-" + uuid.uuid4().hex[:8]
+
+        env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
+        state_file = state_dir / f"{session_id}.json"
+
+        # Setup: command-begin
+        code0, stdout0, stderr0 = run_script(
+            ["--log", str(log_path), "--state-dir", str(state_dir), "command-begin", "--command", "test-cmd"],
+            env=env,
+        )
+        if code0 != 0:
+            return False, f"command-begin failed: {stderr0}"
+        stdout0.strip()
+
+        # Step 1: stage-begin A
+        code1, stdout1, stderr1 = run_script(
+            ["--log", str(log_path), "--state-dir", str(state_dir), "stage-begin", "--stage", "stage-a"],
+            env=env,
+        )
+        if code1 != 0:
+            return False, f"stage-begin A failed: {stderr1}"
+        stage_id_a = stdout1.strip()
+        if not stage_id_a or len(stage_id_a) != 32:
+            return False, f"stage-begin A should print hex uuid, got: {stdout1!r}"
+        open_after_begin_a = _open_stages_in_state(state_file)
+        if set(open_after_begin_a) != {stage_id_a}:
+            return False, f"expected only A open after stage-begin A, got {sorted(open_after_begin_a)}"
+        if open_after_begin_a[stage_id_a].get("stage") != "stage-a":
+            return False, f"open stage A should be named stage-a, got {open_after_begin_a[stage_id_a]}"
+
+        # Step 2: stage-begin B (while A is still open)
+        code2, stdout2, stderr2 = run_script(
+            ["--log", str(log_path), "--state-dir", str(state_dir), "stage-begin", "--stage", "stage-b"],
+            env=env,
+        )
+        if code2 != 0:
+            return False, f"stage-begin B failed: {stderr2}"
+        stage_id_b = stdout2.strip()
+        if not stage_id_b or len(stage_id_b) != 32:
+            return False, f"stage-begin B should print hex uuid, got: {stdout2!r}"
+        open_after_begin_b = _open_stages_in_state(state_file)
+        if set(open_after_begin_b) != {stage_id_a, stage_id_b}:
+            return False, f"expected A and B open after stage-begin B, got {sorted(open_after_begin_b)}"
+
+        # Step 3: stage-end A with explicit stage-id
+        code3, stdout3, stderr3 = run_script(
+            [
+                "--log", str(log_path),
+                "--state-dir", str(state_dir),
+                "stage-end",
+                "--stage-id", stage_id_a,
+                "--stage", "stage-a",
+                "--outcome", "success",
+            ],
+            env=env,
+        )
+        if code3 != 0:
+            return False, f"stage-end A failed: {stderr3}"
+
+        # Verify stage-end A event
+        with open(log_path) as f:
+            lines = [line for line in f if line.strip()]
+        stage_end_a_event = json.loads(lines[-1])
+
+        if stage_end_a_event.get("stage_id") != stage_id_a:
+            return False, f"stage-end A should emit stage_id {stage_id_a}, got {stage_end_a_event.get('stage_id')}"
+
+        if not isinstance(stage_end_a_event.get("elapsed_seconds"), (int, float)) or stage_end_a_event.get("elapsed_seconds") == "unknown":
+            return False, f"stage-end A should have numeric elapsed_seconds, got: {stage_end_a_event.get('elapsed_seconds')}"
+
+        open_after_end_a = _open_stages_in_state(state_file)
+        if set(open_after_end_a) != {stage_id_b}:
+            return False, f"expected only B open after stage-end A, got {sorted(open_after_end_a)}"
+        if open_after_end_a[stage_id_b].get("stage") != "stage-b":
+            return False, f"open stage B should be named stage-b, got {open_after_end_a[stage_id_b]}"
+
+        # Step 4: stage-end B with explicit stage-id (should work, B was still open)
+        code4, stdout4, stderr4 = run_script(
+            [
+                "--log", str(log_path),
+                "--state-dir", str(state_dir),
+                "stage-end",
+                "--stage-id", stage_id_b,
+                "--stage", "stage-b",
+                "--outcome", "success",
+            ],
+            env=env,
+        )
+        if code4 != 0:
+            return False, f"stage-end B failed: {stderr4}"
+
+        # Verify stage-end B event
+        with open(log_path) as f:
+            lines = [line for line in f if line.strip()]
+        stage_end_b_event = json.loads(lines[-1])
+
+        if stage_end_b_event.get("stage_id") != stage_id_b:
+            return False, f"stage-end B should emit stage_id {stage_id_b}, got {stage_end_b_event.get('stage_id')}"
+
+        if not isinstance(stage_end_b_event.get("elapsed_seconds"), (int, float)) or stage_end_b_event.get("elapsed_seconds") == "unknown":
+            return False, f"stage-end B should have numeric elapsed_seconds, got: {stage_end_b_event.get('elapsed_seconds')}"
+
+        open_after_end_b = _open_stages_in_state(state_file)
+        if open_after_end_b:
+            return False, f"expected no open stages after stage-end B, got {sorted(open_after_end_b)}"
+
+        return True, ""
+
+
+def test_overlapping_stages_ending_first_leaves_second_open():
+    """Ending stage A first does not affect stage B: both stages can be tracked independently."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "test-session-" + uuid.uuid4().hex[:8]
+
+        env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
+        state_file = state_dir / f"{session_id}.json"
+
+        # command-begin
+        code0, stdout0, _ = run_script(
+            ["--log", str(log_path), "--state-dir", str(state_dir), "command-begin", "--command", "test-cmd"],
+            env=env,
+        )
+        if code0 != 0:
+            return False, "command-begin failed"
+
+        # stage-begin A
+        code1, stdout1, _ = run_script(
+            ["--log", str(log_path), "--state-dir", str(state_dir), "stage-begin", "--stage", "stage-a"],
+            env=env,
+        )
+        if code1 != 0:
+            return False, "stage-begin A failed"
+        stage_id_a = stdout1.strip()
+
+        # stage-begin B (overlapping)
+        code2, stdout2, _ = run_script(
+            ["--log", str(log_path), "--state-dir", str(state_dir), "stage-begin", "--stage", "stage-b"],
+            env=env,
+        )
+        if code2 != 0:
+            return False, "stage-begin B failed"
+        stage_id_b = stdout2.strip()
+
+        # Verify both are tracked in state
+        with open(state_file) as f:
+            state_both = json.load(f)
+        open_both = {}
+        for entry in state_both.get("commands", {}).values():
+            open_both.update(entry.get("open_stages") or {})
+        if set(open_both) != {stage_id_a, stage_id_b}:
+            return False, f"expected both stages open, got {sorted(open_both)}"
+
+        # stage-end A first
+        code3, _, stderr3 = run_script(
+            [
+                "--log", str(log_path),
+                "--state-dir", str(state_dir),
+                "stage-end",
+                "--stage-id", stage_id_a,
+                "--stage", "stage-a",
+                "--outcome", "success",
+            ],
+            env=env,
+        )
+        if code3 != 0:
+            return False, f"stage-end A failed: {stderr3}"
+
+        # Verify state after ending A: B should still be tracked
+        with open(state_file) as f:
+            state_after_a = json.load(f)
+        open_after_a = {}
+        for entry in state_after_a.get("commands", {}).values():
+            open_after_a.update(entry.get("open_stages") or {})
+        if set(open_after_a) != {stage_id_b}:
+            return False, f"expected only stage B open after ending A, got {sorted(open_after_a)}"
+        if open_after_a[stage_id_b].get("stage") != "stage-b":
+            return False, f"open stage should be stage-b, got {open_after_a[stage_id_b]}"
+
+        # Now end B
+        code4, _, stderr4 = run_script(
+            [
+                "--log", str(log_path),
+                "--state-dir", str(state_dir),
+                "stage-end",
+                "--stage-id", stage_id_b,
+                "--stage", "stage-b",
+                "--outcome", "success",
+            ],
+            env=env,
+        )
+        if code4 != 0:
+            return False, f"stage-end B failed: {stderr4}"
+
+        # After ending B, no stage may remain open
+        with open(state_file) as f:
+            state_end = json.load(f)
+        still_open = {}
+        for entry in state_end.get("commands", {}).values():
+            still_open.update(entry.get("open_stages") or {})
+        if still_open:
+            return False, f"expected no open stages after ending B, got {sorted(still_open)}"
+
+        return True, ""
+
+
+def _seed_stage_began_at(state_file, began_at_by_stage_id):
+    """Overwrite stage_began_at for the given open stages directly in the state file."""
+    with open(state_file) as f:
+        state = json.load(f)
+    for entry in state.get("commands", {}).values():
+        for stage_id, began_at in began_at_by_stage_id.items():
+            if stage_id in (entry.get("open_stages") or {}):
+                entry["open_stages"][stage_id]["stage_began_at"] = began_at
+            if entry.get("stage_id") == stage_id:
+                entry["stage_began_at"] = began_at
+    with open(state_file, "w") as f:
+        json.dump(state, f)
+
+
+def _begin_command_and_stages(log_path, state_dir, env, stage_names):
+    """command-begin then one stage-begin per name; returns (error, [stage_id, ...])."""
+    base = ["--log", str(log_path), "--state-dir", str(state_dir)]
+    code, _, stderr = run_script(base + ["command-begin", "--command", "test-cmd"], env=env)
+    if code != 0:
+        return f"command-begin failed: {stderr}", []
+    stage_ids = []
+    for name in stage_names:
+        code, stdout, stderr = run_script(base + ["stage-begin", "--stage", name], env=env)
+        if code != 0:
+            return f"stage-begin {name} failed: {stderr}", []
+        stage_ids.append(stdout.strip())
+    return None, stage_ids
+
+
+def test_stage_end_name_resolution_lifo_with_duplicates():
+    """stage-end --stage X with two open stages named X closes the later-begun one (LIFO).
+
+    Deterministic: the two stage_began_at values are seeded into the state file rather
+    than relying on wall-clock gaps between the two stage-begin calls.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "test-session-" + uuid.uuid4().hex[:8]
+        env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
+        state_file = state_dir / f"{session_id}.json"
+
+        err, stage_ids = _begin_command_and_stages(log_path, state_dir, env, ["same-name", "same-name"])
+        if err:
+            return False, err
+        stage_id_first, stage_id_second = stage_ids
+
+        # Seed distinct timestamps so LIFO never depends on the wall clock having ticked
+        # between the two stage-begin calls.
+        _seed_stage_began_at(state_file, {
+            stage_id_first: "2026-01-01T00:00:00+00:00",
+            stage_id_second: "2026-01-01T00:00:10+00:00",
+        })
+
+        # stage-end X without explicit --stage-id closes the later-begun one (LIFO)
+        code3, _, stderr3 = run_script(
+            [
+                "--log", str(log_path),
+                "--state-dir", str(state_dir),
+                "stage-end",
+                "--stage", "same-name",
+                "--outcome", "success",
+            ],
+            env=env,
+        )
+        if code3 != 0:
+            return False, f"stage-end X failed: {stderr3}"
+
+        with open(log_path) as f:
+            events = [json.loads(line) for line in f if line.strip()]
+        stage_end_event = next((e for e in events if e.get("event_type") == "stage.end"), None)
+        if not stage_end_event:
+            return False, "no stage.end event found"
+        if stage_end_event.get("stage_id") != stage_id_second:
+            return False, f"expected LIFO close of second stage {stage_id_second}, got {stage_end_event.get('stage_id')}"
+
+        still_open = _open_stages_in_state(state_file)
+        if set(still_open) != {stage_id_first}:
+            return False, f"expected first-begun stage {stage_id_first} still open, got {sorted(still_open)}"
+
+        return True, ""
+
+
+def test_stage_end_empty_stage_id_falls_back_to_name():
+    """stage-end --stage-id "" is treated as no id: it resolves and closes the stage by name."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "test-session-" + uuid.uuid4().hex[:8]
+        env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
+        state_file = state_dir / f"{session_id}.json"
+
+        err, stage_ids = _begin_command_and_stages(log_path, state_dir, env, ["stage-a", "stage-b"])
+        if err:
+            return False, err
+        stage_id_a, stage_id_b = stage_ids
+
+        code, _, stderr = run_script(
+            [
+                "--log", str(log_path),
+                "--state-dir", str(state_dir),
+                "stage-end",
+                "--stage-id", "",
+                "--stage", "stage-a",
+                "--outcome", "success",
+            ],
+            env=env,
+        )
+        if code != 0:
+            return False, f"stage-end with empty --stage-id failed: {stderr}"
+
+        with open(log_path) as f:
+            events = [json.loads(line) for line in f if line.strip()]
+        stage_end = next((e for e in events if e.get("event_type") == "stage.end"), None)
+        if stage_end is None:
+            return False, "no stage.end event found"
+        if stage_end.get("stage_id") != stage_id_a:
+            return False, f"empty --stage-id should resolve stage-a by name to {stage_id_a}, got {stage_end.get('stage_id')}"
+        if stage_end.get("command_id") in (None, "unknown"):
+            return False, f"name fallback should resolve the command_id, got {stage_end.get('command_id')}"
+        if not isinstance(stage_end.get("elapsed_seconds"), int):
+            return False, f"name fallback should compute elapsed_seconds, got {stage_end.get('elapsed_seconds')!r}"
+        if "state_mismatch" in stage_end:
+            return False, f"name fallback must not set state_mismatch, got {stage_end.get('state_mismatch')!r}"
+
+        still_open = _open_stages_in_state(state_file)
+        if set(still_open) != {stage_id_b}:
+            return False, f"expected only stage-b open after closing stage-a, got {sorted(still_open)}"
+        return True, ""
+
+
+def test_stage_end_unknown_stage_id_closes_nothing():
+    """stage-end with a --stage-id matching no open stage closes nothing.
+
+    Per resolve_and_clear_stage_state and the docs/metrics.md ID Resolution table: the event
+    echoes the given stage_id, command_id resolves to unknown (no --command-id given),
+    state_mismatch stays unset (it fires only on a foreign-session collision), elapsed_seconds
+    is unknown because nothing cleared, and every other open stage is left untouched.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "test-session-" + uuid.uuid4().hex[:8]
+        env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
+        state_file = state_dir / f"{session_id}.json"
+
+        err, stage_ids = _begin_command_and_stages(log_path, state_dir, env, ["stage-a", "stage-b"])
+        if err:
+            return False, err
+        open_before = _open_stages_in_state(state_file)
+
+        bogus_stage_id = uuid.uuid4().hex
+        code, _, stderr = run_script(
+            [
+                "--log", str(log_path),
+                "--state-dir", str(state_dir),
+                "stage-end",
+                "--stage-id", bogus_stage_id,
+                "--stage", "stage-a",
+                "--outcome", "success",
+            ],
+            env=env,
+        )
+        if code != 0:
+            return False, f"stage-end with unknown --stage-id failed: {stderr}"
+
+        with open(log_path) as f:
+            events = [json.loads(line) for line in f if line.strip()]
+        stage_end = next((e for e in events if e.get("event_type") == "stage.end"), None)
+        if stage_end is None:
+            return False, "no stage.end event found"
+        if stage_end.get("stage_id") != bogus_stage_id:
+            return False, f"event should echo the given stage_id {bogus_stage_id}, got {stage_end.get('stage_id')}"
+        if stage_end.get("command_id") != "unknown":
+            return False, f"command_id should be unknown, got {stage_end.get('command_id')}"
+        if "state_mismatch" in stage_end:
+            return False, f"state_mismatch must stay unset for an unknown id, got {stage_end.get('state_mismatch')!r}"
+        if stage_end.get("elapsed_seconds") != "unknown":
+            return False, f"elapsed_seconds should be unknown when nothing cleared, got {stage_end.get('elapsed_seconds')!r}"
+
+        open_after = _open_stages_in_state(state_file)
+        if open_after != open_before or set(open_after) != set(stage_ids):
+            return False, f"open stages must be untouched: before {open_before}, after {open_after}"
+        return True, ""
+
+
+def test_stage_end_legacy_state_single_field():
+    """Legacy state with single stage_id/stage/stage_began_at fields: stage-end --stage-id closes it with numeric elapsed_seconds."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "legacy-session-" + uuid.uuid4().hex[:8]
+
+        # Create a legacy state file with single-field format
+        state_file = state_dir / f"{session_id}.json"
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+
+        legacy_stage_id = "legacy-" + uuid.uuid4().hex[:20]
+        legacy_command_id = "cmd-" + uuid.uuid4().hex[:28]
+        legacy_began_at = datetime.now(timezone.utc).isoformat()
+
+        # Legacy format: single stage_id/stage/stage_began_at fields (not map)
+        legacy_state = {
+            "commands": {
+                legacy_command_id: {
+                    "stage_id": legacy_stage_id,
+                    "stage": "legacy-stage",
+                    "stage_began_at": legacy_began_at,
+                }
+            }
+        }
+        state_file.write_text(json.dumps(legacy_state))
+
+        # stage-end with explicit --stage-id pointing to the legacy stage_id
+        code, stdout, stderr = run_script(
+            [
+                "--log", str(log_path),
+                "--state-dir", str(state_dir),
+                "stage-end",
+                "--stage-id", legacy_stage_id,
+                "--command-id", legacy_command_id,
+                "--stage", "legacy-stage",
+                "--outcome", "success",
+            ],
+            env={**os.environ, "CLAUDE_CODE_SESSION_ID": session_id},
+        )
+        if code != 0:
+            return False, f"stage-end with legacy state failed: {stderr}"
+
+        # Verify the event
+        with open(log_path) as f:
+            lines = [line for line in f if line.strip()]
+        stage_end_event = json.loads(lines[-1])
+
+        if stage_end_event.get("stage_id") != legacy_stage_id:
+            return False, f"expected stage_id {legacy_stage_id}, got {stage_end_event.get('stage_id')}"
+
+        if not isinstance(stage_end_event.get("elapsed_seconds"), (int, float)) or stage_end_event.get("elapsed_seconds") == "unknown":
+            return False, f"expected numeric elapsed_seconds, got: {stage_end_event.get('elapsed_seconds')}"
+
+        return True, ""
+
+
+# ---------------------------------------------------------------------------
+# Round 2 coverage: stage clearing with identical or missing timestamps, no-match
+# clears, the never-matches-twice rule, and null/absent open_stages. These drive
+# run-metrics.py as a subprocess and mutate the on-disk session state the same way
+# the existing overlapping-stage tests do.
+# ---------------------------------------------------------------------------
+
+
+def _r2_stage_cli(args, session_id, state_dir, log_path):
+    env = {**os.environ, "CLAUDE_CODE_SESSION_ID": session_id}
+    return run_script(
+        ["--log", str(log_path), "--state-dir", str(state_dir)] + list(args),
+        env=env,
+    )
+
+
+def _r2_rewrite_nested(obj, key, fn):
+    """Apply fn to every value stored under `key` at any depth of obj (dicts and lists)."""
+    if isinstance(obj, dict):
+        for k in list(obj.keys()):
+            if k == key:
+                obj[k] = fn(obj[k])
+            else:
+                _r2_rewrite_nested(obj[k], key, fn)
+    elif isinstance(obj, list):
+        for item in obj:
+            _r2_rewrite_nested(item, key, fn)
+
+
+def _r2_delete_nested(obj, key):
+    if isinstance(obj, dict):
+        obj.pop(key, None)
+        for v in obj.values():
+            _r2_delete_nested(v, key)
+    elif isinstance(obj, list):
+        for item in obj:
+            _r2_delete_nested(item, key)
+
+
+def _r2_edit_state(state_dir, session_id, mutate):
+    state_file = Path(state_dir) / f"{session_id}.json"
+    state = json.loads(state_file.read_text())
+    mutate(state)
+    state_file.write_text(json.dumps(state))
+
+
+def _r2_stage_end_events(log_path):
+    with open(log_path) as f:
+        events = [json.loads(line) for line in f if line.strip()]
+    return [e for e in events if e.get("event_type") == "stage.end"]
+
+
+def _r2_begin_command_and_two_same_name_stages(tmpdir):
+    """Set up a command with two open stages both named same-name. Returns ((session, state_dir, log, id1, id2), None) or (None, err)."""
+    log_path = Path(tmpdir) / "test.jsonl"
+    state_dir = Path(tmpdir) / "state"
+    session_id = "r2-session-" + uuid.uuid4().hex[:8]
+    code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+    if code0 != 0:
+        return None, f"command-begin failed: {err0}"
+    code1, out1, err1 = _r2_stage_cli(["stage-begin", "--stage", "same-name"], session_id, state_dir, log_path)
+    if code1 != 0:
+        return None, f"first stage-begin failed: {err1}"
+    code2, out2, err2 = _r2_stage_cli(["stage-begin", "--stage", "same-name"], session_id, state_dir, log_path)
+    if code2 != 0:
+        return None, f"second stage-begin failed: {err2}"
+    return (session_id, state_dir, log_path, out1.strip(), out2.strip()), None
+
+
+def test_stage_clear_identical_began_at_closes_later_begun_by_name():
+    """Two stages with identical stage_began_at clear in LIFO order by name: the later-begun one closes first."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ctx, err = _r2_begin_command_and_two_same_name_stages(tmpdir)
+        if ctx is None:
+            return False, err
+        session_id, state_dir, log_path, id1, id2 = ctx
+        fixed = "2026-01-01T00:00:00+00:00"
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_rewrite_nested(s, "stage_began_at", lambda _v: fixed))
+        code, _, stderr = _r2_stage_cli(
+            ["stage-end", "--stage", "same-name", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if code != 0:
+            return False, f"stage-end failed: {stderr}"
+        ends = _r2_stage_end_events(log_path)
+        if not ends:
+            return False, "no stage.end event emitted"
+        if ends[-1].get("stage_id") != id2:
+            return False, f"with identical timestamps the later-begun stage {id2} should clear first, got {ends[-1].get('stage_id')}"
+        return True, ""
+
+
+def test_stage_clear_none_began_at_does_not_raise():
+    """A stored None stage_began_at does not raise when a stage is cleared by name."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ctx, err = _r2_begin_command_and_two_same_name_stages(tmpdir)
+        if ctx is None:
+            return False, err
+        session_id, state_dir, log_path, id1, id2 = ctx
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_rewrite_nested(s, "stage_began_at", lambda _v: None))
+        code, _, stderr = _r2_stage_cli(
+            ["stage-end", "--stage", "same-name", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if "Traceback" in stderr:
+            return False, f"clearing a stage with stage_began_at=None raised: {stderr}"
+        if code != 0:
+            return False, f"stage-end with stored None stage_began_at should exit 0, got {code}: {stderr}"
+        return True, ""
+
+
+def test_stage_clear_by_name_never_matches_same_stage_twice():
+    """With open_stages non-empty, a name clear closes the stage once even if a legacy field also names it."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "r2-session-" + uuid.uuid4().hex[:8]
+        code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+        if code0 != 0:
+            return False, f"command-begin failed: {err0}"
+        code1, out1, err1 = _r2_stage_cli(["stage-begin", "--stage", "dup"], session_id, state_dir, log_path)
+        if code1 != 0:
+            return False, f"stage-begin failed: {err1}"
+        open_id = out1.strip()
+
+        def add_legacy_fields(obj):
+            # Mirror the open stage into the legacy single-slot fields of the same command entry.
+            if isinstance(obj, dict):
+                if isinstance(obj.get("open_stages"), dict):
+                    obj["stage_id"] = open_id
+                    obj["stage"] = "dup"
+                    return
+                for v in obj.values():
+                    add_legacy_fields(v)
+
+        _r2_edit_state(state_dir, session_id, add_legacy_fields)
+        code2, _, err2 = _r2_stage_cli(
+            ["stage-end", "--stage", "dup", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if code2 != 0:
+            return False, f"stage-end failed: {err2}"
+        ends = _r2_stage_end_events(log_path)
+        if len(ends) != 1:
+            return False, f"one stage should produce exactly one stage.end, got {len(ends)}"
+        return True, ""
+
+
+def test_stage_open_stages_null_does_not_raise_on_set_or_clear():
+    """open_stages stored as null does not raise on stage-begin or stage-end."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "r2-session-" + uuid.uuid4().hex[:8]
+        code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+        if code0 != 0:
+            return False, f"command-begin failed: {err0}"
+        code1, _, err1 = _r2_stage_cli(["stage-begin", "--stage", "s1"], session_id, state_dir, log_path)
+        if code1 != 0:
+            return False, f"stage-begin s1 failed: {err1}"
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_rewrite_nested(s, "open_stages", lambda _v: None))
+        code2, out2, err2 = _r2_stage_cli(["stage-begin", "--stage", "s2"], session_id, state_dir, log_path)
+        if "Traceback" in err2 or code2 != 0:
+            return False, f"stage-begin with open_stages=null should not raise (exit {code2}): {err2}"
+        if len(out2.strip()) != 32:
+            return False, f"stage-begin should print a 32-char id, got {out2!r}"
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_rewrite_nested(s, "open_stages", lambda _v: None))
+        code3, _, err3 = _r2_stage_cli(
+            ["stage-end", "--stage", "s2", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if "Traceback" in err3 or code3 != 0:
+            return False, f"stage-end with open_stages=null should not raise (exit {code3}): {err3}"
+        return True, ""
+
+
+def test_stage_clear_absent_open_stages_does_not_raise():
+    """With open_stages absent from the command entry, stage-end by name does not raise."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        log_path = Path(tmpdir) / "test.jsonl"
+        state_dir = Path(tmpdir) / "state"
+        session_id = "r2-session-" + uuid.uuid4().hex[:8]
+        code0, _, err0 = _r2_stage_cli(["command-begin", "--command", "test-cmd"], session_id, state_dir, log_path)
+        if code0 != 0:
+            return False, f"command-begin failed: {err0}"
+        code1, _, err1 = _r2_stage_cli(["stage-begin", "--stage", "s1"], session_id, state_dir, log_path)
+        if code1 != 0:
+            return False, f"stage-begin s1 failed: {err1}"
+        _r2_edit_state(state_dir, session_id, lambda s: _r2_delete_nested(s, "open_stages"))
+        code2, _, err2 = _r2_stage_cli(
+            ["stage-end", "--stage", "s1", "--outcome", "success"], session_id, state_dir, log_path,
+        )
+        if "Traceback" in err2:
+            return False, f"stage-end with open_stages absent raised: {err2}"
+        if code2 != 0:
+            return False, f"stage-end with open_stages absent should exit 0, got {code2}: {err2}"
+        return True, ""
+
+
 if __name__ == "__main__":
     h = Harness("RUN_METRICS TEST SUITE")
 
@@ -4845,6 +5594,24 @@ if __name__ == "__main__":
     passed, msg = test_no_session_id_skips_state_file()
     test_result("missing CLAUDE_CODE_SESSION_ID skips state file creation", passed, msg)
 
+    passed, msg = test_overlapping_stages_with_explicit_stage_id()
+    test_result("overlapping stages with explicit stage-id: both end successfully with numeric elapsed_seconds", passed, msg)
+
+    passed, msg = test_overlapping_stages_ending_first_leaves_second_open()
+    test_result("overlapping stages: ending A first does not affect B", passed, msg)
+
+    passed, msg = test_stage_end_name_resolution_lifo_with_duplicates()
+    test_result("stage-end --stage X with duplicate names closes LIFO (later-begun one)", passed, msg)
+
+    passed, msg = test_stage_end_empty_stage_id_falls_back_to_name()
+    test_result("stage-end --stage-id \"\" falls back to name resolution", passed, msg)
+
+    passed, msg = test_stage_end_unknown_stage_id_closes_nothing()
+    test_result("stage-end with unknown --stage-id closes nothing, no state_mismatch", passed, msg)
+
+    passed, msg = test_stage_end_legacy_state_single_field()
+    test_result("legacy state single field: stage-end --stage-id closes with numeric elapsed_seconds", passed, msg)
+
     print()
 
     print("[Section 9] CAS guard (concurrent safety) and session ID sanitization")
@@ -4901,6 +5668,15 @@ if __name__ == "__main__":
 
     passed, msg = test_session_end_sweeps_open_command_and_stage()
     test_result("session-end sweeps open command/stage as interrupted", passed, msg)
+
+    passed, msg = test_explicit_end_events_do_not_carry_swept()
+    test_result("explicit stage-end/command-end never carry swept", passed, msg)
+
+    passed, msg = test_swept_field_schema_validation()
+    test_result("swept field: build_event accepts only True; validate_event rejects bad values", passed, msg)
+
+    passed, msg = test_implement_with_haiku_failure_ends_carry_failure_class()
+    test_result("implement-with-haiku.md: every --outcome failure end call passes --failure-class", passed, msg)
 
     passed, msg = test_agent_elapsed_survives_command_end()
     test_result("agent elapsed_seconds survives command-end's state deletion", passed, msg)
@@ -5076,6 +5852,24 @@ if __name__ == "__main__":
 
     passed, msg = test_t7_internal_firings_do_not_inflate_floor_count()
     test_result("T7: internal firings do not inflate floor_count/is_floor", passed, msg)
+
+    print()
+
+    print("[Section 17] Round 2: stage clear edge cases (identical/None timestamps, no match, null/absent open_stages)")
+    passed, msg = test_stage_clear_identical_began_at_closes_later_begun_by_name()
+    test_result("identical stage_began_at: same-name clear closes later-begun first (LIFO)", passed, msg)
+
+    passed, msg = test_stage_clear_none_began_at_does_not_raise()
+    test_result("stored None stage_began_at does not raise on clear", passed, msg)
+
+    passed, msg = test_stage_clear_by_name_never_matches_same_stage_twice()
+    test_result("name clear never matches one stage twice when open_stages non-empty", passed, msg)
+
+    passed, msg = test_stage_open_stages_null_does_not_raise_on_set_or_clear()
+    test_result("open_stages stored as null does not raise on set or clear", passed, msg)
+
+    passed, msg = test_stage_clear_absent_open_stages_does_not_raise()
+    test_result("open_stages absent does not raise on clear", passed, msg)
 
     print()
 

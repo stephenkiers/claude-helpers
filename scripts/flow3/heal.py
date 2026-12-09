@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from scripts.flow3 import checks, config, gitops, record, runner, schemas
 from scripts.flow3.context import Ctx
+from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
                                  FlowStop)
 from scripts.workflow import check_queue
@@ -44,6 +45,7 @@ _OUTPUT_READ_CAP = 16 * 1024 * 1024
 _DEP_READ_CAP = 200 * 1024
 _TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
 _BLOCKED_TEXT_CAP = 300
+_MIN_QUOTE = 60  # room kept for the worker's quote in a fixed stop reason, before `what` is sized
 # The start of a `remaining` entry for a unit whose worker listed nothing and whose files cannot be enumerated.
 # Descriptive only: it states what is unknown and gives no next step, since the right next step depends on the stop.
 UNKNOWN_REMAINING = "unknown: the worker did not list what is left"
@@ -104,12 +106,12 @@ def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
                        % result.stderr.strip()[:200], detail={"no-retry": True})
     status = result.api_error_status
     if status is not None and 400 <= status < 500 and status != 429:
-        return Failure("transient", "claude reported an API error %d: %s"
-                       % (status, (result.result_text or "").strip()[:200]), detail={"no-retry": True})
+        return Failure("transient", "claude %s %d: %s"
+                       % (API_ERROR_MARKER, status, (result.result_text or "").strip()[:200]), detail={"no-retry": True})
     if ran_out_of_turns(result):
         if spec.writes:
-            return Failure("unit-shortfall", "the %s call ran out of turns" % spec.role)
-        return Failure("transient", "the %s call ran out of turns" % spec.role)
+            return Failure("unit-shortfall", "the %s call %s" % (spec.role, OUT_OF_TURNS_MARKER))
+        return Failure("transient", "the %s call %s" % (spec.role, OUT_OF_TURNS_MARKER))
     if result.timed_out:
         return Failure("transient", "the %s call timed out" % spec.role)
     if result.exit_code < 0 or result.exit_code > 128:
@@ -152,8 +154,16 @@ def _read_tail(run: CheckRun) -> str:
     return _read_last(run, _DEP_READ_CAP)
 
 
+# A suite runner's own roll-up. Lines above it are the suites' output, which may hold a self-test's
+# failure lines (a test of the runner prints cross-marked lines on purpose); the roll-up names the real reds.
+_SUMMARY_MARKER = "AGGREGATE SUMMARY"
+
+
 def _failing_tests(output: str) -> List[str]:
     names: List[str] = []
+    head, marker, tail = output.rpartition(_SUMMARY_MARKER)
+    if marker and "Suites failed:" in tail:
+        output = tail
     for line in output.splitlines():
         for pattern in _FAILED_TEST_LINES:
             match = pattern.match(line)
@@ -223,13 +233,14 @@ class UnitUnfinished(FlowStop):
     remaining: List[str] = []
 
 
-# What a blocked worker may say it needs -> (stop class, how the stop names the need).
+# What a blocked worker may say it needs -> (stop class, how the stop names the need, how to fix it or "").
+# The class routes the stop to who must act, not to the symptom: no worker has a shell, so `shell` is `implement`: its plan or task asked for something outside edit-only work (#699).
 # F14: Derived from schemas.BLOCKED_NEEDS with import-time check to prevent drift.
-BLOCKED_NEEDS: Dict[str, Tuple[str, str]] = {
-    "shell": ("environment", "a shell command to be run, and it has no shell"),
-    "other_file": ("implement", "a change in a file it may not edit"),
-    "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)"),
-    "human": ("human", "a decision from a person"),
+BLOCKED_NEEDS: Dict[str, Tuple[str, str, str]] = {
+    "shell": ("implement", "a command run, which it cannot do", "Drop or move that step with `flow3 say <issue>` and resume, or abandon and re-plan; the setup is not at fault."),
+    "other_file": ("implement", "a change in a file it may not edit", ""),
+    "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)", ""),
+    "human": ("human", "a decision from a person", ""),
 }
 
 # F14: Import-time check that BLOCKED_NEEDS keys match schemas.BLOCKED_NEEDS
@@ -237,18 +248,43 @@ assert set(BLOCKED_NEEDS.keys()) == set(schemas.BLOCKED_NEEDS), (
     "BLOCKED_NEEDS keys %s do not match schemas.BLOCKED_NEEDS %s; they must stay in sync"
     % (sorted(BLOCKED_NEEDS.keys()), sorted(schemas.BLOCKED_NEEDS))
 )
+assert all(len(v) == 3 and all(isinstance(p, str) for p in v) for v in BLOCKED_NEEDS.values()), "BLOCKED_NEEDS values must be (class, phrase, fix)"
 
 class Blocked(FlowStop):
     """
     A worker reported that it cannot finish from where it is. This is not a shortfall: the same call
     on a stronger model would say the same thing, so nothing is retried. Work it did inside its
     bounds is committed. `needs` is a key of BLOCKED_NEEDS, `what` names the thing needed (may be
-    empty) and `worker_reason` is the worker's own sentence, which the stop text quotes.
+    empty) and `worker_reason` is the worker's own sentence, which the stop text quotes. `role` is
+    the worker's role (implementer, fixer, etc.) for tracking which role is blocked.
+    The stop class records who must act (see BLOCKED_NEEDS), not the symptom.
     """
 
     needs: str = "human"
     what: str = ""
     worker_reason: str = ""
+    role: str = ""
+
+
+def _fixed_reason(role: str, phrase: str, what: str, fix: str, said: str) -> str:
+    """
+    The stop reason for a need that has a fix sentence. The fix is never cut: `what` and then the worker's
+    quote are cut to the room left under the cap, so a long `what` cannot push the fix out of the reason.
+    """
+    head = "the %s cannot finish from here: it needs %s." % (role, phrase)
+    fixed = "%s %s" % (head, fix)
+    tail_open = ' It said: "'
+    reserve = min(len(said), _MIN_QUOTE)  # keep room for the worker's quote before sizing `what`
+    room_for_what = _BLOCKED_TEXT_CAP - len(fixed) - len(tail_open) - 2 - reserve
+    avail = room_for_what - 3  # room for the text inside " (" and ")"
+    what_phrase = ""
+    if what and avail >= 1:
+        what_text = what if len(what) <= avail else what[:max(0, avail - 1)] + "…"
+        what_phrase = " (%s)" % what_text
+    room_for_said = _BLOCKED_TEXT_CAP - len(fixed) - len(what_phrase) - len(tail_open) - 1
+    said_text = said if len(said) <= room_for_said else said[:max(0, room_for_said - 1)] + "…"
+    return "the %s cannot finish from here: it needs %s%s. %s%s%s\"" % (
+        role, phrase, what_phrase, fix, tail_open, said_text)
 
 
 def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional[str], tried: List[str]) -> Blocked:
@@ -267,20 +303,24 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
 
     what = _cap_text(" ".join(str(info.get("what") or "").split()))
     said = _cap_text(" ".join(str(info.get("reason") or output.get("summary") or "").split()) or "(it gave no reason)")
-    cls, phrase = BLOCKED_NEEDS[needs]
+    cls, phrase, fix = BLOCKED_NEEDS[needs]
 
     # Construct the message once
     what_phrase = " (%s)" % what if what else ""
-    full_reason = "the %s cannot finish from here: it needs %s%s. It said: \"%s\"" % (
-        role, phrase, what_phrase, said)
-    reason = _cap_text(full_reason)
+    fix_phrase = " %s" % fix if fix else ""
+    full_reason = "the %s cannot finish from here: it needs %s%s.%s It said: \"%s\"" % (
+        role, phrase, what_phrase, fix_phrase, said)
+    if fix:
+        reason = _fixed_reason(role, phrase, what, fix, said)
+    else:
+        reason = _cap_text(full_reason)
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
-    stop.needs, stop.what, stop.worker_reason = needs, what, said
+    stop.needs, stop.what, stop.worker_reason, stop.role = needs, what, said, role
     ctx.flow.event("heal", cls="blocked", action="no retry: the worker is blocked", role=role, needs=needs,
                    what=what, reason=said)
-    record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s. "
-                             "It said: \"%s\"" % (role, phrase, what_phrase, said))
+    record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s.%s "
+                             "It said: \"%s\"" % (role, phrase, what_phrase, fix_phrase, said))
     return stop
 
 
@@ -433,7 +473,7 @@ def path_violations(changed: Sequence[str], allowed: Sequence[str], protected: S
     """Changed paths that are protected, or (when `allowed` is not empty) not within `allowed`."""
     bad: List[str] = []
     for path in changed:
-        if gitops.match_any(path, protected):
+        if gitops.match_protected(path, protected):
             bad.append(path)
         elif allowed and not gitops.match_any(path, allowed):
             bad.append(path)
@@ -455,12 +495,52 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
     """
     wt = ctx.worktree
     cmd = ctx.cfg.format_cmd
+    if paths is not None and set(gitops.changed_files(wt)) <= set(paths):
+        paths = None  # nothing else is dirty, so what the format command touches belongs to this commit too
     if cmd and not _is_clean(wt):
         out = record.check_output_path(ctx.flow, "format", _tree(wt))
         run = checks.run(cmd, wt, "format", ctx.cfg.check_timeout_secs, out)
         ctx.flow.event("format", ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                        duration_secs=round(run.duration_secs, 1))
     return gitops.commit_all(wt, message, paths, hooks=ctx.cfg.commit_hooks)
+
+
+_LISTED_FILES = 20
+
+
+def files_summary(files: Sequence[str]) -> str:
+    more = len(files) - _LISTED_FILES
+    return ", ".join(files[:_LISTED_FILES]) + (" and %d more" % more if more > 0 else "")
+
+
+def dirty_stop(files: Sequence[str]) -> FlowStop:
+    """The question "should I commit this?" as a stop. Nothing is changed or discarded."""
+    return FlowStop("human", "the worktree has uncommitted changes; should they be committed? Files: %s"
+                    % files_summary(files), tried=["stopped before touching them"], resumable=True)
+
+
+def require_clean(wt: Path) -> None:
+    """
+    Stop when the worktree is dirty. Called before anything that could revert or reset files (a writing
+    model call, a base merge), so work that was dirty beforehand is never discarded.
+    """
+    files = gitops.changed_files(wt)
+    if files:
+        raise dirty_stop(files)
+
+
+def _salvage(ctx: Ctx, allowed: Sequence[str], protected: Sequence[str], message: str) -> None:
+    """
+    A stop is about to leave write_call. The tree was clean when it started, so what is dirty now is the
+    driver's own: drop what is out of bounds and commit the rest. Never replaces the stop in flight.
+    """
+    try:
+        violations = path_violations(gitops.changed_files(ctx.worktree), allowed, protected)
+        if violations:
+            gitops.revert_paths(ctx.worktree, violations)
+        commit(ctx, message + " (partial)")
+    except (gitops.GitError, OSError) as exc:
+        ctx.flow.event("error", stage="salvage", reason=str(exc)[:300])
 
 
 def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
@@ -502,7 +582,7 @@ def _progressed(wt: Path, before: str, after: str, allowed: Sequence[str], prote
     if before == after:
         return False
     for path in gitops.git(["diff", "--name-only", before, after], wt).splitlines():
-        if not path or gitops.match_any(path, protected):
+        if not path or gitops.match_protected(path, protected):
             continue
         if not allowed or gitops.match_any(path, allowed):
             return True
@@ -583,6 +663,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
     satisfies it, so such a unit always uses its continuations or the escalation.
     """
     wt = ctx.worktree
+    require_clean(wt)  # before the call: afterwards every dirty path is the model's, so reverting is safe
     current = spec
     reverted: List[str] = []
     protected_used = False
@@ -599,6 +680,9 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
             result = exc.result
             shortfall = True
             turn_cap = True
+        except FlowStop:
+            _salvage(ctx, allowed, protected, message)
+            raise
         else:
             if isinstance(result.output, dict) and result.output.get("status") == "partial":
                 shortfall = True
@@ -609,6 +693,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
         if violations:
             gitops.revert_paths(wt, violations)
             if protected_used:
+                commit(ctx, message + " (partial)")
                 raise _stop(ctx, "protected", "changed protected or out-of-unit paths twice: %s"
                             % ", ".join(violations), evidence,
                             ["reverted %s and retried once with the rule restated" % ", ".join(reverted)])
@@ -886,7 +971,9 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     if new_run.ok:
         return new_run, True
     tried.append("re-ran the check after the install")
-    if classify_check(new_run, None).cls == "environment":
+    # A red that names failing tests is a test red, even when its output mentions a missing tool: the install worked.
+    # A timeout is never a test red, whatever its log holds.
+    if classify_check(new_run, None).cls == "environment" and (new_run.timed_out or not _failing_tests(_read_output(new_run))):
         raise _stop_check(ctx, "environment", new_run, "the check still fails the same way after install", tried)
     return new_run, True
 
@@ -1086,6 +1173,7 @@ def sync_base(ctx: Ctx) -> bool:
     base_ref = "origin/" + ctx.cfg.base
     if not gitops.is_behind(wt, base_ref):
         return False
+    require_clean(wt)  # undoing a failed merge resets the tree
     pre = gitops.head_sha(wt)
     clean, conflicted = gitops.merge_in(wt, base_ref)
     if clean:

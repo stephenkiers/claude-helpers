@@ -50,6 +50,7 @@ _VIEW: Schema = _obj(
         "reply": _STR,
         "stance": {"type": "string", "enum": ["hold", "moved", "absent", ""]},
         "was": _STR,
+        "absent_reason": _STR,
     },
     required=["expert", "favours", "why"],
 )
@@ -61,7 +62,22 @@ QUESTION: Schema = _obj(
         "id": _TEXT,
         "question": _TEXT,  # the decision, one sentence, plain words
         "context": _TEXT,  # what the step was doing when this came up, naming the file or behaviour
-        "options": _arr(_obj({"id": _TEXT, "label": _TEXT, "consequence": _TEXT}), 2),
+        "options": _arr(
+            _obj(
+                {
+                    "id": _TEXT,
+                    "label": _TEXT,
+                    "consequence": _TEXT,
+                    # impact: what the human gets or risks under this option, in business terms; optional, so
+                    # older cards validate
+                    "impact": _STR,
+                    # affects: other tickets this option changes, {issue, how}; optional; the driver keeps only issues in the flow's sibling set (questions.filter_affects)
+                    "affects": _arr(_obj({"issue": _INT, "how": _TEXT})),
+                },
+                required=["id", "label", "consequence"],
+            ),
+            2,
+        ),
         "recommended": _TEXT,  # an option id
         "kind": {"type": "string", "enum": _KINDS},
         "reversible": _BOOL,  # can the choice be undone later
@@ -69,6 +85,8 @@ QUESTION: Schema = _obj(
         "themes": _arr(_STR),  # short tags used to find earlier decisions on the same theme
         "risk": _STR,  # for kind "risk": what would no longer be protected or proven
         "outcome": _STR,  # what the human gets under the recommended option
+        # Why the answer matters, in business terms: what changes for the human depending on the answer.
+        "impact": _STR,
         "open_point": _STR,  # what is still unsettled after the rebuttal round
         # Why the recommendation was made: which expert arguments, criticisms or replies decided it.
         "recommendation_reason": _obj(
@@ -89,6 +107,10 @@ QUESTION: Schema = _obj(
             required=["why_this", "relied_on", "would_change_if"],
         ),
         "panel": _BOOL,  # set by the driver; stripped from model output (plan._deliberate, plan._run_round)
+        "must_ask": _BOOL,  # set by the driver: only the human answers this one; stripped from model output
+        "from": _arr(_STR),  # ids of the experts' questions this question covers (plan synthesis)
+        # set by the driver for a merged review card; stripped from model output
+        "covers": _arr(_obj({"finding_id": _TEXT, "title": _STR, "lens": _STR}, required=["finding_id"])),
     },
     required=["id", "question", "context", "options", "recommended", "kind", "reversible"],
 )
@@ -130,17 +152,60 @@ _PLAN: Schema = _obj(
         "test_spec": _arr(_obj({"id": _TEXT, "behaviour": _TEXT, "test_file": _TEXT})),
         "untestable_reason": _STR,  # required non-empty when test_spec is empty
         "existing_test_edits": _arr(_obj({"file": _TEXT, "why": _TEXT})),
+        # What the synthesis settled without asking, shown to the human as the Decided list. An expert
+        # disagreement the synthesis settled belongs here too, with who disagreed in `disagreement`.
+        "settled": _arr(_obj(
+            {"question": _TEXT, "chosen": _TEXT,
+             "basis": {"type": "string", "enum": ["detail", "fact", "principle", "merged", "dropped", "sibling"]},
+             "evidence": _STR, "raised_by": _arr(_STR), "ids": _arr(_STR), "disagreement": _STR},
+            required=["question", "chosen", "basis"])),
+        # Things the human may want to look at that are not decisions: risks carried, weak spots, doubts.
+        "worth_a_look": _arr(_obj({"item": _TEXT, "raised_by": _arr(_STR), "why": _STR}, required=["item"])),
     },
     required=["goal", "acceptance_criteria", "units", "test_spec"],
 )
 
-PLAN_ROUTER: Schema = _obj({"experts": _arr(_TEXT, 1), "why": _STR}, required=["experts"])
+# Something an expert found that the ticket does not ask for. The synthesis never decides these: a same-bug
+# sibling is fixed in the same change and reported; anything wider becomes a card (fix here, file it, leave it).
+BEYOND_OPTIONS = ("fix_here", "file_it", "leave_it")
+_BEYOND: Schema = _obj(
+    {
+        "id": _TEXT,
+        "finding": _TEXT,  # what was found, in one or two plain sentences
+        "where": _STR,  # the file, module or behaviour
+        "raised_by": _arr(_STR),
+        "same_bug_sibling": _BOOL,  # the same bug as the ticket's, in a sibling place
+        "recommended": {"type": "string", "enum": list(BEYOND_OPTIONS)},
+        "reason": _STR,  # why that option is recommended
+        "fix_cost": _STR,  # what fixing it in this ticket adds: files, risk, size
+        "leave_risk": _STR,  # what stays broken or exposed if it is left
+        "issue_title": _STR,  # the follow-up issue the driver files under file_it
+        "issue_body": _STR,
+    },
+    required=["id", "finding", "same_bug_sibling", "recommended"],
+)
+
+# The selector states what the ticket puts at stake before it seats anyone, so the panel's size follows the stakes.
+# Named `stakes`, not `impact`: a question card's `impact` is a different field (why the decision matters).
+PLAN_SELECTOR: Schema = _obj(
+    {
+        "stakes": _obj(
+            {"summary": _TEXT, "what_breaks": _STR, "who_sees": _STR, "reversibility": _STR,
+             "level": {"type": "string", "enum": ["low", "medium", "high"]}},
+            required=["summary", "level"]),
+        "experts": _arr(_obj({"name": _TEXT, "why": _STR}, required=["name"]), 1),
+    },
+    required=["stakes", "experts"],
+)
 
 PLAN_EXPERT: Schema = _obj(
     {
         "advice": _arr(_TEXT),
         "risks": _arr(_STR),
         "questions": QUESTIONS,
+        # What the expert found that the ticket does not ask for. Reported, never decided, by the expert.
+        "beyond_ticket": _arr(_obj({"finding": _TEXT, "where": _STR, "same_bug_sibling": _BOOL, "why": _STR},
+                                   required=["finding"])),
     },
     required=["advice"],
 )
@@ -151,6 +216,7 @@ PLAN_SYNTHESIS: Schema = _obj(
         "status": {"type": "string", "enum": ["needs_answers", "done"]},
         "questions": QUESTIONS,
         "plan": _PLAN,
+        "beyond_ticket": _arr(_BEYOND),
     },
     required=["status"],
 )
@@ -177,6 +243,28 @@ PLAN_REBUTTAL: Schema = _obj(
         )
     },
     required=["positions"],
+)
+
+# The stance pass: one expert's stance on every open question, given in isolation. No `stance`,
+# `reply_to_strongest` or `panel`: the driver derives those. `needs_human` is optional and, when present,
+# carries a non-empty reason.
+PANEL_STANCES: Schema = _obj(
+    {
+        "stances": _arr(
+            _obj(
+                {
+                    "question_id": _TEXT,
+                    "favours": _TEXT,
+                    "why": _TEXT,
+                    "criticisms": _arr(_CRITICISM),
+                    "needs_human": _obj({"reason": _TEXT}, required=["reason"]),
+                },
+                required=["question_id", "favours", "why", "criticisms"],
+            ),
+            1,
+        )
+    },
+    required=["stances"],
 )
 
 PLAN_AUDIT: Schema = _obj(
@@ -249,6 +337,18 @@ REVIEW_SCOUT: Schema = _obj(
 
 REVIEWER: Schema = _obj({"findings": _arr(_FINDING)})
 
+# Contrarian Carl reads the other reviewers' findings: his own findings, and the ones he disputes.
+REVIEW_CARL: Schema = _obj(
+    {
+        "findings": _arr(_FINDING),
+        "challenges": _arr(_obj({"finding_id": _TEXT, "why": _TEXT}, required=["finding_id", "why"])),
+    },
+    required=["findings"],
+)
+
+DEFER_KINDS = ("beyond_ticket", "non_goal", "not_worth_it")
+DEFER_OPTIONS = ("fix", "file_it", "leave")
+
 VERIFIER: Schema = _obj(
     {
         "verdicts": _arr(
@@ -275,7 +375,13 @@ TRIAGE: Schema = _obj(
                 required=["finding_id", "command", "read_only", "confirms_if"],
             )
         ),
-        "deferred": _arr(_obj({"finding_id": _TEXT, "reason": _TEXT})),
+        "deferred": _arr(_obj({
+            "finding_id": _TEXT, "reason": _TEXT,
+            "kind": {"type": "string", "enum": list(DEFER_KINDS)}, "non_goal": _STR,
+            "recommended": {"type": "string", "enum": list(DEFER_OPTIONS)},
+            "recommended_why": _STR, "fix_cost": _STR, "leave_risk": _STR,
+            "issue_title": _STR, "issue_body": _STR,
+        }, required=["finding_id", "reason"])),
         "gut_check": _STR,
     },
     required=["doing_it", "needs_you", "needs_measurement", "deferred"],
@@ -348,6 +454,20 @@ EPIC_MATCHER: Schema = _obj(
     required=["ruling_id", "option_id", "confidence"],
 )
 
+# Proposes review cards that one answer settles together (review_merge.py). A group names finding ids that
+# describe the same underlying gap; no groups (the fake provider's default) means no merge.
+CARD_MATCHER: Schema = _obj(
+    {
+        "groups": _arr(
+            _obj(
+                {"finding_ids": _arr(_TEXT, 2), "same_because": _STR},
+                required=["finding_ids"],
+            )
+        ),
+    },
+    required=["groups"],
+)
+
 PRINCIPLE_RESOLVER: Schema = _obj(
     {
         "results": _arr(
@@ -404,11 +524,14 @@ PRINCIPLE_SUGGEST: Schema = _obj(
 )
 
 BY_ROLE: Dict[str, Schema] = {
-    "plan_router": PLAN_ROUTER,
+    "plan_selector": PLAN_SELECTOR,
     "plan_expert": PLAN_EXPERT,
+    "plan_carl": PLAN_EXPERT,
     "plan_synthesis": PLAN_SYNTHESIS,
     "plan_auditor": PLAN_AUDIT,
     "plan_rebuttal": PLAN_REBUTTAL,
+    "plan_stances": PANEL_STANCES,
+    "review_stances": PANEL_STANCES,
     "test_author": TEST_AUTHOR,
     "implementer": IMPLEMENTER,
     "fixer": FIXER,
@@ -417,6 +540,8 @@ BY_ROLE: Dict[str, Schema] = {
     "edit_judge": EDIT_JUDGE,
     "review_scout": REVIEW_SCOUT,
     "reviewer": REVIEWER,
+    "reviewer_mech": REVIEWER,
+    "review_carl": REVIEW_CARL,
     "verifier": VERIFIER,
     "triage": TRIAGE,
     "fix_verify": FIX_VERIFY,
@@ -424,6 +549,7 @@ BY_ROLE: Dict[str, Schema] = {
     "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
+    "card_matcher": CARD_MATCHER,
     "voice": VOICE,
     "pr_text": PR_TEXT,
 }
