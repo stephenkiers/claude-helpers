@@ -470,9 +470,9 @@ def cmd_tests_command(args: Any) -> int:
         print("The command has not been run yet. Try `%s doctor --checks` to validate it, then resume the flow."
               % DRIVER)
         return 0
-    print("Checking it: running the install command (if set) and %s once on a clean base, filled in with one "
-          "existing base file that matches %s (the full check still runs at the end of the flow). If no base file "
-          "matches, the command is skipped." % (args.test_command, args.pattern))
+    print("Checking it: running the install command (if set) and %s once on a clean base, on one existing base "
+          "file matching %s, if there is one (the full check still runs at the end of the flow)."
+          % (args.test_command, args.pattern))
     try:
         report = repoconfig.check_tests_command(root, args.pattern)
     except Exception as exc:  # noqa: BLE001 - the saved command must survive a check that cannot run
@@ -483,8 +483,11 @@ def cmd_tests_command(args: Any) -> int:
     for line in report.lines:
         print(line)
     if report.ok and report.tests_skipped:
-        print("The command is saved but was NOT run: no file on the base matches %s, so it is not validated."
-              % args.pattern)
+        print("WARNING: the command is saved but was NOT run: no file on the base matches %s, so it is not "
+              "validated. Next: check %s for typos, or add a file matching it to the base and re-run `%s "
+              "tests-command`. Resume only if an unvalidated command is acceptable: the judge may then report "
+              "that the tests could not be run."
+              % (args.pattern, args.pattern, DRIVER))
         return 0
     if report.ok:
         print("The check passed: the command ran once on a clean base, on the one existing base file %s that "
