@@ -2066,7 +2066,8 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
         if _filled(reasoning.get("dissent")):
             lines.append("- Remaining dissent and why it does not win: %s" % reasoning["dissent"])
         elif card.get("stage") == "review":
-            if not live_views(card):
+            # Built cards carry their views as `experts`, not `expert_views`.
+            if not live_views({"expert_views": experts}):
                 lines.append("- Remaining dissent: none recorded; no expert backs any option after the round.")
             else:
                 lines.append("- Remaining dissent: No expert disagreed with this.")
