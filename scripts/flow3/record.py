@@ -233,7 +233,7 @@ def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
         patterns += list(repoconfig.load(Path(str(flow.get("repo_root")))).protected_paths)
     except Exception:
         pass  # fall back to whatever could be determined
-    return [f for f in files if gitops.match_any(str(f), patterns)]
+    return [f for f in files if gitops.match_protected(str(f), patterns)]
 
 
 def stop_screen(flow: FlowDir) -> str:

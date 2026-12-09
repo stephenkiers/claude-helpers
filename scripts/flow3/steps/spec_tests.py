@@ -48,12 +48,36 @@ def _target(ctx: Ctx, path: str) -> str:
 
 
 def _test_files(ctx: Ctx, plan: Dict[str, Any]) -> List[str]:
+    """The spec test files the author writes. A protected file (the driver's config, the principles file, or
+    under the repo's protected_paths, in any case) is never handed to the author, whatever the plan names."""
     files: List[str] = []
     for item in plan.get("test_spec") or []:
-        path = _target(ctx, str(item.get("test_file") or "") if isinstance(item, dict) else "")
+        named = str(item.get("test_file") or "") if isinstance(item, dict) else ""
+        # Check the name the plan gave before _target moves it: .claude/flow.yaml exists in the base, so
+        # _target would hand the author .claude/flow_spec.yaml, which no protected pattern matches.
+        if named and implement.is_protected(named, ctx):
+            continue
+        path = _target(ctx, named)
+        if path and implement.is_protected(path, ctx):
+            continue
         if path and path not in files:
             files.append(path)
     return files
+
+
+def _protected_rows(ctx: Ctx, plan: Dict[str, Any]) -> List[dict]:
+    """The test spec rows whose test file is always protected (the driver config, the principles file). No
+    author is given them, so their behaviours are recorded as left untested rather than dropped silently."""
+    out: List[dict] = []
+    for item in plan.get("test_spec") or []:
+        if not isinstance(item, dict):
+            continue
+        named = str(item.get("test_file") or "")
+        if not named:
+            continue
+        if implement.is_protected(named, ctx) or implement.is_protected(_target(ctx, named), ctx):
+            out.append(item)
+    return out
 
 
 def _rows_for(ctx: Ctx, plan: Dict[str, Any], f: str) -> List[dict]:
@@ -252,6 +276,15 @@ def run(ctx: Ctx) -> StageResult:
         reason = str(plan.get("untestable_reason") or "").strip() or "the plan has no test spec"
         return _finish(ctx, [], None, reason, "skipped, the plan says it cannot be tested: %s" % reason)
     if not files:
+        protected = sorted(set(str(r.get("test_file")) for r in _protected_rows(ctx, plan)))
+        if protected:
+            raise FlowStop("implement", "every spec test file the plan names is protected (%s), so no spec test can be "
+                           "written" % ", ".join(protected), tried=["no test author call"],
+                           evidence="No author is given a protected file, so this flow cannot write its spec tests. Run "
+                                    "`%s abandon %d`, then `%s run %d` to replan the ticket; the plan must name a spec "
+                                    "test file that no protected path covers. The protected files are not handed to the "
+                                    "author, so write those behaviours' tests by hand only if you want them."
+                                    % (repoconfig.DRIVER, ctx.issue, repoconfig.DRIVER, ctx.issue))
         raise FlowStop("implement", "the plan names no spec test file", tried=["no test author call"])
 
     # Before a test is written: every spec test file must have a command that can run it. No model call.
@@ -264,6 +297,17 @@ def run(ctx: Ctx) -> StageResult:
     state["done"] = dict(data.get("done") or {})
     state["rounds"] = int(data.get("rounds") or 0)
     state["untested"] = list(data.get("untested") or [])
+    # A behaviour whose test file is protected gets no author. Record it as left untested, once, so the step
+    # record and the merge gate show it instead of the stage reporting it covered.
+    for item in _protected_rows(ctx, plan):
+        qid = str(item.get("id"))
+        if any(u["question_id"] == qid for u in state["untested"]):
+            continue
+        behaviour = str(item.get("behaviour"))
+        named = str(item.get("test_file"))
+        record.journal(ctx.flow, "Test spec %s: its test file %s is protected, so no spec test was written for: %s"
+                       % (qid, named, behaviour))
+        state["untested"].append({"question_id": qid, "text": "%s (its test file %s is protected)" % (behaviour, named)})
     if state.get("phase") == "waiting" and "file" not in state:
         # Parked on a question round under the old single-call layout, which kept no `file`. The parked file is
         # the first one not yet done, so its session and answers resume instead of being dropped.
@@ -276,7 +320,7 @@ def run(ctx: Ctx) -> StageResult:
             state.pop("session", None)
     _save(ctx, state)  # persisted before the first call, so a re-entry sees the same start
     start = str(state["start_head"])
-    protected_base = list(ctx.cfg.protected_paths)
+    protected_base = repoconfig.always_protected(ctx.cfg) + list(ctx.cfg.protected_paths)
 
     for i, f in enumerate(files, 1):
         if f in state["done"]:
