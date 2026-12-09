@@ -228,7 +228,7 @@ def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str]
     issue = int(t["issue"])
     state = states[issue]
     flow = FlowDir.find(repo, issue)
-    row = inbox.flow_row(flow) if flow is not None else None
+    row = inbox.build_row(flow, flow.events(), lambda f, _s: inbox.is_running(f)) if flow is not None else None
     title = str(row["title"]) if row else ""
     note = ""
     if flow is None:
@@ -275,10 +275,21 @@ def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str]
             "elapsed_secs": row["elapsed_secs"] if row else 0.0, "note": note}
 
 
-def _unreadable_row(t: Dict[str, Any], state: str, exc: Exception) -> Dict[str, Any]:
-    """The ticket row for a flow the board could not read; the board carries on with the next ticket."""
-    return {"issue": int(t["issue"]), "state": state, "title": "", "after": [int(a) for a in t.get("after") or []],
-            "stage": "", "status": "unreadable", "cost_usd": 0.0, "elapsed_secs": 0.0, "note": str(exc)}
+def _unreadable_row(t: Dict[str, Any], state: str, exc: Exception, repo: str) -> Dict[str, Any]:
+    """The ticket row for a flow the board could not read; the board carries on with the next ticket.
+
+    It starts from inbox.unreadable_row (name, repo, status 'unreadable', error), the shape #749 uses.
+    `note` repeats the error so the renderer shows it on the ticket's line.
+    """
+    issue = int(t["issue"])
+    try:
+        flow = FlowDir.find(repo, issue)
+    except Exception:
+        flow = None
+    name = flow.name if flow is not None else str(issue)  # the flow directory is named <issue>-<slug>
+    row = inbox.unreadable_row(name, repo, exc)
+    return {**row, "issue": issue, "state": state, "title": "", "after": [int(a) for a in t.get("after") or []],
+            "stage": "", "cost_usd": 0.0, "elapsed_secs": 0.0, "note": row["error"]}
 
 
 def board(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -291,8 +302,8 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
     for t in doc.get("tickets") or []:
         try:
             tickets.append(_board_ticket(doc, t, states, shown, out))
-        except (OSError, ValueError, KeyError) as exc:
-            tickets.append(_unreadable_row(t, states.get(int(t["issue"]), ""), exc))
+        except Exception as exc:  # one bad flow, whatever its shape, does not take down the board
+            tickets.append(_unreadable_row(t, states.get(int(t["issue"]), ""), exc, repo))
     q_items, gates, stops = out["q_items"], out["gates"], out["stops"]
     reused, panel_rows, resuming = out["reused"], out["panel_decided"], out["resuming"]
     all_rulings = read_rulings(repo, fid)

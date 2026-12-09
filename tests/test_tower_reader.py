@@ -282,4 +282,27 @@ rows_by_issue = {r.get("issue"): r for r in reader.snapshot("alpha")["flows"] if
 h.test_result("flows() reports alive False for parked flows",
               all(rows_by_issue[i].get("alive") is False for i in (1, 2, 3)), repr({i: rows_by_issue[i].get("alive") for i in rows_by_issue}))
 
+# ---- r0-13: a flow of another repo is skipped, even when its item cannot be read -------------------
+foreign = make_flow("alpha", 8, "Foreign stopped", "fix", "stopped")  # sits in alpha's folder
+foreign.set("repo", "beta")  # its state.json says it belongs to beta
+(foreign.path / "stop.json").write_text("{ malformed stop")
+real_item_for = reader.inbox.item_for
+
+
+def _broken_item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> Any:
+    if flow.name == foreign.name:
+        raise ValueError("the stop cannot be read")
+    return real_item_for(flow, row, events)
+
+
+reader.inbox.item_for = _broken_item_for  # type: ignore[assignment]
+try:
+    snap_f = reader.snapshot("alpha")
+finally:
+    reader.inbox.item_for = real_item_for  # type: ignore[assignment]
+h.test_result("a foreign-repo flow with a bad item is not listed in this repo's snapshot (neither row nor unreadable)",
+              not any(r.get("name") == foreign.name for r in snap_f["flows"])
+              and not any(s.get("flow") == foreign.name for s in snap_f["stops"]),
+              repr([r.get("name") for r in snap_f["flows"]]))
+
 h.summarize_and_exit()

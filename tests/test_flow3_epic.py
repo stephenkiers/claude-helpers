@@ -648,6 +648,46 @@ row_u = next((ln for ln in text_u.splitlines() if "flow state unreadable" in ln)
 h.test_result("the rendered board shows the unreadable ticket's row with its error, and the readable ticket",
               "#2" in row_u and any("#1" in ln and "Wall 1" in ln for ln in text_u.splitlines()), text_u)
 
+# r0-2 / r0-9: wrong-typed state.json documents are isolated on the board, and their rows have #749's shape.
+proj_w, repo_w, fid_w = _fresh_epic("wrong-shape", "1,2,3")
+for n in (1, 2, 3):
+    call(["run", str(n), "--repo-root", str(proj_w), "--title", "Wall %d" % n])
+
+
+def _patch_state(issue, **changes):
+    path_w = FlowDir.find(repo_w, issue).path / "state.json"
+    doc_w = json.loads(path_w.read_text())
+    doc_w.update(changes)
+    path_w.write_text(json.dumps(doc_w))
+
+
+_patch_state(2, flow=None)  # valid JSON, wrong type: TypeError in flow_state_of
+_patch_state(3, issue=[1, 2])  # valid JSON, wrong type: TypeError in build_row
+data_w = None
+err_w = None
+try:
+    data_w = epic.board(fleet.load_fleet(fid_w))
+except Exception as exc:
+    err_w = repr(exc)
+rows_w = {int(r["issue"]): r for r in (data_w or {}).get("tickets") or [] if isinstance(r, dict)}
+h.test_result("wrong-typed state.json files do not stop the board listing every ticket",
+              err_w is None and sorted(rows_w) == [1, 2, 3], "%s %s" % (err_w, sorted(rows_w)))
+h.test_result("the healthy ticket beside wrong-typed ones still shows its title",
+              rows_w.get(1, {}).get("status") != "unreadable" and rows_w.get(1, {}).get("title") == "Wall 1",
+              str(rows_w.get(1)))
+for n_w in (2, 3):
+    row_w = rows_w.get(n_w, {})
+    h.test_result("ticket #%d is an unreadable row with name, repo and error" % n_w,
+                  row_w.get("status") == "unreadable" and row_w.get("repo") == repo_w
+                  and str(row_w.get("name", "")).startswith("%d-" % n_w) and row_w.get("error")
+                  and "\n" not in row_w["error"], str(row_w))
+render_err_w = None
+try:
+    text_w = epic.render(data_w or {})
+except Exception as exc:
+    render_err_w = repr(exc)
+h.test_result("rendering a board with wrong-typed flows does not raise", render_err_w is None, str(render_err_w))
+
 # D28: rule text is stripped; blank text is refused, and fleet start refuses it before writing anything.
 h.test_result("a stated rule is stripped of surrounding space", epic.check_rule_text("  brick  ") == "brick", "")
 try:

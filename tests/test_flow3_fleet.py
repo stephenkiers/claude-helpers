@@ -296,4 +296,111 @@ h.test_result("fleet start launches one detached supervisor and says what to run
 rc, out, err = call(["fleet", "status", "no-such-fleet"])
 h.test_result("fleet status of an unknown id is exit 1", rc == 1, err)
 
+# ---- one corrupt flow is listed as unreadable; the other tickets still show and the supervisor carries on ----
+from scripts.flow3.types import FlowState  # noqa: E402
+
+UNREAD_ROOT = TMP / "unread-root"
+TRUNCATED_EVENTS = json.dumps({"ts": "2026-01-01T00:00:00+00:00", "kind": "start"}) + '\n{"ts": "2026-01-0'
+
+
+def _healthy(repo, issue, status="running", stage="implement"):
+    flow = FlowDir.create(repo, issue, "Healthy %d" % issue, UNREAD_ROOT)
+    flow.set_flow_state(FlowState(stage=stage, status=status))
+    flow.event("start", note="fake")
+    return flow
+
+
+def _fleet_doc(fid, repo, issues):
+    doc = {"id": fid, "repo": repo, "repo_root": str(TMP), "max": 3,
+           "tickets": [{"issue": n, "after": []} for n in issues], "launched": {}}
+    fleet._save(doc)
+    return doc
+
+
+def _damage_state_json(flow):
+    (flow.path / "state.json").write_text("{ not json")
+
+
+def _damage_events(flow):
+    (flow.path / "events.jsonl").write_text(TRUNCATED_EVENTS)
+
+
+def _damage_wrong_flow(flow):
+    (flow.path / "state.json").write_text(json.dumps(dict(flow.load(), flow=None)))
+
+
+for label, bad_issue, good_issue, damage in (
+        ("corrupt state.json", 931, 930, _damage_state_json),
+        ("truncated events.jsonl", 941, 940, _damage_events),
+        ("wrong-typed state.json", 951, 950, _damage_wrong_flow)):
+    rep_u = "unread-%d" % bad_issue
+    _healthy(rep_u, good_issue)
+    damage(_healthy(rep_u, bad_issue))
+    text_u = fleet.status_text(_fleet_doc("fx-status-%d" % bad_issue, rep_u, [good_issue, bad_issue]))
+    bad_line = next((ln for ln in text_u.splitlines() if ln.startswith("  #%d" % bad_issue)), "")
+    good_line = next((ln for ln in text_u.splitlines() if ln.startswith("  #%d" % good_issue)), "")
+    h.test_result("fleet status with a %s lists that ticket as unreadable, with the error" % label,
+                  "unreadable: " in bad_line and len(bad_line) > len("  #%d unreadable: " % bad_issue), text_u)
+    h.test_result("fleet status with a %s still shows the healthy ticket beside it" % label,
+                  "stage implement, flow running" in good_line, text_u)
+
+# A wrong-typed flow block: classify marks the ticket unreadable instead of raising.
+rep_c = "unread-classify"
+for issue_c, value_c in ((981, None), (982, "running")):
+    flow_c = _healthy(rep_c, issue_c)
+    doc_now_c = flow_c.load()
+    doc_now_c["flow"] = value_c
+    (flow_c.path / "state.json").write_text(json.dumps(doc_now_c))
+states_c = fleet.classify(_fleet_doc("fx-classify", rep_c, [981, 982]))
+h.test_result("classify marks a state.json with \"flow\": null unreadable (no raise)", states_c[981] == "unreadable",
+              str(states_c))
+h.test_result("classify marks a state.json with \"flow\": \"running\" unreadable (no raise)",
+              states_c[982] == "unreadable", str(states_c))
+
+# The supervisor: a stopped ticket with a truncated events.jsonl is skipped, and a healthy one beside it is resumed.
+def _stopped(repo, issue, events_text=None):
+    flow = _healthy(repo, issue, status="stopped", stage="fix")
+    stop = flow.path / "stop.json"
+    stop.write_text(json.dumps({"cls": "limit", "reason": "rate limit", "stage": "fix", "evidence": None,
+                                "resume_command": "python3 -m scripts.flow3 resume %d" % issue}))
+    os.utime(str(stop), (1_000_000_000, 1_000_000_000))  # long past the limit cool-off
+    if events_text is not None:
+        (flow.path / "events.jsonl").write_text(events_text)
+    return flow
+
+
+rep_s = "unread-supervisor"
+_stopped(rep_s, 961)
+_stopped(rep_s, 962, events_text=TRUNCATED_EVENTS)
+doc_s = _fleet_doc("fx-supervisor", rep_s, [961, 962])
+launches_s = []
+
+
+def record_s(args, log):
+    launches_s.append(list(args))
+    return 4242
+
+
+raised_s = ""
+resumed_s = -1
+wants_s = None
+try:
+    wants_s = fleet.heal_pending(doc_s)
+    resumed_s = fleet._auto_resume(doc_s, 5, {}, record_s)
+except Exception as exc:  # the point of the test: one bad flow must not end the supervisor
+    raised_s = repr(exc)
+h.test_result("the supervisor does not raise on a stopped ticket with a truncated events.jsonl", not raised_s,
+              raised_s)
+h.test_result("the ticket with the truncated events.jsonl is not resumed",
+              ["resume", rep_s, "962"] not in launches_s and fleet._last_activity(doc_s, 962) is None,
+              str(launches_s))
+h.test_result("the healthy stopped ticket beside it is still resumed",
+              ["resume", rep_s, "961"] in launches_s and wants_s is True and resumed_s == 1, str(launches_s))
+
+rep_b = "unread-supervisor-only"
+_stopped(rep_b, 971, events_text=TRUNCATED_EVENTS)
+doc_b = _fleet_doc("fx-supervisor-only", rep_b, [971])
+h.test_result("heal_pending is False when the only stopped ticket's events.jsonl is unreadable",
+              fleet.heal_pending(doc_b) is False and fleet.will_heal(doc_b, 971, "limit") is False)
+
 h.summarize_and_exit()

@@ -278,7 +278,7 @@ def classify(doc: Dict[str, Any]) -> Dict[int, str]:
         issue = int(t["issue"])
         try:
             base[issue] = _base_state(doc, issue, launched)
-        except (OSError, ValueError, KeyError):
+        except Exception:
             base[issue] = "unreadable"  # one unreadable flow does not stop the others (D29)
     deps = {int(t["issue"]): [int(x) for x in t["after"]] for t in doc["tickets"]}
     attempts = doc.get("attempts") or {}
@@ -307,17 +307,34 @@ def _default_ctx(flow: FlowDir) -> "Ctx":
 
 
 def _stop_cls(doc: Dict[str, Any], issue: int) -> str:
-    flow = _flow_for(doc, issue)
-    if flow is None:
+    """The stop class of the ticket's stop.json; '' when there is none or it cannot be read (never healable)."""
+    try:
+        flow = _flow_for(doc, issue)
+        if flow is None:
+            return ""
+        stop = record.read_stop(flow) or {}
+        return str(stop.get("cls") or "")
+    except Exception:
         return ""
-    stop = record.read_stop(flow) or {}
-    return str(stop.get("cls") or "")
 
 
-def _last_activity(doc: Dict[str, Any], issue: int) -> str:
-    """The ticket's last journal time: the stamp the board uses for its stop key."""
-    flow = _flow_for(doc, issue)
-    return str(inbox.flow_row(flow).get("last_activity") or "") if flow is not None else ""
+def _last_activity(doc: Dict[str, Any], issue: int) -> Optional[str]:
+    """The ticket's last event time: the stamp the board uses for its stop key. None when the flow cannot
+    be read (logged once per call, and the supervisor skips the ticket)."""
+    flow: Optional[FlowDir] = None
+    try:
+        flow = _flow_for(doc, issue)
+        if flow is None:
+            return ""
+        for ev in reversed(flow.events()):
+            if ev.get("ts"):
+                return str(ev["ts"])
+        return ""
+    except Exception as exc:  # one bad flow must not end the supervisor
+        name = flow.name if flow is not None else str(issue)
+        print("#%d unreadable: %s" % (issue, inbox.unreadable_row(name, str(doc["repo"]), exc)["error"]),
+              flush=True)
+        return None
 
 
 def _heal_key(issue: int, cls: str, stamp: str) -> str:
@@ -342,14 +359,27 @@ def will_heal(doc: Dict[str, Any], issue: int, cls: str, stamp: str = "") -> boo
     if cls not in AUTO_RESUME or heal_count(doc, issue, cls) >= MAX_AUTO_RESUMES:
         return False
     if not stamp:
-        stamp = _last_activity(doc, issue)
+        looked = _last_activity(doc, issue)
+        if looked is None:  # the flow cannot be read: never resume it blind
+            return False
+        stamp = looked
     return _heal_key(issue, cls, stamp) not in (doc.get("healed") or {})
 
 
 def heal_pending(doc: Dict[str, Any]) -> bool:
     """True when some stopped ticket is one the supervisor will resume by itself."""
-    return any(st == "stopped" and will_heal(doc, issue, _stop_cls(doc, issue), _last_activity(doc, issue))
-               for issue, st in classify(doc).items())
+    for issue, st in classify(doc).items():
+        if st != "stopped":
+            continue
+        cls = _stop_cls(doc, issue)
+        if cls not in AUTO_RESUME:
+            continue
+        stamp = _last_activity(doc, issue)
+        if stamp is None:  # unreadable: skipped, and the supervisor carries on
+            continue
+        if will_heal(doc, issue, cls, stamp):
+            return True
+    return False
 
 
 def _auto_resume(doc: Dict[str, Any], room: int, launched: Dict[str, int],
@@ -366,6 +396,8 @@ def _auto_resume(doc: Dict[str, Any], room: int, launched: Dict[str, int],
             continue
         cls = _stop_cls(doc, issue)
         stamp = _last_activity(doc, issue)
+        if stamp is None:  # unreadable: skipped, not resumed
+            continue
         if not will_heal(doc, issue, cls, stamp):
             continue
         try:
@@ -529,12 +561,19 @@ def status_text(doc: Dict[str, Any]) -> str:
     lines = ["FLEET %s  repo %s  max %s" % (doc["id"], doc["repo"], doc["max"])]
     for t in doc["tickets"]:
         issue = int(t["issue"])
-        flow = _flow_for(doc, issue)
-        extra = ""
-        if flow is not None:
-            row = inbox.flow_row(flow)
-            extra = "  stage %s, flow %s, $%.2f" % (row["stage"], row["status"], row["cost_usd"])
         wait = "  after %s" % ", ".join("#%d" % a for a in t["after"]) if t["after"] else ""
+        flow: Optional[FlowDir] = None
+        extra = ""
+        try:
+            flow = _flow_for(doc, issue)
+            if flow is not None:
+                row = inbox.build_row(flow, flow.events(), lambda f, _s: inbox.is_running(f))
+                extra = "  stage %s, flow %s, $%.2f" % (row["stage"], row["status"], row["cost_usd"])
+        except Exception as exc:  # one unreadable flow is listed as such; the other tickets still show
+            name = flow.name if flow is not None else str(issue)
+            err = inbox.unreadable_row(name, str(doc["repo"]), exc)["error"]
+            lines.append("  #%-6d unreadable: %s%s" % (issue, err, wait))
+            continue
         lines.append("  #%-6d %-9s%s%s" % (issue, states[issue], wait, extra))
         if states[issue] == "stopped" and flow is None:
             lines.append("          never started; see the fleet log next to the fleet file")

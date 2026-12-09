@@ -73,11 +73,6 @@ def _alive(flow: FlowDir, status: str = "running") -> bool:
     return False
 
 
-def _unreadable(flow: FlowDir, repo: str, exc: BaseException) -> Dict[str, Any]:
-    msg = " ".join(("%s: %s" % (type(exc).__name__, exc)).split()) or type(exc).__name__
-    return {"name": flow.name, "repo": repo, "status": "unreadable", "error": msg[:300]}
-
-
 def snapshot(repo: str) -> Dict[str, Any]:
     """Flows, open questions (full cards), merge gates and stops for one repo, as plain data."""
     out: Dict[str, Any] = {"repo": repo, "flows": [], "questions": [], "merge_gates": [], "stops": []}
@@ -85,11 +80,12 @@ def snapshot(repo: str) -> Dict[str, Any]:
         try:
             events = _events(flow.path)
             # The one place a bad flow becomes an unreadable row.
-            row, item = inbox.flow_entry(flow, events, _alive)
+            row = inbox.build_row(flow, events, _alive)
             if row["repo"] and row["repo"] != repo:
                 continue
+            item = inbox.item_for(flow, row, events)
         except Exception as exc:  # a bad flow must not hide the others
-            out["flows"].append(_unreadable(flow, repo, exc))
+            out["flows"].append(inbox.unreadable_row(flow.name, repo, exc))
             continue
         out["flows"].append(row)
         if item is not None:
