@@ -826,8 +826,10 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
     def left(reason: str, hint_pr: Optional[int] = None) -> int:
         hint = pr if hint_pr is None else hint_pr
         cmd = "python3 -m scripts.flow3 merged-elsewhere %d --repo %s" % (args.issue, repo)
-        # With no PR known, a bare command would repeat the same failure, so show the placeholder.
-        cmd += (" --pr %d" % hint) if hint else " --pr <N>"
+        # The command must run as printed: no placeholder. With no PR known, the reason says to pass --pr N,
+        # and the command runs as it is once that number is added.
+        if hint:
+            cmd += " --pr %d" % hint
         print("%s left in place: %s. To close it later: %s" % (flow.name, reason, cmd))
         return MERGED_ELSEWHERE_LEFT
 
