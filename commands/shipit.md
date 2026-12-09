@@ -324,7 +324,7 @@ When the freshen file has a non-null `lease_sha`, the branch was rebased locally
 
 > branch was rebased locally onto origin/<base>; remote <branch> still at <lease_sha>; publish with: git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>
 
-It must not promise that re-running `/shipit --rebase-pushed` recovers the lease: a second rebase or an amend can discard the freshen lease record, and a re-run then cannot publish. Tell the user to publish with the literal push command above, or to check `git ls-remote --heads origin <branch>` and push with `--force-with-lease=<branch>:<sha>` by hand. Freshen records this lease in the per-worktree git dir (`git rev-parse --git-path shipit-freshen-lease.json`); that record is only kept while its `rebased_head` is still an ancestor of HEAD.
+It must not promise that re-running `/shipit --rebase-pushed` recovers the lease: a second rebase or an amend can discard the freshen lease record, and a re-run then cannot publish. Tell the user to publish with the literal push command above, or to check `git ls-remote --heads origin <branch>` and push with `--force-with-lease=<branch>:<sha>` by hand. Freshen records this lease in the per-worktree git dir (`git rev-parse --git-path shipit-freshen-lease.json`); that record only counts while its `rebased_head` is still an ancestor of HEAD.
 
 ## 3. Run Checks
 
