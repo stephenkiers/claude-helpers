@@ -22,8 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import Harness, REPO_ROOT
 
 BASH_GUARD = REPO_ROOT / "scripts" / "flow-bash-guard.py"
-# Matches the other guard suites; a hang guard, not a speed assert, so it tolerates a loaded parallel pool.
-TIME_BOUND = 30
+TIME_BOUND = 5
 
 
 def guard(command=None, agent="flow-implement", raw=None, **kwargs):

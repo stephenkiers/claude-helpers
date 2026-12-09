@@ -69,7 +69,7 @@ def test_hold_waits_for_file(h):
     thread.join(10)
     h.test_result("T2 stage returns once the file exists", not thread.is_alive())
     result = box.get("result")
-    h.test_result("T2 stage returns done", result is not None and result.status == "done", repr(box))
+    h.test_result("T2 stage returns done", result is not None and result.kind == "done", repr(box))
     h.test_result("T2 end is logged after release", events(1) == ["start", "end"], repr(events(1)))
 
 
@@ -88,7 +88,7 @@ def test_no_hold_returns_promptly(h):
     thread.join(5)
     h.test_result("T4 stage without hold returns promptly", not thread.is_alive())
     result = box.get("result")
-    h.test_result("T4 stage without hold returns done", result is not None and result.status == "done", repr(box))
+    h.test_result("T4 stage without hold returns done", result is not None and result.kind == "done", repr(box))
 
 
 def main():
