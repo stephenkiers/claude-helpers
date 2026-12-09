@@ -881,4 +881,146 @@ h.test_result("D10: a saved free-text failure code is normalised to call",
               vm["x"][0].get("absent_reason") == "call" and vm["x"][0].get("stance") == "no_stance", json.dumps(vm))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
+# ---- North Star scouts (scripts/flow3/north_star.py): the review stage ----------------------------------
+# No test here runs gh: the in-flight snapshot script is a stub; every model call is the fake binary.
+import time as ns_time  # noqa: E402
+from scripts.flow3 import config as ns_config, north_star as ns  # noqa: E402
+
+NS_DIR = TMP / "ns"
+NS_DIR.mkdir(exist_ok=True)
+NS_STUB = NS_DIR / "in-flight-snapshot.py"
+NS_STUB.write_text(r'''import os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+mode_path = os.path.join(here, "mode")
+mode = open(mode_path).read().strip() if os.path.exists(mode_path) else "ok"
+args = sys.argv[1:]
+def arg(flag):
+    return args[args.index(flag) + 1]
+if mode == "fail":
+    sys.exit(1)
+open(arg("--out"), "w").write("#7 Open issue about the helper\n")
+open(arg("--bodies-out"), "w").write("#7 body\n")
+''')
+ns.IN_FLIGHT_SCRIPT = NS_STUB
+
+
+def ns_mode(mode):
+    (NS_DIR / "mode").write_text(mode)
+
+
+class NsGitHub:
+    name = "github"
+
+
+def ns_scout(lens, related=None, read=None):
+    return {"role": "north_star_scout", "label": lens,
+            "output": {"sources_read": read or ["docs/adr"], "unreadable": [], "related": related or []}}
+
+
+def ns_review_scouts():
+    """adrs finds nothing, docs quotes README.md ('hi'), in-flight finds #7. All quotes verify against the Box clone."""
+    return [ns_scout("adrs", [], ["docs/adr"]),
+            ns_scout("docs", [{"id": "README", "where": "README.md:1", "says": "hi", "touches": "README.md"}],
+                     ["README.md"]),
+            ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper", "touches": "src/a.py"}],
+                     ["in-flight snapshot"])]
+
+
+def ns_box():
+    b = Box()
+    b.ctx.provider = NsGitHub()
+    return b.ctx, b.clone
+
+
+def ns_count():
+    return len(invocations("north_star_scout"))
+
+
+ns_mode("ok")
+# T6: review with no change reuses the plan stage's results: no scout call, and only quotes and paths in the prompt
+ctx, clone = ns_box()
+script(ns_review_scouts())
+ns.ensure(ctx, stage="plan", subject="Add the a module.")
+ns.stamp_plan(ctx)
+before = ns_count()
+st = ns.ensure(ctx, stage="review", subject="Add the a module.")
+h.test_result("NS T6: review with no change makes no new scout call", ns_count() == before == 3,
+              "calls before %d, after %d" % (before, ns_count()))
+txt = ns.render(st, stage="review", snap=ns.Snapshot("", "", "2026-12-09T00:00:00", None))
+h.test_result("NS T6: the reused results reach review as quotes and paths, without touches",
+              '"says": "hi"' in txt and "README.md:1" in txt and '"touches"' not in txt, txt[:400])
+
+# T7: a moved merge-base reruns all three scouts, names the reason, and then goes quiet
+ctx, clone = ns_box()
+script(ns_review_scouts())
+ns.ensure(ctx, stage="plan", subject="Add the a module.")
+ns.stamp_plan(ctx)
+old = ns.load_state(ctx)["base_sha"]
+url = sh(["git", "remote", "get-url", "origin"], clone)
+other = TMP / ("ns-other-%d" % ns_time.time_ns())
+sh(["git", "clone", "-q", url, str(other)], TMP)
+sh(["git", "config", "user.name", "t"], other)
+sh(["git", "config", "user.email", "t@example.invalid"], other)
+(other / "NEW.md").write_text("new\n")
+sh(["git", "add", "-A"], other)
+sh(["git", "commit", "-q", "-m", "moved"], other)
+sh(["git", "push", "-q", "origin", "main"], other)
+sh(["git", "fetch", "-q", "origin"], clone)
+sh(["git", "reset", "-q", "--hard", "origin/main"], clone)
+script(ns_review_scouts())
+st = ns.ensure(ctx, stage="review", subject="Add the a module.")
+h.test_result("NS T7: a moved merge-base reruns all three scouts and says why",
+              ns_count() == 3 and st.get("rerun_reason") == "base-moved" and bool(st.get("previous")),
+              "calls %d, reason %r" % (ns_count(), st.get("rerun_reason")))
+h.test_result("NS T7: the rerun saves the new merge-base",
+              st["base_sha"] == ns.merge_base(ctx) and st["base_sha"] != old, str(st.get("base_sha")))
+script(ns_review_scouts())
+ns.ensure(ctx, stage="review", subject="Add the a module.")
+h.test_result("NS T7: a later review round with no further change makes no scout call", ns_count() == 0,
+              str(ns_count()))
+
+# T8: a change to the stored final plan reruns all three scouts; the rerun saves the new fingerprint
+ctx, clone = ns_box()
+script(ns_review_scouts())
+ns.ensure(ctx, stage="plan", subject="Add the a module.")
+ns.stamp_plan(ctx)
+ctx.flow.set_data("plan", {"plan": {"goal": "Add the a module, with a changed goal."}})
+script(ns_review_scouts())
+st = ns.ensure(ctx, stage="review", subject="Add the a module, with a changed goal.")
+h.test_result("NS T8: a changed final plan reruns all three scouts and says why",
+              ns_count() == 3 and st.get("rerun_reason") == "plan-changed", "reason %r" % st.get("rerun_reason"))
+h.test_result("NS T8: the rerun saves the new plan fingerprint",
+              st.get("plan_hash") == ns.current_plan_fingerprint(ctx), str(st.get("plan_hash")))
+script(ns_review_scouts())
+ns.ensure(ctx, stage="review", subject="Add the a module, with a changed goal.")
+h.test_result("NS T8: the next review round makes no scout call", ns_count() == 0, str(ns_count()))
+
+# T9: the open-work snapshot is reused while under an hour old, and made again (no model call) when older
+ctx, clone = ns_box()
+script([])
+snap = ns.snapshot(ctx)
+st = ns.load_state(ctx)
+h.test_result("NS T9: making the snapshot calls no model", ns_count() == 0 and "#7" in snap.table,
+              str(snap.table)[:200])
+h.test_result("NS T9: a snapshot under an hour old is reused", ns.current_snapshot(ctx, st).made_at == snap.made_at)
+st["snapshot"]["made_at"] = "2020-01-01T00:00:00"
+ns.save_state(ctx, st)
+again = ns.current_snapshot(ctx, st)
+h.test_result("NS T9: a snapshot over an hour old is made again, with the time it was made",
+              again.made_at != "2020-01-01T00:00:00" and "#7" in again.table and ns_count() == 0, again.made_at)
+
+# T10: a review scout that fails is tried twice, then raised to the human; the flow continues
+ns_mode("ok")
+ctx, clone = ns_box()
+script([ns_scout("adrs", [], ["docs/adr"]), {"role": "north_star_scout", "label": "docs", "mode": "empty"},
+        {"role": "north_star_scout", "label": "docs", "mode": "empty"},
+        ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper", "touches": ""}], ["in-flight snapshot"])])
+st = ns.ensure(ctx, stage="review", subject="Add the a module.")
+docs_calls = [r for r in invocations("north_star_scout") if r["label"] == "docs"]
+row = st["lenses"]["docs"]
+h.test_result("NS T10: a failing review scout is attempted twice",
+              len(docs_calls) == 2 and row["attempts"] == 2, "calls %d, attempts %r" % (len(docs_calls), row.get("attempts")))
+h.test_result("NS T10: a lens still blind after two attempts is raised to the human",
+              ns.raised_lenses(st) == [("docs", "call-failed")] and row.get("raised") is True, str(ns.raised_lenses(st)))
+
 h.summarize_and_exit()

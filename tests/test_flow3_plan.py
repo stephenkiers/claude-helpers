@@ -866,4 +866,169 @@ res = plan.run(ctx)
 h.test_result("re-run: a second entry on the same questions makes 0 plan_stances calls", not invocations("plan_stances"), repr(res))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
+# ---- North Star scouts (scripts/flow3/north_star.py): the plan stage --------------------------------------
+# No test here runs gh: the in-flight snapshot script is a stub, and every model call is the fake binary.
+from scripts.flow3 import config as ns_config, north_star as ns  # noqa: E402
+
+NS_DIR = TMP / "ns"
+NS_DIR.mkdir(exist_ok=True)
+NS_STUB = NS_DIR / "in-flight-snapshot.py"
+NS_STUB.write_text(r'''import os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+mode_path = os.path.join(here, "mode")
+mode = open(mode_path).read().strip() if os.path.exists(mode_path) else "ok"
+args = sys.argv[1:]
+def arg(flag):
+    return args[args.index(flag) + 1]
+if mode == "fail":
+    sys.exit(1)
+text = "unavailable: rate limited\n" if mode == "partial" else "#7 Open issue about the helper\n"
+open(arg("--out"), "w").write(text)
+open(arg("--bodies-out"), "w").write("#7 body\n")
+''')
+ns.IN_FLIGHT_SCRIPT = NS_STUB
+_NS_N = [9000]
+ADR_TEXT = "Decision: keep one helper for sums.\n"
+ADR_REL = [{"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "keep one helper for sums", "touches": "src/calc.py"}]
+DOC_REL = [{"id": "README", "where": "README.md:1", "says": "A small calculator", "touches": ""}]
+
+
+def ns_mode(mode):
+    (NS_DIR / "mode").write_text(mode)
+
+
+class NsGitHub:
+    """Stands in for the github provider: the snapshot runs (against the stub) only for a github provider."""
+    name = "github"
+
+
+def ns_scout(lens, related=None, read=None):
+    return {"role": "north_star_scout", "label": lens,
+            "output": {"sources_read": read or ["docs/adr/0001.md"], "unreadable": [], "related": related or []}}
+
+
+def ns_all_ok():
+    return [ns_scout("adrs", ADR_REL), ns_scout("docs", DOC_REL, ["README.md"]),
+            ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper issue", "touches": ""}],
+                     ["in-flight snapshot"])]
+
+
+def ns_make():
+    """A sandbox with an adr in docs/adr, a flow, and a github-like provider for the snapshot."""
+    _NS_N[0] += 1
+    n = _NS_N[0]
+    origin = TMP / ("ns-o%d.git" % n)
+    clone = TMP / ("ns-c%d" % n)
+    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
+    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
+    sh(["git", "config", "user.name", "t"], clone)
+    sh(["git", "config", "user.email", "t@example.invalid"], clone)
+    (clone / ".claude").mkdir()
+    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\n")
+    (clone / "README.md").write_text("A small calculator for the team.\n")
+    (clone / "docs" / "adr").mkdir(parents=True)
+    (clone / "docs" / "adr" / "0001.md").write_text(ADR_TEXT)
+    sh(["git", "add", "-A"], clone)
+    sh(["git", "commit", "-q", "-m", "init"], clone)
+    sh(["git", "push", "-q", "origin", "main"], clone)
+    issues = origin / "flow3" / "issues"
+    issues.mkdir(parents=True)
+    (issues / ("%d.md" % n)).write_text("# NS ticket\n\nBody.\n")
+    flow = FlowDir.create(repoconfig.repo_name(clone), n, "NS ticket", clone)
+    flow.set("worktree", str(clone))
+    flow.set_data("plan", {"plan": {"goal": "Add the thing."}})
+    ctx = context.build(flow)
+    ctx.provider = NsGitHub()
+    return ctx
+
+
+def ns_lens_labels():
+    return sorted(r["label"] for r in invocations("north_star_scout"))
+
+
+# T1: a plan stage makes one haiku scout call per lens
+ns_mode("ok")
+script(ns_all_ok())
+ctx = ns_make()
+st = ns.ensure(ctx, stage="plan", subject="Add the thing.")
+rows = invocations("north_star_scout")
+h.test_result("NS T1: plan stage makes exactly one haiku scout call per lens",
+              ns_lens_labels() == sorted(ns.LENSES) and len(rows) == 3
+              and all(r["model"] == ns_config.MODELS["north_star_scout"] == "haiku" for r in rows),
+              str([(r["label"], r["model"]) for r in rows]))
+h.test_result("NS T1: every lens is ok after the plan stage",
+              all((st["lenses"].get(l) or {}).get("status") == "ok" for l in ns.LENSES), str(st["lenses"]))
+
+# T2: one failed scout gives its blind line; the flow continues with the other two
+ns_mode("ok")
+script([ns_scout("adrs", ADR_REL), {"role": "north_star_scout", "label": "docs", "mode": "empty"},
+        ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper issue", "touches": ""}],
+                 ["in-flight snapshot"])])
+ctx = ns_make()
+st = ns.ensure(ctx, stage="plan", subject="Add the thing.")
+txt = ns.render(st, stage="plan", snap=ns.Snapshot("", "", "2026-12-09T00:00:00", None))
+h.test_result("NS T2: a failed docs scout is blind and the other lenses are still read",
+              ns.blind_lenses(st) == [("docs", "call-failed")]
+              and (st["lenses"]["adrs"]["status"], st["lenses"]["in-flight"]["status"]) == ("ok", "ok"),
+              str(ns.blind_lenses(st)))
+h.test_result("NS T2: Nick's prompt material has the NORTH STAR BLIND line for that lens only",
+              "NORTH STAR BLIND: docs scout could not be used (call-failed)." in txt
+              and "NORTH STAR BLIND: adrs" not in txt and "NORTH STAR BLIND: in-flight" not in txt, txt[:400])
+
+# T3: a resumable stop in a scout still stops the flow; a resume calls only the lens not yet saved
+ns_mode("ok")
+script([ns_scout("adrs", ADR_REL), {"role": "north_star_scout", "label": "docs", "mode": "limit"},
+        ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper issue", "touches": ""}],
+                 ["in-flight snapshot"])])
+ctx = ns_make()
+stopped = None
+try:
+    ns.ensure(ctx, stage="plan", subject="Add the thing.")
+except FlowStop as exc:
+    stopped = exc
+h.test_result("NS T3: a usage-limit stop during a scout still stops the flow", stopped is not None,
+              "no FlowStop raised")
+saved = (ns.load_state(ctx).get("lenses") or {})
+h.test_result("NS T3: the stopped lens is not saved as blind",
+              (saved.get("docs") or {}).get("status") != "blind", str(saved.get("docs")))
+script([ns_scout("docs", DOC_REL, ["README.md"])])
+ns.ensure(ctx, stage="plan", subject="Add the thing.")
+h.test_result("NS T3: a resume calls only the docs lens", ns_lens_labels() == ["docs"], str(ns_lens_labels()))
+
+# T4: the adrs scout's folders come from the local yaml, with the fallbacks and rejected paths
+ns_mode("ok")
+script([ns_scout("docs", DOC_REL, ["README.md"]), ns_scout("in-flight", [], ["in-flight snapshot"]),
+        ns_scout("adrs", [], ["docs/adr"])])
+ctx = ns_make()
+base = ns.merge_base(ctx)
+h.test_result("NS T4: with no local yaml the decision folders fall back to docs/adr",
+              ns.decision_paths(ctx, base) == (["docs/adr"], []), str(ns.decision_paths(ctx, base)))
+(ctx.repo_root / ".claude" / "reviewers").mkdir(parents=True)
+yaml_path = ctx.repo_root / ".claude" / "reviewers" / "north-star-nick-local.yaml"
+yaml_path.write_text("strategicDocuments:\n  adrDirectory: notes/adr\n  decisionsDirectory: /etc/decisions\n"
+                     "  constraintsDirectory: ../up\n")
+h.test_result("NS T4: a configured folder that is missing is reported, and absolute or '..' paths are rejected",
+              ns.decision_paths(ctx, base) == ([], ["notes/adr"]), str(ns.decision_paths(ctx, base)))
+st = ns.ensure(ctx, stage="plan", subject="Add the thing.")
+h.test_result("NS T4: a missing configured folder makes the adrs lens blind",
+              ns.blind_lenses(st) == [("adrs", "configured-path-missing")], str(ns.blind_lenses(st)))
+yaml_path.write_text("strategicDocuments: [unclosed\n")
+h.test_result("NS T4: a malformed yaml falls back to the default folders",
+              ns.decision_paths(ctx, base) == (["docs/adr"], []), str(ns.decision_paths(ctx, base)))
+
+# T5: nothing related is 'nothing related'; a quote the driver cannot find is blind
+ns_mode("ok")
+script([ns_scout("adrs", []), ns_scout("docs", [{"id": "README", "where": "README.md:1",
+                                                 "says": "a quote that is not in the file", "touches": ""}],
+                                       ["README.md"]),
+        ns_scout("in-flight", [], ["in-flight snapshot"])])
+ctx = ns_make()
+st = ns.ensure(ctx, stage="plan", subject="Add the thing.")
+txt = ns.render(st, stage="plan", snap=ns.Snapshot("", "", "2026-12-09T00:00:00", None))
+h.test_result("NS T5: a scout that read its sources and found nothing is ok, not blind",
+              st["lenses"]["adrs"]["status"] == "ok" and "nothing related found" in txt, str(st["lenses"]["adrs"]))
+h.test_result("NS T5: a related item whose quote does not verify makes its lens blind",
+              st["lenses"]["docs"]["status"] == "blind" and st["lenses"]["docs"]["reason"] == "quotes-unverified",
+              str(st["lenses"]["docs"]))
+
 h.summarize_and_exit()

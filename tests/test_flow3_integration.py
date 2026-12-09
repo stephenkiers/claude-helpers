@@ -418,5 +418,89 @@ h.test_result("E: the repo's own merge command lands the change and the provider
               and bool(cpr) and cprov.pr_state(int(cpr["number"] if isinstance(cpr, dict) else cpr)) == "merged",
               out[-800:] + err[-800:])
 
+# ---- North Star scouts (scripts/flow3/north_star.py): the in-flight snapshot's blind lines -------------------
+# The snapshot script is a stub, so no test runs gh. A local-provider sandbox stands in for a non-GitHub repo.
+from scripts.flow3 import context as ns_context, north_star as ns  # noqa: E402
+
+NS_DIR = TMP / "ns"
+NS_DIR.mkdir(exist_ok=True)
+NS_STUB = NS_DIR / "in-flight-snapshot.py"
+NS_STUB.write_text(r'''import os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+mode_path = os.path.join(here, "mode")
+mode = open(mode_path).read().strip() if os.path.exists(mode_path) else "ok"
+args = sys.argv[1:]
+def arg(flag):
+    return args[args.index(flag) + 1]
+if mode == "fail":
+    sys.exit(1)
+text = "unavailable: rate limited\n" if mode == "partial" else "#7 Open issue about the helper\n"
+open(arg("--out"), "w").write(text)
+open(arg("--bodies-out"), "w").write("#7 body\n")
+''')
+ns.IN_FLIGHT_SCRIPT = NS_STUB
+
+
+def ns_mode(mode):
+    (NS_DIR / "mode").write_text(mode)
+
+
+class NsGitHub:
+    name = "github"
+
+
+def ns_scout(lens, related=None, read=None):
+    return {"role": "north_star_scout", "label": lens,
+            "output": {"sources_read": read or ["docs/adr"], "unreadable": [], "related": related or []}}
+
+
+def ns_flow(issue, github):
+    clone, _origin, repo = make_sandbox("nsflow%d" % issue, issues=(issue,))
+    flow = FlowDir.create(repo, issue, "North Star", clone)
+    flow.set("worktree", str(clone))
+    ctx = ns_context.build(flow)
+    if github:
+        ctx.provider = NsGitHub()
+    return ctx
+
+
+def in_flight_row(st):
+    return (st.get("lenses") or {}).get("in-flight") or {}
+
+
+def in_flight_calls():
+    return [r for r in invocations("north_star_scout") if r["label"] == "in-flight"]
+
+
+# T11: a non-GitHub provider, and a failed snapshot, each give a NORTH STAR BLIND line, never an empty string
+ns_mode("ok")
+script([ns_scout("adrs", [], ["docs/adr"]), ns_scout("docs", [], ["README.md"])])
+ctx = ns_flow(21, github=False)
+st = ns.ensure(ctx, stage="plan", subject="North Star")
+txt = ns.render(st, stage="plan", snap=ns.Snapshot("", "", "2026-12-09T00:00:00", "not-github"))
+h.test_result("NS T11: a non-GitHub provider gives an in-flight BLIND line, with no snapshot call",
+              in_flight_row(st).get("reason") == "not-github" and not in_flight_calls()
+              and "NORTH STAR BLIND: in-flight scout could not be used (not-github)." in txt, txt[:300])
+
+ns_mode("fail")
+script([ns_scout("adrs", [], ["docs/adr"]), ns_scout("docs", [], ["README.md"])])
+ctx = ns_flow(22, github=True)
+st = ns.ensure(ctx, stage="plan", subject="North Star")
+txt = ns.render(st, stage="plan", snap=ns.Snapshot("", "", "2026-12-09T00:00:00", "snapshot-unavailable"))
+h.test_result("NS T11: a failed snapshot gives an in-flight BLIND line, with no snapshot call",
+              in_flight_row(st).get("reason") == "snapshot-unavailable" and not in_flight_calls()
+              and "NORTH STAR BLIND: in-flight scout could not be used (snapshot-unavailable)." in txt, txt[:300])
+
+# T12: a partial snapshot ('unavailable' in the table) is read by the in-flight scout, which is blind for it
+ns_mode("partial")
+script([ns_scout("adrs", [], ["docs/adr"]), ns_scout("docs", [], ["README.md"]),
+        ns_scout("in-flight", [], ["in-flight snapshot"])])
+ctx = ns_flow(23, github=True)
+st = ns.ensure(ctx, stage="plan", subject="North Star")
+h.test_result("NS T12: a partial snapshot makes the in-flight lens blind with snapshot-partial",
+              in_flight_row(st).get("status") == "blind" and in_flight_row(st).get("reason") == "snapshot-partial"
+              and len(in_flight_calls()) == 1, str(in_flight_row(st)))
+ns_mode("ok")
+
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()
