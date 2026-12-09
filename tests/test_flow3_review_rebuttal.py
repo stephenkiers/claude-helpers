@@ -29,7 +29,7 @@ from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import consensus, context, heal, questions, repoconfig, retry, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.steps import review, review_merge  # noqa: E402
+from scripts.flow3.steps import common, review, review_merge  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
 heal._sleep = lambda s: None  # type: ignore[assignment]
@@ -584,10 +584,177 @@ def t21() -> None:
                   and "plan report" not in none, none)
 
 
+def t22_all_move() -> None:
+    # Every seat ends on `leave` (Bob and Rachel move, Carl holds) while `fix` is recommended: no backer.
+    box = Box()
+    run(box, split_stances() + [rebut(BOB, position(BOB, "r0-1", "leave")),
+                                rebut(RACHEL, position(RACHEL, "r0-1", "leave")),
+                                rebut(CARL, position(CARL, "r0-1", "leave"))])
+    card = cards(box)["r0-1"]
+    r = card.get("reasoning") or {}
+    relied = r.get("relied_on") or []
+    h.test_result("T22: all seats on the other option give the outcome from the recommended option's consequence",
+                  card.get("panel") is True and card.get("outcome") == "The code changes", repr(card.get("outcome")))
+    why = str(r.get("why_this") or "")
+    h.test_result("T22: with no backer the reason says so and keeps triage's recommendation",
+                  "No expert backs `fix`" in why and "TRIAGE-RECOMMENDS-MARK" in why, repr(why))
+    h.test_result("T22: the only reliance is the opposing criticism of `fix`, from the first mover",
+                  len(relied) == 1 and relied[0].get("expert") == BOB and relied[0].get("part") == "criticism"
+                  and relied[0].get("option") == "fix", repr(relied))
+    h.test_result("T22: the dissent is the first mover's view, after reading the others",
+                  str(r.get("dissent") or "").startswith("%s favours `leave` after reading the others: RWHY-BOB-r0-1"
+                                                         % BOB), repr(r.get("dissent")))
+    h.test_result("T22: one option still held, so no open point, and the card is complete",
+                  not card.get("open_point") and questions.card_missing(card) == [], repr(card.get("open_point")))
+
+
+def t22_backer_failed() -> None:
+    # Bob is the only expert backing `fix`, and his rebuttal call fails: his earlier view is the backer.
+    box = Box()
+    run(box, [stance(BOB, {"r0-1": "fix"}), stance(RACHEL, {"r0-1": "leave"}), stance(CARL, {"r0-1": "leave"}),
+              failed("review_rebuttal", BOB), rebut(RACHEL, position(RACHEL, "r0-1", "leave")),
+              rebut(CARL, position(CARL, "r0-1", "leave"))])
+    card = cards(box)["r0-1"]
+    r = card.get("reasoning") or {}
+    relied = r.get("relied_on") or []
+    why = str(r.get("why_this") or "")
+    h.test_result("T22: a backer whose call failed is worded as one the round did not test",
+                  why.startswith("%s favoured `fix` before the round and did not answer it (their earlier view stands): "
+                                 "SWHY-BOB-r0-1" % BOB), repr(why))
+    h.test_result("T22: the reliance is the failed backer's argument for `fix`, and the outcome is `fix`'s consequence",
+                  relied == [{"expert": BOB, "part": "argument", "option": "fix"}] and card.get("outcome") == "The code changes",
+                  repr((relied, card.get("outcome"))))
+    h.test_result("T22: the dissent is the opposing holder's view, after reading the others",
+                  str(r.get("dissent") or "").startswith("%s favours `leave` after reading the others: RWHY-RACHEL-r0-1"
+                                                         % RACHEL), repr(r.get("dissent")))
+    h.test_result("T22: the failed backer's card is complete", questions.card_missing(card) == [], repr(card))
+
+
+def t22_no_stance_and_withdrawn() -> None:
+    # Rachel's stance call failed (no_stance, never asked); Bob and Carl withdraw. Not every seat withdrew.
+    box = Box()
+    run(box, [stance(BOB, {"r0-1": "fix"}), failed("review_stances", RACHEL), stance(CARL, {"r0-1": "leave"}),
+              rebut(BOB, withdraw(BOB, "r0-1")), rebut(CARL, withdraw(CARL, "r0-1"))])
+    card = cards(box)["r0-1"]
+    r = card.get("reasoning") or {}
+    relied = r.get("relied_on") or []
+    h.test_result("T22: a no-stance seat does not stop the withdrawals from being named",
+                  card.get("panel") is True and card.get("outcome") == "Every expert who gave a view withdrew: %s, %s. "
+                  "The code changes" % (BOB, CARL), repr(card.get("outcome")))
+    why = str(r.get("why_this") or "")
+    h.test_result("T22: the reason says every expert who gave a view withdrew, and keeps triage's recommendation",
+                  "Every expert who gave a view withdrew it in the rebuttal round" in why and "TRIAGE-RECOMMENDS-MARK" in why
+                  and "`fix` is triage's own recommendation" in why, repr(why))
+    h.test_result("T22: the cited argument is the first withdrawn expert's, with no option, and no dissent",
+                  len(relied) == 1 and relied[0].get("expert") == BOB and relied[0].get("part") == "argument"
+                  and relied[0].get("option") == "" and not r.get("dissent") and not card.get("open_point"), repr(relied))
+
+
+def t22_no_view() -> None:
+    # Called directly: no expert view survives on the card (a no-stance seat that was never asked).
+    q = {"id": "r0-1", "recommended": "fix",
+         "options": [{"id": "fix", "consequence": "The code changes"}, {"id": "leave", "consequence": "The defect stays"}],
+         "recommendation_reason": {"why_this": "TRIAGE-RECOMMENDS-MARK"},
+         "expert_views": [{"expert": BOB, "favours": "", "why": "", "stance": "no_stance",
+                           "absent_reason": "no-positions"}]}
+    reason = review._panel_reason(q)
+    why = str(reason["recommendation_reason"].get("why_this") or "")
+    h.test_result("T22: with no view surviving, the outcome says so and takes the recommended consequence",
+                  reason["outcome"].startswith("No expert's view survived on this card's options.")
+                  and reason["outcome"].endswith("The code changes"), repr(reason["outcome"]))
+    h.test_result("T22: with no view surviving, the reason says no expert backs the recommendation",
+                  "No expert's view on this card's options survived the rebuttal round" in why
+                  and "`fix`" in why and "TRIAGE-RECOMMENDS-MARK" in why, repr(why))
+
+
+def t23_summary_counts() -> None:
+    # Bob's and Rachel's rebuttals leave every question absent (no usable position), so both count as not answered.
+    box = Box(fids=["r0-1", "r0-2"])
+    favs = {"r0-1": "fix", "r0-2": "fix"}
+    own_only = position(BOB, "r0-2", "fix")
+    own_only["criticisms"] = [{"option": "fix", "problem": "AGAINST-OWN"}]
+    unknown_option = dict(position(BOB, "r0-1", "fix"), favours="zzz")
+    run(box, [stance(BOB, favs), stance(RACHEL, favs), stance(CARL, {"r0-1": "leave", "r0-2": "leave"}),
+              rebut(BOB, unknown_option, own_only), rebut(RACHEL, position(RACHEL, "r0-99", "fix")),
+              rebut(CARL, withdraw(CARL, "r0-1", why="   "), position(CARL, "r0-2", "leave"))])
+    line = next((ln for ln in journal(box).splitlines() if ln.startswith("Review rebuttal round 0:")), "")
+    h.test_result("T23: the summary counts the two seats with no usable answer as not answered",
+                  "2 split, 0 unanimous; 3 call(s) made, 2 not answered" in line, line)
+
+
+def t24_missing_option() -> None:
+    options = [{"id": "fix", "label": "Fix", "consequence": "x"}, {"id": "leave", "label": "Leave", "consequence": "y"}]
+    stance_pass = [{"expert": "A", "favours": "leave", "why": "SA", "origin": "stance"},
+                   {"expert": "B", "favours": "fix", "why": "SB", "origin": "stance"}]
+    supplied = [{"expert": "A", "favours": "zzz", "why": "GONE", "stance": "hold",
+                 "criticisms": [{"option": "fix", "problem": "P1"}]},
+                {"expert": "B", "favours": "fix", "why": "KEEP", "stance": "hold",
+                 "criticisms": [{"option": "fix", "problem": "P2"}, {"option": "leave", "problem": "P3"},
+                                {"option": "zzz", "problem": "P4"}]}]
+    card = {"id": "q", "options": options, "panel": True, "expert_views": supplied}
+    dropped: List[str] = []
+    a, b = questions.reattach_stance_views(card, stance_pass, dropped)["expert_views"]
+    h.test_result("T24: a rebuttal view whose option is gone is replaced by an absent no-positions view",
+                  a.get("stance") == "absent" and a.get("absent_reason") == "no-positions" and "GONE" not in str(a),
+                  repr(a))
+    h.test_result("T24: the dropped position is recorded",
+                  len(dropped) == 1 and "A's position" in dropped[0] and "zzz" in dropped[0], repr(dropped))
+    h.test_result("T24: a kept rebuttal view keeps only criticisms of options the card has, not the favoured one",
+                  b.get("why") == "KEEP" and [c.get("option") for c in b.get("criticisms") or []] == ["leave"]
+                  and b.get("stance") == "hold", repr(b))
+
+
+def t6_render() -> None:
+    box = Box()
+    run(box, split_stances() + holds()[:2] + [failed("review_rebuttal", CARL)])
+    md = render(cards(box)["r0-1"])
+    h.test_result("T6 (render): the failed seat's card line says it did not answer and its earlier view stands",
+                  "Did not answer the rebuttal round" in md and "the earlier view and its criticisms stand." in md, md)
+    h.test_result("T6 (render): the stances line counts the absent seat as answered and the summary names it",
+                  "**Stances:** 3 of 3 experts answered." in md and "%s did not answer the round" % CARL in md, md)
+
+
+def t8_render() -> None:
+    # Carl withdraws and his stance carried a request for a human decision: the withdrawn line shows it.
+    box = Box()
+    carl_human = {"role": "review_stances", "label": "stances:" + CARL, "output": {"stances": [
+        {"question_id": "r0-1", "favours": "leave", "why": "SWHY-CARL-r0-1",
+         "criticisms": [{"option": "fix", "problem": "SCRIT-CARL-r0-1"}],
+         "needs_human": {"reason": "HUMAN-MARK"}}]}}
+    run(box, [stance(BOB, {"r0-1": "fix"}), stance(RACHEL, {"r0-1": "fix"}), carl_human] + WITHDRAW_CALLS)
+    md = render(cards(box)["r0-1"])
+    lines = md.splitlines()
+    i = next((k for k, ln in enumerate(lines) if ln.startswith("- %s withdrew" % CARL)), -1)
+    h.test_result("T8 (render): the stances line says how many withdrew",
+                  "**Stances:** 3 of 3 experts answered, 1 withdrew." in md, md)
+    h.test_result("T8 (render): a withdrawn seat's human request is shown under its withdrawn line",
+                  i >= 0 and i + 1 < len(lines) and lines[i + 1] == "  - Asks for a human decision: HUMAN-MARK", md)
+
+
+def t4_directions() -> None:
+    box = Box(fids=["r0-1", "r0-2"])
+    box.flow.set("directions", [{"text": "DIRECTION-MARK-X"}])
+    both = [stance(BOB, {"r0-1": "fix", "r0-2": "fix"}), stance(RACHEL, {"r0-1": "fix", "r0-2": "fix"}),
+            stance(CARL, {"r0-1": "leave", "r0-2": "fix"})]
+    run(box, both + holds())
+    calls = calls_of("review_rebuttal")
+    prompts = [c["prompt"] for c in calls]
+    h.test_result("T4 (directions): every rebuttal prompt carries the human's directions",
+                  len(prompts) == 3 and all("DIRECTION-MARK-X" in p for p in prompts), repr(len(prompts)))
+    bob_entry = next(e for e in common.reviewers("review") if e.get("name") == BOB)
+    bob_prompt = next((c["prompt"] for c in calls if c["label"] == "rebuttal:" + BOB), "")
+    h.test_result("T4 (persona): Uncle Bob's rebuttal prompt carries his persona file",
+                  bool(bob_prompt) and common.persona_text(bob_entry) in bob_prompt, bob_prompt[:400])
+
+
 for _name, _fn in (("T1", t1), ("T2", t2), ("T3", t3), ("T4", t4), ("T5/T12", t5_t12), ("T6", t6), ("T7", t7),
                    ("T8", t8), ("T8 repair", t8_repair), ("T9", t9), ("T10", t10), ("T10 attempts", t10_attempts),
                    ("T11/T17", t11_t17), ("T13", t13), ("T14", t14), ("T15", t15), ("T16", t16), ("T18", t18),
-                   ("T19", t19), ("T20", t20), ("T21", t21)):
+                   ("T19", t19), ("T20", t20), ("T21", t21),
+                   ("T22 all move", t22_all_move), ("T22 backer failed", t22_backer_failed),
+                   ("T22 no-stance and withdrawn", t22_no_stance_and_withdrawn), ("T22 no view", t22_no_view),
+                   ("T23", t23_summary_counts), ("T24", t24_missing_option), ("T6 render", t6_render),
+                   ("T8 render", t8_render), ("T4 directions", t4_directions)):
     section(_name, _fn)
 
 h.summarize_and_exit()
