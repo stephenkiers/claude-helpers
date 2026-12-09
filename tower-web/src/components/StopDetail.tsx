@@ -120,7 +120,17 @@ export function StopSummary(props: {
   /** The latest refused resume and why, when one was refused. */
   lastRefusal?: string | null;
 }) {
-  const { stage, cls, reason, evidence, repo, flow, worktree, blocked, lastRefusal } = props;
+  const {
+    stage,
+    cls,
+    reason,
+    evidence,
+    repo,
+    flow,
+    worktree,
+    blocked,
+    lastRefusal,
+  } = props;
   return (
     <div className="space-y-2" data-testid="stop-summary">
       <p className="text-sm text-amber-800">

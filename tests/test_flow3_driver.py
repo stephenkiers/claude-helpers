@@ -81,6 +81,8 @@ h.test_result("gate stop with notes", new.status == "stopped" and act.kind == "s
               and act.stop.cls == "human" and act.stop.reason == "not now" and act.stop.resume_command == RC and new.stop == act.stop)
 new, act = driver.step(gate, Event("merge_decision", decision="stop"), RC)
 h.test_result("gate stop default reason", act.stop is not None and act.stop.reason.strip() != "")
+check("merge that left the approved head -> ship again", S("merge"),
+      Event("stage_done", stage="merge", info={"reship": True}), "ship", "running", "run_stage")
 check("merge done -> done", S("merge"), done("merge"), "done", "done", "finish")
 check("needs_human parks", S("plan"), Event("stage_needs_human", stage="plan"), "plan", "waiting_human", "park")
 check("answered reruns", S("plan", "waiting_human"), Event("answered"), "plan", "running", "run_stage")

@@ -296,10 +296,17 @@ move on to Phase 4, which reads the result from disk (`$MC_STATE_DIR/apply_resul
 ```bash
 python3 "$HOME/.claude/scripts/wait-files.py" mark --phase merge:apply --state-dir <STATE_DIR>
 # ... launch the Phase 3 block with run_in_background: true ...
+# Status read: a separate foreground Bash call, run from the PR worktree ($WT), never chained to wait-files.py.
+# <merge-queue script> = command -v merge-queue, else $HOME/.claude/scripts/merge-queue.
+( cd "$WT" && <merge-queue script> position --pr <PR number>; python3 "$HOME/.claude/scripts/check-queue.py" status ) || true
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase merge:apply --state-dir <STATE_DIR> \
   --deadline <MERGE_APPLY_TIMEOUT_SECS + 300> --exists "apply=/tmp/merge-and-cleanup.pr-<PR number>/phase3_exit"
 ```
-Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6.
+Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6. The status read's exit code is ignored: it never counts toward the once-only re-issue allowance above, and it never causes a re-merge. Run the status read after the launch, before the first `wait`, and again after each exit 3 before re-issuing the `wait`.
+
+Repeat both status-read outputs to the user as plain reply text, for example: `Waiting: merge line: waiting, 2 ahead (next: PR #9). Check queue: ...`.
+
+On the direct route the full check runs before the ticket is taken, so `merge line: not in line yet` while the check queue shows our worktree is expected, not a fault. The status read reports the line position only; it does not change the merge.
 
 Exit 0: read the number in `phase3_exit`; non-zero means Phase 3 failed — print its error output and stop without Phase 4. Exit 4 is the deadline hard stop (in a flow, a FAILED receipt with `Reason: child-wait deadline: phase merge:apply, outstanding apply, attempt <n>`); check `gh pr view <PR number> --json state` before anything else, since the merge may have landed after all, and never re-run the merge yourself.
 

@@ -19,8 +19,8 @@ Known limit: a child that replaces its environment rather than extending it (e.g
 which is the real home, and this guard cannot see that write. The guard does not claim more.
 
 Concurrency: suites run in parallel (``--jobs``, default: CPU count) except those in SERIAL_ONLY,
-which run alone after the pool. A suite that is wall-clock-bounded (timing asserts, or waits on real
-child processes) belongs in SERIAL_ONLY. Parallel-safe invariant: a suite must not read, clear, or
+which run alone after the pool. Waits on real child processes are fine in the pool when they wait on
+events with generous deadlines. Parallel-safe invariant: a suite must not read, clear, or
 assert on a fixed path shared with other suites (the system temp dir, a fixed name under it). Use its
 own temp HOME, a ``mkdtemp`` name, or a per-pid name instead. A suite that cannot meet this goes in
 SERIAL_ONLY. Each suite is killed after SUITE_TIMEOUT_SECS and counted as a failure (exit 124).
@@ -49,11 +49,11 @@ TESTS_DIR = Path(__file__).resolve().parent
 # Computed once in the parent, before any HOME override.
 REAL_USER_BASE = os.environ.get("PYTHONUSERBASE") or site.getuserbase()
 
-# Wall-clock-bounded suites (timing asserts, or waits on real child processes); run alone after the pool.
-# test_flow3_integration, test_flow_guard_fail_closed and test_tower_end_to_end left this set: their time
-# bounds (240s, 30s, 30s) tolerate a loaded pool, and integration alone was ~60% of the serial tail.
-SERIAL_ONLY = frozenset({"test_fleet.py", "test_flow3_fleet.py",
-                         "test_flow3_slot_priority.py", "test_flow3_slot_priority_extra.py"})
+# All suites now run in the pool. This set is kept for any suite that shares a fixed path or has an
+# assert that cannot tolerate a loaded pool; those run alone after it. Waiting on real child processes is
+# fine in the pool. The last four (test_fleet, test_flow3_fleet, test_flow3_slot_priority[_extra]) left
+# this set after their sleeps became event waits (#796).
+SERIAL_ONLY = frozenset()
 
 # A suite that runs longer than this is killed and counted as a failure (exit 124).
 SUITE_TIMEOUT_SECS = 900

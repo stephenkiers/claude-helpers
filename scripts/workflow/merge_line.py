@@ -524,3 +524,96 @@ def record_base_verified(state_dir: Path, sha: str, info: Dict[str, Any]) -> Non
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     payload = {**info, "by": f"pid:{os.getpid()}"}
     atomic_write_text(directory / sha, json.dumps(payload))
+
+
+@dataclass(frozen=True)
+class LinePosition:
+    """Read-only view of where a PR stands in the merge line."""
+    state: str  # 'not_in_line' | 'waiting' | 'first'
+    ticket: int  # 0 when not in line
+    ahead: int  # Number of live tickets with a lower number than ours
+    ahead_tickets: List[Dict[str, Any]]  # Metadata of live lower tickets, ascending
+
+
+def line_position(state_dir: Path, pr: int) -> LinePosition:
+    """
+    Report where pr stands in the line without changing any state.
+
+    Read-only: never unlinks, creates or reaps a file, and never creates state_dir.
+    Dead tickets (lockable, so no live holder) are ignored. OSError from opening alloc.lock propagates.
+    """
+    tickets_dir = state_dir / "tickets"
+    not_in_line = LinePosition(state="not_in_line", ticket=0, ahead=0, ahead_tickets=[])
+    if not tickets_dir.exists():
+        return not_in_line
+
+    alloc_lock_path = state_dir / "alloc.lock"
+    if alloc_lock_path.exists():
+        alloc_lock_fd = os.open(str(alloc_lock_path), os.O_RDWR | os.O_CLOEXEC)
+    else:
+        alloc_lock_fd = -1
+
+    try:
+        if alloc_lock_fd >= 0:
+            fcntl.flock(alloc_lock_fd, fcntl.LOCK_EX)
+
+        live: List[Tuple[int, Dict[str, Any]]] = []
+        for ticket_file in sorted(tickets_dir.iterdir()):
+            if not ticket_file.is_file() or not ticket_file.name.isdigit():
+                continue
+            try:
+                n = int(ticket_file.name)
+            except ValueError:
+                continue
+            try:
+                fd = os.open(str(ticket_file), os.O_RDONLY | os.O_CLOEXEC)
+            except FileNotFoundError:
+                continue
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    # Held by a live ticket holder
+                    live.append((n, read_json_object(ticket_file) or {}))
+                else:
+                    # Lockable: dead. Release the probe and leave the file alone.
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+        ours = [n for n, data in live if data.get("pr") == pr]
+        if not ours:
+            return not_in_line
+        our_ticket = max(ours)
+        ahead_tickets = [data for n, data in live if n < our_ticket]
+        state = "first" if not ahead_tickets else "waiting"
+        return LinePosition(
+            state=state,
+            ticket=our_ticket,
+            ahead=len(ahead_tickets),
+            ahead_tickets=ahead_tickets,
+        )
+    finally:
+        if alloc_lock_fd >= 0:
+            try:
+                fcntl.flock(alloc_lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(alloc_lock_fd)
+
+
+def format_position(pos: LinePosition) -> str:
+    """Render a LinePosition as one status line."""
+    if pos.state == "first":
+        return "merge line: first in line"
+    if pos.state == "waiting":
+        nxt: Dict[str, Any] = pos.ahead_tickets[0] if pos.ahead_tickets else {}
+        pr = nxt.get("pr")
+        if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0:
+            label = f"PR #{pr}"
+        else:
+            kind = nxt.get("kind") or "queue"
+            branch = nxt.get("branch") or "?"
+            label = f"{kind} {branch}"
+        return f"merge line: waiting, {pos.ahead} ahead (next: {label})"
+    return "merge line: not in line yet"

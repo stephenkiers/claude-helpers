@@ -120,7 +120,7 @@ export interface NeedsEntry {
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;
-  /** Merge-gate head SHA (unenriched entries may not have this) */
+  /** On merge gates: flow3's recorded ship head, or null when none is recorded. */
   head?: string | null;
 }
 
@@ -203,7 +203,15 @@ export interface OrchestratorState {
 export interface CommandPayloads {
   reply: { issue: number; text: string };
   answer_option: { issue: number; card: string; option: string };
-  merge: { issue: number; action: MergeAction; notes?: string };
+  merge: {
+    issue: number;
+    action: MergeAction;
+    notes?: string;
+    /** flow3 flow directory name; sent on every merge-gate action. */
+    flow?: string;
+    /** Recorded ship head; sent with 'merge' only, when known. */
+    head?: string;
+  };
   resume: { issue: number };
   release_resume: { issue: number };
   commit_resume: { issue: number };

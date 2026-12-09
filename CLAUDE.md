@@ -57,7 +57,8 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   opts into `strict-equality` with an inline `# mypy: strict-equality`.
 - `just test` — `python3 tests/run_all.py`, the existing custom test runner. It runs suites in parallel
   (`--jobs`, default: CPU count; `just test` takes no flag, so pass it directly for a serial run), and
-  the wall-clock-bounded suites listed in `SERIAL_ONLY` in `tests/run_all.py` run alone after the pool.
+  suites listed in `SERIAL_ONLY` in `tests/run_all.py` run alone after the pool. That set is currently
+  empty; it holds only suites that cannot run in the pool (shared fixed paths, or asserts that cannot tolerate load).
 - `scripts/check-pseudonyms.py` (run by `just lint`) — fails with `file:line` only if a tracked file contains a term from the local, uncommitted `~/.claude/pseudonyms.txt` (override: `CLAUDE_PSEUDONYMS_FILE`); skips silently when the file is absent, so forks are unaffected.
 - `just fix` — `ruff check . --fix` for what's auto-fixable.
 
@@ -386,8 +387,16 @@ ADR-0021).
    after the minimum check gate passes (`checks validate --mode minimum`). The full check runs at merge,
    not here. See `commands/shipit.md` "Sync stacked children" section. Also,
    after a stale-base self-heal rebase of an already-pushed branch, a user-confirmed
-   `--force-with-lease` push of that branch (see "Stale-base rebase" in Step 3). Inside a flow, the
-   force-push confirmation goes through the Ask block (see #318 answer in ADR-0008 2026-10-30 amendment).
+   `--force-with-lease` push of that branch (see "Stale-base rebase" in Step 3). Also, after the step 2.5
+   pre-check freshen rebase of an already-pushed branch (in this run or remembered from an earlier stopped
+   run), a push of exactly `git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>`,
+   authorized only by `--rebase-pushed` on the `/shipit` command line or by the interactive 'Rebase +
+   force-with-lease' or 'Push with force-with-lease' answer in this run. Inside a flow, the
+   force-push confirmation for the stacked and step 3 self-heal pushes goes through the Ask block (see #318
+   answer in ADR-0008 2026-10-30 amendment). The step 2.5 freshen lease push never asks in a flow: it writes
+   a FAILED receipt with `needs human: stale pushed branch, rebase needs force-push` (no flag) or
+   `needs human: branch rebased locally, push needs force-with-lease` (after a rebase), and does not push
+   unless this run was authorized with `--rebase-pushed`, the one case where the lease push runs in a flow.
 3. **`/stack-sync`** — per-child `--force-with-lease` push, gated behind the project's minimum check
    (`checks validate --mode minimum`, run in the child's worktree) inside the canonical Restack-a-child
    block. See `commands/stack-sync.md`.

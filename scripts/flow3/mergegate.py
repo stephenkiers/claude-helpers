@@ -360,7 +360,23 @@ def _already_merged(ctx: Ctx, pr: int) -> bool:
         return False
 
 
-def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
+def _head_moved(ctx: Ctx) -> Optional[str]:
+    """The worktree HEAD when it is no longer the commit the human approved, else None."""
+    expect = str(ctx.flow.data("merge_expect").get("head") or "")
+    if not expect:
+        return None
+    head = gitops.head_sha(ctx.worktree)
+    return None if head.startswith(expect) else head
+
+
+def _approve_head(ctx: Ctx) -> None:
+    """After the driver itself moved HEAD (base merged in), the approval follows it."""
+    if ctx.flow.data("merge_expect").get("head"):
+        ctx.flow.set_data("merge_expect", {"head": gitops.head_sha(ctx.worktree)})
+
+
+def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
+    """Merge the PR. None means nothing was merged because the branch left the approved head."""
     wt = ctx.worktree
     branch = str(ctx.flow.get("branch"))
     ship = ctx.flow.data("ship")
@@ -370,7 +386,10 @@ def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
     title = str(ship.get("title") or ctx.flow.get("title") or "Issue #%d" % ctx.issue)
     attempts = 0
     for attempts in range(1, config.MAX_MERGE_ATTEMPTS + 1):
+        if _head_moved(ctx):  # before sync_base, which moves HEAD itself
+            return None
         if heal.sync_base(ctx):
+            _approve_head(ctx)
             record.journal(ctx.flow, "Merge attempt %d: base had moved and was merged into the branch." % attempts)
         heal.check(ctx, "full", priority=check_queue.PRIORITY_GATE)
         for command in ctx.cfg.pre_merge:
@@ -378,6 +397,8 @@ def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
             if not run.ok:
                 raise FlowStop("check", "the pre-merge command failed (exit %d): %s" % (run.exit_code, command),
                                evidence=run.output_path, tried=["ran it on the exact tree that would merge"])
+        if _head_moved(ctx):  # a commit made while the check ran is not approved either
+            return None
         # The commit the full check and the pre-merge commands judged is the one pushed and merged. Recorded in the
         # merge run, so the engine records it as the merge head only if the branch still sits on it at the end.
         head = gitops.head_sha(wt)
@@ -451,7 +472,12 @@ def run(ctx: Ctx) -> StageResult:
             # The head the gate last judged, not the head now: a hand commit since then must not pass as judged.
             won: Dict[str, Any] = {"attempts": 0, "head": _judged_head(ctx.flow) or gitops.head_sha(wt)}
         else:
-            won = _merge_locked(ctx)
+            result = _merge_locked(ctx)
+            if result is None:
+                record.journal(ctx.flow, "Not merged: the branch is at %s, not the approved commit. Shipping it "
+                                         "again, then asking again." % gitops.head_sha(wt)[:12])
+                return StageResult("done", {"reship": True})
+            won = result
             _confirm_merged(ctx, pr)
         unjudged = _unjudged(ctx, str(won["head"]))
         merged_sha = ""
