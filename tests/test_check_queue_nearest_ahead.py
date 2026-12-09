@@ -46,7 +46,6 @@ h.test_result("behind_text is empty when nothing is ahead", check_queue.behind_t
 # The merge gate's stderr line and its check-queue-wait event name the waiter, not the running ticket.
 events = []
 real_slot = check_queue.slot
-real_run_step = merge_queue.run_step
 real_append = merge_queue.append_queue_log
 
 
@@ -57,15 +56,15 @@ def fake_slot(cwd, label="", limit=None, on_wait=None, max_wait=None, env=None, 
 
 
 check_queue.slot = fake_slot
-merge_queue.run_step = lambda *a, **k: merge_queue.StepOutcome(success=True)
 merge_queue.append_queue_log = events.append
 stderr = io.StringIO()
 try:
     with contextlib.redirect_stderr(stderr):
-        merge_queue.run_gate_step("true", Path("/w/gate"), TMP / "gate.log")
+        # One gate_slot turn covers the whole gate (gate_setup and every gate step), so the wait is taken here.
+        with merge_queue.gate_slot(Path("/w/gate")):
+            pass
 finally:
     check_queue.slot = real_slot
-    merge_queue.run_step = real_run_step
     merge_queue.append_queue_log = real_append
 
 h.test_result("merge gate stderr line names the ticket directly ahead",

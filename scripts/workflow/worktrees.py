@@ -4,11 +4,24 @@ Worktree parent detection.
 Ports ADR-0010's worktree-parent detection logic verbatim.
 """
 
+import hashlib
 import os
 from pathlib import Path
 from typing import Optional, Tuple, List
 from . import git
 from .paths import is_within
+
+
+def merge_queue_scratch_path(git_common_dir: Path) -> Path:
+    """
+    The merge queue's scratch checkout for the repo whose git common dir is git_common_dir.
+
+    Path.home()/'.claude'/'merge-queue-scratch'/<sha256 of the resolved common dir, first 16 hex>/'scratch'.
+    Pure: it creates nothing. merge_queue.get_scratch_dir and deps path validation both use this one
+    formula, so the two cannot drift.
+    """
+    digest = hashlib.sha256(str(Path(git_common_dir).resolve()).encode()).hexdigest()[:16]
+    return Path.home() / ".claude" / "merge-queue-scratch" / digest / "scratch"
 
 
 def parse_worktree_records(porcelain_output: str) -> List[Tuple[str, Optional[str]]]:
