@@ -438,8 +438,10 @@ class Orchestrator:
                     out = self._gw(self.gateway.answer_option, repo, issue, p["card"], p["option"], priority=prio)
                 else:
                     self._check_merge(p)
+                    # flow3 checks the approved head again under the merge lock; the check above can go stale.
+                    expect = {"expect_head": p["head"]} if p["action"] == "merge" and p.get("head") else {}
                     out = self._gw(self.gateway.merge, repo, issue, p["action"], p.get("notes") or "",
-                                   priority=prio)
+                                   priority=prio, **expect)
             except Exception as exc:
                 out = {"ok": False, "error": _one_line(exc)}
             self._receipt(cid, str(kind), issue, out)

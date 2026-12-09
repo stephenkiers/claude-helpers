@@ -43,9 +43,11 @@ h = Harness("Tower merge head guard")
 class FakeGateway:
     def __init__(self) -> None:
         self.merges: List[Tuple[str, int, str, str]] = []
+        self.expected: List[Optional[str]] = []
 
     def merge(self, repo: str, issue: int, action: str, notes: str,
-              priority: Optional[str] = None) -> Dict[str, Any]:
+              priority: Optional[str] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
+        self.expected.append(expect_head)
         self.merges.append((repo, issue, action, notes))
         return {"argv": ["merge"], "exit": 0, "stdout": "", "stderr": "", "dry_run": False}
 
@@ -118,6 +120,8 @@ def matching_head() -> None:
         h.test_result("T2: a merge with the %s HEAD reaches the gateway" % repo,
                       receipt.get("ok") is True and gw.merges == [(repo, 2, "merge", "")],
                       repr((receipt, gw.merges)))
+        h.test_result("T2: the approved %s HEAD is passed on to flow3" % repo,
+                      gw.expected == [head[:length]], repr(gw.expected))
 
 
 def no_head() -> None:

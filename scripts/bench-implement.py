@@ -940,9 +940,10 @@ def run_once(
 
     The worktree is on its own throwaway branch (the command refuses a
     detached HEAD). The worktree and the copied plan live in a new temp
-    directory that is removed afterwards, even on failure. Only the run's own
-    throwaway bench-run-* branch is deleted: its name is unique to this run, so
-    no other branch or session's work in the shared repository is touched.
+    directory that is removed afterwards, even on failure. Two branches at most
+    are deleted: the run's own throwaway bench-run-* branch, and the branch the
+    worktree ends on if it did not exist before the run. If the branches cannot
+    be listed beforehand, only the bench-run-* branch is deleted.
     runner is called once, for claude, with an argument list, cwd=<worktree>,
     capture_output, text and env=claude_env().
     The session transcript is then read from projects_root (default
@@ -955,12 +956,12 @@ def run_once(
     plan_path = root / "plan.md"
     run_branch = "bench-run-" + root.name[len("bench-implement-"):]
     added = False
-    branches_before = set(
-        subprocess.run(
-            ["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
-            capture_output=True, text=True, check=False,
-        ).stdout.split()
+    listed = subprocess.run(
+        ["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        capture_output=True, text=True, check=False,
     )
+    # None when the listing failed: no branch can then be shown to be new, so only run_branch is deleted.
+    branches_before = set(listed.stdout.split()) if listed.returncode == 0 else None
     try:
         _git(repo, ["worktree", "add", "-b", run_branch, str(worktree), base_sha])
         added = True
@@ -1029,7 +1030,7 @@ def run_once(
                 capture_output=True, text=True, check=False,
             )
             name = head.stdout.strip() if head.returncode == 0 else ""
-            if name and name != run_branch and name not in branches_before:
+            if name and name != run_branch and branches_before is not None and name not in branches_before:
                 command_branch = name
         if added:
             subprocess.run(
