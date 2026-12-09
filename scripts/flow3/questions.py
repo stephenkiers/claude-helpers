@@ -394,7 +394,8 @@ def reattach_stance_views(card: Dict[str, Any], stance: List[Dict[str, Any]],
                                        % (name, qid.replace("`", "'"), favours.replace("`", "'")))
                     out.append(dict(sv, stance="absent", absent_reason=ABSENT_NO_POSITIONS, origin="stance"))
                     continue
-                kept["criticisms"] = _kept_criticisms(card, name, favours, got.get("criticisms"), dropped)
+                # The criticisms of a kept rebuttal view are filtered quietly: only a lost position is journaled here.
+                kept["criticisms"] = _kept_criticisms(card, name, favours, got.get("criticisms"), None)
                 if not kept["criticisms"] and got.get("stance") in ("hold", "moved"):
                     # No criticism is left on the card's options: a hold or moved view needs one, so the expert's
                     # position is shown as absent (its favours and why kept), and that is journaled.
