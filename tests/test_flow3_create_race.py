@@ -178,6 +178,106 @@ def t7_partial_create_is_cleaned_up():
     assert (result.path / "state.json").is_file()
 
 
+def skeleton(issue: int) -> Path:
+    """A directory a killed start leaves behind: SUBDIRS only, no state.json."""
+    path = state.repo_dir(REPO) / f"{issue}-title-a"
+    path.mkdir(parents=True)
+    for sub in state.SUBDIRS:
+        (path / sub).mkdir()
+    return path
+
+
+def fingerprint(p: Path):
+    """Nested snapshot of a path's contents; symlinks are compared by target, not followed."""
+    if os.path.islink(p):
+        return ("link", os.readlink(p))
+    if os.path.isdir(p):
+        return ("dir", tuple((n, fingerprint(p / n)) for n in sorted(os.listdir(p))))
+    if os.path.isfile(p):
+        return ("file", p.read_bytes())
+    return ("missing",)
+
+
+def t8_killed_start_skeleton_is_cleared():
+    issue = 801
+    path = skeleton(issue)
+    temps = []
+    # Capture the real temp name atomic_write_text picks, by stopping before the rename.
+    with mock.patch.object(os, "replace", side_effect=lambda src, dst: temps.append(src)):
+        state.atomic_write_text(path / "state.json", "{}\n")
+    assert len(temps) == 1 and os.path.exists(temps[0]), temps
+    temp = Path(temps[0])
+    assert temp.parent == path and temp.name.startswith(".state.json.") and temp.name.endswith(".tmp"), temp
+
+    flow = state.FlowDir.create(REPO, issue, "Title A", ROOT)
+    assert flow.path == path, flow.path
+    assert not temp.exists(), f"temp file survived: {temp}"
+    assert (path / "state.json").is_file()
+    assert issue_dirs(issue) == [path], issue_dirs(issue)
+
+
+def t9_leftovers_are_refused_and_kept():
+    outside = Path(_TMP) / "outside"
+    outside.mkdir(exist_ok=True)
+    state.repo_dir(REPO).mkdir(parents=True, exist_ok=True)
+
+    def file_in_calls(issue):
+        path = skeleton(issue)
+        (path / "calls" / "001-x.txt").write_text("keep")
+        return [path]
+
+    def unknown_top_file(issue):
+        path = skeleton(issue)
+        (path / "notes.txt").write_text("keep")
+        return [path]
+
+    def symlink_entry(issue):
+        path = skeleton(issue)
+        (path / "link").symlink_to(outside)
+        return [path]
+
+    def symlinked_flow_path(issue):
+        target = Path(_TMP) / f"target-{issue}"
+        target.mkdir()
+        (target / "keep.txt").write_text("keep")
+        path = state.repo_dir(REPO) / f"{issue}-title-a"
+        path.symlink_to(target)
+        return [path, target]
+
+    def regular_file_at_path(issue):
+        path = state.repo_dir(REPO) / f"{issue}-title-a"
+        path.write_text("keep")
+        return [path]
+
+    def mixed(issue):
+        path = skeleton(issue)
+        (path / "stray.txt").write_text("keep")
+        (path / ".state.json.x.1.tmp").write_text("temp")
+        return [path]
+
+    cases = (
+        ("file inside calls/", file_in_calls),
+        ("unknown top-level file", unknown_top_file),
+        ("symlink entry", symlink_entry),
+        ("symlinked flow path", symlinked_flow_path),
+        ("regular file at path", regular_file_at_path),
+        ("mixed: valid subdir plus stray file", mixed),
+    )
+    for offset, (label, build) in enumerate(cases):
+        issue = 810 + offset
+        watch = build(issue)
+        before = [fingerprint(p) for p in watch]
+        try:
+            state.FlowDir.create(REPO, issue, "Title A", ROOT)
+        except FileExistsError as exc:
+            message = str(exc)
+        else:
+            raise AssertionError(f"{label}: create succeeded over leftovers")
+        assert "leftover flow directory" in message, f"{label}: {message}"
+        after = [fingerprint(p) for p in watch]
+        assert before == after, f"{label}: leftovers changed: {before!r} -> {after!r}"
+
+
 for name, test in (
     ("T1 concurrent starts with different titles make one flow", t1_deterministic_race),
     ("T2 repeated races always have one winner", t2_repeated_race),
@@ -186,6 +286,8 @@ for name, test in (
     ("T5 different issues create in parallel", t5_different_issues_do_not_serialise),
     ("T6 held create lock times out, then succeeds once released", t6_held_lock_times_out),
     ("T7 failed create leaves nothing and releases the lock", t7_partial_create_is_cleaned_up),
+    ("T8 killed-start skeleton with a temp file is cleared and create succeeds", t8_killed_start_skeleton_is_cleared),
+    ("T9 leftovers that are not a killed-start skeleton are refused and kept", t9_leftovers_are_refused_and_kept),
 ):
     try:
         test()
