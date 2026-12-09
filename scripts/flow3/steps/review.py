@@ -19,9 +19,10 @@ import re
 import shlex
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import config, gitops, heal, plan_interfaces, principles, prompts, questions, record, schemas, voice
+from scripts.flow3 import (config, gitops, heal, north_star, plan_interfaces, principles, prompts, questions, record,
+                           schemas, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge
@@ -285,12 +286,13 @@ def _sweep(ctx: Ctx, lenses: List[Doc], diff: str, files: List[str]) -> Dict[str
 
 
 def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], diff: str,
-             files: List[str], small: bool = False, extra: Optional[Dict[str, str]] = None
+             files: List[str], small: bool = False, extra: Optional[Dict[str, Callable[[], str]]] = None
              ) -> Tuple[List[Doc], List[str]]:
     """
     Full blind reviewers for the lenses `panel` picks. Returns the driver-numbered findings and the names
     of the reviewers that ran. On a small diff, the candidates of a lens that got no reviewer become
-    findings as they stand, for the verifier to rule on.
+    findings as they stand, for the verifier to rule on. `extra` maps a reviewer name to a builder of its
+    extra prompt text; a builder runs only when that reviewer is in the panel.
     """
     text, note = _cap_diff(diff)
     names = panel(lenses, sweep, small, FOLLOW_UP_ALWAYS if small and n > 0 else ALWAYS_PROMOTED)
@@ -303,10 +305,11 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
         leads = "\n".join(
             "- %s%s: %s" % (c.get("file") or "(no file)", (":%s" % c["line"]) if c.get("line") else "", c.get("note"))
             for c in cands) or "(none: the pre-pass found nothing for your lens; review the diff yourself)"
+        builder = (extra or {}).get(name)
         prompt = prompts.render("reviewer", reviewer_name=name, persona=common.persona_text(e), candidates=leads,
                                 files="\n".join(files), diff=text, note=note, directions=directions,
                                 interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
-                                extra=(extra or {}).get(name, ""))
+                                extra=builder() if builder else "")
         # A reviewer the index marks as mechanical (model: haiku) runs on the cheap role.
         role = "reviewer_mech" if str(e.get("model") or "") == "haiku" else "reviewer"
         specs.append(_spec(ctx, role, prompt, schemas.REVIEWER, name))
@@ -1400,6 +1403,16 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
         ("Round %d: lenses with candidates" % rnd["round"], ", ".join(with_cands) or "none"),
         ("Round %d: promoted to a full reviewer" % rnd["round"], ", ".join(promoted) or "none"),
     ]
+    ns = rnd.get("north_star_blind") or {}
+    raised = {str(lens) for lens, _ in ns.get("raised") or []}
+    ns_lines = ["North Star Nick reviewed with the %s lens blind (%s)%s" % (
+        lens, reason, "; raised after two failed attempts" if str(lens) in raised else "")
+        for lens, reason in ns.get("lenses") or []]
+    if ns.get("snapshot"):
+        ns_lines.append("North Star Nick reviewed with the open issues and pull requests snapshot blind (%s)"
+                        % ns["snapshot"])
+    if ns_lines:
+        out.append(("Round %d: North Star" % rnd["round"], "\n".join(ns_lines)))
     lines = ["- %s [%s, %s] %s:%s %s (%s)%s" % (
         f["id"], f.get("severity"), f.get("status"), f.get("file"), f.get("line", ""), f.get("title"),
         f.get("lens"), (". %s" % f["challenge"]) if f.get("challenge") else "") for f in rnd["findings"]]
@@ -1461,7 +1474,8 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "size": dict(cur.get("size") or {}), "groups": dict(cur.get("groups") or {}),
                 "cards_before_merge": int(cur.get("cards_before_merge") or 0),
                 "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or []),
-                "split_groups": dict(cur.get("split_groups") or {})}
+                "split_groups": dict(cur.get("split_groups") or {}),
+                "north_star_blind": dict(cur.get("north_star_blind") or {})}
     if "stances" in cur:
         rnd["stances"] = cur["stances"]
     if "rebuttal" in cur:
@@ -1507,6 +1521,23 @@ def _empty_round(ctx: Ctx, cur: Doc) -> StageResult:
 # The stage
 # ---------------------------------------------------------------------------------------------
 
+def _north_star_extra(ctx: Ctx, cur: Doc) -> str:
+    """
+    Nick's North Star text for this round. The scouts are reused from the plan stage, or rerun when the merge-base
+    or the final plan changed (north_star.ensure). Records the blind and raised lenses in `cur`.
+    """
+    plan = plan_interfaces.plan_of(ctx) or {}
+    subject = "%s\n\n%s" % (str(ctx.flow.get("title") or ""), str(plan.get("goal") or ""))
+    state = north_star.ensure(ctx, stage="review", subject=subject)
+    snap = north_star.current_snapshot(ctx, state)
+    cur["north_star_blind"] = {
+        "lenses": [[lens, reason] for lens, reason in north_star.blind_lenses(state)],
+        "raised": [[lens, reason] for lens, reason in north_star.raised_lenses(state)],
+        "snapshot": snap.blind,
+    }
+    return north_star.render(state, stage="review", snap=snap)
+
+
 def run(ctx: Ctx) -> StageResult:
     """
     Run one review round, or resume it. Returns done with info {"fix_needed": bool}, or needs_human when
@@ -1541,8 +1572,7 @@ def run(ctx: Ctx) -> StageResult:
         _save(flow, cur, "swept")
     if "findings" not in cur:
         cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small,
-                                                    {NICK: common.in_flight_snapshot(ctx, cur)})
-        cur.pop("in_flight", None)  # the snapshot is on disk; do not keep a copy in every round's state
+                                                    {NICK: lambda: _north_star_extra(ctx, cur)})
         _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
     if "carl" not in cur and cur.get("phase") != "verified" and cur.get("phase") != "triaged" \
