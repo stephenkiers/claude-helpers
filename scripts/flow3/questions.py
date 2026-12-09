@@ -392,7 +392,7 @@ def reattach_stance_views(card: Dict[str, Any], stance: List[Dict[str, Any]],
                     if dropped is not None:
                         dropped.append("%s's position on `%s` (favours `%s`, no longer an option of the card)"
                                        % (name, qid.replace("`", "'"), favours.replace("`", "'")))
-                    out.append(dict(_absent_stance_view(name, ABSENT_NO_POSITIONS)))
+                    out.append(dict(sv, stance="absent", absent_reason=ABSENT_NO_POSITIONS, origin="stance"))
                     continue
                 kept["criticisms"] = _kept_criticisms(card, name, favours, got.get("criticisms"), dropped)
                 if not kept["criticisms"] and got.get("stance") in ("hold", "moved"):
