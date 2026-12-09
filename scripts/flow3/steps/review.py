@@ -791,16 +791,19 @@ def _panel_reason(q: Dict[str, Any]) -> Dict[str, Any]:
         first = gone[0] if gone else (views[0] if views else {"expert": ""})
         cited = {"expert": str(first.get("expert") or ""), "part": "argument", "option": "",
                  "why": " ".join(str(first.get("why") or "").split()) or "(no reason given)"}
-        if gone and len(gone) == len(views):
-            names = ", ".join(str(v.get("expert") or "") for v in gone)
-            context = str(q.get("context") or "").strip()
-            return {"outcome": ("Every expert withdrew: %s." % names) + (" " + tail if tail else ""),
-                    "recommendation_reason": {
-                        "why_this": ("Every expert withdrew their earlier view in the rebuttal round, so no expert backs any "
-                                     "option; `%s` is triage's own recommendation.%s"
-                                     % (recommended, (" " + context) if context else "")),
-                        "relied_on": [cited], "accepted_costs": [], "dissent": "", "would_change_if": would_change}}
         reason = _triage_reason(q)
+        if gone:
+            # Seats that never gave a stance (`no_stance`, never asked) are not withdrawals; they do not block this card.
+            names = ", ".join(str(v.get("expert") or "") for v in gone)
+            everyone = len(gone) == len(views)
+            head = "Every expert withdrew: %s." % names if everyone else "Every expert who gave a view withdrew: %s." % names
+            why = ("Every expert withdrew their earlier view in the rebuttal round" if everyone else
+                   "Every expert who gave a view withdrew it in the rebuttal round")
+            return {"outcome": head + (" " + tail if tail else ""),
+                    "recommendation_reason": {
+                        "why_this": ("%s, so no expert backs any option; `%s` is triage's own recommendation.%s"
+                                     % (why, recommended, (" " + reason) if reason else "")),
+                        "relied_on": [cited], "accepted_costs": [], "dissent": "", "would_change_if": would_change}}
         return {"outcome": "No expert's view survived on this card's options." + (" " + tail if tail else ""),
                 "recommendation_reason": {
                     "why_this": ("No expert's view on this card's options survived the rebuttal round, so no expert "
@@ -824,10 +827,16 @@ def _panel_reason(q: Dict[str, Any]) -> Dict[str, Any]:
         why_this = "No expert backs `%s` after the rebuttal round; it is triage's own recommendation.%s" % (
             recommended, (" " + reason) if reason else "")
         assert opposing is not None  # live is non-empty and none favours the recommendation
-        has_crit = any(isinstance(c, dict) and str(c.get("option") or "").strip() and str(c.get("problem") or "").strip()
-                       for c in opposing.get("criticisms") or [])
-        relied = [{"expert": str(opposing.get("expert") or ""), "part": "criticism" if has_crit else "argument",
-                   "option": str(opposing.get("favours") or "")}]
+        # A criticism names the option it rejects (never the expert's own favoured option), so cite one that exists.
+        usable = [c for c in opposing.get("criticisms") or []
+                  if isinstance(c, dict) and str(c.get("option") or "").strip() and str(c.get("problem") or "").strip()]
+        crit = next((c for c in usable if str(c.get("option")) == recommended), None) or (usable[0] if usable else None)
+        if crit is not None:
+            relied = [{"expert": str(opposing.get("expert") or ""), "part": "criticism",
+                       "option": str(crit.get("option"))}]
+        else:
+            relied = [{"expert": str(opposing.get("expert") or ""), "part": "argument",
+                       "option": str(opposing.get("favours") or "")}]
     out: Dict[str, Any] = {
         "outcome": tail or "After the rebuttal round, see the views below.",
         "recommendation_reason": {
