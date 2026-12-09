@@ -80,11 +80,14 @@ percent. Even a perfect pre-warm would not have qualified.
   decision uses the in-batch figure, as the rule required.
 - **Archive tip.** The tag is the head of the PR branch as it stood at the gate. The benchmark ran the same
   14 commits rebased onto a newer `main`; the content under test is the same.
-- **The three slow after-side runs were mostly idle waiting** (traced 2026-12-07). After runs 3, 6 and 8
-  took 747 s, 1441 s and 1679 s. In runs 6 and 8 the orchestrator's wait on subagent report files ran on
-  after the subagents had finished: about 18 minutes in run 6's Round 1, and about 8 minutes each in run 8's
-  fanout and Round 3 follow-up (issue #757). In run 3, a setup shell command ran until the harness stopped
-  it at its background time limit, about 5 minutes; run 8 had one too. Why those commands hung is unknown.
+- **Idle waiting in the slow after-side runs** (traced 2026-12-07). After runs 3, 6 and 8 took 747 s,
+  1441 s and 1679 s. Runs 6 and 8 were mostly idle waiting. In run 6 the orchestrator's wait on subagent
+  report files ran on after the subagents had finished, about 18 of its 24 minutes, including about 18
+  minutes in Round 1. In run 8 the same kind of wait took about 21 of its 28 minutes, about 8 minutes each
+  in fanout and Round 3 follow-up (issue #757). Run 8 also had a hung setup command. In run 3, a hung setup
+  shell command ran until the harness stopped it at its background time limit, about 300 s (about 5 minutes).
+  That explains about 300 s of the roughly 470 s of run 3 that no stage covers. The remaining roughly 170 s
+  is unexplained. Why those commands hung is unknown.
 - **Whether P6 caused any of it.** P6 changes no report or wait instruction, and run 6's stall came before
   P6 launches its runner. No before run had these stalls (0 of 8). Chance is the likeliest reading for the
   report stalls, but that is not established, and P6 has not been ruled out for the hung commands. An

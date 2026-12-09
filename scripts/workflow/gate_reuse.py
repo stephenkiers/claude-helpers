@@ -7,10 +7,14 @@ verifies, never an authority. decide_gate_reuse re-derives the expected key with
 `checks validate` uses, and every guard below is unconditional: no config can relax them. The first failing
 guard wins, and any exception inside the decision is a miss, never a reuse.
 
+diagnose_gate_step is the read-only counterpart: it reports, for the configured queue, every reason reuse can
+never hit (it never changes a merge decision).
+
 This module must not import merge_queue at load time, because merge_queue imports this module. The one
 runtime use of merge_queue (is_tree_clean) is a lazy import inside the decision.
 """
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Literal, Optional, Union
@@ -21,16 +25,18 @@ from .checks import (
     ConfigKind,
     ExpectedFullKey,
     Found,
+    KeyUnavailable,
     MinimumOnly,
     NoRecord,
     RecordsUnsafe,
     RecordUnparseable,
     classify_full_record,
-    expected_full_key,
+    expected_full_key_detail,
     resolve_check_detail,
     resolve_check_timeout,
     worktree_tree,
 )
+from .deps import find_lockfile, installed_state, manifest_sha
 from .models import _never
 
 if TYPE_CHECKING:
@@ -47,6 +53,8 @@ MissReason = Literal[
     "tree-mismatch",
     "stale-base",
     "digest-uncomputable",
+    "deps-not-covered",
+    "deps-unstamped",
     "records-unsafe",
     "record-unparseable",
     "minimum-record-only",
@@ -60,6 +68,14 @@ MissReason = Literal[
 # could forge the record the queue would trust.
 _GUARDED_PATHS = (".claude/repo-cache.json", ".claude/project.yaml")
 _GUARDED_PREFIX = ".claude/check-record"
+
+# The one documented invocation that installs a PR worktree's dependencies through deps.py (used in fix texts).
+# It runs from the claude-helpers dir so the target repo's cwd is never on sys.path (a target `scripts/` or a
+# PR's `scripts/workflow` would otherwise shadow the installed package); the PR worktree is passed by path.
+GATE_SETUP_DEPS_ENSURE = (
+    'cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli deps ensure '
+    '--worktree "$OLDPWD" --main-worktree "$MERGE_QUEUE_MAIN_WORKTREE"'
+)
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,13 @@ class Miss:
 
 
 GateReuse = Union[Reuse, Miss]
+
+
+@dataclass(frozen=True)
+class StepMatchProblem:
+    """One reason reuse can never hit for the configured queue. `detail` is '<actual> vs <expected> (<source>); <fix>'."""
+    reason: str
+    detail: str
 
 
 def queue_gate_step(config: "MergeQueueConfig") -> Optional["Step"]:
@@ -126,7 +149,8 @@ def decide_gate_reuse(
 
     The guards run in this fixed order and the first failure wins: kill switch, single step, command equal to
     the resolved full check, tracked-state refusal, clean tree, worktree tree equal to tested_sha^{tree}, a fresh
-    origin/<base> equal to base_sha and an ancestor of tested_sha, the expected full key, then the record lookup.
+    origin/<base> equal to base_sha and an ancestor of tested_sha, the expected full key, the deps stamp (the
+    PR worktree's install is proven by deps.py), then the record lookup.
     Any exception returns Miss("error"); there is no path that turns an error into Reuse.
 
     Not pure: guard 7 runs `git fetch origin <base>`, bounded by config.mutation_timeout_secs, and guard 5 and the
@@ -197,9 +221,21 @@ def _decide(
 
     # 8. The expected full key, at the effective step timeout (the same value Phase 7 hands run_step).
     step_timeout = effective_gate_timeout(config, step, worktree, main_worktree)
-    expected = expected_full_key(worktree, main_worktree, timeout=step_timeout)
-    if expected is None or expected.tree != tree:
-        return Miss("digest-uncomputable", "expected full key could not be computed for this tree")
+    key = expected_full_key_detail(worktree, main_worktree, timeout=step_timeout)
+    prefix = "expected full key could not be computed for this tree"
+    if isinstance(key, KeyUnavailable):
+        return Miss("digest-uncomputable", f"{prefix}; cause: {key.cause}: {key.detail}")
+    expected = key
+    if expected.tree != tree:
+        return Miss(
+            "digest-uncomputable",
+            f"{prefix}; cause: tree-changed: the key was built for tree {expected.tree}, the worktree tree is {tree}",
+        )
+
+    # 8b. The PR worktree's dependencies must be proven installed by the deps stamp.
+    deps_miss = _deps_guard(worktree)
+    if deps_miss is not None:
+        return deps_miss
 
     # 9. The record lookup, mapped one-to-one.
     lookup = classify_full_record(worktree, expected.key)
@@ -224,6 +260,170 @@ def _decide(
     if isinstance(lookup, RecordsUnsafe):
         return Miss("records-unsafe", f"the records directory or a record file is a symlink ({context})")
     _never(lookup)
+
+
+def _deps_guard(worktree: Path) -> Optional[Miss]:
+    """
+    Proof that the PR worktree's install came from deps.py (ADR-0021 #609), or the Miss that says why not.
+
+    Checked in order: a table (JavaScript) lockfile and no ambiguity; a deps stamp present; the stamp records a
+    lockfile; the stamp's manifest hash equals the current manifest hash. It never turns a miss into a hit.
+    """
+    lockfile, ambiguous = find_lockfile(worktree)
+    if ambiguous is not None:
+        return Miss(
+            "deps-not-covered",
+            f"ambiguous lockfiles ({ambiguous}): the deps stamp cannot prove an install",
+        )
+    if lockfile is None:
+        return Miss(
+            "deps-not-covered",
+            "no JavaScript lockfile from the deps table: the deps stamp cannot prove an install for this repo, "
+            "so reuse cannot hit",
+        )
+    state = installed_state(worktree)
+    if state is None:
+        return Miss("deps-not-covered", "the deps stamp could not be read, so it cannot prove an install")
+    if state == {"stamp": "absent"}:
+        return Miss(
+            "deps-unstamped",
+            "no deps stamp in this worktree: dependencies were not installed through deps ensure; run deps ensure",
+        )
+    if state["lockfile_sha256"] == "none":
+        return Miss("deps-not-covered", "the deps stamp records no lockfile")
+    current = manifest_sha(worktree)
+    if state["manifest_sha256"] != current:
+        return Miss(
+            "deps-unstamped",
+            f"deps stamp manifest {state['manifest_sha256'][:12]} differs from current manifest {current[:12]}; "
+            "run deps ensure",
+        )
+    return None
+
+
+def diagnose_gate_step(
+    config: "MergeQueueConfig", worktree: Path, main_worktree: Optional[Path]
+) -> List[StepMatchProblem]:
+    """
+    Every reason reuse can never hit for the configured queue, or [] when it can hit. Read-only; never raises.
+
+    Uses the same helpers as the guards. A problem is reported with its actual and expected values and a fix.
+    """
+    try:
+        return _diagnose(config, worktree, main_worktree)
+    except Exception as e:
+        return [StepMatchProblem(
+            "resolution-error",
+            f"{type(e).__name__}: {e} vs a readable queue, check and deps state (gate diagnosis); "
+            "fix: make sure the PR worktree and the main worktree are readable git worktrees",
+        )]
+
+
+def _diagnose(
+    config: "MergeQueueConfig", worktree: Path, main_worktree: Optional[Path]
+) -> List[StepMatchProblem]:
+    problems: List[StepMatchProblem] = []
+    if config.gate_reuse_disabled is not False:
+        problems.append(StepMatchProblem(
+            "disabled",
+            f"gate_reuse_disabled={config.gate_reuse_disabled!r} vs False (merge-queue.json); "
+            "fix: remove gate_reuse_disabled or set it to false",
+        ))
+
+    step = queue_gate_step(config)
+    if step is None:
+        problems.append(StepMatchProblem(
+            "steps-unmappable",
+            f"{len(config.steps)} step(s), {config.steps_dropped} dropped vs exactly one step, none dropped "
+            "(merge-queue.json steps); fix: keep one gate step and move extra commands such as install into gate_setup",
+        ))
+
+    resolution = resolve_check_detail(worktree, main_worktree, mode="full")
+    source = str(resolution.source_file or resolution.source or "no source")
+    if resolution.command is None:
+        problems.append(StepMatchProblem(
+            "no-resolved-check",
+            f"no full check command resolves vs a resolved full check command ({source}); "
+            f"fix: configure the full check so it resolves in this repo ({resolution.failure_reason or 'no reason given'})",
+        ))
+
+    if step is not None:
+        if resolution.command is not None and step.cmd != resolution.command:
+            problems.append(StepMatchProblem(
+                "command-mismatch",
+                f"queue step {step.cmd!r} vs resolved {resolution.command!r} ({source}); "
+                "fix: make the queue step byte-equal to the resolved check and move install into gate_setup",
+            ))
+        tracked = _tracked_guarded_paths(worktree, "HEAD")
+        if tracked:
+            problems.append(StepMatchProblem(
+                "tracked-state",
+                f"tracked at HEAD: {', '.join(tracked[:3])} vs no guarded path tracked (_GUARDED_PATHS); "
+                "fix: untrack these paths on the PR branch",
+            ))
+        if step.timeout_secs is not None and resolution.command is not None:
+            source_kind: ConfigKind = "project.yaml" if resolution.source == "project.yaml" else "repo-cache"
+            resolved_timeout, timeout_source = resolve_check_timeout(
+                worktree, main_worktree, resolution.source_file, source_kind, resolution.source_scope,
+            )
+            if step.timeout_secs != resolved_timeout:
+                problems.append(StepMatchProblem(
+                    "timeout-skew",
+                    f"step timeout_secs {step.timeout_secs}s vs resolved check timeout {resolved_timeout}s "
+                    f"({timeout_source}); fix: remove timeout_secs or set it to {resolved_timeout}",
+                ))
+
+    lockfile, ambiguous = find_lockfile(worktree)
+    if lockfile is None:
+        if ambiguous is not None:
+            detail = (
+                f"ambiguous lockfiles ({ambiguous}): this repo installs outside deps.py (no single JavaScript "
+                "lockfile), so gate reuse can never hit here; keep your own install in gate_setup"
+            )
+        else:
+            detail = (
+                "this repo installs outside deps.py (no JavaScript lockfile), so gate reuse can never hit here; "
+                "keep your own install in gate_setup"
+            )
+        problems.append(StepMatchProblem("deps-not-covered", detail))
+    else:
+        has_deps_ensure = any("deps ensure" in cmd for cmd in config.gate_setup)
+        is_main_checkout = main_worktree is not None and worktree.resolve() == main_worktree.resolve()
+        if is_main_checkout:
+            if not has_deps_ensure:
+                # The main checkout's stamp is not evidence that PR worktrees get one, so it does not count.
+                problems.append(StepMatchProblem(
+                    "deps-unstamped",
+                    "the main checkout's deps stamp does not show that PR worktrees get one; "
+                    f"{_gate_setup_entry_advice(has_deps_ensure)}; "
+                    "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
+                ))
+        else:
+            # A PR worktree is judged by the guard itself, so status never says reuse can hit when the guard
+            # would refuse. gate_setup runs only after a miss, so a deps ensure entry there cannot supply the
+            # stamp this decision reads.
+            miss = _deps_guard(worktree)
+            if miss is not None and miss.reason == "deps-unstamped":
+                problems.append(StepMatchProblem(
+                    "deps-unstamped",
+                    f"{miss.detail}; the stamp must exist in the PR worktree before its check record is written "
+                    "and before the queue decides, so run deps ensure when the worktree is created or before "
+                    "checks validate (gate_setup runs only after a miss and cannot supply it); "
+                    f"{_gate_setup_entry_advice(has_deps_ensure)}; "
+                    "a custom install goes in commands.install in the main worktree's .claude/project.yaml",
+                ))
+            elif miss is not None:
+                problems.append(StepMatchProblem(miss.reason, miss.detail))
+    return problems
+
+
+def _gate_setup_entry_advice(present: bool) -> str:
+    """The pasteable gate_setup list entry for deps ensure, with the raw shell command it holds."""
+    verb = "keep this entry in" if present else "add this entry to"
+    return (
+        f"{verb} the gate_setup list in merge-queue.json: {json.dumps(GATE_SETUP_DEPS_ENSURE)} "
+        f"(shell command: {GATE_SETUP_DEPS_ENSURE})"
+    )
 
 
 def _tracked_guarded_paths(worktree: Path, tested_sha: str) -> List[str]:
