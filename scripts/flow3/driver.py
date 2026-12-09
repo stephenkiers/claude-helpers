@@ -50,6 +50,10 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
     if state.status == "done":
         return state, Action("finish")
 
+    if kind == "merged_elsewhere":
+        # The PR was merged outside flow3 and the caller has checked it: close the flow from any status.
+        return dataclasses.replace(state, stage="done", status="done", stop=None), Action("finish")
+
     if kind == "start":
         if (state.stage, state.status, state.review_round, state.sendbacks) != ("worktree", "running", 0, 0):
             raise _bad(state, event)
@@ -78,6 +82,9 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
             return new, Action("merge_gate")
         if stage == "merge":
+            if event.info.get("reship"):
+                # The branch left the approved commit: ship it again so the merge gate asks about the new head.
+                return _run(state, "ship")
             new = dataclasses.replace(state, stage="done", status="done")
             return new, Action("finish")
         raise _bad(state, event)
