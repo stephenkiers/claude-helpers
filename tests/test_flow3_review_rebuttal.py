@@ -446,7 +446,7 @@ def t11_t17() -> None:
     record = next(iter((box.flow.path / "steps").glob("*-review.md"))).read_text()
     part = record.split("## Round 0: rebuttal")[1].split("\n## ")[0].lower() if "## Round 0: rebuttal" in record else ""
     h.test_result("T17: the report has a rebuttal section with split, call and withdrawn counts",
-                  all(w in part for w in ("split", "call", "withdrawn")) and "1" in part and "3" in part,
+                  "1 split, 0 unanimous" in part and "3 call(s) made" in part and "withdrawn: none" in part,
                   part or record[-1500:])
 
 
