@@ -957,7 +957,7 @@ h.test_result("NS T1: plan stage makes exactly one haiku scout call per lens",
               and all(r["model"] == ns_config.MODELS["north_star_scout"] == "haiku" for r in rows),
               str([(r["label"], r["model"]) for r in rows]))
 h.test_result("NS T1: every lens is ok after the plan stage",
-              all((st["lenses"].get(l) or {}).get("status") == "ok" for l in ns.LENSES), str(st["lenses"]))
+              all((st["lenses"].get(lens) or {}).get("status") == "ok" for lens in ns.LENSES), str(st["lenses"]))
 
 # T2: one failed scout gives its blind line; the flow continues with the other two
 ns_mode("ok")

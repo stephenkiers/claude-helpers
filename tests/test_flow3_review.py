@@ -884,7 +884,7 @@ heal._sleep, runner._sleep = _REAL_SLEEPS
 # ---- North Star scouts (scripts/flow3/north_star.py): the review stage ----------------------------------
 # No test here runs gh: the in-flight snapshot script is a stub; every model call is the fake binary.
 import time as ns_time  # noqa: E402
-from scripts.flow3 import config as ns_config, north_star as ns  # noqa: E402
+from scripts.flow3 import north_star as ns  # noqa: E402
 
 NS_DIR = TMP / "ns"
 NS_DIR.mkdir(exist_ok=True)
