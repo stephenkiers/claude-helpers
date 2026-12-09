@@ -489,11 +489,15 @@ def test_t22_an_overruled_pick_is_never_offered_by_the_group_at_review_or_plan()
         assert cards_of(ctx)["Q2"]["consensus_eval"].get("overruled") is not True, stage
         assert questions.panel_group(batch_of(ctx)["cards"]) == ["Q2"], stage
 
+        before = [r for r in rows_of(ctx) if r["id"] == "Q1"]
+        assert len(before) == 1, stage  # the overrule row written by the setup
+
         script(NOTHING_PLACED)
         res = questions.apply_reply(ctx, "approve-panel")
 
         assert sorted(res["answered"]) == ["Q2"], stage
-        assert row_ids(ctx) == ["Q2"], stage
+        assert row_ids(ctx) == ["Q1", "Q2"], stage
+        assert [r for r in rows_of(ctx) if r["id"] == "Q1"] == before, stage
         assert open_ids(ctx) == ["Q1"], stage
 
 
