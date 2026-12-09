@@ -614,7 +614,7 @@ def render(values: Dict[str, Any]) -> str:
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
               "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
-              "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch. Also runs the plan rebuttal round and the review rebuttal round (one call per seat on each split question, holding, moving or withdrawing).",
+              "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch. Also feeds the plan rebuttal round (which runs either way) and turns on the review rebuttal round (one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's split questions, per review round).",
               "  panel_stances: %s" % ("true" if (values.get("questions") or {}).get("panel_stances", False) is True else "false"),
               "  consensus: show   # show (default) | apply: see USING",
               "comments:",

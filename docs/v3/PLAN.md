@@ -530,13 +530,14 @@ relies on the judge's own `edit_weakens` self-report.
    view; a card on which no expert gave a usable stance keeps the views it would have with the flag off, and
    the fallback is journaled. A panel against the recommendation is flagged on the card and in the journal.
    **Review rebuttal round (split-only, `questions.panel_stances`).** A question is split when its live views
-   favour two or more option ids, or one favours a non-option; the recommendation is not a party. On each split
-   *needs you* question, every seat with a live view gets one call (`review_rebuttal`) that shows the other experts'
-   live views. Each seat holds, moves, or withdraws. A withdrawal is a `no_stance` view with `absent_reason: withdrawn`
+   favour two or more option ids, or one favours a non-option; the recommendation is not a party. Each seat that
+   holds a live view on any split *needs you* question gets one call (`review_rebuttal`), covering all of that seat's
+   split questions, that shows the other experts' live views. Each seat holds, moves, or withdraws. A withdrawal is a `no_stance` view with `absent_reason: withdrawn`
    and is shown on the card as "withdrew from `was`". A seat that missed the call keeps its earlier view as `absent`
    and it still counts. If every expert withdraws, the card's outcome says so and its reasoning cites a withdrawn
    expert's argument with no option. Panel cards are not merged (step 4c) and are not consensus-eligible. The round
-   costs one call per seat on each split question. It is journaled and reported as "Round N: rebuttal".
+   costs one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's
+   split questions, per review round. It is journaled and reported as "Round N: rebuttal".
 4c. **Merge cards.** After triage, overlapping *needs you* cards are merged. A small matcher call proposes
    groups of finding ids. The driver accepts a group only when every member has the same kind, option ids,
    recommended option and file set. CRITICAL and security findings are never merged. The round records
