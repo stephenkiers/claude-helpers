@@ -72,7 +72,15 @@ def test_absent_stamp_detail_says_run_deps_ensure():
 
 def test_deps_ensure_ignores_pr_worktree_scripts_package():
     with tempfile.TemporaryDirectory() as tmp:
-        work = _repo(Path(tmp), {})
+        # A main worktree and a linked PR worktree beside it, so deps ensure accepts the PR worktree and runs to
+        # its own verdict (skipped: no lockfile) instead of refusing the path.
+        parent = Path(tmp).resolve() / "worktrees"
+        parent.mkdir()
+        main = parent / "main"
+        _git(parent, "init", "-q", "-b", "main", str(main))
+        _git(main, "commit", "-q", "--allow-empty", "-m", "init")
+        work = parent / "feature"
+        _git(main, "worktree", "add", "-q", "-b", "feature", str(work))
         # A decoy that would write the marker if it were imported in place of the installed package.
         decoy = work / "scripts" / "workflow"
         decoy.mkdir(parents=True)
@@ -85,14 +93,17 @@ def test_deps_ensure_ignores_pr_worktree_scripts_package():
         env = {
             **os.environ,
             "CLAUDE_HELPERS_DIR": str(HELPERS_DIR),
-            "MERGE_QUEUE_MAIN_WORKTREE": str(work),
+            "MERGE_QUEUE_MAIN_WORKTREE": str(main),
             "DECOY_MARKER": str(marker),
         }
         env.pop("PYTHONPATH", None)
-        subprocess.run(["sh", "-c", GATE_SETUP_DEPS_ENSURE], cwd=str(work), env=env,
-                       capture_output=True, text=True, timeout=120)
+        run = subprocess.run(["sh", "-c", GATE_SETUP_DEPS_ENSURE], cwd=str(work), env=env,
+                             capture_output=True, text=True, timeout=120)
         h.test_result("deps ensure from a PR worktree with a decoy scripts/workflow: the decoy does not run",
                       not marker.exists(), f"marker exists={marker.exists()}")
+        h.test_result("the installed deps ensure ran: it prints 'DEPS: skipped: no lockfile' and exits 5",
+                      run.returncode == 5 and "DEPS: skipped: no lockfile" in run.stdout.splitlines(),
+                      f"rc={run.returncode} stdout={run.stdout!r} stderr={run.stderr[-500:]!r}")
 
         # The old form (cwd on sys.path) does run the decoy, so the check above has teeth.
         old_form = ('PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli deps ensure '
