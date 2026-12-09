@@ -1645,6 +1645,9 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
             # the overruled pick back (decision 63). The card is shown as under `show`.
             if not overrule_note:
                 card["consensus_eval"]["overruled"] = True
+            else:
+                # The overrules could not be read: the group must not approve this card (it may have been overruled).
+                card["consensus_eval"]["overrule_unknown"] = True
         if consensus.held_out(ctx.flow.name, cid):
             # The 1-in-8 hold-out (decision 63): the agreement is logged but not shown, so the `show` trial has an
             # unanchored sample to compare against.
@@ -1975,7 +1978,9 @@ def render_md(batch: Dict[str, Any]) -> str:
 _FAST_LINE = re.compile(r"^\s*([^\s:=]+)\s*[:=]\s*(\S+)\s*$")
 GROUP_TOKEN = 'approve-panel'  # reply line; 'approve-panel except <id> [<id> ...]' leaves the named cards open (ids matched to open card ids ignoring case; any unrecognised id means the group approves nothing) (in scripts/flow3/questions.py)
 GROUP_REASON = 'approved with the panel group'
-_GROUP_LINE = re.compile(r"^\s*approve-panel(?:\s+except\s+(.*?))?\s*$", re.IGNORECASE)
+_GROUP_LINE = re.compile(r"^\s*approve-panel(?:\s+except\b(.*?))?\s*$", re.IGNORECASE)
+# Near misses of the token ('approve-panel.', a backticked token): not applied, and kept from the interpreter.
+_GROUP_NEAR = re.compile(r"^[`'\"*_]*approve-panel[.`'\"*_!]*$", re.IGNORECASE)
 
 
 def panel_group(cards: Iterable[Mapping[str, Any]]) -> List[str]:
@@ -1990,7 +1995,8 @@ def panel_group(cards: Iterable[Mapping[str, Any]]) -> List[str]:
         if card.get("status") != "open":
             continue
         ev = card.get("consensus_eval")
-        if not isinstance(ev, dict) or ev.get("shown") is not True or ev.get("overruled") or ev.get("split"):
+        if (not isinstance(ev, dict) or ev.get("shown") is not True or ev.get("overruled") or ev.get("split")
+                or ev.get("overrule_unknown")):
             continue
         if not isinstance(card.get("consensus"), dict) or is_merged(card):
             continue
@@ -2016,16 +2022,54 @@ class FastReply:
     group: bool
     excluded: Tuple[str, ...]
     unknown_excluded: Tuple[str, ...]
+    empty_except: bool = False  # 'approve-panel except' named no card id: the group approves nothing
 
 
-def _group_mixed(text: str) -> bool:
-    """True when some line of the reply is a group line (approve-panel, or approve-panel except ...)."""
-    return any(_GROUP_LINE.match(ln) for ln in text.splitlines())
+def _is_group_line(line: str) -> bool:
+    """True for a group line (approve-panel, or approve-panel except ...) and its near misses."""
+    s = line.strip()
+    return bool(_GROUP_LINE.match(s)) or bool(_GROUP_NEAR.match(s))
+
+
+def _has_group_line(text: str) -> bool:
+    return any(_is_group_line(ln) for ln in text.splitlines())
+
+
+def _group_not_applied_note(text: str, cards: Dict[str, Dict[str, Any]]) -> str:
+    """Why the group token was not applied: name the bad card line, or say the token was mixed with free text."""
+    reasons: List[str] = []
+    free_text = False
+    picked: Dict[str, str] = {}
+    for ln in text.splitlines():
+        if not ln.strip() or _is_group_line(ln):
+            continue
+        m = _FAST_LINE.match(ln)
+        if m is None:
+            free_text = True
+            continue
+        cid, oid = m.group(1), m.group(2)
+        if cid not in cards:
+            same = [c for c in cards if c.lower() == cid.lower()]
+            hint = " (write it as %s)" % same[0] if same else ""
+            reasons.append("unknown card id %s%s" % (cid, hint))
+        elif oid not in [o["id"] for o in cards[cid]["options"]]:
+            reasons.append("%s has no option %s" % (cid, oid))
+        elif picked.get(cid, oid) != oid:
+            reasons.append("conflicting picks for %s" % cid)
+        else:
+            picked[cid] = oid
+    if free_text:
+        reasons.append("the reply mixed it with free text")
+    if not reasons:
+        reasons.append("write the line as exactly `approve-panel`")
+    return ("approve-panel was not applied: %s. Reply `approve-panel` alone, or with `<card id>: <option id>` lines."
+            % "; ".join(reasons))
 
 
 def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastReply]:
     picked: Dict[str, str] = {}
     group = False
+    empty_except = False
     excluded: List[str] = []
     unknown: List[str] = []
     open_by_lower = {cid.lower(): cid for cid in cards}
@@ -2036,9 +2080,10 @@ def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastRepl
         g = _GROUP_LINE.match(line)
         if g:
             group = True
-            for tok in re.split(r"[\s,]+", g.group(1) or ""):
-                if not tok:
-                    continue
+            toks = [t for t in re.split(r"[\s,]+", g.group(1) or "") if t]
+            if g.group(1) is not None and not toks:
+                empty_except = True
+            for tok in toks:
                 hit = open_by_lower.get(tok.lower())
                 if hit is None:
                     unknown.append(tok)
@@ -2056,7 +2101,8 @@ def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastRepl
         picked[cid] = oid
     if not picked and not group:
         return None
-    return FastReply(picks=picked, group=group, excluded=tuple(excluded), unknown_excluded=tuple(unknown))
+    return FastReply(picks=picked, group=group, excluded=tuple(excluded), unknown_excluded=tuple(unknown),
+                     empty_except=empty_except)
 
 
 def _interpret_items(out: Dict[str, Any], cards: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, str]], List[str]]:
@@ -2109,6 +2155,7 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         voice.say(flow, text, source="reply")
         return {"answered": [], "still_open": [], "directions": [text],
                 "summary": "No questions were open; your words were kept as a direction.", "complete": True}
+    agreed = panel_group(cards.values())  # before any answer is applied
 
     directions: List[str] = []
     unplaced: List[str] = []
@@ -2119,18 +2166,19 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     placed: Dict[str, Dict[str, Any]]
     if fast is not None:
         picks = dict(fast.picks)
-        if fast.group:
-            if fast.unknown_excluded:
-                notes.append("approve-panel was not applied: %s is not an open question here. "
-                             "Nothing was approved through the group."
-                             % ", ".join(fast.unknown_excluded))
-            else:
-                for cid in panel_group(cards.values()):
-                    if cid in fast.excluded or cid in picks:
-                        continue
-                    picks[cid] = _pick_of(cards[cid])
-                    grouped.add(cid)
-                    group_approved.append(cid)
+        if fast.group and fast.empty_except:
+            notes.append("approve-panel except needs at least one card id; nothing was approved through the group.")
+        elif fast.group and fast.unknown_excluded:
+            notes.append("approve-panel was not applied: %s is not an open question here. "
+                         "Nothing was approved through the group."
+                         % ", ".join(fast.unknown_excluded))
+        elif fast.group:
+            for cid in agreed:
+                if cid in fast.excluded or cid in picks:
+                    continue
+                picks[cid] = _pick_of(cards[cid])
+                grouped.add(cid)
+                group_approved.append(cid)
         placed = {cid: {"option_id": oid, "text": _pick_label(cards[cid], oid),
                         "reason": GROUP_REASON if cid in grouped else "", "in_group": cid in grouped}
                   for cid, oid in picks.items()}
@@ -2144,13 +2192,17 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
             interp["unknown_excluded"] = list(fast.unknown_excluded)
         record.save_interpretation(flow, rel, interp)
     else:
-        out = voice.interpret(ctx, text, list(cards.values()))
+        # The group lines never reach the interpreter: a model must not turn the token into answers.
+        interp_text = "\n".join(ln for ln in text.splitlines() if not _is_group_line(ln))
+        if interp_text.strip():
+            out = voice.interpret(ctx, interp_text, list(cards.values()))
+        else:
+            out = {"fast_path": False, "directions": [], "unplaced": [], "answers": []}
         record.save_interpretation(flow, rel, out)
         placed, unplaced = _interpret_items(out, cards)
         directions = [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
-        if _group_mixed(text):
-            notes.append("approve-panel was not applied: the reply mixed it with free text. Reply `approve-panel` "
-                         "alone, or with `<card id>: <option id>` lines.")
+        if _has_group_line(text):
+            notes.append(_group_not_applied_note(text, cards))
 
     _settle_fact_choices(cards, placed, unplaced)
     answered: List[str] = []
@@ -2213,9 +2265,13 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for u in unplaced:
         lines.append("Could not place: %s" % u)
     lines.extend(notes)
-    group_nothing = fast is not None and fast.group and not fast.unknown_excluded and not grouped
-    if group_nothing:
+    group_nothing = (fast is not None and fast.group and not fast.empty_except and not fast.unknown_excluded
+                     and not grouped)
+    if group_nothing and not agreed:
         lines.append("approve-panel: no open card the panel agreed on, nothing approved.")
+    elif group_nothing:
+        lines.append("approve-panel: every card the panel agreed on was excluded or answered on its own line; "
+                     "nothing else to approve.")
     for cid in still_open:
         lines.append("Still open: %s" % cid)
     if not lines:
