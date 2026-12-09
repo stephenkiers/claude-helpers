@@ -387,8 +387,16 @@ ADR-0021).
    after the minimum check gate passes (`checks validate --mode minimum`). The full check runs at merge,
    not here. See `commands/shipit.md` "Sync stacked children" section. Also,
    after a stale-base self-heal rebase of an already-pushed branch, a user-confirmed
-   `--force-with-lease` push of that branch (see "Stale-base rebase" in Step 3). Inside a flow, the
-   force-push confirmation goes through the Ask block (see #318 answer in ADR-0008 2026-10-30 amendment).
+   `--force-with-lease` push of that branch (see "Stale-base rebase" in Step 3). Also, after the step 2.5
+   pre-check freshen rebase of an already-pushed branch (in this run or remembered from an earlier stopped
+   run), a push of exactly `git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>`,
+   authorized only by `--rebase-pushed` on the `/shipit` command line or by the interactive 'Rebase +
+   force-with-lease' or 'Push with force-with-lease' answer in this run. Inside a flow, the
+   force-push confirmation for the stacked and step 3 self-heal pushes goes through the Ask block (see #318
+   answer in ADR-0008 2026-10-30 amendment). The step 2.5 freshen lease push never asks in a flow: it writes
+   a FAILED receipt with `needs human: stale pushed branch, rebase needs force-push` (no flag) or
+   `needs human: branch rebased locally, push needs force-with-lease` (after a rebase), and does not push
+   unless this run was authorized with `--rebase-pushed`, the one case where the lease push runs in a flow.
 3. **`/stack-sync`** — per-child `--force-with-lease` push, gated behind the project's minimum check
    (`checks validate --mode minimum`, run in the child's worktree) inside the canonical Restack-a-child
    block. See `commands/stack-sync.md`.
