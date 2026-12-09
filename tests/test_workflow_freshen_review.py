@@ -233,6 +233,7 @@ def _r8_abort_fails() -> None:
     repo = make_repo()
     advance_base(repo)
     orig = wgit.run_git_command
+    abort_calls: List[List[str]] = []
 
     def fake(args, *a, **kw):  # type: ignore[no-untyped-def]
         if args[:1] == ["rebase"] and "--autostash" in args:
@@ -243,13 +244,17 @@ def _r8_abort_fails() -> None:
             (marker / "head-name").write_text("refs/heads/feature\n")
             raise RuntimeError("simulated rebase failure")
         if args[:1] == ["rebase"] and "--abort" in args:
+            abort_calls.append(list(args))
             raise RuntimeError("simulated abort failure")
         return orig(args, *a, **kw)
 
     with mock.patch.object(wgit, "run_git_command", side_effect=fake):
         r = freshen(repo)
+    assert abort_calls, "freshen never attempted git rebase --abort"
     assert r.action == "stop", f"action={r.action} reason={r.reason}"
     assert r.exit_code == 1, f"exit_code={r.exit_code}"
+    assert "could not be verified as aborted" in r.reason, f"abort failure not reported: {r.reason}"
+    assert "simulated abort failure" in r.reason, f"the abort error was dropped: {r.reason}"
 
 
 @case("R9 another worktree's autostash entry is not claimed as this run's (r1-14/r1-25/r1-30)")
@@ -344,6 +349,42 @@ def _r13_remote_moved_deletes() -> None:
     assert r.action == "skipped", f"action={r.action} reason={r.reason}"
     assert "lease record" not in r.reason, f"reason={r.reason}"
     assert not lease_on_disk(repo), "a record whose remote moved was kept"
+
+
+
+def lease_cli(repo: Path, *extra: str) -> subprocess.CompletedProcess:
+    root = Path(__file__).resolve().parent.parent
+    env = dict(os.environ, PYTHONPATH=str(root))
+    return subprocess.run(
+        [sys.executable, "-m", "scripts.workflow.cli", "checks", "lease-record", "--worktree", str(repo), *extra],
+        capture_output=True, text=True, env=env, cwd=str(repo),
+    )
+
+
+@case("R14 a lease written by the /shipit self-heal is found by a re-run's freshen, so a stop does not strand the branch")
+def _r14_self_heal_lease_persists() -> None:
+    repo = make_repo(push=True)
+    original = remote_sha(repo)
+    advance_base(repo)
+    pre = lease_cli(repo, "--branch", "feature", "--lease-sha", original, "--base", "main")
+    assert pre.returncode == 0, pre.stderr
+    sh(["git", "fetch", "-q", "origin", "main"], repo)
+    sh(["git", "rebase", "-q", "origin/main"], repo)
+    post = lease_cli(repo, "--branch", "feature", "--lease-sha", original, "--rebased-head", head(repo), "--base", "main")
+    assert post.returncode == 0, post.stderr
+    record = json.loads(git_path(repo, "shipit-freshen-lease.json").read_text())
+    assert record == {"branch": "feature", "lease_sha": original, "rebased_head": head(repo), "base": "main"}, record
+    r = freshen(repo)
+    assert r.action == "fresh", f"action={r.action} reason={r.reason}"
+    assert r.lease_sha == original, f"the self-heal lease was not picked up: {r.lease_sha} ({r.reason})"
+
+
+@case("R15 checks lease-record rejects a sha that is not 40 hex")
+def _r15_lease_cli_rejects_bad_sha() -> None:
+    repo = make_repo(push=True)
+    bad = lease_cli(repo, "--branch", "feature", "--lease-sha", "HEAD", "--base", "main")
+    assert bad.returncode == 2, f"rc={bad.returncode} {bad.stderr}"
+    assert not lease_on_disk(repo), "a bad sha was written"
 
 
 h.summarize_and_exit()
