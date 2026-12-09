@@ -315,9 +315,12 @@ branch, freshen records the remote sha it replaced in a lease record:
 - **Content**: `{branch, lease_sha, rebased_head, base}`. `lease_sha` is the remote sha before the rebase.
 
 **Next run.** While the record still matches (same branch, `ls-remote` remote sha equals
-`lease_sha`, and `lease_sha` is not an ancestor of HEAD), freshen's `fresh` result carries
-`lease_branch` and `lease_sha`. This happens even when the branch is fresh. A record that no
-longer matches is deleted and ignored.
+`lease_sha`, `lease_sha` is not an ancestor of HEAD, and a non-null `rebased_head` is an ancestor of HEAD),
+freshen's `fresh` result carries `lease_branch` and `lease_sha`. This happens even when the branch is fresh.
+A record that no longer matches is deleted and ignored. A non-null `rebased_head` that is not an ancestor of
+HEAD discards the record. Amending or squashing the rebased commits therefore discards the lease. The
+unflagged result then carries no `lease_sha`, so a stale branch skips with `remote branch ahead of HEAD`
+and the plain push in step 5 is rejected. The recovery path is the literal push command in the Lease note above.
 
 **Every stop.** After a run whose `lease_sha` is set, every stop reports the Lease note, and
 every flow FAILED receipt does too:
