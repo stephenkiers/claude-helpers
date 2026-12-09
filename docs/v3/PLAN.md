@@ -258,8 +258,8 @@ resumed once to supply it):
   accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
 
 The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
-accepted costs, dissent and what would change it) are required only on cards that went through the
-rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before. With
+accepted costs, dissent and what would change it) are required only on cards that went through a
+rebuttal round (section 7.2, step 4a, or section 7.5, step 4b). Other cards carry the one-line expert views as before. With
 `questions.panel_stances` on, every card carries one view per seated expert and Carl from the stance pass
 (section 7.2, step 4a): a view with its own argument and criticisms, or a typed `no_stance` view that says why the
 expert gave no stance. The card says how many experts answered, shows a `needs_human` reason as a line, and, where
