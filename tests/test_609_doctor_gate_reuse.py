@@ -37,30 +37,30 @@ def sh(args, cwd):
                           stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
 
-def make_repo(name):
-    """A bare origin plus a clone with main pushed, a local-provider flow.yaml and no JavaScript lockfile."""
+def make_repo(name, branch="main"):
+    """A bare origin plus a clone with `branch` pushed, a local-provider flow.yaml and no JavaScript lockfile."""
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
+    sh(["git", "init", "--bare", "-q", "-b", branch, str(origin)], TMP)
     sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     cfg = clone / ".claude" / "flow.yaml"
     cfg.parent.mkdir(parents=True)
-    cfg.write_text('provider: local\ncheck:\n  full: "true"\n')
+    cfg.write_text(f'base: {branch}\nprovider: local\ncheck:\n  full: "true"\n')
     sh(["git", "add", "-A"], clone)
     sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
-    sh(["git", "remote", "set-head", "origin", "main"], clone)
+    sh(["git", "push", "-q", "origin", branch], clone)
+    sh(["git", "remote", "set-head", "origin", branch], clone)
     return clone
 
 
-def write_queue_config(name, present=True):
+def write_queue_config(name, present=True, base="main"):
     """Point MERGE_QUEUE_CONFIG at a merge-queue.json outside the repo; return its path."""
     path = TMP / name / "merge-queue.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     if present:
-        path.write_text(json.dumps({"base": "main", "steps": ["true"]}))
+        path.write_text(json.dumps({"base": base, "steps": ["true"]}))
     os.environ["MERGE_QUEUE_CONFIG"] = str(path)
     return path
 
@@ -140,5 +140,19 @@ h.test_result("(f) status prints at least one warning line for a repo with no lo
 h.test_result("(f) each warning line is the prefix, a reason token, then the detail",
               all(line[len(PREFIX_F):].startswith(tuple(f"{r}: " for r in REASONS_F)) for line in warn_f),
               f"warn_lines={warn_f!r}")
+
+# (g) r2-14: doctor validates the queue config against the target repo, not the process cwd. The target's default
+# branch is `master`; doctor runs from a repo whose default branch is `main`. The notes must still print.
+repo_g = make_repo("master-target", branch="master")
+write_queue_config("master-target-cfg", present=True, base="master")
+saved_cwd = os.getcwd()
+try:
+    os.chdir(str(repo_a))
+    report_g = repoconfig.doctor(repo_g)
+finally:
+    os.chdir(saved_cwd)
+notes_g = [line for line in report_g.lines if line.startswith("note gate reuse:") and NEVER_HIT in line]
+h.test_result("(g) doctor on a `master` repo from a `main` cwd still prints the installs-outside-deps.py note",
+              len(notes_g) >= 1, "\n".join(report_g.lines))
 
 h.summarize_and_exit()

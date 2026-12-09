@@ -266,9 +266,10 @@ def _validate_positive_int(value: Any, field_label: str) -> None:
         raise ValueError(f"{field_label} must be a positive integer")
 
 
-def load_and_validate_config(config_path: Path) -> MergeQueueConfig:
+def load_and_validate_config(config_path: Path, cwd: Optional[Path] = None) -> MergeQueueConfig:
     """
-    Load and validate the merge-queue config.
+    Load and validate the merge-queue config. `cwd` selects the repository whose default branch `base`
+    must equal; None means the process cwd (see validate_config_data).
 
     Enforces strict schema:
     - base: non-empty string, must equal repo's default branch
@@ -292,7 +293,7 @@ def load_and_validate_config(config_path: Path) -> MergeQueueConfig:
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid JSON in config: {e}")
 
-    return validate_config_data(data)
+    return validate_config_data(data, cwd=cwd)
 
 
 def validate_config_data(data: Any, cwd: Optional[Path] = None) -> MergeQueueConfig:

@@ -879,7 +879,8 @@ def _gate_reuse_notes(repo_root: Path) -> List[str]:
         config_path = merge_queue.resolve_config_path(cwd=repo_root)
         if not config_path.exists():
             return []
-        config = merge_queue.load_and_validate_config(config_path)
+        # Validate `base` against the target repo's default branch, not the process cwd's.
+        config = merge_queue.load_and_validate_config(config_path, cwd=repo_root)
         main_worktree = merge_queue._main_worktree_of(repo_root)
         return ["note gate reuse: %s" % problem.detail
                 for problem in diagnose_gate_step(config, repo_root, main_worktree)]
