@@ -324,7 +324,7 @@ When the freshen file has a non-null `lease_sha`, the branch was rebased locally
 
 > branch was rebased locally onto origin/<base>; remote <branch> still at <lease_sha>; publish with: git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>
 
-It must also advise re-running `/shipit --rebase-pushed`. Freshen remembers this lease in the per-worktree git dir (`git rev-parse --git-path shipit-freshen-lease.json`), so a re-run or a re-spawned flow sees `lease_sha` again even though the branch is now fresh.
+It must not promise that re-running `/shipit --rebase-pushed` recovers the lease: a second rebase or an amend can discard the freshen lease record, and a re-run then cannot publish. Tell the user to publish with the literal push command above, or to check `git ls-remote --heads origin <branch>` and push with `--force-with-lease=<branch>:<sha>` by hand. Freshen records this lease in the per-worktree git dir (`git rev-parse --git-path shipit-freshen-lease.json`); that record is only kept while its `rebased_head` is still an ancestor of HEAD.
 
 ## 3. Run Checks
 
@@ -589,7 +589,7 @@ git diff "$DIFF_BASE"...HEAD --stat
 
 **Non-stacked push (lease-aware).** Read `lease_sha` and `lease_branch` from `$FRESHEN_FILE` (`jq -r '.lease_sha // empty'` and `jq -r '.lease_branch // empty'`):
 
-- **`lease_sha` null:** run `git push -u origin "$BRANCH"` (unless the self-heal exception below applies). If it is rejected (non-fast-forward or any other error), stop and report the git error and, when a lease is known, the Lease note; otherwise report `remote has commits not in HEAD; resolve by hand`. If this branch was rebased locally, do not promise that re-running `/shipit --rebase-pushed` recovers the lease: a second rebase can discard the freshen lease record. Give the user the literal push command from an earlier Lease note, or tell them to check `git ls-remote --heads origin <branch>` and push with `--force-with-lease=<branch>:<sha>` by hand.
+- **`lease_sha` null:** run `git push -u origin "$BRANCH"` (unless the self-heal exception below applies). If it is rejected (non-fast-forward or any other error), stop and report the git error and, when a lease is known, the Lease note; otherwise report `remote has commits not in HEAD; resolve by hand`. If this branch was rebased locally, do not promise that re-running `/shipit --rebase-pushed` recovers the lease: a second rebase or an amend can discard the freshen lease record. Give the user the literal push command from an earlier Lease note, or tell them to check `git ls-remote --heads origin <branch>` and push with `--force-with-lease=<branch>:<sha>` by hand.
 - **`lease_sha` set and `SHIPIT_PUSH_AUTHORIZED=1`:** first run `git rev-parse HEAD` in its own Bash call and keep the 40-hex result as `<HEAD-sha>`. Then, in a separate Bash call, push with the literal 40-hex values and the literal branch name (the guard does not expand `$(...)` or variables): git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>.
 - **`lease_sha` set, not authorized, interactive** (`FLOW_DIR` unset): ask the user **once**, with exactly these options: `'Push with force-with-lease'` / `'Stop'`. The first pushes as above; `'Stop'` stops with the Lease note.
 - **`lease_sha` set, not authorized, in a flow** (`FLOW_DIR` set): write the FAILED receipt with Reason `needs human: branch rebased locally, push needs force-with-lease`, include the Lease note, and stop. Do not ask.
