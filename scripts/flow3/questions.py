@@ -394,6 +394,18 @@ def reattach_stance_views(card: Dict[str, Any], stance: List[Dict[str, Any]],
                     out.append(dict(_absent_stance_view(name, ABSENT_NO_POSITIONS)))
                     continue
                 kept["criticisms"] = _kept_criticisms(card, name, favours, got.get("criticisms"), dropped)
+                if not kept["criticisms"] and got.get("stance") in ("hold", "moved"):
+                    # No criticism is left on the card's options: a hold or moved view needs one, so the expert's
+                    # position is shown as absent (its favours and why kept), and that is journaled.
+                    if dropped is not None:
+                        dropped.append("%s's criticisms on `%s` (none left on the card's options)"
+                                       % (name, qid.replace("`", "'")))
+                    absent = {"expert": name, "favours": favours, "why": kept.get("why", ""), "stance": "absent",
+                              "absent_reason": ABSENT_NO_POSITIONS, "criticisms": [], "origin": "stance"}
+                    if kept.get("needs_human"):
+                        absent["needs_human"] = kept["needs_human"]
+                    out.append(absent)
+                    continue
             out.append(kept)
             continue
         if gave_no_stance(sv):
@@ -2051,7 +2063,10 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
         if _filled(reasoning.get("dissent")):
             lines.append("- Remaining dissent and why it does not win: %s" % reasoning["dissent"])
         elif card.get("stage") == "review":
-            lines.append("- Remaining dissent: No expert disagreed with this.")
+            if not live_views(card):
+                lines.append("- Remaining dissent: none recorded; no expert backs any option after the round.")
+            else:
+                lines.append("- Remaining dissent: No expert disagreed with this.")
         lines.append("- Would change if: %s" % reasoning.get("would_change_if", ""))
     else:
         lines += ["", "**Recommendation:** `%s`. %s" % (card.get("recommended"), card.get("while_waiting", ""))]

@@ -1029,6 +1029,40 @@ h.test_result("reattach_stance_views: criticisms are re-filtered against the car
 h.test_result("reattach_stance_views: a no_stance view is carried as is",
               ra_by["T"].get("stance") == "no_stance" and ra_by["T"].get("absent_reason") == "call", repr(ra_by["T"]))
 
+# r1-4: a repaired card with only fix and leave. A hold view whose only criticism names a removed option must come
+# back absent, not as a hold with no criticisms (which card_missing would reject).
+rp_card = {"id": "rp", "panel": True, "options": [{"id": "fix", "label": "Fix", "consequence": "x"},
+                                                  {"id": "leave", "label": "Leave", "consequence": "y"}],
+           "expert_views": [{"expert": "Ann", "favours": "fix", "why": "w", "stance": "hold",
+                             "criticisms": [{"option": "old", "problem": "GONE"}], "origin": "stance"}]}
+rp_stance = [{"expert": "Ann", "favours": "fix", "why": "w", "origin": "stance"}]
+rp_drop: list = []
+rp_out = questions.reattach_stance_views(rp_card, rp_stance, rp_drop)
+rp_view = rp_out["expert_views"][0]
+h.test_result("reattach_stance_views: a hold view left with no criticism on the card comes back absent",
+              rp_view.get("stance") == "absent" and rp_view.get("absent_reason") == questions.ABSENT_NO_POSITIONS
+              and rp_view.get("favours") == "fix" and rp_view.get("why") == "w" and rp_view.get("criticisms") == []
+              and rp_view.get("origin") == "stance", repr(rp_view))
+h.test_result("reattach_stance_views: the rebuilt card no longer reports missing criticisms",
+              "criticisms" not in questions.card_missing(rp_out), repr(questions.card_missing(rp_out)))
+h.test_result("reattach_stance_views: the dropped criticism and the lost criticisms are journaled",
+              any("none left on the card's options" in d for d in rp_drop), repr(rp_drop))
+
+# r1-21: a review card where every expert withdrew has no live view. It must not say "No expert disagreed".
+wd_card = {"id": "wd", "kind": "architecture", "ticket": TICKET, "decision": "D?", "why": "W", "stage": "review",
+           "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
+           "reversible": True, "panel": True, "before": {}, "recommended": "a", "while_waiting": "ww",
+           "outcome": "Go with A",
+           "reasoning": {"why_this": "because", "relied_on": [], "would_change_if": "never"},
+           "expert_views": [{"expert": "Ada", "favours": "", "why": "w", "stance": "no_stance",
+                             "absent_reason": "withdrawn", "was": "a", "origin": "stance"}],
+           "experts": [{"who": "Ada", "favours": "", "why": "w", "stance": "no_stance"}]}
+wd_text = "\n".join(questions._render_card(wd_card))
+h.test_result("review card with every expert withdrawn: 'No expert disagreed' is absent",
+              "No expert disagreed" not in wd_text, wd_text)
+h.test_result("review card with every expert withdrawn: the no-backer dissent line is present",
+              "- Remaining dissent: none recorded; no expert backs any option after the round." in wd_text, wd_text)
+
 # ---- Consensus tests (#693) ----
 
 def stance_views_of(*picks):
