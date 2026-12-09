@@ -237,11 +237,23 @@ def _git_path_exists(worktree: Path, name: str) -> bool:
     return _git_path(worktree, name).exists()
 
 
-def _marker_is_ours(worktree: Path, marker: str, pre_head: str) -> bool:
-    """True when this rebase marker's orig-head is the HEAD we captured before our rebase."""
+def _marker_is_ours(worktree: Path, marker: str, pre_head: str, onto_sha: str, branch: str) -> bool:
+    """
+    True when this rebase marker was started by our rebase: orig-head is the HEAD we captured,
+    onto is the origin/<base> sha we rebased onto, and head-name (when present) is our branch.
+    """
     try:
         path = _git_path(worktree, marker)
-        return path.is_dir() and (path / "orig-head").read_text(encoding="utf-8").strip() == pre_head
+        if not path.is_dir():
+            return False
+        if (path / "orig-head").read_text(encoding="utf-8").strip() != pre_head:
+            return False
+        if (path / "onto").read_text(encoding="utf-8").strip() != onto_sha:
+            return False
+        head_name = path / "head-name"
+        if head_name.exists() and head_name.read_text(encoding="utf-8").strip() != f"refs/heads/{branch}":
+            return False
+        return True
     except Exception:
         return False
 
@@ -305,14 +317,25 @@ def _rebase_failed(
     prior: Optional[dict],
     stash_before: Dict[str, str],
     pre_head: str,
+    onto_sha: str,
+    start_err: str,
 ) -> FreshenResult:
     """
-    The rebase we started raised. Abort only a rebase this run started (its marker's orig-head is
-    pre_head), then verify the tree is as it was. A rebase that never started has no marker, so
-    there is nothing to abort and the checks alone decide.
+    The rebase we started raised. Abort only a rebase this run started (its marker matches our
+    pre_head, onto_sha and branch), then verify the tree is as it was. A rebase that never started
+    has no marker, so there is nothing to abort and the checks alone decide. When git refused to
+    start because another rebase already exists, that rebase is not ours: it is left alone.
     """
+    if "already a rebase" in start_err:
+        # Another process's rebase is in progress in this worktree. Undo our lease record and skip.
+        if prior is not None:
+            write_lease_record(worktree, branch, prior["lease_sha"], prior["rebased_head"], base)
+            return _skip("rebase or merge in progress", base, *_carry(prior, branch))
+        _remove_lease(worktree)
+        return _skip("rebase or merge in progress", base)
+
     abort_err: Optional[str] = None
-    if any(_marker_is_ours(worktree, m, pre_head) for m in REBASE_MARKERS):
+    if any(_marker_is_ours(worktree, m, pre_head, onto_sha, branch) for m in REBASE_MARKERS):
         try:
             git.run_git_command(["rebase", "--abort"], cwd=worktree)
         except Exception as e:
@@ -496,6 +519,7 @@ def _freshen(
 
     stash_before = _stash_snapshot(worktree)
     pre_head = git.get_head_sha(worktree)
+    onto_sha = git.run_git_command(["rev-parse", f"origin/{base}"], cwd=worktree).strip()
     if pushed and remote_sha is not None:
         # Record the remote sha before history changes. rebased_head is null until the rebase
         # succeeds, so an interrupted run never looks like a finished rebase.
@@ -509,8 +533,10 @@ def _freshen(
         git.run_git_command(
             ["rebase", "--autostash", f"origin/{base}"], cwd=worktree, timeout=REBASE_TIMEOUT
         )
-    except Exception:
-        return _rebase_failed(worktree, base, branch, pushed, remote_sha, rec, stash_before, pre_head)
+    except Exception as e:
+        return _rebase_failed(
+            worktree, base, branch, pushed, remote_sha, rec, stash_before, pre_head, onto_sha, _err_text(e)
+        )
 
     # Post-rebase: HEAD has been rewritten, so nothing here may report a plain skip.
     try:

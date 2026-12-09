@@ -239,6 +239,8 @@ def _r8_abort_fails() -> None:
             marker = git_path(repo, "rebase-merge")
             marker.mkdir(parents=True, exist_ok=True)
             (marker / "orig-head").write_text(head(repo) + "\n")
+            (marker / "onto").write_text(sh(["git", "rev-parse", "origin/main"], repo) + "\n")
+            (marker / "head-name").write_text("refs/heads/feature\n")
             raise RuntimeError("simulated rebase failure")
         if args[:1] == ["rebase"] and "--abort" in args:
             raise RuntimeError("simulated abort failure")
@@ -262,6 +264,36 @@ def _r9_foreign_autostash() -> None:
     assert stash_sha not in _new_autostash_entries(repo, before, head(repo)), "foreign entry claimed"
     assert stash_sha in _new_autostash_entries(repo, before, original_head), "positive control failed"
     assert stash_sha in _stash_snapshot(repo)
+
+
+@case("R10 another process's rebase started after the re-check is never aborted (r1-13 race)")
+def _r10_foreign_rebase_not_aborted() -> None:
+    repo = make_repo()
+    advance_base(repo)
+    before = head(repo)
+    onto = sh(["git", "rev-parse", "origin/main"], repo)
+    orig = wgit.run_git_command
+    aborts: List[List[str]] = []
+
+    def fake(args, *a, **kw):  # type: ignore[no-untyped-def]
+        if args[:1] == ["rebase"] and "--autostash" in args:
+            # A foreign rebase from the same HEAD onto the same base appears first.
+            marker = git_path(repo, "rebase-merge")
+            marker.mkdir(parents=True, exist_ok=True)
+            (marker / "orig-head").write_text(before + "\n")
+            (marker / "onto").write_text(onto + "\n")
+            (marker / "head-name").write_text("refs/heads/feature\n")
+            raise RuntimeError("fatal: It seems that there is already a rebase-merge directory")
+        if args[:1] == ["rebase"] and "--abort" in args:
+            aborts.append(list(args))
+        return orig(args, *a, **kw)
+
+    with mock.patch.object(wgit, "run_git_command", side_effect=fake):
+        r = freshen(repo)
+    assert not aborts, f"rebase --abort was run on a foreign rebase: {aborts}"
+    assert r.action == "skipped", f"action={r.action} reason={r.reason}"
+    assert r.reason.startswith("rebase or merge in progress"), f"reason={r.reason}"
+    assert git_path(repo, "rebase-merge").is_dir(), "foreign rebase marker was removed"
 
 
 h.summarize_and_exit()
