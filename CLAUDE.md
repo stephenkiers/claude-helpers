@@ -394,7 +394,8 @@ ADR-0021).
    force-push confirmation for the stacked and step 3 self-heal pushes goes through the Ask block (see #318
    answer in ADR-0008 2026-10-30 amendment). The step 2.5 freshen lease push never asks in a flow: it writes
    a FAILED receipt with `needs human: stale pushed branch, rebase needs force-push` (no flag) or
-   `needs human: branch rebased locally, push needs force-with-lease` (after a rebase), and does not push.
+   `needs human: branch rebased locally, push needs force-with-lease` (after a rebase), and does not push
+   unless this run was authorized with `--rebase-pushed`, the one case where the lease push runs in a flow.
 3. **`/stack-sync`** — per-child `--force-with-lease` push, gated behind the project's minimum check
    (`checks validate --mode minimum`, run in the child's worktree) inside the canonical Restack-a-child
    block. See `commands/stack-sync.md`.

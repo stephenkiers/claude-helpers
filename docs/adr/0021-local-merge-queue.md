@@ -800,10 +800,10 @@ that is behind its base.
 
 **Follow-up issues.** These are follow-ups to be filed (or already filed) and not built in this change:
 
-- F1: flow3: sync with the base before checks (reuse checks freshen)
-- F2: /merge-and-cleanup direct-route deadline is shorter than line wait plus check; warn on long durations
-- F3: Flows: never rebase between a check and its fix; rebase before checks and after fixes
-- F4: /queued-merge: report a PR still in the merge line as waiting, not FAILED, when the wait deadline passes
-- F5: /queued-merge: allow only one queued merge per PR
-- F6: merge-queue status counts dead tickets as queued
-- F7: Merge line: report wait and phase events from the waiting process
+- F1: flow3: sync with the base before checks (reuse checks freshen). Not filed yet.
+- F2: /merge-and-cleanup direct-route deadline is shorter than line wait plus check; warn on long durations (#761).
+- F3: Flows: never rebase between a check and its fix; rebase before checks and after fixes. Not filed yet.
+- F4: /queued-merge: report a PR still in the merge line as waiting, not FAILED, when the wait deadline passes. Not filed yet; related: #763 (the wait deadline counts time spent behind other PRs).
+- F5: /queued-merge: allow only one queued merge per PR. Not filed yet; related: #764 (state files collide when two sessions run on the same PR).
+- F6: merge-queue status counts dead tickets as queued (#765).
+- F7: Merge line: report wait and phase events from the waiting process. Not filed yet.
