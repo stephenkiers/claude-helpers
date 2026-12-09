@@ -439,7 +439,7 @@ The queue sets two variables for `gate_setup` only:
 - `CLAUDE_HELPERS_DIR`: the directory that contains `scripts/workflow`, so the `deps ensure` call works from any repo's PR worktree and from the scratch checkout.
 
 The shipped `deps ensure` string runs from `$CLAUDE_HELPERS_DIR` (`cd "$CLAUDE_HELPERS_DIR" && ...`) and passes the PR worktree as `--worktree "$OLDPWD"`, which is the directory the gate step started in. This keeps a target repo's own `scripts/` package from shadowing the installed one. Copy the string exactly as shown above.
-- `MERGE_QUEUE_MAIN_WORKTREE`: the main worktree. In scratch, if the main worktree cannot be resolved, the base verification returns `INFRA_ERROR`.
+- `MERGE_QUEUE_MAIN_WORKTREE`: the main worktree. In scratch, if the main worktree cannot be resolved, the base verification returns `INFRA_ERROR`. In the PR's own gate, the variable is removed when the main worktree cannot be resolved, and a `gate_setup` failure is then a retryable internal error (`Setup setup-<i> failed with no main worktree resolved; retry later`), not a kickback.
 
 Do not pass `--base` to `deps ensure`. The manifest gate would exit 4 on any PR that changes `package.json` and kick it back.
 

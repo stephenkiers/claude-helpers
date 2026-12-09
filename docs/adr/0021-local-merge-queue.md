@@ -625,7 +625,10 @@ install dependencies in the gate, and it adds `gate_setup`, a config key that ru
   check queue is taken once per gate, not once per command.
 - **Timeout.** Each setup command uses `mutation_timeout_secs`, the same Phase 7 timeout as the gate steps.
 - **Failure.** A failing setup command kicks the PR back: `failing_step='setup-<i>'`, log at
-  `<state_dir>/logs/<pr>-setup-<i>.log`, reason `Setup setup-<i> failed`.
+  `<state_dir>/logs/<pr>-setup-<i>.log`, reason `Setup setup-<i> failed`. One exception: when no main worktree
+  resolved (so `MERGE_QUEUE_MAIN_WORKTREE` was removed), a failing setup command returns a retryable
+  `INTERNAL_ERROR` with reason `Setup setup-<i> failed with no main worktree resolved; retry later`, the same
+  `failing_step` and log, and no kickback. The failure is then the queue's environment, not the PR.
 - **Re-check after setup.** Phase 7 re-asserts HEAD and the clean tree after `gate_setup`. A moved HEAD kicks back
   with `HEAD moved during gate_setup`. A dirty tree kicks back with `Tree became dirty during gate_setup (use a
   frozen-lockfile install)`.

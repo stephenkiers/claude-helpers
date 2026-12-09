@@ -1912,7 +1912,8 @@ def _phase_run_gate_and_assertions(
     """
     Phase 7: Record tested_sha, decide gate reuse (#491), run gate steps on a miss, re-assert HEAD/tree.
     Returns (KICKBACK if fails, tested_sha, gate_fields). gate_fields holds the gate_reuse result fields and
-    is empty when tested_sha could not be recorded.
+    is empty when tested_sha could not be recorded. Exception: a gate_setup failure with no main worktree
+    resolved returns a retryable INTERNAL_ERROR (failing_step and log set), not a KICKBACK.
     """
     # Record tested_sha
     try:
