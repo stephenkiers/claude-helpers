@@ -143,10 +143,12 @@ alone. Each question has:
 - `goal` and `non_goals`.
 - `acceptance_criteria`: each with an `id` (for example `AC1`) and the text.
 - `units`: ordered pieces of work. Each unit has an `id`, a `title`, `files` (every path it may create
-  or change, relative to the repo root; at least one), `steps` (what to do, concretely), `acceptance`
+  or change, relative to the repo root; at least one), `steps` (the file edits to make, concretely), `acceptance`
   (the criterion ids it satisfies) and `after` (ids of units that must finish first). Two units may
   list the same file only if one is `after` the other. Keep units small enough that a cheap model can
   finish one.
+  Steps are file edits only. Running a command, timing it, looping a test N times, injecting a temporary error to confirm a gate fails, or inspecting the built environment (symlinks, artifacts) is never a unit step. Behaviour that needs proving goes in `test_spec`, which the driver's check stage runs; what only a person can judge goes in `worth_a_look`, as an item saying what the human must run or judge (never in `non_goals`: those are left out on purpose).
+  Why: the implementer can only read and edit files and has no shell, so a unit that asks it to run something stops as blocked and the ticket waits on a re-plan.
 - `interfaces`: the public signatures the tests will be written against.
   When the ticket, or a project member's comment, spells out a shape (field names, a type, CLI flag
   names, a message's wording), copy it verbatim into an `interfaces` entry's `signature` and cite

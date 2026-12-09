@@ -45,6 +45,7 @@ _OUTPUT_READ_CAP = 16 * 1024 * 1024
 _DEP_READ_CAP = 200 * 1024
 _TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
 _BLOCKED_TEXT_CAP = 300
+_MIN_QUOTE = 60  # room kept for the worker's quote in a fixed stop reason, before `what` is sized
 # The start of a `remaining` entry for a unit whose worker listed nothing and whose files cannot be enumerated.
 # Descriptive only: it states what is unknown and gives no next step, since the right next step depends on the stop.
 UNKNOWN_REMAINING = "unknown: the worker did not list what is left"
@@ -232,13 +233,14 @@ class UnitUnfinished(FlowStop):
     remaining: List[str] = []
 
 
-# What a blocked worker may say it needs -> (stop class, how the stop names the need).
+# What a blocked worker may say it needs -> (stop class, how the stop names the need, how to fix it or "").
+# The class routes the stop to who must act, not to the symptom: no worker has a shell, so `shell` is `implement`: its plan or task asked for something outside edit-only work (#699).
 # F14: Derived from schemas.BLOCKED_NEEDS with import-time check to prevent drift.
-BLOCKED_NEEDS: Dict[str, Tuple[str, str]] = {
-    "shell": ("environment", "a shell command to be run, and it has no shell"),
-    "other_file": ("implement", "a change in a file it may not edit"),
-    "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)"),
-    "human": ("human", "a decision from a person"),
+BLOCKED_NEEDS: Dict[str, Tuple[str, str, str]] = {
+    "shell": ("implement", "a command run, which it cannot do", "Drop or move that step with `flow3 say <issue>` and resume, or abandon and re-plan; the setup is not at fault."),
+    "other_file": ("implement", "a change in a file it may not edit", ""),
+    "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)", ""),
+    "human": ("human", "a decision from a person", ""),
 }
 
 # F14: Import-time check that BLOCKED_NEEDS keys match schemas.BLOCKED_NEEDS
@@ -246,6 +248,7 @@ assert set(BLOCKED_NEEDS.keys()) == set(schemas.BLOCKED_NEEDS), (
     "BLOCKED_NEEDS keys %s do not match schemas.BLOCKED_NEEDS %s; they must stay in sync"
     % (sorted(BLOCKED_NEEDS.keys()), sorted(schemas.BLOCKED_NEEDS))
 )
+assert all(len(v) == 3 and all(isinstance(p, str) for p in v) for v in BLOCKED_NEEDS.values()), "BLOCKED_NEEDS values must be (class, phrase, fix)"
 
 class Blocked(FlowStop):
     """
@@ -254,12 +257,34 @@ class Blocked(FlowStop):
     bounds is committed. `needs` is a key of BLOCKED_NEEDS, `what` names the thing needed (may be
     empty) and `worker_reason` is the worker's own sentence, which the stop text quotes. `role` is
     the worker's role (implementer, fixer, etc.) for tracking which role is blocked.
+    The stop class records who must act (see BLOCKED_NEEDS), not the symptom.
     """
 
     needs: str = "human"
     what: str = ""
     worker_reason: str = ""
     role: str = ""
+
+
+def _fixed_reason(role: str, phrase: str, what: str, fix: str, said: str) -> str:
+    """
+    The stop reason for a need that has a fix sentence. The fix is never cut: `what` and then the worker's
+    quote are cut to the room left under the cap, so a long `what` cannot push the fix out of the reason.
+    """
+    head = "the %s cannot finish from here: it needs %s." % (role, phrase)
+    fixed = "%s %s" % (head, fix)
+    tail_open = ' It said: "'
+    reserve = min(len(said), _MIN_QUOTE)  # keep room for the worker's quote before sizing `what`
+    room_for_what = _BLOCKED_TEXT_CAP - len(fixed) - len(tail_open) - 2 - reserve
+    avail = room_for_what - 3  # room for the text inside " (" and ")"
+    what_phrase = ""
+    if what and avail >= 1:
+        what_text = what if len(what) <= avail else what[:max(0, avail - 1)] + "…"
+        what_phrase = " (%s)" % what_text
+    room_for_said = _BLOCKED_TEXT_CAP - len(fixed) - len(what_phrase) - len(tail_open) - 1
+    said_text = said if len(said) <= room_for_said else said[:max(0, room_for_said - 1)] + "…"
+    return "the %s cannot finish from here: it needs %s%s. %s%s%s\"" % (
+        role, phrase, what_phrase, fix, tail_open, said_text)
 
 
 def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional[str], tried: List[str]) -> Blocked:
@@ -278,20 +303,24 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
 
     what = _cap_text(" ".join(str(info.get("what") or "").split()))
     said = _cap_text(" ".join(str(info.get("reason") or output.get("summary") or "").split()) or "(it gave no reason)")
-    cls, phrase = BLOCKED_NEEDS[needs]
+    cls, phrase, fix = BLOCKED_NEEDS[needs]
 
     # Construct the message once
     what_phrase = " (%s)" % what if what else ""
-    full_reason = "the %s cannot finish from here: it needs %s%s. It said: \"%s\"" % (
-        role, phrase, what_phrase, said)
-    reason = _cap_text(full_reason)
+    fix_phrase = " %s" % fix if fix else ""
+    full_reason = "the %s cannot finish from here: it needs %s%s.%s It said: \"%s\"" % (
+        role, phrase, what_phrase, fix_phrase, said)
+    if fix:
+        reason = _fixed_reason(role, phrase, what, fix, said)
+    else:
+        reason = _cap_text(full_reason)
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
     stop.needs, stop.what, stop.worker_reason, stop.role = needs, what, said, role
     ctx.flow.event("heal", cls="blocked", action="no retry: the worker is blocked", role=role, needs=needs,
                    what=what, reason=said)
-    record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s. "
-                             "It said: \"%s\"" % (role, phrase, what_phrase, said))
+    record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s.%s "
+                             "It said: \"%s\"" % (role, phrase, what_phrase, fix_phrase, said))
     return stop
 
 
