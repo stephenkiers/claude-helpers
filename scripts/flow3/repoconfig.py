@@ -1100,7 +1100,9 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
         # such file there is nothing to measure: the run is skipped, not sent to the whole suite.
         sample = next((f for f in git_ls_files(wt) if gitops.match_any(f, [pattern])), None)
         if sample is None:
-            lines.append("skip tests: no file on the base matches %s, so `%s` was not run" % (pattern, command))
+            lines.append("skip tests: no file on the base matches %s, so `%s` was NOT run and the command is not "
+                         "validated. Next: check %s for typos, or add a file matching it to the base, then re-run "
+                         "`tests-command`." % (pattern, command, pattern))
         else:
             steps.append(("tests", fill_tests_command(command, wt, [sample]), "tests"))
         for mode, step_command, label in steps:
