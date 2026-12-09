@@ -34,7 +34,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Dict, Final, FrozenSet, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import consensus, gitops, panel_decided, plan_interfaces, principles, prompts, record, runner, schemas, voice
+from scripts.flow3 import (consensus, gitops, panel_decided, plan_interfaces, principles, prompts, record, repoconfig, runner,
+                           schemas, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
@@ -1328,7 +1329,8 @@ _PATH_TOKEN = re.compile(r"[A-Za-z0-9_.*/-]+")
 
 def _protected_named(ctx: Ctx, q: Dict[str, Any]) -> List[str]:
     """Protected paths named by the question or its options (the context is not read: it often cites a spec test)."""
-    protected = [str(p) for p in list(ctx.cfg.protected_paths) + list(ctx.flow.get("protected") or [])]
+    protected = [str(p) for p in repoconfig.always_protected(ctx.cfg) + list(ctx.cfg.protected_paths)
+                 + list(ctx.flow.get("protected") or [])]
     if not protected:
         return []
     parts = [str(q.get("question") or "")]
@@ -1337,7 +1339,8 @@ def _protected_named(ctx: Ctx, q: Dict[str, Any]) -> List[str]:
             parts += [str(opt.get("label") or ""), str(opt.get("consequence") or "")]
     named: List[str] = []
     for token in _PATH_TOKEN.findall(" ".join(parts)):
-        token = token.strip(".,;:")
+        # Trailing punctuation only on the right: a leading dot is part of a path such as .claude/flow.yaml.
+        token = token.rstrip(".,;:").lstrip(",;:")
         if ("/" in token or "." in token) and token not in named and gitops.match_any(token, protected):
             named.append(token)
     return named

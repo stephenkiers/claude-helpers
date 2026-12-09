@@ -305,4 +305,26 @@ h.test_result("a foreign-repo flow with a bad item is not listed in this repo's 
               and not any(s.get("flow") == foreign.name for s in snap_f["stops"]),
               repr([r.get("name") for r in snap_f["flows"]]))
 
+# -- #716: stopped items carry blocked and worktree (spec-blind round 2) -----------------------------
+from scripts.tower import reader as _reader716  # noqa: E402
+
+_blk716 = make_flow("blk716", 4, "Blocked spec", "implement", "stopped", worktree="/w/blk716")
+(_blk716.path / "stop.json").write_text(json.dumps({
+    "cls": "human", "reason": "blocked on a spec file", "stage": "implement", "evidence": "", "tried": [],
+    "resume_command": "python3 -m scripts.flow3 resume blk716 4",
+    "blocked": {"needs": "other_file", "what": "cannot edit tests/test_a.py", "said": "spec is locked",
+                "files": ["tests/test_a.py", 5]}}))
+_old716 = make_flow("blk716", 5, "Old stop", "implement", "stopped")
+add_stop(_old716)
+_snap716 = _reader716.snapshot("blk716")
+_items716 = {s.get("flow"): s for s in _snap716["stops"]}
+_bi716 = _items716.get(_blk716.path.name, {})
+h.test_result("716-36 a stopped item carries blocked with non-string files dropped, and the worktree",
+              isinstance(_bi716.get("blocked"), dict) and _bi716["blocked"].get("files") == ["tests/test_a.py"]
+              and _bi716.get("worktree") == "/w/blk716", repr(_bi716)[:400])
+_oi716 = _items716.get(_old716.path.name, {})
+h.test_result("716-36 an old stop item carries blocked null",
+              "blocked" in _oi716 and _oi716.get("blocked") is None, repr(_oi716)[:300])
+
+
 h.summarize_and_exit()

@@ -37,18 +37,8 @@ def is_running(flow: FlowDir) -> bool:
         return False
 
 
-def parse_ts(ts: Any) -> Optional[datetime]:
-    """A timestamp string as an aware datetime; None for a non-str, an empty or an unparseable value.
-
-    A naive value is taken to be UTC.
-    """
-    if not isinstance(ts, str) or not ts:
-        return None
-    try:
-        parsed = datetime.fromisoformat(ts)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+parse_ts = record.parse_ts
+_head_moved_since = record.head_moved_since
 
 
 def unreadable_row(name: str, repo: str, exc: BaseException) -> Dict[str, Any]:
@@ -133,7 +123,9 @@ def item_for(flow: FlowDir, row: Dict[str, Any],
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
         item = dict(base)
-        item.update(since=last_ts(events, "stop") or row["last_activity"], cls=str(stop.get("cls") or ""),
+        stopped_at = last_ts(events, "stop") or row["last_activity"]
+        item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
+                    cls=str(stop.get("cls") or ""),
                     reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
                     resume_command=str(stop.get("resume_command") or ""))
         return ("stops", item)
@@ -245,6 +237,8 @@ def render(data: Dict[str, Any]) -> str:
         out.append("    class: %s" % s["cls"])
         out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
+        if s.get("stale"):
+            out.append("    note: %s" % record.STALE_NOTE)
         out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")

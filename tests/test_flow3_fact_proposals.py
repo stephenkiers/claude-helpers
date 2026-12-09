@@ -70,7 +70,11 @@ def make_ctx(body=BODY, plan_body=True, with_principles=False, trust="normal", i
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
+    text = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust
+    (clone / ".claude" / "flow.yaml").write_text(text)
+    # trust only counts from the outside file
+    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+    repoconfig.external_config_file(clone).write_text(text)
     (clone / "README.md").write_text("hi\n")
     if with_principles:
         (clone / "docs").mkdir()

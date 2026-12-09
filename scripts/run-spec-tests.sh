@@ -8,6 +8,9 @@ for f in "$@"; do
     */tower-web/*)
       (cd "${f%/tower-web/*}/tower-web" && npx vitest run "${f#*/tower-web/}") || exit 1
       ;;
+    tower-web/*)
+      (cd tower-web && npx vitest run "${f#tower-web/}") || exit 1
+      ;;
     *)
       python3 "$f" || exit 1
       ;;

@@ -532,4 +532,39 @@ TESTS = [
 for _name, _fn in TESTS:
     check(_name, _fn)
 
+# -- #716: release_resume gateway call (spec-blind round 2) ------------------------------------------
+_rr716 = flow3cli.Gateway(dry_run=True).release_resume("r", 7)
+H.test_result("716-33 release_resume runs resume with --release --detach and never --path",
+              _rr716.get("argv") == ["python3", "-m", "scripts.flow3", "resume", "r", "7", "--release", "--detach"]
+              and not any("--path" in str(a) for a in _rr716.get("argv", [])), repr(_rr716))
+
+# -- commit_release_resume: Tower's dirty-tree button at implement stage ------------------------------
+def t_commit_release_resume_argv() -> bool:
+    g = flow3cli.Gateway(dry_run=True)
+    res = g.commit_release_resume("alpha", 12)
+    return res["argv"] == ["python3", "-m", "scripts.flow3", "resume", "alpha", "12", "--commit", "--release", "--detach"]
+
+def t_commit_release_resume_priority() -> bool:
+    g, fake = live()
+    g.commit_release_resume("alpha", 12, priority="2")
+    assert len(fake.calls) == 1
+    return "FLOW3_PRIORITY" in fake.calls[0][2] and fake.calls[0][2]["FLOW3_PRIORITY"] == "2"
+
+def t_commit_release_resume_no_stdin() -> bool:
+    g, fake = live()
+    g.commit_release_resume("alpha", 12)
+    assert len(fake.calls) == 1
+    stdin = fake.calls[0][1]
+    return stdin is None or stdin == b""
+
+COMMIT_RELEASE_TESTS = [
+    ("commit_release_resume builds resume --commit --release --detach", t_commit_release_resume_argv),
+    ("commit_release_resume passes priority as FLOW3_PRIORITY", t_commit_release_resume_priority),
+    ("commit_release_resume sends no stdin", t_commit_release_resume_no_stdin),
+]
+
+for _name, _fn in COMMIT_RELEASE_TESTS:
+    check(_name, _fn)
+
+
 H.summarize_and_exit()

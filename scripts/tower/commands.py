@@ -52,15 +52,26 @@ KINDS: dict[str, tuple[str, ...]] = {
     "answer_option": ("issue", "card", "option"),
     "merge": ("issue", "action"),
     "resume": ("issue",),
+    "release_resume": ("issue",),
+    "commit_resume": ("issue",),
+    "commit_release_resume": ("issue",),
     "add": ("issue", "title"),
     "set_priority": ("issue", "priority"),
     "pause": ("paused",),
     "retire_precedent": ("decision_key", "retired"),
     "requeue": ("issue",),
+    "check_move": ("key", "ticket", "enqueued", "to"),
+    "check_limit": ("value",),
 }
 
+CHECK_MOVES = ("front", "up", "down")
+CHECK_LIMIT_MAX = 8
+
 _ID_RE = re.compile(r"^[0-9a-f]{1,32}$")
+_QUEUE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_TICKET_RE = re.compile(r"^\d{1,20}\.json$")
 _NAME_RE = re.compile(r"^(\d{1,20})-([0-9a-f]{1,32})\.json$")
+# ids and names are matched with fullmatch(): a `$` with match() also accepts a trailing newline.
 # flow3's reply splitter treats a line starting with `#<n>:` as the start of another ticket's answer.
 _FRAME_RE = re.compile(r"^#\d+:")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -115,7 +126,7 @@ def validate(kind: Any, payload: Any) -> None:
         if flow is not None and (not isinstance(flow, str) or not flow or "/" in flow):
             raise ValueError("merge: flow must be a flow directory name")
         head = payload.get("head")
-        if head is not None and (not isinstance(head, str) or not _HEAD_RE.match(head)):
+        if head is not None and (not isinstance(head, str) or not _HEAD_RE.fullmatch(head)):
             raise ValueError("merge: head must be a hex commit sha")
     if kind == "add":
         if not isinstance(payload["title"], str) or not payload["title"]:
@@ -130,6 +141,20 @@ def validate(kind: Any, payload: Any) -> None:
             raise ValueError("add: epic must be a string")
     if kind == "set_priority" and payload["priority"] not in PRIORITIES:
         raise ValueError("set_priority: priority must be one of %s" % ", ".join(PRIORITIES))
+    if kind == "check_move":
+        if not isinstance(payload["key"], str) or not _QUEUE_KEY_RE.fullmatch(payload["key"]):
+            raise ValueError("check_move: key must be a queue key")
+        if not isinstance(payload["ticket"], str) or not _TICKET_RE.fullmatch(payload["ticket"]):
+            raise ValueError("check_move: ticket must be a ticket file name like 0000000012.json")
+        enq = payload["enqueued"]
+        if isinstance(enq, bool) or not isinstance(enq, (int, float)):
+            raise ValueError("check_move: enqueued must be a number")
+        if payload["to"] not in CHECK_MOVES:
+            raise ValueError("check_move: to must be one of %s" % ", ".join(CHECK_MOVES))
+    if kind == "check_limit":
+        value = payload["value"]
+        if not _is_int(value) or not 0 <= value <= CHECK_LIMIT_MAX:
+            raise ValueError("check_limit: value must be an integer from 0 to %d" % CHECK_LIMIT_MAX)
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":
@@ -218,7 +243,7 @@ def _move(src: Path, dest_dir: Path, row: dict[str, Any]) -> None:
 
 
 def _id_from_name(name: str) -> str:
-    m = _NAME_RE.match(name)
+    m = _NAME_RE.fullmatch(name)
     return m.group(2) if m else ""
 
 
@@ -244,7 +269,7 @@ def claim_one(repo: str, now_ns: Optional[int] = None) -> Optional[dict[str, Any
         problem = ""
         if row is None:
             problem = "unreadable command file"
-        elif not isinstance(row.get("id"), str) or not _ID_RE.match(row["id"]) or row["id"] != _id_from_name(src.name):
+        elif not isinstance(row.get("id"), str) or not _ID_RE.fullmatch(row["id"]) or row["id"] != _id_from_name(src.name):
             problem = "command id does not match its file name"
         else:
             try:
@@ -274,7 +299,7 @@ def finish(repo: str, id: str, status: str, detail: Optional[str] = None, receip
 
     ValueError for a bad id, a status that is not a finished status, or an unknown command.
     """
-    if not _ID_RE.match(id):
+    if not _ID_RE.fullmatch(id):
         raise ValueError("invalid command id: %r" % (id,))
     if status not in ("ok", "error", "dry_run", "expired"):
         raise ValueError("invalid finished status: %r" % (status,))
@@ -371,7 +396,7 @@ def _named(repo: str, path: Path, where: str) -> dict[str, Any]:
 
 def status(repo: str, id: str) -> Optional[dict[str, Any]]:
     """The record for command ``id``, or None when it is unknown (or the id is malformed)."""
-    if not isinstance(id, str) or not _ID_RE.match(id):
+    if not isinstance(id, str) or not _ID_RE.fullmatch(id):
         return None
     suffix = "-%s.json" % id
     for where in (DONE, REJECTED, RUNNING, PENDING):

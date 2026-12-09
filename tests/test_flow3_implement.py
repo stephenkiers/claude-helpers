@@ -191,10 +191,10 @@ def mkplan(two: bool = True, edits: Optional[List[Dict[str, str]]] = None) -> Di
 
 
 def mkbox(name: str, plan: Dict[str, Any], files: Optional[Dict[str, str]] = None, per_unit: bool = False,
-          spec_cmd: bool = True) -> Box:
+          spec_cmd: bool = True, protected: Optional[List[str]] = None) -> Box:
     base = {"tests/test_a.py": "def test_one():\n    assert True\n"}
     base.update(files or {})
-    b = Box(name, files=base, protected=["docs/"], plan=plan, per_unit=per_unit, spec_cmd=spec_cmd)
+    b = Box(name, files=base, protected=protected or ["docs/"], plan=plan, per_unit=per_unit, spec_cmd=spec_cmd)
     b.flow.set("protected", list(SPEC))
     b.flow.set_data("spec_tests", {"files": list(SPEC), "commit": None, "skipped": ""})
     return b
@@ -550,6 +550,116 @@ def journal(b: Box) -> str:
     return p.read_text() if p.is_file() else ""
 
 
+# A unit whose only file is protected must stop, not run with an empty allow-list (heal reads an empty
+# allow-list as "any file except protected").
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["docs/principles.md"]
+b = mkbox("i-protonly", pl)
+b.script([w("unit-u1", "src/a.py")])
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("a unit whose only file is protected stops the flow, naming the unit and the file",
+              stop is not None and "u1" in stop.reason and "docs/principles.md" in stop.reason,
+              str(stop and stop.reason))
+h.test_result("no implementer call is made for that unit, so no write call with an empty allow-list",
+              labels(b) == [], str(labels(b)))
+h.test_result("the dropped protected file is journaled for the human",
+              "docs/principles.md" in journal(b) and "by hand" in journal(b), journal(b))
+
+# Stop, then the human makes the change by hand and resumes: the unit is handled and the flow goes on.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["docs/principles.md"]
+b = mkbox("i-protresume", pl)
+b.script([])
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("a protected-only unit stops, and the evidence names the resume remedy and the file",
+              stop is not None and "resume" in str(stop.evidence) and "docs/principles.md" in str(stop.evidence),
+              str(stop and stop.evidence))
+h.test_result("the stop is recorded on the unit before it is raised",
+              [x["unit"] for x in b.flow.data("implement").get("handed_to_human")] == ["u1"],
+              str(b.flow.data("implement")))
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("resume with no commit stops again and does not mark the unit done",
+              stop is not None and b.flow.data("implement").get("done_units") == [], str(stop and stop.reason))
+(b.clone / "docs").mkdir(exist_ok=True)
+(b.clone / "docs" / "principles.md").write_text("by hand\n")
+sh(["git", "add", "-A"], b.clone)
+sh(["git", "commit", "-q", "-m", "hand edit"], b.clone)
+second: Optional[FlowStop] = None
+try:
+    implement._Stage(b.ctx)
+except FlowStop as exc:
+    second = exc
+h.test_result("resume after the committed hand edit does not stop: the unit is done and journaled as handled",
+              second is None and b.flow.data("implement").get("done_units") == ["u1"]
+              and "Unit u1: handled by the human on resume" in journal(b), str(second and second.reason))
+n = len(b.launches())
+res = implement.run(b.ctx)
+h.test_result("the flow continues past the handled unit with no implementer call for it",
+              labels(b) == [] and len(b.launches()) == n, str(labels(b)))
+
+# A unit left with only spec tests (already written) is done, with no stop and no empty-allow-list run.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["tests/test_a.py"]
+b = mkbox("i-speconly", pl)
+raised: Optional[FlowStop] = None
+try:
+    implement._Stage(b.ctx)
+except FlowStop as exc:
+    raised = exc
+h.test_result("a unit whose only file is a written spec test is marked done with no FlowStop",
+              raised is None and b.flow.data("implement").get("done_units") == ["u1"]
+              and "satisfied by the spec tests" in journal(b), str(raised and raised.reason))
+h.test_result("the spec-only unit's spec test is not told to a human to edit by hand",
+              "by hand" not in journal(b), journal(b))
+
+# No unit left to run and red spec tests: they are judged, and with no unit file no fixer is started.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["tests/test_a.py"]
+b = mkbox("i-speconly-red", pl)
+b.spec_results("fail", "fail")
+b.script([{"role": "judge", "label": "judge-u1",
+           "output": {"verdict": "code_wrong", "reason": "f is missing", "edit_weakens": False, "test_edit": ""}}])
+stop = expect_stop(lambda: implement.run(b.ctx), "check")
+h.test_result("red spec tests with no unit left are judged, then stop with no fixer",
+              stop is not None and "f is missing" in stop.reason and labels(b) == ["judge-u1"],
+              "%s %s" % (stop and stop.reason, labels(b)))
+
+# A unit already in done_units is filtered without a journal line or a stop.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = ["docs/principles.md"]
+b = mkbox("i-protdone", pl)
+b.flow.set_data("implement", {"done_units": ["u1"]})
+raised = None
+try:
+    implement._Stage(b.ctx)
+except FlowStop as exc:
+    raised = exc
+h.test_result("a unit already done is not stopped or journaled again for its protected file",
+              raised is None and "docs/principles.md" not in journal(b), str(raised and raised.reason))
+
+# Each dropped (unit, file) pair is journaled once across re-entries.
+pl = mkplan(two=True)
+pl["units"][0]["files"] = ["src/b.py", "docs/principles.md"]
+b = mkbox("i-jdedupe", pl)
+implement._Stage(b.ctx)
+implement._Stage(b.ctx)
+h.test_result("a dropped unit file is journaled once across re-entries",
+              journal(b).count("Unit u2: docs/principles.md is protected") == 1, journal(b))
+
+b = mkbox("i-editjournal", mkplan(two=False, edits=[{"file": "tests/test_a.py", "why": "rename helper"}]))
+implement._Stage(b.ctx)
+h.test_result("an existing-test edit to a written spec test is journaled as already written, not as a hand edit",
+              "already wrote" in journal(b) and "by hand" not in journal(b), journal(b))
+
+# A mixed-case name of the driver config is still always protected: no unit runs with it.
+pl = mkplan(two=False)
+pl["units"][0]["files"] = [".Claude/flow.yaml"]
+b = mkbox("i-casecfg", pl)
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("a unit naming .Claude/flow.yaml stops and no agent is run for it",
+              stop is not None and ".Claude/flow.yaml" in stop.reason and labels(b) == [], str(stop and stop.reason))
+
+
 def tree(b: Box) -> str:
     return sh(["git", "rev-parse", "HEAD^{tree}"], b.clone)
 
@@ -624,7 +734,7 @@ h.test_result("the unit that owns the file is told what was needed",
 
 b = mkbox("i-blocked-shell", mkplan(two=False))
 b.script([w("unit-u1", "src/a.py", output=blocked("shell", "npm run codegen", "The types are generated by a command."))])
-stop = expect_stop(lambda: implement.run(b.ctx), "environment")
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
 h.test_result("a unit that needs a command run stops naming it, quoting the worker, with one launch",
               stop is not None and "npm run codegen" in stop.reason
               and "The types are generated by a command." in stop.reason and labels(b) == ["unit-u1"], str(stop))
@@ -640,8 +750,8 @@ b.results("fail", "fail")
 b.script([w("unit-u1", "src/a.py"),
           {"role": "fixer", "label": "fix-r1",
            "output": blocked("shell", "git merge origin/main", "The branch is behind the base and I have no shell.")}])
-stop = expect_stop(lambda: implement.run(b.ctx), "environment")
-models = [x["model"] for x in b.launches() if x["role"] == "fixer"]
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+models =[x["model"] for x in b.launches() if x["role"] == "fixer"]
 h.test_result("a check fixer that needs a command run stops the stage: no round 2, no judge, no stronger model",
               stop is not None and "git merge origin/main" in stop.reason
               and labels(b) == ["unit-u1", "fix-r1"] and len(models) == 1, "%s %s" % (labels(b), stop))
@@ -649,8 +759,8 @@ h.test_result("the stage is not recorded done on a red check, so no later stage 
               b.flow.data("implement").get("phase") != "done", str(b.flow.data("implement").get("phase")))
 
 # a blocked fixer is a plain stop whatever it names: the spec tests are green, so the red is the code's
-for tag, need, what in (("spec-file", "other_file", "tests/test_a.py"), ("source-file", "other_file", "src/zzz.py"),
-                        ("human", "human", "tests/test_a.py")):
+# (a block on an unprotected spec file is a card instead: see the #716 item 4 tests below)
+for tag, need, what in (("source-file", "other_file", "src/zzz.py"), ("human", "human", "tests/test_a.py")):
     b = mkbox("i-blocked-" + tag, mkplan(two=False))
     b.results("fail", "fail", "pass")
     b.script([w("unit-u1", "src/a.py"), {"role": "fixer", "label": "fix-r1", "output": blocked(need, what, "Cannot.")}])
@@ -960,6 +1070,82 @@ h.test_result("resumed with answers, a turn cap after all files are written retu
               res.kind == "done" and labels(b) == ["unit-u1", "unit-u1-answers"] and b.runs() == 1
               and any("every file present" in str(e.get("action")) for e in b.flow.events() if e.get("kind") == "heal"),
               "%s %s runs=%d" % (res.kind, labels(b), b.runs()))
+
+# -- #716 item 4: a fixer blocked on unprotected spec files becomes a card -------------------------------
+def blocked_fixer_box(name: str, what: str, protected: Optional[List[str]] = None) -> Box:
+    bx = mkbox(name, mkplan(two=False), protected=protected)
+    bx.results("fail", "fail", "pass")
+    bx.script([w("unit-u1", "src/a.py"),
+               {"role": "fixer", "label": "fix-r1", "output": blocked("other_file", what, "The lint error is in a spec test.")}])
+    return bx
+
+
+b = blocked_fixer_box("i-card", "cannot edit tests/test_a.py (E741 on line 3)")
+res = implement.run(b.ctx)
+card = card_of(b) if res.kind == "needs_human" else {}
+h.test_result("a fixer blocked on an unprotected spec file parks on a card, not a stop, offering release / fixed / stop",
+              res.kind == "needs_human" and card.get("id") == "blocked-spec-files" and card.get("recommended") == "release"
+              and [o["id"] for o in card.get("options", [])] == ["release", "fixed", "stop"]
+              and "tests/test_a.py" in str(card), str(card)[:300])
+h.test_result("nothing is released while the card is open", work.released_paths(b.flow) == [])
+b.results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py", "x = 3\n"),
+          {"role": "fixer", "label": "fix-r1", "write_files": {"tests/test_a.py": "def test_one():\n    assert 2 == 2\n"},
+           "output": DONE}])
+questions.apply_reply(b.ctx, "blocked-spec-files: release")
+res = implement.run(b.ctx)
+h.test_result("answering release lets the blocked worker edit the spec file for that attempt, then the stage finishes",
+              res.kind == "done" and b.read("tests/test_a.py") == "def test_one():\n    assert 2 == 2\n", "%s %s" % (res.kind, labels(b)))
+h.test_result("the release ends with the attempt", work.released_paths(b.flow) == [] and not work.resume_release_active(b.flow),
+              str(b.flow.data("fix_progress")))
+
+b = blocked_fixer_box("i-card-stop", "cannot edit tests/test_a.py")
+implement.run(b.ctx)
+questions.apply_reply(b.ctx, "blocked-spec-files: stop")
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+rec = work.blocked_record(b.ctx, stop) if stop is not None else {}
+h.test_result("answering stop raises the stop the card replaced, with its structured block intact",
+              stop is not None and rec.get("needs") == "other_file" and rec.get("files") == ["tests/test_a.py"]
+              and rec.get("role") == "fixer" and work.released_paths(b.flow) == [], str(stop))
+
+b = blocked_fixer_box("i-card-fixed-same", "cannot edit tests/test_a.py")
+implement.run(b.ctx)
+questions.apply_reply(b.ctx, "blocked-spec-files: fixed")
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("answering fixed with nothing changed in the worktree is a stop, never a loop",
+              stop is not None and "nothing changed" in stop.reason, str(stop))
+
+b = blocked_fixer_box("i-card-fixed", "cannot edit tests/test_a.py")
+implement.run(b.ctx)
+(b.clone / "tests" / "test_a.py").write_text("def test_one():\n    assert 5 == 5\n")
+# the hand fix is committed first (`resume --commit`): a worker is never launched over uncommitted files
+sh(["git", "commit", "-q", "-am", "hand fix"], b.clone)
+b.script([w("unit-u1", "src/a.py", "x = 3\n")])
+questions.apply_reply(b.ctx, "blocked-spec-files: fixed")
+res = implement.run(b.ctx)
+h.test_result("answering fixed after editing the file continues the stage, with nothing released",
+              res.kind == "done" and work.released_paths(b.flow) == [], "%s %s" % (res.kind, labels(b)))
+
+b = blocked_fixer_box("i-card-release-blocks-again", "cannot edit tests/test_a.py")
+implement.run(b.ctx)
+b.results("fail", "fail", "pass")
+b.script([w("unit-u1", "src/a.py", "x = 3\n"),
+          {"role": "fixer", "label": "fix-r1", "output": blocked("other_file", "cannot edit tests/test_a.py", "Still stuck.")}])
+questions.apply_reply(b.ctx, "blocked-spec-files: release")
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("a card release that blocks again is a stop that remembers the release (so --release on the unchanged tree is refused)",
+              stop is not None and (b.flow.data("card_release") or {}).get("files") == ["tests/test_a.py"], "%s %s" % (stop, b.flow.data("card_release")))
+
+# never a card for a protected path, a source file, or a mix
+for tag, what, prot in (("cfg-protected", "cannot edit tests/test_a.py", ["docs/", "tests/test_a.py"]),
+                        ("glob-protected", "cannot edit tests/test_a.py", ["docs/", "tests/*"]),
+                        ("mixed-with-source", "cannot edit tests/test_a.py and src/zzz.py", None),
+                        ("mixed-with-protected", "cannot edit tests/test_a.py and docs/x.md", None),
+                        ("named-only-by-check", "cannot finish", None)):
+    b = blocked_fixer_box("i-card-no-" + tag, what, protected=prot)
+    stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+    h.test_result("a %s block stays a plain stop: no card is opened" % tag,
+                  stop is not None and questions.open_batch(b.flow) is None, str(stop))
 
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS

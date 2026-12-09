@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """
 The Flow v3 fleet: parsing, the --max cap, parking, ordering, blocking (fake stages, no model calls).
-
-SERIAL ONLY: the supervisor launches real `python3 -m scripts.flow3` child processes and polls, so this
-file needs real wall-clock time (about 30 seconds) and is timing-sensitive under heavy parallel load.
 """
 import contextlib
 import io
@@ -30,7 +27,7 @@ os.environ["FLOW3_FLEET_POLL"] = "0.2"
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, fleet, repoconfig  # noqa: E402
+from scripts.flow3 import cli, fleet, inbox, repoconfig  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from tests import flow3_fake_stages  # noqa: E402
@@ -96,7 +93,7 @@ class Done(Exception):
     """Raised from the supervisor's sleep hook when the scenario has what it wanted."""
 
 
-def run_fleet(fleet_id, until, on_tick=None, limit=90.0):
+def run_fleet(fleet_id, until, on_tick=None, limit=240.0):
     """Supervise in this process (children are real subprocesses) until `until()` is true."""
     t0 = time.time()
 
@@ -183,14 +180,63 @@ proj = make_repo("proj")
 REPO = repoconfig.repo_name(proj)
 os.environ["FLOW3_STAGES"] = REAL_STAGE_ENV
 call(["doctor", "--repo-root", str(proj)])
-plan({str(i): {"plan": {"mode": "done", "secs": 1.5}} for i in (1, 2, 3)})
+# Tickets 1 and 2 hold at their plan stage until RELEASE exists, so both slots stay busy on purpose.
+RELEASE = TMP / "release-cap"
+plan({"1": {"plan": {"hold": str(RELEASE)}},
+      "2": {"plan": {"hold": str(RELEASE)}},
+      "3": {}})
 fid, _ = new_fleet(proj, "1,2,3", 2)
-rc = run_fleet(fid, lambda: all(status(REPO, i) == "merge_gate" for i in (1, 2, 3)))
+
+
+def log_rows():
+    """Every fake-stage log line as (issue, stage, what, time), in the order they were written."""
+    if not LOG.exists():
+        return []
+    rows = []
+    for line in LOG.read_text().splitlines():
+        t, issue, stage, what = line.split()
+        rows.append((int(issue), stage, what, float(t)))
+    return rows
+
+
+def log_index(pred):
+    return [k for k, row in enumerate(log_rows()) if pred(row)]
+
+
+def stage_started(issue, stage):
+    return bool(log_index(lambda r: r[0] == issue and r[1] == stage and r[2] == "start"))
+
+
+def in_fleet_doc(doc, issue):
+    key = str(issue)
+    return key in (doc.get("launched") or []) or key in (doc.get("attempts") or {})
+
+
+cap = {"counted": 0, "cap_broken": False, "released": False}
+
+
+def tick_cap():
+    # Once tickets 1 and 2 have both started plan, each further pass must show no ticket 3 launch or attempt.
+    if cap["released"] or not (stage_started(1, "plan") and stage_started(2, "plan")):
+        return
+    if in_fleet_doc(fleet.load_fleet(fid), 3):
+        cap["cap_broken"] = True
+    cap["counted"] += 1
+    if cap["counted"] >= 3:
+        RELEASE.touch()
+        cap["released"] = True
+
+
+rc = run_fleet(fid, lambda: all(status(REPO, i) == "merge_gate" for i in (1, 2, 3)), on_tick=tick_cap)
 per = spans()
 h.test_result("all three tickets reach the merge gate", all(status(REPO, i) == "merge_gate" for i in (1, 2, 3)),
               tail_logs())
+h.test_result("the cap held: 3 was never launched or attempted while 1 and 2 held plan",
+              not cap["cap_broken"] and cap["counted"] >= 3, str(cap))
 h.test_result("never more than --max run at once, and two do run together", max_overlap(per) == 2, str(per))
-h.test_result("the third waited for a slot", min(s for s, _ in per[3]) >= min(e for _, e in per[1] + per[2]) - 0.05)
+h.test_result("ticket 3 started no earlier than the earliest last-stage end of 1 or 2",
+              3 in per and min(s for s, _ in per[3]) >= min(max(e for _, e in per[1]), max(e for _, e in per[2])),
+              str(per))
 text = fleet.status_text(fleet.load_fleet(fid))
 h.test_result("fleet status shows each ticket's state and flow", "#1" in text and "merge_gate" in text, text)
 rc, out, err = call(["fleet", "status", fid])
@@ -221,24 +267,31 @@ call(["doctor", "--repo-root", str(proj3)])
 LOG.unlink()
 plan({})
 fid, _ = new_fleet(proj3, "1>2", 3)
-seen = {"waited": False, "merged": False}
+seen = {"passes": 0, "waited": True, "merged": False, "merge_rc": None}
 
 
 def tick3():
-    if status(REPO3, 1) == "merge_gate" and not seen["merged"]:
-        seen["waited"] = FlowDir.find(REPO3, 2) is None  # 1 is at the gate, not done: 2 must not exist yet
-        time.sleep(0.6)
-        seen["waited"] = seen["waited"] and FlowDir.find(REPO3, 2) is None
+    # Count supervisor passes while A sits at the merge gate; B must be absent during every one of them.
+    if seen["merged"] or status(REPO3, 1) != "merge_gate":
+        return
+    doc = fleet.load_fleet(fid)
+    if FlowDir.find(REPO3, 2) is not None or in_fleet_doc(doc, 2):
+        seen["waited"] = False
+    seen["passes"] += 1
+    if seen["passes"] >= 3 and not inbox.is_running(FlowDir.find(REPO3, 1)):
         seen["merged"] = True
-        call(["merge", "1", "--repo", REPO3, "--merge", "--wait"])
+        seen["merge_rc"] = call(["merge", "1", "--repo", REPO3, "--merge", "--wait"])[0]
 
 
 run_fleet(fid, lambda: status(REPO3, 2) == "merge_gate", on_tick=tick3)
-per = spans()
-h.test_result("B did not start while A sat at the merge gate", seen["waited"], str(seen))
+h.test_result("B did not start while A sat at the merge gate", seen["waited"] and seen["passes"] >= 3,
+              str(seen))
+h.test_result("the merge of #1 returns rc 0", seen["merge_rc"] == 0, str(seen))
+a_ends = log_index(lambda r: r[0] == 1 and r[2] == "end")
+b_starts = log_index(lambda r: r[0] == 2 and r[2] == "start")
 h.test_result("B started only after A was merged and done",
               status(REPO3, 1) == "done" and status(REPO3, 2) == "merge_gate"
-              and min(s for s, _ in per[2]) >= max(e for _, e in per[1]) - 0.05, tail_logs())
+              and bool(a_ends) and bool(b_starts) and max(a_ends) < min(b_starts), tail_logs())
 
 # ---- a stopped prerequisite blocks its dependants; the supervisor exits on its own -------------------
 proj4 = make_repo("proj4")

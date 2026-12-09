@@ -348,4 +348,44 @@ if __name__ == "__main__":
         fixture.cleanup()
 
     print()
+    print("[Section: uppercase sha handling]")
+
+    import tempfile
+    from workflow import merge_line
+
+    upper_sha = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+    lower_sha = upper_sha.lower()
+    with tempfile.TemporaryDirectory() as tmp:
+        state_dir = Path(tmp) / "merge-queue"
+        merge_line.record_base_verified(state_dir, upper_sha, {"base": upper_sha})
+        marker = state_dir / "base-verified" / lower_sha
+        h.test_result(
+            "record_base_verified with uppercase sha writes the lowercase marker file",
+            marker.is_file(),
+            f"files: {sorted(p.name for p in (state_dir / 'base-verified').iterdir())}"
+        )
+        h.test_result(
+            "record_base_verified uppercase sha writes no uppercase marker file",
+            # Compare directory entry names: macOS file systems are usually case-insensitive,
+            # so a path check for the uppercase name would find the lowercase file.
+            sorted(p.name for p in (state_dir / "base-verified").iterdir()) == [lower_sha]
+        )
+
+    with mock.patch("workflow.mutations.check_mutation_allowed", return_value=(True, None)), \
+            mock.patch("workflow.git.run_gh_command") as mock_run:
+        mock_run.return_value = ""
+        ok, unknown = git_module.pr_merge_squash(7, match_head_commit=upper_sha)
+        called_args, _ = mock_run.call_args
+        h.test_result(
+            "pr_merge_squash accepts an uppercase match_head_commit",
+            ok is True and unknown is None,
+            f"got ok={ok} unknown={unknown.reason if unknown else None!r}"
+        )
+        h.test_result(
+            "pr_merge_squash passes the lowercased sha to gh",
+            called_args[0] == ["pr", "merge", "--squash", "--match-head-commit", lower_sha, "7"],
+            f"got {called_args[0]}"
+        )
+
+    print()
     h.summarize_and_exit()
