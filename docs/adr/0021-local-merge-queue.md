@@ -623,7 +623,7 @@ install dependencies in the gate, and it adds `gate_setup`, a config key that ru
 - **Where and how.** Each command runs in the PR worktree, inside one check-queue slot (`gate_slot`, label
   `merge-gate`, priority gate). The slot is held for the setup commands and for the gate steps together, so the
   check queue is taken once per gate, not once per command.
-- **Timeout.** Each setup command uses `mutation_timeout_secs`, the same Phase 7 timeout as the gate steps.
+- **Timeout.** Each setup command uses `mutation_timeout_secs`. Gate steps use `effective_gate_timeout` instead: the step's `timeout_secs`, else `checkTimeoutSecs` for a step equal to the resolved check, else `mutation_timeout_secs`.
 - **Failure.** A failing setup command kicks the PR back: `failing_step='setup-<i>'`, log at
   `<state_dir>/logs/<pr>-setup-<i>.log`, reason `Setup setup-<i> failed`. One exception: when no main worktree
   resolved (so `MERGE_QUEUE_MAIN_WORKTREE` was removed), a failing setup command returns a retryable
@@ -683,7 +683,7 @@ already exist when the check record is written and the queue decides.
   `resolve_check_detail`.
 - `merge_queue status` prints `Gate reuse check resolved from: worktree <path>; main worktree <path>` (informational),
   then `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <reason>: <detail>` line per problem.
-  `init` and `doctor` carry the same detail-only shape.
+  `init` and `doctor` show the detail only, without the reason, while `status` prints `<reason>: <detail>` (the recorded interface).
 - A miss writes `merge-queue: PR #<pr>: gate reuse miss (<reason>): <detail>; running gate` to stderr.
 - Because a reuse hit requires a deps stamp covering a JavaScript lockfile, `init`, `status` and `doctor` warn when a
   repo installs outside `deps.py`, because reuse can never hit there. The doctor warning is a note (`flow3 doctor`);

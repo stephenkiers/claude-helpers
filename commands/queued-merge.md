@@ -434,16 +434,18 @@ After: the install moves out of the gate into `gate_setup`, which runs only on a
 }
 ```
 
+A reuse hit also needs a passing full-mode check record for the shipped tree. `/shipit` writes only minimum-mode records when the repo declares `check_minimum`, so in such a repo the gate still runs in full until a full-mode record exists (#773, which decides which caller writes that record). The `Gate reuse config` status line judges the config only; it does not check whether such a record exists.
+
 The queue sets two variables for `gate_setup` only:
 
 - `CLAUDE_HELPERS_DIR`: the directory that contains `scripts/workflow`, so the `deps ensure` call works from any repo's PR worktree and from the scratch checkout.
+- `MERGE_QUEUE_MAIN_WORKTREE`: the main worktree. In scratch, if the main worktree cannot be resolved, the base verification returns `INFRA_ERROR`. In the PR's own gate, the variable is removed when the main worktree cannot be resolved, and a `gate_setup` failure is then a retryable internal error (`Setup setup-<i> failed with no main worktree resolved; retry later`), not a kickback.
 
 The shipped `deps ensure` string runs from `$CLAUDE_HELPERS_DIR` (`cd "$CLAUDE_HELPERS_DIR" && ...`) and passes the PR worktree as `--worktree "$OLDPWD"`, which is the directory the gate step started in. This keeps a target repo's own `scripts/` package from shadowing the installed one. Copy the string exactly as shown above.
-- `MERGE_QUEUE_MAIN_WORKTREE`: the main worktree. In scratch, if the main worktree cannot be resolved, the base verification returns `INFRA_ERROR`. In the PR's own gate, the variable is removed when the main worktree cannot be resolved, and a `gate_setup` failure is then a retryable internal error (`Setup setup-<i> failed with no main worktree resolved; retry later`), not a kickback.
 
 Do not pass `--base` to `deps ensure`. The manifest gate would exit 4 on any PR that changes `package.json` and kick it back.
 
-`deps ensure` exits 5 (skipped) in a repo with no JavaScript lockfile and no `commands.install`.
+`deps ensure` exits 5 (skipped) in a repo with no JavaScript lockfile and no `commands.install`. In `gate_setup` that non-zero exit is a failure: it kicks the PR back in Phase 7 and fails scratch base verification. Do not put `deps ensure` in `gate_setup` in such a repo.
 
 In base verification (the scratch checkout), a `gate_setup` command that times out or cannot be run is a retryable infrastructure error: the base is not marked failed, and the message names `base-verify-gate-setup-<i>.log`. A command that exits non-zero marks the base failed, so later PRs are kicked back until `merge-queue reverify` passes.
 
