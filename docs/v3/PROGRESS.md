@@ -716,8 +716,11 @@ If this session restarts: read this file first, then continue from the first uni
     round. Decision 61's `MAX_REBUTTAL_CALLS` does not apply here; a call cap for review is #724. (g) Views that
     stay with the card are `hold`, `moved`, `absent`, or a withdrawal. `questions.reattach_stance_views` keeps those
     on a panel card, with `origin` and `needs_human` carried over. (h) The driver builds the card's reasoning:
-    `review._panel_reason` cites each expert's argument and criticisms, and a withdrawn expert's argument if no
-    live view remains. The card needs a non-empty outcome, `why_this`, `relied_on`, and `would_change_if`, and
+    `review._panel_reason` relies on one backing view (a hold or moved view favouring the recommendation, else any
+    live view favouring it). If none backs it, the reasoning gives triage's reason and cites one opposing view's
+    criticism of the option it criticised, or that view's argument. The strongest opposing view goes to `dissent`.
+    If every expert who gave a view withdrew, it cites a withdrawn expert's argument with option ''. The other
+    experts appear in the card's expert list. The card needs a non-empty outcome, `why_this`, `relied_on`, and `would_change_if`, and
     `dissent` and `open_point` when `hold`/`moved` views favour two or more options. The journal and report
     ("Round N: rebuttal") record the counts, moves and withdrawals.
 
