@@ -650,6 +650,18 @@ install dependencies in the gate, and it adds `gate_setup`, a config key that ru
 
 The gate steps do not receive these variables.
 
+**Recorded interface (agreed, r1-19).** The shipped `GATE_SETUP_DEPS_ENSURE` string is:
+
+```
+cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli deps ensure --worktree "$OLDPWD" --main-worktree "$MERGE_QUEUE_MAIN_WORKTREE"
+```
+
+It runs from `$CLAUDE_HELPERS_DIR` so a target repo's own `scripts/` package cannot shadow the installed one, and it
+passes the PR worktree as `--worktree "$OLDPWD"`, the directory the `gate_setup` command started in. It replaces the
+earlier `--worktree .` form. `-P` (Python 3.11+) and `-I` (drops `PYTHONPATH`) were rejected as alternatives. The
+status line shape `Gate reuse config warning: <reason>: <detail>` and the informational `Gate reuse check resolved
+from:` line are likewise the agreed interface (see Reuse diagnosis below).
+
 ### Deps guard (why)
 
 The Decision 3 note says a reuse hit "proves the same gate". That holds only if dependencies were installed for this
