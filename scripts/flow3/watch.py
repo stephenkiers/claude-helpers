@@ -37,12 +37,15 @@ WAIT_GRACE_SECS = 30.0
 WAIT_POLL_SECS = 5.0  # seconds between polls while waiting
 
 # Written by the detach launcher (`{"pid", "ts"}`) so verdict can see a driver that is starting but has not
-# yet taken the run lock. verdict deletes it once the lock is seen.
+# yet taken the run lock. Each launch overwrites it; verdict never deletes it, and it is trusted only while
+# its ts is recent (see LAUNCH_GRACE_SECS).
 LAUNCH_FILE = ".launch.json"
 # The time a detached driver may take to grab .run.lock. The launch file is trusted only this long after its
-# ts, which bounds how long a reused pid can mask a dead driver. There is a short gap after spawn, before
-# mark_launched writes the file, in which neither the lock nor the file is visible; wait_flow's grace covers it.
-LAUNCH_GRACE_SECS = 60.0
+# ts. This is a trade-off. A longer window tolerates a slow cold start (slow imports, installs, a busy machine),
+# which would otherwise read as 'died' and invite a double launch. A shorter window bounds how long a reused
+# pid can hide a dead driver. There is a short gap after spawn, before mark_launched writes the file, in which
+# neither the lock nor the file is visible; wait_flow's grace covers it.
+LAUNCH_GRACE_SECS = 300.0
 
 
 def _now_iso() -> str:
@@ -70,16 +73,16 @@ def _say(line: str) -> None:
 def _load_for_write(path: Path) -> Dict[str, Any]:
     """
     The map to add to. A read error (OSError) is raised, so touch drops this update and leaves the file in
-    place. Only a file that reads but is not a JSON object is moved aside, under a timestamped name so an
-    earlier .corrupt file is never overwritten.
+    place. A file that is not a JSON object is corrupt, and so is one whose bytes are not valid UTF-8; both
+    are moved aside, under a timestamped name so an earlier .corrupt file is never overwritten.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        data = path.read_bytes()
     except FileNotFoundError:
         return {}
     try:
-        doc = json.loads(text)
-    except ValueError:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         doc = None
     if isinstance(doc, dict):
         return doc
@@ -179,14 +182,6 @@ def _launch_pending(flow: FlowDir) -> bool:
     return _pid_alive(pid)
 
 
-def _clear_launch(flow: FlowDir) -> None:
-    """Best-effort: delete the launch marker once the driver holds the run lock. Never raises."""
-    try:
-        (flow.path / LAUNCH_FILE).unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
 def mark_launched(flow: FlowDir, pid: int) -> None:
     """
     Record a just-launched detached driver as {pid, ts} in LAUNCH_FILE. Never raises.
@@ -204,13 +199,11 @@ def mark_launched(flow: FlowDir, pid: int) -> None:
 def verdict(flow: FlowDir) -> str:
     """'' while a live process holds the run lock; else what the flow needs: stopped, waiting, merge-gate, done or died."""
     if inbox.is_running(flow):
-        _clear_launch(flow)
         return ""
     if _launch_pending(flow):
         return ""
     status = flow.flow_state().status
     if inbox.is_running(flow):  # the driver may have taken the lock while the status was being read
-        _clear_launch(flow)
         return ""
     if status == "stopped":
         return "stopped"

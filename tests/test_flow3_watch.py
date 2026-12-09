@@ -125,22 +125,22 @@ flow_home()
 watch_file().write_text(json.dumps({"%s/keep" % REPO: {"ts": "2026-01-01T00:00:00+00:00", "issue": 9,
                                                         "kind": "call", "stage": "plan", "status": "running",
                                                         "pid": 1}}))
-real_read_text = Path.read_text
+real_read_bytes = Path.read_bytes
 
 
-def read_text_eio(self, *args, **kwargs):
+def read_bytes_eio(self, *args, **kwargs):
     if self.name == "watch.json":
         raise OSError(5, "simulated read error")
-    return real_read_text(self, *args, **kwargs)
+    return real_read_bytes(self, *args, **kwargs)
 
 
 err = io.StringIO()
-Path.read_text = read_text_eio
+Path.read_bytes = read_bytes_eio
 try:
     with contextlib.redirect_stderr(err):
         watch.touch(REPO, "io", 6, "call", "plan", "running")
 finally:
-    Path.read_text = real_read_text
+    Path.read_bytes = real_read_bytes
 h.test_result("a read error on watch.json does not move it aside and keeps its entries",
               not list(watch_file().parent.glob("watch.json.corrupt.*"))
               and "%s/keep" % REPO in json.loads(watch_file().read_text()), str(list(watch_file().parent.iterdir())))
@@ -158,6 +158,24 @@ with contextlib.redirect_stderr(io.StringIO()):
 kept_asides = sorted(p.read_text() for p in watch_file().parent.glob("watch.json.corrupt.*"))
 h.test_result("a second corrupt watch.json never overwrites the first aside",
               kept_asides == ["{ first", "{ second"], str(kept_asides))
+
+# ---- T6b: a watch.json whose bytes are not valid UTF-8 is corrupt: moved aside, and the new entry written ----
+os.environ["FLOW3_HOME"] = str(TMP / "badbytes")
+flow_home()
+watch_file().write_bytes(b"\xff\xfe")
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    watch.touch(REPO, "bytes", 10, "call", "plan", "running")
+bad_asides = sorted(watch_file().parent.glob("watch.json.corrupt.*"))
+h.test_result("a non-UTF-8 watch.json is moved aside with its original bytes",
+              len(bad_asides) == 1 and bad_asides[0].read_bytes() == b"\xff\xfe", str(bad_asides))
+h.test_result("a non-UTF-8 watch.json is replaced, so the new entry is written and later touches work",
+              "corrupt" in err.getvalue() and watch.read_entry(REPO, "bytes") is not None, err.getvalue())
+with contextlib.redirect_stderr(io.StringIO()):
+    watch.touch(REPO, "bytes2", 11, "call", "plan", "running")
+h.test_result("a touch after recovery from non-UTF-8 bytes keeps the new entries",
+              watch.read_entry(REPO, "bytes") is not None and watch.read_entry(REPO, "bytes2") is not None,
+              str(watch_file().read_text()))
 
 # ---- T7: pid liveness: EPERM means alive; ESRCH means gone; a JSON true launch pid is never trusted ------
 real_kill = os.kill
@@ -202,7 +220,7 @@ h.test_result("a JSON true launch pid is rejected (true would read as pid 1)",
               watch._launch_pending(truepid) is False and watch.verdict(truepid) == "died",
               repr(watch._launch_pending(truepid)))
 
-# ---- T8: the launch file is trusted only for LAUNCH_GRACE_SECS; the lock clears it ----------------------
+# ---- T8: the launch file is trusted only for LAUNCH_GRACE_SECS; holding the lock never deletes it ---------
 stale = FlowDir.create(REPO, 53, "Stale", TMP)
 stale.set_flow_state(FlowState(stage="plan", status="running"))
 atomic_write_text(stale.path / watch.LAUNCH_FILE,
@@ -216,8 +234,8 @@ locked_launch = locked.path / watch.LAUNCH_FILE
 atomic_write_text(locked_launch, json.dumps({"pid": os.getpid(), "ts": time.time()}))
 with nonblocking_flock(locked.path / ".run.lock"):
     locked_verdict = watch.verdict(locked)
-h.test_result("a driver holding the run lock gives '' and the launch file is removed",
-              locked_verdict == "" and not locked_launch.exists(), repr(locked_verdict))
+h.test_result("a driver holding the run lock gives '' and the launch file is left in place",
+              locked_verdict == "" and locked_launch.exists(), repr(locked_verdict))
 
 # ---- T9: a failed launch write prints one stderr line and falls back to the lock-only check -----------
 fallback = FlowDir.create(REPO, 55, "Fallback", TMP)
