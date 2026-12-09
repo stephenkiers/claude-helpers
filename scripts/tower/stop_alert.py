@@ -23,18 +23,38 @@ def macos_notify(title: str, body: str) -> None:
         pass  # an alert that cannot be shown must never take the Tower down
 
 
+GRACE_POLLS = 3  # a stop absent this many polls in a row has cleared
+
+
 class StopAlerter:
     def __init__(self, notify: Notify = macos_notify) -> None:
         self._notify = notify
-        self._seen: set[tuple[Any, ...]] = set()
+        # key -> consecutive polls it has been absent (0 while it is present)
+        self._seen: dict[tuple[Any, ...], int] = {}
         self._primed = False
 
-    def poll(self, entries: Iterable[dict[str, Any]]) -> int:
-        """Announce unseen stops; return how many stops were announced."""
+    def poll(self, entries: Iterable[dict[str, Any]], repo_errors: Iterable[str] = ()) -> int:
+        """Announce unseen stops; return how many stops were announced.
+
+        A stop missing from this poll is only forgotten once it has been absent for GRACE_POLLS
+        polls in a row, and never while its repo is listed in ``repo_errors`` (its read failed, so
+        its absence says nothing). A transient read failure therefore does not re-announce a stop.
+        """
+        held = set(repo_errors)
         stops = [e for e in entries if e.get("kind") == "stop"]
         keys = {(e.get("repo"), e.get("issue"), e.get("flow"), e.get("since")): e for e in stops}
         fresh = [e for k, e in keys.items() if k not in self._seen]
-        self._seen = set(keys)  # a stop that cleared is forgotten, so a repeat is announced again
+        remembered: dict[tuple[Any, ...], int] = {}
+        for k, missed in self._seen.items():
+            if k in keys:
+                continue
+            if k[0] in held:
+                remembered[k] = missed
+            elif missed + 1 < GRACE_POLLS:
+                remembered[k] = missed + 1
+        for k in keys:
+            remembered[k] = 0
+        self._seen = remembered
         if not fresh:
             self._primed = True
             return 0
