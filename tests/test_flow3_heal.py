@@ -687,13 +687,19 @@ except FlowStop as exc:
 k1s = caught[0] if caught else None
 h.test_result("blocked: one fixer launch, no retry on a stronger model, no second round",
               len(k1.launches()) == 1 and k1.runs() == 2, "%d launches" % len(k1.launches()))
-h.test_result("blocked: the stop is `environment`, names the need and quotes the fixer",
-              isinstance(k1s, heal.Blocked) and k1s.cls == "environment" and "a shell command" in k1s.reason
+h.test_result("blocked: the stop is `implement`, names the plan as the cause and re-planning as the fix",
+              isinstance(k1s, heal.Blocked) and k1s.cls == "implement" and "re-plan" in k1s.reason
+              and "environment" not in k1s.reason
               and "git merge origin/main" in k1s.reason
               and "The branch is behind the base and I have no shell." in k1s.reason, str(k1s))
 h.test_result("blocked: recorded as a heal event and in the journal, not as a shortfall",
               len(k1.heals("blocked")) == 1 and k1.heals("blocked")[0]["needs"] == "shell"
               and not k1.heals("unit-shortfall") and "not retried on a stronger model" in journal_of(k1))
+shell_row = heal.BLOCKED_NEEDS["shell"]
+h.test_result("blocked: the shell need maps to an implement stop via a three-element tuple with a fix sentence",
+              len(shell_row) == 3 and shell_row[0] == "implement" and "re-plan" in shell_row[2]
+              and heal.BLOCKED_NEEDS["environment"][0] == "environment" and heal.BLOCKED_NEEDS["human"][0] == "human",
+              str(shell_row))
 
 k2 = Box("blocked2", install=True)
 k2.results("fail", "fail", "pass")

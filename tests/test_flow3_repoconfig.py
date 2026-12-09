@@ -111,6 +111,9 @@ h.test_result("wrong type: commit_hooks", raises("check: {full: x}\ncommit_hooks
 h.test_result("wrong type: format", raises("check: {full: x}\nformat: [a]\n", "format"))
 h.test_result("wrong type: check.base", raises("check: {full: x, base: sometimes}\n", "check.base"))
 h.test_result("wrong type: timeout bool", raises("check: {full: x, timeout_secs: true}\n", "check.timeout_secs"))
+h.test_result("budget.hard_usd .nan is rejected", raises("check: {full: x}\nbudget: {hard_usd: .nan}\n", "budget.hard_usd"))
+h.test_result("budget.soft_usd .nan is rejected", raises("check: {full: x}\nbudget: {soft_usd: .nan}\n", "budget.soft_usd"))
+h.test_result("budget.hard_usd .inf is rejected", raises("check: {full: x}\nbudget: {hard_usd: .inf}\n", "budget.hard_usd"))
 
 # check.per_unit and check.confirm_red (#571)
 h.test_result("check.per_unit defaults off and check.confirm_red defaults on",
@@ -834,16 +837,21 @@ h.test_result("questions.consensus: apply with panel_stances: false raises Confi
 h.test_result("questions.consensus with invalid value raises ConfigError",
               raises("check: {full: x}\nquestions:\n  consensus: invalid\n", "consensus"))
 h.test_result("the template contains a commented consensus: show line",
-              "consensus: show" in repoconfig.render({"check": {"full": "x"}}) and "# show (default)" in repoconfig.render({"check": {"full": "x"}}))
+              "consensus: show" in repoconfig.render({"check": {"full": "x"}}) and "# consensus: show (default)" in repoconfig.render({"check": {"full": "x"}}))
 # consensus doctor note
 green_consensus = limit_repo("green_consensus")
-(green_consensus / ".claude" / "flow.yaml").write_text('provider: local\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n  consensus: apply\n')
+CONSENSUS_APPLY = 'provider: local\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n  consensus: apply\n'
+(green_consensus / ".claude" / "flow.yaml").write_text(CONSENSUS_APPLY)
 sh(["git", "add", "-A"], green_consensus)
 sh(["git", "commit", "-q", "-m", "consensus"], green_consensus)
 sh(["git", "push", "-q", "origin", "main"], green_consensus)
+# consensus: apply is trust-widening, so it is only honoured from the outside file
+repoconfig.external_config_file(green_consensus).parent.mkdir(parents=True, exist_ok=True)
+repoconfig.external_config_file(green_consensus).write_text(CONSENSUS_APPLY)
 rep = repoconfig.doctor(green_consensus)
-h.test_result("doctor notes consensus: apply and names the config file path",
-              rep.ok and any("consensus" in x and "apply" in x and ".claude/flow.yaml" in x for x in rep.lines),
+h.test_result("doctor notes consensus: apply and names the outside config file path",
+              rep.ok and any("consensus" in x and "apply" in x and str(repoconfig.external_config_file(green_consensus)) in x
+                             for x in rep.lines),
               "\n".join(rep.lines))
 green_no_consensus = limit_repo("green_plain")
 rep_no = repoconfig.doctor(green_no_consensus)

@@ -166,6 +166,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="let the implement fixer edit the spec files it is blocked on, for one attempt")
     p.add_argument("--path", dest="paths", action="append", default=[], metavar="P",
                    help="with --release: a spec file to release (repeatable; default: the blocked files)")
+    p.add_argument("--commit", action="store_true",
+                   help="commit the uncommitted changes in the worktree, then resume. At the merge stage this "
+                        "re-ships the commit, and the merge gate asks again")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
@@ -253,6 +256,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--notes", default="")
     p.add_argument("--release", action="store_true")
     p.add_argument("--path", dest="paths", action="append", default=[])
+    p.add_argument("--commit", action="store_true")
     return parser
 
 
@@ -326,6 +330,8 @@ def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engin
                 extra += ["--decision", event.decision, "--notes", event.notes]
             if event.kind == "resume" and event.release:
                 extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
+            if event.kind == "resume" and event.commit:
+                extra += ["--commit"]
             return _detach(flow, extra)
         return _run(flow, event, stages, build_ctx)
 
@@ -396,6 +402,14 @@ def cmd_init(args: Any) -> int:
         print("NOTE: %s exists and wins over the file just written." % repoconfig.config_file(root))
     elif not in_repo and (root / repoconfig.CONFIG_RELPATH).is_file():
         print("NOTE: this file now wins over the repo's own %s." % repoconfig.CONFIG_RELPATH)
+    if in_repo and not missing:
+        ignored = repoconfig.clamp_in_repo(repoconfig.parse(text)).ignored
+        if ignored:
+            print("NOTE: %s sets %s, which an in-repo flow.yaml cannot widen; they are ignored. To use them, copy "
+                  "it to %s, then delete every key you do not want to grant: everything in the outside file takes "
+                  "effect, including the ignored keys listed here and the command keys. `init` writes a fresh file "
+                  "from detection that cannot set questions.consensus or comments.trust_org_members."
+                  % (target, ", ".join(key for key, _ in ignored), repoconfig.external_config_file(root)))
     print("Detected: %s" % detected)
     if missing:
         print("NOTE: no check command was found or given, so `check.full` is a comment. Set it "
@@ -410,8 +424,23 @@ def cmd_doctor(args: Any) -> int:
     report = repoconfig.doctor(_root(args), run_checks=bool(getattr(args, "checks", False)))
     for line in report.lines:
         print(line)
-    print("Doctor %s." % ("passed: `%s run <issue>` is allowed" % DRIVER if report.ok else "FAILED"))
+    ignored = sum(1 for line in report.lines if line.startswith("WARN ignored "))
+    if report.ok and ignored:
+        print("Doctor passed with %d trust-widening key(s) ignored from the in-repo config (see WARN above): `%s run "
+              "<issue>` is allowed" % (ignored, DRIVER))
+    else:
+        print("Doctor %s." % ("passed: `%s run <issue>` is allowed" % DRIVER if report.ok else "FAILED"))
     return 0 if report.ok else 1
+
+
+def _warn_ignored_config(root: Path) -> None:
+    """Print a line for each in-repo key that was ignored. This is advisory only: an unreadable config prints nothing."""
+    try:
+        cfg = repoconfig.load(root)
+    except repoconfig.ConfigError:
+        return
+    for line in repoconfig.ignored_lines(cfg, root):
+        print(line, file=sys.stderr)
 
 
 def cmd_tests_command(args: Any) -> int:
@@ -657,6 +686,7 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
     root = _root(args)
     if not repoconfig.doctor_passed(root):
         raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first" % DRIVER)
+    _warn_ignored_config(root)
     title = _title_for(args, root)
     flow = FlowDir.create(_repo_of(args), args.issue, title, root)
     return _drive(flow, Event("resume") if args.detach else Event("start"), args.detach, stages, build_ctx)
@@ -678,7 +708,8 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     if paths and not release:
         raise CliError("--path needs --release")
     flow = _find(args, int(raw))
-    event = Event("resume", release=release, release_paths=paths)
+    event = Event("resume", release=release, release_paths=paths,
+                  commit=bool(getattr(args, "commit", False)))
     # The refusal check runs before the kick: a refused resume must not wake the fleet.
     refusal, notice = engine.resume_refusal(flow, event, build_ctx)
     if refusal is not None:
@@ -1007,6 +1038,7 @@ def cmd_fleet(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
             if not repoconfig.doctor_passed(root):
                 raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first"
                                % DRIVER)
+            _warn_ignored_config(root)
             tickets = fleet_mod.parse_specs(args.spec)
             fid = fleet_mod.start(_repo_of(args), root, tickets, args.max, rules=list(args.rules))
             print("Fleet %s started: %d ticket(s), at most %d running at once%s.\nWatch: `%s fleet board %s --wait` "
@@ -1053,7 +1085,7 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.event == "merge_decision":
         event = Event("merge_decision", decision=args.decision, notes=args.notes)
     elif args.event == "resume":
-        event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths))
+        event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:
         event = Event(args.event)
     with _flow_priority(flow):

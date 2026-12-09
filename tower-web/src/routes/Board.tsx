@@ -278,10 +278,10 @@ export function Board() {
           <section
             key={col}
             data-testid={`column-${col}`}
-            className={`w-56 shrink-0 space-y-2 ${col === "needs_action" ? "rounded border border-amber-300 bg-amber-50 p-2" : ""}`}
+            className={`w-56 shrink-0 space-y-2 ${col === "needs_action" ? "rounded border border-blue-300 bg-blue-50 p-2" : ""}`}
           >
             <h3
-              className={`text-xs font-semibold uppercase ${col === "needs_action" ? "text-amber-800" : "text-slate-500"}`}
+              className={`text-xs font-semibold uppercase ${col === "needs_action" ? "text-blue-800" : "text-slate-500"}`}
             >
               {COLUMN_LABEL[col] ?? col.replace("_", " ")}
             </h3>
