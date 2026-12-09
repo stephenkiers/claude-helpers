@@ -60,6 +60,25 @@ def _create_lock(repo: str, issue: int) -> Iterator[None]:
         yield
 
 
+def _is_killed_skeleton(path: Path) -> bool:
+    """True when path is a real directory holding only what a killed start leaves behind.
+
+    That is: empty SUBDIRS entries and .state.json.*.tmp files, and no symlinks, no state.json, and
+    nothing else. Anything else, or a path that is not a real directory, gives False.
+    """
+    if path.is_symlink() or not path.is_dir():
+        return False
+    for entry in path.iterdir():
+        if entry.is_symlink():
+            return False
+        if entry.is_dir() and entry.name in SUBDIRS and not any(entry.iterdir()):
+            continue
+        if entry.is_file() and fnmatch.fnmatchcase(entry.name, ".state.json.*.tmp"):
+            continue
+        return False
+    return True
+
+
 def _clear_killed_skeleton(path: Path, issue: int) -> None:
     """Remove a directory a killed start left without state.json, if it holds only the skeleton.
 
@@ -68,23 +87,13 @@ def _clear_killed_skeleton(path: Path, issue: int) -> None:
     """
     if not path.exists() and not path.is_symlink():
         return
-    msg = (
-        f"leftover flow directory without state.json for issue {issue}: {path}. "
-        "It is not a resumable flow; inspect and remove it, then start again"
-    )
-    if path.is_symlink() or not path.is_dir():
-        raise FileExistsError(msg)
-    removable: List[Path] = []
-    for entry in path.iterdir():
-        if entry.is_symlink():
-            raise FileExistsError(msg)
-        if entry.is_dir() and entry.name in SUBDIRS and not any(entry.iterdir()):
-            removable.append(entry)
-        elif entry.is_file() and fnmatch.fnmatchcase(entry.name, ".state.json.*.tmp"):
-            removable.append(entry)
-        else:
-            raise FileExistsError(msg)
-    for entry in removable:
+    if not _is_killed_skeleton(path):
+        raise FileExistsError(
+            f"leftover flow directory without state.json for issue {issue}: {path}. "
+            "It is not a resumable flow; inspect and remove it, then start again"
+        )
+    # _is_killed_skeleton has checked every entry: each is an empty SUBDIRS dir or a tmp file.
+    for entry in list(path.iterdir()):
         if entry.is_dir():
             entry.rmdir()
         else:
@@ -129,8 +138,10 @@ class FlowDir:
         Takes repo_dir(repo)/.create-<issue>.lock across find + mkdir + state.json write (#678), so two
         concurrent starts for one issue cannot both create a flow. The registry upsert runs after the
         lock is released. A half-made directory is removed if a step after mkdir fails. A skeleton left
-        by a killed start (no state.json, only SUBDIRS and .state.json.*.tmp) is cleared; any other
-        leftover content raises FileExistsError and is kept.
+        by a killed start (no state.json, only SUBDIRS and .state.json.*.tmp) is cleared under any slug
+        for this issue, so a retry with a different title does not leave it behind. Non-skeleton
+        leftovers at the new path raise FileExistsError and are kept. Non-skeleton leftovers under other
+        slugs are left in place and do not block the start.
         """
         with _create_lock(repo, issue):
             existing = cls.find(repo, issue)
@@ -146,6 +157,14 @@ class FlowDir:
                 )
             slug = slugify(title)
             path = repo_dir(repo) / f"{issue}-{slug}"
+            # Sweep skeletons a killed start left under another slug; leave anything else alone.
+            for other in sorted(repo_dir(repo).glob(f"{issue}-*")):
+                if other.name == path.name or other.is_symlink() or not other.is_dir():
+                    continue
+                if (other / "state.json").exists():
+                    continue
+                if _is_killed_skeleton(other):
+                    _clear_killed_skeleton(other, issue)
             _clear_killed_skeleton(path, issue)
             created = False
             try:
