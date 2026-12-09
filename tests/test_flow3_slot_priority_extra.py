@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -31,6 +31,7 @@ os.environ.pop("FLOW3_SLOTS", None)
 
 sys.path.insert(0, str(REPO_ROOT))
 from scripts.flow3 import runner  # noqa: E402
+from flow3_slot_polls import LOAD_TOLERANT_SECS, PollCounter  # noqa: E402
 
 WAITERS = HOME / "slots" / "waiters"
 
@@ -47,15 +48,26 @@ def write_waiter(pid: int, priority: str, arrival: float, age: float, slots: Any
     return path
 
 
-def take_in_thread(slots: str, timeout: float) -> List[Any]:
-    """Run _take_slot in a thread with FLOW3_SLOTS=slots; return [fh] if it got a slot within timeout."""
-    os.environ["FLOW3_SLOTS"] = slots
+def take_in_thread(slots: str, timeout: float, min_polls: int = 0) -> Tuple[List[Any], threading.Thread]:
+    """Run _take_slot in a thread with FLOW3_SLOTS=slots, counting its polls.
+
+    With min_polls, wait until that thread has polled that many times; otherwise join with timeout.
+    FLOW3_SLOTS is popped only after that wait or join, so the thread has read it.
+    Returns (got, thread); got is [fh] if the thread took a slot.
+    """
     got: List[Any] = []
-    th = threading.Thread(target=lambda: got.append(runner._take_slot()), daemon=True)
-    th.start()
-    th.join(timeout=timeout)
-    os.environ.pop("FLOW3_SLOTS", None)
-    return got
+    with PollCounter() as pc:
+        os.environ["FLOW3_SLOTS"] = slots
+        th = threading.Thread(target=lambda: got.append(runner._take_slot()), daemon=True)
+        th.start()
+        try:
+            if min_polls:
+                pc.wait_for(th.ident, min_polls, timeout)
+            else:
+                th.join(timeout=timeout)
+        finally:
+            os.environ.pop("FLOW3_SLOTS", None)
+    return got, th
 
 
 def hold_slot(i: int) -> Any:
@@ -75,7 +87,7 @@ def clear_waiters() -> None:
 def main() -> None:
     h = Harness("Flow v3 slot priority extras (T12)")
     me = os.getpid()
-    live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     try:
         stale_age = runner._WAITER_STALE_SECS + 5.0
 
@@ -93,36 +105,51 @@ def main() -> None:
         path = write_waiter(live.pid, "normal", 1.0, stale_age)
         os.environ["FLOW3_SLOTS"] = "1"
         got: List[Any] = []
-        th = threading.Thread(target=lambda: got.append(runner._take_slot()), daemon=True)
-        th.start()
-        th.join(timeout=3.0)
+        with PollCounter() as pc:
+            th = threading.Thread(target=lambda: got.append(runner._take_slot()), daemon=True)
+            th.start()
+            th.join(timeout=LOAD_TOLERANT_SECS)
+            dead_waiter_polls = pc.count(th.ident)
+        os.environ.pop("FLOW3_SLOTS", None)
         if got:
             runner._release_slot(got[0])
-        os.environ.pop("FLOW3_SLOTS", None)
         h.test_result("_take_slot is not stalled by a stale record whose pid is alive", bool(got))
+        h.test_result("the dead-waiter take makes at most 1 poll", dead_waiter_polls <= 1,
+                      str(dead_waiter_polls))
 
         # A waiting process keeps its own record fresh while it waits.
         blocker = write_waiter(live.pid, "urgent", 1.0, 0.0)
         os.environ["FLOW3_SLOTS"] = "1"
         got2: List[Any] = []
-        th2 = threading.Thread(target=lambda: got2.append(runner._take_slot()), daemon=True)
-        th2.start()
-        mine = WAITERS / ("%d.json" % me)
-        deadline = time.time() + 2.0
-        while not mine.exists() and time.time() < deadline:
-            time.sleep(0.02)
-        old = time.time() - 100.0
-        if mine.exists():
-            os.utime(str(mine), (old, old))
-        time.sleep(0.3)
-        refreshed = mine.exists() and time.time() - mine.stat().st_mtime < 5.0
-        blocker.unlink()
-        th2.join(timeout=3.0)
+        with PollCounter() as pc2:
+            th2 = threading.Thread(target=lambda: got2.append(runner._take_slot()), daemon=True)
+            th2.start()
+            mine = WAITERS / ("%d.json" % me)
+            deadline = time.time() + LOAD_TOLERANT_SECS
+            while not mine.exists() and time.time() < deadline:
+                time.sleep(0.02)
+            old = time.time() - 100.0
+            if mine.exists():
+                os.utime(str(mine), (old, old))
+            refresh_deadline = time.time() + LOAD_TOLERANT_SECS
+            refreshed = False
+            while time.time() < refresh_deadline:
+                if mine.exists() and mine.stat().st_mtime > old + 50:
+                    refreshed = True
+                    break
+                time.sleep(0.02)
+            # Poll count at the moment the blocker goes away; the slot must be taken within 3 more polls.
+            polls_before_unblock = pc2.count(th2.ident)
+            blocker.unlink()
+            th2.join(timeout=LOAD_TOLERANT_SECS)
+            polls_after_unblock = pc2.count(th2.ident) - polls_before_unblock
+        os.environ.pop("FLOW3_SLOTS", None)
         if got2:
             runner._release_slot(got2[0])
-        os.environ.pop("FLOW3_SLOTS", None)
         h.test_result("a waiting process refreshes its record's mtime on every poll", refreshed)
         h.test_result("the heartbeating waiter still takes the slot once unblocked", bool(got2))
+        h.test_result("the slot is taken within 3 polls after the blocker dies", bool(got2)
+                      and polls_after_unblock <= 3, str(polls_after_unblock))
         h.test_result("no waiter files remain", list(WAITERS.glob("*.json")) == [],
                       str(list(WAITERS.glob("*.json"))))
 
@@ -130,7 +157,7 @@ def main() -> None:
         clear_waiters()
         holder = hold_slot(0)
         write_waiter(live.pid, "urgent", time.time(), 0.0, slots=1)
-        got3 = take_in_thread("2", 3.0)
+        got3, _ = take_in_thread("2", LOAD_TOLERANT_SECS)
         name = Path(got3[0].name).name if got3 else None
         if got3:
             runner._release_slot(got3[0])
@@ -140,12 +167,10 @@ def main() -> None:
 
         # ...but an outranking waiter that can use the free slot still holds it back.
         write_waiter(live.pid, "urgent", time.time(), 0.0, slots=2)
-        got4 = take_in_thread("2", 0.4)
+        got4, th4 = take_in_thread("2", LOAD_TOLERANT_SECS, min_polls=2)
         held = not got4
         clear_waiters()
-        deadline = time.time() + 3.0
-        while not got4 and time.time() < deadline:
-            time.sleep(0.02)
+        th4.join(timeout=LOAD_TOLERANT_SECS)
         if got4:
             runner._release_slot(got4[0])
         h.test_result("an outranking waiter whose range covers the free slot still holds it back", held)
@@ -179,7 +204,7 @@ def main() -> None:
         os.environ["FLOW3_SLOTS"] = "1"
         th5 = threading.Thread(target=take_or_record, daemon=True)
         th5.start()
-        th5.join(timeout=3.0)
+        th5.join(timeout=LOAD_TOLERANT_SECS)
         os.environ.pop("FLOW3_SLOTS", None)
         if got5:
             runner._release_slot(got5[0])
