@@ -8,9 +8,12 @@ Read-only notes: `flow_entry`, `build_row` and `item_for` only read a flow; they
 `is_running` (and so `flow_row` and `collect`) creates `.run.lock` in each flow it probes.
 `collect` walks the flows through `FlowDir.all`, which creates directories under the flow home.
 
-Tower (`scripts/tower/reader.py`) calls `flow_entry` and `build_row` for its rows, so the two never
-disagree; Tower keeps only its own directory walk, read-only liveness probe, tolerant event reader
-and per-flow error handling.
+Tower (`scripts/tower/reader.py`), fleet status and the epic board share the row and item logic
+(`flow_entry`, `build_row`, `item_for`) and the unreadable-row shape (`unreadable_row`). Their inputs
+differ on purpose: `alive` is supplied by the caller (`collect` and `flow_row` probe every flow with
+`is_running`; Tower probes only running flows, F25), and Tower reads events tolerantly (`reader._events`
+skips a bad line) while `collect` uses the strict `FlowDir.events`. Tower keeps its own directory walk,
+read-only liveness probe and tolerant event reader.
 """
 
 from datetime import datetime, timezone
@@ -46,6 +49,12 @@ def parse_ts(ts: Any) -> Optional[datetime]:
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def unreadable_row(name: str, repo: str, exc: BaseException) -> Dict[str, Any]:
+    """The row for a flow that could not be read: the error on one line, at most 300 characters."""
+    msg = " ".join(("%s: %s" % (type(exc).__name__, exc)).split()) or type(exc).__name__
+    return {"name": name, "repo": repo, "status": "unreadable", "error": msg[:300]}
 
 
 def fmt_secs(secs: float) -> str:
