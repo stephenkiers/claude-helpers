@@ -576,6 +576,7 @@ If this session restarts: read this file first, then continue from the first uni
     merged-card stance test is added here, because merged cards do not exist on this branch.
     *Amended by 63: a unanimous panel may answer a plan question under a separate rule and opt-in (consensus
     is an independent rule that runs before the human, using the stance views as its input).*
+    *Amended by 65: review now has a rebuttal round, behind the same flag, for split needs-you questions only.*
 
 63. **Panel consensus answers a plan question (2026-12-06, from the human; the driver's rule and listing #693).**
     When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions (decision 63) all hold, the
@@ -700,6 +701,25 @@ If this session restarts: read this file first, then continue from the first uni
     and resolver prompts, not the inbox or batch file (a deviation from the issue text). `merge_question` is also
     unchanged; review cards never carry `affects` (`review.py` copies only id, label, consequence, impact and
     needs_text before the card is built), merged or not. Close that gap when review gets a sibling block. Tower rendering is left to lane B.
+
+65. **Review gets a rebuttal round for split questions (2026-12-09, #691).** The review stage's counterpart to
+    decision 61's plan round, and the rule that decision 62 left for a follow-up. (a) It runs only when
+    `questions.panel_stances` is on (decision 62), and only after the stance pass. (b) It covers only
+    `needs_you` questions whose live stance views are split: `questions.stance_split` is true when
+    `live_views(q)` has two or more views and they favour two or more option ids, or one favours a value
+    that is not an option. (c) The recommendation is not a party to the review split. Unlike plan (decision 62),
+    a panel against `recommended` does not open a round. (d) An expert may withdraw: a `favours` of `''`
+    becomes `no_stance` with `absent_reason: 'withdrawn'` (`types.ABSENT_WITHDRAWN`, not a skip code), and the
+    withdrawal is journaled and reported. (e) Split cards are not merged and are not consensus-eligible.
+    Decision 63 (consensus) reads plan only, so a review split card never gets `consensus_pick`; this is the gap
+    #706 (consensus apply at review) must close. (f) One round, with no call cap beyond one call per seat per review
+    round. Decision 61's `MAX_REBUTTAL_CALLS` does not apply here; a call cap for review is #724. (g) Views that
+    stay with the card are `hold`, `moved`, `absent`, or a withdrawal. `questions.reattach_stance_views` keeps those
+    on a panel card, with `origin` and `needs_human` carried over. (h) The driver builds the card's reasoning:
+    `review._panel_reason` cites each expert's argument and criticisms, and a withdrawn expert's argument if no
+    live view remains. The card needs a non-empty outcome, `why_this`, `relied_on`, and `would_change_if`, and
+    `dissent` and `open_point` when `hold`/`moved` views favour two or more options. The journal and report
+    ("Round N: rebuttal") record the counts, moves and withdrawals.
 
 ## Spend (notional USD, real model calls)
 
