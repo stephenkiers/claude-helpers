@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -19,8 +20,9 @@ LOG = TMP / "fake-log.jsonl"
 os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
-from scripts.flow3 import consensus, context, principles, questions, repoconfig  # noqa: E402
+from scripts.flow3 import consensus, context, epic_rulings, panel_decided, principles, questions, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
 
 GROUP_HEADING = "## The panel agreed on these"
 NOTHING_PLACED = {"answers": [], "directions": [], "unplaced": []}
@@ -338,6 +340,138 @@ def test_t12_a_pick_that_is_not_an_option_is_not_grouped():
 
     assert row_ids(ctx) == ["Q1", "Q3"]
     assert open_ids(ctx) == ["Q2", "P1"]
+
+
+def test_t13_unreadable_overrules_block_the_group():
+    real = panel_decided.overruled_ids
+    panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read")
+    try:
+        ctx = make_batch([agreed("Q1"), agreed("Q2")])
+    finally:
+        panel_decided.overruled_ids = real
+    card = cards_of(ctx)["Q1"]
+    assert card["consensus_eval"]["overrule_unknown"] is True
+    assert card["consensus_eval"]["shown"] is True
+    assert questions.panel_group(batch_of(ctx)["cards"]) == []
+
+    res = questions.apply_reply(ctx, "approve-panel")
+
+    assert res["answered"] == [] and rows_of(ctx) == []
+    assert open_ids(ctx) == ["Q1", "Q2"]
+
+
+def test_t14_except_with_no_id_approves_nothing():
+    ctx = three_and_plain()
+    script(NOTHING_PLACED)
+
+    res = questions.apply_reply(ctx, "approve-panel except")
+
+    assert res["answered"] == [] and rows_of(ctx) == []
+    assert open_ids(ctx) == ["Q1", "Q2", "Q3", "P1"]
+    assert "needs at least one card id" in res["summary"]
+
+
+def test_t15_near_misses_of_the_token_are_withheld_and_not_applied():
+    for reply in ("approve panel", "Approve-Panel!", "- approve-panel"):
+        ctx = three_and_plain()
+        script(NOTHING_PLACED)
+
+        res = questions.apply_reply(ctx, reply)
+
+        assert res["answered"] == [] and rows_of(ctx) == [], reply
+        assert open_ids(ctx) == ["Q1", "Q2", "Q3", "P1"], reply
+        assert "approve-panel was not applied" in res["summary"], reply
+        assert "you wrote" in res["summary"], reply
+
+
+def test_t16_group_lines_are_kept_from_the_interpreter():
+    ctx = three_and_plain()
+    script(NOTHING_PLACED)
+
+    res = questions.apply_reply(ctx, "approve-panel except Q2\nQ1: b\nwording XYZZY")
+
+    assert rows_of(ctx) == []
+    assert open_ids(ctx) == ["Q1", "Q2", "Q3", "P1"]
+    prompts = [r["prompt"] for r in voice_calls()]
+    assert prompts and any("XYZZY" in p for p in prompts)
+    assert all("except Q2" not in p for p in prompts)
+    assert "approve-panel was not applied" in res["summary"]
+
+
+def test_t17_the_token_inside_free_text_is_removed_before_the_interpreter():
+    ctx = three_and_plain()
+    script(NOTHING_PLACED)
+
+    res = questions.apply_reply(ctx, "Q1: b\nthe approve-panel idea XYZZY")
+
+    prompts = [r["prompt"] for r in voice_calls()]
+    assert any("idea XYZZY" in p for p in prompts)
+    assert all("approve-panel idea" not in p for p in prompts)
+    assert "approve-panel" in res["summary"]
+
+
+def test_t18_rejected_group_lines_say_why():
+    ctx = three_and_plain()
+    script(NOTHING_PLACED)
+
+    res = questions.apply_reply(ctx, "approve-panel\nq1: a")
+    assert "unknown card id q1 (write it as Q1)" in res["summary"]
+
+    script(NOTHING_PLACED)
+    res = questions.apply_reply(ctx, "approve-panel\nQ2: z")
+    assert "Q2 has no option z" in res["summary"]
+
+    script(NOTHING_PLACED)
+    res = questions.apply_reply(ctx, "approve-panel\nQ3: a\nQ3: b")
+    assert "conflicting picks for Q3" in res["summary"]
+
+    assert rows_of(ctx) == []
+    assert open_ids(ctx) == ["Q1", "Q2", "Q3", "P1"]
+
+
+def test_t19_a_grouped_answer_carries_no_reason_into_the_fleet_rulings():
+    ctx = make_batch([agreed("Q1")])
+    card = cards_of(ctx)["Q1"]
+    captured: List[Dict[str, Any]] = []
+    real = (epic_rulings.fleet_of, epic_rulings.read_rulings, epic_rulings.add_ruling)
+    epic_rulings.fleet_of = lambda repo, issue: {"repo": "r", "id": "f1"}
+    epic_rulings.read_rulings = lambda repo, fid: []
+    epic_rulings.add_ruling = lambda repo, fid, row: captured.append(row) or "ruling-1"
+    try:
+        grouped = Answer("Q1", "a", "Option A", "human", reason=questions.GROUP_REASON, in_group=True)
+        epic_rulings.note_answer(ctx, card, grouped, "b1")
+        single = Answer("Q1", "a", "Option A", "human", reason="my own words", in_group=False)
+        epic_rulings.note_answer(ctx, card, single, "b1")
+    finally:
+        epic_rulings.fleet_of, epic_rulings.read_rulings, epic_rulings.add_ruling = real
+
+    assert len(captured) == 2
+    assert captured[0]["reason"] == ""
+    assert captured[1]["reason"] == "my own words"
+
+
+def test_t20_an_overrule_of_a_grouped_row_is_not_grouped():
+    ctx = three_and_plain()
+    script(NOTHING_PLACED)
+    questions.apply_reply(ctx, "approve-panel")
+    first = [r for r in rows_of(ctx) if r["id"] == "Q1"][-1]
+    assert first["answered_in_group"] is True
+
+    principles.mark_overruled(ctx.repo, ctx.flow.name, "Q1", "b", "I want B")
+
+    last = [r for r in rows_of(ctx) if r["id"] == "Q1"][-1]
+    assert last.get("overruled") is True
+    assert last.get("answered_in_group") is False
+
+
+def test_t21_every_agreed_card_excluded_gets_its_own_summary():
+    ctx = three_and_plain()
+    script(NOTHING_PLACED)
+
+    res = questions.apply_reply(ctx, "approve-panel except Q1 Q2 Q3")
+
+    assert res["answered"] == [] and rows_of(ctx) == []
+    assert "every card the panel agreed on was excluded or answered on its own line" in res["summary"]
 
 
 if __name__ == "__main__":
