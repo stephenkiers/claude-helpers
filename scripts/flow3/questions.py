@@ -1626,28 +1626,29 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         if ev.agreement is None:
             continue
         c = ev.agreement
-        if stage == "plan" and ctx.cfg.questions_consensus == "apply":
-            if overruled is None:
-                overruled, overrule_note = panel_decided.overruled_ids(ctx.repo, ctx.flow.name)
-                if overrule_note:
-                    # Fail closed: without the overrules the panel could put back a pick the human overruled, so
-                    # every agreement in this batch is shown, as under `show`, and the human answers it.
-                    record.journal(ctx.flow, "Questions: the panel's agreements were shown, not applied: %s"
-                                   % overrule_note)
-            if not overrule_note and cid not in overruled:
-                card["consensus"] = consensus.to_card(c)
-                opt = _option(o.question, c.option_id)
-                o.answer = Answer(cid, c.option_id, str((opt or {}).get("label") or ""), "consensus",
-                                  reason=consensus.marker(c), consensus_experts=tuple(c.voters))
-                consensus_cards[cid] = card
-                continue
+        # The overrules apply at every stage and in every mode: a flow may switch questions_consensus between runs,
+        # and grouped approval works at review too, so the group must never offer a pick the human overruled.
+        if overruled is None:
+            overruled, overrule_note = panel_decided.overruled_ids(ctx.repo, ctx.flow.name)
+            if overrule_note:
+                # Fail closed: without the overrules the panel could put back a pick the human overruled, so
+                # every agreement in this batch is shown, as under `show`, and the human answers it.
+                record.journal(ctx.flow, "Questions: the panel's agreements were shown, not applied: %s; "
+                               "agreements are still shown, but approve-panel is unavailable" % overrule_note)
+        if not overrule_note and cid in overruled:
             # The human overruled the panel on this question in this flow: a re-plan asks them again, it never puts
             # the overruled pick back (decision 63). The card is shown as under `show`.
-            if not overrule_note:
-                card["consensus_eval"]["overruled"] = True
-            else:
-                # The overrules could not be read: the group must not approve this card (it may have been overruled).
-                card["consensus_eval"]["overrule_unknown"] = True
+            card["consensus_eval"]["overruled"] = True
+        elif overrule_note:
+            # The overrules could not be read: the group must not approve this card (it may have been overruled).
+            card["consensus_eval"]["overrule_unknown"] = True
+        if stage == "plan" and ctx.cfg.questions_consensus == "apply" and not overrule_note and cid not in overruled:
+            card["consensus"] = consensus.to_card(c)
+            opt = _option(o.question, c.option_id)
+            o.answer = Answer(cid, c.option_id, str((opt or {}).get("label") or ""), "consensus",
+                              reason=consensus.marker(c), consensus_experts=tuple(c.voters))
+            consensus_cards[cid] = card
+            continue
         if consensus.held_out(ctx.flow.name, cid):
             # The 1-in-8 hold-out (decision 63): the agreement is logged but not shown, so the `show` trial has an
             # unanchored sample to compare against.
@@ -1979,8 +1980,11 @@ _FAST_LINE = re.compile(r"^\s*([^\s:=]+)\s*[:=]\s*(\S+)\s*$")
 GROUP_TOKEN = 'approve-panel'  # reply line; 'approve-panel except <id> [<id> ...]' leaves the named cards open (ids matched to open card ids ignoring case; any unrecognised id means the group approves nothing) (in scripts/flow3/questions.py)
 GROUP_REASON = 'approved with the panel group'
 _GROUP_LINE = re.compile(r"^\s*approve-panel(?:\s+except\b(.*?))?\s*$", re.IGNORECASE)
-# Near misses of the token ('approve-panel.', a backticked token): not applied, and kept from the interpreter.
-_GROUP_NEAR = re.compile(r"^[`'\"*_]*approve-panel[.`'\"*_!]*$", re.IGNORECASE)
+# A line that starts like the token (decorated, punctuated, misspelt, or with words after it): withheld from the
+# interpreter and reported as not applied.
+_GROUP_START = re.compile(r"^[\s>\-*`'\"_]*approve[-_ ]?panel(?![\w])", re.IGNORECASE)
+# The token inside a line of free text: only the token is removed before the interpreter reads the words.
+_GROUP_MENTION = re.compile(r"\bapprove-panel\b", re.IGNORECASE)
 
 
 def panel_group(cards: Iterable[Mapping[str, Any]]) -> List[str]:
@@ -1988,7 +1992,8 @@ def panel_group(cards: Iterable[Mapping[str, Any]]) -> List[str]:
     Ids, in input order, of the cards the panel agreed on that the group approval may answer: open, with
     consensus_eval.shown true, not overruled, not a split (even one with a pick), with a 'consensus' dict,
     not merged, and with a pick among the card's options. Held-out, split, overruled and merged cards never
-    join. Membership is read from the saved card state and never recomputed.
+    join. Overrule unknown (earlier overrules could not be read) cards never join either.
+    Membership is read from the saved card state and never recomputed.
     """
     out: List[str] = []
     for card in cards:
@@ -2026,22 +2031,30 @@ class FastReply:
 
 
 def _is_group_line(line: str) -> bool:
-    """True for a group line (approve-panel, or approve-panel except ...) and its near misses."""
+    """True for a line that starts with the group token (approve-panel, approve-panel except ...) or a near miss."""
     s = line.strip()
-    return bool(_GROUP_LINE.match(s)) or bool(_GROUP_NEAR.match(s))
+    return bool(_GROUP_LINE.match(s)) or bool(_GROUP_START.match(s))
 
 
 def _has_group_line(text: str) -> bool:
     return any(_is_group_line(ln) for ln in text.splitlines())
 
 
+def _mentions_group_token(text: str) -> bool:
+    return bool(_GROUP_MENTION.search(text))
+
+
 def _group_not_applied_note(text: str, cards: Dict[str, Dict[str, Any]]) -> str:
-    """Why the group token was not applied: name the bad card line, or say the token was mixed with free text."""
+    """Why the group token was not applied: quote the withheld group lines, name bad card lines, or say the token was mixed with free text."""
     reasons: List[str] = []
     free_text = False
     picked: Dict[str, str] = {}
+    withheld: List[str] = []
     for ln in text.splitlines():
-        if not ln.strip() or _is_group_line(ln):
+        if not ln.strip():
+            continue
+        if _is_group_line(ln):
+            withheld.append(ln.strip())
             continue
         m = _FAST_LINE.match(ln)
         if m is None:
@@ -2058,6 +2071,10 @@ def _group_not_applied_note(text: str, cards: Dict[str, Dict[str, Any]]) -> str:
             reasons.append("conflicting picks for %s" % cid)
         else:
             picked[cid] = oid
+    if withheld:
+        reasons.append("write the line as exactly `approve-panel` or `approve-panel except <id> ...` (you wrote: %s)"
+                       % "; ".join('"%s"' % ln for ln in withheld))
+        reasons.append("this line was not applied and its words were not read; resend any direction on a separate line")
     if free_text:
         reasons.append("the reply mixed it with free text")
     if not reasons:
@@ -2156,6 +2173,9 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         return {"answered": [], "still_open": [], "directions": [text],
                 "summary": "No questions were open; your words were kept as a direction.", "complete": True}
     agreed = panel_group(cards.values())  # before any answer is applied
+    # Cards the panel agreed on whose overrules could not be read: shown, but never grouped.
+    unreadable = [cid for cid, c in cards.items()
+                  if isinstance(c.get("consensus_eval"), dict) and c["consensus_eval"].get("overrule_unknown")]
 
     directions: List[str] = []
     unplaced: List[str] = []
@@ -2193,7 +2213,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         record.save_interpretation(flow, rel, interp)
     else:
         # The group lines never reach the interpreter: a model must not turn the token into answers.
-        interp_text = "\n".join(ln for ln in text.splitlines() if not _is_group_line(ln))
+        # Lines that start with the token are withheld; in other lines only the token is removed, the words stay.
+        interp_text = "\n".join(_GROUP_MENTION.sub("", ln) for ln in text.splitlines() if not _is_group_line(ln))
         if interp_text.strip():
             out = voice.interpret(ctx, interp_text, list(cards.values()))
         else:
@@ -2201,7 +2222,7 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         record.save_interpretation(flow, rel, out)
         placed, unplaced = _interpret_items(out, cards)
         directions = [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
-        if _has_group_line(text):
+        if _has_group_line(text) or _mentions_group_token(text):
             notes.append(_group_not_applied_note(text, cards))
 
     _settle_fact_choices(cards, placed, unplaced)
@@ -2267,7 +2288,11 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     lines.extend(notes)
     group_nothing = (fast is not None and fast.group and not fast.empty_except and not fast.unknown_excluded
                      and not grouped)
-    if group_nothing and not agreed:
+    if group_nothing and not agreed and unreadable:
+        lines.append("approve-panel: your earlier overrules could not be read, so the panel's picks cannot be approved "
+                     "as a group; answer these cards one by one: %s"
+                     % ", ".join("%s: %s" % (cid, _pick_of(cards[cid])) for cid in unreadable))
+    elif group_nothing and not agreed:
         lines.append("approve-panel: no open card the panel agreed on, nothing approved.")
     elif group_nothing:
         lines.append("approve-panel: every card the panel agreed on was excluded or answered on its own line; "
