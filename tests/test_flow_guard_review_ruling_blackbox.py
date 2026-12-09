@@ -436,7 +436,7 @@ for depth, want_rc in ((64, 0), (65, 2)):
       describe(f"heredoc $( x{depth}", rc, err))
 
 # ----------------------------------------------------------------------------
-print("\n[#405] linear-time bounds (fixed 30 s per case)")
+print(f"\n[#405] linear-time bounds (fixed {TIME_BOUND} s per case)")
 wide = "echo \"" + ";" * 50000 + "\" " + ";".join(["$(a)"] * 40000)
 rc, _, err = guard(wide)
 t(f"wide shallow quote-aware input (~250 KB) exits 0 within {TIME_BOUND}s",

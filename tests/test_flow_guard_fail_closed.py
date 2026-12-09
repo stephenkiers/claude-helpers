@@ -448,7 +448,7 @@ def main():
     # ========================================================================
     # SECTION 7: Time bounds (each case under a fixed 30 s wall-clock bound)
     # ========================================================================
-    print("\n[Section 7] Time bounds (fixed 30 s bound; see module docstring for the timeout source)")
+    print(f"\n[Section 7] Time bounds (fixed {TIME_BOUND_SECS:g} s bound; see module docstring for the timeout source)")
 
     wide = wide_sibling_groups()
     # Quote-aware path: sibling groups plus a long run of `;` inside double quotes. No
