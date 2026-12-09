@@ -385,9 +385,12 @@ def cmd_init(args: Any) -> int:
                   "from detection (including with --force), so copying keeps your edits and `init` does not."
                   % (target, ", ".join(key for key, _ in ignored), repoconfig.external_config_file(root)))
     if (values.get("questions") or {}).get("consensus") == "apply":
-        print("NOTE: questions.consensus is apply: plan questions may be answered by a unanimous panel that includes "
-              "Carl, listed at the merge gate with an overrule command."
-              + (" (ignored in an in-repo file)" if in_repo else ""))
+        if in_repo:
+            print("NOTE: questions.consensus: apply is ignored in an in-repo file; the effective value is show. To turn "
+                  "it on, put it in %s." % repoconfig.external_config_file(root))
+        else:
+            print("NOTE: questions.consensus is apply: plan questions may be answered by a unanimous panel that includes "
+                  "Carl, listed at the merge gate with an overrule command.")
     print("Detected: %s" % detected)
     if missing:
         print("NOTE: no check command was found or given, so `check.full` is a comment. Set it "
