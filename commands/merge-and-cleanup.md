@@ -212,8 +212,11 @@ source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo "ERROR: c
 (cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli merge queue-init --cwd "$WT")
 ```
 
-Then ask with `AskUserQuestion` via the Ask block from `~/.claude/prompts/flow-reference.md` (header `Merge queue`), showing the proposed `config` JSON and
-`path` from that output in the first option's `preview` (inside a flow, the question file carries
+If that output's `warnings` list is non-empty, show each warning next to the config preview in plain
+words, for example: "this queue will always re-run the check because ...". The warnings do not block
+setup: they describe how the queue will behave, and the user may still choose **Set up**.
+
+Then ask with `AskUserQuestion` via the Ask block from `~/.claude/prompts/flow-reference.md` (header `Merge queue`), showing the proposed `config` JSON, `path`, and any warnings from that output in the first option's `preview` (inside a flow, the question file carries
 the same `preview`; the answer comes back from `answers/merge-<SEQ>.json` on resume):
 
 1. **Set up merge queue, then use /queued-merge** — writes the config shown, then merges this PR through the queue (the first enqueue also verifies the current base by running the gate once — expect it to take about twice as long).
@@ -238,11 +241,16 @@ if [ "$(printf '%s' "$INIT_JSON" | jq -r '.written // false')" != "true" ]; then
   exit 1
 fi
 echo "✓ Merge queue configured at $(printf '%s' "$INIT_JSON" | jq -r '.path')"
+printf '%s' "$INIT_JSON" | jq -r '.warnings[]? | "Merge queue warning: \(.)"'
 MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
 printf 'queue\n' > "$MC_STATE_DIR/route"
 jq -n now > "$MC_STATE_DIR/queue_started_at"
 echo "QUEUE_ROUTE: PR #$PR_NUM targets the queue base — routing through /queued-merge. This may wait behind other PRs already in the queue."
 ```
+
+If that printed any `Merge queue warning:` lines, show each one to the user in plain words, as for the
+dry run. A dry run with no detected steps returns no warnings, so a gate command the user supplied with
+`--step` is only diagnosed here. The warnings do not block the merge.
 
 Then invoke the `queued-merge` skill via the `Skill` tool with the PR number as its argument, and
 continue to Phase 2Q.

@@ -1097,6 +1097,10 @@ def main() -> None:
             sys.exit(1)
     elif args.command == "deps":
         if args.deps_action == "ensure":
+            if not args.main_worktree.strip():
+                # An empty value would become Path(""), the current directory, which can be the PR worktree.
+                print("DEPS: failed: --main-worktree is empty; it must name the main worktree", file=sys.stderr)
+                sys.exit(2)
             try:
                 deps_result = deps.ensure_deps(
                     Path(args.worktree),

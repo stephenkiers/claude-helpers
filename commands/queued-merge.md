@@ -359,6 +359,13 @@ OUTCOME=$(printf '%s' "$RESULT_JSON" | jq -r '.outcome // "unknown"' 2>/dev/null
 REASON=$(printf '%s' "$RESULT_JSON" | jq -r '.reason // ""' 2>/dev/null)
 DETAILS=$(printf '%s' "$RESULT_JSON" | jq -r '.details // ""' 2>/dev/null)
 
+# Clean up the start-time scratch file (Phase 4 has consumed it). This runs before the case
+# statement below, because every branch of that case exits.
+GIT_COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+QUEUED_MERGE_STATE_DIR="$GIT_COMMON_DIR/queued-merge-state"
+START_TIME_FILE="$QUEUED_MERGE_STATE_DIR/start-time-pr-${PR_NUM}"
+rm -f "$START_TIME_FILE"
+
 # Report the outcome (lowercase enum values from merge_queue.py)
 case "$OUTCOME" in
   merged)
@@ -399,12 +406,70 @@ case "$OUTCOME" in
     exit 1
     ;;
 esac
+```
 
-# Clean up the start-time scratch file (Phase 4 has consumed it)
-GIT_COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-QUEUED_MERGE_STATE_DIR="$GIT_COMMON_DIR/queued-merge-state"
-START_TIME_FILE="$QUEUED_MERGE_STATE_DIR/start-time-pr-${PR_NUM}"
-rm -f "$START_TIME_FILE"
+## Configuration
+
+The queue reads `merge-queue.json` from the local per-machine location described in ADR-0021
+(`--config`, then `MERGE_QUEUE_CONFIG`, then `<container>/merge-queue.json`). Keys:
+
+- `base` (required): the repo's default branch.
+- `steps` (required, non-empty): gate steps, run in order in the PR worktree. A string, or `{cmd, timeout_secs}`.
+- `gate_setup` (optional, list of non-empty strings): commands run in the PR worktree before the gate, **only when gate reuse misses**. Typically a dependency install. Each command runs in the same check-queue slot as the gate steps, under `mutation_timeout_secs`.
+- `scratch_setup`, `scratch_env_strip`, `scratch_env`: scratch-checkout setup and environment.
+- `inherit_lock_fd`, `allow_unverified`, `mutation_timeout_secs`, `pr_merge_poll_secs`: see ADR-0021.
+- `gate_reuse_disabled` (optional boolean): kill switch that forces the gate steps to run.
+- `cleanup`: accepted and ignored.
+
+Unknown keys are rejected. A machine with an older claude-helpers rejects `gate_setup` as an unknown key, so update every machine before adding it to a config.
+
+### `gate_setup` example
+
+A JavaScript repo whose gate is `just install && just check` in one step. Before:
+
+```json
+{
+  "base": "main",
+  "steps": ["just install && just check"]
+}
+```
+
+After: the install moves out of the gate into `gate_setup`, which runs only on a reuse miss, and the deps guard makes a reuse hit prove that dependencies were installed for this manifest:
+
+```json
+{
+  "base": "main",
+  "gate_setup": ["cd \"$CLAUDE_HELPERS_DIR\" && PYTHONPATH=\"$CLAUDE_HELPERS_DIR\" python3 -m scripts.workflow.cli deps ensure --worktree \"$OLDPWD\" --main-worktree \"$MERGE_QUEUE_MAIN_WORKTREE\""],
+  "steps": ["just check"]
+}
+```
+
+A reuse hit also needs a passing full-mode check record for the shipped tree. `/shipit` writes only minimum-mode records when the repo declares `check_minimum`, so in such a repo the gate still runs in full until a full-mode record exists (#773, which decides which caller writes that record). The `Gate reuse config` status line judges the config only; it does not check whether such a record exists.
+
+The queue sets two variables for `gate_setup` only:
+
+- `CLAUDE_HELPERS_DIR`: the directory that contains `scripts/workflow`, so the `deps ensure` call works from any repo's PR worktree and from the scratch checkout.
+- `MERGE_QUEUE_MAIN_WORKTREE`: the main worktree. In scratch, if the main worktree cannot be resolved, the base verification returns `INFRA_ERROR`. In the PR's own gate, the variable is removed when the main worktree cannot be resolved, and a `gate_setup` failure is then a retryable internal error (`Setup setup-<i> failed with no main worktree resolved; retry later`), not a kickback.
+
+The shipped `deps ensure` string runs from `$CLAUDE_HELPERS_DIR` (`cd "$CLAUDE_HELPERS_DIR" && ...`) and passes the PR worktree as `--worktree "$OLDPWD"`, the directory the `gate_setup` command started in (the PR worktree). This keeps a target repo's own `scripts/` package from shadowing the installed one. Copy the string exactly as shown above.
+
+Do not pass `--base` to `deps ensure`. The manifest gate would exit 4 on any PR that changes `package.json` and kick it back.
+
+`deps ensure` exits 5 (skipped) in a repo with no JavaScript lockfile and no `commands.install`. In `gate_setup` that non-zero exit is a failure: it kicks the PR back in Phase 7 and fails scratch base verification. Do not put `deps ensure` in `gate_setup` in such a repo.
+
+In base verification (the scratch checkout), a `gate_setup` command that times out or cannot be run is a retryable infrastructure error: the base is not marked failed, and the message names `base-verify-gate-setup-<i>.log`. A command that exits non-zero marks the base failed, so later PRs are kicked back until `merge-queue reverify` passes.
+
+### Custom install commands
+
+By default `deps ensure` uses the lockfile's frozen install (such as `npm ci`). For a custom install, set `commands.install` in the **main worktree's** `.claude/project.yaml`. `deps ensure` reads that file. A PR worktree's copy of `.claude/project.yaml` is ignored.
+
+Installs must be frozen-lockfile installs and must not rewrite tracked files. A `gate_setup` command that dirties the tree or moves HEAD kicks the PR back (`Tree became dirty during gate_setup`, `HEAD moved during gate_setup`).
+
+### Non-JavaScript repos
+
+`deps ensure` covers only JavaScript manifests and lockfiles. In other repos, keep the repo's own frozen install in `gate_setup`, for example `uv sync --frozen`. Gate reuse cannot hit in those repos yet, because the deps stamp does not cover their lockfiles (`deps-not-covered`).
+
+Run `merge_queue status` to see reuse warnings for your config. It first prints an informational line, `Gate reuse check resolved from: worktree <path>; main worktree <path>`, showing where the reuse check was resolved. Then it prints `Gate reuse config: reuse can hit for this step`, or one `Gate reuse config warning: <reason>: <detail>` line per problem.
 
 ## Exit Codes
 
