@@ -384,6 +384,16 @@ def reattach_stance_views(card: Dict[str, Any], stance: List[Dict[str, Any]],
             kept = dict(got, origin="stance")
             if sv.get("needs_human") and not got.get("needs_human"):
                 kept["needs_human"] = sv["needs_human"]
+            favours = str(got.get("favours") or "")
+            if favours:  # a withdrawal (empty favours) passes through unchanged
+                if favours not in ids:
+                    # The rebuilt card lacks the option: the expert's view on it is not shown, and that is journaled.
+                    if dropped is not None:
+                        dropped.append("%s's position on `%s` (favours `%s`, no longer an option of the card)"
+                                       % (name, qid.replace("`", "'"), favours.replace("`", "'")))
+                    out.append(dict(_absent_stance_view(name, ABSENT_NO_POSITIONS)))
+                    continue
+                kept["criticisms"] = _kept_criticisms(card, name, favours, got.get("criticisms"), dropped)
             out.append(kept)
             continue
         if gave_no_stance(sv):
@@ -520,6 +530,9 @@ def rebuttal_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]], fail
             continue
         crits = _kept_criticisms(q, name, now, pos.get("criticisms"), dropped)
         if not crits:  # (f) no criticism is left to stand behind the answer
+            if dropped is not None:
+                dropped.append("%s's position on `%s` (favours `%s`), discarded: no usable criticism of a rejected option"
+                               % (name, qid.replace("`", "'"), now.replace("`", "'")))
             out.append(dict(v, stance="absent", absent_reason=ABSENT_NO_POSITIONS))
             continue
         before = option_id_named(q, earlier) or earlier
@@ -1901,6 +1914,7 @@ def _absent_plain(code: str) -> str:
 def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) -> List[str]:
     lines: List[str] = []
     ticket = card.get("ticket") or {}
+    review_card = str(ticket.get("stage") or "") == "review"  # plan cards keep their own wording
     kind = str(card.get("kind") or "")
     if kind == "risk":
         risk_text = str(card.get("risk", ""))
@@ -1968,7 +1982,10 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
     experts = [e for e in card.get("experts") or [] if isinstance(e, dict)]
     if any(e.get("origin") == "stance" for e in experts):
         live = [e for e in experts if not gave_no_stance(e)]
-        lines += ["**Stances:** %d of %d experts answered." % (len(live), len(experts)), ""]
+        # A withdrawal is an answer to the rebuttal round, so it counts as answered.
+        withdrew = [e for e in experts if e.get("stance") == "no_stance" and e.get("absent_reason") == ABSENT_WITHDRAWN]
+        suffix = ", %d withdrew" % len(withdrew) if withdrew else ""
+        lines += ["**Stances:** %d of %d experts answered%s." % (len(live) + len(withdrew), len(experts), suffix), ""]
         mismatch = panel_mismatch({"expert_views": experts, "recommended": card.get("recommended")})
         if mismatch:
             lines += ["**Panel vs recommendation:** %s" % mismatch, ""]
@@ -1980,6 +1997,8 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
     for e in experts:
         if e.get("stance") == "no_stance" and e.get("absent_reason") == ABSENT_WITHDRAWN:
             lines.append("- %s withdrew (earlier favoured `%s`): %s" % (e.get("who"), e.get("was") or "", e.get("why")))
+            if e.get("needs_human"):
+                lines.append("  - Asks for a human decision: %s" % e["needs_human"])
             continue
         if e.get("stance") == "no_stance" or (e.get("origin") == "stance" and gave_no_stance(e)):
             lines.append("- %s gave no stance (%s)." % (e.get("who"), _absent_plain(str(e.get("absent_reason") or ""))))
@@ -1993,12 +2012,12 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
             lines.append("  - Reply to the strongest opposing point: %s" % e["reply"])
         if e.get("stance") == "absent":
             reason = _absent_plain(str(e.get("absent_reason") or ""))
-            if reason:
-                lines.append("  - Did not answer the rebuttal round (%s), so no criticisms are recorded; the earlier "
-                             "view stands." % reason)
+            head = "  - Did not answer the rebuttal round" + (" (%s)" % reason if reason else "")
+            # On a review card the absent expert's stance-pass criticisms are shown above, so they are said to stand.
+            if review_card and _dicts(e.get("criticisms")):
+                lines.append(head + "; the earlier view and its criticisms stand.")
             else:
-                lines.append("  - Did not answer the rebuttal round, so no criticisms are recorded; the earlier view "
-                             "stands.")
+                lines.append(head + ", so no criticisms are recorded; the earlier view stands.")
     before = card.get("before") or {}
     lines += ["", "**What we decided before** (context only, nothing is pre-selected):"]
     items = before.get("principles") or []

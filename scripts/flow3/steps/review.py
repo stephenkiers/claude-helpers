@@ -749,53 +749,92 @@ def _reason(given: Any, q: Doc) -> Doc:
             "would_change_if": "A reviewer shows the finding is wrong, or that fixing it costs more than leaving it."}
 
 
+def _claim(v: Dict[str, Any]) -> str:
+    """
+    One expert's view as a card states it, worded by what the rebuttal round did to it. A hold or move is a view
+    after reading the others; an absent view is the earlier one, which the round never tested.
+    """
+    expert, favours, why = str(v.get("expert") or ""), str(v.get("favours") or ""), str(v.get("why") or "")
+    if v.get("stance") in ("hold", "moved"):
+        return "%s favours `%s` after reading the others: %s" % (expert, favours, why)
+    if v.get("stance") == "absent":
+        return ("%s favoured `%s` before the round and did not answer it (their earlier view stands): %s"
+                % (expert, favours, why))
+    return "%s favours `%s`: %s" % (expert, favours, why)
+
+
+def _triage_reason(q: Dict[str, Any]) -> str:
+    """Triage's own reason for its recommendation, as written before the rebuttal round, or ""."""
+    rr = q.get("recommendation_reason")
+    return " ".join(str(rr.get("why_this") or "").split()) if isinstance(rr, dict) else ""
+
+
 def _panel_reason(q: Dict[str, Any]) -> Dict[str, Any]:
     """
     The outcome, reasoning and (when hold or moved views still favour two or more options) open point of a card the
-    rebuttal round split, from its expert views after the round. The backer is the first live view favouring triage's
-    recommendation, else the first live view. When no view is live, every called expert withdrew: the reasoning cites a
-    withdrawn expert's argument with no option, and the outcome says every expert withdrew.
+    rebuttal round split, from its expert views after the round. The outcome is the recommended option's consequence.
+    The backer is the first hold or moved view favouring triage's recommendation, else any live view favouring it (an
+    absent view is worded as one the round did not test). When no live view favours it, the card says no expert backs
+    it and the strongest live view for another option goes to `dissent`. When every expert withdrew, the reasoning cites a
+    withdrawn expert's argument with no option; when no view survived at all, it says so.
     """
     views = [v for v in q.get("expert_views") or [] if isinstance(v, dict)]
     live = questions.live_views(q)
     would_change = "An expert gives a new argument for another option, or a finding changes."
+    recommended = str(q.get("recommended") or "")
+    rec_option = next((o for o in q.get("options") or [] if isinstance(o, dict) and str(o.get("id") or "") == recommended),
+                      {})
+    consequence = " ".join(str(rec_option.get("consequence") or "").split())
+    tail = consequence or " ".join(str(q.get("outcome") or "").split())
     if not live:
         gone = [v for v in views if v.get("absent_reason") == ABSENT_WITHDRAWN]
-        names = ", ".join(str(v.get("expert") or "") for v in gone) or "the experts"
-        first = gone[0] if gone else {"expert": ""}
-        context = str(q.get("context") or "").strip()
-        return {"outcome": "Every expert withdrew: %s." % names,
+        first = gone[0] if gone else (views[0] if views else {"expert": ""})
+        cited = {"expert": str(first.get("expert") or ""), "part": "argument", "option": "",
+                 "why": " ".join(str(first.get("why") or "").split()) or "(no reason given)"}
+        if gone and len(gone) == len(views):
+            names = ", ".join(str(v.get("expert") or "") for v in gone)
+            context = str(q.get("context") or "").strip()
+            return {"outcome": ("Every expert withdrew: %s." % names) + (" " + tail if tail else ""),
+                    "recommendation_reason": {
+                        "why_this": ("Every expert withdrew their earlier view in the rebuttal round, so no expert backs any "
+                                     "option; `%s` is triage's own recommendation.%s"
+                                     % (recommended, (" " + context) if context else "")),
+                        "relied_on": [cited], "accepted_costs": [], "dissent": "", "would_change_if": would_change}}
+        reason = _triage_reason(q)
+        return {"outcome": "No expert's view survived on this card's options." + (" " + tail if tail else ""),
                 "recommendation_reason": {
-                    "why_this": ("Every expert withdrew their earlier view in the rebuttal round, so no expert backs any "
-                                 "option; `%s` is triage's own recommendation.%s"
-                                 % (q.get("recommended"), (" " + context) if context else "")),
-                    "relied_on": [{"expert": str(first.get("expert") or ""), "part": "argument", "option": "",
-                                   "why": " ".join(str(first.get("why") or "").split()) or "(no reason given)"}],
-                    "accepted_costs": [], "dissent": "", "would_change_if": would_change}}
-    recommended = str(q.get("recommended") or "")
-    backer = next((v for v in live if str(v.get("favours") or "") == recommended), live[0])
-    backed = str(backer.get("favours") or "")
+                    "why_this": ("No expert's view on this card's options survived the rebuttal round, so no expert "
+                                 "backs `%s`; it is triage's own recommendation.%s"
+                                 % (recommended, (" " + reason) if reason else "")),
+                    "relied_on": [cited], "accepted_costs": [], "dissent": "", "would_change_if": would_change}}
+    backing = [v for v in live if str(v.get("favours") or "") == recommended]
+    backer = next((v for v in backing if v.get("stance") in ("hold", "moved")), None) or (
+        backing[0] if backing else None)
+    against = [v for v in live if str(v.get("favours") or "") != recommended]
+    opposing = next((v for v in against if v.get("stance") in ("hold", "moved")), None) or (
+        against[0] if against else None)
     holders = [v for v in views if v.get("stance") in ("hold", "moved")]
     held_options = list(dict.fromkeys(str(v.get("favours") or "") for v in holders))
-    # The strongest opposing view: the first holder against the backer, else the first live view against it.
-    opposing = next((v for v in holders if str(v.get("favours") or "") != backed), None) or next(
-        (v for v in live if str(v.get("favours") or "") != backed), None)
-    parts: List[str] = []
-    parts += ["%s moved to `%s`" % (v.get("expert"), v.get("favours")) for v in views if v.get("stance") == "moved"]
-    parts += ["%s holds `%s`" % (v.get("expert"), v.get("favours")) for v in views if v.get("stance") == "hold"]
-    parts += ["%s withdrew" % v.get("expert") for v in views if v.get("absent_reason") == ABSENT_WITHDRAWN]
-    parts += ["%s did not answer" % v.get("expert") for v in views if v.get("stance") == "absent"]
-    outcome = "After the rebuttal round: %s." % "; ".join(parts) if parts else (
-        "After the rebuttal round the experts favour %s." % ", ".join("`%s`" % f for f in held_options))
+    if backer is not None:
+        why_this = _claim(backer)
+        relied = [{"expert": str(backer.get("expert") or ""), "part": "argument", "option": recommended}]
+    else:
+        # No live view backs the recommendation: the card does not give another option's argument as its reason.
+        reason = _triage_reason(q)
+        why_this = "No expert backs `%s` after the rebuttal round; it is triage's own recommendation.%s" % (
+            recommended, (" " + reason) if reason else "")
+        assert opposing is not None  # live is non-empty and none favours the recommendation
+        has_crit = any(isinstance(c, dict) and str(c.get("option") or "").strip() and str(c.get("problem") or "").strip()
+                       for c in opposing.get("criticisms") or [])
+        relied = [{"expert": str(opposing.get("expert") or ""), "part": "criticism" if has_crit else "argument",
+                   "option": str(opposing.get("favours") or "")}]
     out: Dict[str, Any] = {
-        "outcome": outcome,
+        "outcome": tail or "After the rebuttal round, see the views below.",
         "recommendation_reason": {
-            "why_this": "%s favours `%s` after reading the others: %s" % (
-                backer.get("expert"), backed, backer.get("why")),
-            "relied_on": [{"expert": str(backer.get("expert") or ""), "part": "argument", "option": backed}],
+            "why_this": why_this,
+            "relied_on": relied,
             "accepted_costs": [],
-            "dissent": ("%s favours `%s`: %s" % (opposing.get("expert"), opposing.get("favours"), opposing.get("why"))
-                        if opposing is not None else ""),
+            "dissent": _claim(opposing) if opposing is not None else "",
             "would_change_if": would_change}}
     if len(held_options) >= 2:
         crit = next((c for h in holders for c in h.get("criticisms") or []
