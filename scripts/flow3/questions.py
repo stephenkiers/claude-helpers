@@ -2173,9 +2173,11 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         return {"answered": [], "still_open": [], "directions": [text],
                 "summary": "No questions were open; your words were kept as a direction.", "complete": True}
     agreed = panel_group(cards.values())  # before any answer is applied
-    # Cards the panel agreed on whose overrules could not be read: shown, but never grouped.
+    # Cards the panel agreed on whose overrules could not be read: shown, but never grouped. A held-out card is
+    # not one of them: naming its pick in the reply would break the hold-out.
     unreadable = [cid for cid, c in cards.items()
-                  if isinstance(c.get("consensus_eval"), dict) and c["consensus_eval"].get("overrule_unknown")]
+                  if isinstance(c.get("consensus_eval"), dict) and c["consensus_eval"].get("overrule_unknown")
+                  and c["consensus_eval"].get("shown") is True]
 
     directions: List[str] = []
     unplaced: List[str] = []
