@@ -13,7 +13,7 @@ card is open and picks up from the saved phase when the answers arrive.
 """
 
 import json
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
@@ -48,6 +48,19 @@ def ordered_units(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
         done.append(str(pick["id"]))
         out.append(pick)
     return out
+
+
+def matches_protected(path: str, patterns: Sequence[str]) -> bool:
+    """
+    gitops.match_any, ignoring case: a protected path (the repo's protected_paths, the principles file, the
+    driver config) is protected whatever case the plan or the repo used. PROGRESS.md asks for this.
+    """
+    return gitops.match_protected(path, patterns)
+
+
+def is_protected(path: str, ctx: Ctx) -> bool:
+    """True when an agent may never edit `path`: always protected, or under the repo's protected_paths."""
+    return repoconfig.is_always_protected(path, ctx.cfg) or matches_protected(path, list(ctx.cfg.protected_paths))
 
 
 def _slug(text: str) -> str:
@@ -158,7 +171,8 @@ class _Stage:
         self.plan: Dict[str, Any] = ctx.flow.data("plan").get("plan") or {}
         d = ctx.flow.data(STAGE)
         for key, default in (("done_units", []), ("test_edits", []), ("judgements", []), ("rounds", 0),
-                             ("units", {}), ("pending", {}), ("pending_edits", [])):
+                             ("units", {}), ("pending", {}), ("pending_edits", []), ("handed_to_human", []),
+                             ("journaled_drops", []), ("owed_edits", [])):
             d.setdefault(key, default)
         d.setdefault("phase", "start")
         d.setdefault("start_head", gitops.head_sha(self.wt))
@@ -170,16 +184,101 @@ class _Stage:
         self.d = d
         self.spec_files: List[str] = [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
         self._red_spec_files: Optional[List[str]] = None
-        # A protected path is never a unit's to change, and never an "existing test edit": the spec
-        # tests there are already written. Without this a plan that lists one sends a worker a unit
-        # that contradicts its own protected list.
+        self._none_left = False  # set by _measure_last: no unit is left to run
+        # A protected path is never a unit's to change, and never an "existing test edit". Two kinds are
+        # dropped, and they are told apart:
+        # - a spec test the spec_tests stage has already written (in flow['protected']). Its work is done, so
+        #   a unit left with only these is marked done, not run and not stopped.
+        # - any other protected path (the driver config, the principles file, the repo's protected_paths).
+        #   A unit left with no files stops the flow once, and the human makes the change by hand.
+        # A unit left with no files is never run: an empty allow-list means "any file except protected" to
+        # heal, so running it would give the worker the whole repo.
         guarded = work.protected_paths(ctx)
+        fixed = repoconfig.always_protected(ctx.cfg) + list(ctx.cfg.protected_paths)
+        spec_paths = set(self.spec_files) | set(str(p) for p in ctx.flow.get("protected") or [])
+        spec_guard = [p for p in guarded if p in spec_paths and not matches_protected(p, fixed)]
+        human_guard = [p for p in guarded if p not in spec_guard]
+        # Entries are {unit, files, head}: the files the human was asked to change, and the worktree HEAD when
+        # the unit was handed over. A bare unit id (an older record) has no files and no head to check against.
+        d["handed_to_human"] = [h if isinstance(h, dict) else {"unit": str(h), "files": [], "head": ""}
+                                for h in d["handed_to_human"]]
+        handed = {str(h["unit"]): h for h in d["handed_to_human"]}
+        # Units that need a hand edit and have no files left. They stop in units(), in plan order, once the units
+        # before them have run; a unit is not stopped here, so the flow never asks for an edit ahead of its deps.
+        self.hand_units: Dict[str, List[str]] = {}
         for unit in self.plan.get("units") or []:
-            if isinstance(unit, dict):
-                unit["files"] = [f for f in unit.get("files") or [] if not gitops.match_any(str(f), guarded)]
-        self.plan["existing_test_edits"] = [
-            e for e in self.plan.get("existing_test_edits") or []
-            if isinstance(e, dict) and not gitops.match_any(str(e.get("file")), guarded)]
+            if not isinstance(unit, dict):
+                continue
+            uid = str(unit.get("id"))
+            files = [str(f) for f in unit.get("files") or []]
+            dropped = [f for f in files if repoconfig.is_always_protected(f, ctx.cfg) or matches_protected(f, guarded)]
+            dropped_human = [f for f in dropped
+                             if repoconfig.is_always_protected(f, ctx.cfg) or matches_protected(f, human_guard)]
+            dropped_spec = [f for f in dropped if f not in dropped_human]
+            unit["files"] = [f for f in files if f not in dropped]
+            if uid in d["done_units"]:
+                continue  # already done: the filter above is all it needs, no journal and no stop
+            if uid in handed:
+                # The human made the change by hand and resumed: the unit counts as handled only when a commit in
+                # the worktree changes its files. The flow never verifies the content, so the step record says so.
+                changed = self._verify_handoff(uid, handed[uid])
+                names = [str(f) for f in handed[uid].get("files") or []]
+                d["done_units"].append(uid)
+                d["units"].setdefault(uid, {"asked": 0})["summary"] = (
+                    "handed to the human: %s; not verified by the flow" % (", ".join(names) or "(no file)"))
+                self.save()
+                record.journal(ctx.flow, "Unit %s: handled by the human on resume (committed: %s)"
+                               % (uid, ", ".join(changed)))
+                continue
+            for f in dropped:
+                key = "%s|%s" % (uid, f)
+                if key in d["journaled_drops"]:
+                    continue
+                d["journaled_drops"].append(key)
+                if f in dropped_human and unit["files"]:
+                    # The unit keeps other files, so it runs and the flow does not stop: nothing to resume.
+                    record.journal(ctx.flow, "Unit %s: %s is protected, so the agent will not edit it. The flow does "
+                                             "not stop for this; make the change to %s by hand on the branch before "
+                                             "merging." % (uid, f, f))
+                    self._owe("Unit %s: change %s by hand on the branch before merging; the flow did not stop for it."
+                              % (uid, f))
+                elif f in dropped_human:
+                    record.journal(ctx.flow, "Unit %s: %s is protected, so the agent will not edit it. The human "
+                                             "must make that change by hand, then resume." % (uid, f))
+                else:
+                    record.journal(ctx.flow, "Unit %s: %s is a spec test the spec_tests stage already wrote, so the "
+                                             "agent does not edit it." % (uid, f))
+            if dropped_spec and not dropped_human and not unit["files"]:
+                # Every file left was a spec test, and those are already written: the unit's work is done.
+                d["done_units"].append(uid)
+                self.save()
+                record.journal(ctx.flow, "Unit %s: satisfied by the spec tests the spec_tests stage already wrote "
+                                         "(%s)" % (uid, ", ".join(dropped_spec)))
+                continue
+            if dropped_human and not unit["files"]:
+                self.hand_units[uid] = dropped_human
+        edits = []
+        for e in self.plan.get("existing_test_edits") or []:
+            if not isinstance(e, dict):
+                continue
+            name = str(e.get("file"))
+            if repoconfig.is_always_protected(name, ctx.cfg) or matches_protected(name, guarded):
+                key = "edit|%s" % name
+                if key not in d["journaled_drops"]:
+                    d["journaled_drops"].append(key)
+                    if repoconfig.is_always_protected(name, ctx.cfg) or matches_protected(name, human_guard):
+                        record.journal(ctx.flow, "Existing-test edit to %s is protected, so the agent will not make it. "
+                                                 "The flow does not stop for this; make that change by hand on the "
+                                                 "branch before merging." % name)
+                        self._owe("Existing-test edit to %s: change it by hand on the branch before merging; the flow "
+                                  "did not stop for it." % name)
+                    else:
+                        record.journal(ctx.flow, "Existing-test edit to %s is a spec test the spec_tests stage already "
+                                                 "wrote, so the agent does not make it." % name)
+                continue
+            edits.append(e)
+        self.plan["existing_test_edits"] = edits
+        self.save()
 
     def save(self) -> None:
         self.ctx.flow.set_data(STAGE, self.d)
@@ -303,14 +402,87 @@ class _Stage:
         order = ordered_units(self.plan)
         if not order:
             raise FlowStop("implement", "the plan has no units to implement")
-        last = str(order[-1]["id"])
+        # The final unit is the last one still to run: a unit already done (or satisfied by spec tests) must not
+        # take the final check away from the unit that actually lands last.
+        pending = [str(u["id"]) for u in order if str(u["id"]) not in self.d["done_units"]]
+        last = pending[-1] if pending else ""
         for unit in order:
             uid = str(unit["id"])
             if uid in self.d["done_units"]:
                 continue
+            if uid in self.hand_units:
+                # Reached in dependency order, after the units it depends on have run and been committed.
+                self._hand_stop(unit, self.hand_units[uid])
             if self.one_unit(unit, final=(uid == last)):
                 return True
+        if not pending and self.spec_files:
+            return self._measure_last(order)
         return False
+
+    def _measure_last(self, order: List[Dict[str, Any]]) -> bool:
+        """
+        No unit is left to run (each is done, satisfied by the spec tests, or handled by the human), so no unit
+        will reach _diagnose. The spec tests are measured here and a red goes to the judge as usual. A fixer may
+        edit the files of all units; when there are none, _fix_code stops instead. True when the stage parked.
+        """
+        self._none_left = True
+        pend = self.d["pending"]
+        if pend.get("kind") == "judge":
+            unit = next((u for u in order if str(u["id"]) == str(pend.get("unit"))), order[-1])
+            return self._after_judge_answers(unit)
+        run = self._measure_specs()
+        if run is not None and not run.ok:
+            return self._judge(order[-1], run)
+        return False
+
+    def _hand_stop(self, unit: Dict[str, Any], names: List[str]) -> None:
+        """
+        The unit names only protected files, so an agent cannot do it: stop once and ask for a hand edit. The
+        handoff is recorded first, with the worktree HEAD, so the resume can check the commit (_verify_handoff).
+        """
+        ctx, d = self.ctx, self.d
+        uid = str(unit["id"])
+        if not any(str(h.get("unit")) == uid for h in d["handed_to_human"]):
+            d["handed_to_human"].append({"unit": uid, "files": list(names), "head": gitops.head_sha(self.wt)})
+        self.save()
+        listed = ", ".join(names)
+        raise FlowStop("implement",
+                       "unit %s names only protected file(s) (%s); an agent cannot edit them" % (uid, listed),
+                       tried=["dropped the protected file(s) from the unit"],
+                       evidence="Make the change to %s by hand in the worktree %s and commit it there, then run `%s "
+                                "resume %d`: the unit is then marked handled and the flow goes on. Or abandon the "
+                                "flow and run the ticket again, so it is replanned."
+                                % (listed, self.wt, repoconfig.DRIVER, ctx.issue))
+
+    def _verify_handoff(self, uid: str, entry: Dict[str, Any]) -> List[str]:
+        """
+        A unit handed to the human is marked handled only when a commit in the worktree changes its files since
+        the handoff. Returns the changed files; otherwise raises the stop that asks for the commit.
+        """
+        wt = self.wt
+        names = [str(f) for f in entry.get("files") or []]
+        listed = ", ".join(names) or "(no file)"
+        again = "then run `%s resume %d`" % (repoconfig.DRIVER, self.ctx.issue)
+        dirty = [f for f in gitops.changed_files(wt) if matches_protected(f, names)]
+        if dirty:
+            raise FlowStop("implement", "the hand edit to %s for unit %s is not committed" % (", ".join(dirty), uid),
+                           tried=["checked the worktree for an uncommitted hand edit"],
+                           evidence="Commit the change in the worktree %s, not in your main checkout, %s." % (wt, again))
+        head = str(entry.get("head") or "")
+        changed = [f for f in gitops.git(["diff", "--name-only", head, "HEAD"], wt, check=False).splitlines()
+                   if f and matches_protected(f, names)] if head else []
+        if not changed:
+            raise FlowStop("implement", "unit %s was handed to the human, but no commit in the worktree changes %s "
+                           "since then" % (uid, listed),
+                           tried=["checked the commits since the handoff"],
+                           evidence="Make the change to %s by hand in the worktree %s and commit it there, %s."
+                                    % (listed, wt, again))
+        return changed
+
+    def _owe(self, text: str) -> None:
+        """A hand edit the flow did not stop for, listed in the step record at the merge gate."""
+        if text not in self.d["owed_edits"]:
+            self.d["owed_edits"].append(text)
 
     def one_unit(self, unit: Dict[str, Any], final: bool) -> bool:
         ctx, d = self.ctx, self.d
@@ -435,9 +607,7 @@ class _Stage:
         (bounded by MAX_JUDGE_ROUNDS).
         """
         before = gitops.head_sha(self.wt)
-        _, blocked = work.check_unit_or_blocked(self.ctx, self._fix_files(unit, final))
-        if blocked is not None:
-            raise blocked
+        self._check_with_fixer(self._fix_files(unit, final))
         if self.spec_files and gitops.head_sha(self.wt) != before:
             run = self._measure_specs()
             if run is not None and not run.ok:
@@ -446,7 +616,7 @@ class _Stage:
 
     def _fix_files(self, unit: Dict[str, Any], final: bool) -> List[str]:
         """Files a check fixer may edit: the unit's, or every unit's when one check covers the stage."""
-        if not final or self.ctx.cfg.check_per_unit:
+        if not final or (self.ctx.cfg.check_per_unit and not self._none_left):
             return [str(f) for f in unit["files"]]
         out: List[str] = []
         for other in ordered_units(self.plan):
@@ -650,7 +820,16 @@ class _Stage:
         task = "%s\n\nCheck output (trimmed):\n%s" % (lead, failure or "(none)")
         allowed = work.allowed_with_released(ctx, self._fix_files(unit, final=True), role="fixer")
         protected = work.protected_paths(ctx, role="fixer")
-        fspec = work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
+        if not allowed:
+            # An empty allow-list would mean "any file except protected" to heal. The pending card is dropped,
+            # so the resume after the hand fix measures again instead of replaying this.
+            self.d["pending"] = {}
+            self.save()
+            raise FlowStop("check", "%s\n\nNo file is left that an agent may change, so no fixer is started. Fix it by "
+                           "hand in the worktree %s, commit it there, then run `%s resume %d`."
+                           % (lead, self.wt, repoconfig.DRIVER, ctx.issue),
+                           evidence=failure or None, tried=["measured the spec tests; no fixer"])
+        fspec =work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
         _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
                                         "flow3 #%d: fix code the judge found wrong" % ctx.issue)
@@ -689,16 +868,35 @@ class _Stage:
     def _green(self, unit: Dict[str, Any]) -> bool:
         ctx, d, wt = self.ctx, self.d, self.wt
         uid = str(unit["id"])
+        if uid in d["done_units"]:
+            return False  # measured with no unit left to run: its record stays as it was
         u = d["units"][uid]
         head = gitops.head_sha(wt)
         base = str(u.get("base") or d["start_head"])
         u["commit"] = head if head != base else None
         u["files"] = [f for f in gitops.git(["diff", "--name-only", base, head], wt).splitlines() if f]
         u["heals"] = _heal_count(ctx) - int(u.get("heals_before") or 0)
-        if uid not in d["done_units"]:
-            d["done_units"].append(uid)
+        d["done_units"].append(uid)
         self.save()
         return False
+
+    def _check_with_fixer(self, allowed: List[str]) -> None:
+        """
+        The fast check, with fixers limited to `allowed`. An empty allow-list would mean "any file except
+        protected" to heal, so then no fixer is built and a red check stops the flow with its output.
+        """
+        if allowed:
+            _, blocked = work.check_unit_or_blocked(self.ctx, allowed)
+            if blocked is not None:
+                raise blocked
+            return
+        run = heal.check(self.ctx, "fast", fixer=None, raise_on_fail=False)
+        if not run.ok:
+            output = work.cap(run.trimmed or work.read_text(run.output_path or ""), 1500)
+            raise FlowStop("check", "no file is left that an agent may change, and the fast check is red, so no "
+                           "fixer is started. Fix it by hand in the worktree %s, commit it there, then run `%s "
+                           "resume %d`." % (self.wt, repoconfig.DRIVER, self.ctx.issue),
+                           tried=["the fast check, with no fixer"], evidence=output or run.output_path or None)
 
     # -- step 5: wrap up --------------------------------------------------------------------
 
@@ -708,9 +906,7 @@ class _Stage:
         for u in ordered_units(self.plan):
             allowed += [str(f) for f in u["files"] if str(f) not in allowed]
         # A recorded pass for an unchanged tree is reused, so this only runs when something changed.
-        _, blocked = work.check_unit_or_blocked(ctx, allowed)
-        if blocked is not None:
-            raise blocked
+        self._check_with_fixer(allowed)
         d["phase"] = "done"
         self.save()
         sections: List[Tuple[str, str]] = []
@@ -726,8 +922,12 @@ class _Stage:
         sections.append(("Test edits", work.list_text(edits, "(none)")))
         sections.append(("Judgements", work.list_text(
             ["unit %s: %s. %s" % (j["unit"], j["verdict"], j["reason"]) for j in d["judgements"]], "(none)")))
+        sections.append(("Hand edits owed", work.list_text(list(d["owed_edits"]), "(none)")))
         record.write_step_record(ctx.flow, STAGE, sections)
-        record.journal(ctx.flow, "Implemented %d unit(s)." % len(d["done_units"]))
+        handed_ids = [str(h.get("unit")) for h in d["handed_to_human"]]
+        handed_done = [u for u in d["done_units"] if u in handed_ids]
+        record.journal(ctx.flow, "Implemented %d unit(s); %d handed to the human and not verified by the flow."
+                       % (len(d["done_units"]) - len(handed_done), len(handed_done)))
 
 
 BLOCKED_QID = "blocked-spec-files"
@@ -811,7 +1011,7 @@ def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, 
         record.journal(ctx.flow, "The human fixed the blocked file(s) by hand; the stage continues.")
         return False
     if choice == "release":
-        files = [str(f) for f in pend["files"] if not gitops.match_any(str(f), ctx.cfg.protected_paths)]
+        files = [str(f) for f in pend["files"] if not matches_protected(str(f), ctx.cfg.protected_paths)]
         if files:
             work.set_released(ctx.flow, files, owner="resume", role=str(pend["record"].get("role") or "") or None)
             # The stop built if this attempt blocks again records it, so a repeat --release is refused (#716).
