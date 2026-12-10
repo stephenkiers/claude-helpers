@@ -27,6 +27,8 @@ finished unit or a finished verify.
 
 import json
 import posixpath
+import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import gitops, heal, plan_interfaces, prompts, questions, record, schemas, voice
@@ -67,6 +69,20 @@ def _clean_files(files: Any) -> List[str]:
         s = _norm_path(f) if str(f).strip() else ""
         if s and s not in out:
             out.append(s)
+    return out
+
+
+_PATH_IN_TEXT = re.compile(r"[A-Za-z0-9_./-]+\.[A-Za-z0-9]+")
+
+
+def _text_files(ctx: Ctx, text: str) -> List[str]:
+    """Repo files the finding's text names (an existing file in the worktree, by its repo-relative path)."""
+    out: List[str] = []
+    for token in _PATH_IN_TEXT.findall(text):
+        path = _norm_path(token.rstrip("."))
+        if (not path.startswith(("/", "../")) and path not in out
+                and (Path(ctx.worktree) / path).is_file()):
+            out.append(path)
     return out
 
 
@@ -115,6 +131,12 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
             else:
                 blocked.append(fid)
                 continue
+        # A file the finding's own text names as part of the fix may be edited too (#767): a finding filed
+        # against one file whose fix lies in another was otherwise blocked by the fixer's file list.
+        fix_text = str(t.get("fix") or f.get("suggestion") or "")
+        for extra in _text_files(ctx, " ".join([str(f.get("title") or ""), str(f.get("detail") or ""), fix_text])):
+            if files and extra not in files and not gitops.match_protected(extra, guarded):
+                files.append(extra)
         items.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
                       "file": str(f.get("file") or ""), "line": f.get("line"),
                       "severity": str(f.get("severity") or ""),
