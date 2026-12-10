@@ -422,7 +422,17 @@ def _launch(argv: List[str], spec: CallSpec, timeout: int,
             _kill_group(proc)
             out, err = proc.communicate()
     finally:
-        if agents_dir is not None:
+        # Interrupted (KeyboardInterrupt or any other exception) while the agent is alive: kill its group
+        # (it runs in its own session, so the terminal's SIGINT never reaches it), then wait briefly.
+        if proc.poll() is None:
+            _kill_group(proc)
+            try:
+                proc.wait(timeout=_KILL_GRACE_SECS)
+            except subprocess.TimeoutExpired:
+                pass
+        # Forget the record only once the process has exited; a live agent keeps its record so that
+        # agents.stop_all can still find it.
+        if agents_dir is not None and proc.poll() is not None:
             agents.forget(agents_dir, proc.pid)
     return {"stdout": out or "", "stderr": err or "", "code": proc.returncode,
             "timed_out": timed_out, "wall_ms": int((time.time() - started) * 1000)}
