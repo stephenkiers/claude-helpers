@@ -449,6 +449,9 @@ def _run_stage(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
     ctx: Any = None
     try:
         ctx = build_ctx(flow)
+        hard_usd = getattr(getattr(ctx, "cfg", None), "hard_usd", None)
+        if hard_usd is not None:
+            heal.admit_stage(flow, stage, hard_usd)
         result = fn(ctx)
         if not isinstance(result, StageResult):
             raise TypeError(f"stage {stage!r} returned {type(result).__name__}, not StageResult")
@@ -617,6 +620,8 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                     _end_release(flow)
             outcome = {"stage_done": "done", "stage_needs_human": "needs_human",
                        "stage_failed": "failed"}[event.kind]
+            if event.kind == "stage_done":
+                heal.end_stage(flow)
             flow.event("stage_end", stage=action.stage, outcome=outcome)
             continue
 

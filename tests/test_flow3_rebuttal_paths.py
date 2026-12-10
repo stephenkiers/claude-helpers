@@ -194,6 +194,9 @@ class _Flow:
     def get(self, key: str) -> None:
         return None
 
+    def data(self, stage: str) -> dict:
+        return {}
+
 
 def _heal_ctx() -> SimpleNamespace:
     return SimpleNamespace(flow=_Flow(), cfg=SimpleNamespace(hard_usd=1e9, soft_usd=1e9, models={}))
