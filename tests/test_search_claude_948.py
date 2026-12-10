@@ -281,7 +281,7 @@ def test_t8_unreadable():
     incomplete("T8 unreadable directory", search(["needle"], base_env(projects)), readable)
 
 
-def run_command_block(stub_body):
+def run_command_block(stub_body, arguments="needle --all"):
     block = re.search(r"^```bash\n(.*?)^```", COMMAND_DOC.read_text(), re.DOTALL | re.MULTILINE).group(1)
     home = new_dir("home")
     stub = home / ".claude" / "scripts" / "search-claude.sh"
@@ -290,7 +290,7 @@ def run_command_block(stub_body):
     stub.chmod(0o755)
     env = base_env()
     env["HOME"] = str(home)
-    env["ARGUMENTS"] = "needle --all"
+    env["ARGUMENTS"] = arguments
     return execute(["bash", "-c", block], env)
 
 
@@ -322,6 +322,27 @@ def test_t9_command_display():
     t("T9c: block exits 1", result.returncode == 1, describe(result))
     t("T9c: shows the script's error",
       "error: --days must be a positive integer" in result.stdout + result.stderr, describe(result))
+
+
+def test_t9d_many_stderr_lines():
+    stub = "".join(f"echo 'cannot read file{i}.jsonl' >&2\n" for i in range(1, 16))
+    stub += "echo 'warning: search incomplete' >&2\nexit 3\n"
+    result = run_command_block(stub)
+    out_lines = result.stdout.splitlines()
+    shown = [out for out in out_lines if "cannot read" in out]
+    t("T9d: shows at most 10 non-summary stderr lines", len(shown) == 10, describe(result))
+    t("T9d: counts the rest", "  ... and 5 more errors" in out_lines, describe(result))
+    t("T9d: summary warning is still printed",
+      any(out.strip() == WARNING for out in out_lines), describe(result))
+
+
+def test_t9e_days_hint():
+    run_result = run_command_block("exit 3\n", arguments="needle")
+    t("T9e: 30-day hint shown without --all or --days",
+      "Only the last 30 days were searched" in run_result.stdout, describe(run_result))
+    run_result = run_command_block("exit 3\n", arguments="needle --days 7")
+    t("T9e: 30-day hint not shown with --days",
+      "Only the last 30 days were searched" not in run_result.stdout, describe(run_result))
 
 
 def test_t10_tac_failure():
@@ -368,7 +389,7 @@ def test_t11_early_stop():
 for test in (test_t1_long_path, test_t2_xargs_failure, test_t3_worker_failure,
              test_t4_jq_failure, test_t5_nothing_in_window, test_t6_worker_contract,
              test_t7_braces, test_t8_unreadable, test_t9_command_display,
-             test_t10_tac_failure, test_t11_early_stop):
+             test_t9d_many_stderr_lines, test_t9e_days_hint, test_t10_tac_failure, test_t11_early_stop):
     try:
         test()
     except Exception as exc:  # one broken test must not hide the others
