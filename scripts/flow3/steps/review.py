@@ -1566,6 +1566,21 @@ def _north_star_extra(ctx: Ctx, cur: Doc) -> str:
     return north_star.render(state, stage="review", snap=snap)
 
 
+def round_change(ctx: Ctx, cur: Doc) -> Tuple[str, List[str]]:
+    """
+    The diff and file list one review round reads: the ticket's own change, never what a merge from
+    the base branch brought in (gitops.own_change). Round 0 reads everything since the merge base;
+    a later round reads what the branch did after the previous round's head (`cur["from"]`).
+    A flow with no base branch on record keeps the plain three-dot diff of from...to.
+    """
+    frm, to = str(cur["from"]), str(cur["to"])
+    base = str(ctx.flow.get("base") or ctx.cfg.base or "").strip()
+    if not base:
+        return gitops.diff(ctx.worktree, frm, to), gitops.diff_names(ctx.worktree, frm, to)
+    since = frm if int(cur["round"]) > 0 else None
+    return gitops.own_change(ctx.worktree, "origin/" + base, since, to)
+
+
 def run(ctx: Ctx) -> StageResult:
     """
     Run one review round, or resume it. Returns done with info {"fix_needed": bool}, or needs_human when
@@ -1582,11 +1597,9 @@ def run(ctx: Ctx) -> StageResult:
         _save(flow, cur, "start")
     n = int(cur["round"])
     last = n >= config.MAX_REVIEW_ROUNDS - 1
-    wt = ctx.worktree
-    diff = gitops.diff(wt, str(cur["from"]), str(cur["to"]))
+    diff, files = round_change(ctx, cur)
     if not diff.strip():
         return _empty_round(ctx, cur)
-    files = gitops.diff_names(wt, str(cur["from"]), str(cur["to"]))
     lenses = [e for e in common.reviewers("review") if str(e.get("name")) != CARL]
 
     # A small diff gets a smaller panel. A small follow-up diff (a fix round) skips the scouts too:

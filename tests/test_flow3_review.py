@@ -1159,4 +1159,25 @@ _kept, _dropped = ns.verify(_vb.ctx, "adrs", {"related": [_v_good, _v_word, _v_o
 h.test_result("NS verify: a one-word quote and a path off the source list are dropped; an absolute path to a source is kept",
               len(_kept) == 2 and _dropped == 2, str(_kept) + " dropped=%d" % _dropped)
 
+# A merge from the base branch between rounds is not part of the round's diff (#779).
+_mb = Box()
+_mb_first = _mb.commit("src/a.py", "def a():\n    return 1\n", "ticket work")
+_side = TMP / "side-779"
+sh(["git", "clone", "-q", sh(["git", "remote", "get-url", "origin"], _mb.clone), str(_side)], TMP)
+sh(["git", "config", "user.name", "t"], _side)
+sh(["git", "config", "user.email", "t@example.invalid"], _side)
+(_side / "elsewhere.py").write_text("SOMEONE_ELSE = 1\n")
+sh(["git", "add", "-A"], _side)
+sh(["git", "commit", "-q", "-m", "another ticket"], _side)
+sh(["git", "push", "-q", "origin", "main"], _side)
+sh(["git", "fetch", "-q", "origin"], _mb.clone)
+sh(["git", "merge", "-q", "--no-edit", "origin/main"], _mb.clone)
+_mb_fix = _mb.commit("src/a.py", "def a():\n    return 2\n", "fix")
+_d0, _f0 = review.round_change(_mb.ctx, {"round": 0, "from": _mb.base, "to": _mb_fix})
+h.test_result("round diff: round 0 after a merge from main reads only the ticket's files",
+              _f0 == ["src/a.py"] and "SOMEONE_ELSE" not in _d0, repr(_f0))
+_d1, _f1 = review.round_change(_mb.ctx, {"round": 1, "from": _mb_first, "to": _mb_fix})
+h.test_result("round diff: a later round after a merge from main reads only the ticket's new work",
+              _f1 == ["src/a.py"] and "return 2" in _d1 and "SOMEONE_ELSE" not in _d1, repr(_f1))
+
 h.summarize_and_exit()
