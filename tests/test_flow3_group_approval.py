@@ -403,16 +403,17 @@ def test_t16_group_lines_are_kept_from_the_interpreter():
     assert "approve-panel was not applied" in res["summary"]
 
 
-def test_t17_the_token_inside_free_text_is_removed_before_the_interpreter():
+def test_t17_the_token_inside_free_text_is_kept_and_cannot_approve():
     ctx = three_and_plain()
-    script(NOTHING_PLACED)
+    script(model_says([("Q1", "b"), ("Q2", "a"), ("Q3", "a")]))
 
     res = questions.apply_reply(ctx, "Q1: b\nthe approve-panel idea XYZZY")
 
     prompts = [r["prompt"] for r in voice_calls()]
     assert any("idea XYZZY" in p for p in prompts)
-    assert all("approve-panel idea" not in p for p in prompts)
-    assert "approve-panel" in res["summary"]
+    assert any("the approve-panel idea XYZZY" in p for p in prompts)
+    assert res["answered"] == ["Q1"] and open_ids(ctx) == ["Q2", "Q3", "P1"]
+    assert "approve-panel was not applied" in res["summary"]
 
 
 def test_t18_rejected_group_lines_say_why():
@@ -499,6 +500,100 @@ def test_t22_an_overruled_pick_is_never_offered_by_the_group_at_review_or_plan()
         assert row_ids(ctx) == ["Q1", "Q2"], stage
         assert [r for r in rows_of(ctx) if r["id"] == "Q1"] == before, stage
         assert open_ids(ctx) == ["Q1"], stage
+
+
+def model_says(answers=(), directions=()):
+    """A voice result: `answers` are (card id, option id) pairs, all confident."""
+    return {"answers": [{"question_id": c, "option_id": o, "answer": o or "go with the panel", "reason_quote": "",
+                         "confidence": "high"} for c, o in answers],
+            "directions": [{"text": d, "quote": d} for d in directions], "unplaced": []}
+
+
+def test_t23_an_exact_group_line_is_never_called_malformed():
+    for reply in ("approve-panel\nuse postgres please", "approve-panel\nq1: a", "approve-panel\nQ2: z",
+                  "approve-panel except Q2\nQ1: b\nsome words", "APPROVE-PANEL\nQ3: a\nQ3: b"):
+        ctx = three_and_plain()
+        script(NOTHING_PLACED)
+
+        summary = questions.apply_reply(ctx, reply)["summary"]
+
+        assert "approve-panel was not applied" in summary, reply
+        for wrong in ("you wrote", "write the line as exactly", "were not read"):
+            assert wrong not in summary, (reply, summary)
+
+
+def test_t24_free_text_reaches_the_interpreter_unaltered_and_binds():
+    for text in ("never approve-panel without asking me", "rename the approve-panel-button component",
+                 "approve panel changes only behind a flag", "Approve panel layout as is",
+                 "approve-panel except Q2 but keep snake_case", "approve panel.", "_approve-panel_"):
+        ctx = three_and_plain()
+        script(model_says(directions=[text]))
+
+        res = questions.apply_reply(ctx, text)
+
+        prompts = [r["prompt"] for r in voice_calls()]
+        assert any(text in p for p in prompts), text
+        assert res["directions"] == [text], (text, res)
+        assert rows_of(ctx) == [], text
+
+
+def test_t25_the_model_cannot_approve_the_group_from_a_mixed_or_malformed_reply():
+    everything = [("Q1", "a"), ("Q2", "a"), ("Q3", ""), ("P1", "a")]
+    for reply in ("approve-panel\nbut P1 take A", "approve panel, P1 a", "- approve-panel and P1 is A",
+                  "_approve-panel_ plus P1 a", "please approve\u2013panel; P1 a",
+                  "approve-panel except Q2 and Q3\nP1 gets A"):
+        ctx = three_and_plain()
+        script(model_says(everything))
+
+        res = questions.apply_reply(ctx, reply)
+
+        assert res["answered"] == ["P1"], (reply, res)
+        assert open_ids(ctx) == ["Q1", "Q2", "Q3"], reply
+        assert row_ids(ctx) == ["P1"], reply
+        for cid in ("Q1", "Q2", "Q3"):
+            assert "Could not place: %s:" % cid in res["summary"], (reply, res)
+
+
+def test_t26_the_humans_own_pick_beside_the_token_still_counts():
+    ctx = three_and_plain()
+    script(model_says([("Q1", "a"), ("Q2", "b"), ("Q3", "a")]))
+
+    res = questions.apply_reply(ctx, "approve-panel\nQ1: a\nfor Q2 I want B")
+
+    assert res["answered"] == ["Q1", "Q2"], res
+    assert [(r["id"], r["answer"], r["answered_in_group"]) for r in rows_of(ctx)] == [
+        ("Q1", "a", False), ("Q2", "b", False)]
+
+
+def test_t27_unreadable_overrules_do_not_list_cards_just_answered():
+    real = panel_decided.overruled_ids
+    panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read")
+    try:
+        ctx = make_batch([agreed("Q1"), agreed("Q2")])
+    finally:
+        panel_decided.overruled_ids = real
+
+    summary = questions.apply_reply(ctx, "approve-panel\nQ1: a")["summary"]
+
+    assert "answer these cards one by one: Q2: a" in summary.splitlines()[-2], summary
+    assert "Q1: a, Q2: a" not in summary
+
+    summary = questions.apply_reply(ctx, "approve-panel\nQ2: a")["summary"]
+    assert "one by one" not in summary, summary
+
+
+def test_t28_the_journal_says_applied_only_where_something_could_be():
+    real = panel_decided.overruled_ids
+    panel_decided.overruled_ids = lambda repo, flow_name: (set(), "the decision log could not be read")
+    try:
+        for stage in ("plan", "review"):  # consensus is `show`
+            ctx = make_batch([agreed("Q1")], stage=stage)
+            journal = (ctx.flow.path / "journal.md").read_text()
+            assert "shown, not applied" not in journal, stage
+            assert "earlier overrules could not be read (the decision log could not be read)" in journal, stage
+            assert "approve-panel is unavailable" in journal, stage
+    finally:
+        panel_decided.overruled_ids = real
 
 
 if __name__ == "__main__":

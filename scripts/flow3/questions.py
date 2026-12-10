@@ -1636,8 +1636,12 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
             if overrule_note:
                 # Fail closed: without the overrules the panel could put back a pick the human overruled, so
                 # every agreement in this batch is shown, as under `show`, and the human answers it.
-                record.journal(ctx.flow, "Questions: the panel's agreements were shown, not applied: %s; "
-                               "agreements are still shown, but approve-panel is unavailable" % overrule_note)
+                # "Not applied" is only worth saying where an agreement could have been applied.
+                what = ("the panel's agreements were shown, not applied: %s"
+                        if stage == "plan" and ctx.cfg.questions_consensus == "apply"
+                        else "earlier overrules could not be read (%s)")
+                record.journal(ctx.flow, "Questions: %s; approve-panel is unavailable for this batch"
+                               % (what % overrule_note))
         if not overrule_note and cid in overruled:
             # The human overruled the panel on this question in this flow: a re-plan asks them again, it never puts
             # the overruled pick back (decision 63). The card is shown as under `show`.
@@ -1983,11 +1987,11 @@ _FAST_LINE = re.compile(r"^\s*([^\s:=]+)\s*[:=]\s*(\S+)\s*$")
 GROUP_TOKEN = 'approve-panel'  # reply line; 'approve-panel except <id> [<id> ...]' leaves the named cards open (ids matched to open card ids ignoring case; any unrecognised id means the group approves nothing) (in scripts/flow3/questions.py)
 GROUP_REASON = 'approved with the panel group'
 _GROUP_LINE = re.compile(r"^\s*approve-panel(?:\s+except\b(.*?))?\s*$", re.IGNORECASE)
-# A line that starts like the token (decorated, punctuated, misspelt, or with words after it): withheld from the
-# interpreter and reported as not applied.
-_GROUP_START = re.compile(r"^[\s>\-*`'\"_]*approve[-_ ]?panel(?![\w])", re.IGNORECASE)
-# The token inside a line of free text: only the token is removed before the interpreter reads the words.
-_GROUP_MENTION = re.compile(r"\bapprove-panel\b", re.IGNORECASE)
+# A line that starts like the token (decorated, punctuated, misspelt, or with words after it): quoted back when the
+# group was not applied.
+_GROUP_START = re.compile(r"^[\s>\-*`'\"_]*approve[\W_]{0,3}panel", re.IGNORECASE)
+# Any mention of the token, however decorated. Deliberately broad: it only limits what the interpreter may answer.
+_GROUP_MENTION = re.compile(r"approve[\W_]{0,3}panel", re.IGNORECASE)
 
 
 def panel_group(cards: Iterable[Mapping[str, Any]]) -> List[str]:
@@ -2033,31 +2037,31 @@ class FastReply:
     empty_except: bool = False  # 'approve-panel except' named no card id: the group approves nothing
 
 
-def _is_group_line(line: str) -> bool:
-    """True for a line that starts with the group token (approve-panel, approve-panel except ...) or a near miss."""
-    s = line.strip()
-    return bool(_GROUP_LINE.match(s)) or bool(_GROUP_START.match(s))
-
-
-def _has_group_line(text: str) -> bool:
-    return any(_is_group_line(ln) for ln in text.splitlines())
-
-
-def _mentions_group_token(text: str) -> bool:
-    return bool(_GROUP_MENTION.search(text))
+def _group_line(line: str, cards: Mapping[str, Any]) -> "Optional[re.Match[str]]":
+    """
+    The match when `line` is a correctly written group line: the token alone, or `except` followed only by card ids.
+    A word after `except` is an id when it names an open card or holds a digit (so a mistyped id is reported as one);
+    any other word makes the line ordinary text, which the interpreter reads in full.
+    """
+    m = _GROUP_LINE.match(line)
+    if m is None:
+        return None
+    known = {cid.lower() for cid in cards}
+    toks = [t for t in re.split(r"[\s,]+", m.group(1) or "") if t]
+    return m if all(t.lower() in known or any(ch.isdigit() for ch in t) for t in toks) else None
 
 
 def _group_not_applied_note(text: str, cards: Dict[str, Dict[str, Any]]) -> str:
-    """Why the group token was not applied: quote the withheld group lines, name bad card lines, or say the token was mixed with free text."""
+    """Why the group token was not applied: name bad card lines, quote near misses, or say it was mixed with free text."""
     reasons: List[str] = []
     free_text = False
     picked: Dict[str, str] = {}
-    withheld: List[str] = []
+    near: List[str] = []
     for ln in text.splitlines():
-        if not ln.strip():
+        if not ln.strip() or _group_line(ln, cards):
             continue
-        if _is_group_line(ln):
-            withheld.append(ln.strip())
+        if _GROUP_START.match(ln):
+            near.append(ln.strip())
             continue
         m = _FAST_LINE.match(ln)
         if m is None:
@@ -2074,16 +2078,36 @@ def _group_not_applied_note(text: str, cards: Dict[str, Dict[str, Any]]) -> str:
             reasons.append("conflicting picks for %s" % cid)
         else:
             picked[cid] = oid
-    if withheld:
-        reasons.append("write the line as exactly `approve-panel` or `approve-panel except <id> ...` (you wrote: %s)"
-                       % "; ".join('"%s"' % ln for ln in withheld))
-        reasons.append("this line was not applied and its words were not read; resend any direction on a separate line")
+    if near:
+        reasons.append("write the line as exactly `approve-panel` or `approve-panel except <id> ...` (you wrote: %s, "
+                       "which was read as ordinary words)" % "; ".join('"%s"' % ln for ln in near))
     if free_text:
         reasons.append("the reply mixed it with free text")
-    if not reasons:
-        reasons.append("write the line as exactly `approve-panel`")
-    return ("approve-panel was not applied: %s. Reply `approve-panel` alone, or with `<card id>: <option id>` lines."
-            % "; ".join(reasons))
+    return ("approve-panel was not applied%s. Reply `approve-panel` alone, or with `<card id>: <option id>` lines."
+            % (": " + "; ".join(reasons) if reasons else ""))
+
+
+def _hold_back_panel_picks(text: str, cards: Dict[str, Dict[str, Any]], placed: Dict[str, Dict[str, str]],
+                           unplaced: List[str]) -> None:
+    """
+    For a reply that mentions the group token but was not a valid fast reply: the interpreter must not turn the
+    mention into approvals. On a card showing the panel's agreement it may only choose a different option; the
+    panel's pick (or an answer naming no option) is taken only from the human's own `<id>: <option>` line.
+    """
+    explicit: Dict[str, Set[str]] = {}
+    for ln in text.splitlines():
+        m = _FAST_LINE.match(ln)
+        if m is not None:
+            explicit.setdefault(m.group(1), set()).add(m.group(2))
+    for cid in list(placed):
+        ev = cards[cid].get("consensus_eval")
+        if not isinstance(ev, dict) or ev.get("shown") is not True:
+            continue
+        oid = placed[cid]["option_id"]
+        if oid in ("", _pick_of(cards[cid])) and explicit.get(cid) != {oid}:
+            del placed[cid]
+            unplaced.append("%s: the reply mentions approve-panel, so reply `%s: <option id>` on its own line to "
+                            "answer this card" % (cid, cid))
 
 
 def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastReply]:
@@ -2097,7 +2121,7 @@ def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastRepl
     if not lines:
         return None
     for line in lines:
-        g = _GROUP_LINE.match(line)
+        g = _group_line(line, cards)
         if g:
             group = True
             toks = [t for t in re.split(r"[\s,]+", g.group(1) or "") if t]
@@ -2217,9 +2241,9 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
             interp["unknown_excluded"] = list(fast.unknown_excluded)
         record.save_interpretation(flow, rel, interp)
     else:
-        # The group lines never reach the interpreter: a model must not turn the token into answers.
-        # Lines that start with the token are withheld; in other lines only the token is removed, the words stay.
-        interp_text = "\n".join(_GROUP_MENTION.sub("", ln) for ln in text.splitlines() if not _is_group_line(ln))
+        # A correctly written group line is a command, not words, so only that whole line is kept from the
+        # interpreter. Everything else reaches it exactly as written; what it may answer is limited below.
+        interp_text = "\n".join(ln for ln in text.splitlines() if not _group_line(ln, cards))
         if interp_text.strip():
             out = voice.interpret(ctx, interp_text, list(cards.values()))
         else:
@@ -2227,7 +2251,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         record.save_interpretation(flow, rel, out)
         placed, unplaced = _interpret_items(out, cards)
         directions = [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
-        if _has_group_line(text) or _mentions_group_token(text):
+        if _GROUP_MENTION.search(text):
+            _hold_back_panel_picks(text, cards, placed, unplaced)
             notes.append(_group_not_applied_note(text, cards))
 
     _settle_fact_choices(cards, placed, unplaced)
@@ -2294,9 +2319,10 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     group_nothing = (fast is not None and fast.group and not fast.empty_except and not fast.unknown_excluded
                      and not grouped)
     if group_nothing and not agreed and unreadable:
+        left = ", ".join("%s: %s" % (cid, _pick_of(cards[cid])) for cid in unreadable
+                         if cards[cid].get("status") == "open")
         lines.append("approve-panel: your earlier overrules could not be read, so the panel's picks cannot be approved "
-                     "as a group; answer these cards one by one: %s"
-                     % ", ".join("%s: %s" % (cid, _pick_of(cards[cid])) for cid in unreadable))
+                     "as a group%s" % ("; answer these cards one by one: %s" % left if left else "."))
     elif group_nothing and not agreed:
         lines.append("approve-panel: no open card the panel agreed on, nothing approved.")
     elif group_nothing:
