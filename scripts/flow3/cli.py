@@ -19,7 +19,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import driver as driver_mod, engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions, tickets
@@ -299,7 +299,7 @@ def _read_stdin(what: str) -> str:
 
 def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     if event.kind == "merge_decision" and event.decision == "merge":
-        guard: Any = _merge_intent(flow, str(event.info.get("expect_head") or ""))
+        guard: ContextManager[None] = _merge_intent(flow, str(event.info.get("expect_head") or ""))
     else:
         guard = contextlib.nullcontext()
     with guard:
@@ -770,7 +770,7 @@ def _merge_intent(flow: FlowDir, expect: str) -> Iterator[None]:
 
 def _refuse_if_busy(flow: FlowDir) -> None:
     """Refuse a merge call now, in this process, when a driver or another merge decision holds the flow."""
-    for name in (".run.lock", MERGE_LOCK):
+    for name in (MERGE_LOCK, ".run.lock"):
         try:
             with nonblocking_flock(flow.path / name):
                 pass
