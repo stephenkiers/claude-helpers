@@ -334,6 +334,8 @@ def merge_in(cwd: Path, base_ref: str) -> Tuple[bool, List[str]]:
     Merge base_ref into HEAD. Returns (True, []) when clean (including already up to date). On
     conflict returns (False, conflicted files) and leaves the merge in progress for the caller to
     resolve or abort_merge. Raises GitError for any failure that is not a conflict.
+    A conflict that git settled itself from a remembered resolution (rerere with autoupdate) is
+    clean: the merge is committed here, as git stops short of that (#984).
     """
     rc, _out, err = _git_rc(_identity_args(cwd) + ["merge", "--no-edit", base_ref], cwd)
     if rc == 0:
@@ -342,7 +344,24 @@ def merge_in(cwd: Path, base_ref: str) -> Tuple[bool, List[str]]:
                                        check=False).splitlines() if line]
     if conflicted:
         return False, conflicted
+    if _replayed_resolution(cwd):
+        git(_identity_args(cwd) + ["commit", "--no-edit"], cwd)
+        return True, []
     raise GitError("git merge %s failed: %s" % (base_ref, err.strip()))
+
+
+def _replayed_resolution(cwd: Path) -> bool:
+    """
+    True when a merge is in progress with every path staged and no conflict marker left in what is
+    staged. Precondition: the caller found no unmerged path. git prints its marker finding in
+    English only under the C locale, which `--check` is run with here.
+    """
+    if _git_rc(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd)[0] != 0:
+        return False
+    done = subprocess.run(["git", "diff", "--cached", "--check", "HEAD"], cwd=str(cwd),
+                          env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, universal_newlines=True)
+    return "leftover conflict marker" not in done.stdout
 
 
 def abort_merge(cwd: Path) -> None:
