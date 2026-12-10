@@ -1,6 +1,10 @@
 #!/bin/bash
 set -e
 
+# The caller's directory, captured before anything changes it: relative profile paths are
+# resolved against it, not against the claude-helpers checkout that run_profile_setup enters.
+CALLER_PWD="$PWD"
+
 # Usage: ./install.sh [--with-zsh-keybindings] [--with-telemetry] [--check] [--from-worktree]
 #                     [--profile PATH] [--create-profile PATH] [--skip-profile]
 #   --check                  Read-only drift report: repo files not linked into ~/.claude, wrong or
@@ -313,24 +317,39 @@ fi
 # Profile repo (flow3 #700). Runs after the preferences bootstrap so profile_repo: can be recorded.
 # A failure is reported and install continues, but the script exits 1 at the end.
 PROFILE_FAILED=0
+# Make a profile path absolute against the caller's directory (CALLER_PWD), expanding a leading ~.
+abs_profile_path() {
+    local p="$1"
+    case "$p" in
+        "~") p="$HOME" ;;
+        "~/"*) p="$HOME/${p#\~/}" ;;
+    esac
+    case "$p" in
+        /*) printf '%s\n' "$p" ;;
+        *) printf '%s/%s\n' "$CALLER_PWD" "$p" ;;
+    esac
+}
 run_profile_setup() {
     if ! (cd "$REPO_DIR" && python3 -m scripts.flow3 profile setup "$@"); then
-        echo "Error: profile setup failed (see above). Re-run with --profile PATH or --create-profile PATH." >&2
+        echo "Error: profile setup failed (see above)." >&2
+        echo "If this profile repo already has your principles files, link it with:" >&2
+        echo "  cd $REPO_DIR && python3 -m scripts.flow3 profile setup --adopt" >&2
+        echo "(add --path <path> to name the profile repo explicitly)" >&2
         PROFILE_FAILED=1
     fi
 }
 if [ "$SKIP_PROFILE" -eq 0 ]; then
     if [ -n "$PROFILE_PATH" ]; then
-        run_profile_setup --path "$PROFILE_PATH"
+        run_profile_setup --path "$(abs_profile_path "$PROFILE_PATH")"
     elif [ -n "$CREATE_PROFILE_PATH" ]; then
-        run_profile_setup --path "$CREATE_PROFILE_PATH" --create
+        run_profile_setup --path "$(abs_profile_path "$CREATE_PROFILE_PATH")" --create
     elif [ -t 0 ] && ! grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
         echo 'Profile repo path (blank to skip, "new:<path>" to create):'
         read -r PROFILE_ANSWER || PROFILE_ANSWER=""
         case "$PROFILE_ANSWER" in
             "") ;;
-            new:*) run_profile_setup --path "${PROFILE_ANSWER#new:}" --create ;;
-            *) run_profile_setup --path "$PROFILE_ANSWER" ;;
+            new:*) run_profile_setup --path "$(abs_profile_path "${PROFILE_ANSWER#new:}")" --create ;;
+            *) run_profile_setup --path "$(abs_profile_path "$PROFILE_ANSWER")" ;;
         esac
     fi
 fi
