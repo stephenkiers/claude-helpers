@@ -5,6 +5,8 @@ lists what needs a human in one place, and drives flow3 for you: it launches que
 forwards your answers, and runs merge, stop and resume commands. It is a proof of concept; read
 [REPORT.md](REPORT.md) before trusting it with real flows.
 
+**Stop Tower before updating the claude-helpers checkout** — if Tower is running while you pull new code, it will continue using the old executable in memory. When the registry schema changes, a stale Tower would miss new fields and lose dependencies. Always `Ctrl-C` to stop Tower before `git pull` or `git checkout`, and restart it after updating.
+
 Tower never writes flow3's state itself. It reads `$FLOW3_HOME` (default `~/.claude/flow3`) and
 changes things only by running `python3 -m scripts.flow3 ...` commands. Its own state lives in
 `$TOWER_HOME` (default `~/.claude/tower`).

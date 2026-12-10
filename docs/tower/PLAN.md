@@ -15,7 +15,7 @@ and many open Claude sessions, with no priority, no timers and no single view.
 
 1. Tickets are planned and created elsewhere. Once started, they are run by a per-repo **orchestrator**, a
    plain Python process. There is no fleet to start: you add tickets, with dependencies, a priority and an
-   optional epic label (a board filter only; see above), and the orchestrator runs them.
+   the orchestrator runs them, with a board filter and precedent tracking.
 2. One local **web app** shows every repo's flows: what needs you first, a board of every ticket by stage with
    timers, and the precedents in force. Repos can be shown, hidden or paused.
 3. The app never talks to a model. It calls a local **API**, the API writes a **command** to the repo's queue,
@@ -41,7 +41,7 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
 | Paths and files | `scripts/tower/paths.py`, `store.py` | Per-repo directories, atomic writes, locks |
 | Reader | `scripts/tower/reader.py` | Read flow3 state for one repo, read-only |
 | Timeline | `scripts/tower/timeline.py` | Append a row when a flow changes stage or status; time in state; stale |
-| Tickets | `scripts/flow3/tickets.py` (re-exported by `scripts/tower/tickets.py`) | The per-repo ticket registry flow3 owns: priority, dependencies, epic, state, source |
+| Tickets | `scripts/flow3/tickets.py` (re-exported by `scripts/tower/tickets.py`) | The per-repo ticket registry flow3 owns: priority, dependencies, state, source |
 | Commands | `scripts/tower/commands.py` | The queue the API writes and the orchestrator consumes |
 | Orchestrator | `scripts/tower/orchestrator.py` | One per repo: consume commands, admit and launch tickets, record the timeline |
 | Flow3 gateway | `scripts/tower/flow3cli.py` | The only place that runs a flow3 command |
@@ -83,7 +83,7 @@ Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the tick
 
 ## Ticket registry structure
 
-Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow3` or `backfill`; a missing value means `tower`). The grace check, backoff, requeue, `unseen` count and `next_to_launch` apply to Tower-sourced rows only. The `state` field is authoritative only for `tower` queue handling; every other reader takes status from the flow dir. The `requires` field (named `depends_on` before #783; old rows load as `requires`) holds a ticket back until each listed issue's flow is done or the issue is closed; `related` is a hint that never affects order (see USING.md, "Requires and related"). At a live (`--live`) orchestrator start, a one-time backfill imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` and auto-discovers any flow directories not yet recorded; a dry-run start skips it. A legacy row that collides with a flow3 or backfill row is merged (Tower's priority, epic and `requires` are copied and the row becomes a Tower row, keeping its state); a malformed legacy row is skipped and reported by its position; an unreadable flow directory is reported and the rest are still backfilled. The legacy file is renamed to the first free `tickets.json.migrated[.N]` name, and is left alone when it is the live registry itself.
+Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow3` or `backfill`; a missing value means `tower`). The grace check, backoff, requeue, `unseen` count and `next_to_launch` apply to Tower-sourced rows only. The `state` field is authoritative only for `tower` queue handling; every other reader takes status from the flow dir. The `requires` field (named `depends_on` before #783; old rows load as `requires`) holds a ticket back until each listed issue's flow is done or the issue is closed; `related` is a hint that never affects order (see USING.md, "Requires and related"). At a live (`--live`) orchestrator start, a one-time backfill imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` and auto-discovers any flow directories not yet recorded; a dry-run start skips it. A legacy row that collides with a flow3 or backfill row is merged (Tower's priority and `requires` are copied and the row becomes a Tower row, keeping its state); a malformed legacy row is skipped and reported by its position; an unreadable flow directory is reported and the rest are still backfilled. The legacy file is renamed to the first free `tickets.json.migrated[.N]` name, and is left alone when it is the live registry itself.
 
 Tower `add` on a row flow3 started is decided by the flow directory: a live flow is adopted, a done flow is refused, and no flow directory (an abandoned start) means the row is replaced by a fresh Tower queued row. Rows are never pruned; once a repo passes about 1,000 rows, old done and removed rows should be compacted.
 

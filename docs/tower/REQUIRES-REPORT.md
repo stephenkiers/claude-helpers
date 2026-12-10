@@ -17,7 +17,7 @@ After the human-only card fix, #786 and the top branch were rechecked: each fail
 | `feature/637-tower-epic-tickets` | `a45beb64` | Ready to review | All met; the sub-issue and close-issue calls have not run against real GitHub |
 | `feature/785-tower-requires-ui` | `b094df62` | Ready to review | All met |
 | `feature/786-tower-fleet-parity` | `67537f5a` | Ready to review | All met; the "must ask" leak is fixed |
-| `feature/787-remove-flow3-fleet` | `e11caeda` | **Blocked from merging** | Must not merge before #608, whose regression tests include the flow3 fleet suite. `just check` is also not green in the sandbox |
+| `feature/787-remove-flow3-fleet` | `e11caeda` | Ready to review | All met; ADR-0025 is amended to record Tower as successor |
 
 This report is in the commits on top of `feature/787-remove-flow3-fleet`.
 
