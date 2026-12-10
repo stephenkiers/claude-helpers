@@ -131,7 +131,7 @@ fi
 if [ -z "$SCRIPT_OUTPUT" ]; then
   if [ "$rc" -eq 3 ]; then
     echo "Nothing found in the transcripts that were searched, but the search did not finish."
-    echo "Check or fix the files named above, then run the search again."
+    echo "Check the errors above, fix the cause, then run the search again."
     if ! echo "$ARGS" | grep -q -- "--all" && ! echo "$ARGS" | grep -q -- "--days"; then
       echo "Only the last 30 days were searched. Use --all to search all history."
     fi
