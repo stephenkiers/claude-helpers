@@ -9,7 +9,7 @@ stop before any model is spent.
 
 from typing import Any, Dict, List
 
-from scripts.flow3 import checks, gitops, heal, record
+from scripts.flow3 import gitops, heal, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -59,8 +59,9 @@ def run(ctx: Ctx) -> StageResult:
 
     installed = False
     if ctx.cfg.install:
-        out = record.check_output_path(ctx.flow, "install", gitops.tree_id(path))
-        run = checks.run(ctx.cfg.install, path, "install", ctx.cfg.check_timeout_secs, out)
+        # heal.install settles what the install writes (a rewritten lockfile is committed), so the tree is clean
+        # for the next stage and the base check.
+        run = heal.install(ctx, [])
         ctx.flow.event("install", ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                        output=run.output_path)
         if not run.ok:

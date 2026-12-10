@@ -123,9 +123,10 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
 
     if kind == "resume":
         if event.commit and state.stage in ("merge", "merge_gate") and state.status in ("stopped", "merge_gate", "running"):
-            # A commit made at the merge stage goes back through ship, and the merge gate asks again.
-            # engine.resume_refusal only lets a stopped flow commit; merge_gate and running are covered here too,
-            # so the gate never judges a stale head even if that refusal is relaxed.
+            # A commit made at the merge stage goes back through ship, whatever the status, and the merge gate asks again.
+            # engine.resume_refusal only lets a stopped flow use --commit, but the engine also sets event.commit for a
+            # commit made by hand (engine._moved_since_ship), so merge_gate and running are covered here too and the
+            # gate never judges a stale head.
             return _run(state, "ship")
         if state.status == "stopped":
             if state.stage == "merge_gate":
