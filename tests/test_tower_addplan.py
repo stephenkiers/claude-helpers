@@ -138,6 +138,13 @@ def test_failed_lookup_keeps_given_requirement():
 
 
 @scenario
+def test_failed_lookup_marks_plan_incomplete():
+    """F1: when add plan has a failed lookup, it marks the plan incomplete."""
+    plan = addplan.build("r_incomplete.repo", 1, provider("p_incomplete", {1: ""}), requires=[99])
+    eq(plan.get("incomplete"), True, "plan should have incomplete=True on failed lookup")
+
+
+@scenario
 def test_cli_accept_queues_both_and_requirement_starts_first():
     p = provider("p4", {123: "Blocked by #234", 234: ""})
     rc, out, err, asked = add("r4.repo", ["123"], p, "y")

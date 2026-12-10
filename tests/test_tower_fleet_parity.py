@@ -585,6 +585,74 @@ def reuse_in_suggest_mode():
           (status, body))
 
 
+def sweep_respects_throttle():
+    """F11: sweep respects the SWEEP_EVERY_SECS throttle or clears sweeps cache."""
+    proj = make_repo("throttle-test")
+    repo = repoconfig.repo_name(proj)
+    script([])
+    doctor(proj)
+    for n in (1, 2):
+        park(proj, n)
+    tickets.add(repo, 100, "Epic", requires=[1, 2], kind="epic")
+    call(["answer", "1", "--repo", repo], stdin="q1: wood\n")
+
+    # First orchestrator tick should trigger a sweep
+    gw1 = FakeGateway()
+    orch(repo, gw1).tick(now())
+    check("throttle: first tick triggers epic_sweep", len(gw1.named("epic_sweep")) == 1, gw1.calls)
+
+    # Second tick within throttle period should not trigger another sweep
+    gw2 = FakeGateway()
+    orch(repo, gw2).tick(now())
+    check("throttle: second tick within throttle does not sweep again", len(gw2.named("epic_sweep")) == 0,
+          gw2.calls)
+
+    # Paused state should block sweep
+    commands.submit(repo, "pause", {"paused": True})
+    gw3 = FakeGateway()
+    orch(repo, gw3).tick(now())
+    check("throttle: paused blocks sweep", len(gw3.named("epic_sweep")) == 0, gw3.calls)
+
+    commands.submit(repo, "pause", {"paused": False})
+    gw4 = FakeGateway()
+    orch(repo, gw4).tick(now())
+    check("throttle: unpaused still respects throttle", len(gw4.named("epic_sweep")) == 0, gw4.calls)
+
+
+def sweep_answer_only_flag():
+    """Human ruling: epic sweep --answer-only answers cards but launches nothing, works with --detach."""
+    proj = make_repo("answer-only-test")
+    repo = repoconfig.repo_name(proj)
+    script([])
+    doctor(proj)
+    park(proj, 1)
+    park(proj, 2)
+    tickets.add(repo, 100, "Epic", requires=[1, 2], kind="epic")
+    call(["answer", "1", "--repo", repo], stdin="q1: wood\n")
+    script([match("q2")])
+
+    LAUNCHED[:] = []
+    # Run sweep with --answer-only flag
+    rc, text = epic_cli("sweep", repo, 100, "--answer-only")
+    check("answer-only: command succeeds", rc == 0, (rc, text))
+    check("answer-only: does not launch detached drivers", len(LAUNCHED) == 0, LAUNCHED)
+    card2 = cards(repo, 2)[0]
+    check("answer-only: still answers the card", card2.get("status") == "answered"
+          and (card2.get("answer") or {}).get("source") == "epic", (rc, text, card2))
+
+    # Test --answer-only with --detach
+    park(proj, 3)
+    tickets.add(repo, 200, "Later epic", requires=[3], kind="epic")
+    script([match("q3")])
+    LAUNCHED[:] = []
+    rc_detach, text_detach = epic_cli("sweep", repo, 200, "--answer-only", "--detach")
+    check("answer-only+detach: command succeeds", rc_detach == 0, (rc_detach, text_detach))
+    check("answer-only+detach: does not launch detached drivers", len(LAUNCHED) == 0, LAUNCHED)
+    card3 = cards(repo, 3)[0]
+    check("answer-only+detach: still answers the card", card3.get("status") == "answered"
+          and (card3.get("answer") or {}).get("source") == "epic", (rc_detach, text_detach, card3))
+
+
 def reuse_apply_is_opt_in():
     proj = make_repo("shed", 'questions:\n  epic_answers: "apply"\n',
                      outside_yaml='provider: "local"\ncheck:\n  full: "true"\nquestions:\n  epic_answers: "apply"\n')
@@ -656,8 +724,8 @@ def docs():
 
 for _fn in (limit_after_15_minutes, merge_contended_after_2_minutes, twice_per_class, hand_resume_not_counted,
             other_classes_never_retried, pause_dry_failure_and_staleness, slots,
-            answered_not_resumed, answered_guards, reuse_in_suggest_mode, reuse_apply_is_opt_in, sibling_set,
-            docs):
+            answered_not_resumed, answered_guards, reuse_in_suggest_mode, sweep_respects_throttle,
+            sweep_answer_only_flag, reuse_apply_is_opt_in, sibling_set, docs):
     scenario(_fn.__name__, _fn)
 
 h.summarize_and_exit()
