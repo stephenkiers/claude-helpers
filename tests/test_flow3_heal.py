@@ -407,6 +407,20 @@ soft = [e for e in b3.flow.events() if e["kind"] == "budget_soft"]
 h.test_result("budget: soft threshold writes exactly one event and continues",
               len(soft) == 1 and len(b3.launches()) == 2, str(soft))
 
+b4 = Box("budstage", hard=2.0, soft=1.0)
+b4.script([], default={"output": GOOD_JUDGE})
+heal.admit_stage(b4.flow, "implement", 2.0)
+b4.flow.event("call", cost_usd=5.0)
+r = heal.call(b4.ctx, judge_spec(b4))
+heal.admit_stage(b4.flow, "implement", 2.0)  # a resume of the same stage keeps it
+heal.call(b4.ctx, judge_spec(b4))
+h.test_result("budget: a stage that started under the ceiling finishes over it",
+              r.ok and len(b4.launches()) == 2, str(b4.launches()))
+heal.end_stage(b4.flow)
+heal.admit_stage(b4.flow, "review", 2.0)
+stop = expect_stop(lambda: heal.call(b4.ctx, judge_spec(b4)), "budget", tried=False)
+h.test_result("budget: the next stage stops", stop is not None and len(b4.launches()) == 2, str(stop))
+
 # =============================================================================================
 # environment
 # =============================================================================================

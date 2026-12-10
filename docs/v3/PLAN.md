@@ -645,7 +645,8 @@ its card, the verbatim reply, and the step that acted on it.
 with step, role, and model. `flow3 status` and the inbox show cost and elapsed time per ticket, per
 step, and a running total for the day. A repo sets a soft budget per ticket (default 15 USD): crossing
 it adds a line to the inbox and does not stop the flow. A hard ceiling (default 40 USD) is a stop
-(`budget`). On a subscription these are notional figures; they are still the honest measure of which
+(`budget`) between stages: a stage that started under the ceiling runs to its end, including after a
+park or a resume, and may go over it; the next stage that needs a model call stops. On a subscription these are notional figures; they are still the honest measure of which
 steps are expensive. Per-call limits (turns, wall clock) are in the config table.
 
 **Speed.** Experts run in parallel, reviewers run in parallel, tickets run in parallel. Mid-flow
