@@ -607,6 +607,10 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
         except (OSError, KeyError, AttributeError):
             pass  # flow may not be accessible yet
         return 1
+    # A --commit resume of a running flow is only accepted if no driver holds the run lock. Probe it here,
+    # before detaching or running, so a live driver is reported in the foreground, not lost in driver.log.
+    if event.commit and flow.flow_state().status == "running":
+        _refuse_if_busy(flow)
     # A foreground run prints the notice inside engine._run_flow. A detached run would
     # print it only to driver.log, so print it here, for the caller, before launching.
     if notice is not None and args.detach:
