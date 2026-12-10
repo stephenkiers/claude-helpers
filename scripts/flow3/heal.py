@@ -1358,7 +1358,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     if run.reused:
         # F12: the red is keyed by tree, and the base can move with the tree unchanged. A stale branch
         # can fail for that reason alone, so sync the base before spending fixer rounds on a reused red.
-        if _is_clean(wt) and _behind_base(ctx) and sync_base(ctx):
+        if _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
             tried.append("merged the base into the branch")
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
@@ -1379,7 +1379,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
 
         # A branch that fell behind the base can fail for that reason alone (some repos' checks refuse a
         # stale branch outright). Bring the base in once before spending re-runs or fixer calls on it.
-        synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx))
+        synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
             tried.append("merged the base into the branch")
         if synced or ctx.cfg.check_confirm_red:
@@ -1489,11 +1489,13 @@ def _behind_base(ctx: Ctx) -> bool:
         return False
 
 
-def sync_base(ctx: Ctx) -> bool:
+def sync_base(ctx: Ctx, red_before: bool = False) -> bool:
     """
     Merge base into the branch when it is behind. True when something was merged in, False when not
     behind. Conflicts get one resolver call and a check; otherwise the merge is undone and the flow
-    stops with class `conflict`.
+    stops with class `conflict`. With `red_before` (the caller's check was already red before the merge),
+    a red check after a resolved merge is not the merge's fault: the merge is kept and True is returned,
+    so the caller's fixer rounds see the red (#776).
     """
     wt = ctx.worktree
     gitops.fetch(wt)
@@ -1536,6 +1538,10 @@ def sync_base(ctx: Ctx) -> bool:
     run = check(ctx, "fast", raise_on_fail=False)
     if run.ok:
         _heal(ctx, "base-stale", "conflicts resolved and the check is green", files=conflicted)
+        return True
+    if red_before:
+        _heal(ctx, "base-stale", "conflicts resolved; the check was red before the merge too, so the merge is "
+                                 "kept and the fixer rounds follow", files=conflicted)
         return True
     tried.append("check after the merge failed")
     _undo_merge(wt, pre)

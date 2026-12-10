@@ -829,6 +829,29 @@ h.test_result("base-stale: resolved but the check is red stops `conflict` and re
               stop is not None and s4.head() == pre and gitops.changed_files(s4.clone) == []
               and stop.evidence is not None and "check" in stop.reason, str(stop))
 
+# #776: the branch's own red plus a conflicting base: the merge is kept and the fixer still runs.
+s5 = behind_box("sb5", {"shared.txt": "mine\n"}, {"shared.txt": "theirs\n"})
+s5.results("fail", "fail", "fail", "fail", "pass")
+s5.script([{"role": "conflict_resolver", "write_files": {"shared.txt": "both\n"}, "output": DONE}])
+fixed: List[int] = []
+
+
+def _fix776(_run: CheckRun, rnd: int) -> None:
+    fixed.append(rnd)
+    (s5.clone / "fix.txt").write_text("fixed\n")
+    sh(["git", "add", "-A"], s5.clone)
+    sh(["git", "commit", "-q", "-m", "fix"], s5.clone)
+
+
+try:
+    run776: Optional[CheckRun] = heal.check(s5.ctx, "fast", fixer=_fix776)
+    err776 = ""
+except FlowStop as exc:
+    run776, err776 = None, "%s: %s" % (exc.cls, exc.reason)
+h.test_result("#776: a red that predates a conflicting base merge still reaches the fixer, with no conflict stop",
+              run776 is not None and run776.ok and fixed == [1] and (s5.clone / "shared.txt").read_text() == "both\n",
+              err776 or str(fixed))
+
 # =============================================================================================
 # unit-shortfall and protected (write_call)
 # =============================================================================================
