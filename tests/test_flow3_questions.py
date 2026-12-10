@@ -1067,6 +1067,27 @@ h.test_result("reattach_stance_views: the rebuilt card no longer reports missing
 h.test_result("reattach_stance_views: the dropped criticism and the lost criticisms are journaled",
               any("none left on the card's options" in d for d in rp_drop), repr(rp_drop))
 
+# A repaired card (fix and leave only) where an expert held a custom third option that the repair dropped. The view
+# must favour nothing, count as not live, and stay out of _panel_reason's dissent and relied_on.
+from scripts.flow3.steps import review as review_mod  # noqa: E402
+rc_card = {"id": "rc", "panel": True, "recommended": "fix", "outcome": "Fix it",
+           "options": [{"id": "fix", "label": "Fix", "consequence": "x"},
+                       {"id": "leave", "label": "Leave", "consequence": "y"}],
+           "expert_views": [{"expert": "Ann", "favours": "custom", "why": "w", "stance": "hold",
+                             "criticisms": [{"option": "fix", "problem": "P"}], "origin": "stance"}]}
+rc_stance = [{"expert": "Ann", "favours": "custom", "why": "w", "origin": "stance"}]
+rc_drop: list = []
+rc_out = questions.reattach_stance_views(rc_card, rc_stance, rc_drop)
+rc_view = rc_out["expert_views"][0]
+h.test_result("reattach_stance_views: a repaired card's held custom option leaves the expert with no favours",
+              rc_view.get("favours") == "" and questions.gave_no_stance(rc_view)
+              and rc_view.get("absent_reason") == questions.ABSENT_NO_POSITIONS and not questions.live_views(rc_out),
+              repr(rc_view))
+rc_reason = review_mod._panel_reason(rc_out)["recommendation_reason"]
+h.test_result("reattach_stance_views: a repaired card's missing custom option is in neither dissent nor relied_on",
+              "custom" not in str(rc_reason.get("dissent") or "")
+              and all(r.get("option") != "custom" for r in rc_reason.get("relied_on") or []), repr(rc_reason))
+
 # r1-21: a review card where every expert withdrew has no live view. It must not say "No expert disagreed".
 wd_card = {"id": "wd", "kind": "architecture", "ticket": TICKET, "decision": "D?", "why": "W", "stage": "review",
            "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],

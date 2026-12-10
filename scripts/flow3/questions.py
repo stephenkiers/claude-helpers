@@ -392,7 +392,17 @@ def reattach_stance_views(card: Dict[str, Any], stance: List[Dict[str, Any]],
                     if dropped is not None:
                         dropped.append("%s's position on `%s` (favours `%s`, no longer an option of the card)"
                                        % (name, qid.replace("`", "'"), favours.replace("`", "'")))
-                    out.append(dict(sv, stance="absent", absent_reason=ABSENT_NO_POSITIONS, origin="stance"))
+                    # The stance view is checked against the card too: a favours the card lacks (or none) makes it
+                    # no_stance, and the criticisms of an absent view are filtered like any other.
+                    sv_favours = str(sv.get("favours") or "")
+                    if not sv_favours or sv_favours not in ids:
+                        blank = _absent_stance_view(name, ABSENT_NO_POSITIONS)
+                        if sv.get("needs_human"):
+                            blank["needs_human"] = sv["needs_human"]
+                        out.append(blank)
+                    else:
+                        out.append(dict(sv, stance="absent", absent_reason=ABSENT_NO_POSITIONS, origin="stance",
+                                        criticisms=_kept_criticisms(card, name, sv_favours, sv.get("criticisms"), None)))
                     continue
                 # The criticisms of a kept rebuttal view are filtered quietly: only a lost position is journaled here.
                 kept["criticisms"] = _kept_criticisms(card, name, favours, got.get("criticisms"), None)
