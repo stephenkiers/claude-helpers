@@ -34,11 +34,31 @@ _FAILURE_DETAIL = re.compile(
     r"^\s*(?:error(?:\[\w+\])?:|Expected:|Received:|AssertionError|Traceback \(most recent|E  \s|\d+:\d+\s+error\b)"
     r"|\berror TS\d+|panicked at")
 _BEFORE, _AFTER = 14, 2
+# What a tool prints when it cannot find a dependency. Each form needs the punctuation the tool puts around
+# the words, because the words alone also appear in test titles: a suite that tests failure handling prints
+# "command not found" and "Cannot find module" on the lines of its passing tests (#625).
+_MISSING_DEP_LINE = re.compile(
+    r"(?:ModuleNotFoundError|ImportError|python[\d.]*): No module named "
+    r"|: command not found\s*$|^\s*zsh: command not found: \S"
+    r"|Cannot find (?:module|package) ['\"]|ERR_MODULE_NOT_FOUND"
+    r"|node_modules.*(?:not found|missing|no such)|(?:missing|no such).*node_modules",
+    re.IGNORECASE)
+# A line a runner prints for a test that passed. Whatever its title says, it reports no missing tool.
+_PASSED_TEST = re.compile(r"^\s*(?:✓|✔|√|\(pass\)|PASS(?:ED)?\b|ok\b)")
 
 
 def strip_ansi(text: str) -> str:
     """Text without terminal colour and cursor codes, which hide line starts from every pattern here."""
     return _ANSI.sub("", text)
+
+
+def missing_dependency(output: str) -> bool:
+    """
+    True when a line of `output` is a tool saying it could not find a module, package or command.
+    Lines that report a passed test never count. Pure: reads only the text given.
+    """
+    return any(_MISSING_DEP_LINE.search(ln) and not _PASSED_TEST.search(ln)
+               for ln in strip_ansi(output).splitlines())
 
 
 # Modes that set up or tidy the tree and do not run the repo's check or tests. They are never queued.
