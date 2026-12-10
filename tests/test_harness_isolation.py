@@ -177,6 +177,40 @@ with tempfile.TemporaryDirectory() as base:
             pass
         parent.wait()
 
+# ---- T5b: SIGINT to the whole process group (what Ctrl-C does from a terminal) ------------------------
+with tempfile.TemporaryDirectory() as base:
+    case = Case(base)
+    parent = subprocess.Popen(case.command("sleep"), env=case.env, cwd=str(case.dir),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while case.report() is None and parent.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        report = case.report()
+        h.test_result("T5b: the suite runs in a child of the started process",
+                      report is not None and report["pid"] != parent.pid)
+        if report is not None and report["pid"] != parent.pid:
+            os.killpg(parent.pid, signal.SIGINT)
+            try:
+                rc = parent.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                rc = None
+            h.test_result("T5b: the parent exits non-zero after SIGINT", rc is not None and rc != 0,
+                          f"exit {rc}")
+            deadline = time.monotonic() + 5
+            while alive(report["pid"]) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            h.test_result("T5b: the child is stopped", not alive(report["pid"]))
+            h.test_result("T5b: the TMPDIR is empty", not list(case.tmpdir.iterdir()),
+                          f"left {list(case.tmpdir.iterdir())}")
+    finally:
+        try:
+            os.killpg(parent.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        parent.wait()
+
 # ---- T6: already isolated ----------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as base:
     case = Case(base)
