@@ -30,11 +30,15 @@ def _record_path(agents_dir: Path, pid: int) -> Path:
 
 
 def _lstart(pid: int) -> str:
-    """The process start time as ps reports it, or '' when ps fails."""
+    """The process start time as ps reports it, or '' when ps fails.
+
+    LC_ALL and TZ are pinned so the text is the same whichever environment records or checks it.
+    """
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
     try:
         out = subprocess.run(
             ["ps", "-o", "lstart=", "-p", str(pid)],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -44,11 +48,27 @@ def _lstart(pid: int) -> str:
 
 
 def _alive(pgid: int) -> bool:
+    """True when the group exists. EPERM means it exists but is not ours to signal, so it counts as alive."""
     try:
         os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
     except OSError:
         return False
     return True
+
+
+def _leader_gone(pid: int) -> bool:
+    """True only when no process with this pid exists."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def record(agents_dir: Path, pid: int, role: str, label: str) -> AgentRecord:
@@ -96,11 +116,18 @@ def _drop(path: Path) -> None:
         pass
 
 
-def live(agents_dir: Path) -> List[AgentRecord]:
-    """Records whose process group still exists with the recorded start time. Stale records are deleted."""
+def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
+    """Split the live records into (verified, unverified).
+
+    A record is dropped only when its group is gone or its pid was reused (ps gave a different, non-empty
+    start time). A live group whose identity cannot be confirmed (ps failed, or the record has no start
+    time) is kept as unverified. A live group whose leader has exited is verified: a pgid cannot be
+    reused while the group has members.
+    """
     if not agents_dir.is_dir():
-        return []
-    found: List[AgentRecord] = []
+        return [], []
+    verified: List[AgentRecord] = []
+    unverified: List[AgentRecord] = []
     for path in sorted(agents_dir.glob("*.json")):
         rec = _read(path)
         if rec is None:
@@ -109,11 +136,26 @@ def live(agents_dir: Path) -> List[AgentRecord]:
         if not _alive(rec.pgid):
             _drop(path)
             continue
-        if not rec.started or _lstart(rec.pid) != rec.started:
-            _drop(path)
+        if not rec.started:
+            unverified.append(rec)
             continue
-        found.append(rec)
-    return found
+        now = _lstart(rec.pid)
+        if now == rec.started:
+            verified.append(rec)
+        elif now == "":
+            if _leader_gone(rec.pid):
+                verified.append(rec)
+            else:
+                unverified.append(rec)
+        else:
+            _drop(path)
+    return verified, unverified
+
+
+def live(agents_dir: Path) -> List[AgentRecord]:
+    """Records whose process group still exists, verified or not. Records of reused pids are deleted."""
+    verified, unverified = _scan(agents_dir)
+    return verified + unverified
 
 
 def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], List[str]]:
@@ -124,7 +166,13 @@ def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], L
     """
     stopped: List[AgentRecord] = []
     failures: List[str] = []
-    for rec in live(agents_dir):
+    verified, unverified = _scan(agents_dir)
+    for rec in unverified:
+        failures.append(
+            "could not verify agent %s (pid %d) is stopped; its group is still running, so it was not signalled"
+            % (rec.role, rec.pid)
+        )
+    for rec in verified:
         try:
             os.killpg(rec.pgid, signal.SIGTERM)
         except ProcessLookupError:
