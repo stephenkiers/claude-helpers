@@ -6,7 +6,7 @@ Each record is one JSON line in ``$TOWER_HOME/<repo>/timings.jsonl``:
 
 Field meanings:
   ms       wall time of the whole tick or snapshot build, in milliseconds.
-  flows    tick: flows that are not 'unreadable' (the flows the tick acted on).
+  flows    tick: the readable flows (status not "unreadable") seen by the tick's first read.
            snapshot: the same rule as tick (flows that are not 'unreadable'); null
            when the repo's read failed. Such records stay in the log but are left
            out of summaries.
@@ -115,10 +115,14 @@ def slow(ms: Optional[float], poll_secs: Optional[float]) -> bool:
 
 
 def read_recent(repo: str, limit: int = RECENT) -> dict[str, list[dict[str, Any]]]:
-    """Return the last ``limit`` valid rows per group: 'tick', 'read' and 'snapshot'."""
+    """Return the last ``limit`` valid rows per group: 'tick', 'read' and 'snapshot'.
+
+    Returns {} when there is no log, or when it cannot be read (a warning is logged). Never raises OSError.
+    """
     try:
         rows, _bad = store.read_jsonl(log_path(repo))
-    except OSError:
+    except OSError as exc:
+        log.warning("tower: could not read timings for %s: %s", repo, exc)
         return {}
     groups: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
