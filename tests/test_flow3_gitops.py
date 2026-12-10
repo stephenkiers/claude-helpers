@@ -243,4 +243,79 @@ sh(["git", "checkout", "-q", "-b", "other"], ip_wrong)
 h.test_result("in_progress: HEAD on another branch is named",
               gitops.in_progress(ip_wrong, "main") == "HEAD is on other, not on main")
 
+# own_change: the branch's own change, never what a merge from the base brought in (#779).
+def own_repo(name):
+    """A ticket branch with one commit of its own (t.txt), reviewed at `first`."""
+    repo, _ = make_repo(name, {"t.txt": "one\n", "shared.txt": "a\nb\nc\n", "other.txt": "x\n"})
+    sh(["git", "checkout", "-q", "-b", "ticket"], repo)
+    first = commit_local(repo, "t.txt", "one\nticket\n", "ticket work")
+    return repo, first
+
+
+def commit_local(repo, rel, text, msg):
+    (repo / rel).write_text(text)
+    sh(["git", "add", "-A"], repo)
+    sh(["git", "commit", "-q", "-m", msg], repo)
+    return sh(["git", "rev-parse", "HEAD"], repo)
+
+
+def main_moves(repo, rel, text):
+    """Another ticket lands on main and is pushed; the ticket branch is checked out again."""
+    sh(["git", "checkout", "-q", "main"], repo)
+    commit_push(repo, rel, text, "someone else's work")
+    sh(["git", "checkout", "-q", "ticket"], repo)
+
+
+oc, oc_first = own_repo("own-plain")
+d, names = gitops.own_change(oc, "origin/main")
+h.test_result("own_change: with no merge, round 0 is the branch's diff against the merge base",
+              names == ["t.txt"] and "+ticket" in d, repr(names))
+commit_local(oc, "t.txt", "one\nticket\nfix\n", "fix")
+d, names = gitops.own_change(oc, "origin/main", oc_first)
+h.test_result("own_change: with no merge, a later round is the plain diff since the reviewed head",
+              names == ["t.txt"] and "+fix" in d and "+ticket" not in d, d)
+
+om, om_first = own_repo("own-merged")
+main_moves(om, "other.txt", "x\nfrom main\n")
+sh(["git", "merge", "-q", "--no-edit", "origin/main"], om)
+d, names = gitops.own_change(om, "origin/main")
+h.test_result("own_change: round 0 after a merge from main leaves main's files out",
+              names == ["t.txt"] and "from main" not in d, repr(names))
+d, names = gitops.own_change(om, "origin/main", om_first)
+h.test_result("own_change: a later round with only a merge from main since the last one is empty",
+              names == [] and d == "", repr((names, d)))
+commit_local(om, "t.txt", "one\nticket\nfix\n", "fix after merge")
+d, names = gitops.own_change(om, "origin/main", om_first)
+h.test_result("own_change: a later round after a merge from main shows only the ticket's new work",
+              names == ["t.txt"] and "+fix" in d and "from main" not in d, d)
+old_d = gitops.diff(om, om_first)
+h.test_result("own_change: the plain three-dot diff this replaces does include main's work",
+              "from main" in old_d)
+# main moved again but was not merged: origin's newer tip changes nothing.
+main_moves(om, "other.txt", "x\nfrom main\nagain\n")
+h.test_result("own_change: a newer unmerged main changes nothing",
+              gitops.own_change(om, "origin/main", om_first) == (d, names))
+
+# Main and the ticket edit the same file at different lines: main's line is not the ticket's change.
+os_, os_first = own_repo("own-same-file")
+commit_local(os_, "shared.txt", "a\nb\nc\nticket line\n", "ticket edits shared")
+os_second = sh(["git", "rev-parse", "HEAD"], os_)
+main_moves(os_, "shared.txt", "main line\na\nb\nc\n")
+sh(["git", "merge", "-q", "--no-edit", "origin/main"], os_)
+commit_local(os_, "shared.txt", "main line\na\nb\nc\nticket line\nfix line\n", "fix")
+d, names = gitops.own_change(os_, "origin/main", os_second)
+h.test_result("own_change: in a file both sides edited, only the ticket's new lines show",
+              names == ["shared.txt"] and "+fix line" in d and "+main line" not in d, d)
+
+# The in-memory merge conflicts: fall back to the ticket's own files only.
+ocf, ocf_first = own_repo("own-conflict")
+main_moves(ocf, "t.txt", "one\nmain says\n")
+main_moves(ocf, "other.txt", "x\nmain other\n")
+merged = subprocess.run(["git", "merge", "--no-edit", "origin/main"], cwd=str(ocf), stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+commit_local(ocf, "t.txt", "one\nmain says\nticket\n", "resolve")
+d, names = gitops.own_change(ocf, "origin/main", ocf_first)
+h.test_result("own_change: when the in-memory merge conflicts, only the ticket's own files are shown",
+              merged.returncode != 0 and names == ["t.txt"] and "main other" not in d, repr((merged.returncode, names)))
+
 h.summarize_and_exit()

@@ -11,7 +11,8 @@ import dataclasses
 from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, voice
+from scripts.flow3 import (config, gitops, heal, north_star, plan_interfaces, prompts, questions, record, repoconfig,
+                           voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement, work
 from scripts.flow3.types import CallResult, FlowStop, StageResult
@@ -29,7 +30,9 @@ def _plan(ctx: Ctx) -> Dict[str, Any]:
 
 
 def _in_base(ctx: Ctx, path: str) -> bool:
-    base = str(ctx.flow.data("worktree").get("base_sha") or "HEAD")
+    # The live merge base, not the sha recorded when the worktree was made: after the base branch is
+    # merged into the ticket branch, a file the base added since then is an existing file too.
+    base = north_star.merge_base(ctx) or str(ctx.flow.data("worktree").get("base_sha") or "HEAD")
     return heal.in_head(ctx.worktree, path, rev=base)
 
 
