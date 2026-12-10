@@ -160,10 +160,16 @@ reported them. They were not reproduced on this branch. Measured before the timi
 across 3 repos read in 41 ms, about 1.2 ms per flow. The measurement was one read of the flow3 state,
 with no writes. It is the baseline the timings feature is compared against.
 
-The baseline is a single read. A tick's `read_ms` is the sum of two reads, so for unchanged state it is
-roughly twice the baseline. To take a comparable measurement now, run `python3 -m scripts.tower timings`
-and compare the `read` row's `median_ms` with the baseline, keeping in mind that each value is a
-per-tick total of two reads.
+The 41 ms baseline is one read of all 3 repos together. A tick's `read_ms` is per repo and sums two reads,
+so for unchanged state one repo's `read_ms` is about 2 × (41 / 3) ≈ 27 ms. The figure to compare with
+1.2 ms is the per-flow cost `read_ms / (2 × flows)`. To take a comparable measurement now, run
+`python3 -m scripts.tower timings` and take the repo's `read` row `median_ms`. Divide it by 2 × that repo's
+flow count (the `flows` field of its records in `$TOWER_HOME/<repo>/timings.jsonl`), and compare the result
+with 1.2 ms per flow.
+
+Headroom: the slow notice is per repo and fires when `read_ms` exceeds 10% of the poll interval (500 ms at
+the 5 s default). At 1.2 ms per flow that is roughly 200 flows in one repo (500 / (2 × 1.2) ≈ 208). Total
+read cost across repos does not trigger it.
 
 ## First real-socket run (outside the sandbox)
 
