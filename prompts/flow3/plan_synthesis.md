@@ -103,6 +103,8 @@ such finding in your own `beyond_ticket`, merged where two experts found the sam
   the issue stands alone. The driver turns each one into a card with those three options and files
   the issue itself when the human picks `file_it`. Write the draft plan as if each got its
   recommended option. The answers come back under the id `beyond-<your id>`.
+  When you are resumed with answers, do not list a finding in `beyond_ticket` again once you have
+  its `beyond-<id>` answer; only list findings that are new.
 
 ### The question format
 

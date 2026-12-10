@@ -13,7 +13,7 @@ card is open and picks up from the saved phase when the answers arrive.
 """
 
 import json
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
@@ -50,17 +50,9 @@ def ordered_units(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def matches_protected(path: str, patterns: Sequence[str]) -> bool:
-    """
-    gitops.match_any, ignoring case: a protected path (the repo's protected_paths, the principles file, the
-    driver config) is protected whatever case the plan or the repo used. PROGRESS.md asks for this.
-    """
-    return gitops.match_protected(path, patterns)
-
-
 def is_protected(path: str, ctx: Ctx) -> bool:
     """True when an agent may never edit `path`: always protected, or under the repo's protected_paths."""
-    return repoconfig.is_always_protected(path, ctx.cfg) or matches_protected(path, list(ctx.cfg.protected_paths))
+    return repoconfig.is_always_protected(path, ctx.cfg) or gitops.match_protected(path, list(ctx.cfg.protected_paths))
 
 
 def _slug(text: str) -> str:
@@ -196,7 +188,7 @@ class _Stage:
         guarded = work.protected_paths(ctx)
         fixed = repoconfig.always_protected(ctx.cfg) + list(ctx.cfg.protected_paths)
         spec_paths = set(self.spec_files) | set(str(p) for p in ctx.flow.get("protected") or [])
-        spec_guard = [p for p in guarded if p in spec_paths and not matches_protected(p, fixed)]
+        spec_guard = [p for p in guarded if p in spec_paths and not gitops.match_protected(p, fixed)]
         human_guard = [p for p in guarded if p not in spec_guard]
         # Entries are {unit, files, head}: the files the human was asked to change, and the worktree HEAD when
         # the unit was handed over. A bare unit id (an older record) has no files and no head to check against.
@@ -211,9 +203,9 @@ class _Stage:
                 continue
             uid = str(unit.get("id"))
             files = [str(f) for f in unit.get("files") or []]
-            dropped = [f for f in files if repoconfig.is_always_protected(f, ctx.cfg) or matches_protected(f, guarded)]
+            dropped = [f for f in files if repoconfig.is_always_protected(f, ctx.cfg) or gitops.match_protected(f, guarded)]
             dropped_human = [f for f in dropped
-                             if repoconfig.is_always_protected(f, ctx.cfg) or matches_protected(f, human_guard)]
+                             if repoconfig.is_always_protected(f, ctx.cfg) or gitops.match_protected(f, human_guard)]
             dropped_spec = [f for f in dropped if f not in dropped_human]
             unit["files"] = [f for f in files if f not in dropped]
             if uid in d["done_units"]:
@@ -262,11 +254,11 @@ class _Stage:
             if not isinstance(e, dict):
                 continue
             name = str(e.get("file"))
-            if repoconfig.is_always_protected(name, ctx.cfg) or matches_protected(name, guarded):
+            if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_protected(name, guarded):
                 key = "edit|%s" % name
                 if key not in d["journaled_drops"]:
                     d["journaled_drops"].append(key)
-                    if repoconfig.is_always_protected(name, ctx.cfg) or matches_protected(name, human_guard):
+                    if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_protected(name, human_guard):
                         record.journal(ctx.flow, "Existing-test edit to %s is protected, so the agent will not make it. "
                                                  "The flow does not stop for this; make that change by hand on the "
                                                  "branch before merging." % name)
@@ -463,14 +455,14 @@ class _Stage:
         names = [str(f) for f in entry.get("files") or []]
         listed = ", ".join(names) or "(no file)"
         again = "then run `%s resume %d`" % (repoconfig.DRIVER, self.ctx.issue)
-        dirty = [f for f in gitops.changed_files(wt) if matches_protected(f, names)]
+        dirty = [f for f in gitops.changed_files(wt) if gitops.match_protected(f, names)]
         if dirty:
             raise FlowStop("implement", "the hand edit to %s for unit %s is not committed" % (", ".join(dirty), uid),
                            tried=["checked the worktree for an uncommitted hand edit"],
                            evidence="Commit the change in the worktree %s, not in your main checkout, %s." % (wt, again))
         head = str(entry.get("head") or "")
         changed = [f for f in gitops.git(["diff", "--name-only", head, "HEAD"], wt, check=False).splitlines()
-                   if f and matches_protected(f, names)] if head else []
+                   if f and gitops.match_protected(f, names)] if head else []
         if not changed:
             raise FlowStop("implement", "unit %s was handed to the human, but no commit in the worktree changes %s "
                            "since then" % (uid, listed),
@@ -1011,7 +1003,7 @@ def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, 
         record.journal(ctx.flow, "The human fixed the blocked file(s) by hand; the stage continues.")
         return False
     if choice == "release":
-        files = [str(f) for f in pend["files"] if not matches_protected(str(f), ctx.cfg.protected_paths)]
+        files = [str(f) for f in pend["files"] if not gitops.match_protected(str(f), ctx.cfg.protected_paths)]
         if files:
             work.set_released(ctx.flow, files, owner="resume", role=str(pend["record"].get("role") or "") or None)
             # The stop built if this attempt blocks again records it, so a repeat --release is refused (#716).

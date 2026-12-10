@@ -255,8 +255,11 @@ source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo "ERROR: c
 (cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli merge queue-init --cwd "$WT")
 ```
 
-Then ask with `AskUserQuestion` via the Ask block from `~/.claude/prompts/flow-reference.md` (header `Merge queue`), showing the proposed `config` JSON and
-`path` from that output in the first option's `preview` (inside a flow, the question file carries
+If that output's `warnings` list is non-empty, show each warning next to the config preview in plain
+words, for example: "this queue will always re-run the check because ...". The warnings do not block
+setup: they describe how the queue will behave, and the user may still choose **Set up**.
+
+Then ask with `AskUserQuestion` via the Ask block from `~/.claude/prompts/flow-reference.md` (header `Merge queue`), showing the proposed `config` JSON, `path`, and any warnings from that output in the first option's `preview` (inside a flow, the question file carries
 the same `preview`; the answer comes back from `answers/merge-<SEQ>.json` on resume):
 
 1. **Set up merge queue, then use /queued-merge** — writes the config shown, then merges this PR through the queue (the first enqueue also verifies the current base by running the gate once — expect it to take about twice as long).
@@ -281,6 +284,7 @@ if [ "$(printf '%s' "$INIT_JSON" | jq -r '.written // false')" != "true" ]; then
   exit 1
 fi
 echo "✓ Merge queue configured at $(printf '%s' "$INIT_JSON" | jq -r '.path')"
+printf '%s' "$INIT_JSON" | jq -r '.warnings[]? | "Merge queue warning: \(.)"'
 MC_STATE_DIR=<state dir printed in Phase 1>   # substitute the literal path; never re-derive it
 case "$MC_STATE_DIR" in /tmp/merge-and-cleanup.*.pr-*) ;; *) echo "ERROR: bad state dir" >&2; exit 1;; esac
 printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$' || { echo "ERROR: bad state dir" >&2; exit 1; }
@@ -297,6 +301,10 @@ printf 'queue\n' > "$MC_STATE_DIR/route"
 jq -n now > "$MC_STATE_DIR/queue_started_at"
 echo "QUEUE_ROUTE: PR #$PR_NUM targets the queue base — routing through /queued-merge. This may wait behind other PRs already in the queue."
 ```
+
+If that printed any `Merge queue warning:` lines, show each one to the user in plain words, as for the
+dry run. A dry run with no detected steps returns no warnings, so a gate command the user supplied with
+`--step` is only diagnosed here. The warnings do not block the merge.
 
 Then invoke the `queued-merge` skill via the `Skill` tool with the PR number as its argument, and
 continue to Phase 2Q.
@@ -344,10 +352,17 @@ move on to Phase 4, which reads the result from disk (`$MC_STATE_DIR/apply_resul
 ```bash
 python3 "$HOME/.claude/scripts/wait-files.py" mark --phase merge:apply --state-dir <STATE_DIR>
 # ... launch the Phase 3 block with run_in_background: true ...
+# Status read: a separate foreground Bash call, run from the PR worktree ($WT), never chained to wait-files.py.
+# <merge-queue script> = command -v merge-queue, else $HOME/.claude/scripts/merge-queue.
+( cd "$WT" && <merge-queue script> position --pr <PR number>; python3 "$HOME/.claude/scripts/check-queue.py" status ) || true
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase merge:apply --state-dir <STATE_DIR> \
   --deadline <MERGE_APPLY_TIMEOUT_SECS + 300> --exists "apply=<state dir printed in Phase 1>/phase3_exit"
 ```
-Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6.
+Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6. The status read's exit code is ignored: it never counts toward the once-only re-issue allowance above, and it never causes a re-merge. Run the status read after the launch, before the first `wait`, and again after each exit 3 before re-issuing the `wait`.
+
+Repeat both status-read outputs to the user as plain reply text, for example: `Waiting: merge line: waiting, 2 ahead (next: PR #9). Check queue: ...`.
+
+On the direct route the full check runs before the ticket is taken, so `merge line: not in line yet` while the check queue shows our worktree is expected, not a fault. The status read reports the line position only; it does not change the merge.
 
 Exit 0: read the number in `phase3_exit`; non-zero means Phase 3 failed — print its error output and stop without Phase 4. Exit 4 is the deadline hard stop (in a flow, a FAILED receipt with `Reason: child-wait deadline: phase merge:apply, outstanding apply, attempt <n>`); check `gh pr view <PR number> --json state` before anything else, since the merge may have landed after all, and never re-run the merge yourself.
 

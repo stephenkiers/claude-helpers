@@ -899,3 +899,18 @@ control matrix above, and it is not a guardrail bypass.
 
 Setup and the rerun form are in `commands/setup-local.md` ("Check routing hook"). The queue design and
 the check-queue section of ADR-0021 are the reference for the limit and the deny rationale.
+
+## Amendment (2026-12, #610): push Form 4 for the freshen rebase
+
+`/shipit` step 2.5 (Freshen) can rebase a stale, already-pushed branch onto `origin/<base>`. The
+publish of that rebase uses push Form 4 (see the 2026-10-30 #359 push-form list), with a literal
+lease and remote sha:
+
+`git push --force-with-lease=<branch>:<40-hex> origin <40-hex>:refs/heads/<branch>`
+
+`<40-hex>` on the left is the remote sha before the rebase (`lease_sha`); on the right it is HEAD
+after the rebase. `flow-bash-guard.py` is unchanged: Form 4 was already allowlisted. Bare `--force`
+and `-f` remain denied. The form is authorized only by `--rebase-pushed` on the `/shipit` command
+line, by the interactive "Rebase + force-with-lease" answer, or by the step 5 interactive
+"Push with force-with-lease" answer given in this run (see CLAUDE.md "Force-push carve-out"
+item 2 and `commands/shipit.md` step 5).

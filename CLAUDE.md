@@ -58,7 +58,10 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   opts into `strict-equality` with an inline `# mypy: strict-equality`.
 - `just test` — `python3 tests/run_all.py`, the existing custom test runner. It runs suites in parallel
   (`--jobs`, default: CPU count; `just test` takes no flag, so pass it directly for a serial run), and
-  the wall-clock-bounded suites listed in `SERIAL_ONLY` in `tests/run_all.py` run alone after the pool.
+  suites listed in `SERIAL_ONLY` in `tests/run_all.py` run alone after the pool. That set holds
+  only `test_run_all_worktree_isolation.py`, kept serial by human decision (#759): it starts overlapping check runs
+  of its own and asserts on how they overlap, with fixed deadlines. Add a suite only if it cannot run in the pool
+  (shared fixed paths, or asserts that cannot tolerate load).
 - `scripts/check-pseudonyms.py` (run by `just lint`) — fails with `file:line` only if a tracked file contains a term from the local, uncommitted `~/.claude/pseudonyms.txt` (override: `CLAUDE_PSEUDONYMS_FILE`); skips silently when the file is absent, so forks are unaffected.
 - `just fix` — `ruff check . --fix` for what's auto-fixable.
 
@@ -77,7 +80,7 @@ The `/expert-flow` implement and fix step agents run the check through `checks v
 in the background, from the worktree, with the timeout `resolve-check` reports, never through `timeout`.
 
 Both check runners (`scripts/workflow/checks.py` `execute_check` and flow3's `scripts/flow3/checks.py` `run`), and the
-merge queue's gate steps (`run_gate_step`), wait
+merge queue's gate (`gate_slot`: one turn covers `gate_setup` and every gate step, in Phase 7 and in scratch base verification), wait
 in a per-repo first-in-first-out queue (`scripts/workflow/check_queue.py`) before running a check; the wait does not
 count against the check timeout. The limit comes from, in order, `CLAUDE_CHECK_MAX_CONCURRENT`, then `check.max_concurrent`
 in the repo's `flow.yaml`, then the per-repo file `<config home>/<owner>.<name>.repo.json` (the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` when that is set, else `~/.claude/claude-helpers`; the queue state directory follows it) (`{"check": {"max_concurrent": 2}}`,
@@ -387,8 +390,16 @@ ADR-0021).
    after the minimum check gate passes (`checks validate --mode minimum`). The full check runs at merge,
    not here. See `commands/shipit.md` "Sync stacked children" section. Also,
    after a stale-base self-heal rebase of an already-pushed branch, a user-confirmed
-   `--force-with-lease` push of that branch (see "Stale-base rebase" in Step 3). Inside a flow, the
-   force-push confirmation goes through the Ask block (see #318 answer in ADR-0008 2026-10-30 amendment).
+   `--force-with-lease` push of that branch (see "Stale-base rebase" in Step 3). Also, after the step 2.5
+   pre-check freshen rebase of an already-pushed branch (in this run or remembered from an earlier stopped
+   run), a push of exactly `git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>`,
+   authorized only by `--rebase-pushed` on the `/shipit` command line or by the interactive 'Rebase +
+   force-with-lease' or 'Push with force-with-lease' answer in this run. Inside a flow, the
+   force-push confirmation for the stacked and step 3 self-heal pushes goes through the Ask block (see #318
+   answer in ADR-0008 2026-10-30 amendment). The step 2.5 freshen lease push never asks in a flow: it writes
+   a FAILED receipt with `needs human: stale pushed branch, rebase needs force-push` (no flag) or
+   `needs human: branch rebased locally, push needs force-with-lease` (after a rebase), and does not push
+   unless this run was authorized with `--rebase-pushed`, the one case where the lease push runs in a flow.
 3. **`/stack-sync`** — per-child `--force-with-lease` push, gated behind the project's minimum check
    (`checks validate --mode minimum`, run in the child's worktree) inside the canonical Restack-a-child
    block. See `commands/stack-sync.md`.
