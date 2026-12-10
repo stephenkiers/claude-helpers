@@ -399,7 +399,7 @@ def reattach_stance_views(card: Dict[str, Any], stance: List[Dict[str, Any]],
                         view = _absent_stance_view(name, ABSENT_NO_POSITIONS)
                         if sv.get("needs_human"):
                             view["needs_human"] = sv["needs_human"]
-                        out.append(view)
+                        out.append(dict(view))
                     else:
                         out.append(dict(sv, stance="absent", absent_reason=ABSENT_NO_POSITIONS, origin="stance",
                                         criticisms=_kept_criticisms(card, name, sv_favours, sv.get("criticisms"), None)))
