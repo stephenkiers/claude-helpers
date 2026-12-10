@@ -196,7 +196,11 @@ def _alert_loop(app: Any, poll_secs: float) -> None:
     failures = 0
     while True:
         try:
-            alerter.poll((app.snapshot().get("needs") or {}).get("entries") or [])
+            snap = app.snapshot()
+            unreadable = [(repo, row.get("name")) for repo, rows in (snap.get("flows") or {}).items()
+                          for row in rows if row.get("status") == "unreadable"]
+            alerter.poll((snap.get("needs") or {}).get("entries") or [],
+                         snap.get("repo_errors") or (), unreadable)
             failures = 0
         except Exception as exc:  # noqa: BLE001 - the alert loop must outlive any one bad snapshot
             failures += 1
