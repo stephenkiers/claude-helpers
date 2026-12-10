@@ -163,7 +163,7 @@ h.test_result("T4: UnitUnfinished names the turns and the continuation count",
               isinstance(stop, heal.UnitUnfinished) and "ran out of turns" in stop.reason
               and str(CONT) in stop.reason, str(stop and stop.reason))
 
-# T5: the hard budget bounds the loop too
+# T5: the hard budget bounds the loop too, outside an admitted stage
 b = Box("t5", hard=1.0, soft=0.5)
 b.script([], default={"mode": "max_turns", "cost": 0.6, "run": "mkdir -p src && printf x >> src/a.py"})
 stop = stop_of(lambda: heal.write_call(b.ctx, b.spec(), [A], [], "unit 5"))

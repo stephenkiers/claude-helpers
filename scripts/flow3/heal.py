@@ -339,7 +339,25 @@ def _stop(ctx: Ctx, failure_cls: str, reason: str, evidence: Optional[str], trie
 # Budget
 # ---------------------------------------------------------------------------------------------
 
+def admit_stage(flow: Any, stage: str, hard_usd: float) -> None:
+    """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end
+    however much it spends, including across a park or a resume; the ceiling stops the next one."""
+    held = flow.data("budget_admitted") or {}
+    if held.get("stage") != stage:
+        if flow.total_cost() < hard_usd:
+            flow.set_data("budget_admitted", {"stage": stage})
+        else:
+            flow.set_data("budget_admitted", {})
+
+
+def end_stage(flow: Any) -> None:
+    """The stage finished: the next one, even the same stage again, must be under the ceiling to start."""
+    flow.set_data("budget_admitted", {})
+
+
 def _budget_hard(ctx: Ctx) -> None:
+    if ctx.flow.data("budget_admitted"):
+        return
     total = ctx.flow.total_cost()
     if total >= ctx.cfg.hard_usd:
         raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD"
