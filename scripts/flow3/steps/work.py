@@ -29,7 +29,8 @@ READ_TOOLS: Tuple[str, ...] = ("Read", "Grep", "Glob")
 
 def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     """
-    The repo's protected paths plus the spec tests recorded by the spec_tests stage, less any spec test
+    The repo's protected paths plus the spec tests recorded by the spec_tests stage and every existing test
+    the human answered "keep" for at the implement edit gate (`data.implement.test_edits[].kept`), less any
     the human released for the unit or the stage attempt now running (`data.fix_progress.released`, set
     and cleared by the fix stage and by a `resume --release` attempt). `.claude/flow.yaml` and the
     principles file are always protected and never released. A path from the repo's flow.yaml is never
@@ -54,6 +55,11 @@ def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     for path in ctx.flow.get("protected") or []:
         if str(path) not in out and str(path) not in released:
             out.append(str(path))
+    for edit in ctx.flow.data("implement").get("test_edits") or []:
+        # An existing test the human answered "keep" for stays as it is for the rest of the flow (#812).
+        path = str(edit.get("file") or "") if isinstance(edit, dict) and edit.get("kept") else ""
+        if path and path not in out and path not in released:
+            out.append(path)
     return out
 
 

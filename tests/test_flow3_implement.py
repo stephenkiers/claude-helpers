@@ -548,6 +548,23 @@ h.test_result("declining keeps the original test and the flow carries on",
               res.kind == "done" and b.read("tests/test_old.py") == OLD
               and b.flow.data("implement")["test_edits"][0]["applied"] is False)
 
+# #812: after "keep", a later unit that makes the refused edit is blocked; the kept test ends unchanged.
+plan = mkplan(two=False, edits=EDITS)
+plan["units"][0]["files"] = ["src/a.py", "tests/test_old.py"]  # in scope, so only the keep guards it
+b = mkbox("e-keep-guard", plan, files={"tests/test_old.py": OLD})
+both = {"tests/test_old.py": NEWWEAK, "src/a.py": "x = 1\n"}
+b.script([w("test-edits", "tests/test_old.py", NEWWEAK), {"role": "edit_judge", "output": {"edits": weak}},
+          {"role": "implementer", "label": "unit-u1", "write_files": both, "output": DONE},
+          {"role": "implementer", "label": "unit-u1", "write_files": both, "output": DONE}])
+implement.run(b.ctx)
+questions.apply_reply(b.ctx, "%s: keep" % card_of(b)["id"])
+stop = expect_stop(lambda: implement.run(b.ctx), "protected")
+h.test_result("#812: a unit that edits a test the human kept is reverted and stopped, and the test is unchanged",
+              stop is not None and "tests/test_old.py" in stop.reason and b.read("tests/test_old.py") == OLD,
+              "%s %s %r" % (labels(b), stop, b.read("tests/test_old.py")))
+h.test_result("#812: the kept file is recorded as kept",
+              b.flow.data("implement")["test_edits"][0].get("kept") is True, str(b.flow.data("implement")["test_edits"]))
+
 b = edit_box("e-unclassified", NEWTIGHT, [])
 res = implement.run(b.ctx)
 card = card_of(b) if res.kind == "needs_human" else {}

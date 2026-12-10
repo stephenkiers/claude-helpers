@@ -412,8 +412,10 @@ class _Stage:
                 else:
                     gitops.git(["rm", "-q", "-f", "--", path], wt, check=False)
                 heal.commit(ctx, "flow3 #%d: apply approved edit to %s" % (ctx.issue, path), [path])
-            d["test_edits"].append({"file": p["file"], "verdict": "weakens", "reason": p["reason"],
-                                    "applied": apply})
+            entry = {"file": p["file"], "verdict": "weakens", "reason": p["reason"], "applied": apply}
+            if not apply:
+                entry["kept"] = True  # the human kept the test: work.protected_paths guards it from now on (#812)
+            d["test_edits"].append(entry)
             record.journal(ctx.flow, "Edit to %s %s." % (p["file"], "applied after approval" if apply
                                                            else "not applied; the test is unchanged"))
         d["pending_edits"] = []
