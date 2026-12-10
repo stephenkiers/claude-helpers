@@ -48,6 +48,7 @@ if [ ! -e "$filepath" ]; then
   exit 0
 fi
 if [ ! -r "$filepath" ]; then
+  [ -e "$filepath" ] || exit 0
   echo "search-claude: cannot read $filepath" >&2
   exit 1
 fi
@@ -134,6 +135,7 @@ for pattern in "${query_words[@]}"; do
     fi
     read -r rev_rc grep_rc rev2_rc <<< "$statuses"
     if [ "$grep_rc" -ge 2 ] || [ "$rev2_rc" -ne 0 ]; then
+      [ -e "$filepath" ] || exit 0
       echo "search-claude: error scanning $filepath" >&2
       exit 1
     fi
@@ -143,6 +145,7 @@ for pattern in "${query_words[@]}"; do
     if [ "$rev_rc" -ne 0 ]; then
       matched_count=$(printf '%s' "$matched_lines" | grep -c '')
       if [ "$grep_rc" -ne 0 ] || [ "$matched_count" -ne "$limit" ]; then
+        [ -e "$filepath" ] || exit 0
         echo "search-claude: error scanning $filepath" >&2
         exit 1
       fi
@@ -153,6 +156,7 @@ for pattern in "${query_words[@]}"; do
     matched_lines=$(printf '%s' "$matched_lines" | grep -iF -- "$pattern")
     rc=$?
     if [ "$rc" -ge 2 ]; then
+      [ -e "$filepath" ] || exit 0
       echo "search-claude: error scanning $filepath" >&2
       exit 1
     fi
