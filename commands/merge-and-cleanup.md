@@ -27,7 +27,7 @@ bounds the blast radius of a misjudgment to "the command halts," not "the wrong 
 - The push gate (Phase 2) is the "one hard-fail" stop — if everything is pushed, `/cleanup` cannot lose work.
 - Merge gate failures stop the command (non-zero exit halts Phase 3, changes nothing).
 - Cleanup failures after a successful merge are reported loudly but do not reverse the merge (it is already irreversible on GitHub).
-- `Bash(rm:*)` is granted but scoped only to the command's own `/tmp/merge-and-cleanup.pr-*` state directories (never to worktree or branch removal, which remain delegated to `/cleanup`). `Bash(git push:*)` is deliberately absent — push gates are handled elsewhere.
+- `Bash(rm:*)` is granted but scoped only to the command's own `/tmp/merge-and-cleanup.<repo>.pr-*` state directories (never to worktree or branch removal, which remain delegated to `/cleanup`). `Bash(git push:*)` is deliberately absent — push gates are handled elsewhere.
 
 ## Workflow
 
@@ -112,13 +112,56 @@ echo "✓ Push gate passed: branch is clean and fully pushed"
 # Persist state to disk — Phase 3 runs backgrounded (see below) and Phase 4 runs as a
 # separate Bash call, so neither can rely on these shell variables surviving in-memory.
 # Use a PR-scoped state directory with no pointer indirection to prevent concurrent invocations
-# from cross-wiring state.
-MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
+# from cross-wiring state. The directory is scoped by repo as well as PR: two repos with different
+# origin URLs (or, with no origin, different git common dirs) never share state for the same PR
+# number. The repo slug is derived ONCE here, while WT is known to exist, and every later block
+# substitutes the literal path printed below instead of re-deriving it.
+if [ -z "$WT" ] || [ ! -d "$WT" ]; then
+  echo "ERROR: worktree '$WT' does not exist — cannot derive the repo state directory" >&2
+  exit 1
+fi
+MC_ORIGIN_URL="$(git -C "$WT" remote get-url origin 2>/dev/null)"
+if [ -n "$MC_ORIGIN_URL" ]; then
+  # Readable part: strip the scheme and any userinfo first, so a token in https://user:TOKEN@host
+  # or an ssh git@ never reaches the slug, the /tmp name, or the transcript. Then strip a trailing
+  # slash and .git, keep the last two path segments (owner/repo; also handles scp-style
+  # host:owner/repo), and join them with "." as repo_key in scripts/workflow/repo_identity.py does.
+  MC_REPO_PATH="$(printf '%s' "$MC_ORIGIN_URL" \
+    | sed -E 's#^[a-zA-Z+]+://([^/@]*@)?##; s#^[^/@]*@##; s#/+$##; s#\.git$##' \
+    | sed -E 's#.*[/:]([^/:]+/[^/:]+)$#\1#' | tr '/' '.' | sed 's/[^A-Za-z0-9._-]/_/g')"
+  # Uniqueness: the first 8 hex characters of the hash of the FULL original URL separate hosts,
+  # case variants, and "a.b/c" from "a/b.c". Validated as hex; an empty or failed hash stops here,
+  # so the slug can never silently become a bare shared value.
+  MC_HASH="$(printf '%s\n' "$MC_ORIGIN_URL" | git hash-object --stdin | cut -c1-8)"
+  printf '%s' "$MC_HASH" | grep -Eq '^[0-9a-f]{8}$' || { echo 'cannot hash repo identity' >&2; exit 1; }
+  MC_REPO_SLUG="${MC_REPO_PATH}-${MC_HASH}"
+else
+  # No origin: a short hash of the git common dir, which is identical for the main checkout
+  # and every linked worktree of the same repo.
+  # Check for empty output before hashing: empty input still hashes, which would give every
+  # repo that hit this the same state dir.
+  MC_COMMON_DIR="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  [ -n "$MC_COMMON_DIR" ] || { echo "ERROR: could not derive a repo slug for '$WT'" >&2; exit 1; }
+  # Validate the hash output too: a missing or failing hash tool must not yield the bare
+  # "nogit-" slug, which every origin-less repo would then share.
+  MC_HASH="$(printf '%s\n' "$MC_COMMON_DIR" | git hash-object --stdin | cut -c1-12)"
+  printf '%s' "$MC_HASH" | grep -Eq '^[0-9a-f]{12}$' || { echo 'cannot hash repo identity' >&2; exit 1; }
+  MC_REPO_SLUG="nogit-$MC_HASH"
+fi
+case "$MC_REPO_SLUG" in
+  ''|*[!A-Za-z0-9._-]*) echo "ERROR: could not derive a valid repo slug for '$WT'" >&2; exit 1 ;;
+esac
+MC_STATE_DIR="/tmp/merge-and-cleanup.${MC_REPO_SLUG}.pr-${PR_NUM}"
+if ! printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$'; then
+  echo "ERROR: derived state dir '$MC_STATE_DIR' is malformed" >&2
+  exit 1
+fi
+echo "MC_STATE_DIR=$MC_STATE_DIR"
 
-# The path is predictable by design (that is what makes it re-derivable in Phase 3/4), which
-# the random `mktemp -d` it replaced was not. So verify we own a real directory before writing
-# anything into it: `mkdir -p` follows a pre-existing symlink silently, and every subsequent
-# write here — including `wt`, which Phase 4 hands to /cleanup — would land wherever it points.
+# The path is predictable (derived from repo and PR), so verify we own a real directory before
+# writing anything into it: `mkdir -p` follows a pre-existing symlink silently, and every
+# subsequent write here — including `wt`, which Phase 4 hands to /cleanup — would land wherever
+# it points. Later phases substitute the literal path printed here and never re-derive it.
 if [ -L "$MC_STATE_DIR" ]; then
   echo "ERROR: $MC_STATE_DIR is a symlink — refusing to use it as a state directory" >&2
   exit 1
@@ -242,7 +285,18 @@ if [ "$(printf '%s' "$INIT_JSON" | jq -r '.written // false')" != "true" ]; then
 fi
 echo "✓ Merge queue configured at $(printf '%s' "$INIT_JSON" | jq -r '.path')"
 printf '%s' "$INIT_JSON" | jq -r '.warnings[]? | "Merge queue warning: \(.)"'
-MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
+MC_STATE_DIR=<state dir printed in Phase 1>   # substitute the literal path; never re-derive it
+case "$MC_STATE_DIR" in /tmp/merge-and-cleanup.*.pr-*) ;; *) echo "ERROR: bad state dir" >&2; exit 1;; esac
+printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$' || { echo "ERROR: bad state dir" >&2; exit 1; }
+# Re-verify we own the state directory before writing into it (same guard as Phases 3 and 4)
+if [ -L "$MC_STATE_DIR" ]; then
+  echo "ERROR: $MC_STATE_DIR is a symlink — refusing to use it as a state directory" >&2
+  exit 1
+fi
+if [ ! -O "$MC_STATE_DIR" ]; then
+  echo "ERROR: $MC_STATE_DIR is not owned by the current user — refusing to use it" >&2
+  exit 1
+fi
 printf 'queue\n' > "$MC_STATE_DIR/route"
 jq -n now > "$MC_STATE_DIR/queue_started_at"
 echo "QUEUE_ROUTE: PR #$PR_NUM targets the queue base — routing through /queued-merge. This may wait behind other PRs already in the queue."
@@ -255,7 +309,7 @@ dry run. A dry run with no detected steps returns no warnings, so a gate command
 Then invoke the `queued-merge` skill via the `Skill` tool with the PR number as its argument, and
 continue to Phase 2Q.
 
-On **Stop**, remove the state directory with the same two-line `MC_STATE_DIR=…; rm -rf "$MC_STATE_DIR"` used above, and end with
+On **Stop**, substitute the Phase 1 state dir literal (`MC_STATE_DIR=<state dir printed in Phase 1>`), run the same `/tmp/merge-and-cleanup.*.pr-*` pattern check, then `rm -rf "$MC_STATE_DIR"`, and end with
 the halted summary (inside a flow: write the receipt with `Decision: FAILED` and
 `Reason: stopped at merge-queue setup offer — nothing merged`). On **Merge without a queue**, continue to Phase 3 (set `ROUTE=""` explicitly and continue).
 
@@ -265,7 +319,9 @@ the halted summary (inside a flow: write the receipt with `Decision: FAILED` and
 
 When either Phase prints that marker, the PR has been enqueued and ownership passes to `/queued-merge`. Invoke it via the `Skill` tool with the PR number as its argument:
 
-> `/queued-merge` ends with "report the outcome and exit" — that is the end of *its* instructions, not this command's. After it prints its outcome (whatever it is, including an error or no result), **return here and run Phase 4-Q**. The resume marker at `/tmp/merge-and-cleanup.pr-<N>/route` is how you know you're mid-route.
+> `/queued-merge` ends with "report the outcome and exit" — that is the end of *its* instructions, not this command's. After it prints its outcome (whatever it is, including an error or no result), **return here and run Phase 4-Q**. The resume marker at `<state dir printed in Phase 1>/route` is how you know you're mid-route.
+
+**If the Phase 1 state dir path is no longer in context** (for example after a long `/queued-merge` wait), do not guess it from the PR number: another repo's PR with the same number matches `/tmp/merge-and-cleanup.*.pr-<N>` too. Recover it instead. With `<N>` the PR number and `<WT>` the target worktree's absolute path, list `/tmp/merge-and-cleanup.*.pr-<N>`, keep only real (non-symlink) directories whose `wt` file equals `<WT>`, and use that directory if exactly one matches. If none or several match, stop and ask the user. Then substitute the recovered path as the literal `MC_STATE_DIR` and continue; never re-derive it.
 
 After `/queued-merge` completes and prints its outcome, proceed to **Phase 4-Q** (do NOT run Phase 3; skip directly to Phase 4-Q).
 
@@ -276,7 +332,7 @@ intact, and (inside a flow) writes the receipt with `Decision: FAILED`.
 
 ### Phase 3 — Run the merge gate
 
-**Skip this phase entirely if Phase 1 wrote `QUEUE_ROUTE:` marker** (check `/tmp/merge-and-cleanup.pr-<N>/route` for the string `queue`).
+**Skip this phase entirely if Phase 1 wrote `QUEUE_ROUTE:` marker** (check `<state dir printed in Phase 1>/route` for the string `queue`).
 
 Auto-detected, no config key (repo-cache.json is gitignored and per-worktree; seeded from the main worktree at worktree creation, regenerated by /shipit; a `commands.merge` key is still not added, because detection stays auto and per-worktree). Resolution order:
 
@@ -300,7 +356,7 @@ python3 "$HOME/.claude/scripts/wait-files.py" mark --phase merge:apply --state-d
 # <merge-queue script> = command -v merge-queue, else $HOME/.claude/scripts/merge-queue.
 ( cd "$WT" && <merge-queue script> position --pr <PR number>; python3 "$HOME/.claude/scripts/check-queue.py" status ) || true
 python3 "$HOME/.claude/scripts/wait-files.py" wait --phase merge:apply --state-dir <STATE_DIR> \
-  --deadline <MERGE_APPLY_TIMEOUT_SECS + 300> --exists "apply=/tmp/merge-and-cleanup.pr-<PR number>/phase3_exit"
+  --deadline <MERGE_APPLY_TIMEOUT_SECS + 300> --exists "apply=<state dir printed in Phase 1>/phase3_exit"
 ```
 Issue each `wait` call as a foreground Bash tool call with the Bash tool's `timeout` parameter set explicitly to `600000` (milliseconds). If that call is killed by the tool timeout or exits 2, re-issue the same `wait` once; if the re-issued call is also killed or exits 2, fail the step. See `~/.claude/prompts/join-barrier-pattern.md` rule 6. The status read's exit code is ignored: it never counts toward the once-only re-issue allowance above, and it never causes a re-merge. Run the status read after the launch, before the first `wait`, and again after each exit 3 before re-issuing the `wait`.
 
@@ -336,7 +392,9 @@ with the queue message in `apply_result.json`'s `.error` (printed by the failure
 echo "=== Phase 3: Merge Gate (backgrounded — may take several minutes) ==="
 
 PR_NUM=<PR number resolved in Phase 1>   # substitute the literal number; this is a new Bash call
-MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
+MC_STATE_DIR=<state dir printed in Phase 1>   # substitute the literal path; never re-derive it
+case "$MC_STATE_DIR" in /tmp/merge-and-cleanup.*.pr-*) ;; *) echo "ERROR: bad state dir" >&2; exit 1;; esac
+printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$' || { echo "ERROR: bad state dir" >&2; exit 1; }
 
 # The foreground file wait blocks on this file: install the exit-status trap before any
 # command below can exit early, and write it atomically on every exit from here on. The trap never
@@ -409,7 +467,7 @@ fi
 
 ### Phase 4 — Hand off to `/cleanup`
 
-**Skip this phase entirely if Phase 1 or 2b wrote `QUEUE_ROUTE:` marker** (this means Phase 2Q ran and you're waiting for Phase 4-Q instead). Check `/tmp/merge-and-cleanup.pr-<N>/route` for the string `queue`.
+**Skip this phase entirely if Phase 1 or 2b wrote `QUEUE_ROUTE:` marker** (this means Phase 2Q ran and you're waiting for Phase 4-Q instead). Check `<state dir printed in Phase 1>/route` for the string `queue`.
 
 Confirm the merge actually landed, then invoke `/cleanup` via the Skill tool. Pre-verify the path expands to exactly one directory. This phase is used only for the direct (non-queue) merge route.
 
@@ -421,7 +479,9 @@ in the assignment below, then re-derive `WT` from the state directory rather tha
 echo "=== Phase 4: Cleanup ==="
 
 PR_NUM=<PR number resolved in Phase 1>   # substitute the literal number; this is a new Bash call
-MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
+MC_STATE_DIR=<state dir printed in Phase 1>   # substitute the literal path; never re-derive it
+case "$MC_STATE_DIR" in /tmp/merge-and-cleanup.*.pr-*) ;; *) echo "ERROR: bad state dir" >&2; exit 1;; esac
+printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$' || { echo "ERROR: bad state dir" >&2; exit 1; }
 
 # Re-verify we own the state directory (same guard as Phase 1, in case ownership changed)
 if [ -L "$MC_STATE_DIR" ]; then
@@ -503,8 +563,9 @@ echo "Path verified unambiguous — invoking /cleanup with: $WT"
 
 ```bash
 # Clean up state directory now that /cleanup has succeeded
-PR_NUM=<PR number resolved in Phase 1>   # substitute the literal number; this is a new Bash call
-MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
+MC_STATE_DIR=<state dir printed in Phase 1>   # substitute the literal path; never re-derive it
+case "$MC_STATE_DIR" in /tmp/merge-and-cleanup.*.pr-*) ;; *) echo "ERROR: bad state dir" >&2; exit 1;; esac
+printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$' || { echo "ERROR: bad state dir" >&2; exit 1; }
 rm -rf "$MC_STATE_DIR"
 echo "✓ State directory removed"
 ```
@@ -515,7 +576,9 @@ echo "✓ State directory removed"
 
 ```bash
 PR_NUM=<PR number from Phase 1>   # substitute the literal number; this is a new Bash call
-MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
+MC_STATE_DIR=<state dir printed in Phase 1>   # substitute the literal path; never re-derive it
+case "$MC_STATE_DIR" in /tmp/merge-and-cleanup.*.pr-*) ;; *) echo "ERROR: bad state dir" >&2; exit 1;; esac
+printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$' || { echo "ERROR: bad state dir" >&2; exit 1; }
 
 # Validate PR_NUM as integer
 case "$PR_NUM" in
@@ -525,6 +588,16 @@ esac
 # Cross-check: verify the state dir exists and pr_num matches (same as Phase 4)
 if [ ! -d "$MC_STATE_DIR" ]; then
   echo "ERROR: State directory $MC_STATE_DIR not found — Phase 1 may not have run" >&2
+  exit 1
+fi
+# Re-verify we own the state directory before reading anything from it (same guard as Phases 3 and 4;
+# the queue wait is long, so the directory may have been replaced since Phase 1)
+if [ -L "$MC_STATE_DIR" ]; then
+  echo "ERROR: $MC_STATE_DIR is a symlink — refusing to use it as a state directory" >&2
+  exit 1
+fi
+if [ ! -O "$MC_STATE_DIR" ]; then
+  echo "ERROR: $MC_STATE_DIR is not owned by the current user — refusing to use it" >&2
   exit 1
 fi
 if [ "$(cat "$MC_STATE_DIR/pr_num" 2>/dev/null)" != "$PR_NUM" ]; then
@@ -644,8 +717,9 @@ fi
 
 ```bash
 # Clean up state directory now that /cleanup has succeeded
-PR_NUM=<PR number from Phase 1>   # substitute the literal number; this is a new Bash call
-MC_STATE_DIR="/tmp/merge-and-cleanup.pr-${PR_NUM}"
+MC_STATE_DIR=<state dir printed in Phase 1>   # substitute the literal path; never re-derive it
+case "$MC_STATE_DIR" in /tmp/merge-and-cleanup.*.pr-*) ;; *) echo "ERROR: bad state dir" >&2; exit 1;; esac
+printf '%s\n' "$MC_STATE_DIR" | grep -Eq '^/tmp/merge-and-cleanup\.[A-Za-z0-9._-]+\.pr-[0-9]+$' || { echo "ERROR: bad state dir" >&2; exit 1; }
 rm -rf "$MC_STATE_DIR"
 echo "✓ State directory removed"
 ```

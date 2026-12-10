@@ -269,7 +269,9 @@ def note_answer(ctx: Ctx, card: Dict[str, Any], answer: Answer, batch_id: str = 
         "question": str(card.get("decision") or ""),
         "options": [{"id": o.get("id"), "label": o.get("label")} for o in card.get("options") or []
                     if isinstance(o, dict)],
-        "answer": answer.option_id, "answer_text": answer.text, "reason": answer.reason,
+        "answer": answer.option_id, "answer_text": answer.text,
+        # A grouped approval's reason is text the system wrote, not the human's words: the ruling carries none.
+        "reason": "" if answer.in_group else answer.reason,
         "supersedes": str(old.get("id")) if old else "", "batch": batch_id,
     }))
 

@@ -358,6 +358,8 @@ class Answer:
     ruling_id: str = ""  # the epic ruling reused, when source == "epic" (docs/tower/USING.md "Epic groups")
     # the voters, when source == "consensus"
     consensus_experts: Tuple[str, ...] = ()
+    # True when the human answered through `approve-panel` (#708): the answer is still the human's.
+    in_group: bool = False
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:

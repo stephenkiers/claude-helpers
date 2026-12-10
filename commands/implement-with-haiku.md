@@ -822,7 +822,9 @@ if [[ $CHECK_EXIT -eq 0 ]]; then
   # Resume: load persisted units and run only pending ids
   PENDING_UNITS=$(python3 "$HOME/.claude/scripts/unit-progress.py" --step implement "${PROGRESS[@]}" pending)
   if [[ -z "$PENDING_UNITS" ]]; then
-    # Nothing pending: skip Steps 4a–4d, go to Integration Gate
+    # Nothing pending: skip Steps 4a–4d, go to Integration Gate. No fresh split (init) runs on this path,
+    # so close plan-sizing here; otherwise the stage stays open and is later swept as interrupted.
+    python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
     printf '%s\n' "No pending units; proceeding to Integration Gate." >&2
   else
     # Re-run pending units on persisted basis; load SPLIT_BASIS from record
@@ -3036,13 +3038,13 @@ python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage round4-cleanup 
 
 ---
 
+## Final check (orchestrator-run, once per step, after the last commit)
+
 **Mark the start of the final-check stage** before running the final check:
 
 ```bash
 python3 "$HOME/.claude/scripts/run-metrics.py" stage-begin --stage final-check > "<SCRATCH_PATH>/stage-final-check.id" 2>/dev/null || true
 ```
-
-## Final check (orchestrator-run, once per step, after the last commit)
 
 The integration gate proves the build and type-check only. It does not prove the configured minimum check
 (`commands.check_minimum`, or `commands.check` if minimum is undeclared) passed. This section runs that
