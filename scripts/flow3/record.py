@@ -256,17 +256,29 @@ def merge_reference(flow: FlowDir) -> str:
 
 
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
-    """The subset of `files` that is protected: the flow's spec tests and the repo's flow.yaml
-    `protected_paths`. Never raises: when flow.yaml cannot be read, only the spec tests are matched."""
+    """The subset of `files` that is protected: the flow's spec tests, the repo's flow.yaml `protected_paths`,
+    and the always-protected paths an agent may never edit (the driver's flow.yaml and the principles file,
+    matched ignoring case as repoconfig.is_always_protected does). Never raises: when flow.yaml cannot be read,
+    the spec tests and the driver's own flow.yaml are still matched."""
+    # Lazy import: repoconfig is not needed by the rest of this module.
+    from scripts.flow3 import repoconfig
     patterns: List[str] = []
+    always: List[str] = [repoconfig.CONFIG_RELPATH]
     try:
         patterns = [str(p) for p in flow.get("protected") or []]
-        # Lazy import: repoconfig is not needed by the rest of this module.
-        from scripts.flow3 import repoconfig
-        patterns += list(repoconfig.load(Path(str(flow.get("repo_root")))).protected_paths)
     except Exception:
         pass  # fall back to whatever could be determined
-    return [f for f in files if gitops.match_protected(str(f), patterns)]
+    try:
+        cfg = repoconfig.load(Path(str(flow.get("repo_root"))))
+        patterns += list(cfg.protected_paths)
+        always = repoconfig.always_protected(cfg)
+    except Exception:
+        pass  # fall back to whatever could be determined
+    folded = [p.casefold() for p in always]
+    return [
+        f for f in files
+        if gitops.match_protected(str(f), patterns) or gitops.match_any(str(f).casefold(), folded)
+    ]
 
 
 def stop_screen(flow: FlowDir) -> str:
