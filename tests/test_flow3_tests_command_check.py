@@ -19,7 +19,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, fleet, repoconfig  # noqa: E402
+from scripts.flow3 import cli, detach, repoconfig  # noqa: E402
 from scripts.flow3.paths import repo_dir  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 
@@ -69,8 +69,8 @@ h.test_result("setup: doctor passed without running the full check",
               repoconfig.doctor_passed(proj) and not MARKER.exists())
 
 launched = []
-real_launch = fleet.launch_detached
-fleet.launch_detached = lambda args, log: launched.append(list(args)) or 1
+real_launch = detach.launch_detached
+detach.launch_detached = lambda args, log: launched.append(list(args)) or 1
 
 # ---- T10 ---------------------------------------------------------------------------------------------
 rc, out, err = call(["tests-command", "*.sh", "false {files}", "--repo-root", str(proj)])
@@ -90,7 +90,7 @@ h.test_result("--no-check exits 0 and ends with the existing hint",
               rc == 0 and out.rstrip("\n").splitlines()[-1] == HINT and "FAIL" not in out, out + err)
 h.test_result("--no-check ran nothing", not MARKER.exists())
 h.test_result("no flow was launched or driven", not launched and FlowDir.all(REPO) == [], str(launched))
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 
 # ---- T11 ---------------------------------------------------------------------------------------------
 doctor_json = repo_dir(REPO) / "doctor.json"

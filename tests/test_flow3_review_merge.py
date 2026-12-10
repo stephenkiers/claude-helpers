@@ -710,7 +710,7 @@ h.test_result("T28: no ledger row and no decision file for it",
               len(principles.read_decisions(box.ctx.repo)) == ledger_before
               and not (box.flow.path / "decisions" / "r1-1.json").exists())
 
-# ---- T29: resolve never consults the fleet for a merged card (D10, review fix 2b) ------------------------
+# ---- T29: resolve never consults the epic for a merged card (D10, review fix 2b) ------------------------
 
 consulted: List[str] = []
 
@@ -730,10 +730,10 @@ try:
     auto, human = questions.resolve(box.ctx, "review", [dict(merged_q, kind="behaviour")])
 finally:
     questions._epic = _real_epic  # type: ignore[assignment]
-h.test_result("T29: an answering fleet still leaves the merged card for the human",
+h.test_result("T29: an answering epic still leaves the merged card for the human",
               auto == {} and len(human) == 1 and "d1" not in consulted, repr((auto, human, consulted)))
 
-# ---- T30: a split reply is no fleet ruling and no ledger row (D10, review fixes 2c and 7) ----------------
+# ---- T30: a split reply is no epic ruling and no ledger row (D10, review fixes 2c and 7) ----------------
 
 noted: List[str] = []
 
@@ -756,7 +756,7 @@ try:
     questions.apply_reply(box.ctx, "r1-1: split\nr1-2: leave")
 finally:
     questions._epic = _real_epic  # type: ignore[assignment]
-h.test_result("T30: only the real answer is noted for the fleet", noted == ["r1-2"], str(noted))
+h.test_result("T30: only the real answer is noted for the epic", noted == ["r1-2"], str(noted))
 h.test_result("T30: the split writes no decision file", not (box.flow.path / "decisions" / "r1-1.json").exists())
 h.test_result("T30: only the real answer adds a ledger row",
               len(principles.read_decisions(box.ctx.repo)) == ledger_before + 1)

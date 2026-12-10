@@ -75,14 +75,14 @@ h.test_result(
     "Test 1: /flow3 run creates a row",
     len(loaded) == 1 and loaded[0]["issue"] == 7 and loaded[0]["state"] == "launched"
     and loaded[0]["source"] == "flow3" and loaded[0]["priority"] == "normal"
-    and loaded[0]["epic"] is None and loaded[0]["depends_on"] == [],
+    and "epic" not in loaded[0] and loaded[0]["requires"] == [],
     str(loaded[0]) if loaded else "no rows"
 )
 
 # --- Test 2: Tower add then launch leaves one row ---
 root2 = TMP / "root2"
 root2.mkdir()
-tk_add = tickets.add("repo2", 8, "T", "high", [], "E1", now=t(1))
+tk_add = tickets.add("repo2", 8, "T", "high", [], now=t(1))
 flow2 = FlowDir.create("repo2", 8, "T", root2)
 tk_launched = tickets.mark_launched("repo2", 8, datetime(2026, 1, 1, tzinfo=timezone.utc))
 loaded2 = tickets.load("repo2")
@@ -90,7 +90,7 @@ h.test_result(
     "Test 2: Tower add then launch leaves one row",
     len(loaded2) == 1 and loaded2[0]["issue"] == 8 and loaded2[0]["source"] == "tower"
     and loaded2[0]["state"] == "launched" and loaded2[0]["priority"] == "high"
-    and loaded2[0]["epic"] == "E1" and loaded2[0]["launched_at"] is not None,
+    and "epic" not in loaded2[0] and loaded2[0]["launched_at"] is not None,
     str(loaded2[0]) if loaded2 else "no rows"
 )
 
@@ -108,9 +108,9 @@ h.test_result(
 
 # --- Test 4: A backfilled launched row is never picked by next_to_launch ---
 bk_rows = [
-    {"issue": 10, "state": "launched", "source": "backfill", "added": t(1), "title": "", "priority": "normal", "depends_on": [], "epic": None},  # noqa: E501
-    {"issue": 11, "state": "queued", "source": "backfill", "added": t(2), "title": "", "priority": "normal", "depends_on": [], "epic": None},  # noqa: E501
-    {"issue": 12, "state": "queued", "source": "flow3", "added": t(3), "title": "", "priority": "normal", "depends_on": [], "epic": None},  # noqa: E501
+    {"issue": 10, "state": "launched", "source": "backfill", "added": t(1), "title": "", "priority": "normal", "requires": [], "epic": None},  # noqa: E501
+    {"issue": 11, "state": "queued", "source": "backfill", "added": t(2), "title": "", "priority": "normal", "requires": [], "epic": None},  # noqa: E501
+    {"issue": 12, "state": "queued", "source": "flow3", "added": t(3), "title": "", "priority": "normal", "requires": [], "epic": None},  # noqa: E501
 ]
 result = tickets.next_to_launch(bk_rows, [], 10)
 h.test_result(
@@ -167,7 +167,7 @@ h.test_result(
 root6 = TMP / "root6"
 root6.mkdir()
 flow6a = FlowDir.create("repo6a", 12, "T", root6)
-# Now manually remove the row from the registry so set_epic has to find it via the flow dir
+# Now manually remove the row from the registry so set_priority has to find it via the flow dir
 repo6a_home = Path(os.environ["FLOW3_HOME"]) / "repo6a"
 tickets_file = repo6a_home / "tickets.json"
 if tickets_file.exists():
@@ -175,12 +175,12 @@ if tickets_file.exists():
     rows = [r for r in rows if r["issue"] != 12]
     tickets_file.write_text(json.dumps(rows))
 
-# Now set_epic should find the flow dir and create a backfill row
-tk_epic = tickets.set_epic("repo6a", 12, "E2")
+# Now set_priority should find the flow dir and create a backfill row
+tk_back = tickets.set_priority("repo6a", 12, "high")
 h.test_result(
-    "Test 6a: set_epic creates backfill row from flow dir",
-    tk_epic["source"] == "backfill" and tk_epic["epic"] == "E2" and tk_epic["state"] == "launched",
-    str(tk_epic)
+    "Test 6a: set_priority creates backfill row from flow dir",
+    tk_back["source"] == "backfill" and tk_back["priority"] == "high" and tk_back["state"] == "launched",
+    str(tk_back)
 )
 
 # set_priority on missing flow and no row should raise KeyError
@@ -206,7 +206,7 @@ root7.mkdir()
 for state_before in ("queued", "launch_failed", "removed", "done"):
     # Create a row with specific starting state
     repo_name = f"repo7_{state_before}"
-    tk = tickets.add(repo_name, 14, "T", priority="low", depends_on=[3], epic="E", now=t(1))
+    tk = tickets.add(repo_name, 14, "T", priority="low", requires=[3], now=t(1))
     tickets.launch_failed(repo_name, 14, "error", datetime.now(timezone.utc))
     if state_before == "removed":
         tickets.remove(repo_name, 14)
@@ -237,8 +237,7 @@ for state_before in ("queued", "launch_failed", "removed", "done"):
         tk_reactivated.get("next_attempt_at") is None and
         tk_reactivated["source"] == "tower" and  # source unchanged
         tk_reactivated["priority"] == "low" and  # priority unchanged
-        tk_reactivated["epic"] == "E" and  # epic unchanged
-        tk_reactivated["depends_on"] == [3]  # depends_on unchanged
+        tk_reactivated["requires"] == [3]  # requires unchanged
     )
     h.test_result(
         f"Test 7: Reactivation from {state_before}",
@@ -269,12 +268,12 @@ h.test_result(
 root8 = TMP / "root8"
 root8.mkdir()
 FlowDir.create("repo8", 15, "Started from a terminal", root8)  # flow3 source by default
-adopted8 = tickets.add("repo8", 15, "Tower title", "high", [14], "E", now=t(1))
+adopted8 = tickets.add("repo8", 15, "Tower title", "high", [14], now=t(1))
 rows8 = [r for r in tickets.load("repo8") if r["issue"] == 15]
 h.test_result(
     "Test 8a: tower add on a flow3-started issue adopts the row (one row, flow3, launched, Tower's fields)",
     len(rows8) == 1 and rows8[0]["source"] == "flow3" and rows8[0]["state"] == "launched"
-    and rows8[0]["priority"] == "high" and rows8[0]["epic"] == "E" and rows8[0]["depends_on"] == [14]
+    and rows8[0]["priority"] == "high" and rows8[0]["requires"] == [14]
     and rows8[0]["title"] == "Started from a terminal" and adopted8["issue"] == 15,
     str(rows8)
 )
@@ -284,7 +283,7 @@ root8b = TMP / "root8b"
 root8b.mkdir()
 tk_tower = tickets.add("repo8b", 16, "T", now=t(1))
 try:
-    tickets.add("repo8b", 16, "T2", priority="high", depends_on=[], epic="E", now=t(2))
+    tickets.add("repo8b", 16, "T2", priority="high", requires=[], now=t(2))
     add_tower_raised = False
 except ValueError as e:
     add_tower_raised = "already recorded" in str(e)
@@ -300,13 +299,13 @@ h.test_result(
 # add on a removed row should replace it
 tk_removed = tickets.add("repo8b", 17, "T", now=t(1))
 tickets.remove("repo8b", 17)
-tk_add_removed = tickets.add("repo8b", 17, "T2", priority="high", depends_on=[], epic="E", now=t(2))
+tk_add_removed = tickets.add("repo8b", 17, "T2", priority="high", requires=[], now=t(2))
 rows8c = [r for r in tickets.load("repo8b") if r["issue"] == 17]
 h.test_result(
     "Test 8c: add on a removed row replaces it",
     tk_add_removed["state"] == "queued" and tk_add_removed["source"] == "tower"
     and tk_add_removed["title"] == "T2" and tk_add_removed["priority"] == "high"
-    and tk_add_removed["epic"] == "E" and tk_add_removed["added"] == t(2)
+    and tk_add_removed["added"] == t(2)
     and len(rows8c) == 1 and rows8c[0] == tk_add_removed,
     str(rows8c)
 )
@@ -586,11 +585,11 @@ reg14 = Path(os.environ["FLOW3_HOME"]) / "repo14"
 reg14.mkdir(parents=True)
 (reg14 / "tickets.json").write_text(json.dumps([
     {"issue": 30, "state": "launched", "source": "backfill", "added": t(1), "launched_at": STALE,
-     "title": "", "priority": "urgent", "depends_on": [], "epic": None},
+     "title": "", "priority": "urgent", "requires": [], "epic": None},
     {"issue": 32, "state": "launched", "source": "flow3", "added": t(2), "launched_at": STALE,
-     "title": "", "priority": "urgent", "depends_on": [], "epic": None},
+     "title": "", "priority": "urgent", "requires": [], "epic": None},
     {"issue": 31, "state": "queued", "source": "tower", "added": t(3),
-     "title": "", "priority": "normal", "depends_on": [], "epic": None},
+     "title": "", "priority": "normal", "requires": [], "epic": None},
 ]))
 gw14 = TickGateway()
 orch14 = tower_orch.Orchestrator("repo14", str(root14), gw14, {"max_running": 1})
@@ -640,7 +639,7 @@ def concurrent_writer_a():
 def concurrent_writer_b():
     global concurrent_error
     try:
-        tk = tickets.add("repo15", 40, "T", "high", [], None, now=t(1))
+        tk = tickets.add("repo15", 40, "T", "high", [], now=t(1))
         results15.append(("b", tk))
     except Exception as e:  # noqa: BLE001
         concurrent_error = e
@@ -801,7 +800,7 @@ h.test_result(
 # Abandoned: the flow3 row has no flow dir behind it, so add replaces it with a Tower queued row
 # that next_to_launch picks.
 tickets.ensure("repo19", 60, "Started then abandoned", state="launched", source="flow3", now=t(1))
-added19 = tickets.add("repo19", 60, "Tower title", "high", [], "E", now=t(2))
+added19 = tickets.add("repo19", 60, "Tower title", "high", [], now=t(2))
 rows19 = tickets.load("repo19")
 pick19 = tickets.next_to_launch(rows19, [], 1)
 h.test_result(
@@ -890,7 +889,7 @@ row71 = ticket_at("repo22", 71)
 h.test_result(
     "Test 22a: a legacy row colliding with a flow3 row merges Tower's fields and becomes a Tower row",
     res22["merged"] == [66] and row66 is not None and row66["source"] == "tower" and row66["state"] == "launched"
-    and row66["priority"] == "urgent" and row66["epic"] == "E9" and row66["depends_on"] == [5]
+    and row66["priority"] == "urgent" and "epic" not in row66 and row66["requires"] == [5]
     and row66["title"] == "Registered during the upgrade" and bool(row66.get("launched_at")),
     f"result={res22}, row={row66}"
 )
@@ -1126,10 +1125,10 @@ h.test_result("Test 29c: load() returns only the rows that have an int issue",
 
 # Test 29d: a row with an unknown source is never launched; a missing source is still Tower's
 rows29d = [
-    {"issue": 301, "state": "queued", "source": "flwo3", "priority": "normal", "depends_on": []},
-    {"issue": 302, "state": "queued", "source": "Backfill", "priority": "normal", "depends_on": []},
-    {"issue": 303, "state": "queued", "source": 3, "priority": "normal", "depends_on": []},
-    {"issue": 304, "state": "queued", "priority": "normal", "depends_on": []},
+    {"issue": 301, "state": "queued", "source": "flwo3", "priority": "normal", "requires": []},
+    {"issue": 302, "state": "queued", "source": "Backfill", "priority": "normal", "requires": []},
+    {"issue": 303, "state": "queued", "source": 3, "priority": "normal", "requires": []},
+    {"issue": 304, "state": "queued", "priority": "normal", "requires": []},
 ]
 launch29d = [r["issue"] for r in tickets.next_to_launch(rows29d, [], 5)["launch"]]
 h.test_result("Test 29d: next_to_launch skips unknown sources and launches the row with no source",

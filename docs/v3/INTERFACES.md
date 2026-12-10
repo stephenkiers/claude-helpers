@@ -66,10 +66,10 @@ class FlowInfo: issue: int; status: str; title: str; created: Optional[str]
 def home_dir() -> Path
 def registry_path(repo: str) -> Path
 def load(repo: str) -> List[Ticket]
-def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, epic: Optional[str] = None, depends_on: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
-def add(repo: str, issue: int, title: str = "", priority: str = "normal", depends_on: Iterable[int] = (), epic: Optional[str] = None, now: Optional[str] = None) -> Ticket
+def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, requires: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
+def add(repo: str, issue: int, title: str = "", priority: str = "normal", requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
 def set_priority(repo: str, issue: int, priority: str) -> Ticket
-def set_epic(repo: str, issue: int, epic: Optional[str]) -> Ticket
+def set_requires(repo: str, issue: int, requires: Optional[Iterable[int]]) -> Ticket
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
 def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
 def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
@@ -134,7 +134,8 @@ class ResumeRefused(Exception)                  # message is the refusal text. T
 `said`, `files`, and `log` or `log_tail`), `worktree` (str), `head` (str), `tree` (str, the `worktree_fingerprint`,
 not a git tree id) and `released` (tuple of paths released for the attempt that produced the stop). `Event`
 gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
-files load with these defaults.
+files load with these defaults. `Event.expect_head` (string, empty when none) is the commit approved by a `merge_decision`
+merge; `run_flow` writes it to the flow's `merge_expect` data under `.run.lock`, after checking the flow is at the merge gate.
 
 `resume_refusal` refuses, on a stopped flow, `--release` unless the stop is `other_file` at `implement` and the
 requested paths pass `work.release_refusal`. Without release, an `other_file` stop whose `head` and `tree` equal the

@@ -1,5 +1,6 @@
 import type { RepoColor } from "./components/repoColors";
 import type {
+  AddPlan,
   CheckLimit,
   CheckLog,
   CheckMoveRequest,
@@ -10,6 +11,7 @@ import type {
   DiskRow,
   FlowDetail,
   LineupTicket,
+  Priority,
   Receipt,
   Snapshot,
   TimelineRow,
@@ -67,6 +69,15 @@ function post<T>(url: string, body: unknown): Promise<T> {
 
 export function getSnapshot(): Promise<Snapshot> {
   return request<Snapshot>("/api/snapshot");
+}
+
+/** POST /api/add-plan. Writes nothing; the caller then sends `accept` or `decline`. */
+export function postAddPlan(
+  repo: string,
+  issue: number,
+  priority: Priority,
+): Promise<AddPlan> {
+  return post<AddPlan>("/api/add-plan", { repo, issue, priority });
 }
 
 /** POST /api/command. The payload type follows the kind (CommandPayloads). */

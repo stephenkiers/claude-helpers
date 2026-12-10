@@ -24,14 +24,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 (TMP / "userhome").mkdir()
 
 
-FLEET_IDS = []
-
-
 def _cleanup():
-    """Stop any fleet supervisor this run started (it lives in this sandbox's FLOW3_HOME), then drop the sandbox."""
-    for fleet_id in FLEET_IDS:
-        subprocess.run(["pkill", "-f", "fleet supervise " + fleet_id], check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     shutil.rmtree(str(TMP), ignore_errors=True)
 
 
@@ -42,7 +35,6 @@ SCRIPT = TMP / "fake-script.json"
 LOG = TMP / "fake-log.jsonl"
 os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
-os.environ["FLOW3_FLEET_POLL"] = "0.3"
 
 from _test_harness import Harness  # noqa: E402
 
@@ -84,14 +76,14 @@ def sh(args, cwd):
                           stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
 
-def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=False, dep_of=None,
+def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=False,
                  widened_trust=False):
     """A bare origin, a clone with a tiny project and a real check, flow.yaml, and local-provider issues.
 
     Only a sandbox that needs widened trust (widened_trust=True) also writes the outside config;
     every other sandbox runs on the committed .claude/flow.yaml alone, under the clamp.
     Widened-trust sandboxes: proj (Scenarios A, B, C and D, which need trust normal and confirm_plan off),
-    cmdproj (Scenario E) and fleetproj (Scenario F), each of which runs to the merge gate with confirm_plan off.
+    and cmdproj (Scenario E), each of which runs to the merge gate with confirm_plan off.
     redproj (Scenario C, red base) runs on the in-repo file alone: it stops before any model call."""
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
@@ -124,8 +116,7 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
     idir = origin / "flow3" / "issues"
     idir.mkdir(parents=True)
     for n in issues:
-        dep = "Depends on: #%d\n\n" % dep_of[n] if dep_of and n in dep_of else ""
-        (idir / ("%d.md" % n)).write_text("# Add calc %d\n\n%sAdd src/calc.py and src/cli.py.\n" % (n, dep))
+        (idir / ("%d.md" % n)).write_text("# Add calc %d\n\nAdd src/calc.py and src/cli.py.\n" % n)
     return clone, origin, repoconfig.repo_name(clone)
 
 
@@ -177,17 +168,6 @@ def flow_of(repo, issue):
 def status_of(repo, issue):
     fl = flow_of(repo, issue)
     return fl.flow_state().status if fl else None
-
-
-def describe(repo, issue):
-    """Status plus, for a stopped flow, why it stopped, so a flaky failure names its cause."""
-    fl = flow_of(repo, issue)
-    if not fl:
-        return "no flow"
-    st = fl.flow_state()
-    if st.stop:
-        return "%s (stop %s at %s: %s)" % (st.status, st.stop.cls, st.stop.stage, st.stop.reason)
-    return "%s at %s" % (st.status, st.stage)
 
 
 def good_plan():
@@ -422,61 +402,6 @@ h.test_result("E: the repo's own merge command lands the change and the provider
               rc == 0 and status_of(CREPO, 7) == "done" and "return a + b" in origin_file(corigin, "src/calc.py")
               and bool(cpr) and cprov.pr_state(int(cpr["number"] if isinstance(cpr, dict) else cpr)) == "merged",
               out[-800:] + err[-800:])
-
-# ---- Scenario F: a fleet of two tickets, the second depending on the first -----------------------------
-fproj, forigin, FREPO = make_sandbox("fleetproj", issues=(8, 9), dep_of={9: 8},
-                              widened_trust=True)  # runs to the gate with confirm_plan off
-rc, out, err = call(["doctor", "--repo-root", str(fproj)])
-h.test_result("F: doctor passes", rc == 0, out + err)
-
-
-def wait_for(cond, secs=60.0, give_up=None):
-    """Poll cond until it holds. give_up, if given, ends the wait early (a flow that has stopped will never get there)."""
-    end = time.time() + secs
-    while time.time() < end:
-        if cond():
-            return True
-        if give_up is not None and give_up():
-            return False
-        time.sleep(0.3)
-    return False
-
-
-def has_stopped(repo, issue):
-    return status_of(repo, issue) in ("stopped", "failed")
-
-
-# A whole ticket run (worktree, three model calls, checks) shares the machine with whatever else is running,
-# so the gate waits get a generous budget; a flow that really stopped still fails at once, naming its cause.
-GATE_WAIT_SECS = 240.0
-
-
-script(plan_calls() + work_calls("8") + review_finding_calls("8") + plan_calls() + work_calls("9") + review_finding_calls("9"))
-rc, out, err = call(["fleet", "start", "8>9", "--max", "2", "--repo-root", str(fproj)])
-h.test_result("F: fleet start launches a detached supervisor", rc == 0 and "fleet" in out.lower(), out + err)
-fid = [w for w in out.replace(",", " ").split() if w[:2] == "20" and "-" in w]
-fid = fid[0] if fid else ""
-FLEET_IDS.append(fid)
-h.test_result("F: ticket 8 reaches its merge gate while 9 waits",
-              wait_for(lambda: status_of(FREPO, 8) == "merge_gate", GATE_WAIT_SECS,
-                       give_up=lambda: has_stopped(FREPO, 8)) and flow_of(FREPO, 9) is None,
-              describe(FREPO, 8) + " | " + out)
-rc, out, err = call(["fleet", "status", fid] if fid else ["fleet", "status"])
-h.test_result("F: fleet status shows 9 waiting behind 8", rc == 0 and "waiting" in out and "#8" in out, out + err)
-rc, out, err = call(["merge", "8", "--repo", FREPO, "--merge", "--wait"])
-h.test_result("F: merging 8 completes it", rc == 0 and status_of(FREPO, 8) == "done", out + err)
-h.test_result("F: the supervisor then starts 9, which reaches its gate",
-              wait_for(lambda: status_of(FREPO, 9) == "merge_gate", GATE_WAIT_SECS,
-                       give_up=lambda: has_stopped(FREPO, 9)), describe(FREPO, 9))
-rc, out, err = call(["merge", "9", "--repo", FREPO, "--merge", "--wait"])
-h.test_result("F: both tickets merged into origin", rc == 0 and status_of(FREPO, 9) == "done"
-              and "# ticket 9" in origin_file(forigin, "src/calc.py"),
-              " | ".join([describe(FREPO, 9), out, err, origin_file(forigin, "src/calc.py")]))
-rc, out, err = call(["fleet", "status", fid] if fid else ["fleet", "status"])
-h.test_result("F: fleet status shows both done", rc == 0 and out.count("done") >= 2, out)
-h.test_result("F: the supervisor exits once nothing is left to move",
-              wait_for(lambda: subprocess.run(["pgrep", "-f", "fleet supervise " + fid], stdout=subprocess.PIPE).stdout == b"",
-                       30) if fid else False, "supervisor still running")
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

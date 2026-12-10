@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Spec-blind tests for the sibling set (#679): Provider.list_open (P1, P2), siblings.build/ensure/render_block
-(B1-B6). No real GitHub: a fake provider, a patched epic_rulings.fleet_of and a fake gh binary.
+(B1-B6). No real GitHub: a fake provider, a patched epic_rulings.group_of (the epic group; #786) and a fake gh binary.
 Test names carry the plan's test number.
 """
 
@@ -89,7 +89,7 @@ def journal(ctx: Any) -> str:
 class FleetPatch:
     def __init__(self, result: Any = None, exc: Optional[Exception] = None) -> None:
         self.result, self.exc, self.calls = result, exc, 0
-        self.orig = epic_rulings.fleet_of
+        self.orig = epic_rulings.group_of
 
     def __enter__(self) -> "FleetPatch":
         def fake(repo: str, issue: int) -> Any:
@@ -97,11 +97,11 @@ class FleetPatch:
             if self.exc is not None:
                 raise self.exc
             return self.result
-        epic_rulings.fleet_of = fake  # type: ignore[assignment]
+        epic_rulings.group_of = fake  # type: ignore[assignment]
         return self
 
     def __exit__(self, *a: Any) -> None:
-        epic_rulings.fleet_of = self.orig  # type: ignore[assignment]
+        epic_rulings.group_of = self.orig  # type: ignore[assignment]
 
 
 def fleet_doc(*nums: int) -> Any:
@@ -119,8 +119,8 @@ with FleetPatch(fleet_doc(679, 680, 681)):
 saved = ctx.flow.data("siblings")
 iss = saved.get("issues", {})
 h.test_result("B1: keys are the five siblings, no self", set(iss) == {"680", "681", "682", "700", "701"}, repr(set(iss)))
-h.test_result("B1: 680 is fleet with its open-list title", iss.get("680") == {"title": "Fleet sibling open", "relation": "fleet"}, repr(iss.get("680")))
-h.test_result("B1: 681 is fleet with the unloaded title", iss.get("681") == {"title": "(closed or not loaded)", "relation": "fleet"}, repr(iss.get("681")))
+h.test_result("B1: 680 is epic with its open-list title", iss.get("680") == {"title": "Fleet sibling open", "relation": "epic"}, repr(iss.get("680")))
+h.test_result("B1: 681 is epic with the unloaded title", iss.get("681") == {"title": "(closed or not loaded)", "relation": "epic"}, repr(iss.get("681")))
 h.test_result("B1: 682 is depends_on", iss.get("682", {}).get("relation") == "depends_on", repr(iss.get("682")))
 h.test_result("B1: 700 is issue, 701 is pr", iss.get("700", {}).get("relation") == "issue" and iss.get("701", {}).get("relation") == "pr")
 h.test_result("B1: read_at filled and degraded empty", bool(saved.get("read_at")) and saved.get("degraded") == [], repr(saved))
@@ -130,7 +130,7 @@ h.test_result("B1: ensure returns what it saved", got.get("issues") == iss)
 fake = ctx.provider
 with FleetPatch(fleet_doc(679, 999)) as fp:
     again = siblings.ensure(ctx, (555,))
-h.test_result("B2: second ensure calls neither list_open nor fleet_of", fake.calls == 1 and fp.calls == 0, repr((fake.calls, fp.calls)))
+h.test_result("B2: second ensure calls neither list_open nor group_of", fake.calls == 1 and fp.calls == 0, repr((fake.calls, fp.calls)))
 h.test_result("B2: second ensure returns the saved set", again.get("issues") == iss)
 
 # ---- B3: list_open failure degrades ------------------------------------------------------------
@@ -164,9 +164,9 @@ with FleetPatch(exc=KeyError("tickets")):
 saved = ctx.flow.data("siblings")
 rel = {k: v["relation"] for k, v in saved.get("issues", {}).items()}
 h.test_result("B4: ensure does not raise", raised is None, repr(raised))
-h.test_result("B4: no fleet entries", "fleet" not in rel.values(), repr(rel))
-h.test_result("B4: degraded reason starts 'fleet:'", any(d.startswith("fleet:") for d in saved.get("degraded", [])), repr(saved.get("degraded")))
-h.test_result("B4: one journal line 'could not read the fleet'", journal(ctx).count("could not read the fleet") == 1, journal(ctx))
+h.test_result("B4: no epic entries", "epic" not in rel.values(), repr(rel))
+h.test_result("B4: degraded reason starts 'epic:'", any(d.startswith("epic:") for d in saved.get("degraded", [])), repr(saved.get("degraded")))
+h.test_result("B4: one journal line 'could not read the epic group'", journal(ctx).count("could not read the epic group") == 1, journal(ctx))
 h.test_result("B4: other sources still read", rel.get("682") == "depends_on" and rel.get("700") == "issue", repr(rel))
 
 # ---- build: self excluded, no save, odd fleet shapes ------------------------------------------
@@ -179,9 +179,9 @@ h.test_result("self is excluded from fleet, depends_on and the open list", "679"
 h.test_result("build does not save", ctx.flow.data("siblings").get("read_at") in (None, ""), repr(ctx.flow.data("siblings")))
 with FleetPatch(None):
     none_fleet = siblings.build(ctx, ())
-h.test_result("no fleet (None) gives no fleet entries and no degraded fleet reason",
-              all(v["relation"] != "fleet" for v in none_fleet["issues"].values())
-              and not any(d.startswith("fleet") for d in none_fleet["degraded"]))
+h.test_result("no epic group (None) gives no epic entries and no degraded epic reason",
+              all(v["relation"] != "epic" for v in none_fleet["issues"].values())
+              and not any(d.startswith("epic") for d in none_fleet["degraded"]))
 ctx.provider = Fake([OpenItem(4, "Dep title", "issue")])
 with FleetPatch(None):
     dep = siblings.build(ctx, (4,))
@@ -190,7 +190,7 @@ h.test_result("depends_on ticket that is open keeps depends_on relation and take
 
 # ---- B5: empty block texts ---------------------------------------------------------------------
 text, tag = siblings.render_block({"issues": {}, "read_at": "x", "degraded": []})
-h.test_result("B5: empty non-degraded note", text == "(No sibling tickets: this ticket is in no fleet, depends on no ticket, "
+h.test_result("B5: empty non-degraded note", text == "(No sibling tickets: this ticket is in no epic, is linked to no ticket, "
               "and no other issue or pull request is open. Leave `affects` out.)", repr(text))
 text, tag = siblings.render_block({"issues": {}, "read_at": "x", "degraded": ["open issues and pull requests: gh down"]})
 h.test_result("B5: empty degraded note", text == "(No sibling tickets could be read: open issues and pull requests: gh down. "
@@ -198,16 +198,16 @@ h.test_result("B5: empty degraded note", text == "(No sibling tickets could be r
 
 # ---- B6: ordering, fence, cap, tag redraw ------------------------------------------------------
 mixed = {"issues": {"50": {"title": "an open pr", "relation": "pr"}, "40": {"title": "an open issue", "relation": "issue"},
-                    "30": {"title": "a dependency", "relation": "depends_on"}, "20": {"title": "a fleet one", "relation": "fleet"},
+                    "30": {"title": "a dependency", "relation": "depends_on"}, "20": {"title": "an epic one", "relation": "epic"},
                     "10": {"title": "another issue", "relation": "issue"}},
          "read_at": "x", "degraded": []}
 text, tag = siblings.render_block(mixed, lambda: "abc")
 lines = text.splitlines()
 h.test_result("B6: fence lines carry the tag", lines[0] == "[s-abc] begin" and lines[-1] == "[s-abc] end" and tag == "abc", repr(lines))
 order = [ln for ln in lines if ln.startswith("- #")]
-h.test_result("B6: fleet, then depends_on, then issues, then pull requests",
-              [ln.split()[1] for ln in order] == ["#20", "#30", "#10", "#40", "#50"], repr(order))
-h.test_result("B6: entry line format", "- #20 (same fleet) a fleet one" in lines and "- #30 (this ticket depends on it) a dependency" in lines
+h.test_result("B6: depends_on, then epic, then issues, then pull requests",
+              [ln.split()[1] for ln in order] == ["#30", "#20", "#10", "#40", "#50"], repr(order))
+h.test_result("B6: entry line format", "- #20 (same epic) an epic one" in lines and "- #30 (this ticket depends on it) a dependency" in lines
               and "- #40 (open issue) an open issue" in lines and "- #50 (open pull request) an open pr" in lines, repr(lines))
 many = {"issues": {str(i): {"title": "t%d" % i, "relation": "issue"} for i in range(1, siblings.BLOCK_MAX + 4)},
         "read_at": "x", "degraded": []}

@@ -38,7 +38,7 @@ Endpoints (all JSON, 200 on success)
          "view":   the contents of $TOWER_HOME/view.json, or {"repos": {}} when absent,
          "flows":  {repo: [flow row, ...]} where a row is a reader.snapshot(repo)["flows"] row plus
                    "priority" (tickets priority, "normal" when the tower never added the issue),
-                   "in_state_secs" (number >= 0), "stale" (bool), "epic" (ticket epic or None),
+                   "in_state_secs" (number >= 0), "stale" (bool), "epic" (epics requiring the ticket, or None),
          "needs":  needs.queue(...) for all repos with the current view: {"top": [...], "rest": {...}};
                    every card in a top entry's "cards" carries "similar": precedents.similar(repo, card)
                    (a list, rows of that entry's repo only),
@@ -155,7 +155,8 @@ write_decisions("beta", [
      "kind": "choice", "themes": ["auth"], "answer": "b", "source": "human", "overruled": False},
 ])
 
-tickets.add("alpha", 1, title="Alpha waiting", priority="high", epic="E1")
+tickets.add("alpha", 1, title="Alpha waiting", priority="high")
+tickets.add("alpha", 900, title="E1", requires=[1], kind="epic")
 tickets.add("beta", 1, title="Beta waiting", priority="high")
 
 alpha_rows = reader.snapshot("alpha")["flows"]
@@ -385,7 +386,7 @@ try:
                   repr(r1)[:200])
     h.test_result("flow row priority comes from tickets", r1.get("priority") == "high", repr(r1.get("priority")))
     h.test_result("flow row priority defaults to normal", r2.get("priority") == "normal", repr(r2.get("priority")))
-    h.test_result("flow row epic comes from tickets", r1.get("epic") == "E1", repr(r1.get("epic")))
+    h.test_result("flow row epic comes from tickets", r1.get("epic") == "#900 E1", repr(r1.get("epic")))
     h.test_result("flow row epic is None without a ticket", "epic" in r2 and r2.get("epic") is None,
                   repr(r2.get("epic")))
     ins = r1.get("in_state_secs")

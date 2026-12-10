@@ -21,7 +21,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, fleet, inbox, watch  # noqa: E402
+from scripts.flow3 import cli, detach, inbox, watch  # noqa: E402
 from scripts.flow3.paths import flow_home, watch_file  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState  # noqa: E402
@@ -300,14 +300,14 @@ h.test_result("a driver that takes the lock between the two lock checks gives ''
 # ---- T12: the detach hint names --repo, and the detach writes the launch record -----------------------
 detached = FlowDir.create(REPO, 81, "Detached", TMP)
 detached.set_flow_state(FlowState(stage="plan", status="running"))
-real_launch = fleet.launch_detached
-fleet.launch_detached = lambda args, log: 4242
+real_launch = detach.launch_detached
+detach.launch_detached = lambda args, log: 4242
 out = io.StringIO()
 try:
     with contextlib.redirect_stdout(out):
         cli._detach(detached, [])
 finally:
-    fleet.launch_detached = real_launch
+    detach.launch_detached = real_launch
 h.test_result("the detach hint names --repo for wait",
               "wait 81 --repo %s" % REPO in out.getvalue(), out.getvalue())
 h.test_result("detaching writes the launch record with the driver's pid",

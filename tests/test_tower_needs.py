@@ -90,7 +90,7 @@ def snap(repo, questions=(), gates=(), stops=()):
 
 
 def tk(issue, priority="normal"):
-    return {"issue": issue, "title": "T%d" % issue, "priority": priority, "depends_on": [], "epic": None,
+    return {"issue": issue, "title": "T%d" % issue, "priority": priority, "requires": [], "epic": None,
             "added": "2026-01-01T00:00:00+00:00", "state": "launched"}
 
 
@@ -254,9 +254,9 @@ h.test_result("a hidden repo's entries are filtered out", [e["repo"] for e in re
 
 # epic field
 res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 3)])},
-                  {"alpha": [dict(tk(1, "normal"), epic="E7")]})
+                  {"alpha": [tk(1, "normal"), dict(tk(900, "normal"), title="E7", kind="epic", requires=[1])]})
 by_issue = {e["issue"]: e for e in res["entries"]}
-h.test_result("an entry carries its ticket row's epic", by_issue[1]["epic"] == "E7", str(by_issue))
+h.test_result("an entry carries its ticket row's epic", by_issue[1]["epic"] == "#900 E7", str(by_issue))
 h.test_result("an entry without a ticket row has epic None", by_issue[2]["epic"] is None, str(by_issue))
 
 # 770: a stop's git_in_progress and last_refusal reach the entry (Tower hides Commit and Resume on them)
