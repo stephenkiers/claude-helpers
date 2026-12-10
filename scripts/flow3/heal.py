@@ -998,7 +998,7 @@ def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> Settled:
             guarded = work.guarded_paths(ctx)
             tracked = set(gitops.git(["diff", "--name-only", "HEAD"], wt).splitlines())
             # Only keep dependency manifests and lockfiles
-            keep_paths = [f for f in files if f in tracked and not gitops.match_any(f, guarded) and _is_manifest(f)]
+            keep_paths = [f for f in files if f in tracked and not gitops.match_protected(f, guarded) and _is_manifest(f)]
             left = [f for f in files if f not in keep_paths]
             if keep_paths:
                 before = _manifest_state(ctx, keep_paths)

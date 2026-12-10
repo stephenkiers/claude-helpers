@@ -459,8 +459,7 @@ def is_always_protected(path: str, cfg: RepoConfig) -> bool:
     True when `path` matches an always-protected path, ignoring case. The user's platform (macOS) is
     case-insensitive by default, so `.Claude/flow.yaml` names the same file as `.claude/flow.yaml`.
     """
-    folded = [p.casefold() for p in always_protected(cfg)]
-    return gitops.match_any(path.casefold(), folded)
+    return gitops.match_protected(path, always_protected(cfg))
 
 
 def config_file(repo_root: Path) -> Path:

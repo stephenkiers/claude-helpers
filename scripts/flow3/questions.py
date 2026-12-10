@@ -1524,7 +1524,8 @@ def _protected_named(ctx: Ctx, q: Dict[str, Any]) -> List[str]:
                 token = token.rstrip(".,;:").lstrip(",;:")
                 if ("/" not in token and "." not in token) or token in named:
                     continue
-                if gitops.match_any(token, protected) or (edits and gitops.match_any(token, always)):
+                # Case is ignored, as in every other protected check: `Tests/X.py` names tests/x.py (#922).
+                if gitops.match_protected(token, protected) or (edits and gitops.match_protected(token, always)):
                     named.append(token)
     return named
 

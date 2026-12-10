@@ -1252,6 +1252,14 @@ heal.install(fl2.ctx, [])
 h.test_result("install (#915): a passing install clears the leftover mark",
               not (fl2.flow.data("install_leftovers") or {}).get("paths"))
 
+# #922: an install's rewrite of a manifest protected under another case is not committed as the driver's change.
+ip = Box("install-protected-case", install=True, files={"poetry.lock": "v1\n"}, protected=["POETRY.lock"])
+(ip.ctl / "install.sh").write_text('echo v2 > poetry.lock\n')
+ip_head = ip.head()
+heal.install(ip.ctx, [])
+h.test_result("install (#922): a manifest protected in another case is not committed",
+              ip.head() == ip_head, ip.log_subjects()[:2])
+
 # Salvage: when the revert fails, nothing is committed and the tree stays dirty.
 sv = Box("salvage-fails")
 (sv.clone / "locked.txt").write_text("out of bounds\n")

@@ -250,6 +250,24 @@ h.test_result("a detail whose option edits .claude/flow.yaml becomes a risk for 
               [c["id"] for c in human] == ["cf1"] and human[0]["kind"] == "risk" and ".claude/flow.yaml" in human[0]["risk"]
               and "cf1" not in auto and invocations("resolver") == [], repr((auto, human)))
 
+# #922: the protected check on questions ignores case, like every other protected check.
+ctx = make_ctx()
+ctx.flow.set("protected", ["tests/test_spec_thing.py"])
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+auto, human = questions.resolve(ctx, "fix", [
+    q("pc922", "detail", question="The test has to live in Tests/Test_Spec_Thing.py, which is protected. How?")])
+h.test_result("#922: a detail naming a protected path in another case is a risk for the human",
+              [c["id"] for c in human] == ["pc922"] and human[0]["kind"] == "risk" and "pc922" not in auto,
+              repr((auto, human)))
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+case_opts = [{"id": "a", "label": "Edit .Claude/Flow.yaml", "consequence": "Sets the retry limit there."},
+             {"id": "b", "label": "Leave it", "consequence": "Keeps the current limit."}]
+auto, human = questions.resolve(ctx, "plan", [q("cf922", "detail", question="Should the retry limit change?",
+                                                options=case_opts)])
+h.test_result("#922: an option that edits the driver config named in another case is a risk for the human",
+              [c["id"] for c in human] == ["cf922"] and human[0]["kind"] == "risk", repr((auto, human)))
+
 # #816: an option that only cites the principles file, without changing it, is not forced onto a risk card.
 ctx = make_ctx()
 script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
