@@ -580,9 +580,9 @@ def t21() -> None:
                   all(s in text for s in ("Mo moved from `leave` to `fix`", "Hal holds `fix`",
                                           "Wes withdrew from `leave`", "Abe did not answer the round")), text)
     none = questions._round_summary([mixed[3]], "review")
-    h.test_result("T21: only absent experts give the no-answers text pointing to the review report",
-                  "No rebuttal answers were recorded" in none and "review report" in none
-                  and "plan report" not in none, none)
+    h.test_result("T21: only absent experts give the no-answers text pointing to the card's lines and journal.md",
+                  "No rebuttal answers were recorded" in none and "listed below" in none and "journal.md" in none
+                  and "review report" not in none and "plan report" not in none, none)
 
 
 def t22_all_move() -> None:
@@ -756,7 +756,9 @@ def failed_seat_card(card: Doc, code: str, label: str) -> None:
 
 
 def summary_line(box: Box) -> str:
-    return next((ln for ln in journal(box).splitlines() if ln.startswith("Review rebuttal round 0:")), "")
+    # The per-seat failure lines share the summary's prefix and come first, so match on the summary's own counts.
+    return next((ln for ln in journal(box).splitlines()
+                 if ln.startswith("Review rebuttal round 0:") and "call(s) made" in ln), "")
 
 
 def t25_prompt() -> None:

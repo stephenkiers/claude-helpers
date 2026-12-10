@@ -766,20 +766,8 @@ FLOW3_EOF
 ISSUE_NUM="<ISSUE_NUM or empty>"
 case "$ISSUE_NUM" in ''|*[!0-9]*) ISSUE_NUM='' ;; esac
 
-# Prints one command that closes the flow3 record later. ${1} is the verified PR number; when it is empty the
-# command omits --pr, and merged-elsewhere then uses the PR the flow recorded (or exits 3 if it has none).
-# It runs from anywhere: from the helpers directory when it is known, else via /flow3.
-# Keep in sync with the copy in step 2.5b (the two copies are duplicates; edit both together).
-flow3_close_cmd() {
-  L_PR_OPT=""
-  if [ -n "${1-}" ]; then L_PR_OPT=" --pr ${1}"; fi
-  if [ -n "${CLAUDE_HELPERS_DIR-}" ]; then
-    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q%s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
-  else
-    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
-  fi
-  if [ -z "${1-}" ]; then echo "(If flow3 recorded no PR for this ticket, add: --pr <merged PR number>)"; fi
-}
+# flow3_close_cmd prints one command that closes the flow3 record later (shared with step 2.5b).
+source "$HOME/.claude/scripts/flow3-close-cmd.sh" 2>/dev/null || flow3_close_cmd() { echo '/flow3 merged-elsewhere (run /setup-local to get the full command)'; }
 
 # Prints the exact command to close the flow3 record later. Never fails.
 # Used only on exits where the run really ends without step 2.5b.
@@ -1262,18 +1250,8 @@ case "$PR_SIGNAL_STATE" in merged|not_merged|unknown) ;; *) PR_SIGNAL_STATE=unkn
 PR_SIGNAL_PR="<the number after 'Verified merged PR:' from step 2.5, or empty when it says none>"
 case "$PR_SIGNAL_PR" in ''|*[!0-9]*) PR_SIGNAL_PR='' ;; esac
 
-# flow3_close_cmd prints one command that closes the flow later (same as in step 2.5). --pr is omitted when empty.
-# Keep in sync with the copy in step 2.5 (the two copies are duplicates; edit both together).
-flow3_close_cmd() {
-  L_PR_OPT=""
-  if [ -n "${1-}" ]; then L_PR_OPT=" --pr ${1}"; fi
-  if [ -n "${CLAUDE_HELPERS_DIR-}" ]; then
-    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q%s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
-  else
-    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
-  fi
-  if [ -z "${1-}" ]; then echo "(If flow3 recorded no PR for this ticket, add: --pr <merged PR number>)"; fi
-}
+# flow3_close_cmd prints one command that closes the flow3 record later (shared with step 2.5).
+source "$HOME/.claude/scripts/flow3-close-cmd.sh" 2>/dev/null || flow3_close_cmd() { echo '/flow3 merged-elsewhere (run /setup-local to get the full command)'; }
 
 if [ "$PR_SIGNAL_STATE" != "merged" ]; then
   # Not merged: the flow is left alone. The user is told when a flow exists and is not done, or when the
