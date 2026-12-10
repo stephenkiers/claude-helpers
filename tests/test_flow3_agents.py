@@ -127,6 +127,60 @@ def test_stale_records(h: Harness, tmp: Path) -> None:
                 cleanup(proc)
 
 
+def test_unverified_records(h: Harness, tmp: Path) -> None:
+    # (a) A record with no start time, for a live leader: unverified, so not signalled and kept.
+    d = tmp / "t16"
+    proc = sleeper()
+    try:
+        agents.record(d, proc.pid, "judge", "L1")
+        mismatch_empty = json.loads((d / ("%d.json" % proc.pid)).read_text())
+        mismatch_empty["started"] = ""
+        (d / ("%d.json" % proc.pid)).write_text(json.dumps(mismatch_empty))
+        stopped, failures = agents.stop_all(d, grace=0.2)
+        h.test_result("T16 nothing reported stopped", stopped == [], repr(stopped))
+        h.test_result("T16 could not verify failure", len(failures) == 1 and "could not verify" in failures[0],
+                      repr(failures))
+        h.test_result("T16 record kept", (d / ("%d.json" % proc.pid)).exists())
+        h.test_result("T16 process still alive", proc.poll() is None, repr(proc.returncode))
+    finally:
+        cleanup(proc)
+
+    # (b) The start time cannot be read now (ps gives ''), and the leader is alive: unverified.
+    d = tmp / "t17"
+    proc = sleeper()
+    try:
+        agents.record(d, proc.pid, "judge", "L1")
+        with mock.patch.object(agents, "_lstart", return_value=""):
+            stopped, failures = agents.stop_all(d, grace=0.2)
+        h.test_result("T17 nothing reported stopped", stopped == [], repr(stopped))
+        h.test_result("T17 could not verify failure", len(failures) == 1 and "could not verify" in failures[0],
+                      repr(failures))
+        h.test_result("T17 record kept", (d / ("%d.json" % proc.pid)).exists())
+        h.test_result("T17 process still alive", proc.poll() is None, repr(proc.returncode))
+    finally:
+        cleanup(proc)
+
+
+def test_leader_gone_group(h: Harness, tmp: Path) -> None:
+    # (c) The leader exits while a child stays in the group: the group is verified and stopped.
+    d = tmp / "t18"
+    # The leader backgrounds a sleep, then exits after a second, so the record is taken while it is alive.
+    leader = subprocess.Popen(["sh", "-c", "sleep 60 & sleep 1"], start_new_session=True)
+    try:
+        agents.record(d, leader.pid, "judge", "L1")
+        leader.wait(10)
+        stopped, failures = agents.stop_all(d, grace=1.0)
+        h.test_result("T18 returned in stopped", [r.pid for r in stopped] == [leader.pid], repr(stopped))
+        h.test_result("T18 no failures", failures == [], repr(failures))
+        h.test_result("T18 record file removed", not (d / ("%d.json" % leader.pid)).exists())
+        h.test_result("T18 group gone", not agents._alive(leader.pid))
+    finally:
+        try:
+            os.killpg(leader.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 class Sink:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -190,6 +244,8 @@ def main() -> None:
     test_stop_all_sigkill(h, tmp)
     test_stop_all_permission(h, tmp)
     test_stale_records(h, tmp)
+    test_unverified_records(h, tmp)
+    test_leader_gone_group(h, tmp)
     test_runner_records(h, tmp)
     h.summarize_and_exit()
 
