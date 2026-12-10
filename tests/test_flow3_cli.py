@@ -1069,8 +1069,8 @@ def merge_stage(f):
 
 
 launched = []
-real_launch = fleet.launch_detached
-fleet.launch_detached = lambda argv, log: launched.append(argv) or 12345
+real_launch = detach.launch_detached
+detach.launch_detached = lambda argv, log: launched.append(argv) or 12345
 try:
     busy = gate_flow("o.busy")
     with nonblocking_flock(busy.path / ".run.lock"):
@@ -1123,6 +1123,6 @@ try:
         h.test_result("the detached driver gives the merge stage the head from its command line %s" % (expected,),
                       rc == 0 and [x[3] for x in seen] == [expected], str((rc, seen, out, err)))
 finally:
-    fleet.launch_detached = real_launch
+    detach.launch_detached = real_launch
 
 h.summarize_and_exit()

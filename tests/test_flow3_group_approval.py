@@ -435,12 +435,12 @@ def test_t18_rejected_group_lines_say_why():
     assert open_ids(ctx) == ["Q1", "Q2", "Q3", "P1"]
 
 
-def test_t19_a_grouped_answer_carries_no_reason_into_the_fleet_rulings():
+def test_t19_a_grouped_answer_carries_no_reason_into_the_group_rulings():
     ctx = make_batch([agreed("Q1")])
     card = cards_of(ctx)["Q1"]
     captured: List[Dict[str, Any]] = []
-    real = (epic_rulings.fleet_of, epic_rulings.read_rulings, epic_rulings.add_ruling)
-    epic_rulings.fleet_of = lambda repo, issue: {"repo": "r", "id": "f1"}
+    real = (epic_rulings.group_of, epic_rulings.read_rulings, epic_rulings.add_ruling)
+    epic_rulings.group_of = lambda repo, issue: {"repo": "r", "id": "f1"}
     epic_rulings.read_rulings = lambda repo, fid: []
     epic_rulings.add_ruling = lambda repo, fid, row: captured.append(row) or "ruling-1"
     try:
@@ -449,7 +449,7 @@ def test_t19_a_grouped_answer_carries_no_reason_into_the_fleet_rulings():
         single = Answer("Q1", "a", "Option A", "human", reason="my own words", in_group=False)
         epic_rulings.note_answer(ctx, card, single, "b1")
     finally:
-        epic_rulings.fleet_of, epic_rulings.read_rulings, epic_rulings.add_ruling = real
+        epic_rulings.group_of, epic_rulings.read_rulings, epic_rulings.add_ruling = real
 
     assert len(captured) == 2
     assert captured[0]["reason"] == ""
