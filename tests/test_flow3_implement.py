@@ -24,7 +24,7 @@ os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, questions, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, mergegate, questions, runner  # noqa: E402
 from scripts.flow3.types import CheckRun  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
@@ -1265,6 +1265,47 @@ for tag, what, prot in (("cfg-protected", "cannot edit tests/test_a.py", ["docs/
     stop = expect_stop(lambda: implement.run(b.ctx), "implement")
     h.test_result("a %s block stays a plain stop: no card is opened" % tag,
                   stop is not None and questions.open_batch(b.flow) is None, str(stop))
+
+# -- #923: a worker blocked on an existing source file outside its list gets it for one attempt, listed at the gate
+def blocked_unit_box(name: str, what: str, extra: Optional[Dict[str, str]] = None,
+                     then: Optional[Dict[str, Any]] = None) -> Box:
+    bx = mkbox(name, mkplan(two=False), files=dict({"src/zzz.py": "z = 0\n"}, **(extra or {})))
+    bx.script([w("unit-u1", "src/a.py", output=blocked("other_file", what, "f() is defined there."))]
+              + ([then] if then else []))
+    return bx
+
+
+b = blocked_unit_box("i-923-auto", "src/zzz.py",
+                     then={"role": "implementer", "label": "unit-u1",
+                           "write_files": {"src/a.py": "x = 1\n", "src/zzz.py": "z = 1\n"}, "output": DONE})
+res = implement.run(b.ctx)
+h.test_result("#923: a unit blocked on an existing source file outside its list gets it without a card, and its edit lands",
+              res.kind == "done" and questions.open_batch(b.flow) is None and b.read("src/zzz.py") == "z = 1\n"
+              and labels(b) == ["unit-u1", "unit-u1"], "%s %s %r" % (res.kind, labels(b), b.read("src/zzz.py")))
+h.test_result("#923: the release ends with the attempt", work.released_paths(b.flow) == []
+              and not work.resume_release_active(b.flow))
+gate = mergegate.screen(b.ctx)
+h.test_result("#923: the merge gate lists the file added without asking, with the worker's reason",
+              "Files added to a worker's list without asking you" in gate and "src/zzz.py" in gate
+              and "f() is defined there." in gate, gate[-600:])
+
+b = blocked_unit_box("i-923-twice", "src/zzz.py",
+                     then=w("unit-u1", "src/a.py", output=blocked("other_file", "src/zzz.py", "still need it.")))
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("#923: a second block in the widened attempt is a stop, and the release ends",
+              stop is not None and questions.open_batch(b.flow) is None and work.released_paths(b.flow) == []
+              and not work.resume_release_active(b.flow), str(stop))
+
+# a protected path, a test that is not a spec test, or a new file is never added: a plain stop, no card
+for tag, what, extra in (("protected", "docs/x.md", {"docs/x.md": "d\n"}),
+                         ("test-file", "tests/test_b.py", {"tests/test_b.py": "def test_b():\n    pass\n"}),
+                         ("with-new-file", "src/zzz.py and src/new.py", None)):
+    b = blocked_unit_box("i-923-no-" + tag, what, extra)
+    stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+    h.test_result("#923: a block naming %s stays a plain stop: nothing added, no card" % tag,
+                  stop is not None and questions.open_batch(b.flow) is None
+                  and not b.flow.data("implement").get("widened"), str(stop))
+
 
 # -- a human's commit made while the flow is stopped is never judged or reverted (edit_base scope) ----
 def hand_commit(bx: Box, rel: str, text: str, msg: str) -> None:

@@ -224,6 +224,11 @@ _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|_test
 FIXER_TEST_EDITS = "fixer_test_edits"
 
 
+def is_test_path(path: str) -> bool:
+    """True when `path` looks like a test file (under a test directory, or a test file by its name)."""
+    return bool(_TEST_PATH.search(path))
+
+
 def _existed_before(ctx: Ctx, path: str) -> bool:
     """True when `path` is in the flow's base commit or on the base branch: a test the flow did not write."""
     refs = [str(ctx.flow.data("worktree").get("base_sha") or ""), "origin/%s" % (ctx.flow.get("base") or "")]

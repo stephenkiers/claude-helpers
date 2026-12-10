@@ -397,7 +397,14 @@ release lasts that one stage attempt and is cleared when it ends. `--path` needs
 When the fixer's own block names only spec files (none in `protected_paths`, no source files), the driver does
 not stop: it parks a card `blocked-spec-files` with the options `release` (recommended: the fixer may edit
 those files for one attempt), `fixed` (you edited them; refused as a stop if nothing changed) and `stop`
-(raise the stop above). A protected file, a source file or a mix still stops as before.
+(raise the stop above).
+
+When a worker's block names only existing, tracked source files outside its list (not tests, not protected,
+and no later unit owns them), the driver adds them to that worker's list for one attempt without asking and
+runs it again (#923). The merge gate lists them under "Files added to a worker's list without asking you",
+with the worker's reason. A second block in that attempt is a stop. A block naming both spec files and such
+source files parks one card `blocked-other-files` with the same three options. A protected file, a test that
+is not a spec test, or a file that does not exist still stops as before.
 
 A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
 `note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.

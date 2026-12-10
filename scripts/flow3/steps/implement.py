@@ -14,7 +14,7 @@ card is open and picks up from the saved phase when the answers arrive.
 
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
@@ -1076,6 +1076,7 @@ def split_edit_entries(wt: Path, entries: List[Any]) -> List[Dict[str, Any]]:
 
 
 BLOCKED_QID = "blocked-spec-files"
+BLOCKED_SOURCE_QID = "blocked-other-files"
 
 
 def _rebuilt_stop(pend: Dict[str, Any], prefix: str = "") -> "heal.Blocked":
@@ -1096,34 +1097,84 @@ def _fingerprint(ctx: Ctx) -> List[str]:
         return []
 
 
+def _source_files_named(ctx: Ctx, what: str, spec: List[str]) -> Optional[List[str]]:
+    """
+    #923: the existing, unprotected, non-test source files a blocked worker names in `what`, other than the
+    spec files. None when `what` also names a path a release cannot answer: one that does not exist (a new
+    file), a test file, or a protected path. Each of those stays the stop it was.
+    """
+    known = set(spec) | {PurePosixPath(f).name for f in spec}
+    protected = work.protected_paths(ctx)
+    out: List[str] = []
+    for token in re.findall(r"[\w.\-]+(?:/[\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,5}\b", what or ""):
+        token = token[2:] if token.startswith("./") else token
+        token = token.rstrip(".")
+        if token in known or token in out:
+            continue
+        if (work.is_test_path(token) or gitops.match_protected(token, protected)
+                or repoconfig.is_always_protected(token, ctx.cfg) or not (ctx.worktree / token).is_file()
+                or not gitops.git(["ls-files", "--", token], ctx.worktree, check=False).strip()):
+            return None
+        out.append(token)
+    return out
+
+
 def _blocked_card(ctx: Ctx, stage: "_Stage", stop: "heal.Blocked") -> Tuple[Optional[StageResult], bool]:
     """
     #716 item 4: a worker blocked on `other_file` whose block names spec test files becomes a card, not a
-    dead stop. Any other block, and a block naming no spec file, stays the stop it was. A path from
-    flow.yaml `protected_paths` is never in the card's files, so it is never offered for release.
+    dead stop. #923: one that names only existing source files outside its list gets them for one attempt,
+    through the same release, without a card; they are listed at the merge gate. A block naming both kinds
+    is one card. Any other block stays the stop it was. A path from flow.yaml `protected_paths`, an always-protected path, a test that is not a spec test,
+    and a file that does not exist are never offered for release.
     """
     if getattr(stop, "needs", "") != "other_file":
         raise stop
     rec = work.blocked_record(ctx, stop)
     spec = [str(f) for f in ctx.flow.get("protected") or []]
     # Only what the worker itself named counts: a red check that merely mentions a spec file is not a request
-    # to edit it. And if it named anything else too (a source file, a protected path), a release cannot answer it.
-    named = work.blocked_files(str(rec.get("what") or ""), "", spec, ctx.cfg.protected_paths)
-    files = [f for f in rec.get("files") or [] if f in named]
-    if not files or work.names_other_paths(str(rec.get("what") or ""), spec):
+    # to edit it. And if it named anything a release cannot answer (a protected path, a new file), it stays a stop.
+    what = str(rec.get("what") or "")
+    named = work.blocked_files(what, "", spec, ctx.cfg.protected_paths)
+    spec_files = [f for f in rec.get("files") or [] if f in named]
+    source = _source_files_named(ctx, what, spec)
+    if source is None:
         raise stop
+    files = spec_files + source
+    if not files:
+        raise stop
+    if not spec_files:
+        # #923: existing source files alone are added for one attempt without asking, and listed at the merge
+        # gate. A second block in that attempt is the stop it was.
+        role = str(rec.get("role") or "")
+        work.set_released(ctx.flow, source, owner="resume", role=role or None)
+        stage.d.setdefault("widened", []).append({"role": role or "worker", "files": source,
+                                                  "reason": str(rec.get("said") or "")})
+        stage.save()
+        ctx.flow.event("release", paths=source, stage=STAGE, via="widened")
+        record.journal(ctx.flow, "The %s needed file(s) outside its list; added for one attempt: %s."
+                       % (role or "worker", ", ".join(source)))
+        return None, True
     said = str(rec.get("said") or "")
     tail = str(rec.get("log_tail") or "")[-1500:]
     listed = ", ".join(files)
-    text = "The %s cannot finish without editing protected spec test file(s): %s. What should happen?" % (
-        rec.get("role") or "worker", listed)
+    qid = BLOCKED_SOURCE_QID if source else BLOCKED_QID
+    if source:
+        text = "The %s cannot finish without editing file(s) outside its list: %s. What should happen?" % (
+            rec.get("role") or "worker", listed)
+        risk = ("The worker would change file(s) the plan did not give it%s." % (
+            "; a released spec test can be edited so that it passes" if spec_files else ""))
+    else:
+        text = "The %s cannot finish without editing protected spec test file(s): %s. What should happen?" % (
+            rec.get("role") or "worker", listed)
+        risk = "A released spec test can be edited so that it passes; what it checked before may no longer be checked."
     q = _question(
-        BLOCKED_QID, text,
+        qid, text,
         "The %s reported it is blocked: %s%s" % (rec.get("role") or "worker", said,
                                                   ("\n\nLast red check output:\n" + tail) if tail else ""),
-        "A released spec test can be edited so that it passes; what it checked before may no longer be checked.",
+        risk,
         [("release", "Let the worker edit them for one attempt",
-          "%s become editable for this attempt only, then protected again; a weaker test is possible." % listed),
+          "%s become editable for this attempt only, then %s." % (
+              listed, "outside its list again" if source else "protected again; a weaker test is possible")),
          ("fixed", "I fixed it, continue",
           "Make the edit AND commit it in the worktree first; the stage runs again on your change. If nothing "
           "changed it stops, and an uncommitted edit stops to ask about committing."),
@@ -1132,8 +1183,9 @@ def _blocked_card(ctx: Ctx, stage: "_Stage", stop: "heal.Blocked") -> Tuple[Opti
     auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
     stage.d["blocked_card"] = {"cls": stop.cls, "reason": stop.reason, "evidence": stop.evidence,
                                "tried": list(stop.tried), "record": rec, "files": files,
-                               "fingerprint": _fingerprint(ctx), "qid": BLOCKED_QID}
-    ctx.flow.event("heal", cls="blocked", action="blocked spec files put to the human as a card", files=files)
+                               "fingerprint": _fingerprint(ctx), "qid": qid}
+    ctx.flow.event("heal", cls="blocked", action="blocked %s put to the human as a card"
+                   % ("files outside the list" if source else "spec files"), files=files)
     if cards:
         return stage.park("waiting_blocked"), False
     stage.save()

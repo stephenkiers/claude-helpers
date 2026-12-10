@@ -180,6 +180,12 @@ def _test_edits(ctx: Ctx) -> List[str]:
             for e in edits if isinstance(e, dict) and e.get("applied")]
 
 
+def _widened(ctx: Ctx) -> List[str]:
+    """Files a worker was given outside its list for one attempt without asking (#923)."""
+    return ["  - %s (%s): %s" % (", ".join(str(f) for f in w.get("files") or []), w.get("role"), w.get("reason") or "")
+            for w in ctx.flow.data("implement").get("widened") or [] if isinstance(w, dict)]
+
+
 def _panel_decided(ctx: Ctx) -> Tuple[List[panel_decided.PanelDecision], List[str]]:
     """The panel's standing answers (consensus source, overrules excluded) and the lines the gate shows for them."""
     rows, note = panel_decided.decided(ctx.flow, ctx.repo)
@@ -239,6 +245,9 @@ def screen(ctx: Ctx) -> str:
     out += _section("Deferred, with reasons", _deferred(ctx))
     out += _section("Measurements not run", _measurements(ctx))
     out += _section("Existing tests edited without asking you", _test_edits(ctx))
+    widened = _widened(ctx)
+    if widened:
+        out += _section("Files added to a worker's list without asking you", widened)
     panel_rows, panel_lines = _panel_decided(ctx)
     if panel_lines:
         out += _section("Decided by the panel (%d)" % len(panel_rows), panel_lines)
