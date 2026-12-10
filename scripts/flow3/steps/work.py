@@ -35,9 +35,9 @@ def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     principles file are always protected and never released. A path from the repo's flow.yaml is never
     released.
 
-    With a `role` (the worker about to write), a `resume --release` file stays protected for every role but
-    the one it was released to (N1); a fix-owned release applies to any role. Without a role (a prompt
-    listing), every released file is left out.
+    Callers pass the worker's role, both for the prompt listing and for enforcement: a `resume --release` file
+    stays protected for every role but the one it was released to (N1); a fix-owned release applies to any
+    role. The role-less form leaves out every released file, so it is not what a worker prompt should use.
     """
     out: List[str] = []
     for always in repoconfig.always_protected(ctx.cfg):
@@ -57,6 +57,20 @@ def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     return out
 
 
+def guarded_paths(ctx: Ctx) -> List[str]:
+    """
+    The repo's protected paths plus every path in flow.yaml's `protected`, with nothing subtracted for
+    releases. Used to decide plan contents (which files a unit may name), not enforcement: a released
+    spec test reaches a worker only through `allowed_with_released` for its role, and `protected_paths`
+    is the list enforcement reads.
+    """
+    out: List[str] = list(ctx.cfg.protected_paths)
+    for path in ctx.flow.get("protected") or []:
+        if str(path) not in out:
+            out.append(str(path))
+    return out
+
+
 def released_paths(flow: FlowDir) -> List[str]:
     """The spec test files released now: the fix unit's release (`fix_progress.released`) and the one-attempt
     `resume --release` (`fix_progress.resume_released`), as a union. Owned here, so no other stage reads the
@@ -68,6 +82,11 @@ def released_paths(flow: FlowDir) -> List[str]:
             if str(x) not in out:
                 out.append(str(x))
     return out
+
+
+# The keys of `fix_progress` that hold the release. set_released owns these keys: no other writer may set
+# them in a stage's working state, and a stage that saves its state keeps them only from the stored record.
+RELEASE_KEYS: Tuple[str, ...] = ("released", "released_by", "resume_released", "resume_released_role")
 
 
 def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix", role: Optional[str] = None) -> None:
@@ -182,9 +201,10 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
         model = base if rnd <= 1 else config.stronger(base)
         task = ("The %s check failed. Fix the code so it passes. This is fixer round %d."
                 "\n\nCheck output (trimmed):\n%s" % (run.mode, rnd, run.trimmed or "(no output was captured)"))
-        prompt = fixer_prompt(ctx, task, allowed_list, protected_paths(ctx))
+        protected = protected_paths(ctx, role="fixer")
+        prompt = fixer_prompt(ctx, task, allowed_list, protected)
         spec = worker_spec(ctx, "fixer", prompt, "fix-r%d" % rnd, model=model)
-        heal.write_call(ctx, spec, allowed_list, protected_paths(ctx, role="fixer"),
+        heal.write_call(ctx, spec, allowed_list, protected,
                         "flow3 #%d: fix the %s check (round %d)" % (ctx.issue, run.mode, rnd))
 
     return fix
