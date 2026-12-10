@@ -360,10 +360,14 @@ def _cmd_timings(out: IO[str]) -> int:
     except OSError:
         names = []
     rows: list[tuple[str, str, int, float, float]] = []
+    unreadable: list[str] = []
     for name in names:
         try:
-            recent = timings.read_recent(name)
-        except (OSError, ValueError):
+            recent, err = timings.read_recent_checked(name)
+        except ValueError:
+            continue
+        if err is not None:
+            unreadable.append("%s: timings log unreadable (%s)\n" % (name, err))
             continue
         for kind in timings.GROUPS:
             summary = timings.summarise(recent.get(kind, []))
@@ -371,8 +375,11 @@ def _cmd_timings(out: IO[str]) -> int:
                 continue
             rows.append((name, kind, summary["n"], summary["median_ms"], summary["max_ms"]))
     out.write("recent = last %d records per repo and kind\n" % timings.RECENT)
+    for line in unreadable:
+        out.write(line)
     if not rows:
-        out.write("no timings recorded yet\n")
+        if not unreadable:
+            out.write("no timings recorded yet\n")
         return 0
     width = max(len(r[0]) for r in rows)
     kwidth = max(len(r[1]) for r in rows)

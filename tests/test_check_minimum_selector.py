@@ -137,8 +137,9 @@ def main():
 
         modules, unmapped = selector.map_files_to_tests(["scripts/workflow/checks.py"])
         test_result(
-            "a changed module also selects tests that reference it under another name (grep mapping)",
-            "test_seed_worktree_cache.py" in modules and "test_workflow_merge.py" in modules,
+            "a module with its own suites selects only those, not every suite that references it",
+            "test_workflow_checks.py" in modules and "test_seed_worktree_cache.py" not in modules
+            and all(m.startswith("test_workflow_checks") for m in modules),
             f"modules={modules}",
         )
 
@@ -361,7 +362,14 @@ def main():
 
     rc, calls = _run_main(["scripts/no-such-module-462.py"])
     test_result(
-        "an unmapped changed path runs lint, typecheck, then the full suite",
+        "an unknown path with no suite runs lint and typecheck only, leaving it to the merge gate",
+        rc == 0 and calls == [["just", "lint"], ["just", "typecheck"]],
+        f"rc={rc} calls={calls}",
+    )
+
+    rc, calls = _run_main(["tests/run_all.py"])
+    test_result(
+        "changed shared test support runs lint, typecheck, then the full suite",
         rc == 0 and calls == [["just", "lint"], ["just", "typecheck"], ["python3", "tests/run_all.py"]],
         f"rc={rc} calls={calls}",
     )
@@ -384,9 +392,27 @@ def main():
 
     plan = selector.build_plan("some-base", ["scripts/no-such-module-462.py"])
     test_result(
-        "build_plan with an unmappable path selects the full suite and says why",
-        plan["full_suite"] is True and plan["tests"] == [] and "unmappable" in (plan["fallback_reason"] or ""),
+        "build_plan with an unknown path lists it as left to the merge gate",
+        plan["full_suite"] is False and plan["tests"] == []
+        and plan["left_to_merge_gate"] == ["scripts/no-such-module-462.py"],
         f"plan={plan}",
+    )
+
+    plan = selector.build_plan("some-base", ["tests/_test_harness.py"])
+    test_result(
+        "build_plan with a changed test helper selects the full suite and says why",
+        plan["full_suite"] is True and "shared test support" in (plan["fallback_reason"] or ""),
+        f"plan={plan}",
+    )
+
+    plan = selector.build_plan("some-base", ["tests/test_deleted_zz.py"])
+    test_result("a deleted suite does not force the full run", plan["full_suite"] is False, f"plan={plan}")
+
+    modules, _ = selector.map_files_to_tests(["scripts/flow3/review.py"])
+    test_result(
+        "a package module selects its prefixed suites",
+        "test_flow3_review.py" in modules and all(m.startswith("test_flow3_review") for m in modules),
+        f"modules={modules}",
     )
 
     plan = selector.build_plan(None, ["tests/test_workflow_checks_cli.py"])
@@ -564,9 +590,9 @@ def main():
         rc_dry_unmapped = selector.main(["--dry-run"])
     dry_plan_unmapped = json.loads(buf.getvalue())
     test_result(
-        "--dry-run for an unmapped path prints full_suite true with the reason, exits 0, and runs no gate",
-        rc_dry_unmapped == 0 and dry_calls_unmapped == [] and dry_plan_unmapped["full_suite"] is True
-        and "unmappable" in dry_plan_unmapped["fallback_reason"],
+        "--dry-run for an unknown path lists it as left to the merge gate, exits 0, and runs no gate",
+        rc_dry_unmapped == 0 and dry_calls_unmapped == [] and dry_plan_unmapped["full_suite"] is False
+        and dry_plan_unmapped["left_to_merge_gate"] == ["scripts/no-such-module-462.py"],
         f"rc={rc_dry_unmapped} calls={dry_calls_unmapped} plan={dry_plan_unmapped}",
     )
 
