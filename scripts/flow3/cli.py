@@ -584,22 +584,34 @@ def _profile_setup(args: Any) -> int:
         print("profile: skipped; ~/.claude/principles.md stays a plain local file")
         return 0
     path_arg = args.path
+    create = bool(getattr(args, "create", False))
+    if not path_arg:
+        # A profile already recorded in preferences is the answer; never re-ask for it.
+        try:
+            configured = profile_mod.profile_path()
+        except profile_mod.ProfileError as exc:
+            raise CliError(str(exc))
+        if configured is not None:
+            path_arg = str(configured)
     if not path_arg:
         if not sys.stdin.isatty():
             raise CliError("profile setup needs --path or --skip")
         path_arg = input("Profile repo path (a private git repo; created if empty): ").strip()
         if not path_arg:
             raise CliError("profile setup needs --path or --skip")
+        create = True  # the prompt promises the path is created when empty
     root = Path(path_arg).expanduser().resolve()
-    if args.create and (not root.exists() or (root.is_dir() and not any(root.iterdir()))):
+    # A fresh clone of an empty repo holds only .git; that still counts as empty.
+    if create and (not root.exists() or (root.is_dir() and all(p.name == ".git" for p in root.iterdir()))):
         profile_mod.init_layout(root)
     root = profile_mod.validate_root(root)
     state, url, reason = profile_mod.remote_visibility(root)
     if state == "public":
-        raise CliError("profile repo remote %s is public; make it private before using it" % url)
+        raise CliError("profile repo remote %s is public; make it private before using it"
+                       % profile_mod._redact(url or ""))
     if state == "unknown":
         print("warning: cannot confirm profile remote %s is private (%s); `flow3 profile push` will refuse"
-              % (url, reason))
+              % (profile_mod._redact(url or ""), reason))
     elif state == "none":
         print("local-only profile (no remote)")
     profile_mod.set_profile_path(root)
@@ -623,6 +635,27 @@ def _profile_mode(args: Any) -> int:
     return 0
 
 
+def _in_repo_principles_file() -> Optional[str]:
+    """The configured in-repo principles path when cwd's repo has that file, else None.
+
+    principles.load_for reads the in-repo file first, so a profile principle would be ignored.
+    """
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              check=False)
+    except OSError:
+        return None
+    top = proc.stdout.strip() if proc.returncode == 0 else ""
+    if not top:
+        return None
+    top_path = Path(top)
+    try:
+        rel = repoconfig.load(top_path).principles
+    except ConfigError:
+        rel = repoconfig.DEFAULT_PRINCIPLES
+    return rel if (top_path / rel).is_file() else None
+
+
 def _profile_add(args: Any) -> int:
     root = _require_profile()
     key = _default_key(args)
@@ -633,6 +666,11 @@ def _profile_add(args: Any) -> int:
         evidence = profile_mod.Evidence(quote=args.quote, session=args.session, date=args.date or _today())
     principle = principles.Principle(id=args.id, title=args.title, statement=args.statement,
                                      spirit=args.spirit, revisit_if=args.revisit_if, scope=args.scope)
+    if args.scope == "project":
+        shadow = _in_repo_principles_file()
+        if shadow is not None:
+            print("warning: the in-repo %s wins over the profile, so this principle will not apply in this repo"
+                  % shadow, file=sys.stderr)
     result = profile_mod.add_principle(root, principle, args.scope, key, evidence=evidence,
                                        interactive=sys.stdin.isatty())
     if result.mode == "exclude":

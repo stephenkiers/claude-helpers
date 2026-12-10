@@ -27,6 +27,7 @@ LAYOUT_VERSION = 1
 MODES = ('include', 'principles-only', 'exclude')
 
 _GIT_TIMEOUT_S = 60
+_PUSH_TIMEOUT_S = 120
 GH_TIMEOUT_S = 20
 _LOCK_TIMEOUT_S = 30.0
 _LOCK_POLL_S = 0.1
@@ -60,6 +61,11 @@ def _strip_value(raw: str) -> str:
     return value.strip()
 
 
+def _redact(text: str) -> str:
+    """Strip user:credential from URLs so tokens never reach messages or logs."""
+    return re.sub(r'//[^/@]+@', '//', text)
+
+
 def profile_path(prefs: Optional[Path] = None) -> Optional[Path]:
     """Return the configured profile repo path, or None when unset."""
     prefs = prefs if prefs is not None else prefs_file()
@@ -89,6 +95,8 @@ def profile_path(prefs: Optional[Path] = None) -> Optional[Path]:
 def set_profile_path(path: Optional[Path], prefs: Optional[Path] = None) -> None:
     """Record (or clear, when path is None) the profile repo path."""
     prefs = prefs if prefs is not None else prefs_file()
+    # Follow a symlinked preferences file so its real file is updated, not replaced.
+    prefs = Path(os.path.realpath(prefs))
     if path is not None and not Path(path).is_absolute():
         raise ProfileError(f'profile path must be absolute, got {path}')
     new_line = f'profile_repo: {path}\n' if path is not None else 'profile_repo:\n'
@@ -173,17 +181,18 @@ def read_version(root: Path) -> int:
     return version
 
 
-def _git(root: Path, args: list[str], *, identity: bool = False) -> subprocess.CompletedProcess:
+def _git(root: Path, args: list[str], *, identity: bool = False,
+         timeout: float = _GIT_TIMEOUT_S, env: Optional[dict] = None) -> subprocess.CompletedProcess:
     cmd = ['git', '-C', str(root)]
     if identity:
         cmd += ['-c', 'user.name=claude-helpers profile', '-c', 'user.email=profile@localhost']
     cmd += args
     try:
         return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=_GIT_TIMEOUT_S, check=False,
+            cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ProfileError(f'git {" ".join(args)} failed in {root}: {exc}') from exc
+        raise ProfileError(_redact(f'git {" ".join(args)} failed in {root}: {exc}')) from exc
 
 
 def _needs_identity(root: Path) -> bool:
@@ -197,11 +206,14 @@ def _commit(root: Path, paths: list[str], message: str) -> bool:
     add = _git(root, ['add', '--', *paths])
     if add.returncode != 0:
         raise ProfileError(f'git add failed in {root}: {add.stderr.strip()}')
+    staged = _git(root, ['diff', '--cached', '--quiet', '--', *paths])
+    if staged.returncode == 0:
+        return False
+    if staged.returncode != 1:
+        raise ProfileError(f'git diff failed in {root}: {staged.stderr.strip()}')
     identity = _needs_identity(root)
     commit = _git(root, ['commit', '-m', message, '--', *paths], identity=identity)
     if commit.returncode != 0:
-        if 'nothing to commit' in (commit.stdout + commit.stderr):
-            return False
         raise ProfileError(f'git commit failed in {root}: {commit.stderr.strip()}')
     return True
 
@@ -241,17 +253,30 @@ def validate_root(root: Path) -> Path:
     probe = _git(resolved, ['rev-parse', '--is-inside-work-tree'])
     if probe.returncode != 0 or probe.stdout.strip() != 'true':
         raise ProfileError(f'profile repo {resolved} is not a git work tree')
+    top = _git(resolved, ['rev-parse', '--show-toplevel'])
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != resolved:
+        raise ProfileError(f'profile repo {resolved} is not the top of a git work tree')
     read_version(resolved)
     return resolved
 
 
 # ---------------------------------------------------------------- source modes
 
+_MODE_RESTRICTIVENESS = {'exclude': 0, 'principles-only': 1, 'include': 2}
+
+
 def _parse_sources(text: str) -> list[tuple[str, str]]:
+    """Return (key, value) rows. A non-comment line with no ':' is a malformed row whose
+    value is 'exclude', so a hand-edited entry fails closed."""
     pairs: list[tuple[str, str]] = []
     for raw in text.splitlines():
         line = raw.strip()
-        if not line or line.startswith('#') or ':' not in line:
+        if not line or line.startswith('#'):
+            continue
+        if ':' not in line:
+            head = re.split(r'[\s=]', line, maxsplit=1)[0]
+            if head:
+                pairs.append((head, 'exclude'))
             continue
         key, _, value = line.partition(':')
         value = _strip_value(value)
@@ -260,18 +285,30 @@ def _parse_sources(text: str) -> list[tuple[str, str]]:
 
 
 def source_mode(root: Path, key: str) -> Optional[str]:
-    """Return the stored mode for key; None when unset, 'exclude' when invalid or unreadable."""
+    """Return the stored mode for key; None when unset, 'exclude' when invalid or unreadable.
+
+    Keys match case-insensitively; when several rows match, the most restrictive wins.
+    """
     path = Path(root) / 'sources.yaml'
     try:
         text = path.read_text(encoding='utf-8')
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError) as exc:
+        _warn(f'cannot read {path} ({exc}); treating {key} as excluded')
         return 'exclude'
+    wanted = key.casefold()
+    modes: list[str] = []
     for found_key, value in _parse_sources(text):
-        if found_key == key:
-            return value if value in MODES else 'exclude'
-    return None
+        if found_key.casefold() != wanted:
+            continue
+        if value not in MODES:
+            _warn(f'invalid mode {value!r} for {key} in {path}; treating it as excluded')
+            value = 'exclude'
+        modes.append(value)
+    if not modes:
+        return None
+    return min(modes, key=_MODE_RESTRICTIVENESS.__getitem__)
 
 
 def _write_source_mode(root: Path, key: str, mode: str) -> None:
@@ -294,10 +331,12 @@ def _write_source_mode(root: Path, key: str, mode: str) -> None:
     out: list[str] = []
     for line in lines:
         stripped = line.strip()
-        if (not replaced and stripped and not stripped.startswith('#')
-                and ':' in stripped and stripped.partition(':')[0].strip() == key):
-            out.append(new_line)
-            replaced = True
+        if (stripped and not stripped.startswith('#')
+                and ':' in stripped and stripped.partition(':')[0].strip().casefold() == key.casefold()):
+            # Rewrite the first matching row and drop any duplicates, so the new mode is the only one.
+            if not replaced:
+                out.append(new_line)
+                replaced = True
         else:
             out.append(line)
     if not replaced:
@@ -319,7 +358,10 @@ def set_source_mode(root: Path, key: str, mode: str) -> None:
 @contextlib.contextmanager
 def lock(root: Path) -> Iterator[None]:
     """Exclusive advisory lock at <root>/.git/profile.lock. Not reentrant."""
-    lock_path = Path(root) / '.git' / 'profile.lock'
+    gitdir = _git(Path(root), ['rev-parse', '--absolute-git-dir'])
+    if gitdir.returncode != 0 or not gitdir.stdout.strip():
+        raise ProfileError(f'cannot find the git directory for {root}')
+    lock_path = Path(gitdir.stdout.strip()) / 'profile.lock'
     try:
         fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o644)
     except OSError as exc:
@@ -481,7 +523,16 @@ def _adopt(root: Path, link: Path, target: Path) -> None:
             os.replace(link, target)
         except OSError as exc:
             raise ProfileError(f'cannot move {link} to {target}: {exc}') from exc
+        # Link first, so a failed commit cannot leave the flows without their principles.
+        _make_link(link, target)
         _commit(root, [str(target.relative_to(root))], f'profile: adopt {target.name}')
+
+
+def _foreign_link_message(link: Path, target: Path) -> str:
+    return (
+        f'{link} points to {os.readlink(link)}, not {target}; '
+        'remove or repoint it by hand (setup --adopt only moves real files)'
+    )
 
 
 def apply_links(root: Path, adopt: bool = False) -> List[LinkStatus]:
@@ -497,10 +548,7 @@ def apply_links(root: Path, adopt: bool = False) -> List[LinkStatus]:
             if _link_points_into(link, root):
                 _make_link(link, target)
             else:
-                raise ProfileError(
-                    f'{link} points to {os.readlink(link)}, not {target}; '
-                    'remove or repoint it by hand'
-                )
+                raise ProfileError(_foreign_link_message(link, target))
         elif status.state == 'not-a-link':
             if not adopt:
                 raise ProfileError(
@@ -508,6 +556,7 @@ def apply_links(root: Path, adopt: bool = False) -> List[LinkStatus]:
                     'it into the profile, or merge by hand'
                 )
             _adopt(root, link, target)
+            # _adopt already linked; _make_link is idempotent, so this only re-checks.
             _make_link(link, target)
     return [_status(link, target) for link, target in plan_links(root)]
 
@@ -518,8 +567,10 @@ def _blocker_for(root: Path, key: str) -> Optional[str]:
     status = _status(link, target)
     if status.state in ('ok', 'missing', 'dangling'):
         return None
-    if status.state == 'wrong-link' and _link_points_into(link, Path(root)):
-        return None
+    if status.state == 'wrong-link':
+        if _link_points_into(link, Path(root)):
+            return None
+        return _foreign_link_message(link, target)
     return (
         f'{link} already exists and is not a profile link; '
         'run `flow3 profile setup --adopt` to move it into the profile first'
@@ -608,8 +659,9 @@ def remote_visibility(root: Path, remote: str = 'origin') -> Tuple[str, Optional
         return 'unknown', url, 'not a GitHub remote (push it by hand)'
     owner, name = parsed
     try:
+        # Explicit github.com host, so GH_HOST cannot redirect the query to another server.
         result = subprocess.run(
-            ['gh', 'repo', 'view', f'{owner}/{name}', '--json', 'visibility'],
+            ['gh', 'repo', 'view', f'github.com/{owner}/{name}', '--json', 'visibility'],
             capture_output=True, text=True, timeout=GH_TIMEOUT_S, check=False,
         )
     except FileNotFoundError:
@@ -617,10 +669,10 @@ def remote_visibility(root: Path, remote: str = 'origin') -> Tuple[str, Optional
     except subprocess.TimeoutExpired:
         return 'unknown', url, f'gh timed out after {GH_TIMEOUT_S}s'
     except OSError as exc:
-        return 'unknown', url, f'cannot run gh: {exc}'
+        return 'unknown', url, f'cannot run gh: {_redact(str(exc))}'
     if result.returncode != 0:
         first = (result.stderr or '').strip().splitlines()
-        detail = first[0] if first else f'exit {result.returncode}'
+        detail = _redact(first[0]) if first else f'exit {result.returncode}'
         return 'unknown', url, f'gh failed: {detail}'
     try:
         data = json.loads(result.stdout)
@@ -650,24 +702,28 @@ def push(root: Path, remote: str = 'origin') -> str:
         )
     if state == 'public':
         raise ProfileRefused(
-            f'refusing to push: {url} is public. Make it private, then push again.'
+            f'refusing to push: {_redact(url)} is public. Make it private, then push again.'
         )
     if state != 'private' or url is None:
-        raise ProfileRefused(f'refusing to push: cannot confirm {url} is private ({reason})')
+        raise ProfileRefused(
+            f'refusing to push: cannot confirm {_redact(url or remote)} is private ({reason})'
+        )
 
     ahead = _git(root, ['rev-list', '--count', f'{remote}/{branch}..HEAD'])
     ahead_text = ahead.stdout.strip() if ahead.returncode == 0 and ahead.stdout.strip() else 'all'
-    print(f'pushing to {url} (private): {ahead_text} commit(s) ahead')
+    print(f'pushing to {_redact(url)} (private): {ahead_text} commit(s) ahead')
 
-    try:
-        result = subprocess.run(
-            ['git', '-C', str(root), 'push', url, f'HEAD:refs/heads/{branch}'],
-            capture_output=True, text=True, check=False,
-        )
-    except OSError as exc:
-        raise ProfileError(f'git push failed in {root}: {exc}') from exc
+    result = _git(
+        root, ['push', url, f'HEAD:refs/heads/{branch}'],
+        timeout=_PUSH_TIMEOUT_S, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'},
+    )
     if result.returncode != 0:
-        raise ProfileError(f'git push failed in {root}: {result.stderr.strip()}')
+        raise ProfileError(f'git push failed in {root}: {_redact(result.stderr.strip())}')
+    # A push to a bare URL does not move the tracking ref; record what was just pushed.
+    tracking = _git(root, ['update-ref', f'refs/remotes/{remote}/{branch}', 'HEAD'])
+    if tracking.returncode != 0:
+        _warn(f'pushed, but could not update refs/remotes/{remote}/{branch}: '
+              f'{_redact(tracking.stderr.strip())}')
     return url
 
 
@@ -693,31 +749,73 @@ def _default_ask(prompt: str) -> str:
     return input()
 
 
-def resolve_mode(root: Path, key: str, interactive: bool,
-                 ask: Optional[Callable[[str], str]] = None) -> str:
-    """Return the mode for key, asking once and recording the answer when possible.
+def _ask_mode(key: str, ask: Optional[Callable[[str], str]]) -> Optional[str]:
+    """Ask once, without the lock, for an unset key. None when the answer is invalid or ask fails."""
+    prompt = f'Mode for {key} [include/principles-only/exclude] (default include):'
+    try:
+        answer = (ask or _default_ask)(prompt)
+        answer = (answer or '').strip() or 'include'
+    except (Exception, KeyboardInterrupt):
+        print(f'note: could not get a mode for {key}; treating this write as principles-only',
+              file=sys.stderr)
+        return None
+    if answer not in MODES:
+        print(f'note: invalid mode {answer!r} for {key}; treating this write as principles-only',
+              file=sys.stderr)
+        return None
+    return answer
 
-    Caller must hold the lock. Never takes it.
+
+def resolve_mode(root: Path, key: str, interactive: bool,
+                 answer: Optional[str] = None) -> str:
+    """Return the mode for key, recording a validated answer when one was given.
+
+    Caller must hold the lock. Never takes it and never prompts: the answer comes from
+    _ask_mode, which runs before the lock is taken. A mode already stored wins.
     """
     validate_key(key)
     stored = source_mode(root, key)
     if stored is not None:
         return stored
-    if not interactive:
+    if not interactive or answer is None:
         print(f'note: {key} has no mode set; treating as principles-only', file=sys.stderr)
         return 'principles-only'
-    prompt = f'Mode for {key} [include/principles-only/exclude] (default include):'
     try:
-        answer = (ask or _default_ask)(prompt)
-        answer = (answer or '').strip() or 'include'
-        if answer not in MODES:
-            raise ValueError(f'invalid mode {answer!r}')
         _write_source_mode(root, key, answer)
     except (Exception, KeyboardInterrupt):
         print(f'note: could not record a mode for {key}; treating this write as principles-only',
               file=sys.stderr)
         return 'principles-only'
     return answer
+
+
+def _snapshot(path: Path) -> Optional[bytes]:
+    return path.read_bytes() if path.exists() else None
+
+
+def _restore(path: Path, data: Optional[bytes]) -> None:
+    if data is None:
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+_SINGLE_LINE_FIELDS = ('title', 'statement', 'spirit', 'revisit_if')
+
+
+def _check_principle(principle: principles.Principle) -> None:
+    """Reject anything that would break the file format, before any write."""
+    validate_principle_id(principle.id)
+    for name in _SINGLE_LINE_FIELDS:
+        value = getattr(principle, name)
+        if len(value.splitlines()) > 1 or '\n' in value or '\r' in value:
+            raise ProfileError(f'{name} must be a single line')
+
+
+def _norm_text(text: str) -> str:
+    return ' '.join(text.split()).lower()
 
 
 def _append_text(path: Path, block: str) -> None:
@@ -732,15 +830,28 @@ def _append_text(path: Path, block: str) -> None:
 def add_principle(root: Path, principle: principles.Principle, scope: str, source_key: str,
                   evidence: Optional[Evidence] = None, interactive: bool = False,
                   ask: Optional[Callable[[str], str]] = None) -> AddResult:
-    """The only function that writes principle or evidence content."""
+    """The only function that adds principle or evidence content from a source session.
+
+    Preconditions, checked before anything is written: principle.id is a valid key
+    (no ':', whitespace or newline), and title, statement, spirit and revisit_if are
+    single lines. On any failure after the first write, the touched files are restored
+    and unstaged, so a retry of the same add can succeed.
+    """
     root = validate_root(root)
     read_version(root)
     validate_key(source_key)
     if scope not in ('personal', 'project'):
         raise ProfileError(f'invalid scope {scope!r}; expected personal or project')
+    _check_principle(principle)
+
+    # Ask for an unset mode before taking the lock, so an unanswered prompt cannot block
+    # other sessions. resolve_mode re-reads the stored mode under the lock.
+    answer = None
+    if interactive and source_mode(root, source_key) is None:
+        answer = _ask_mode(source_key, ask)
 
     with lock(root):
-        mode = resolve_mode(root, source_key, interactive, ask)
+        mode = resolve_mode(root, source_key, interactive, answer)
         if mode == 'exclude':
             return AddResult('exclude', [], False)
 
@@ -758,34 +869,48 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
             raise ProfileError(f'principle {principle.id!r} already exists in {target}')
 
         if evidence is not None and mode == 'principles-only':
-            quote = evidence.quote.strip()
-            haystack = ' '.join(
-                (principle.statement, principle.spirit, principle.revisit_if)
-            ).lower()
-            if len(quote) >= 20 and quote.lower() in haystack:
+            quote = _norm_text(evidence.quote)
+            haystack = _norm_text(' '.join((
+                principle.id, principle.title, principle.statement,
+                principle.spirit, principle.revisit_if,
+            )))
+            if len(quote) >= 20 and quote in haystack:
                 raise ProfileError(
                     'principle text contains the source quote; principles-only repos may not carry quotes'
                 )
             evidence = None
 
-        written: List[Path] = []
-        _append_text(target, principles.as_text('', [principle]))
-        written.append(target)
-
+        evid_path: Optional[Path] = None
         if evidence is not None and mode == 'include':
-            pid = validate_principle_id(principle.id)
-            quote_lines = '\n'.join('> ' + line for line in evidence.quote.strip().splitlines())
-            block = (f'## {evidence.date} {evidence.session}\n'
-                     f'source: {source_key}\n\n{quote_lines}\n')
-            evid_path = root / 'evidence' / (pid + '.md')
-            evid_path.parent.mkdir(parents=True, exist_ok=True)
-            _append_text(evid_path, block)
-            written.append(evid_path)
+            evid_path = root / 'evidence' / (principle.id + '.md')
 
-        rel = [str(p.relative_to(root)) for p in written]
-        committed = _commit(root, rel, f'profile: add {principle.id} ({scope})')
+        touched = [target] + ([evid_path] if evid_path is not None else [])
+        before = {path: _snapshot(path) for path in touched}
+        written: List[Path] = []
+        try:
+            _append_text(target, principles.as_text('', [principle]))
+            written.append(target)
 
-        if scope == 'project':
-            link_project(root, source_key)
+            if evid_path is not None:
+                quote_lines = '\n'.join('> ' + line for line in evidence.quote.strip().splitlines())
+                block = (f'## {evidence.date} {evidence.session}\n'
+                         f'source: {source_key}\n\n{quote_lines}\n')
+                evid_path.parent.mkdir(parents=True, exist_ok=True)
+                _append_text(evid_path, block)
+                written.append(evid_path)
+
+            rel = [str(p.relative_to(root)) for p in written]
+            committed = _commit(root, rel, f'profile: add {principle.id} ({scope})')
+
+            if scope == 'project':
+                link_project(root, source_key)
+        except BaseException:
+            for path in touched:
+                with contextlib.suppress(OSError):
+                    _restore(path, before[path])
+            rel_all = [str(p.relative_to(root)) for p in touched]
+            with contextlib.suppress(ProfileError):
+                _git(root, ['reset', '-q', '--', *rel_all])
+            raise
 
         return AddResult(mode, written, committed)

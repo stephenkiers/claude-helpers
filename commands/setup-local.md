@@ -121,7 +121,8 @@ and report its output verbatim. It creates, removes and moves nothing, makes no 
 runs from a linked worktree too (the linked-worktree refusal in step 2 does not apply to `--check`). Lines: `unlinked:` (repo file
 with no link in `~/.claude`), `wrong-link:` (link points elsewhere), `stale:` (link into this repo
 whose target is gone), `not-ours:` (a real user file in the way; informational). Profile lines:
-`profile-missing:` (the configured profile path is missing, or its layout version is unknown or newer),
+`profile-missing:` (the configured profile is unusable: unparseable preferences, a missing path, not a git
+work tree, or a missing, unreadable or newer VERSION; or a planned link is absent),
 `profile-wrong-link:` (a profile link points somewhere else), `profile-dangling:` (a profile link whose
 target is gone), `profile-not-a-link:` (a real file sits where a profile link should be; run
 `flow3 profile setup --adopt` to move it). With no profile configured there are no profile lines.

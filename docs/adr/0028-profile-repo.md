@@ -49,7 +49,8 @@ Rules:
   missing.
 - **Adopting existing real files.** `profile setup --adopt` (through `apply_links(..., adopt=True)`)
   moves an existing real file into the profile repo and replaces it with a link. Without `--adopt`, a
-  real file or a foreign link in the way is an error that names `setup --adopt`.
+  real file is an error that names `setup --adopt`. A foreign link is an error that names the link and
+  its target and says to remove or repoint it by hand, since `--adopt` only moves real files.
 - Links are created atomically and non-destructively; a link that points elsewhere is reported, not
   overwritten.
 
@@ -57,8 +58,15 @@ Rules:
 
 ### 3. The single write gate and its modes
 
-All writes to the profile repo go through one function, `add_principle`. Nothing else writes principle
-files or `sources.yaml`.
+`add_principle` is the only path that adds principle or evidence content from a source session, and it
+applies the mode gate and the quote check. Other writers are narrower:
+
+- `init_layout` writes the initial layout files (`principles.md`, `sources.yaml`, `VERSION`, and the
+  `projects/` and `evidence/` directories).
+- `profile mode` (`set_source_mode`) writes `sources.yaml`.
+- `setup --adopt` (`_adopt`) moves existing principle files into the profile verbatim and commits them.
+  It skips only `exclude` keys and applies no quote check, so adopted content is not checked against the
+  modes.
 
 Each project key has one of three modes:
 
@@ -94,7 +102,8 @@ the remote. Anything else (`public`, `unknown`, `none`) refuses the push with a 
 
 ### 5. GitHub only; other hosts by hand
 
-Visibility is checked with `gh repo view <owner>/<name> --json visibility`, using the `gh` on PATH, with a
+Visibility is checked with `gh repo view github.com/<owner>/<name> --json visibility`, using the `gh` on PATH.
+The host is explicit, so `GH_HOST` cannot redirect the query. It runs with a
 timeout (`GH_TIMEOUT_S = 20`). Only GitHub URLs are parsed. A non-GitHub remote gives `unknown` without
 calling `gh`, so the push is refused.
 
@@ -105,7 +114,8 @@ gap becomes a real problem; this is to be revisited then. The refusal is the saf
 
 `profile check` and `./install.sh --check` report profile drift as lines beginning:
 
-- `profile-missing:` — a link that should exist does not;
+- `profile-missing:` — the configured profile is unusable (unparseable preferences, a missing path, not a
+  git work tree, or a missing, unreadable or newer VERSION), or a planned link is absent;
 - `profile-wrong-link:` — a link points somewhere other than the profile repo;
 - `profile-dangling:` — a link whose target is gone;
 - `profile-not-a-link:` — a real file sits where a link should be.
