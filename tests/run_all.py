@@ -34,6 +34,8 @@ Known limits: a child started with a replaced env (``env={...}`` without TMPDIR)
 temp dir, and on macOS a bare shell ``mktemp -d`` may use the per-user Darwin temp dir instead of
 TMPDIR, so shell snippets need their own ``trap``.
 
+Suites are found in this file's own directory, and the Checkout line names the checkout a log came from.
+
 Ordering: the pool starts the slowest suites first (longest-processing-time first), so a long suite never
 starts last and leaves the other cores idle at the end. Durations come from the previous runs, kept in
 ``<git common dir>/claude-helpers-test-timings.json`` (shared by every worktree, never committed). A suite
@@ -59,11 +61,11 @@ TESTS_DIR = Path(__file__).resolve().parent
 # Computed once in the parent, before any HOME override.
 REAL_USER_BASE = os.environ.get("PYTHONUSERBASE") or site.getuserbase()
 
-# All suites now run in the pool. This set is kept for any suite that shares a fixed path or has an
-# assert that cannot tolerate a loaded pool; those run alone after it. Waiting on real child processes is
-# fine in the pool. The last four (test_fleet, test_flow3_fleet, test_flow3_slot_priority[_extra]) left
-# this set after their sleeps became event waits (#796).
-SERIAL_ONLY = frozenset()
+# Suites here run alone after the pool: for any suite that shares a fixed path or has an assert that cannot
+# tolerate a loaded pool. Waiting on real child processes is fine in the pool; test_fleet, test_flow3_fleet and
+# test_flow3_slot_priority[_extra] left this set after their sleeps became event waits (#796).
+# test_run_all_worktree_isolation.py stays serial by human decision (#759).
+SERIAL_ONLY = frozenset({"test_run_all_worktree_isolation.py"})
 
 # A suite that runs longer than this is killed and counted as a failure (exit 124).
 SUITE_TIMEOUT_SECS = 900
@@ -151,6 +153,27 @@ def _remove_home(path):
         if attempt < 2:
             time.sleep(0.2)
     return not os.path.lexists(path)
+
+
+def checkout_line(root: Path) -> str:
+    """One line naming the git checkout a run came from; never raises.
+
+    ``Checkout: <toplevel> (HEAD <sha>)`` when git answers, else ``Checkout: <root> (HEAD unknown)``."""
+    fallback = f"Checkout: {root} (HEAD unknown)"
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=10)
+        sha = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=10)
+        if top.returncode != 0 or sha.returncode != 0:
+            return fallback
+        toplevel = top.stdout.strip()
+        short = sha.stdout.strip()
+        if not toplevel or not short:
+            return fallback
+        return f"Checkout: {toplevel} (HEAD {short})"
+    except Exception:  # git missing, timeout, OSError: report, never raise
+        return fallback
 
 
 def _run_one(suite):
@@ -329,6 +352,8 @@ def main():
     print("Note: each suite runs under a temporary HOME (PYTHONUSERBASE pinned); "
           "telemetry writes under it fail the run. Each suite's TMPDIR is private and removed after "
           "the suite ends.")
+    checkout = checkout_line(TESTS_DIR.parent)
+    print(checkout)
 
     timings = {}
     store = timings_path()
@@ -344,6 +369,7 @@ def main():
         print(f"  {secs:7.1f}s  {name}")
 
     print(f"\n{'=' * 70}\nAGGREGATE SUMMARY\n{'=' * 70}")
+    print(checkout)
     print(f"Suites run:    {len(suites)}")
     print(f"Wall clock:    {wall:.1f}s (jobs {args.jobs})")
     print(f"Suites failed: {len(failures)}")

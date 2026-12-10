@@ -61,7 +61,7 @@ class Evaluation:
     blocked: Optional[BlockedReason] = None  # if blocked, the reason why
     split: Optional[SplitReason] = None  # if split (not unanimous), the reason why
     agreement: Optional[Consensus] = None  # if agreement, the consensus details
-    pick: Optional[str] = None  # the option id when agreement exists, else None
+    pick: Optional[str] = None  # the option id when the panel agrees, or when the live panel is unanimous on an option other than `recommended` (split `recommended_differs`); None otherwise. `agrees` and `agreement` are unchanged.
     voters: Tuple[str, ...] = ()  # names of voters (experts with live stances)
 
     @property
@@ -195,7 +195,7 @@ def evaluate(stage: str, question: Mapping[str, Any], card: Mapping[str, Any],
     # Split check b: recommended_differs
     X = live[0].favours
     if str(card.get("recommended") or "") != X:
-        return Evaluation(split="recommended_differs", pick=None, voters=voters)
+        return Evaluation(split="recommended_differs", pick=X, voters=voters)
 
     # Split check c: below_three
     if len(live) < 3:

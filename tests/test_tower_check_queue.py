@@ -152,7 +152,7 @@ text = json.dumps(raw)
 leaked = [k for r in rows for k in ("pid", "started", "child_pid", "child_started", "_file") if k in r]
 h.test_result("no row carries a pid or start time", not leaked and '"pid"' not in text and '"started"' not in text,
               repr(leaked))
-h.test_result("the pid value itself is not in the response", ("%d" % os.getpid()) not in text.replace("%.1f" % now, ""),
+h.test_result("the pid value itself is not in the response", ("%d" % os.getpid()) not in text.replace("%.1f" % now, "").replace(TMP.name, ""),  # temp_dir names the folder after the pid
               text[:200])
 
 # ---- auth -------------------------------------------------------------------------------------------
