@@ -10,7 +10,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
@@ -20,7 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-TMP = Path(tempfile.mkdtemp(prefix="mline-direct-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="mline-direct-")).resolve()
 # apply_merge keeps its per-worktree lock file under ~/.claude/state: never touch the real home.
 os.environ["HOME"] = str(TMP / "home")
 os.environ.pop("MERGE_QUEUE_CONFIG", None)

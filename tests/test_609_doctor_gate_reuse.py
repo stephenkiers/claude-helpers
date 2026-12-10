@@ -7,14 +7,14 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="doctor-gate-reuse-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="doctor-gate-reuse-")).resolve()
 os.environ["HOME"] = str(TMP / "userhome")
 (TMP / "userhome").mkdir()
 os.environ["FLOW3_HOME"] = str(TMP / "home")

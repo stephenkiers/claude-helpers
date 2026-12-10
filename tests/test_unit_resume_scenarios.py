@@ -29,11 +29,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import Harness, REPO_ROOT
 from _git_fixture import GitFixture
+from _tempdirs import temp_dir
 
 PROGRESS_SCRIPT = REPO_ROOT / "scripts" / "unit-progress.py"
 
 # A real plan file: init hashes it and check re-hashes it, so both must see the same bytes.
-_PLAN_FILE = Path(tempfile.mkdtemp(prefix="unit-resume-plan-")) / "plan.md"
+_PLAN_FILE = Path(temp_dir(prefix="unit-resume-plan-")) / "plan.md"
 _PLAN_FILE.write_text("# plan\n", encoding="utf-8")
 
 
