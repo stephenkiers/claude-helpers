@@ -22,10 +22,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import driver as driver_mod, engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
-from scripts.flow3 import principles, questions, tickets
+from scripts.flow3 import principles, questions, tickets, watch
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
 from scripts.flow3.gitops import GitError
+from scripts.flow3.inbox import DRIVER
 from scripts.flow3.provider import ProviderError
 from scripts.flow3.paths import flow_home
 from scripts.flow3.repoconfig import ConfigError
@@ -33,7 +34,6 @@ from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 from scripts.flow3.types import Event
 
-DRIVER = repoconfig.DRIVER
 BuildCtx = Callable[[FlowDir], Any]
 # A supervisor started by a human resume or merge stays at least this long, so the ticket has taken its run lock.
 KICK_LINGER_SECS = 30.0
@@ -202,6 +202,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", default="")
     _common(p)
 
+    p = sub.add_parser("wait", help="block until a flow needs you, has stopped, or cannot move")
+    p.add_argument("issue", type=int)
+    p.add_argument("--timeout", type=float, default=watch.WAIT_TIMEOUT_SECS,
+                   help="seconds to wait (default %d)" % int(watch.WAIT_TIMEOUT_SECS))
+    p.add_argument("--grace", type=float, default=watch.WAIT_GRACE_SECS,
+                   help="seconds to wait for the flow's state to settle (default %d)" % int(watch.WAIT_GRACE_SECS))
+    p.add_argument("--json", action="store_true")
+    _common(p)
     p = sub.add_parser("stop-screen", help="show why a flow stopped")
     p.add_argument("issue", type=int)
     _common(p)
@@ -316,8 +324,9 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
 def _detach(flow: FlowDir, args: List[str]) -> int:
     pid = fleet_mod.launch_detached(["drive", str(flow.get("repo")), str(flow.get("issue"))] + args,
                                     flow.path / "driver.log")
-    print("%s: running in the background (pid %d). Log: %s. `%s status` shows progress."
-          % (flow.name, pid, flow.path / "driver.log", DRIVER))
+    watch.mark_launched(flow, pid)  # lets wait see a driver that is starting but has not taken the run lock yet
+    print("%s: running in the background (pid %d). Log: %s. `%s status` shows progress. Watch it: `%s wait %s --repo %s`."
+          % (flow.name, pid, flow.path / "driver.log", DRIVER, DRIVER, flow.get("issue"), flow.get("repo")))
     return 0
 
 
@@ -461,9 +470,9 @@ def cmd_tests_command(args: Any) -> int:
         print("The command has not been run yet. Try `%s doctor --checks` to validate it, then resume the flow."
               % DRIVER)
         return 0
-    print("Checking it: running the install command (if set) and %s once on a clean base, filled in with one "
-          "existing base file that matches %s (the full check still runs at the end of the flow). If no base file "
-          "matches, the command is skipped." % (args.test_command, args.pattern))
+    print("Checking it: running the install command (if set) and %s once on a clean base, on one existing base "
+          "file matching %s, if there is one (the full check still runs at the end of the flow)."
+          % (args.test_command, args.pattern))
     try:
         report = repoconfig.check_tests_command(root, args.pattern)
     except Exception as exc:  # noqa: BLE001 - the saved command must survive a check that cannot run
@@ -474,8 +483,11 @@ def cmd_tests_command(args: Any) -> int:
     for line in report.lines:
         print(line)
     if report.ok and report.tests_skipped:
-        print("The command is saved but was NOT run: no file on the base matches %s, so it is not validated."
-              % args.pattern)
+        print("WARNING: the command is saved but was NOT run: no file on the base matches %s, so it is not "
+              "validated. Next: check %s for typos, or add a file matching it to the base and re-run `%s "
+              "tests-command`. Resume only if an unvalidated command is acceptable: the judge may then report "
+              "that the tests could not be run."
+              % (args.pattern, args.pattern, DRIVER))
         return 0
     if report.ok:
         print("The check passed: the command ran once on a clean base, on the one existing base file %s that "
@@ -590,7 +602,10 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
         except (OSError, KeyError, AttributeError):
             pass  # flow may not be accessible yet
         return 1
-    # D7: The notice is printed inside _run via engine._run_flow, so don't print it again here
+    # A foreground run prints the notice inside engine._run_flow. A detached run would
+    # print it only to driver.log, so print it here, for the caller, before launching.
+    if notice is not None and args.detach:
+        print(notice, file=sys.stderr)
     _kick(flow, force=True)  # before an in-process run: its fleet should watch for what this unblocks
     return _drive(flow, event, args.detach, stages, build_ctx)
 
@@ -1124,6 +1139,21 @@ def cmd_fleet(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     raise CliError("fleet needs a subcommand: start, status, board, rule, rulings or supervise")
 
 
+def cmd_wait(args: Any) -> int:
+    flow = _find(args, args.issue)
+    what = watch.wait_flow(flow, timeout=args.timeout, grace=args.grace)
+    text = watch.render(flow, what)
+    if args.json:
+        state = flow.flow_state()
+        out = {"verdict": what, "flow": flow.name, "issue": flow.get("issue"), "status": state.status,
+               "stage": state.stage, "text": text}
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        print("FLOW %s" % what)
+        print(text.rstrip("\n"))
+    return 0
+
+
 def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = FlowDir.find(args.repo, args.issue)
     if flow is None:
@@ -1180,6 +1210,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_overrule(args)
         if cmd == "abandon":
             return cmd_abandon(args)
+        if cmd == "wait":
+            return cmd_wait(args)
         if cmd == "stop-screen":
             print(record.stop_screen(_find(args, args.issue)))
             return 0

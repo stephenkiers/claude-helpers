@@ -330,4 +330,166 @@ h.test_result("the dirty stop ends the release and records its files and role fo
               and blocked.get("files") == [SPEC] and blocked.get("role") == "implementer",
               "%s %s" % (state.status, blocked))
 
+
+def git_rc(args: List[str], cwd: Path) -> int:
+    return subprocess.run(["git"] + args, cwd=str(cwd), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE).returncode
+
+
+def refused_resume(flow: FlowDir, stages_: Dict[str, Any], event: Event) -> str:
+    try:
+        engine.run_flow(flow, event, stages_, context.build)
+    except engine.ResumeRefused as exc:
+        return str(exc)
+    return ""
+
+
+# -- a card release that parks, then meets a dirty tree, does not leave the files released ------------
+clone, flow = box("card-release-dirty")
+script([{"output": BLOCKED}])
+engine.run_flow(flow, Event("start"), stages(), context.build)
+flow.set_data("card_release", {"files": [SPEC]})
+work.set_released(flow, [SPEC], owner="resume", role="implementer")
+(clone / "src" / "hand.py").write_text("h = 1\n")
+questions.apply_reply(context.build(flow), "blocked-spec-files: fixed")
+engine.run_flow(flow, Event("answered"), stages(), context.build)
+state = flow.flow_state()
+screen = record.stop_screen(flow)
+refusal_rel, _notice = engine.resume_refusal(
+    flow, Event("resume", release=True, release_paths=(SPEC,)), context.build)
+h.test_result("a card release that parks then meets a dirty tree: stop.released is empty and --release is offered",
+              state.status == "stopped" and state.stop is not None and tuple(state.stop.released) == ()
+              and "--release" in screen and "already applied" not in screen
+              and (refusal_rel is None or "already applied" not in refusal_rel), "%s %s" % (state.status, screen))
+
+# -- a legacy `released_by: resume` park, answered on a dirty tree, ends the release and keeps an other_file stop
+clone, flow = box("legacy-release")
+script([{"output": BLOCKED}])
+engine.run_flow(flow, Event("start"), stages(), context.build)
+fix = dict(flow.data("fix_progress") or {})
+fix.update({"released": [SPEC], "released_by": "resume"})
+flow.set_data("fix_progress", fix)
+(clone / "src" / "hand.py").write_text("h = 1\n")
+questions.apply_reply(context.build(flow), "blocked-spec-files: fixed")
+engine.run_flow(flow, Event("answered"), stages(), context.build)
+state = flow.flow_state()
+blocked = (state.stop.blocked or {}) if state.stop is not None else {}
+h.test_result("a legacy released_by resume park answered on a dirty tree ends the release and keeps other_file files",
+              state.status == "stopped" and not work.resume_release_active(flow)
+              and blocked.get("needs") == "other_file" and blocked.get("files") == [SPEC],
+              "%s %s" % (state.status, blocked))
+
+# -- a dirty other_file stop recorded with its dirty tree: a plain resume names the files and --commit ------
+clone, flow = box("dirty-stop")
+
+
+def _edits_then_blocks(c: Any) -> StageResult:
+    (clone / "src" / "hand.py").write_text("h = 1\n")
+    raise heal.blocked_stop(c, "implementer", BLOCKED, None, [])
+
+
+engine.run_flow(flow, Event("start"), dict(stages(), implement=_edits_then_blocks), context.build)
+refusal_plain, _notice = engine.resume_refusal(flow, Event("resume"), context.build)
+h.test_result("a plain resume on an unchanged dirty blocked stop names the uncommitted files and --commit",
+              flow.flow_state().status == "stopped" and refusal_plain is not None and "--commit" in str(refusal_plain)
+              and "src/hand.py" in str(refusal_plain) and "nothing changed" not in str(refusal_plain),
+              str(refusal_plain))
+
+# -- resume --commit in the middle of a merge is refused, and HEAD does not move -------------------------
+clone, flow = box("merge-conflict")
+engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
+sh(["git", "checkout", "-q", "-b", "side"], clone)
+(clone / SPEC).write_text("side\n")
+sh(["git", "commit", "-qam", "side"], clone)
+sh(["git", "checkout", "-q", "main"], clone)
+(clone / SPEC).write_text("main\n")
+sh(["git", "commit", "-qam", "main"], clone)
+head = gitops.head_sha(clone)
+git_rc(["merge", "--no-edit", "side"], clone)
+h.test_result("setup: the merge conflicted and left MERGE_HEAD", git_rc(["rev-parse", "-q", "--verify", "MERGE_HEAD"], clone) == 0)
+refused = refused_resume(flow, blocked_stages(), Event("resume", commit=True))
+h.test_result("resume --commit in the middle of a merge is refused and HEAD does not move",
+              "merge is in progress" in refused and gitops.head_sha(clone) == head
+              and flow.flow_state().status == "stopped", refused)
+
+# -- a cherry-pick conflict (no MERGE_HEAD) is refused too -----------------------------------------------
+clone, flow = box("cherry-conflict")
+engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
+sh(["git", "checkout", "-q", "-b", "side"], clone)
+(clone / SPEC).write_text("side\n")
+sh(["git", "commit", "-qam", "side"], clone)
+side = gitops.head_sha(clone)
+sh(["git", "checkout", "-q", "main"], clone)
+(clone / SPEC).write_text("main\n")
+sh(["git", "commit", "-qam", "main"], clone)
+head = gitops.head_sha(clone)
+git_rc(["cherry-pick", side], clone)
+h.test_result("setup: the cherry-pick conflicted with CHERRY_PICK_HEAD and no MERGE_HEAD",
+              git_rc(["rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"], clone) == 0
+              and git_rc(["rev-parse", "-q", "--verify", "MERGE_HEAD"], clone) != 0)
+refused = refused_resume(flow, blocked_stages(), Event("resume", commit=True))
+h.test_result("resume --commit in the middle of a cherry-pick is refused and HEAD does not move",
+              "cherry-pick is in progress" in refused and gitops.head_sha(clone) == head, refused)
+
+# -- a rejecting pre-commit hook refuses --commit, keeps the stop, and is journaled and evented --------
+clone, flow = box("hook-reject")
+engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
+(clone / "src" / "hand.py").write_text("h = 1\n")
+hook = clone / ".git" / "hooks" / "pre-commit"
+hook.write_text("#!/bin/sh\necho 'rejected by hook' >&2\nexit 1\n")
+hook.chmod(0o755)
+head = gitops.head_sha(clone)
+refused = refused_resume(flow, blocked_stages(), Event("resume", commit=True))
+kinds = [(r.get("kind"), r.get("stage")) for r in flow.events()]
+stop_now = flow.flow_state().stop
+h.test_result("a rejecting pre-commit hook refuses --commit, keeps the stop, and journals it and writes an event",
+              "could not commit" in refused and flow.flow_state().status == "stopped"
+              and gitops.head_sha(clone) == head and ("error", "resume_commit") in kinds
+              and "could not commit" in (flow.path / "journal.md").read_text()
+              and stop_now is not None and any("could not commit" in t for t in stop_now.tried),
+              refused)
+
+# -- a file still dirty after the commit refuses the resume, and the commit's sha is journaled ------------
+clone, flow = box("hook-dirty")
+engine.run_flow(flow, Event("start"), blocked_stages(), context.build)
+(clone / "src" / "hand.py").write_text("h = 1\n")
+hook = clone / ".git" / "hooks" / "pre-commit"
+hook.write_text("#!/bin/sh\necho touched >> src/keep.py\n")
+hook.chmod(0o755)
+head = gitops.head_sha(clone)
+refused = refused_resume(flow, blocked_stages(), Event("resume", commit=True))
+sha = gitops.head_sha(clone)
+h.test_result("a file still dirty after --commit refuses the resume, names the commit, and journals its sha",
+              sha != head and ("a commit %s was made" % sha) in refused and sha in (flow.path / "journal.md").read_text()
+              and flow.flow_state().status == "stopped", refused)
+
+# -- at the merge stage, a commit made by hand is re-shipped on a plain resume, not merged unjudged -------
+clone, flow = box("merge-hand-commit")
+ship_runs = {"n": 0}
+merge_runs = {"n": 0}
+
+
+def ship_recording_head(c: Any) -> StageResult:
+    ship_runs["n"] += 1
+    c.flow.set_data("ship", {"head": gitops.head_sha(clone)})
+    return StageResult("done", {"fix_needed": False})
+
+
+def merge_counting(c: Any) -> StageResult:
+    merge_runs["n"] += 1
+    return StageResult("done", {"fix_needed": False})
+
+
+hand_stages = dict(stages(), ship=ship_recording_head, merge=merge_counting)
+script([{"write_files": {"src/a.py": "a = 1\n"}, "output": DONE}])
+engine.run_flow(flow, Event("start"), hand_stages, context.build)
+(clone / "src" / "hand.py").write_text("h = 1\n")
+engine.run_flow(flow, Event("merge_decision", decision="merge"), hand_stages, context.build)
+sh(["git", "add", "-A"], clone)
+sh(["git", "commit", "-qm", "hand commit"], clone)
+engine.run_flow(flow, Event("resume"), hand_stages, context.build)
+h.test_result("a commit made by hand at the merge stage is re-shipped on a plain resume, and merge does not run",
+              ship_runs["n"] == 2 and merge_runs["n"] == 0 and flow.flow_state().status == "merge_gate",
+              "ships=%d merges=%d status=%s" % (ship_runs["n"], merge_runs["n"], flow.flow_state().status))
+
 h.summarize_and_exit()
