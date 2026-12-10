@@ -265,9 +265,9 @@ def validate_root(root: Path) -> Path:
 _MODE_RESTRICTIVENESS = {'exclude': 0, 'principles-only': 1, 'include': 2}
 
 
-def _parse_sources(text: str) -> list[tuple[str, str]]:
+def _parse_sources(text: str, path: Path) -> list[tuple[str, str]]:
     """Return (key, value) rows. A non-comment line with no ':' is a malformed row whose
-    value is 'exclude', so a hand-edited entry fails closed."""
+    value is 'exclude', so a hand-edited entry fails closed, and a warning names it."""
     pairs: list[tuple[str, str]] = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -275,6 +275,8 @@ def _parse_sources(text: str) -> list[tuple[str, str]]:
             continue
         if ':' not in line:
             head = re.split(r'[\s=]', line, maxsplit=1)[0]
+            _warn(f'malformed line {line!r} in {path} (expected key: include|principles-only|exclude); '
+                  f'treating {head or line!r} as excluded')
             if head:
                 pairs.append((head, 'exclude'))
             continue
@@ -299,7 +301,7 @@ def source_mode(root: Path, key: str) -> Optional[str]:
         return 'exclude'
     wanted = key.casefold()
     modes: list[str] = []
-    for found_key, value in _parse_sources(text):
+    for found_key, value in _parse_sources(text, path):
         if found_key.casefold() != wanted:
             continue
         if value not in MODES:

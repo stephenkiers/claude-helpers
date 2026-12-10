@@ -186,6 +186,14 @@ def test_invalid_value_warns_and_excludes(profile, capsys):
     assert 'inclde' in capsys.readouterr().err
 
 
+def test_malformed_line_without_colon_warns_and_excludes(profile, capsys):
+    (profile / 'sources.yaml').write_text('owner.name include\n', encoding='utf-8')
+    assert pm.source_mode(profile, 'owner.name') == 'exclude'
+    err = capsys.readouterr().err
+    assert 'sources.yaml' in err
+    assert 'owner.name include' in err
+
+
 # ---- r0-5: credentials never printed
 
 def test_redact_removes_credentials():
