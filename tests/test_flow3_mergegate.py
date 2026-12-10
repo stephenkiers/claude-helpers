@@ -304,6 +304,17 @@ h.test_result("pre_merge failure stops with class check", stop is not None and s
 h.test_result("nothing merged after a failed pre_merge", "x.txt" not in b.main_files()
               and b.ctx.provider.pr_state(1) == "open")
 
+# -- 9b. a pre_merge command that writes files, then base moves: the next round still merges (#822)
+b = Box("g9b", ["pre_merge: [\"echo gen > generated.txt; echo changed >> README.md\"]"])
+state = {"n": 0}
+mergegate._base_moved = moved_once  # type: ignore[assignment]
+stop = stops(lambda: mergegate.run(b.ctx))
+mergegate._base_moved = real_moved  # type: ignore[assignment]
+h.test_result("#822: pre_merge changes do not stop the next merge round as uncommitted work", stop is None, str(stop))
+h.test_result("#822: the merge went round again and landed without the pre_merge command's changes",
+              (b.flow.data("merge") or {}).get("attempts") == 2 and "x.txt" in b.main_files()
+              and "generated.txt" not in b.main_files(), "%s %s" % (b.flow.data("merge"), b.main_files()))
+
 # -- 10. method: command runs under the lock with the env, and the provider must still confirm
 envfile = TMP / "g10-env.json"
 script = TMP / "g10-merge.py"

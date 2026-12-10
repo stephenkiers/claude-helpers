@@ -429,7 +429,10 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
             record.journal(ctx.flow, "Merge attempt %d: base had moved and was merged into the branch." % attempts)
         heal.check(ctx, "full", priority=check_queue.PRIORITY_GATE)
         for command in ctx.cfg.pre_merge:
+            clean = heal._was_clean(wt)
             run = _run_command(ctx, command, wt, "pre_merge")
+            if clean:  # what the command left changed is the driver's, not a person's: revert it, keeping a copy
+                heal._settle_driver_changes(ctx, "pre_merge", keep=False)
             if not run.ok:
                 raise FlowStop("check", "the pre-merge command failed (exit %d): %s" % (run.exit_code, command),
                                evidence=run.output_path, tried=["ran it on the exact tree that would merge"])
