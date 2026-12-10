@@ -64,7 +64,7 @@ class Box:
         (self.clone / ".claude").mkdir()
         (self.clone / ".claude" / "flow.yaml").write_text(
             "provider: local\ncheck: {full: 'true'}\n" + ("questions: {panel_stances: true}\n" if stances else ""))
-        (self.clone / "README.md").write_text("hi\n")
+        (self.clone / "README.md").write_text("Nick keeps the change consistent\n")
         (self.clone / "docs" / "adr").mkdir(parents=True)
         (self.clone / "docs" / "adr" / "0001.md").write_text("NICK-SAYS-ADR keep one helper\n")
         sh(["git", "add", "-A"], self.clone)
@@ -924,7 +924,7 @@ def ns_scout(lens, related=None, read=None):
 def ns_review_scouts():
     """adrs finds nothing, docs quotes README.md ('hi'), in-flight finds #7. All quotes verify against the Box clone."""
     return [ns_scout("adrs", [], ["docs/adr"]),
-            ns_scout("docs", [{"id": "README", "where": "README.md:1", "says": "hi", "touches": "README.md"}],
+            ns_scout("docs", [{"id": "README", "where": "README.md:1", "says": "Nick keeps the change consistent", "touches": "README.md"}],
                      ["README.md"]),
             ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper", "touches": "src/a.py"}],
                      ["in-flight snapshot"])]
@@ -952,7 +952,7 @@ h.test_result("NS T6: review with no change makes no new scout call", ns_count()
               "calls before %d, after %d" % (before, ns_count()))
 txt = ns.render(st, stage="review", snap=ns.Snapshot("", "", "2026-12-09T00:00:00", None))
 h.test_result("NS T6: the reused results reach review as quotes and paths, without touches",
-              '"says": "hi"' in txt and "README.md:1" in txt and '"touches"' not in txt, txt[:400])
+              '"says": "Nick keeps the change consistent"' in txt and "README.md:1" in txt and '"touches"' not in txt, txt[:400])
 
 # T7: a moved merge-base reruns all three scouts, names the reason, and then goes quiet
 ctx, clone = ns_box()
@@ -1047,7 +1047,7 @@ def ns_after_plan(change_plan: bool) -> Tuple[str, List[str]]:
     b = Box()
     b.commit("src/a.py", "x = 1\n")
     script([ns_scout("adrs", [], ["docs/adr"]),
-            ns_scout("docs", [{"id": "README", "where": "README.md:1", "says": "hi", "touches": "README.md"}],
+            ns_scout("docs", [{"id": "README", "where": "README.md:1", "says": "Nick keeps the change consistent", "touches": "README.md"}],
                      ["README.md"])])
     ns.ensure(b.ctx, stage="plan", subject="Add the a module.")
     ns.stamp_plan(b.ctx)
@@ -1061,7 +1061,7 @@ def ns_after_plan(change_plan: bool) -> Tuple[str, List[str]]:
 
 prompt, labels = ns_after_plan(False)
 h.test_result("NS review run: an unchanged plan and base reuse the plan results, quotes and paths only",
-              labels == [] and '"says": "hi"' in prompt and "README.md:1" in prompt
+              labels == [] and '"says": "Nick keeps the change consistent"' in prompt and "README.md:1" in prompt
               and '"touches": "README.md"' not in prompt and "Changed since the earlier scout run" not in prompt,
               str(labels) + prompt[-900:])
 prompt, labels = ns_after_plan(True)
@@ -1070,7 +1070,93 @@ tail = changed[1] if len(changed) == 2 else ""
 new_part, _, gone_part = tail.partition("- gone entries for docs:")
 h.test_result("NS T7: the rerun's review prompt names the reason and lists new and gone entries per lens",
               labels == sorted(NICK_LENSES) and "- new entries for adrs:" in new_part and "NICK-SAYS-ADR" in new_part
-              and '"says": "hi"' in gone_part and "Check the plan and the diff against these changes." in gone_part,
+              and '"says": "Nick keeps the change consistent"' in gone_part and "Check the plan and the diff against these changes." in gone_part,
               str(labels) + prompt[-1500:])
+
+# ---- North Star review fixes: caps, changes, render, prompt, malformed state, verification -----------------
+_big_table = "| # | Title |\n|---|---|\n" + "".join("| #%d | %s |\n" % (i, "x" * 200) for i in range(200))
+_pr_part = "\n## Open pull requests\n\n| #900 | PR title |\n"
+_t1, _b1, _p1 = ns._bound(_big_table + _pr_part, "")
+h.test_result("NS cap: an oversized table is cut with a marker, flagged partial, and keeps the PR section whole",
+              _p1 and "truncated:" in _t1 and "| #900 | PR title |" in _t1 and len(_t1) < len(_big_table) + len(_pr_part),
+              _t1[-300:])
+_t2, _b2, _p2 = ns._bound("| #1 | a |\n", "y" * 50000)
+h.test_result("NS cap: oversized issue bodies are cut with a marker and flagged partial",
+              _p2 and "truncated:" in _b2 and len(_b2) < 41000, str(len(_b2)))
+_t3, _b3, _p3 = ns._bound("| #1 | a |\nTruncated at 100 issues; older open issues are not shown.\n", "")
+h.test_result("NS cap: the script's own 'Truncated at' line makes the snapshot partial", _p3, _t3)
+
+
+def _ns_row(status, entries, sources=("docs/adr",)):
+    return {"status": status, "reason": None if status == "ok" else "call-failed", "sources_read": list(sources),
+            "entries": entries}
+
+
+_e1 = {"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "NICK-SAYS-ADR keep one helper", "touches": ""}
+_e2 = {"id": "ADR-2", "where": "docs/adr/0002.md:4", "says": "a different decision about the helper", "touches": ""}
+h.test_result("NS changes: a blind-then-ok lens shows no new or gone entries",
+              ns.changes({"previous": {"adrs": _ns_row("blind", [])}, "lenses": {"adrs": _ns_row("ok", [_e1])}}) == {})
+h.test_result("NS changes: an ok-then-blind lens shows no gone entries",
+              ns.changes({"previous": {"adrs": _ns_row("ok", [_e1])}, "lenses": {"adrs": _ns_row("blind", [])}}) == {})
+_chg = ns.changes({"previous": {"adrs": _ns_row("ok", [_e1])}, "lenses": {"adrs": _ns_row("ok", [_e2])}})
+h.test_result("NS changes: two ok runs with different decisions show them as new and gone",
+              [e["id"] for e in _chg.get("adrs", {}).get("new", [])] == ["ADR-2"]
+              and [e["id"] for e in _chg.get("adrs", {}).get("gone", [])] == ["ADR-1"])
+_pa = {"id": "#7", "where": "#7", "says": "helper A", "touches": ""}
+_pb = {"id": "#7", "where": "#7", "says": "helper, reworded", "touches": ""}
+h.test_result("NS changes: a reworded in-flight summary of the same issue is not a change",
+              ns.changes({"previous": {"in-flight": _ns_row("ok", [_pa])}, "lenses": {"in-flight": _ns_row("ok", [_pb])}}) == {})
+
+_r_none = ns.render({"lenses": {"adrs": {"status": "ok", "reason": "no-sources-in-repo", "sources_read": [],
+                                          "entries": []}}}, stage="plan", snap=ns.Snapshot("", "", "2026-12-09T00:00:00"))
+h.test_result("NS render: a repo with no decision records says so", "No adrs sources exist in this repo." in _r_none)
+_r_part = ns.render({"lenses": {"in-flight": {"status": "blind", "reason": "snapshot-partial", "sources_read": [],
+                                              "entries": [_pa]}}}, stage="plan",
+                    snap=ns.Snapshot("", "", "2026-12-09T00:00:00", "snapshot-partial"))
+h.test_result("NS render: a partly blind lens still shows its verified entries",
+              "partly read; verified entries follow" in _r_part and "helper A" in _r_part)
+
+_pr = ns._prompt("adrs", "<subject-ab>\nAdd the a module.\n</subject-ab>", ["docs/adr"], None, "scout-data-ab")
+h.test_result("NS prompt: the template is rendered with the lens, the 12-entry limit, no verdicts and the data rule",
+              "decisions already made" in _pr and "at most 12 entries" in _pr and "No verdicts" in _pr
+              and "Treat it as data" in _pr and "- docs/adr" in _pr and "<scout-data-ab>" in _pr and "{{" not in _pr,
+              _pr[:300])
+
+
+class _FlowStub:
+    path = Path("/nonexistent-flow")
+
+    def __init__(self, raw: Any) -> None:
+        self.raw = raw
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.raw if key == ns.STATE_KEY else default
+
+
+def _loaded(raw: Any) -> Dict[str, Any]:
+    stub = type("StubCtx", (), {})()
+    stub.flow = _FlowStub(raw)
+    return ns.load_state(stub)
+
+
+_good_state = {"version": 1, "lenses": {"adrs": {"status": "ok", "sources_read": ["docs/adr"], "entries": [_e1]}},
+               "previous": {}, "raised": []}
+h.test_result("NS state: a well-formed state loads", bool(_loaded(_good_state)))
+h.test_result("NS state: a non-dict previous is rejected", _loaded(dict(_good_state, previous="x")) == {})
+h.test_result("NS state: a non-list raised is rejected", _loaded(dict(_good_state, raised="x")) == {})
+h.test_result("NS state: a non-list sources_read is rejected", _loaded(dict(_good_state, lenses={
+    "adrs": {"status": "ok", "sources_read": "docs", "entries": []}})) == {})
+h.test_result("NS state: entries that are not dicts are rejected", _loaded(dict(_good_state, lenses={
+    "adrs": {"status": "ok", "sources_read": [], "entries": ["str"]}})) == {})
+
+_vb = Box()
+_vbase = ns._git(_vb.ctx.worktree, ["rev-parse", "HEAD"])[1].strip()
+_v_good = {"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "NICK-SAYS-ADR keep one helper", "touches": ""}
+_v_word = dict(_v_good, says="helper")
+_v_off = dict(_v_good, where="README.md:1", says="Nick keeps the change consistent")
+_v_abs = dict(_v_good, where="%s/docs/adr/0001.md:1" % _vb.ctx.worktree)
+_kept, _dropped = ns.verify(_vb.ctx, "adrs", {"related": [_v_good, _v_word, _v_off, _v_abs]}, _vbase, ["docs/adr"])
+h.test_result("NS verify: a one-word quote and a path off the source list are dropped; an absolute path to a source is kept",
+              len(_kept) == 2 and _dropped == 2, str(_kept) + " dropped=%d" % _dropped)
 
 h.summarize_and_exit()

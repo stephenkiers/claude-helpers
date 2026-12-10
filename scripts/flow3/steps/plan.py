@@ -277,7 +277,7 @@ def _run_experts(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     nick_extra = ""
     if any(n.lower() == ALWAYS_SEATED for n in missing):
         # The scouts run on the main thread, all three, before Nick's call starts; their results go in his prompt.
-        subject = "%s\n\n%s" % (inp["title"], inp["body"])
+        subject = "#%s %s\n\n%s" % (ctx.flow.get("issue"), inp["title"], inp["body"])
         state = north_star.ensure(ctx, stage="plan", subject=subject)
         nick_extra = north_star.render(state, stage="plan", snap=north_star.current_snapshot(ctx, state))
         d["north_star_blind"] = [[lens, reason] for lens, reason in north_star.blind_lenses(state)]

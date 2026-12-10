@@ -1521,14 +1521,42 @@ def _empty_round(ctx: Ctx, cur: Doc) -> StageResult:
 # The stage
 # ---------------------------------------------------------------------------------------------
 
+_NS_SUBJECT_CAP = 6000
+
+
+def _north_star_subject(ctx: Ctx) -> str:
+    """The review subject for the scouts: the ticket, the goal, the units and interfaces, and the files this
+    branch changed against the merge-base, so a rerun is asked about the change (r0-20, r0-31)."""
+    plan = plan_interfaces.plan_of(ctx) or {}
+    issue = ctx.flow.get("issue")
+    lines = ["#%s %s" % (issue, str(ctx.flow.get("title") or "")), "", str(plan.get("goal") or "")]
+    units = [u for u in plan.get("units") or [] if isinstance(u, dict)]
+    if units:
+        lines += ["", "Units:"]
+        for u in units:
+            files = ", ".join(str(f) for f in u.get("files") or [])
+            lines.append("- %s: %s (files: %s)" % (u.get("id"), u.get("title"), files))
+    interfaces = plan_interfaces.interfaces_text(plan).strip()
+    if interfaces:
+        lines += ["", "Interfaces:", interfaces]
+    for key in ("nonGoals", "non_goals"):
+        non_goals = plan.get(key)
+        if isinstance(non_goals, list) and non_goals:
+            lines += ["", "Non-goals:"] + ["- %s" % str(g) for g in non_goals]
+            break
+    mb = north_star.merge_base(ctx)
+    changed = gitops.diff_names(ctx.worktree, mb) if mb else []
+    if changed:
+        lines += ["", "Files changed by this branch:"] + ["- %s" % f for f in changed]
+    return "\n".join(lines)[:_NS_SUBJECT_CAP]
+
+
 def _north_star_extra(ctx: Ctx, cur: Doc) -> str:
     """
     Nick's North Star text for this round. The scouts are reused from the plan stage, or rerun when the merge-base
     or the final plan changed (north_star.ensure). Records the blind and raised lenses in `cur`.
     """
-    plan = plan_interfaces.plan_of(ctx) or {}
-    subject = "%s\n\n%s" % (str(ctx.flow.get("title") or ""), str(plan.get("goal") or ""))
-    state = north_star.ensure(ctx, stage="review", subject=subject)
+    state = north_star.ensure(ctx, stage="review", subject=_north_star_subject(ctx))
     snap = north_star.current_snapshot(ctx, state)
     cur["north_star_blind"] = {
         "lenses": [[lens, reason] for lens, reason in north_star.blind_lenses(state)],

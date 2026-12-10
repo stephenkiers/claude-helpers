@@ -131,10 +131,37 @@ def _deferred(ctx: Ctx) -> List[str]:
     return lines
 
 
+def _north_star_read(rnd: Dict[str, Any], lens: str) -> bool:
+    """True when a saved review round had a North Star state and did not list the lens as blind."""
+    ns = rnd.get("north_star_blind")
+    if not isinstance(ns, dict) or "lenses" not in ns:
+        return False
+    blind = {str(item[0]) for item in ns.get("lenses") or [] if isinstance(item, (list, tuple)) and item}
+    return lens not in blind
+
+
 def _north_star_unread(ctx: Ctx) -> List[str]:
-    return ["- %s: blind after two attempts in review (%s). Nick judged the change without it."
-            % (lens, reason or "no reason recorded")
-            for lens, reason in north_star.raised_lenses(north_star.load_state(ctx))]
+    """Lenses Nick could not read: raised in an earlier review round (named with that round) and in the latest one."""
+    state = north_star.load_state(ctx)
+    lines: List[str] = []
+    rounds = [r for r in (ctx.flow.data("review").get("rounds") or []) if isinstance(r, dict)]
+    for idx, rnd in enumerate(rounds):
+        ns = rnd.get("north_star_blind") or {}
+        for item in ns.get("raised") or []:
+            if not (isinstance(item, (list, tuple)) and len(item) == 2):
+                continue
+            lens, reason = str(item[0]), str(item[1] or "no reason recorded")
+            later = any(_north_star_read(r, lens) for r in rounds[idx + 1:])
+            note = "; a later round read it" if later else ""
+            lines.append("- %s: blind in review round %d (%s)%s. Nick judged that round's change without it."
+                         % (lens, idx + 1, reason, note))
+    for lens, reason in north_star.raised_lenses(state):
+        row = (state.get("lenses") or {}).get(lens) or {}
+        attempts = int(row.get("attempts") or 0)
+        tried = "after %d attempts" % attempts if attempts else "without a scout call"
+        lines.append("- %s: blind %s in review (%s). Nick judged the change without it."
+                     % (lens, tried, reason or "no reason recorded"))
+    return lines
 
 
 def _measurements(ctx: Ctx) -> List[str]:
