@@ -367,6 +367,8 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         stop["blocked"] = inbox.blocked_view(stop.get("blocked"))
         stop["dirty"] = record.uncommitted(str(stop.get("worktree") or doc.get("worktree") or ""))
         stop["dirty_protected"] = record.protected_dirty(fd, stop["dirty"])
+        stop["git_in_progress"] = record.git_in_progress(fd)
+        stop["last_refusal"] = inbox.last_refusal(stop.get("tried"))
     out["stop"] = stop if isinstance(stop, dict) else None
     return out
 

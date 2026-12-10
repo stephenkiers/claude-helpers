@@ -452,6 +452,41 @@ h.test_result("the resumed author's body replaces the half-written file in HEAD"
               sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == FRESH_BODY.rstrip("\n"),
               sh(["git", "show", "HEAD:tests/test_a.py"], b.clone))
 
+# A non-FlowStop error during authoring (here: the process dies after a half-written file is committed) leaves the
+# partial marker, so the next run re-authors the file in full instead of only confirming it.
+b = Box("s-crash", plan=PLAN)
+_real_write_call = heal.write_call
+
+
+def _crashing_write_call(ctx: Any, spec: Any, allowed: Any, protected: Any, message: Any, done_when: Any = None) -> Any:
+    (b.clone / "tests").mkdir(exist_ok=True)  # the fresh clone has no tests directory yet
+    (b.clone / "tests/test_a.py").write_text("# half written\n")
+    sh(["git", "add", "-A"], b.clone)
+    sh(["git", "commit", "-q", "-m", "half"], b.clone)
+    raise RuntimeError("killed mid-call")
+
+
+heal.write_call = _crashing_write_call  # type: ignore[assignment]
+try:
+    spec_tests.run(b.ctx)
+    crashed = False
+except RuntimeError:
+    crashed = True
+finally:
+    heal.write_call = _real_write_call  # type: ignore[assignment]
+h.test_result("a non-FlowStop error escapes the stage", crashed)
+h.test_result("the partial marker is saved for the file whose call died",
+              b.flow.data("spec_tests").get("partial") == "tests/test_a.py", str(b.flow.data("spec_tests")))
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": FRESH_BODY}, "output": DONE}])
+res = spec_tests.run(b.ctx)
+crash_resume = b.launches()
+h.test_result("after the crash the resume re-authors in full, not only the confirm call",
+              res.kind == "done" and len(crash_resume) == 1 and "ran out of turns" not in crash_resume[0]["prompt"]
+              and crash_resume[0].get("resume") is None
+              and sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == FRESH_BODY.rstrip("\n"),
+              str([x["prompt"][-120:] for x in crash_resume]))
+h.test_result("the marker is cleared once the file is recorded done", "partial" not in b.flow.data("spec_tests"))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

@@ -746,3 +746,64 @@ Phase 7 timeout. Before this, base verification used a timeout and environment d
   an extend-manifest follow-up. Its issue is not filed by this change. It is what makes reuse reachable in non-JavaScript repos.
 
 ## Amendment (#608 PR4, 2026-12-03): one merge line
+
+Summary of `docs/v3/PROGRESS.md` decision 71 (#608 PR4, 2026-12-03), which amends decision 20's flow3 lock and restates decision 56's lock order:
+
+- **One line per repo.** The merge queue, flow3 and the direct route (`/merge-and-cleanup`) all take one ticketed
+  line per repo, under `<git-common-dir>/merge-queue` (`tickets/` and `merge.lock`). The line is implemented once,
+  in `scripts/workflow/merge_line.py`. flow3's private `~/.claude/flow3/<repo>/merge.lock` is removed.
+- **Lock order.** Merge line, then check slot, as decision 56 states. Checks run inside the line use gate priority.
+  This restates decision 56's lock order; it does not change it.
+- **No holder limit (human decision a).** The 30 minute deadline covers waiting for the line only. The check, gh and
+  command timeouts and the 1800 s check-slot fail-open bound the holder.
+- **base-verified under the literal rule (human decision b).** After a confirmed flow3 merge with `_base_moved` false,
+  flow3 writes `base-verified/<new main sha>` for both merge methods. It means flow3's full check passed on the branch
+  tip that merged, and it trusts that nothing else moved main between the merge and the fetch. Harden it later if a
+  problem is seen. The evidence is one private repo. Spec-blind tests and an adversary pass are required before merge
+  and were not yet done as of decision 71.
+- **Details.** The re-entry env, the D4 direct-route refusal and the mixed-version window are not restated in this ADR.
+  For them, read the code: the `HELD_ENV` handling in `scripts/workflow/merge_line.py` and the direct-route refusal
+  in `scripts/workflow/merge.py`.
+
+## Amendment (#610, 2026-12): waiting visibility and freshen
+
+**Waiting visibility.** Both merge routes (`/queued-merge` and `/merge-and-cleanup`) print two status reads before every
+wait slice:
+
+- `merge-queue position --pr N` prints one line: `merge line: not in line yet`, `merge line: first in line`, or
+  `merge line: waiting, <N> ahead (next: <label>)`. It is rendered by `format_position` in
+  `scripts/workflow/merge_line.py`. Any error after argument parsing prints `merge line: queue position unavailable (<reason>)`
+  and exits 0.
+- `check-queue.py status` prints the per-repo check queue state.
+
+Both run as `( cd <PR worktree> && <merge-queue script> position --pr <PR number>; python3 "$HOME/.claude/scripts/check-queue.py" status ) || true`.
+
+The reader probes flocks under `alloc.lock` and never reaps. Reaping belongs to waiters and their `on_reap` callbacks.
+`line_position` is read-only: it never unlinks, creates or reaps, ignores dead tickets, and returns `not_in_line` when the
+state directory is missing. The read is advisory and fail-open: a failure to read the position never blocks or fails a merge.
+
+**Freshen (`/shipit` step 2.5).** `checks freshen --worktree <wt> [--rebase-pushed] [--interactive]` runs before the
+minimum check, and it is the only freshen path:
+
+- A stale **unpushed** branch is rebased onto `origin/<base>` (`git rebase --autostash`), and then the minimum check runs once.
+- A stale **pushed** branch is sent to a human unless `--rebase-pushed` is given. Without the flag, the run exits 3 with the
+  tree and HEAD untouched. Interactive `/shipit` asks once (`Rebase + force-with-lease` / `Ship on stale base (today)` / `Stop`).
+- A lease from a locally rebased pushed branch is recorded in the worktree's lease record (`shipit-freshen-lease.json`).
+  The lease survives stopped runs and is used only with that run's authorization. Step 5 then pushes with
+  `git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>`, which is the form ADR-0008
+  records. The pre-check rebase push is one of the authorized force-pushes in the CLAUDE.md carve-out.
+- Exit codes: 0 fresh, rebased or skipped; 3 needs_human; 1 stop. A skip prints `FRESHEN: skipped (<reason>)` and runs
+  today's check unchanged. The post-check stale-base self-heal stays as a backstop.
+
+**Saving.** The saving is one minimum check, plus avoiding #608's direct-route refusal (`merge._behind_base`) for a branch
+that is behind its base.
+
+**Follow-up issues.** These are follow-ups to be filed (or already filed) and not built in this change:
+
+- F1: flow3: sync with the base before checks (reuse checks freshen). Not filed yet.
+- F2: /merge-and-cleanup direct-route deadline is shorter than line wait plus check; warn on long durations (#761).
+- F3: Flows: never rebase between a check and its fix; rebase before checks and after fixes. Not filed yet.
+- F4: /queued-merge: report a PR still in the merge line as waiting, not FAILED, when the wait deadline passes. Not filed yet; related: #763 (the wait deadline counts time spent behind other PRs).
+- F5: /queued-merge: allow only one queued merge per PR. Not filed yet; related: #764 (state files collide when two sessions run on the same PR).
+- F6: merge-queue status counts dead tickets as queued (#765).
+- F7: Merge line: report wait and phase events from the waiting process. Not filed yet.

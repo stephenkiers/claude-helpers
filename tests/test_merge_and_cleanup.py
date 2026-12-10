@@ -91,7 +91,12 @@ DESTRUCTIVE_VERBS = ["worktree remove", "branch -D"]
 # `rm` is permitted, but ONLY against this command's own PR-scoped /tmp state directory.
 # Anything else -- a worktree path, $WT, a repo path, a bare glob -- is a teardown this
 # command must delegate, so the target is checked rather than the verb being banned outright.
-STATE_DIR_TARGET = re.compile(r'^"?\$MC_STATE_DIR(?:/[^"]*)?"?$|^"?/tmp/merge-and-cleanup\.pr-')
+# The state dir is /tmp/merge-and-cleanup.<MC_REPO_SLUG>.pr-<PR_NUM>, derived once in Phase 1,
+# printed, and substituted as the literal placeholder below in later phases.
+STATE_DIR_TARGET = re.compile(
+    r'^"?\$MC_STATE_DIR(?:/[^"]*)?"?$'
+    r'|^"?<state dir printed in Phase 1>(?:/[^"]*)?"?$'
+    r'|^"?/tmp/merge-and-cleanup\.[^\s"/]+\.pr-')
 
 
 def rm_targets(line: str) -> list[str]:
@@ -190,12 +195,12 @@ allowed_tools = allowed_tools_match.group(1) if allowed_tools_match else ""
 # unscoped (Claude Code has no directory-prefix form for it), so the guardrail is that the
 # doc must state the /tmp-only scope -- it cannot be widened silently without the claim.
 has_rm_tool = "Bash(rm:*)" in allowed_tools
-rm_scope_documented = "/tmp/merge-and-cleanup.pr-" in MERGE and re.search(
+rm_scope_documented = re.search(r"/tmp/merge-and-cleanup\.[^\s\"/]+\.pr-", MERGE) and re.search(
     r"`Bash\(rm:\*\)`[^\n]*scoped", MERGE)
 t("Bash(rm:*) grant is documented as scoped to the /tmp state dir",
   (not has_rm_tool) or bool(rm_scope_documented),
   "allowed-tools grants Bash(rm:*) but the doc does not state it is scoped to "
-  "/tmp/merge-and-cleanup.pr-* state dirs")
+  "/tmp/merge-and-cleanup.<MC_REPO_SLUG>.pr-* state dirs")
 
 has_push_tool = "Bash(git push:*)" in allowed_tools or "Bash(git push" in allowed_tools
 t("allowed-tools does NOT contain Bash(git push:*)",

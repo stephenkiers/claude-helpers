@@ -244,6 +244,104 @@ Pagination is a prerequisite for the performance tracking dashboard — without 
 
 ---
 
+## Freshen (step 2.5) and `--rebase-pushed`
+
+Before `checks validate`, `/shipit` runs `checks freshen` to bring a stale branch onto its base.
+Freshen runs no check itself. The saving is one minimum check, plus avoiding #608's direct-route
+refusal for a branch behind its base. It never force-pushes by default.
+
+### The flag
+
+`--rebase-pushed` is a **`/shipit` CLI flag only**. It is never a `flow.yaml` or `project.yaml`
+key and is not read from config. It authorizes exactly one force-with-lease push of a rebased
+pushed branch, in this run. Without it, a stale pushed branch goes to a human.
+
+### Invocation
+
+Pass flags as an array, never as an unquoted string variable. zsh does not word-split unquoted
+variables, so `$FRESHEN_ARGS` would arrive as one argument.
+
+```bash
+FRESHEN_ARGS=()
+FRESHEN_ARGS+=(--rebase-pushed)     # only when the user passed --rebase-pushed
+FRESHEN_ARGS+=(--interactive)       # interactive runs only
+FRESHEN_JSON=$(PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.workflow.cli checks freshen --worktree "$(pwd)" "${FRESHEN_ARGS[@]}")
+```
+
+### Output
+
+- **stdout**: JSON with keys `{action, reason, base, lease_branch, lease_sha}`.
+- **stderr**: one line, `FRESHEN: <action> (<reason>)`. A skip prints `FRESHEN: skipped (<reason>)`.
+
+### Exit codes
+
+| Exit | Meaning |
+|------|---------|
+| 0 | `fresh`, `rebased`, or `skipped` (a skip runs today's check unchanged) |
+| 3 | `needs_human`: stale, pushed, no `--rebase-pushed`. Tree and HEAD are untouched |
+| 1 | `stop`: hard stop (for example, a stash went up or unmerged paths after autostash) |
+| 2 | Usage error |
+
+### Skip reasons
+
+A skip never blocks the run. The reason is one of:
+- `base unresolvable`
+- `detached HEAD`
+- `rebase or merge in progress`
+- `fetch failed: <error>`
+- `stacked on <b>; use /stack-sync`
+- `ls-remote failed`
+- `remote branch ahead of HEAD`
+- `rebase failed and was aborted`
+- `internal error: <error>`
+
+### Stale cases
+
+- **Stale, unpushed, unstacked**: `git rebase --autostash origin/<base>`, then the check runs once.
+- **Stale, pushed, no flag**: exit 3, `needs_human`. Interactive `/shipit` asks once with
+  `Rebase + force-with-lease` / `Ship on stale base (today)` / `Stop`. In a flow (`FLOW_DIR` set),
+  write a FAILED receipt with `Reason: needs human: stale pushed branch, rebase needs force-push`.
+- **Stale, pushed, `--rebase-pushed`**: rebase, then write the lease record (see below).
+
+---
+
+## Stranded lease
+
+A pushed branch that freshen rebased locally must never be stranded. After rebasing a pushed
+branch, freshen records the remote sha it replaced in a lease record:
+
+- **File**: `shipit-freshen-lease.json` in the per-worktree git dir
+  (`git rev-parse --git-path shipit-freshen-lease.json`). It is never in the work tree.
+- **Content**: `{branch, lease_sha, rebased_head, base}`. `lease_sha` is the remote sha before the rebase.
+
+**Next run.** While the record still matches (same branch, `ls-remote` remote sha equals
+`lease_sha`, `lease_sha` is not an ancestor of HEAD, and a non-null `rebased_head` is an ancestor of HEAD),
+freshen's `fresh` result carries `lease_branch` and `lease_sha`. This happens even when the branch is fresh.
+A record that no longer matches is deleted and ignored. A non-null `rebased_head` that is not an ancestor of
+HEAD discards the record. Amending or squashing the rebased commits therefore discards the lease. The
+unflagged result then carries no `lease_sha`, so a stale branch skips with `remote branch ahead of HEAD`
+and the plain push in step 5 is rejected. The recovery path is the literal push command in the Lease note above.
+
+**Every stop.** After a run whose `lease_sha` is set, every stop reports the Lease note, and
+every flow FAILED receipt does too:
+
+```
+branch was rebased locally onto origin/<base>; remote <branch> still at <lease_sha>; publish with: git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>
+```
+
+The note also advises re-running `/shipit --rebase-pushed`, as `commands/shipit.md` does.
+
+**Step 5 push.** Step 5 uses the lease only with this run's authorization:
+- **Authorized** (`--rebase-pushed`, the interactive answer `Rebase + force-with-lease`, or the interactive answer `Push with force-with-lease` given in this run): push with
+  `git push --force-with-lease=<branch>:<lease_sha> origin <HEAD-sha>:refs/heads/<branch>`.
+- **Unauthorized interactive**: ask once with `Push with force-with-lease` / `Stop`.
+- **Unauthorized flow**: write a FAILED receipt with
+  `Reason: needs human: branch rebased locally, push needs force-with-lease`, plus the push form above.
+
+A rejected plain push stops with a report. It is **never** retried with `--force` or `-f`, or any other force flag.
+
+---
+
 ## Failure Handling
 
 The common scenarios are in `shipit.md`'s Quick Reference. Additional cases:

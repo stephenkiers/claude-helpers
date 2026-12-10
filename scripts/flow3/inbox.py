@@ -40,7 +40,6 @@ def is_running(flow: FlowDir) -> bool:
 
 
 parse_ts = record.parse_ts
-_head_moved_since = record.head_moved_since
 
 
 def unreadable_row(name: str, repo: str, exc: BaseException) -> Dict[str, Any]:
@@ -78,6 +77,14 @@ def blocked_view(raw: Any) -> Optional[Dict[str, Any]]:
     files = raw.get("files")
     out["files"] = [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
     return out
+
+
+def last_refusal(tried: Any) -> Optional[str]:
+    """The latest 'resume refused' note on a stop's tried list, or None: why the last resume was refused."""
+    if not isinstance(tried, list):
+        return None
+    refusals = [t for t in tried if isinstance(t, str) and t.startswith(record.REFUSAL_PREFIX)]
+    return refusals[-1] if refusals else None
 
 
 def build_row(flow: FlowDir, events: List[Dict[str, Any]],
@@ -151,6 +158,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any],
         item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
                     blocked=blocked_view(stop.get("blocked")), worktree=wt,
                     dirty=record.uncommitted(wt or ""),
+                    git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
                     cls=str(stop.get("cls") or ""),
                     reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
                     resume_command=str(stop.get("resume_command") or ""))

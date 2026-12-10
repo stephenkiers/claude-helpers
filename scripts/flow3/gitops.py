@@ -178,8 +178,9 @@ def changed_files(cwd: Path) -> List[str]:
     Uncommitted paths, including untracked files inside new directories. A rename lists both the new
     and the old path, so a protected-path check sees either side.
     """
-    out = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=all"], cwd=str(cwd),
-                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # --no-optional-locks: a poll (Tower, the stop screen) must never take index.lock and fail a concurrent commit.
+    out = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"],
+                         cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if out.returncode != 0:
         raise GitError("git status failed: %s" % out.stderr.decode("utf-8", "replace").strip())
     entries = out.stdout.decode("utf-8", "surrogateescape").split("\0")
@@ -197,6 +198,46 @@ def changed_files(cwd: Path) -> List[str]:
                 files.add(entries[i])
             i += 1
     return sorted(files)
+
+
+# Git's own in-progress markers, in its git dir. REBASE_HEAD is not listed: git can leave it behind after a
+# rebase has finished, so only the rebase-merge and rebase-apply directories show a rebase that is running.
+_OPERATION_STATE = (
+    ("MERGE_HEAD", "a merge is in progress"),
+    ("CHERRY_PICK_HEAD", "a cherry-pick is in progress"),
+    ("REVERT_HEAD", "a revert is in progress"),
+    ("rebase-merge", "a rebase is in progress"),
+    ("rebase-apply", "a rebase is in progress"),
+)
+
+
+def _absolute_git_dir(cwd: Path) -> Optional[Path]:
+    """The git dir of this worktree (per worktree for a linked one), or None when git cannot say."""
+    rc, out, _err = _git_rc(["rev-parse", "--absolute-git-dir"], cwd)
+    return Path(out.strip()) if rc == 0 and out.strip() else None
+
+
+def in_progress(cwd: Path, branch: str = "") -> str:
+    """
+    What is unfinished in a worktree, as a phrase ("a merge is in progress", "HEAD is detached"), or "" when
+    nothing is. Covers a merge, cherry-pick, revert or rebase in progress, unmerged paths (a conflict from
+    any source, such as `git stash apply`), a detached HEAD, and HEAD on a branch other than `branch` when one
+    is given. Read-only: it takes no optional lock.
+    """
+    git_dir = _absolute_git_dir(cwd)
+    for name, phrase in _OPERATION_STATE:
+        if git_dir is not None and (git_dir / name).exists():
+            return phrase
+    rc, out, _err = _git_rc(["--no-optional-locks", "diff", "--name-only", "--diff-filter=U"], cwd)
+    if rc == 0 and out.strip():
+        return "unmerged files (a conflict) are present"
+    rc, out, _err = _git_rc(["symbolic-ref", "-q", "--short", "HEAD"], cwd)
+    current = out.strip() if rc == 0 else ""
+    if not current:
+        return "HEAD is detached"
+    if branch and current != branch:
+        return "HEAD is on %s, not on %s" % (current, branch)
+    return ""
 
 
 def commit_all(cwd: Path, message: str, paths: Optional[List[str]] = None,
@@ -267,11 +308,23 @@ def push(cwd: Path, branch: str) -> None:
 
 
 def revert_paths(cwd: Path, paths: List[str]) -> None:
-    """Restore tracked paths to HEAD and delete untracked files among them."""
+    """
+    Restore tracked paths to HEAD and delete untracked files among them. A path that is only in the index (a file
+    staged by hand, or the new side of a staged rename) has no HEAD version to restore: it is taken out of the index
+    and then removed from the worktree. Raises GitError when any of the paths still has a change afterwards, so a
+    caller never takes a partial revert for a full one.
+    """
+    if not paths:
+        return
     for path in paths:
-        if git(["ls-files", "--", path], cwd):
+        if git(["ls-tree", "--name-only", "HEAD", "--", path], cwd):
             git(["checkout", "HEAD", "--", path], cwd)
+        elif git(["ls-files", "--", path], cwd):
+            git(["rm", "-q", "-f", "--cached", "--", path], cwd)
         git(["clean", "-fdq", "--", path], cwd)
+    left = git(["status", "--porcelain", "--untracked-files=all", "--"] + list(paths), cwd)
+    if left:
+        raise GitError("the revert left changes: %s" % ", ".join(left.splitlines()[:5]))
 
 
 def match_any(path: str, patterns: Sequence[str]) -> bool:

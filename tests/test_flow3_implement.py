@@ -516,6 +516,30 @@ card = card_of(b) if res.kind == "needs_human" else {}
 h.test_result("an edit the judge did not classify counts as weakens: reverted and asked",
               res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and card.get("kind") == "risk", str(res))
 
+# A stop during the edit call salvages the partial edit to an existing test and leaves it committed. On
+# re-entry the judge must still see that edit (from the base saved before the call), not just the later delta.
+b = mkbox("e-salvage", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {"tests/test_old.py": NEWWEAK},
+           "mode": "api_error"}])  # a 404 is not retried, so the call stops
+stopped = False
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    stopped = True
+st = b.flow.data("implement")
+h.test_result("a stop in the edit call keeps the partial edit committed and saves the base before the call",
+              stopped and b.read("tests/test_old.py") == NEWWEAK and "edit_base" in st and "edit_range" not in st
+              and any("(partial)" in s for s in b.subjects()), "%s %s" % (st, b.subjects()))
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {}, "output": DONE},
+          {"role": "edit_judge", "output": {"edits": weak}}])
+res = implement.run(b.ctx)
+judged = [x for x in b.launches() if x.get("label") == "edit-judge"]
+card = card_of(b) if res.kind == "needs_human" else {}
+h.test_result("on re-entry the judge sees the salvaged edit, reverts it and asks the human",
+              res.kind == "needs_human" and len(judged) == 1 and "assert 2 == 2" in judged[0]["prompt"]
+              and b.read("tests/test_old.py") == OLD and card.get("kind") == "risk",
+              "%s %s" % (labels(b), str(card)[:200]))
+
 # -- protected paths are stripped from the plan -----------------------------------------------
 pl = mkplan(two=False)
 pl["units"][0]["files"] = ["src/a.py", "tests/test_a.py"]
@@ -1146,6 +1170,130 @@ for tag, what, prot in (("cfg-protected", "cannot edit tests/test_a.py", ["docs/
     stop = expect_stop(lambda: implement.run(b.ctx), "implement")
     h.test_result("a %s block stays a plain stop: no card is opened" % tag,
                   stop is not None and questions.open_batch(b.flow) is None, str(stop))
+
+# -- a human's commit made while the flow is stopped is never judged or reverted (edit_base scope) ----
+def hand_commit(bx: Box, rel: str, text: str, msg: str) -> None:
+    p = bx.clone / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    sh(["git", "add", "--", rel], bx.clone)
+    sh(["git", "commit", "-q", "-m", msg], bx.clone)
+
+
+b = mkbox("r1-2-hand-commit", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {"tests/test_old.py": NEWWEAK},
+           "mode": "api_error"}])  # a 404 is not retried, so the call stops with its partial edit committed
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+hand_commit(b, "src/b.py", "y = 3\n", "human fix to b")
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {}, "output": DONE},
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/test_old.py", "verdict": "keeps_or_tightens",
+                                                        "reason": "ok"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+judged = [x for x in b.launches() if x.get("label") == "edit-judge"]
+h.test_result("a human commit made while the edit call was stopped survives the re-entry and is not judged",
+              res.kind == "done" and b.read("src/b.py") == "y = 3\n" and len(judged) == 1
+              and "src/b.py" not in judged[0]["prompt"] and questions.open_batch(b.flow) is None,
+              "%s %s" % (res.kind, labels(b)))
+
+# -- test_fix_base: scoped to the row, so a human commit or another row's base is never recorded -------
+FIX_ROW = {"unit": "u1", "files": ["tests/test_a.py"], "verdict": "test_wrong", "edit_weakens": False,
+           "test_edit": "use a valid id", "reason": "the id is invalid", "round": 0}
+
+b = mkbox("r1-18-stop-reenter", mkplan(two=False))
+b.script([{"role": "fixer", "label": "fix-test-u1", "output": blocked("shell", "npm test", "Cannot run.")}])
+try:
+    implement._Stage(b.ctx)._edit_tests(FIX_ROW)
+except Exception:
+    pass
+base18 = b.flow.data("implement").get("test_fix_base")
+hand_commit(b, "src/b.py", "y = 3\n", "human fix to b")
+b.script([w("fix-test-u1", "tests/test_a.py", FIXED_TEST, role="fixer")])
+implement._Stage(b.ctx)._edit_tests(FIX_ROW)
+te18 = b.flow.data("implement")["test_edits"]
+h.test_result("a blocked test fix keeps its base for the same row, and a re-entry records only the test file",
+              isinstance(base18, dict) and [e["file"] for e in te18] == ["tests/test_a.py"]
+              and b.read("src/b.py") == "y = 3\n" and "test_fix_base" not in b.flow.data("implement"),
+              "%s %s" % (base18, te18))
+
+b = mkbox("r1-18-other-row", mkplan(two=False))
+stale = {"unit": "u9", "files": ["tests/test_a.py"], "sha": gitops.head_sha(b.clone)}
+b.flow.set_data("implement", {"test_fix_base": stale})
+hand_commit(b, "src/b.py", "y = 4\n", "unrelated commit")
+b.script([w("fix-test-u1", "tests/test_a.py", FIXED_TEST, role="fixer")])
+implement._Stage(b.ctx)._edit_tests(FIX_ROW)
+te_other = b.flow.data("implement")["test_edits"]
+h.test_result("a stale base saved for another unit is not reused: unrelated commits are not recorded as test edits",
+              [e["file"] for e in te_other] == ["tests/test_a.py"], str(te_other))
+
+# -- a file edited under a one-attempt release is still judged after a stop and a re-entry (edit_scope) ----
+RELEASED = "tests/test_spec_x.py"
+b = mkbox("r2-34-release-reenter", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD, RELEASED: OLD})
+work.set_released(b.flow, [RELEASED], owner="resume", role="implementer")
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {RELEASED: NEWWEAK}, "output": DONE},
+          {"role": "edit_judge", "mode": "api_error"}])  # the judge stops with no result
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+work.set_released(b.flow, [], owner="resume")  # the release ended with the stopped attempt
+# b.script() starts a new launch log, so the first attempt's judge launch is read before it is replaced.
+judged_before = [x for x in b.launches() if x.get("label") == "edit-judge"]
+b.script([{"role": "edit_judge", "output": {"edits": [{"file": RELEASED, "verdict": "keeps_or_tightens",
+                                                      "reason": "ok"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+judged = judged_before + [x for x in b.launches() if x.get("label") == "edit-judge"]
+te_rel = b.flow.data("implement").get("test_edits") or []
+h.test_result("a file edited under a release is still judged on re-entry and recorded in test_edits",
+              res.kind == "done" and len(judged) == 2 and RELEASED in judged[-1]["prompt"]
+              and [e["file"] for e in te_rel] == [RELEASED] and te_rel[0]["applied"] is True,
+              "%s %s %s" % (res.kind, labels(b), te_rel))
+
+# -- the release comes in on a later attempt than the first: its edit is still judged after a judge stop (r2-69) ----
+b = mkbox("r2-34-release-later", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD, RELEASED: OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {}, "mode": "api_error"}])  # no release yet
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+work.set_released(b.flow, [RELEASED], owner="resume", role="implementer")
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {RELEASED: NEWWEAK}, "output": DONE},
+          {"role": "edit_judge", "mode": "api_error"}])  # the released attempt edits, then the judge stops
+try:
+    implement.run(b.ctx)
+except FlowStop:
+    pass
+work.set_released(b.flow, [], owner="resume")
+# b.script() starts a new launch log, so the judge launch of the stopped attempt is read before it is replaced.
+judged_before = [x for x in b.launches() if x.get("label") == "edit-judge"]
+b.script([{"role": "edit_judge", "output": {"edits": [{"file": RELEASED, "verdict": "keeps_or_tightens",
+                                                      "reason": "ok"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+judged = judged_before + [x for x in b.launches() if x.get("label") == "edit-judge"]
+te_later = b.flow.data("implement").get("test_edits") or []
+h.test_result("a file edited under a release on a later attempt is judged on re-entry and recorded in test_edits",
+              res.kind == "done" and len(judged) == 2 and RELEASED in judged[-1]["prompt"]
+              and [e["file"] for e in te_later] == [RELEASED] and te_later[0]["applied"] is True,
+              "%s %s %s" % (res.kind, labels(b), te_later))
+
+# -- a legacy test_fix_base (a bare sha) is keyed to the row in flight, so its partial commit is recorded ----
+b = mkbox("r2-52-legacy-base", mkplan(two=False))
+b.flow.set_data("implement", {"test_fix_base": gitops.head_sha(b.clone)})
+hand_commit(b, "tests/test_a.py", FIXED_TEST, "partial test fix before the stop")
+b.script([{"role": "fixer", "label": "fix-test-u1", "output": DONE}])
+legacy_ok = True
+try:
+    implement._Stage(b.ctx)._edit_tests(FIX_ROW)
+except FlowStop:
+    legacy_ok = False
+te52 = b.flow.data("implement").get("test_edits") or []
+h.test_result("a legacy string test_fix_base keeps the partial commit it was saved before, and the fix is not reported as no change",
+              legacy_ok and [e["file"] for e in te52] == ["tests/test_a.py"], "%s %s" % (legacy_ok, te52))
 
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS

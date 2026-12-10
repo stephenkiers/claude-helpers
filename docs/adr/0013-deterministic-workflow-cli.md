@@ -475,3 +475,26 @@ Specifically:
 
 **Consequences:** One driver command is the only path by which `/cleanup` changes a flow3 record. Its PR check is the same as the merge path's, so a done flow closed this way is backed by a merged PR, and the record says so through `merged_elsewhere` rather than `merge`. Post-merge commands are listed as not run, never run. The rule covers `/cleanup` only; `merge <issue> --merge` remains the only way through a merge gate.
 
+### Amendment 16: `checks freshen` git mutations outside the funnel (2026-12-07, #610)
+
+**Problem:** `checks freshen` (`scripts/workflow/freshen.py`, invoked as `checks freshen --worktree <wt> [--rebase-pushed] [--interactive]`) adds history-rewriting git mutations to the CLI. They run through `run_git_command` and bypass the `check_mutation_allowed()` funnel that Amendment 1 requires for every mutation. It also writes a new file under the git dir. Amendment 10 says a new CLI write or subprocess "needs its own amendment". ADR-0008 and ADR-0021 were updated for #610, but this ADR did not describe the CLI's new permissions.
+
+**Decision:** `scripts/workflow/freshen.py` is permitted these git operations, and only these, outside the `check_mutation_allowed()` funnel:
+- `git fetch` of the base (`merge.fetch_base`), through `run_git_command`. Its failure is reported as `fetch failed: <redacted reason>` and the run skips.
+- `git rebase --autostash origin/<base>`, through `run_git_command`. It runs only when the branch is stale against `origin/<base>`, is not stacked, is not mid-rebase or mid-merge, and is either unpushed or pushed with authorization. Authorization is the `--rebase-pushed` flag, or the human's answer to the interactive /shipit question.
+- `git rebase --abort`, through `run_git_command`. It runs only when the rebase fails to start or conflicts. If the abort is verified, the run skips with `rebase failed and was aborted`; if not, it hard-stops with exit 1.
+
+**Gating conditions (all must hold before any rebase):**
+- The branch is stale: `origin/<base>` is not an ancestor of HEAD.
+- The base resolves. HEAD is not detached. No rebase or merge is in progress.
+- The branch is not stacked on another branch. A stacked branch skips with `use /stack-sync`.
+- Pushed state is read with `git ls-remote --heads origin <branch>`. If that command fails, the run skips. It also skips if the remote sha is not an ancestor of HEAD, unless a valid lease record shows that an earlier run rebased the branch locally. If the remote branch is pushed and stale, the rebase runs only with `--rebase-pushed` or the interactive answer. Without either, the result is `needs_human` (exit 3) and the working tree and HEAD are unchanged.
+
+**After the rebase:** If an exit-0 rebase leaves unmerged paths or a new autostash entry, the run hard-stops with exit 1 and names the stash entry when there is one.
+
+**Lease file:** Before a rebase of a pushed branch, `freshen` writes `shipit-freshen-lease.json` under `git rev-parse --git-path`, which is the git dir. It records `{branch, lease_sha, rebased_head, base}`, where `lease_sha` is the remote sha before the rebase. `rebased_head` is null until the rebase succeeds, when the file is rewritten. Each write is atomic (temp file plus `os.replace`). `freshen` deletes the file when `read_valid_lease` finds it no longer valid, when the branch is not on origin, and after an aborted rebase with no earlier lease to restore.
+
+**Never pushes:** `freshen` never pushes. It does not run `git push` of any form. Publishing a rebased pushed branch is the /shipit step 5 `--force-with-lease=<branch>:<lease_sha>` push, which is a separate command in `commands/shipit.md`. The bash guard already allows that pinned-lease form and denies a bare `--force` or `-f` (ADR-0008).
+
+**Consequences:** The CLI now runs three git mutations and one file write that the funnel does not cover. Each is listed above and no other. Any new freshen mutation, or any push, needs its own amendment. The funnel remains the rule for every other CLI mutation.
+
