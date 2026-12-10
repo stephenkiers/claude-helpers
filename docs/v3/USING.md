@@ -35,7 +35,7 @@ check:
   tests: pytest {files}     # runs named test files; {files} becomes absolute, shell-quoted paths
 questions:
   trust: low                # low (default) | normal
-  epic_answers: suggest     # suggest (default) | apply | off: see Fleets
+  epic_answers: suggest     # suggest (default) | apply | off: see Linked tickets
   confirm_plan: true        # true (default) | false
   panel_stances: false      # false (default) | true: see Questions
   consensus: show           # show (default) | apply: see Questions
@@ -144,7 +144,7 @@ and the panel's agreements are shown, not applied. Trust-widening keys take effe
 `budget.hard_usd`. An in-repo `.claude/flow.yaml` (on a branch you check out, or one a ticket merged) is
 reset to the safe value for each of them: trust goes to `low`, `epic_answers` `apply` becomes `suggest`
 (`off` stays), `confirm_plan` is forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
-the budgets are capped at the defaults. `doctor`, `run` and `fleet start` print a `WARN` naming each key
+the budgets are capped at the defaults. `doctor` and `run` print a `WARN` naming each key
 that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, then delete every key you do not want to grant: everything in the outside file takes effect, including the ignored keys listed here and the command keys. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection (with or without `--force`), so copying keeps your edits and `init` does not. Agents can never
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
 written; that gap is open (#729).
@@ -293,6 +293,12 @@ activity time of every flow, and `wait` reads it to tell a live driver from a de
 
 When more than one repo has the same issue number, add `--repo <name>`.
 
+**The worktree stage** creates the ticket's branch from the base and runs the repo's install command. The driver commits only
+the dependency manifests and lockfiles that the install rewrites (e.g., `package-lock.json`, `Cargo.lock`, `uv.lock`,
+`poetry.lock` and their manifest counterparts), so a rewritten lockfile is visible in history. Any other files the install
+changed are left uncommitted for a person to judge. When a check runs and makes changes, it reverts them all (including any hand edits
+made during the check) and saves a copy, since a check must not change the tree. The worktree is never left dirty between steps.
+
 The plan is made from the issue's body and its comments. The body is the ticket. Comments are shown to the
 planners as comments, each with its author and date, and the planners decide which ones change the work. A
 project member is the repo's owner or a collaborator (organisation members too only when flow.yaml sets
@@ -326,7 +332,7 @@ Each line is `<card id>: <option id>`; free text is also accepted and is saved a
 does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
 
-The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session; the front door watches it with `wait <issue>` while the chat session lasts (`/flow3 watch` does this for a fleet).
+The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session; the front door watches it with `wait <issue>` while the chat session lasts; to run linked tickets, use Tower (`docs/tower/USING.md`).
 
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
 
@@ -409,44 +415,11 @@ merge gate, so `merge <issue> --merge` is still the only way through the gate. `
 through this command, which checks the PR itself, and never deletes or moves them. A flow closed this way carries
 `merged_elsewhere` data, not `merge` data.
 
-## Fleets
+## Linked tickets
 
-```
-fleet start 12,13>14 --max 2 --repo-root <project> [--rule TEXT ...]
-fleet status [id]
-fleet board [id] [--wait] [--timeout SECONDS] [--json] [--repo-root <project>]
-fleet rule <id> TEXT
-fleet rulings [id]
-```
-
-`12,13>14` means 12 and 13 are independent and 14 waits for 13. A cycle or a non-number is an error. At most
-`--max` tickets run at once (default 3). A ticket that is waiting for you (a question or a merge gate) does not
-hold a slot. A dependant starts only once its prerequisite is merged and done; if the prerequisite stops, the
-dependant shows as blocked. The fleet supervisor never merges: you still use `reply` and `merge`. It exits
-when nothing is left that it can start or advance, and `board`, `reply`, `answer`, `resume`, `merge` and
-`fleet rule` start it again when there is.
-
-A fleet is treated as one epic (`EPIC.md` has the design).
-
-- **The board.** `fleet board` prints everything the fleet needs from you in one list: open questions grouped
-  by theme, merge gates, stops, and the answers that were reused. `fleet board --wait` blocks until something
-  new arrives and then prints the whole list again. Its first line is `BOARD changed`, `BOARD finished`,
-  `BOARD blocked-on-you` (nothing is running; the fleet moves when you answer) or `BOARD unchanged` (the
-  timeout, 30 minutes by default, passed).
-- **An answer is given once.** When you answer a card in a fleet ticket, the answer becomes a ruling for the
-  fleet. One small model call per question judges whether a ruling already decides it. With
-  `questions.epic_answers: apply`, a confident match answers the question in the other tickets, and each
-  such answer is listed on the board and at the merge gate with its `overrule` command. With `suggest`, the
-  card is still shown, with your earlier answer on it. `off` turns the call off. A `risk` or `purpose`
-  question is never answered this way.
-- **Rules up front.** `fleet start --rule "Walls are wood"` or `fleet rule <id> "Nails, not screws"` records a
-  rule before any ticket asks. `fleet rulings` lists what is in force.
-- **Healing.** The supervisor resumes a ticket once after a `limit` or `merge-contended` stop (at most twice
-  per ticket for each of the two, then the stop is yours), sends on a ticket whose questions are all
-  answered, and is restarted by the commands above if it has died. Every other stop is shown on the board
-  for you.
-
-`/flow3 watch [fleet id]` runs the board in a loop in a Claude session and relays your answers.
+To run several tickets, with dependencies, shared answers and bounded retries of transient stops, use Tower:
+see [the Tower guide](../tower/USING.md) ("Epics" and "Epic groups"). flow3 itself keeps the commands Tower
+calls: `epic sweep <repo> <N>`, `epic rule <repo> <N> TEXT`, `overrule` and `run --detach`.
 
 ## Exit codes
 

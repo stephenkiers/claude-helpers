@@ -20,7 +20,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, fleet  # noqa: E402
+from scripts.flow3 import cli  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState, make_stop  # noqa: E402
@@ -196,14 +196,5 @@ rc, out, err = run(["1", "--repo", "t10none"])
 h.test_result("T10 with none configured it says so",
               rc == 0 and "No post-merge commands are configured." in out
               and flow.data("merged_elsewhere").get("post_merge_not_run") == [], out + err)
-
-# ---- T11: the fleet moves on --------------------------------------------------------------------------
-make_flow("t11", issue=1)
-doc = {"id": "t11-fleet", "repo": "t11", "launched": {},
-       "tickets": [{"issue": 1, "after": []}, {"issue": 2, "after": [1]}]}
-rc, out, err = run(["1", "--repo", "t11"])
-states = fleet.classify(doc)
-h.test_result("T11 after the close, A is done and B is ready",
-              rc == 0 and states == {1: "done", 2: "ready"}, "%s %s %s" % (rc, states, out + err))
 
 h.summarize_and_exit()

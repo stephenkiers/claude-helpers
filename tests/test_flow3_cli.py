@@ -21,7 +21,7 @@ os.environ["FLOW3_FAKE_PLAN"] = str(PLAN)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, fleet, principles, repoconfig  # noqa: E402
+from scripts.flow3 import cli, detach, principles, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from tests import flow3_fake_stages  # noqa: E402
 
@@ -177,8 +177,8 @@ rc, out, err = call(["merge", "1", "--repo", REPO, "--merge", "--stop"])
 h.test_result("merge choices are mutually exclusive", rc == 1, err)
 
 launched = []
-real_launch = fleet.launch_detached
-fleet.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4242
+real_launch = detach.launch_detached
+detach.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4242
 rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "tighten the docs"])
 fl = flow_of(REPO, 1)
 h.test_result("send-back saves the direction and the notes, then detaches a drive child",
@@ -187,7 +187,7 @@ h.test_result("send-back saves the direction and the notes, then detaches a driv
               and fl.data("sendback") == {"notes": "tighten the docs", "handled": False}
               and any("tighten the docs" in str(d.get("text")) for d in fl.get("directions")),
               "%s %s" % (launched, out + err))
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "tighten the docs", "--wait"])
 fl = flow_of(REPO, 1)
 h.test_result("send-back --wait drives in this process, back to the gate",
@@ -231,9 +231,9 @@ h.test_result("inbox shows both questions in full", rc == 0 and "q-3-plan" in ou
 rc, out, err = call(["answer", "3", "--repo", REPO], "")
 h.test_result("answer with nothing on stdin is refused", rc == 1 and "stdin" in err, err)
 launched.clear()
-fleet.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4243
+detach.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4243
 rc, out, err = call(["answer", "3", "--repo", REPO], "q-3-plan: go\n")
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 h.test_result("answer records, then detaches `drive ... answered` by default",
               rc == 0 and launched and launched[-1][0] == ["drive", REPO, "3", "answered"]
               and "All answered" in out, "%s %s" % (launched, out + err))
@@ -314,9 +314,9 @@ h.test_result("principles init rejects an unknown theme", rc == 1 and "unknown t
 
 # ---- detach on run, status, usage -----------------------------------------------------------------------
 launched.clear()
-fleet.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4244
+detach.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4244
 rc, out, err = call(["run", "7", "--repo-root", str(proj), "--detach"])
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 h.test_result("run --detach creates the flow in the parent and launches `drive ... resume`",
               rc == 0 and flow_of(REPO, 7) is not None and launched[-1][0] == ["drive", REPO, "7", "resume"]
               and launched[-1][1].endswith("driver.log"), "%s %s" % (launched, out + err))
@@ -328,9 +328,6 @@ rc, out, err = call(["status"])
 h.test_result("status with no repo shows all repos", rc == 0 and "FLOWS" in out and "Today" in out, out)
 h.test_result("bad usage exits 1", call(["bogus"])[0] == 1 and call([])[0] == 1 and call(["run"])[0] == 1)
 h.test_result("--help exits 0", call(["--help"])[0] == 0)
-h.test_result("fleet needs a subcommand", call(["fleet"])[0] == 1)
-rc, out, err = call(["fleet", "start", "1>x", "--repo-root", str(proj)])
-h.test_result("fleet start with a bad spec is one error line", rc == 1 and err.count("\n") == 1, err)
 
 # ---- tests-command ----------------------------------------------------------------------------
 tc = make_repo("testscmd")

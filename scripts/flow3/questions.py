@@ -685,6 +685,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "from_fact": bool(from_fact),
         "proposal": dict(proposal) if proposal else None,
         "no_proposal": str(no_proposal or ""),
+        **({"must_ask": True} if question.get("must_ask") is True else {}),
         "status": "open",
         "answer": None,
     }
@@ -975,8 +976,8 @@ class _Outcome:
     no_proposal: str = ""
     # A draft made in this call: (cache key, {"proposal", "reason"}), stored once the pool finishes.
     new_proposal: Optional[Tuple[str, Dict[str, Any]]] = None
-    # In a fleet: an earlier answer that bears on this question, shown on the card (docs/v3/EPIC.md),
-    # and the version of the fleet's rulings ledger the question was checked against.
+    # In an epic group: an earlier answer that bears on this question, shown on the card (docs/tower/USING.md "Epic groups"),
+    # and the version of the epic's rulings ledger the question was checked against.
     earlier: Optional[Dict[str, Any]] = None
     epic_checked: int = 0
 
@@ -1531,7 +1532,7 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
             owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None,
             cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
     """Who answers this question. Last of all, a question bound for the human is checked against the
-    answers they have already given in the same fleet (docs/v3/EPIC.md)."""
+    answers they have already given in the same epic (docs/tower/USING.md "Epic groups")."""
     out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
     if out.answer is None and not is_merged(out.question):
         out.answer, out.earlier, out.epic_checked = _epic().consult(ctx, out.question)
@@ -1657,7 +1658,7 @@ def _by_who(answer: Answer) -> str:
     if answer.source == "driver":
         return "the driver (not a question for a person)"
     if answer.source == "epic":
-        return "your earlier answer in this fleet (ruling %s)" % answer.ruling_id
+        return "your earlier answer in this epic (ruling %s)" % answer.ruling_id
     if answer.source == "consensus":
         return consensus.panel_label(answer.consensus_experts)
     return answer.source
@@ -1677,7 +1678,7 @@ def _batch_path(flow: FlowDir) -> Path:
 @contextmanager
 def _batch_lock(flow: FlowDir) -> Iterator[None]:
     """Hold the flow's question batch for one read-change-write. Blocks: the holder is quick, or is
-    reading the human's reply. The reply and the fleet's sweep both change cards, from different processes."""
+    reading the human's reply. The reply and the epic sweep both change cards, from different processes."""
     fd = os.open(str(flow.path / "questions.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -2104,7 +2105,7 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
         where = "your stated rule" if earlier.get("source") == "stated" else (
             "your answer on #%s to \"%s\"" % (earlier.get("issue"), earlier.get("question")))
         points = " It points to option `%s` here." % earlier["option_id"] if earlier.get("option_id") else ""
-        lines += ["", "**You answered something like this earlier in this fleet** (%s, %s): \"%s\".%s %s "
+        lines += ["", "**You answered something like this earlier in this epic** (%s, %s): \"%s\".%s %s "
                   "Nothing is applied until you answer."
                   % (earlier.get("ruling_id"), where, earlier.get("answer_text"), points,
                      str(earlier.get("reason") or "").strip())]
@@ -2163,7 +2164,7 @@ def render_md(batch: Dict[str, Any]) -> str:
             if who == "principle":
                 who = "principle %s" % a.get("principle_id", "")
             elif who == "epic":
-                who = "your earlier answer in this fleet, ruling %s" % a.get("ruling_id", "")
+                who = "your earlier answer in this epic, ruling %s" % a.get("ruling_id", "")
             elif who == "consensus":
                 who = consensus.panel_label(a.get("consensus_experts") or [])
             lines.append("- %s: %s (%s). %s" % (qid, a.get("text", ""), who, a.get("reason", "")))
@@ -2372,7 +2373,7 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     """
     Take the human's reply. It is saved verbatim first. Confident answers close their cards;
     anything unplaced or contradictory leaves its card open; directions bind every later step.
-    In a fleet, each answer also becomes a ruling the other tickets can reuse (docs/v3/EPIC.md).
+    In an epic group, each answer also becomes a ruling the other tickets can reuse (docs/tower/USING.md "Epic groups").
     """
     with _batch_lock(ctx.flow):
         return _apply_reply(ctx, text)
@@ -2465,11 +2466,11 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
             amend.append((card, answer))
         answered.append(cid)
         if answer.option_id == SPLIT_OPTION and is_merged(card):
-            continue  # a split is not a decision, so it is not a ruling for the fleet
+            continue  # a split is not a decision, so it is not a ruling for the epic
         try:
             _epic().note_answer(ctx, card, answer, batch_id)
         except Exception as exc:  # the answer itself is recorded; only its reuse by other tickets is lost (F16)
-            record.journal(flow, "Could not add the answer to %s to the fleet's rulings: %s" % (cid, exc))
+            record.journal(flow, "Could not add the answer to %s to the epic's rulings: %s" % (cid, exc))
     for d in directions:
         voice.say(flow, d, source="reply")
         record.journal(flow, "Direction from you: %s" % d)
@@ -2526,14 +2527,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
             "summary": "\n".join(lines), "complete": not still_open}
 
 
-# -- the fleet's sweep (docs/v3/EPIC.md) ------------------------------------------------------
+# -- the epic sweep (docs/tower/USING.md "Epic groups") ------------------------------------------------------
 
 def apply_epic(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
                version: int, created: str = "", texts: Optional[Mapping[str, str]] = None,
                active_ids: Optional[List[str]] = None, versions: Optional[Mapping[str, int]] = None,
                tries: Optional[Mapping[str, Mapping[str, object]]] = None) -> Dict[str, Any]:
     """
-    Give the open cards what the fleet's matcher concluded: an answer closes the card and is recorded
+    Give the open cards what the epic matcher concluded: an answer closes the card and is recorded
     like any other; a note (or none) replaces the card's earlier note. Each card named is marked as checked
     against ledger `version`. Cards the human answered in the meantime are left alone. When `created` is
     given and the open batch has since changed, nothing is applied; when `texts` is given, a card whose
@@ -2598,7 +2599,7 @@ def _apply_epic_locked(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], O
 def mark_epic_checked(flow: FlowDir, version: int) -> None:
     """
     Mark every open card as checked against ledger `version`, when the check itself could not run. If
-    the batch lock is held by another process nothing is marked: the caller is the fleet's supervisor,
+    the batch lock is held by another process nothing is marked: the caller is the epic sweep,
     which must not wait on a human's reply, and the next pass comes back to these cards.
     """
     try:

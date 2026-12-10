@@ -464,7 +464,7 @@ PROPOSER: Schema = _obj(
 # What a question the driver settles itself is about (questions.py, "bookkeeping").
 DRIVER_KINDS = ("ownership", "ordering", "tooling", "fact")
 
-# Does an earlier ruling in this fleet already decide a question (docs/v3/EPIC.md)?
+# Does an earlier ruling in this epic already decide a question (docs/tower/USING.md "Epic groups")?
 EPIC_MATCHER: Schema = _obj(
     {
         "ruling_id": _STR,  # the ruling that decides it, or "" when none does

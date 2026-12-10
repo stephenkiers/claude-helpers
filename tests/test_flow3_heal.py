@@ -1271,6 +1271,57 @@ heal._heal_environment(bl.ctx, bl_missing, "fast", bl_cmd, [])
 h.test_result("F19: an install that rewrites a branch's own lockfile change leaves _manifests_changed True",
               bl.installs() == 1 and heal._manifests_changed(bl.ctx) is True, "installs=%d" % bl.installs())
 
+# F9: install auto-commit commits only tracked, unprotected manifests/lockfiles; protected, untracked and
+# non-manifest changes stay dirty (action plan Decision 1 A)
+f9 = Box("f9-install-protected-untracked", install=True,
+         files={"poetry.lock": "v1\n", "package.json": "{}\n", "src.py": "x = 1\n"}, protected=["package.json"])
+(f9.ctl / "install.sh").write_text(
+    'echo ran >> "%s/install.log"\necho v2 > poetry.lock\necho changed > package.json\n'
+    'echo "x = 2" > src.py\necho new > go.sum\n' % f9.ctl)
+f9_head = f9.head()
+f9_run = heal.install(f9.ctx, [])
+f9_changed = sorted(gitops.changed_files(f9.clone))
+f9_committed = sh(["git", "diff", "--name-only", f9_head, "HEAD"], f9.clone).splitlines()
+h.test_result("F9: install commits only tracked unprotected manifests; protected, untracked and other files stay dirty",
+              f9_run.ok and f9_committed == ["poetry.lock"] and f9_changed == ["go.sum", "package.json", "src.py"],
+              "committed=%s changed=%s" % (f9_committed, f9_changed))
+
+# F10: clean-sample guard prevents revert of a tree that was dirty before the check
+cs = Box("f10-clean-sample-guard", files={"sample.txt": "original\n"})
+(cs.clone / "sample.txt").write_text("user edit\n")
+try:
+    heal._run_check(cs.ctx, "fast", "echo x > check-made.txt; exit 0")
+    cs_ok = True
+except FlowStop:
+    cs_ok = False
+h.test_result("F10: clean-sample guard: a tree dirty before the check is not reverted on pass",
+              cs_ok and (cs.clone / "sample.txt").read_text() == "user edit\n",
+              "ok=%s content=%s" % (cs_ok, (cs.clone / "sample.txt").read_text()))
+
+# F10: tree-unreadable downgrade: the check passes, then the tree cannot be read, so the pass is not a pass
+tu = Box("f10-tree-unreadable")
+_real_changed = gitops.changed_files
+_tu_calls = {"n": 0}
+
+
+def _changed_after_sample_fails(cwd: Path) -> List[str]:
+    _tu_calls["n"] += 1
+    if _tu_calls["n"] >= 2:  # call 1 is the clean sample at check start; every later read fails
+        raise gitops.GitError("Permission denied")
+    return _real_changed(cwd)
+
+
+gitops.changed_files = _changed_after_sample_fails  # type: ignore[assignment]
+try:
+    tu_run = heal._run_check(tu.ctx, "fast", "exit 0")
+finally:
+    gitops.changed_files = _real_changed  # type: ignore[assignment]
+tu_events = [e for e in tu.flow.events() if e["kind"] == "check"]
+h.test_result("F10: tree-unreadable: a pass whose tree cannot be read afterwards is downgraded to not a pass",
+              not tu_run.ok and tu_run.tree == "" and "could not be read" in tu_run.trimmed
+              and tu_events[-1].get("rejected") == "tree-unreadable" and _tu_calls["n"] == 2,
+              "ok=%s tree=%r calls=%d events=%r" % (tu_run.ok, tu_run.tree, _tu_calls["n"], tu_events))
+
 # A routine setup install (the worktree stage's call) is not a heal: no heal event is written.
 ni = Box("install-no-heal", install=True)
 heal.install(ni.ctx, [])

@@ -422,7 +422,7 @@ If this session restarts: read this file first, then continue from the first uni
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
 57. **Auto-resume and the answered heal are bounded, named cases in the stop table (2026-12-03).** A
-    fleet is run as one epic (`docs/v3/EPIC.md`). Answers given in a fleet are rulings, and one matcher
+    fleet is run as one epic (since removed in #787; see `docs/tower/USING.md`). Answers given in a fleet are rulings, and one matcher
     call may reuse a ruling for the same question in another ticket. `questions.epic_answers` sets this:
     `suggest` (the default, decision 58), `apply`, or `off`. A `risk` or `purpose` question is never answered this way.
     The sweep re-checks open cards only against rulings they have not seen, with at most eight matcher
