@@ -4,6 +4,7 @@ Tests for the review stage's rebuttal round. No real model is called: the fake c
 Stance calls are labelled "stances:<seat>", rebuttal calls "rebuttal:<seat>" (as in the plan stage).
 """
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -747,6 +748,111 @@ def t4_directions() -> None:
                   bool(bob_prompt) and common.persona_text(bob_entry) in bob_prompt, bob_prompt[:400])
 
 
+def failed_seat_card(card: Doc, code: str, label: str) -> None:
+    carl = views(card).get(CARL) or {}
+    h.test_result("%s: the seat is absent with %s and its earlier view stands" % (label, code),
+                  carl.get("stance") == "absent" and carl.get("absent_reason") == code
+                  and carl.get("favours") == "leave" and carl.get("why") == "SWHY-CARL-r0-1", repr(carl))
+
+
+def summary_line(box: Box) -> str:
+    return next((ln for ln in journal(box).splitlines() if ln.startswith("Review rebuttal round 0:")), "")
+
+
+def t25_prompt() -> None:
+    # Carl's request cannot be built: a skip with code `prompt`, no call for him.
+    box = Box()
+    real = review._rebuttal_prompt
+
+    def broken(ctx: Any, entry: Any, name: str, *a: Any, **kw: Any) -> str:
+        if name == CARL:
+            raise RuntimeError("PROMPT-MARK")
+        return real(ctx, entry, name, *a, **kw)
+
+    review._rebuttal_prompt = broken  # type: ignore[assignment]
+    try:
+        run(box, split_stances() + holds()[:2])
+    finally:
+        review._rebuttal_prompt = real  # type: ignore[assignment]
+    failed_seat_card(cards(box)["r0-1"], "prompt", "T25 prompt")
+    line = summary_line(box)
+    h.test_result("T25 prompt: the failure is journaled and counted as a skip, not as not answered",
+                  "%s's request could not be prepared" % CARL in journal(box)
+                  and "2 call(s) made, 0 not answered, 1 skipped" in line
+                  and len(calls_of("review_rebuttal")) == 2, line)
+
+
+def t26_no_output() -> None:
+    # Carl's reply comes back not ok: no usable output, counted as not answered (not a skip).
+    box = Box()
+    real = heal.call
+
+    def bad_reply(ctx: Any, spec: Any, *a: Any, **kw: Any) -> Any:
+        res = real(ctx, spec, *a, **kw)
+        if spec.role == "review_rebuttal" and spec.label == "rebuttal:" + CARL:
+            return dataclasses.replace(res, ok=False, output=None)
+        return res
+
+    heal.call = bad_reply  # type: ignore[assignment]
+    try:
+        run(box, split_stances() + holds())
+    finally:
+        heal.call = real  # type: ignore[assignment]
+    failed_seat_card(cards(box)["r0-1"], "no-output", "T26 no-output")
+    h.test_result("T26 no-output: the reply is counted as a call made and not answered, with no skip",
+                  "3 call(s) made, 1 not answered, 0 skipped" in summary_line(box), summary_line(box))
+
+
+def t27_raise() -> None:
+    # Carl's call raises something other than a FlowStop: code `call`, journaled as raised.
+    box = Box()
+    real = heal.call
+
+    def raising(ctx: Any, spec: Any, *a: Any, **kw: Any) -> Any:
+        if spec.role == "review_rebuttal" and spec.label == "rebuttal:" + CARL:
+            raise RuntimeError("RAISE-MARK")
+        return real(ctx, spec, *a, **kw)
+
+    heal.call = raising  # type: ignore[assignment]
+    try:
+        run(box, split_stances() + holds())
+    finally:
+        heal.call = real  # type: ignore[assignment]
+    failed_seat_card(cards(box)["r0-1"], "call", "T27 raise")
+    jr = journal(box)
+    h.test_result("T27 raise: the exception is journaled against Carl and counted as not answered",
+                  "%s's call raised" % CARL in jr and "RAISE-MARK" in jr
+                  and "3 call(s) made, 1 not answered, 0 skipped" in summary_line(box), summary_line(box))
+
+
+def t28_roster() -> None:
+    # Carl is removed from the reviewers after the stance pass: no call, code `roster`, a skip.
+    box = Box()
+    real_stances = review._stance_questions
+    real_reviewers = common.reviewers
+    drop = [False]
+
+    def arm(*a: Any, **kw: Any) -> Any:
+        drop[0] = True  # the rebuttal round reads the roster right after this, the stance pass has already run
+        return real_stances(*a, **kw)
+
+    def roster(context: str) -> List[Doc]:
+        found = real_reviewers(context)
+        return [e for e in found if not (drop[0] and e.get("name") == CARL)]
+
+    review._stance_questions = arm  # type: ignore[assignment]
+    common.reviewers = roster  # type: ignore[assignment]
+    try:
+        run(box, split_stances() + holds()[:2])
+    finally:
+        review._stance_questions = real_stances  # type: ignore[assignment]
+        common.reviewers = real_reviewers  # type: ignore[assignment]
+    failed_seat_card(cards(box)["r0-1"], "roster", "T28 roster")
+    h.test_result("T28 roster: no call is made for the seat, and it is counted as a skip",
+                  not any(c["label"] == "rebuttal:" + CARL for c in calls_of("review_rebuttal"))
+                  and "2 call(s) made, 0 not answered, 1 skipped" in summary_line(box), summary_line(box))
+
+
 for _name, _fn in (("T1", t1), ("T2", t2), ("T3", t3), ("T4", t4), ("T5/T12", t5_t12), ("T6", t6), ("T7", t7),
                    ("T8", t8), ("T8 repair", t8_repair), ("T9", t9), ("T10", t10), ("T10 attempts", t10_attempts),
                    ("T11/T17", t11_t17), ("T13", t13), ("T14", t14), ("T15", t15), ("T16", t16), ("T18", t18),
@@ -755,6 +861,10 @@ for _name, _fn in (("T1", t1), ("T2", t2), ("T3", t3), ("T4", t4), ("T5/T12", t5
                    ("T22 no-stance and withdrawn", t22_no_stance_and_withdrawn), ("T22 no view", t22_no_view),
                    ("T23", t23_summary_counts), ("T24", t24_missing_option), ("T6 render", t6_render),
                    ("T8 render", t8_render), ("T4 directions", t4_directions)):
+    section(_name, _fn)
+
+for _name, _fn in (("T25 prompt", t25_prompt), ("T26 no-output", t26_no_output), ("T27 raise", t27_raise),
+                   ("T28 roster", t28_roster)):
     section(_name, _fn)
 
 h.summarize_and_exit()
