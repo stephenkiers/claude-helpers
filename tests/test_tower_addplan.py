@@ -134,7 +134,7 @@ def test_failed_lookup_keeps_given_requirement():
     plan = addplan.build("r3.repo", 1, provider("p3", {1: ""}), requires=[99])
     eq(plan["accept"][0]["requires"], [99])
     eq(plan["links"][0]["state"], "unknown")
-    assert plan["warnings"], plan
+    assert any("#99" in w for w in plan["warnings"]), plan
 
 
 @scenario
