@@ -1,4 +1,11 @@
-"""Shared harness for this repo's invariant test scripts (no pytest dependency)."""
+"""Shared harness for this repo's invariant test scripts (no pytest dependency).
+
+Ordering rule: a suite must import _test_harness before any side effect. Code above the import
+runs in the un-isolated parent (real HOME, ambient env) and runs again in the child, so temp dirs
+made there leak. Put the import first and any env setup after it.
+"""
+
+from __future__ import annotations
 
 import os
 import re
@@ -23,33 +30,70 @@ def needs_isolation() -> bool:
     return is_suite and os.environ.get("CLAUDE_TESTS_ISOLATED") != "1"
 
 
+_FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+
 def run_isolated(argv: list[str]) -> int:
-    """Re-run the test file in argv[0] as a child under run_all.suite_env(tmp); return its exit code."""
+    """Re-run the test file in argv[0] as a child under run_all.suite_env(tmp); return its exit code.
+
+    Signal behaviour: handlers are installed before the child starts, so no signal can kill the
+    parent with its default action and orphan the child. Signals that arrive before Popen returns
+    are kept and delivered once the child exists. A SIGINT while stdin is a TTY is not forwarded,
+    because the terminal already sent it to the child's process group; forwarding it again would
+    give the child two interrupts. Other forwarded signals (SIGINT without a TTY, SIGTERM, SIGHUP,
+    SIGQUIT) go to the child once. If the child dies by a signal, the parent restores handlers,
+    removes the temp dir, then dies by that same signal, so callers see it was signalled.
+    If the parent is interrupted while the child is alive, the child is killed and reaped
+    before the temp HOME is removed.
+    """
     from run_all import suite_env  # tests/ is on sys.path when a suite is run directly
 
     main_file = str(Path(argv[0]).resolve())
     tmp = Path(tempfile.mkdtemp(prefix="claude-test-iso-"))
-    try:
-        env = suite_env(tmp)
-        child = subprocess.Popen([sys.executable, main_file, *argv[1:]], env=env)
+    child = None
+    pending: list = []
 
-        def forward(signum, _frame):
-            try:
-                child.send_signal(signum)
-            except OSError:
-                pass
-
-        previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
+    def handler(signum, _frame):
+        stdin = sys.stdin
+        if signum == signal.SIGINT and stdin is not None and stdin.isatty():
+            return
+        if child is None:
+            pending.append(signum)
+            return
         try:
+            child.send_signal(signum)
+        except OSError:
+            pass
+
+    previous: dict = {}
+    try:
+        try:
+            for sig in _FORWARDED_SIGNALS:
+                previous[sig] = signal.signal(sig, handler)
+            env = suite_env(tmp)
+            child = subprocess.Popen([sys.executable, main_file, *argv[1:]], env=env)
+            for signum in pending:
+                try:
+                    child.send_signal(signum)
+                except OSError:
+                    pass
+            pending.clear()
             code = child.wait()
         finally:
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
-        if code < 0:
-            return 128 - code
-        return code
+            if child is not None and child.poll() is None:
+                child.kill()
+                child.wait()
+            for sig, old in previous.items():
+                signal.signal(sig, old)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+    if code < 0:
+        # Die by the child's signal so callers and shells see it was signalled.
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+        return 128 - code
+    return code
 
 
 if needs_isolation():

@@ -9,13 +9,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
+
 TMP = Path(tempfile.mkdtemp(prefix="repo-identity-")).resolve()
 os.environ["HOME"] = str(TMP / "home")
 (TMP / "home").mkdir()
 for _name in ("FLOW3_HOME", "FLOW3_CONFIG_HOME", "CLAUDE_CHECK_QUEUE_DIR"):
     os.environ.pop(_name, None)
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import paths, repoconfig  # noqa: E402
 from scripts.workflow import check_queue as cq  # noqa: E402

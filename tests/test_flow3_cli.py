@@ -12,14 +12,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
+
 TMP = Path(tempfile.mkdtemp(prefix="flow3-cli-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")  # no personal principles file leaks in
 (TMP / "userhome").mkdir()
 PLAN = TMP / "fake-plan.json"
 os.environ["FLOW3_FAKE_PLAN"] = str(PLAN)
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import cli, fleet, principles, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402

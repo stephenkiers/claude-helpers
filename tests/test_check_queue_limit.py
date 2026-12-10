@@ -13,6 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
+
 TMP = Path(tempfile.mkdtemp(prefix="check-queue-limit-")).resolve()
 CONFIG = TMP / "config"
 QUEUE = TMP / "queue"
@@ -22,8 +24,6 @@ os.environ["FLOW3_CONFIG_HOME"] = str(CONFIG)
 os.environ["CLAUDE_CHECK_QUEUE_DIR"] = str(QUEUE)
 for _name in ("CLAUDE_CHECK_QUEUE_HELD", "CLAUDE_CHECK_MAX_CONCURRENT", "CLAUDE_CHECK_QUEUE_MAX_WAIT"):
     os.environ.pop(_name, None)
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.workflow import check_queue as cq  # noqa: E402
 

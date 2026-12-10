@@ -15,14 +15,14 @@ from typing import Any, Callable, Dict, List, Optional
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
+
 TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
 HOME = TMP / "home"
 os.environ["FLOW3_HOME"] = str(HOME)
 os.environ["HOME"] = str(TMP / "userhome")
 os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
 os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import context, gitops, heal, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
