@@ -241,8 +241,9 @@ class DoctorReport:
     lines: Tuple[str, ...]
     # Set by check_tests_command when no base file matched the pattern, so the tests command never ran.
     # ok is still True then: a skip is not a failure, but a caller must not report that the command ran.
+    # Invariant: tests_skipped implies ok and sample == "" (a skip is never a failure, and a run always has a sample).
     tests_skipped: bool = False
-    # The base file the tests command was filled in with, or "" when none was used.
+    # The base file the tests command was filled in with, or "" when none was used (a skip, or an early FAIL).
     sample: str = ""
 
 
@@ -915,7 +916,6 @@ def _test_kinds(repo_root: Path, ref: str) -> List[str]:
     names = listing.splitlines()
     return [kind for kind, pattern in _TEST_KINDS if any(pattern.search(n) for n in names)]
 
-
 def _base_ref(repo_root: Path, base: str) -> str:
     """The ref to check out for the base: origin/<base> when it exists, else <base>; "" when neither does."""
     for candidate in ("origin/" + base, base):
@@ -1078,8 +1078,8 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
     Run the `check.tests` command saved for `pattern` once on a throwaway worktree of the base, after
     install (if set), with {files}/{names} filled with the first base file matching `pattern`. When no
     base file matches, the tests step is skipped: only a `skip tests` line is added, and the report is ok
-    with tests_skipped=True and sample="" (install still runs if set). A run that happens reports the file
-    it used in sample. Never runs check.fast or check.full and never writes doctor.json. Stops at the first
+    with tests_skipped=True and sample="" (install still runs if set). A failed install or test run is
+    never a skip: ok is False and tests_skipped is False. A run that happens reports the file it used in sample. Never runs check.fast or check.full and never writes doctor.json. Stops at the first
     failure.
     """
     lines: List[str] = []
@@ -1111,10 +1111,11 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
         # such file there is nothing to measure: the run is skipped, not sent to the whole suite.
         sample = next((f for f in git_ls_files(wt) if gitops.match_any(f, [pattern])), None)
         if sample is None:
-            lines.append("skip tests: no file on the base matches %s, so `%s` was not run" % (pattern, command))
+            lines.append("skip tests: no file on the base matches %s, so `%s` was NOT run and the command is not "
+                         "validated. Next: check %s for typos, or add a file matching it to the base, then re-run "
+                         "`tests-command`." % (pattern, command, pattern))
         else:
             steps.append(("tests", fill_tests_command(command, wt, [sample]), "tests"))
-        skipped = sample is None
         for mode, step_command, label in steps:
             res = checks.run(step_command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"))
             if res.ok:
@@ -1132,7 +1133,8 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
         except gitops.GitError:
             pass
         shutil.rmtree(str(tmp), ignore_errors=True)
-    return DoctorReport(ok, tuple(lines), tests_skipped=skipped, sample=sample or "")
+    # A skip is only ok with no sample: a failed install (ok False) is a failure, never a skip.
+    return DoctorReport(ok, tuple(lines), tests_skipped=ok and sample is None, sample=sample or "")
 
 
 def doctor_passed(repo_root: Path) -> bool:

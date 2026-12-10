@@ -113,6 +113,10 @@ export interface NeedsEntry {
   dirty?: string[] | null;
   /** The subset of `dirty` that is protected (marked in the commit prompt, not blocked). */
   dirty_protected?: string[] | null;
+  /** What is unfinished in the worktree (a merge, conflict, rebase or detached HEAD), or empty. */
+  git_in_progress?: string | null;
+  /** The latest refused resume of this stop, from its tried list, or empty. */
+  last_refusal?: string | null;
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;
@@ -514,6 +518,8 @@ export interface FlowDetail {
     worktree?: string | null;
     dirty?: string[] | null;
     dirty_protected?: string[] | null;
+    git_in_progress?: string | null;
+    last_refusal?: string | null;
   } | null;
   open_questions: {
     id: string;

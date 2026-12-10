@@ -200,6 +200,15 @@ class FlowDir:
                 os.write(fd, line)
             finally:
                 os.close(fd)
+        # The shared watcher file must never break a flow, so any failure here is ignored.
+        try:
+            from scripts.flow3 import watch
+
+            doc = self._read()
+            st = self.flow_state()
+            watch.touch(str(doc.get("repo", "")), self.name, int(doc.get("issue", 0)), kind, st.stage, st.status)
+        except Exception:
+            pass
 
     def events(self) -> List[Dict[str, Any]]:
         path = self.path / "events.jsonl"

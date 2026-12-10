@@ -67,6 +67,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     "blocked": item.get("blocked"), "worktree": item.get("worktree"),
                     "dirty": item.get("dirty") or [],
                     "dirty_protected": item.get("dirty_protected") or [],
+                    "git_in_progress": item.get("git_in_progress") or "",
+                    "last_refusal": item.get("last_refusal") or "",
                 }
                 if kind == "merge_gate":
                     best[issue]["head"] = item.get("head")
