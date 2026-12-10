@@ -621,7 +621,7 @@ def sweep_respects_throttle():
 
 def sweep_answer_only_flag():
     """Human ruling: epic sweep --answer-only answers cards but launches nothing, works with --detach."""
-    proj = make_repo("answer-only-test")
+    proj = make_repo("answer-only-test", outside_yaml='provider: "local"\ncheck:\n  full: "true"\nquestions:\n  epic_answers: "apply"\n')
     repo = repoconfig.repo_name(proj)
     script([])
     doctor(proj)
@@ -643,14 +643,22 @@ def sweep_answer_only_flag():
     # Test --answer-only with --detach
     park(proj, 3)
     tickets.add(repo, 200, "Later epic", requires=[3], kind="epic")
+    rc_rule, text_rule = epic_cli("rule", repo, 200, "Every wall is wood")
+    check("answer-only+detach: fixture rule recorded", rc_rule == 0, (rc_rule, text_rule))
     script([match("q3")])
     LAUNCHED[:] = []
     rc_detach, text_detach = epic_cli("sweep", repo, 200, "--answer-only", "--detach")
     check("answer-only+detach: command succeeds", rc_detach == 0, (rc_detach, text_detach))
-    check("answer-only+detach: does not launch detached drivers", len(LAUNCHED) == 0, LAUNCHED)
+    check("answer-only+detach: only the sweep itself is detached, with --answer-only",
+          LAUNCHED == [["epic", "sweep", repo, "200", "--answer-only"]], LAUNCHED)
+    child = list(LAUNCHED[0]) if LAUNCHED else []
+    LAUNCHED[:] = []
+    rc_child, text_child = call(child)
+    check("answer-only+detach: the detached sweep launches no drivers", rc_child == 0 and LAUNCHED == [],
+          (rc_child, text_child, LAUNCHED))
     card3 = cards(repo, 3)[0]
     check("answer-only+detach: still answers the card", card3.get("status") == "answered"
-          and (card3.get("answer") or {}).get("source") == "epic", (rc_detach, text_detach, card3))
+          and (card3.get("answer") or {}).get("source") == "epic", (rc_child, text_child, card3))
 
 
 def reuse_apply_is_opt_in():
