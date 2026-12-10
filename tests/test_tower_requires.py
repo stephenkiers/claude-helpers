@@ -271,14 +271,14 @@ def write_old_registry(repo: str) -> Path:
 
 
 @scenario
-def test_a5_old_depends_on_rows_load_as_requires_and_convert_on_write():
+def test_a5_old_depends_on_rows_load_as_requires_and_convert_on_write():  # depends_on kept one release
     repo = "a5.repo"
     path = write_old_registry(repo)
     eq([(r["requires"], r["related"]) for r in tickets.load(repo)], [([], []), ([1], [])], "load")
     check(all("depends_on" not in r for r in tickets.load(repo)), "depends_on still returned")
     tickets.set_priority(repo, 1, "high")
     raw = json.loads(path.read_text())
-    check(all("depends_on" not in r for r in raw), "depends_on still on disk")
+    eq([r["depends_on"] for r in raw], [r["requires"] for r in raw], "depends_on mirrors requires on disk")
     eq({r["issue"]: r["requires"] for r in raw}, {1: [], 2: [1]}, "converted")
 
 

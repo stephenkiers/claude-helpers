@@ -844,7 +844,7 @@ test("a ready epic says so and its Close button sends close_epic", async () => {
   expect(cardsIn("needs_action")).toEqual(["card-alpha-30"]);
   const card = within(screen.getByTestId("card-alpha-30"));
   expect(card.getByText("ready to close")).toBeInTheDocument();
-  fireEvent.click(card.getByRole("button", { name: "Close" }));
+  fireEvent.click(card.getByRole("button", { name: "Close issue #30" }));
   await flush(10);
   expect(postedCommands()).toEqual([
     { repo: "alpha", kind: "close_epic", payload: { issue: 30 } },

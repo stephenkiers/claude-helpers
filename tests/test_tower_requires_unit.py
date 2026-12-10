@@ -94,8 +94,8 @@ res = tickets.next_to_launch(rows, [], 3, closed=frozenset({1}))
 h.test_result("an old depends_on row is held and released by its requirement", 2 in launched(res), repr(res))
 tickets.set_priority("legacy", 1, "high")
 disk = json.loads((legacy_dir / "tickets.json").read_text())
-h.test_result("the next write stores requires/related and drops depends_on",
-              all("depends_on" not in r and "requires" in r and "related" in r for r in disk)
+h.test_result("the next write stores requires/related and mirrors requires into depends_on",
+              all("requires" in r and "related" in r and r.get("depends_on") == r["requires"] for r in disk)
               and disk[1]["requires"] == [1], repr(disk))
 
 # ---- add with related -----------------------------------------------------------------------------

@@ -151,6 +151,8 @@ test("an answered card of a ticket in an epic group sends make_rule with the que
   // Only the human answer gets one: the reused answer already is a ruling.
   expect(buttons).toHaveLength(1);
   fireEvent.click(buttons[0] as HTMLElement);
+  expect(posted()).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(posted()).toEqual([
       {
@@ -179,7 +181,7 @@ test("reused answers are listed with the overrule command flow3 prints", async (
   expect(rows).toHaveLength(1);
   expect(rows[0]).toHaveTextContent("Which nails?");
   expect(rows[0]).toHaveTextContent(
-    "python3 -m scripts.flow3 overrule 7 q2 <steel|brass> --repo alpha --reason WHY",
+    "python3 -m scripts.flow3 overrule 7 q2 '<steel|brass>' --repo alpha --reason 'WHY'",
   );
 });
 
@@ -227,13 +229,24 @@ test("Needs you groups entries by epic only when the toggle is on", () => {
       />,
     ),
   );
-  expect(screen.queryByTestId("epic-group")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("epic-heading")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("checkbox", { name: "Group by epic" }));
-  const groups = screen.getAllByTestId("epic-group");
-  expect(groups).toHaveLength(2);
-  expect(groups[0]).toHaveTextContent("#100 Walls");
-  expect(within(groups[0] as HTMLElement).getByTestId("ticket-alpha-1"));
-  expect(within(groups[0] as HTMLElement).getByTestId("ticket-alpha-3"));
-  expect(groups[1]).toHaveTextContent(NO_EPIC);
-  expect(within(groups[1] as HTMLElement).getByTestId("ticket-alpha-2"));
+  const headings = screen.getAllByTestId("epic-heading");
+  expect(headings).toHaveLength(2);
+  expect(headings[0]).toHaveTextContent("#100 Walls");
+  expect(headings[1]).toHaveTextContent(NO_EPIC);
+  const inOrder = [
+    headings[0] as HTMLElement,
+    screen.getByTestId("ticket-alpha-1"),
+    screen.getByTestId("ticket-alpha-3"),
+    headings[1] as HTMLElement,
+    screen.getByTestId("ticket-alpha-2"),
+  ];
+  for (let i = 1; i < inOrder.length; i++) {
+    expect(
+      (inOrder[i - 1] as HTMLElement).compareDocumentPosition(
+        inOrder[i] as HTMLElement,
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  }
 });

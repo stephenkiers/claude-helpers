@@ -178,7 +178,7 @@ afterEach(() => {
 
 // Badge
 
-test("only a card with an unmet requirement has the B badge", async () => {
+test("only a card with an unmet requirement has the blocked badge", async () => {
   await showBoard(
     snap(
       [],
@@ -192,12 +192,12 @@ test("only a card with an unmet requirement has the B badge", async () => {
   const badge = within(screen.getByTestId(`card-${REPO}-9`)).getByTestId(
     `blocked-${REPO}-9`,
   );
-  expect(badge.textContent?.trim()).toBe("B");
+  expect(badge.textContent?.trim()).toBe("blocked");
   expect(screen.queryByTestId(`blocked-${REPO}-10`)).toBeNull();
   expect(screen.queryByTestId(`blocked-${REPO}-11`)).toBeNull();
 });
 
-test("a flow card with an unmet requirement has the B badge", async () => {
+test("a flow card with an unmet requirement has the blocked badge", async () => {
   await showBoard(
     snap(
       [flowRow(9)],
@@ -208,7 +208,7 @@ test("a flow card with an unmet requirement has the B badge", async () => {
     within(screen.getByTestId(`card-${REPO}-9`)).getByTestId(
       `blocked-${REPO}-9`,
     ),
-  ).toHaveTextContent("B");
+  ).toHaveTextContent("blocked");
 });
 
 // Hover list
