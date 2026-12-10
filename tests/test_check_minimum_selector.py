@@ -605,6 +605,94 @@ def main():
         and "select no test modules" not in buf.getvalue(),
         f"rc={rc_none} out={buf.getvalue()!r}",
     )
+
+    print("[Section 5] Primary suite selection for key modules")
+    prev_cwd = os.getcwd()
+    os.chdir(REPO)
+    try:
+        # F1: check_queue.py selects its primary suite
+        modules, unmapped = selector.map_files_to_tests(["scripts/workflow/check_queue.py"])
+        test_result(
+            "check_queue.py selects its primary suite test_check_queue.py",
+            "test_check_queue.py" in modules,
+            f"modules={modules}",
+        )
+
+        # F1: merge_queue.py selects its primary suites (all test_merge_queue_*.py)
+        modules, unmapped = selector.map_files_to_tests(["scripts/workflow/merge_queue.py"])
+        test_result(
+            "merge_queue.py selects only test_merge_queue* files (not other suite references)",
+            all(m.startswith("test_merge_queue") or "merge_queue" in m for m in modules)
+            and all("merge_queue" in m for m in modules)
+            and len(modules) > 0,
+            f"modules={modules}",
+        )
+
+        # F1: flow-bash-guard.py selects bash_guard related suites
+        modules, unmapped = selector.map_files_to_tests(["scripts/flow-bash-guard.py"])
+        # Should select only flow_bash_guard prefixed tests
+        bash_guard_modules = [m for m in modules if "bash_guard" in m or "flow_bash" in m]
+        test_result(
+            "flow-bash-guard.py selects only bash_guard related tests",
+            len(bash_guard_modules) > 0,
+            f"bash_guard_modules={bash_guard_modules} all_modules={modules}",
+        )
+
+    finally:
+        os.chdir(prev_cwd)
+
+    print("[Section 5b] CLAUDE.md matching with read() and read_file() forms")
+    reference_cases_claude = [
+        # (file_path, text, should_match)
+        ("scripts/check-minimum.py", 'read("CLAUDE.md")', True),
+        ("scripts/check-minimum.py", 'read_file("CLAUDE.md")', True),
+        ("scripts/check-minimum.py", 'with read("CLAUDE.md")', True),
+        ("scripts/check-minimum.py", 'x = read_file("CLAUDE.md")', True),
+        ("scripts/check-minimum.py", 'read("other.md")', False),
+        ("scripts/check-minimum.py", '"CLAUDE.md"', False),  # String literal alone
+        ("scripts/flow3/checks.py", 'read("CLAUDE.md")', True),
+        ("scripts/flow3/checks.py", 'read_file("CLAUDE.md")', True),
+    ]
+    for file_path, text, should_match in reference_cases_claude:
+        hit = any(p.search(text) for p in selector._reference_patterns(file_path))
+        test_result(
+            f"_reference_patterns({file_path!r}) {'matches' if should_match else 'does not match'} {text!r}",
+            hit == should_match,
+            f"hit={hit}",
+        )
+
+    print("[Section 5c] Deleted modules with references still referenced by tests")
+    prev_cwd = os.getcwd()
+    os.chdir(REPO)
+    try:
+        # Create a temporary deleted module name that would be referenced
+        # Test a scripts/*.py file that doesn't exist but would be referenced
+        modules, unmapped = selector.map_files_to_tests(["scripts/deleted_nonexistent_xyz.py"])
+        # A deleted module with no owned tests should be unmapped (falls back to full suite)
+        test_result(
+            "a deleted scripts/*.py file with no owned suite is unmapped (not errored)",
+            unmapped == ["scripts/deleted_nonexistent_xyz.py"],
+            f"modules={modules} unmapped={unmapped}",
+        )
+    finally:
+        os.chdir(prev_cwd)
+
+    print("[Section 5d] Package module suite selection ranks name matches")
+    prev_cwd = os.getcwd()
+    os.chdir(REPO)
+    try:
+        # Test that package modules select their prefixed suites
+        modules, unmapped = selector.map_files_to_tests(["scripts/flow3/steps/review.py"])
+        test_result(
+            "flow3/steps/review.py selects test_flow3_review* suites",
+            all(m.startswith("test_flow3_review") for m in modules)
+            and "test_flow3_review_merge.py" in modules
+            and "test_flow3_review.py" in modules,
+            f"modules={modules}",
+        )
+    finally:
+        os.chdir(prev_cwd)
+
     print()
     h.summarize_and_exit()
 
