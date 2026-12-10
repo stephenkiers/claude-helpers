@@ -16,6 +16,7 @@ skips a bad line) while `collect` uses the strict `FlowDir.events`. Tower keeps 
 read-only liveness probe and tolerant event reader.
 """
 
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -24,6 +25,7 @@ from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
 DRIVER = "python3 -m scripts.flow3"
+_HEAD_RE = re.compile(r"[0-9a-f]{7,64}")  # used with fullmatch: a trailing newline does not pass
 
 
 def is_running(flow: FlowDir) -> bool:
@@ -65,6 +67,19 @@ def last_ts(events: List[Dict[str, Any]], kind: str) -> str:
     return ""
 
 
+def blocked_view(raw: Any) -> Optional[Dict[str, Any]]:
+    """The stop's blocked record with only the known string and list fields kept, or None when absent."""
+    if not isinstance(raw, dict):
+        return None
+    out: Dict[str, Any] = {}
+    for key in ("needs", "what", "said", "log", "log_tail"):
+        if isinstance(raw.get(key), str):
+            out[key] = raw[key]
+    files = raw.get("files")
+    out["files"] = [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
+    return out
+
+
 def build_row(flow: FlowDir, events: List[Dict[str, Any]],
               alive: Callable[[FlowDir, str], bool]) -> Dict[str, Any]:
     """One flow's summary row, built from an events list already read by the caller.
@@ -99,7 +114,9 @@ def item_for(flow: FlowDir, row: Dict[str, Any],
     """The inbox item for a flow waiting on the human, as (kind, dict); None for any other status.
 
     kind is 'questions' (waiting_human), 'merge_gates' (merge_gate) or 'stops' (stopped).
-    Read-only.
+    A merge gate carries the shipped head (None unless it looks like a commit sha). A stop carries
+    its blocked record and the worktree's uncommitted files, read with git.
+    Read-only: never writes under the flow home.
     """
     base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
             "stage": row["stage"]}
@@ -117,17 +134,27 @@ def item_for(flow: FlowDir, row: Dict[str, Any],
         return ("questions", item)
     if row["status"] == "merge_gate":
         item = dict(base)
+        head = flow.data("ship").get("head")
         item.update(since=last_ts(events, "merge_gate") or row["last_activity"],
-                    see="%s gate %d" % (DRIVER, row["issue"]))
+                    created=row["created"],
+                    see="%s gate %d" % (DRIVER, row["issue"]),
+                    head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
         item = dict(base)
         stopped_at = last_ts(events, "stop") or row["last_activity"]
+        wt = stop.get("worktree")
+        if not (isinstance(wt, str) and wt):
+            wt = flow.get("worktree")
+        wt = wt if isinstance(wt, str) and wt else None
         item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
+                    blocked=blocked_view(stop.get("blocked")), worktree=wt,
+                    dirty=record.uncommitted(wt or ""),
                     cls=str(stop.get("cls") or ""),
                     reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
                     resume_command=str(stop.get("resume_command") or ""))
+        item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
         return ("stops", item)
     return None
 

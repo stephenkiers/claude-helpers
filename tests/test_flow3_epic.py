@@ -662,8 +662,8 @@ for n in (1, 2, 3):
     call(["run", str(n), "--repo-root", str(proj_w), "--title", "Wall %d" % n])
 
 
-def _patch_state(issue, **changes):
-    path_w = FlowDir.find(repo_w, issue).path / "state.json"
+def _patch_state(number, **changes):
+    path_w = FlowDir.find(repo_w, number).path / "state.json"
     doc_w = json.loads(path_w.read_text())
     doc_w.update(changes)
     path_w.write_text(json.dumps(doc_w))

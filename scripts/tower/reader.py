@@ -84,8 +84,6 @@ def snapshot(repo: str) -> Dict[str, Any]:
             if row["repo"] and row["repo"] != repo:
                 continue
             item = inbox.item_for(flow, row, events)
-            if item is not None:
-                _add_tower_fields(flow, row, *item)
         except Exception as exc:  # a bad flow must not hide the others
             out["flows"].append(inbox.unreadable_row(flow.name, repo, exc))
             continue
@@ -95,33 +93,6 @@ def snapshot(repo: str) -> Dict[str, Any]:
     for key in ("questions", "merge_gates", "stops"):
         out[key].sort(key=lambda r: str(r.get("since") or ""))
     return out
-
-
-def _blocked_view(raw: Any) -> Optional[Dict[str, Any]]:
-    """The stop's blocked record with only the known string and list fields kept, or None when absent."""
-    if not isinstance(raw, dict):
-        return None
-    out: Dict[str, Any] = {}
-    for key in ("needs", "what", "said", "log", "log_tail"):
-        if isinstance(raw.get(key), str):
-            out[key] = raw[key]
-    files = raw.get("files")
-    out["files"] = [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
-    return out
-
-
-def _add_tower_fields(flow: FlowDir, row: Dict[str, Any], kind: str, item: Dict[str, Any]) -> None:
-    """Add the fields only Tower shows to an inbox.item_for item: merge gate head, stop worktree detail."""
-    if kind == "merge_gates":
-        head = flow.data("ship").get("head")
-        item.update(created=row["created"],
-                    head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
-    elif kind == "stops":
-        stop = record.read_stop(flow) or {}
-        wt = stop.get("worktree") if isinstance(stop.get("worktree"), str) and stop.get("worktree") else None
-        item.update(blocked=_blocked_view(stop.get("blocked")), worktree=wt or worktree_path(row),
-                    dirty=record.uncommitted(wt or worktree_path(row) or ""))
-        item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
 
 
 def worktree_path(flow: Dict[str, Any]) -> Optional[str]:
@@ -141,7 +112,6 @@ def worktree_path(flow: Dict[str, Any]) -> Optional[str]:
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,200}$")
 _LOG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,200}\.log$")
 _JOURNAL_HEAD = re.compile(r"^## (\S+)\s*$")
-_HEAD_RE = re.compile(r"[0-9a-f]{7,64}")  # used with fullmatch: a trailing newline does not pass
 MAX_JOURNAL = 500
 MAX_LOG_BYTES = 256 * 1024
 _MAX_EST_CHECK_SECS = 6 * 3600.0
@@ -394,7 +364,7 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     stop = record.read_stop(fd) if row["status"] == "stopped" else None
     if isinstance(stop, dict):
         stop = dict(stop)
-        stop["blocked"] = _blocked_view(stop.get("blocked"))
+        stop["blocked"] = inbox.blocked_view(stop.get("blocked"))
         stop["dirty"] = record.uncommitted(str(stop.get("worktree") or doc.get("worktree") or ""))
         stop["dirty_protected"] = record.protected_dirty(fd, stop["dirty"])
     out["stop"] = stop if isinstance(stop, dict) else None

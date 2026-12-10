@@ -133,9 +133,11 @@ EXPECTED_QUESTIONS = [
     item("2-open-batch", 2, "plan", ts(4), cards=[card("q-open", "open")],
          markdown=questions.render_md(open_batch), note=""),
 ]
-EXPECTED_GATES = [item("5-merge-gate", 5, "merge", ts(4), see="python3 -m scripts.flow3 gate 5")]
+EXPECTED_GATES = [item("5-merge-gate", 5, "merge", ts(4), see="python3 -m scripts.flow3 gate 5",
+                       created=CREATED, head=None)]
 EXPECTED_STOPS = [item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
-                       evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6")]
+                       evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
+                       stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[])]
 
 h = Harness("Flow v3 and Tower parity")
 
