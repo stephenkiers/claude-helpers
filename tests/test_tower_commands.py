@@ -25,7 +25,7 @@ Payload requirements (extra keys are allowed; a missing required key raises Valu
   answer_option    issue, card, option
   merge            issue, action in {merge, send_back, stop}; notes optional
   resume           issue
-  add              issue, title; priority (default normal), depends_on, epic optional
+  add              issue, title; priority (default normal), requires, epic optional
   set_priority     issue, priority in {urgent, high, normal, low}
   pause            paused
   retire_precedent decision_key, retired
@@ -58,7 +58,7 @@ VALID = {
     "answer_option": {"issue": 1, "card": "c1", "option": "a"},
     "merge": {"issue": 1, "action": "merge", "notes": ""},
     "resume": {"issue": 1},
-    "add": {"issue": 2, "title": "T", "priority": "normal", "depends_on": [1], "epic": "e"},
+    "add": {"issue": 2, "title": "T", "priority": "normal", "requires": [1], "epic": "e"},
     "set_priority": {"issue": 1, "priority": "high"},
     "pause": {"paused": True},
     "retire_precedent": {"decision_key": "k1", "retired": True},

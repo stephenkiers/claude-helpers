@@ -190,8 +190,8 @@ def _bounded(text: str) -> str:
 
 def _refuse(flow: FlowDir, message: str, stage: str = REFUSED_STAGE) -> NoReturn:
     """Refuse a resume. Journal the message, record it as an event with `stage` and on the stop's tried list
-    (a newer refusal replaces the older one there), then raise. `stage` is resume_commit only for a commit
-    that failed."""
+    (a newer refusal replaces the older one there), then raise. `stage` defaults to resume_refused; pass
+    resume_commit only for a commit that failed."""
     record.journal(flow, message)
     flow.event("error", stage=stage, reason=message)
     record.note_stop_tried(flow, message)
@@ -235,28 +235,23 @@ def _released_files(fix_progress: Mapping[str, Any]) -> List[str]:
 
 
 def _pr_merged(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
-    """True only when the provider says the flow's PR is merged. Unknown (no PR, provider error) is False."""
+    """True only when the provider says the flow's PR is merged. Raises FlowStop when the state is unknown."""
     pr = int(flow.get("pr") or (flow.data("ship") or {}).get("pr") or 0)
     if not pr:
         return False
     try:
-        return build_ctx(flow).provider.pr_state(pr) == "merged"
-    except Exception:
+        state = build_ctx(flow).provider.pr_state(pr)
+    except Exception as exc:
+        record.journal(flow, f"Could not read PR #{pr} state: {exc}")
+        raise FlowStop("merge", f"could not determine whether PR #{pr} is merged: {exc}",
+                       tried=["tried to ask the provider for the PR state"])
+    if state == "merged":
+        return True
+    if state == "open" or state == "closed":
         return False
-
-
-def _merge_reference(flow: FlowDir) -> str:
-    """The commit the merge gate last judged: merge.head when the merge stage recorded it after this ship, else
-    the ship head. Empty when nothing was shipped."""
-    ship = flow.data("ship") or {}
-    shipped = str(ship.get("head") or "")
-    if not shipped:
-        return ""
-    merge = flow.data("merge") or {}
-    # merge.head counts only when the merge stage recorded it after this ship, so a re-ship never compares
-    # against a head from an earlier round.
-    recorded = str(merge.get("head") or "")
-    return recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
+    record.journal(flow, f"PR #{pr} has unknown state: {state}")
+    raise FlowStop("merge", f"PR #{pr} has unknown state: {state}",
+                   tried=["tried to ask the provider for the PR state"])
 
 
 def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
@@ -266,7 +261,7 @@ def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> boo
     here; a merged PR with a moved HEAD is refused instead (see _merged_hand_commit_refusal)."""
     if flow.flow_state().stage not in MERGE_STAGES:
         return False
-    reference = _merge_reference(flow)
+    reference = record.merge_reference(flow)
     if not reference:
         return False
     try:
@@ -275,7 +270,11 @@ def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> boo
         return False
     if not head or head == reference:
         return False
-    return not _pr_merged(flow, build_ctx)
+    try:
+        return not _pr_merged(flow, build_ctx)
+    except FlowStop as stop:
+        # The state was readable when the refusal check ran and is not now.
+        _refuse(flow, "resume refused: %s. Resume again once the PR state can be read." % stop.reason)
 
 
 def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> Optional[str]:
@@ -283,7 +282,7 @@ def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], An
     worktree and delete the branch, so those commits would be lost. Refuse, and name them."""
     if flow.flow_state().stage not in MERGE_STAGES:
         return None
-    reference = _merge_reference(flow)
+    reference = record.merge_reference(flow)
     wt = str(flow.get("worktree") or "")
     if not reference or not wt:
         return None
@@ -291,8 +290,15 @@ def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], An
         head = gitops.head_sha(Path(wt))
     except (GitError, OSError):
         return None
-    if not head or head == reference or not _pr_merged(flow, build_ctx):
+    if not head or head == reference:
         return None
+    try:
+        if not _pr_merged(flow, build_ctx):
+            return None
+    except FlowStop as stop:
+        # Unknown state with commits the merge gate never judged: refuse rather than ship or discard them.
+        return ("resume refused: %s. The worktree has commits made since ship; resume again once the PR state "
+                "can be read." % stop.reason)
     try:
         log = gitops.git(["log", "--oneline", "%s..HEAD" % reference], Path(wt)).strip()
     except (GitError, OSError):
@@ -389,9 +395,10 @@ def _merge_run_start(flow: FlowDir) -> Tuple[str, str]:
     stage does not compare HEAD with the reference. Never raises: an empty pair records nothing at the end of the
     run."""
     try:
-        reference = _merge_reference(flow)
+        reference = record.merge_reference(flow)
         start = _head_or_empty(flow)
-        flow.set_data("merge_run", {"reference": reference})
+        # merge_run.reference was never read; merge_run is overwritten at stage end (see _note_merge_head).
+        flow.set_data("merge_run", {})
         return start, reference
     except Exception as exc:
         print("flow3: could not note the merge start (the merge head will not be recorded): %s" % exc,
@@ -498,6 +505,14 @@ class FlowBusy(Exception):
 def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
               build_ctx: Callable[[FlowDir], Any]) -> Action:
     pending_release: Optional[Tuple[str, ...]] = None
+    if event.kind == "merge_decision" and event.decision == "merge":
+        # Written under the run lock, so only the driver that will merge sets the approved head: a second
+        # decision is refused as busy before it gets here. The status is read again under the lock, and checked
+        # here because driver.step accepts any event on a done flow.
+        status = flow.flow_state().status
+        if status != "merge_gate":
+            raise ValueError("%s is %s, not at the merge gate" % (flow.name, status))
+        flow.set_data("merge_expect", {"head": event.expect_head} if event.expect_head else {})
     if event.kind == "resume":
         # Decided under the run lock and before anything is cleared. A refusal records its message on the stop
         # (see _refuse) and nothing else: no stage runs and no release or stop state is cleared.

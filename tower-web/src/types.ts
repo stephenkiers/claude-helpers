@@ -9,9 +9,11 @@ export type CommandKind =
   | "commit_resume"
   | "commit_release_resume"
   | "add"
+  | "close_epic"
   | "set_priority"
   | "pause"
-  | "retire_precedent";
+  | "retire_precedent"
+  | "make_rule";
 
 export type Priority = "urgent" | "high" | "normal" | "low";
 export type NeedsKind = "question" | "merge_gate" | "stop";
@@ -220,12 +222,20 @@ export interface CommandPayloads {
     issue: number;
     title: string;
     priority?: Priority;
-    depends_on?: number[];
+    /** Issues that must be merged or closed before this one launches. */
+    requires?: number[];
+    /** Related issues: a hint only, never affects launch order. */
+    related?: number[];
     epic?: string | null;
+    requires_source?: Record<string, RequireSource>;
+    kind?: "epic" | null;
   };
+  close_epic: { issue: number };
   set_priority: { issue: number; priority: Priority };
   pause: { paused: boolean };
   retire_precedent: { decision_key: string; retired: boolean };
+  /** A stated rule for epic `epic`'s ledger; `issue` must be in that epic's group. */
+  make_rule: { issue: number; epic: number; text: string };
 }
 
 export type MergeAction = "merge" | "send_back" | "stop";
@@ -279,14 +289,72 @@ export interface Snapshot {
   timings?: Timings;
 }
 
+/** A linked ticket as the server describes it (#785). */
+export interface TicketLink {
+  issue: number;
+  title?: string | null;
+  /** The flow's stage when it has a flow, else the registry state, else null. */
+  stage?: string | null;
+  has_flow?: boolean;
+  /** The flow's directory name, for the flow page link. */
+  flow?: string | null;
+}
+
+/** One requirement of a ticket row. `why`: merged, closed, stopped, open or unknown. */
+export interface RequirementLink extends TicketLink {
+  met: boolean;
+  why: "merged" | "closed" | "stopped" | "open" | "unknown";
+  /** Whether Tower holds a ticket for it. */
+  queued?: boolean;
+  /** Where an imported link came from; null when it was typed. */
+  source?: RequireSource | null;
+  /** Set for an unmet, unqueued requirement: "requires #N, not queued". */
+  label?: string | null;
+}
+
+/** Source of a requirement link. */
+export type RequireSource = "github-link" | "body";
+
+/** POST /api/add-plan: what adding an issue would bring along (scripts/tower/addplan.py `build`). */
+export interface AddPlan {
+  issue: number;
+  title: string;
+  links: {
+    from: number;
+    issue: number;
+    source: "given" | RequireSource | "sub-issue" | "task-list";
+    state: "open" | "closed" | "unknown";
+    queued: boolean;
+    /** The stage of the linked ticket's flow, when one is not done. */
+    flow?: string;
+  }[];
+  offers: { issue: number; title: string; flow?: string }[];
+  /** Add payloads when accepted, requirements first. */
+  accept: CommandPayloads["add"][];
+  /** The ticket alone. */
+  decline: CommandPayloads["add"][];
+  warnings?: string[];
+  /** True when requirements may be missing (failed lookup); plan is marked incomplete. */
+  incomplete?: boolean;
+}
+
 export interface TicketRow {
   issue: number;
   title: string;
   priority: Priority;
-  depends_on: number[];
+  /** Each requirement and whether it is met (its flow is done or its issue is closed). */
+  requires: RequirementLink[];
+  /** Issues whose rows require this one; computed on read, never stored. */
+  required_by: number[];
+  related: number[];
+  required_by_links?: TicketLink[];
+  related_links?: TicketLink[];
+  /** The epics requiring this ticket ("#N title, ..."), or null. */
   epic: string | null;
+  /** "epic" for a ticket that requires others and never runs a flow. */
+  kind?: "epic" | null;
   added: string;
-  /** "queued", "launched", "launch_failed", ... */
+  /** "queued", "launched", "launch_failed", "ready_to_close", ... */
   state: string;
   attempts?: number;
   last_error?: string;
@@ -496,6 +564,14 @@ export interface FlowDetail {
   alive: boolean;
   priority: Priority;
   epic: string | null;
+  /** The epic ticket whose group this ticket shares answers with (the lowest-numbered live epic), or null. */
+  epic_group?: number | null;
+  /** From the flow's ticket row; empty when the flow has none. */
+  requires?: RequirementLink[];
+  required_by?: number[];
+  related?: number[];
+  required_by_links?: TicketLink[];
+  related_links?: TicketLink[];
   worktree: string | null;
   branch: string | null;
   base: string | null;
@@ -533,7 +609,10 @@ export interface FlowDetail {
     stage: string | null;
     question: string;
     answer: string;
+    /** "epic:<ruling id>" for an answer reused from another ticket of the epic. */
     source: string | null;
+    /** The card's option ids, for the `overrule` command. */
+    options?: string[];
   }[];
 }
 

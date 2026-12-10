@@ -1,6 +1,6 @@
 """
-The Flow v3 command line. Every command here is a thin wrapper: the work is in engine, driver, inbox,
-fleet and the stage modules. Usage is in docs/v3/USING.md.
+The Flow v3 command line. Every command here is a thin wrapper: the work is in engine, driver, inbox
+and the stage modules. Usage is in docs/v3/USING.md.
 
 Exit codes: 0 fine, 1 a refused or bad command (one stderr line), 2 the flow stopped (stop screen shown).
 
@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
-from scripts.flow3 import driver as driver_mod, engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
+from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions, tickets, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
@@ -36,8 +36,6 @@ from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 from scripts.flow3.types import Event
 
 BuildCtx = Callable[[FlowDir], Any]
-# A supervisor started by a human resume or merge stays at least this long, so the ticket has taken its run lock.
-KICK_LINGER_SECS = 30.0
 # merged-elsewhere: exit code for a flow left in place, and how hard to try for the run lock.
 MERGED_ELSEWHERE_LEFT = 3
 LOCK_TRIES = 3
@@ -253,43 +251,29 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("query")
     _common(p)
 
-    fl = sub.add_parser("fleet", help="run several tickets at once")
-    fsub = fl.add_subparsers(dest="fcommand", parser_class=_Parser)
-    p = fsub.add_parser("start", help="start a fleet, e.g. `fleet start 12,13>14 --max 2`")
-    p.add_argument("spec")
-    p.add_argument("--max", type=int, default=3)
-    p.add_argument("--rule", dest="rules", action="append", default=[], metavar="TEXT",
-                   help="a decision that holds for every ticket in the fleet (repeatable)")
-    _common(p)
-    p = fsub.add_parser("status", help="each ticket's fleet state")
-    p.add_argument("fleet_id", nargs="?")
-    _common(p, root=False)
-    p = fsub.add_parser("board", help="everything a fleet needs from you, grouped by theme")
-    p.add_argument("fleet_id", nargs="?", help="default: the newest fleet with unfinished tickets")
-    p.add_argument("--wait", action="store_true", help="block until the board has something new")
-    p.add_argument("--timeout", type=float, default=epic.WAIT_TIMEOUT_SECS, help="seconds to wait (default 1800)")
-    p.add_argument("--json", action="store_true")
-    p.add_argument("--repo-root", default=None, help="a checkout of the repo whose fleet to show")
-    _common(p, root=False)
-    p = fsub.add_parser("rule", help="state a decision that holds for every ticket in the fleet")
-    p.add_argument("fleet_id")
-    p.add_argument("text", nargs="*", help="the rule (default: read stdin)")
-    p = fsub.add_parser("rulings", help="the answers and rules in force for a fleet")
-    p.add_argument("fleet_id", nargs="?")
-    _common(p, root=False)
-    p = fsub.add_parser("supervise", help="(re)start a fleet's supervisor in this process")
-    p.add_argument("fleet_id")
-    p.add_argument("--kick", action="store_true", help=argparse.SUPPRESS)  # started by a human resume or merge
-
     p = sub.add_parser("drive", help=argparse.SUPPRESS)  # internal: what detached children run
     p.add_argument("repo")
     p.add_argument("issue", type=int)
     p.add_argument("event", choices=("resume", "answered", "merge_decision"))
     p.add_argument("--decision", default="")
     p.add_argument("--notes", default="")
+    p.add_argument("--expect-head", default="")  # merge_decision: the head the human approved ("" for none)
     p.add_argument("--release", action="store_true")
     p.add_argument("--path", dest="paths", action="append", default=[])
     p.add_argument("--commit", action="store_true")
+    p.add_argument("--detach", action="store_true", help=argparse.SUPPRESS)  # Tower: start the driver detached
+
+    ep = sub.add_parser("epic", help="answers reused across one epic ticket's group (what Tower runs)")
+    esub = ep.add_subparsers(dest="ecommand", parser_class=_Parser)
+    p = esub.add_parser("sweep", help="check the group's open cards against the epic's rulings, once")
+    p.add_argument("repo")
+    p.add_argument("epic", type=int, help="the epic ticket's issue number")
+    p.add_argument("--detach", action="store_true", help="run the pass in the background")
+    p.add_argument("--answer-only", action="store_true", help=argparse.SUPPRESS)  # Tower: it resumes the tickets
+    p = esub.add_parser("rule", help="state a decision that holds for every ticket of the epic")
+    p.add_argument("repo")
+    p.add_argument("epic", type=int, help="the epic ticket's issue number")
+    p.add_argument("text", nargs="*", help="the rule (default: read stdin)")
     return parser
 
 
@@ -347,8 +331,8 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
 
 
 def _detach(flow: FlowDir, args: List[str]) -> int:
-    pid = fleet_mod.launch_detached(["drive", str(flow.get("repo")), str(flow.get("issue"))] + args,
-                                    flow.path / "driver.log")
+    pid = detach.launch_detached(["drive", str(flow.get("repo")), str(flow.get("issue"))] + args,
+                                 flow.path / "driver.log")
     watch.mark_launched(flow, pid)  # lets wait see a driver that is starting but has not taken the run lock yet
     print("%s: running in the background (pid %d). Log: %s. `%s status` shows progress. Watch it: `%s wait %s --repo %s`."
           % (flow.name, pid, flow.path / "driver.log", DRIVER, DRIVER, flow.get("issue"), flow.get("repo")))
@@ -361,7 +345,8 @@ def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engin
         if detach:
             extra = [event.kind]
             if event.kind == "merge_decision":
-                extra += ["--decision", event.decision, "--notes", event.notes]
+                extra += ["--decision", event.decision, "--notes", event.notes,
+                          "--expect-head", event.expect_head]
             if event.kind == "resume" and event.release:
                 extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
             if event.kind == "resume" and event.commit:
@@ -376,8 +361,8 @@ _LIST_KEYS = ("protected_paths", "merge.pre_merge", "merge.post_merge")
 _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
-             "merge.command", "check.tests", "questions.trust", "questions.epic_answers")
-_BOOL_KEYS = ("questions.confirm_plan",)
+             "merge.command", "check.tests", "questions.trust", "questions.epic_answers", "questions.consensus")
+_BOOL_KEYS = ("questions.confirm_plan", "questions.panel_stances", "comments.trust_org_members")
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:
@@ -442,8 +427,26 @@ def cmd_init(args: Any) -> int:
             print("NOTE: %s sets %s, which an in-repo flow.yaml cannot widen; they are ignored. To use them, copy "
                   "it to %s, then delete every key you do not want to grant: everything in the outside file takes "
                   "effect, including the ignored keys listed here and the command keys. `init` writes a fresh file "
-                  "from detection that cannot set questions.consensus or comments.trust_org_members."
+                  "from detection (including with --force), so copying keeps your edits and `init` does not."
                   % (target, ", ".join(key for key, _ in ignored), repoconfig.external_config_file(root)))
+    if (values.get("questions") or {}).get("consensus") == "apply":
+        if in_repo and repoconfig.config_file(root) != target:
+            # An outside file exists and wins whole: the in-repo file just written is never read.
+            in_force = repoconfig.config_file(root)
+            try:
+                value = repoconfig.load(root).questions_consensus
+            except (ConfigError, UnicodeError) as exc:
+                print("NOTE: questions.consensus is apply in %s, but %s is in force and decides, and it does not "
+                      "load: %s. Fix that file, then run `%s doctor`." % (target, in_force, exc, DRIVER))
+            else:
+                print("NOTE: questions.consensus is apply in %s, but %s is in force and decides; its "
+                      "questions.consensus is %s." % (target, in_force, value))
+        elif in_repo:
+            print("NOTE: questions.consensus is apply, but it is ignored in an in-repo file; the effective value is "
+                  "show. To turn it on, put it in %s." % repoconfig.external_config_file(root))
+        else:
+            print("NOTE: questions.consensus is apply: plan questions may be answered by a unanimous panel that includes "
+                  "Carl, listed at the merge gate with an overrule command.")
     print("Detected: %s" % detected)
     if missing:
         print("NOTE: no check command was found or given, so `check.full` is a comment. Set it "
@@ -785,7 +788,6 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     flow = _find(args, int(raw))
     event = Event("resume", release=release, release_paths=paths,
                   commit=bool(getattr(args, "commit", False)))
-    # The refusal check runs before the kick: a refused resume must not wake the fleet.
     refusal, notice = engine.resume_refusal(flow, event, build_ctx)
     if refusal is not None:
         print(refusal, file=sys.stderr)
@@ -799,7 +801,6 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     # print it only to driver.log, so print it here, for the caller, before launching.
     if notice is not None and args.detach:
         print(notice, file=sys.stderr)
-    _kick(flow, force=True)  # before an in-process run: its fleet should watch for what this unblocks
     return _drive(flow, event, args.detach, stages, build_ctx)
 
 
@@ -851,7 +852,6 @@ def cmd_answer(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     text = _read_stdin("your answer")
     message, send = _apply(flow, text, build_ctx)
     print(message)
-    _kick(flow)
     return _drive(flow, Event("answered"), not args.wait, stages, build_ctx) if send else 0
 
 
@@ -903,7 +903,6 @@ def cmd_reply(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
             continue
         message, send = _apply(flow, body, build_ctx)
         print(message)
-        _kick(flow)
         if send:
             worst = max(worst, _drive(flow, Event("answered"), not args.wait, stages, build_ctx))
     return worst
@@ -928,6 +927,15 @@ def cmd_gate(args: Any, build_ctx: BuildCtx) -> int:
     return 0
 
 
+def _refuse_if_busy(flow: FlowDir) -> None:
+    """Refuse a merge call now, in this process, when a driver holds the flow."""
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            pass
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+
+
 def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = _find(args, args.issue)
     status = flow.flow_state().status
@@ -937,8 +945,9 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.expect_head is not None and not (args.do_merge and re.fullmatch(r"[0-9a-f]{7,64}", expect)):
         raise CliError("--expect-head goes with --merge and needs a hex commit sha")
     if args.do_merge:
-        flow.set_data("merge_expect", {"head": expect} if expect else {})
-        event = Event("merge_decision", decision="merge")
+        # The head is carried on the event and written by the driver under its run lock (see engine._run_flow).
+        _refuse_if_busy(flow)
+        event = Event("merge_decision", decision="merge", expect_head=expect)
     elif args.send_back is not None:
         notes = args.send_back.strip()
         if not notes:
@@ -948,7 +957,6 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         event = Event("merge_decision", decision="send_back", notes=notes)
     else:
         event = Event("merge_decision", decision="stop", notes=(args.stop or ""))
-    _kick(flow, force=True)
     return _drive(flow, event, not args.wait, stages, build_ctx)
 
 
@@ -1161,11 +1169,6 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
             print("no flow for #%d in %s; nothing to do" % (args.issue, repo))
         return 0
 
-    try:
-        _kick(flow)
-    except Exception as exc:
-        print("flow3: warning: could not kick the fleet supervisor: %s" % exc, file=sys.stderr)
-
     print("%s: PR #%d was merged outside flow3; the flow is now done (was %s at %s). It stays in status as done; "
           "there is no undo command." % (flow.name, pr, prev_status, prev_stage))
     if post:
@@ -1195,7 +1198,7 @@ def _free_path(path: Path) -> Path:
 def _overruled_answer(flow: FlowDir, question_id: str) -> Tuple[bool, Optional[str]]:
     """
     The answer an overrule replaces is the ticket's current decision for that question. Returns whether
-    the human gave it (only then is there a fleet ruling of the ticket's own to replace), and the batch
+    the human gave it (only then is there an epic ruling of the ticket's own to replace), and the batch
     it was given in (`stage:created`; None for a decision recorded before batches were kept, which matches
     any batch). Question ids repeat across batches, so without the batch an overrule of a later answer
     could replace an earlier batch's ruling.
@@ -1215,7 +1218,7 @@ def _warn_superseded_reuse(flow: FlowDir, rid: str) -> None:
     `overrule` command for each. Nothing in those tickets is changed.
     """
     repo = str(flow.get("repo"))
-    doc = epic.fleet_of(repo, int(flow.get("issue") or 0))
+    doc = epic.group_of(repo, int(flow.get("issue") or 0))
     row = next((r for r in epic.read_rulings(repo, str(doc["id"])) if r.get("id") == rid), None) if doc else None
     old_id = str(row.get("supersedes") or "") if row else ""
     if doc is None or not old_id:
@@ -1237,7 +1240,7 @@ def cmd_overrule(args: Any) -> int:
     if human:
         rid = epic.note_overrule(flow, args.question, args.option, args.reason.strip(), batch_id)
     if rid:
-        print("%s: your fleet ruling for this question is now %s; later questions are checked against it."
+        print("%s: your epic ruling for this question is now %s; later questions are checked against it."
               % (flow.name, rid))
         _warn_superseded_reuse(flow, rid)
     voice.say(flow, "Overruled question %s: the answer is now %s. Reason: %s"
@@ -1247,88 +1250,38 @@ def cmd_overrule(args: Any) -> int:
     return 0
 
 
-def _kick(flow: FlowDir, force: bool = False) -> None:
-    """After the human acts on a ticket, make sure its fleet's supervisor is running."""
-    epic.kick(str(flow.get("repo") or ""), int(flow.get("issue") or 0), force=force)
-
-
-def _fleet_doc(args: Any) -> Dict[str, Any]:
-    if getattr(args, "fleet_id", None):
-        return fleet_mod.load_fleet(args.fleet_id)
-    repo = getattr(args, "repo", None)
-    if not repo and getattr(args, "repo_root", None):
-        repo = repoconfig.repo_name(Path(args.repo_root).resolve())
-    doc = epic.default_fleet(repo)
+def cmd_epic(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
+    """`epic sweep` and `epic rule` for the group one epic ticket defines (epic_rulings.group_doc)."""
+    if args.ecommand not in ("sweep", "rule"):
+        raise CliError("epic needs a subcommand: sweep or rule")
+    doc = epic.group_doc(args.repo, args.epic)
     if doc is None:
-        raise CliError("no fleets%s" % (" in %s" % repo if repo else ""))
-    return doc
-
-
-def cmd_board(args: Any) -> int:
-    doc = _fleet_doc(args)
-    if args.wait:
-        what, data = epic.wait(str(doc["id"]), timeout=args.timeout)
-    else:
-        epic.ensure_supervisor(doc)
-        data = epic.board(doc)
-        what = ""
-    if args.json:
-        out = dict(data)
-        out["verdict"] = what
-        print(json.dumps(out, indent=2, sort_keys=True))
-    else:
-        if args.wait:
-            print("BOARD %s" % what)
-        print(epic.render(data).rstrip("\n"))
-    epic.mark_shown(doc, data["keys"])
-    return 0
-
-
-def cmd_fleet(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
-    try:
-        if args.fcommand == "start":
-            root = _root(args)
-            if not repoconfig.doctor_passed(root):
-                raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first"
-                               % DRIVER)
-            _warn_ignored_config(root)
-            tickets = fleet_mod.parse_specs(args.spec)
-            fid = fleet_mod.start(_repo_of(args), root, tickets, args.max, rules=list(args.rules))
-            print("Fleet %s started: %d ticket(s), at most %d running at once%s.\nWatch: `%s fleet board %s --wait` "
-                  "prints everything that needs you each time something new arrives. An answer you give is reused "
-                  "for the same question in the fleet's other tickets; nothing is merged for you."
-                  % (fid, len(tickets), args.max, ", %d rule(s) recorded" % len(args.rules) if args.rules else "",
-                     DRIVER, fid))
-            return 0
-        if args.fcommand == "board":
-            return cmd_board(args)
-        if args.fcommand == "rule":
-            doc = fleet_mod.load_fleet(args.fleet_id)
-            text = " ".join(args.text).strip() or _read_stdin("the rule")
+        raise CliError("#%d is not a live epic ticket in %s" % (args.epic, args.repo))
+    if args.ecommand == "rule":
+        text = " ".join(args.text).strip() or _read_stdin("the rule")
+        try:
             rid = epic.state_rule(doc, text)
-            epic.ensure_supervisor(doc)
-            print("Fleet %s: rule %s recorded. Open questions in the fleet are checked against it." % (doc["id"], rid))
-            return 0
-        if args.fcommand == "rulings":
-            doc = _fleet_doc(args)
-            rows = epic.active_rulings(epic.read_rulings(str(doc["repo"]), str(doc["id"])))
-            print("Fleet %s: %d ruling(s) in force." % (doc["id"], len(rows)))
-            for row in rows:
-                print("  %s" % epic.ruling_line(row))
-            return 0
-        if args.fcommand == "status":
-            docs = [fleet_mod.load_fleet(args.fleet_id)] if args.fleet_id else fleet_mod.list_fleets(args.repo)
-            if not docs:
-                print("No fleets.")
-            for doc in docs:
-                print(fleet_mod.status_text(doc), end="")
-            return 0
-        if args.fcommand == "supervise":
-            return fleet_mod.supervise(args.fleet_id, build_ctx=build_ctx,
-                                       linger=KICK_LINGER_SECS if args.kick else 0.0)
-    except fleet_mod.FleetError as exc:
-        raise CliError(str(exc))
-    raise CliError("fleet needs a subcommand: start, status, board, rule, rulings or supervise")
+        except epic.RuleError as exc:
+            raise CliError(str(exc))
+        print("Epic #%d: rule %s recorded. Open questions in its tickets are checked against it." % (args.epic, rid))
+        return 0
+    where = epic.epic_dir(args.repo, str(doc["id"]))
+    if args.detach:
+        argv = ["epic", "sweep", args.repo, str(args.epic)] + (["--answer-only"] if args.answer_only else [])
+        pid = detach.launch_detached(argv, where / "sweep.log")
+        print("Epic #%d: sweep running in the background (pid %d). Log: %s" % (args.epic, pid, where / "sweep.log"))
+        return 0
+    try:
+        with nonblocking_flock(where / "sweep.lock"):
+            lines = epic.sweep(doc, build_ctx, lambda a, p: detach.launch_detached(a, p),
+                               max_calls=epic.SWEEP_CALLS_PER_PASS, answer_only=args.answer_only)
+    except LockHeld:
+        print("Epic #%d: a sweep is already running." % args.epic)
+        return 0
+    for line in lines:
+        print(line)
+    print("Epic #%d: sweep done (%d change(s))." % (args.epic, len(lines)))
+    return 0
 
 
 def cmd_wait(args: Any) -> int:
@@ -1350,8 +1303,15 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     flow = FlowDir.find(args.repo, args.issue)
     if flow is None:
         raise CliError("no flow for issue %d in %s" % (args.issue, args.repo))
+    if args.detach:
+        extra = [args.event, "--decision", args.decision, "--notes", args.notes]
+        extra += ["--release"] if args.release else []
+        extra += ["--commit"] if args.commit else []
+        for path in args.paths:
+            extra += ["--path", path]
+        return _detach(flow, extra)
     if args.event == "merge_decision":
-        event = Event("merge_decision", decision=args.decision, notes=args.notes)
+        event = Event("merge_decision", decision=args.decision, notes=args.notes, expect_head=args.expect_head)
     elif args.event == "resume":
         event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:
@@ -1412,10 +1372,10 @@ def main(argv: Optional[List[str]] = None,
         if cmd == "why":
             print(record.why(_find(args, args.issue), args.query))
             return 0
-        if cmd == "fleet":
-            return cmd_fleet(args, ctx_fn)
         if cmd == "drive":
             return cmd_drive(args, stage_map, ctx_fn)
+        if cmd == "epic":
+            return cmd_epic(args, ctx_fn)
         raise CliError("unknown command %r" % cmd)
     except SystemExit as exc:  # --help
         return int(exc.code or 0) if isinstance(exc.code, int) else 0
