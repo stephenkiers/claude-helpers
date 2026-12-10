@@ -210,10 +210,74 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
         protected = protected_paths(ctx, role="fixer")
         prompt = fixer_prompt(ctx, task, allowed_list, protected)
         spec = worker_spec(ctx, "fixer", prompt, "fix-r%d" % rnd, model=model)
+        pre = gitops.head_sha(ctx.worktree)
         heal.write_call(ctx, spec, allowed_list, protected,
                         "flow3 #%d: fix the %s check (round %d)" % (ctx.issue, run.mode, rnd))
+        judge_fixer_test_edits(ctx, pre, run.mode, rnd)
 
     return fix
+
+
+# A path that looks like a test: a file under a test directory, or a test file by its name.
+_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.(test|spec)\.[^/]+$"
+                        r"|Tests?\.[^/.]+$")
+FIXER_TEST_EDITS = "fixer_test_edits"
+
+
+def _existed_before(ctx: Ctx, path: str) -> bool:
+    """True when `path` is in the flow's base commit or on the base branch: a test the flow did not write."""
+    refs = [str(ctx.flow.data("worktree").get("base_sha") or ""), "origin/%s" % (ctx.flow.get("base") or "")]
+    return any(ref and not ref.endswith("/")
+               and gitops.git(["rev-parse", "-q", "--verify", "%s:%s" % (ref, path)], ctx.worktree, check=False)
+               for ref in refs)
+
+
+def judge_fixer_test_edits(ctx: Ctx, pre: str, mode: str, rnd: int) -> None:
+    """
+    A check fixer may not quietly weaken a test that already existed to turn a red check green (#928). The
+    existing tests its commit changed go to the edit judge. An edit that keeps or tightens the test is kept and
+    recorded (`data.fixer_test_edits`, shown at the merge gate). Any other edit is reverted and the flow stops,
+    naming what the test would no longer prove.
+    """
+    wt = ctx.worktree
+    post = gitops.head_sha(wt)
+    if post == pre:
+        return
+    spec = {str(x) for x in ctx.flow.get("protected") or []}
+    changed = [f for f in gitops.git(["diff", "--name-only", pre, post], wt).splitlines()
+               if f and f not in spec and _TEST_PATH.search(f) and _existed_before(ctx, f)]
+    if not changed:
+        return
+    diff = cap(gitops.git(["diff", pre, post, "--"] + changed, wt))
+    why = list_text(["%s: edited by a check fixer while fixing a red %s check (round %d); the plan did not ask for it"
+                     % (f, mode, rnd) for f in changed])
+    call = CallSpec(role="edit_judge", prompt=prompts.render("edit_judge", edits=why, diff=diff),
+                    schema=schemas.EDIT_JUDGE, cwd=wt, tools=(), label="fixer-edit-judge-r%d" % rnd)
+    result = heal.call(ctx, call)
+    if not result.ok or not isinstance(result.output, dict):
+        raise FlowStop("runner", "the test-edit judge returned no usable result",
+                       evidence=(result.result_text or result.subtype or "")[:300] or None)
+    verdicts = {str(e.get("file")): e for e in result.output.get("edits") or [] if isinstance(e, dict)}
+    kept = ctx.flow.data(FIXER_TEST_EDITS).get("edits") or []
+    weak: List[str] = []
+    for f in changed:
+        v = verdicts.get(f) or {}
+        if v.get("verdict") == "keeps_or_tightens":
+            kept.append({"file": f, "verdict": "keeps_or_tightens", "reason": str(v.get("reason") or ""),
+                         "applied": True, "by": "check fixer round %d" % rnd})
+            continue
+        lost = str(v.get("no_longer_proven") or v.get("reason") or "the edit judge did not classify this edit")
+        weak.append("%s (%s)" % (f, lost.strip()))
+        if gitops.git(["ls-tree", pre, "--", f], wt):
+            gitops.git(["checkout", pre, "--", f], wt)
+        else:
+            gitops.git(["rm", "-q", "-f", "--", f], wt, check=False)
+    ctx.flow.set_data(FIXER_TEST_EDITS, {"edits": kept})
+    if weak:
+        heal.commit(ctx, "flow3 #%d: revert check-fixer edits that may weaken existing tests" % ctx.issue)
+        raise FlowStop("protected", "a check fixer edited existing tests in a way that may weaken them, to turn a red "
+                       "check green; the edits were reverted: %s" % "; ".join(weak),
+                       evidence="Fix the red check by hand, or approve the test change, then resume.")
 
 
 def fixer_prompt(ctx: Ctx, task: str, allowed: Sequence[str], protected: Sequence[str]) -> str:

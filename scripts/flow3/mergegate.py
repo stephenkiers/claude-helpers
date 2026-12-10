@@ -174,7 +174,8 @@ def _measurements(ctx: Ctx) -> List[str]:
 
 
 def _test_edits(ctx: Ctx) -> List[str]:
-    edits = ctx.flow.data("implement").get("test_edits") or []
+    edits = list(ctx.flow.data("implement").get("test_edits") or [])
+    edits += ctx.flow.data("fixer_test_edits").get("edits") or []  # a check fixer's judged edits (#928)
     return ["  - %s (%s): %s" % (e.get("file"), e.get("verdict"), e.get("reason"))
             for e in edits if isinstance(e, dict) and e.get("applied")]
 

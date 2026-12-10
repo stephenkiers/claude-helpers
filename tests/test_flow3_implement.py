@@ -571,6 +571,31 @@ card = card_of(b) if res.kind == "needs_human" else {}
 h.test_result("an edit the judge did not classify counts as weakens: reverted and asked",
               res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and card.get("kind") == "risk", str(res))
 
+# #928: a check fixer that edits a test which existed before the flow goes to the edit judge.
+def fixer_box(name: str, verdict: Dict[str, Any]) -> Box:
+    plan = mkplan(two=False)
+    plan["units"][0]["files"] = ["src/a.py", "tests/test_old.py"]
+    bx = mkbox(name, plan, files={"tests/test_old.py": OLD})
+    bx.flow.set_data("spec_tests", {"files": [], "commit": None, "skipped": "none"})
+    bx.results("fail", "fail", "pass")
+    bx.script([w("unit-u1", "src/a.py"), w("fix-r1", "tests/test_old.py", NEWWEAK, role="fixer"),
+               {"role": "edit_judge", "output": {"edits": [verdict]}}])
+    return bx
+
+
+b = fixer_box("e-fixer-weak", weak[0])
+stop = expect_stop(lambda: implement.run(b.ctx), "protected")
+h.test_result("#928: a check fixer's weakening edit to an existing test is reverted and the flow stops",
+              stop is not None and "tests/test_old.py" in stop.reason and LOST in stop.reason
+              and b.read("tests/test_old.py") == OLD and "fixer-edit-judge-r1" in labels(b),
+              "%s %s %r" % (labels(b), stop, b.read("tests/test_old.py")))
+b = fixer_box("e-fixer-tight", {"file": "tests/test_old.py", "verdict": "keeps_or_tightens", "reason": "renames"})
+res = implement.run(b.ctx)
+h.test_result("#928: a check fixer's edit the judge passes is kept and recorded for the merge gate",
+              res.kind == "done" and b.read("tests/test_old.py") == NEWWEAK
+              and [e["file"] for e in b.flow.data("fixer_test_edits").get("edits") or []] == ["tests/test_old.py"],
+              "%s %s" % (labels(b), b.flow.data("fixer_test_edits")))
+
 # A stop during the edit call salvages the partial edit to an existing test and leaves it committed. On
 # re-entry the judge must still see that edit (from the base saved before the call), not just the later delta.
 b = mkbox("e-salvage", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
