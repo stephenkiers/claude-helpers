@@ -742,7 +742,7 @@ def render(values: Dict[str, Any]) -> str:
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
               "  confirm_plan: %s" % ("true" if confirm_plan_value else "false"),
-              "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch.",
+              "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch. Also feeds the plan rebuttal round (which runs either way) and turns on the review rebuttal round (one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's split questions, per review round).",
               "  panel_stances: %s" % ("true" if stances_value else "false"),
               "  # consensus: show (default) | apply: see USING. Trust-widening keys (questions.trust, epic_answers,",
               "  # confirm_plan, consensus, comments.trust_org_members, and budget above the defaults) work only from the",

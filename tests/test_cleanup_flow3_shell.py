@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs the shell that commands/cleanup.md steps 2.5 and 2.5b use to close a flow3 record."""
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ HELPERS = TMP / "helpers"
 (TMP / "home" / ".claude" / "scripts").mkdir(parents=True)
 (TMP / "home" / ".claude" / "scripts" / "resolve-claude-helpers-dir.sh").write_text(
     "CLAUDE_HELPERS_DIR='%s'\n" % HELPERS)
+shutil.copy(ROOT / "scripts" / "flow3-close-cmd.sh", TMP / "home" / ".claude" / "scripts")
 
 
 def fill(script, issue="12", state="merged", pr="7"):
@@ -37,8 +39,8 @@ def fill(script, issue="12", state="merged", pr="7"):
     return script
 
 
-def sh(script):
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+def sh(script, shell="bash"):
+    done = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=60,
                           env={"HOME": str(TMP / "home"), "PATH": "/usr/bin:/bin:/usr/local/bin"})
     return done.stdout + done.stderr
 
@@ -62,5 +64,22 @@ h.test_result("step 2.5b without a merge never runs merged-elsewhere and says ho
               "ARGS" not in out and "could not check the flow3 record" in out and "add: --pr" in out, out)
 out = sh(fill(step25b, issue=""))
 h.test_result("step 2.5b with no issue number does nothing", out == "", out)
+
+ZSH = shutil.which("zsh")
+if ZSH:
+    # zsh does not word-split an unquoted ${VAR:+...}, so the PR number has to reach flow3 as its own argument.
+    (HELPERS / "scripts" / "flow3" / "__main__.py").write_text("import sys\nprint('ARGV ' + repr(sys.argv[1:]))\n")
+    out = sh(fill(step25b), shell=ZSH)
+    h.test_result("zsh: step 2.5b passes --pr and the number as two arguments", "'--pr', '7', '--quiet'" in out, out)
+    out = sh(fill(step25b, pr=""), shell=ZSH)
+    h.test_result("zsh: step 2.5b with no PR number passes no --pr and no empty argument",
+                  "'my-branch', '--quiet'" in out, out)
+    out = sh(fill(step25b, state="not_merged"), shell=ZSH)
+    out += sh(fill(head) + "\nPR_SIGNAL_PR=7\nflow3_later\n", shell=ZSH)
+    h.test_result("zsh: the shared close command is sourced and printed",
+                  "merged-elsewhere 12 --repo-root /tmp/main --branch my-branch --pr 7" in out, out)
+
+h.test_result("cleanup.md does not define its own full flow3_close_cmd",
+              "L_PR_OPT" not in DOC and DOC.count('source "$HOME/.claude/scripts/flow3-close-cmd.sh"') == 2)
 
 h.summarize_and_exit()
