@@ -1053,7 +1053,7 @@ def ns_after_plan(change_plan: bool) -> Tuple[str, List[str]]:
     ns.stamp_plan(b.ctx)
     if change_plan:
         b.flow.set_data("plan", {"plan": {"goal": "Add the a module, changed by an addendum."}})
-    script(scouts({}) + [triage()])
+    script(scouts({"no-such-lens": []}) + [triage()])  # the sweep schema needs one entry; the stage drops this one
     review.run(b.ctx)
     prompt = "".join(r["prompt"] for r in invocations("reviewer") if r["label"] == NICK)
     return prompt, sorted(r["label"] for r in invocations("north_star_scout"))
