@@ -1900,7 +1900,7 @@ def _round_summary(experts: List[Dict[str, Any]], stage: str = "plan") -> str:
     """
     The first line of a rebuttal-round card: who moved, who held, who withdrew and who did not answer. The "no answers"
     line is only for a round where nobody moved, held or withdrew; it points to the report of the stage that ran the
-    round (the card's own per-expert lines and journal.md for review, or the plan report's Rebuttal rounds section).
+    round (the review report for review, or the plan report's Rebuttal rounds section for plan).
     """
     moved = ["%s moved from `%s` to `%s`" % (e.get("who"), e.get("was") or "", e.get("favours"))
              for e in experts if e.get("stance") == "moved"]
@@ -1911,8 +1911,7 @@ def _round_summary(experts: List[Dict[str, Any]], stage: str = "plan") -> str:
     parts = moved + held + withdrawn + absent
     if not (moved or held or withdrawn):
         if stage == "review":
-            return ('No rebuttal answers were recorded for this question; each expert\'s reason is listed below '
-                    'and in journal.md.')
+            return 'No rebuttal answers were recorded for this question; see the review report for why.'
         return ('No rebuttal answers were recorded for this question; see the plan report\'s "Rebuttal rounds" '
                 'section for why.')
     return "After one rebuttal round: %s." % "; ".join(parts)
