@@ -78,7 +78,8 @@ os.symlink(str(secret), str(checks / "003-link-cccc.log"))
     json.dumps({"ts": "2026-12-04T00:30:00+00:00", "flow": flow.name, "id": "q0", "stage": "plan",
                 "question": "Old?", "answer": "yes", "source": "human"}) + "\n"
     + json.dumps({"flow": "other", "id": "qx", "question": "no", "answer": "no"}) + "\n")
-tickets.add("alpha", 7, title="Alpha seven", priority="high", epic="E1")
+tickets.add("alpha", 7, title="Alpha seven", priority="high")
+tickets.add("alpha", 900, title="E1", requires=[7], kind="epic")
 
 bare = FlowDir.create("alpha", 8, "Bare", TMP / "root")  # no events, journal, questions or checks
 bare.set_flow_state(FlowState(stage="plan", status="running"))
@@ -108,7 +109,7 @@ def url(endpoint: str, **q: str) -> str:
 
 s, d = get(url("flow", repo="alpha", flow=flow.name))
 h.test_result("detail 200", s == 200 and d["issue"] == 7, "%s %s" % (s, str(d)[:200]))
-h.test_result("header fields", d["priority"] == "high" and d["epic"] == "E1" and d["status"] == "stopped"
+h.test_result("header fields", d["priority"] == "high" and d["epic"] == "#900 E1" and d["status"] == "stopped"
               and d["branch"] == "flow3/7-alpha-seven" and d["pr"].endswith("/pull/3"), str(d)[:300])
 h.test_result("cost totals the calls", abs(d["cost_usd"] - 0.75) < 1e-9, str(d["cost_usd"]))
 h.test_result("total_secs from created to last event", d["total_secs"] != 0 or d["created"] == "", str(d["total_secs"]))

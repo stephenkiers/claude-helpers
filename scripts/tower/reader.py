@@ -142,6 +142,14 @@ def _blocked_view(raw: Any) -> Optional[Dict[str, Any]]:
     return out
 
 
+def _last_refusal(tried: Any) -> Optional[str]:
+    """The latest 'resume refused' note on a stop's tried list, or None: why the last resume was refused."""
+    if not isinstance(tried, list):
+        return None
+    refusals = [t for t in tried if isinstance(t, str) and t.startswith(record.REFUSAL_PREFIX)]
+    return refusals[-1] if refusals else None
+
+
 def _items(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """The question, merge gate or stop this flow contributes (at most one), shaped like inbox.collect."""
     base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
@@ -172,7 +180,8 @@ def _items(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> 
                     reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
                     resume_command=str(stop.get("resume_command") or ""),
                     blocked=_blocked_view(stop.get("blocked")), worktree=wt or worktree_path(row),
-                    dirty=record.uncommitted(wt or worktree_path(row) or ""))
+                    dirty=record.uncommitted(wt or worktree_path(row) or ""),
+                    git_in_progress=record.git_in_progress(flow), last_refusal=_last_refusal(stop.get("tried")))
         item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
         return {"stops": item}
     return {}
@@ -403,10 +412,13 @@ def _questions(flow_path: Path, flow_name: str, repo: str) -> Dict[str, List[Dic
             continue
         if isinstance(row, dict) and row.get("flow") == flow_name:
             answer = row.get("answer_text") or row.get("answer")
+            raw = row.get("options")
+            options: list[Any] = raw if isinstance(raw, list) else []
             answered.append({"id": str(row.get("id") or ""), "ts": row.get("ts"), "stage": row.get("stage"),
                              "question": str(row.get("question") or ""),
                              "answer": answer if isinstance(answer, str) else json.dumps(answer),
-                             "source": row.get("source")})
+                             "source": row.get("source"),
+                             "options": [str(o.get("id")) for o in options if isinstance(o, dict)]})
     return {"open_questions": open_cards, "answered_questions": answered[-100:]}
 
 
@@ -451,6 +463,8 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         stop["blocked"] = _blocked_view(stop.get("blocked"))
         stop["dirty"] = record.uncommitted(str(stop.get("worktree") or doc.get("worktree") or ""))
         stop["dirty_protected"] = record.protected_dirty(fd, stop["dirty"])
+        stop["git_in_progress"] = record.git_in_progress(fd)
+        stop["last_refusal"] = _last_refusal(stop.get("tried"))
     out["stop"] = stop if isinstance(stop, dict) else None
     return out
 

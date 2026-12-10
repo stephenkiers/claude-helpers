@@ -146,7 +146,7 @@ class RepoConfig:
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
-    # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
+    # What an earlier answer in the same epic does to a repeated question (docs/tower/USING.md "Epic groups").
     questions_epic_answers: EpicAnswers = "suggest"
     # A plan that needed no answer from the human still stops once and asks whether to continue, with the
     # decisions the plan made on its own shown beside it. False: such a plan goes straight on.
@@ -241,8 +241,9 @@ class DoctorReport:
     lines: Tuple[str, ...]
     # Set by check_tests_command when no base file matched the pattern, so the tests command never ran.
     # ok is still True then: a skip is not a failure, but a caller must not report that the command ran.
+    # Invariant: tests_skipped implies ok and sample == "" (a skip is never a failure, and a run always has a sample).
     tests_skipped: bool = False
-    # The base file the tests command was filled in with, or "" when none was used.
+    # The base file the tests command was filled in with, or "" when none was used (a skip, or an early FAIL).
     sample: str = ""
 
 
@@ -286,6 +287,16 @@ def _number(value: Any, where: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ConfigError("%s: expected a finite positive number" % where)
     return float(value)
+
+
+def _bool(d: Dict[str, Any], key: str, where: str, default: bool) -> bool:
+    """A boolean key of a mapping: `default` when absent, else the value, which must be true or false."""
+    if key not in d:
+        return default
+    value = d[key]
+    if not isinstance(value, bool):
+        raise ConfigError("%s: expected true or false" % where)
+    return value
 
 
 def check_epic_answers(value: Any) -> str:
@@ -360,19 +371,13 @@ def parse(text: str) -> RepoConfig:
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
     epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
-    confirm_plan: Any = qst.get("confirm_plan", True)
-    if not isinstance(confirm_plan, bool):
-        raise ConfigError("questions.confirm_plan: expected true or false")
-    panel_stances: Any = qst.get("panel_stances", False)
-    if not isinstance(panel_stances, bool):
-        raise ConfigError("questions.panel_stances: expected true or false")
+    confirm_plan = _bool(qst, "confirm_plan", "questions.confirm_plan", True)
+    panel_stances = _bool(qst, "panel_stances", "questions.panel_stances", False)
     consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
-    comments_trust: Any = cmt.get("trust_org_members", False)
-    if not isinstance(comments_trust, bool):
-        raise ConfigError("comments.trust_org_members: expected true or false")
+    comments_trust = _bool(cmt, "trust_org_members", "comments.trust_org_members", False)
 
     mrg = _mapping(raw.get("merge"), "merge")
     _no_unknown(mrg, _MERGE_KEYS, "merge.")
@@ -653,6 +658,12 @@ def render(values: Dict[str, Any]) -> str:
     if trust_value not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % trust_value)
     epic_value = check_epic_answers((values.get("questions") or {}).get("epic_answers") or "suggest")
+    qvals = values.get("questions") or {}
+    cvals = values.get("comments") or {}
+    confirm_plan_value = _bool(qvals, "confirm_plan", "questions.confirm_plan", True)
+    stances_value = _bool(qvals, "panel_stances", "questions.panel_stances", False)
+    consensus_value = check_consensus(qvals.get("consensus", "show"), stances_value)
+    comments_trust_value = _bool(cvals, "trust_org_members", "comments.trust_org_members", False)
     full = chk.get("full")
     fast = chk.get("fast") or full
     lines = [
@@ -726,19 +737,20 @@ def render(values: Dict[str, Any]) -> str:
               "# as advice only; normal lets a principle settle a question it directly decides.",
               "questions:",
               "  trust: %s" % _q(trust_value),
-              "  # In a fleet, an answer you gave to one ticket is reused for the same question in another:",
-              "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
+              "  # In a Tower epic, an answer you gave to one ticket is reused for the same question in another:",
+              "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed at the merge gate), off.",
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
-              "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
+              "  confirm_plan: %s" % ("true" if confirm_plan_value else "false"),
               "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch.",
-              "  panel_stances: %s" % ("true" if (values.get("questions") or {}).get("panel_stances", False) is True else "false"),
+              "  panel_stances: %s" % ("true" if stances_value else "false"),
               "  # consensus: show (default) | apply: see USING. Trust-widening keys (questions.trust, epic_answers,",
               "  # confirm_plan, consensus, comments.trust_org_members, and budget above the defaults) work only from the",
-              "  # outside file; in this repo file they are capped and a doctor or run warns.",
-              "  consensus: show",
+              "  # outside file (<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped,",
+              "  # and doctor or run warns.",
+              "  consensus: %s" % consensus_value,
               "comments:",
-              "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
+              "  trust_org_members: %s" % ("true" if comments_trust_value else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
               ]
     models = values.get("models") or {}
@@ -904,7 +916,6 @@ def _test_kinds(repo_root: Path, ref: str) -> List[str]:
     names = listing.splitlines()
     return [kind for kind, pattern in _TEST_KINDS if any(pattern.search(n) for n in names)]
 
-
 def _base_ref(repo_root: Path, base: str) -> str:
     """The ref to check out for the base: origin/<base> when it exists, else <base>; "" when neither does."""
     for candidate in ("origin/" + base, base):
@@ -1067,8 +1078,8 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
     Run the `check.tests` command saved for `pattern` once on a throwaway worktree of the base, after
     install (if set), with {files}/{names} filled with the first base file matching `pattern`. When no
     base file matches, the tests step is skipped: only a `skip tests` line is added, and the report is ok
-    with tests_skipped=True and sample="" (install still runs if set). A run that happens reports the file
-    it used in sample. Never runs check.fast or check.full and never writes doctor.json. Stops at the first
+    with tests_skipped=True and sample="" (install still runs if set). A failed install or test run is
+    never a skip: ok is False and tests_skipped is False. A run that happens reports the file it used in sample. Never runs check.fast or check.full and never writes doctor.json. Stops at the first
     failure.
     """
     lines: List[str] = []
@@ -1100,10 +1111,11 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
         # such file there is nothing to measure: the run is skipped, not sent to the whole suite.
         sample = next((f for f in git_ls_files(wt) if gitops.match_any(f, [pattern])), None)
         if sample is None:
-            lines.append("skip tests: no file on the base matches %s, so `%s` was not run" % (pattern, command))
+            lines.append("skip tests: no file on the base matches %s, so `%s` was NOT run and the command is not "
+                         "validated. Next: check %s for typos, or add a file matching it to the base, then re-run "
+                         "`tests-command`." % (pattern, command, pattern))
         else:
             steps.append(("tests", fill_tests_command(command, wt, [sample]), "tests"))
-        skipped = sample is None
         for mode, step_command, label in steps:
             res = checks.run(step_command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"))
             if res.ok:
@@ -1121,7 +1133,8 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
         except gitops.GitError:
             pass
         shutil.rmtree(str(tmp), ignore_errors=True)
-    return DoctorReport(ok, tuple(lines), tests_skipped=skipped, sample=sample or "")
+    # A skip is only ok with no sample: a failed install (ok False) is a failure, never a skip.
+    return DoctorReport(ok, tuple(lines), tests_skipped=ok and sample is None, sample=sample or "")
 
 
 def doctor_passed(repo_root: Path) -> bool:

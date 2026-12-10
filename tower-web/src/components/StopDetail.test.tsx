@@ -219,3 +219,82 @@ test("StopActions asks to commit and lists the files when the worktree is dirty"
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Release|Resume$/ })).toBeNull();
 });
+
+function postedBodies(): { kind: string; payload: unknown }[] {
+  return fetchMock.mock.calls
+    .filter((c) => String(c[0]) === "/api/command")
+    .map((c) => JSON.parse(String((c[1] as RequestInit).body)));
+}
+
+test("a dirty implement stop with spec files offers Commit, release and resume and sends commit_release_resume", async () => {
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      stage="implement"
+      blocked={{ needs: "other_file", what: "x", files: ["tests/test_a.py"] }}
+      dirty={["src/hand_fix.py"]}
+    />,
+  );
+  expect(screen.getByTestId("stop-release-files").textContent).toContain(
+    "tests/test_a.py",
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Commit, release and resume" }),
+  );
+  await waitFor(() => {
+    expect(postedBodies().map((b) => b.kind)).toEqual([
+      "commit_release_resume",
+    ]);
+  });
+  expect(postedBodies()[0].payload).toEqual({ issue: 7 });
+});
+
+test("a dirty stop at the fix stage does not offer Commit, release and resume", () => {
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      stage="fix"
+      blocked={{ needs: "other_file", what: "x", files: ["tests/test_a.py"] }}
+      dirty={["src/hand_fix.py"]}
+    />,
+  );
+  expect(
+    screen.getByRole("button", { name: "Commit and resume" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Commit, release and resume" }),
+  ).toBeNull();
+});
+
+test("a dirty file in dirtyProtected renders with ' (protected)' and the others do not", () => {
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      stage="implement"
+      blocked={null}
+      dirty={["tests/test_a.py", "src/hand_fix.py"]}
+      dirtyProtected={["tests/test_a.py"]}
+    />,
+  );
+  expect(screen.getByText("tests/test_a.py (protected)")).toBeTruthy();
+  expect(screen.getByText("src/hand_fix.py")).toBeTruthy();
+  expect(screen.queryByText("src/hand_fix.py (protected)")).toBeNull();
+});
+
+test("a merge-stage dirty stop shows the re-ship note", () => {
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      stage="merge"
+      blocked={null}
+      dirty={["src/hand_fix.py"]}
+    />,
+  );
+  expect(screen.getByTestId("stop-merge-note").textContent).toContain(
+    "the merge gate will ask again",
+  );
+});

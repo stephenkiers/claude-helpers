@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import AbstractSet, Any, Callable, Dict, Final, FrozenSet, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
+from typing import AbstractSet, Any, Callable, Dict, Final, FrozenSet, Iterable, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
 
 from scripts.flow3 import (consensus, gitops, panel_decided, plan_interfaces, principles, prompts, record, repoconfig, runner,
                            schemas, voice)
@@ -517,6 +517,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "from_fact": bool(from_fact),
         "proposal": dict(proposal) if proposal else None,
         "no_proposal": str(no_proposal or ""),
+        **({"must_ask": True} if question.get("must_ask") is True else {}),
         "status": "open",
         "answer": None,
     }
@@ -807,8 +808,8 @@ class _Outcome:
     no_proposal: str = ""
     # A draft made in this call: (cache key, {"proposal", "reason"}), stored once the pool finishes.
     new_proposal: Optional[Tuple[str, Dict[str, Any]]] = None
-    # In a fleet: an earlier answer that bears on this question, shown on the card (docs/v3/EPIC.md),
-    # and the version of the fleet's rulings ledger the question was checked against.
+    # In an epic group: an earlier answer that bears on this question, shown on the card (docs/tower/USING.md "Epic groups"),
+    # and the version of the epic's rulings ledger the question was checked against.
     earlier: Optional[Dict[str, Any]] = None
     epic_checked: int = 0
 
@@ -1363,7 +1364,7 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
             owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None,
             cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
     """Who answers this question. Last of all, a question bound for the human is checked against the
-    answers they have already given in the same fleet (docs/v3/EPIC.md)."""
+    answers they have already given in the same epic (docs/tower/USING.md "Epic groups")."""
     out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
     if out.answer is None and not is_merged(out.question):
         out.answer, out.earlier, out.epic_checked = _epic().consult(ctx, out.question)
@@ -1465,6 +1466,10 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
         # Whether the card the human saw carried the "Panel agrees" marker: False for a held-out agreement, a split,
         # or a question the panel answered itself. Rows written before this field existed are anchored data.
         row["consensus_shown"] = bool(card["consensus_eval"].get("shown"))
+        # Added in #708. Rows written before it lack both fields: a missing `answered_in_group` reads as false,
+        # and before #708 a split always logged a null pick, so a missing `consensus_split` is not a split.
+        row["consensus_split"] = card["consensus_eval"].get("split")
+        row["answered_in_group"] = bool(answer.in_group)
     if answer.source == "consensus":
         row["voters"] = list(answer.consensus_experts)
     return row
@@ -1485,7 +1490,7 @@ def _by_who(answer: Answer) -> str:
     if answer.source == "driver":
         return "the driver (not a question for a person)"
     if answer.source == "epic":
-        return "your earlier answer in this fleet (ruling %s)" % answer.ruling_id
+        return "your earlier answer in this epic (ruling %s)" % answer.ruling_id
     if answer.source == "consensus":
         return consensus.panel_label(answer.consensus_experts)
     return answer.source
@@ -1505,7 +1510,7 @@ def _batch_path(flow: FlowDir) -> Path:
 @contextmanager
 def _batch_lock(flow: FlowDir) -> Iterator[None]:
     """Hold the flow's question batch for one read-change-write. Blocks: the holder is quick, or is
-    reading the human's reply. The reply and the fleet's sweep both change cards, from different processes."""
+    reading the human's reply. The reply and the epic sweep both change cards, from different processes."""
     fd = os.open(str(flow.path / "questions.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -1621,29 +1626,37 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
                                bool(_protected_named(ctx, o.question)), cid in repaired)
         if not ev.eligible:
             continue
-        card["consensus_eval"] = {"pick": ev.pick, "voters": list(ev.voters), "shown": False}
+        card["consensus_eval"] = {"pick": ev.pick, "voters": list(ev.voters), "shown": False, "split": ev.split}
         if ev.agreement is None:
             continue
         c = ev.agreement
-        if stage == "plan" and ctx.cfg.questions_consensus == "apply":
-            if overruled is None:
-                overruled, overrule_note = panel_decided.overruled_ids(ctx.repo, ctx.flow.name)
-                if overrule_note:
-                    # Fail closed: without the overrules the panel could put back a pick the human overruled, so
-                    # every agreement in this batch is shown, as under `show`, and the human answers it.
-                    record.journal(ctx.flow, "Questions: the panel's agreements were shown, not applied: %s"
-                                   % overrule_note)
-            if not overrule_note and cid not in overruled:
-                card["consensus"] = consensus.to_card(c)
-                opt = _option(o.question, c.option_id)
-                o.answer = Answer(cid, c.option_id, str((opt or {}).get("label") or ""), "consensus",
-                                  reason=consensus.marker(c), consensus_experts=tuple(c.voters))
-                consensus_cards[cid] = card
-                continue
+        # The overrules apply at every stage and in every mode: a flow may switch questions_consensus between runs,
+        # and grouped approval works at review too, so the group must never offer a pick the human overruled.
+        if overruled is None:
+            overruled, overrule_note = panel_decided.overruled_ids(ctx.repo, ctx.flow.name)
+            if overrule_note:
+                # Fail closed: without the overrules the panel could put back a pick the human overruled, so
+                # every agreement in this batch is shown, as under `show`, and the human answers it.
+                # "Not applied" is only worth saying where an agreement could have been applied.
+                what = ("the panel's agreements were shown, not applied: %s"
+                        if stage == "plan" and ctx.cfg.questions_consensus == "apply"
+                        else "earlier overrules could not be read (%s)")
+                record.journal(ctx.flow, "Questions: %s; approve-panel is unavailable for this batch"
+                               % (what % overrule_note))
+        if not overrule_note and cid in overruled:
             # The human overruled the panel on this question in this flow: a re-plan asks them again, it never puts
             # the overruled pick back (decision 63). The card is shown as under `show`.
-            if not overrule_note:
-                card["consensus_eval"]["overruled"] = True
+            card["consensus_eval"]["overruled"] = True
+        elif overrule_note:
+            # The overrules could not be read: the group must not approve this card (it may have been overruled).
+            card["consensus_eval"]["overrule_unknown"] = True
+        if stage == "plan" and ctx.cfg.questions_consensus == "apply" and not overrule_note and cid not in overruled:
+            card["consensus"] = consensus.to_card(c)
+            opt = _option(o.question, c.option_id)
+            o.answer = Answer(cid, c.option_id, str((opt or {}).get("label") or ""), "consensus",
+                              reason=consensus.marker(c), consensus_experts=tuple(c.voters))
+            consensus_cards[cid] = card
+            continue
         if consensus.held_out(ctx.flow.name, cid):
             # The 1-in-8 hold-out (decision 63): the agreement is logged but not shown, so the `show` trial has an
             # unanchored sample to compare against.
@@ -1902,7 +1915,7 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
         where = "your stated rule" if earlier.get("source") == "stated" else (
             "your answer on #%s to \"%s\"" % (earlier.get("issue"), earlier.get("question")))
         points = " It points to option `%s` here." % earlier["option_id"] if earlier.get("option_id") else ""
-        lines += ["", "**You answered something like this earlier in this fleet** (%s, %s): \"%s\".%s %s "
+        lines += ["", "**You answered something like this earlier in this epic** (%s, %s): \"%s\".%s %s "
                   "Nothing is applied until you answer."
                   % (earlier.get("ruling_id"), where, earlier.get("answer_text"), points,
                      str(earlier.get("reason") or "").strip())]
@@ -1918,8 +1931,25 @@ def render_md(batch: Dict[str, Any]) -> str:
     cards = [c for c in batch.get("cards") or [] if isinstance(c, dict)]
     lines = ["# Questions waiting for you at %s" % batch.get("stage", ""), "",
              "Reply in your own words, or one line per card as `<card id>: <option id>`.", ""]
+    group_ids = panel_group(cards)
+    group = set(group_ids)
+    if group:
+        open_count = sum(1 for c in cards if c.get("status") == "open")
+        lines += ["%d the panel agreed on, %d need you." % (len(group), open_count - len(group)), ""]
     if str(batch.get("preface") or "").strip():
         lines += [str(batch["preface"]).rstrip(), "", "# The questions", ""]
+    if len(group) >= 2:
+        lines += ["## The panel agreed on these", "",
+                  "Reply `%s` to take the panel's pick on all of them as your answer, `%s except <id> ...` to leave some open, or answer any card alone below."
+                  % (GROUP_TOKEN, GROUP_TOKEN), ""]
+        by_id = {str(c.get("id")): c for c in cards}
+        for gid in group_ids:
+            card = by_id[gid]
+            pick = _pick_of(card)
+            marker = consensus.marker(consensus.from_card(card["consensus"]))
+            lines.append("- [%s] %s: `%s` %s (%s)" % (gid, card.get("decision", ""), pick,
+                                                      _pick_label(card, pick), marker))
+        lines.append("")
     risk_ids: Dict[str, List[str]] = {}
     for card in cards:
         if card.get("status") == "open" and card.get("kind") == "risk" and str(card.get("risk") or "").strip():
@@ -1944,7 +1974,7 @@ def render_md(batch: Dict[str, Any]) -> str:
             if who == "principle":
                 who = "principle %s" % a.get("principle_id", "")
             elif who == "epic":
-                who = "your earlier answer in this fleet, ruling %s" % a.get("ruling_id", "")
+                who = "your earlier answer in this epic, ruling %s" % a.get("ruling_id", "")
             elif who == "consensus":
                 who = consensus.panel_label(a.get("consensus_experts") or [])
             lines.append("- %s: %s (%s). %s" % (qid, a.get("text", ""), who, a.get("reason", "")))
@@ -1955,14 +1985,156 @@ def render_md(batch: Dict[str, Any]) -> str:
 # -- replies ---------------------------------------------------------------------------------
 
 _FAST_LINE = re.compile(r"^\s*([^\s:=]+)\s*[:=]\s*(\S+)\s*$")
+GROUP_TOKEN = 'approve-panel'  # reply line; 'approve-panel except <id> [<id> ...]' leaves the named cards open (ids matched to open card ids ignoring case; any unrecognised id means the group approves nothing) (in scripts/flow3/questions.py)
+GROUP_REASON = 'approved with the panel group'
+_GROUP_LINE = re.compile(r"^\s*approve-panel(?:\s+except\b(.*?))?\s*$", re.IGNORECASE)
+# A line that starts like the token (decorated, punctuated, misspelt, or with words after it): quoted back when the
+# group was not applied.
+_GROUP_START = re.compile(r"^[\s>\-*`'\"_]*approve[\W_]{0,3}panel", re.IGNORECASE)
+# Any mention of the token, however decorated. Deliberately broad: it only limits what the interpreter may answer.
+_GROUP_MENTION = re.compile(r"approve[\W_]{0,3}panel", re.IGNORECASE)
 
 
-def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, str]]:
+def panel_group(cards: Iterable[Mapping[str, Any]]) -> List[str]:
+    """
+    Ids, in input order, of the cards the panel agreed on that the group approval may answer: open, with
+    consensus_eval.shown true, not overruled, not a split (even one with a pick), with a 'consensus' dict,
+    not merged, and with a pick among the card's options. Held-out, split, overruled and merged cards never
+    join. Overrule unknown (earlier overrules could not be read) cards never join either.
+    Membership is read from the saved card state and never recomputed.
+    """
+    out: List[str] = []
+    for card in cards:
+        if card.get("status") != "open":
+            continue
+        ev = card.get("consensus_eval")
+        if (not isinstance(ev, dict) or ev.get("shown") is not True or ev.get("overruled") or ev.get("split")
+                or ev.get("overrule_unknown")):
+            continue
+        if not isinstance(card.get("consensus"), dict) or is_merged(card):
+            continue
+        pick = ev.get("pick")
+        if pick is None or pick not in [o.get("id") for o in _dicts(card.get("options"))]:
+            continue
+        out.append(str(card["id"]))
+    return out
+
+
+def _pick_of(card: Mapping[str, Any]) -> str:
+    ev = card.get("consensus_eval")
+    return str(ev.get("pick") or "") if isinstance(ev, dict) else ""
+
+
+def _pick_label(card: Mapping[str, Any], oid: str) -> str:
+    return next((str(o.get("label") or o.get("id")) for o in _dicts(card.get("options")) if o.get("id") == oid), oid)
+
+
+@dataclasses.dataclass(frozen=True)
+class FastReply:
+    picks: Dict[str, str]
+    group: bool
+    excluded: Tuple[str, ...]
+    unknown_excluded: Tuple[str, ...]
+    empty_except: bool = False  # 'approve-panel except' named no card id: the group approves nothing
+
+
+def _group_line(line: str, cards: Mapping[str, Any]) -> "Optional[re.Match[str]]":
+    """
+    The match when `line` is a correctly written group line: the token alone, or `except` followed only by card ids.
+    A word after `except` is an id when it names an open card or holds a digit (so a mistyped id is reported as one);
+    any other word makes the line ordinary text, which the interpreter reads in full.
+    """
+    m = _GROUP_LINE.match(line)
+    if m is None:
+        return None
+    known = {cid.lower() for cid in cards}
+    toks = [t for t in re.split(r"[\s,]+", m.group(1) or "") if t]
+    return m if all(t.lower() in known or any(ch.isdigit() for ch in t) for t in toks) else None
+
+
+def _group_not_applied_note(text: str, cards: Dict[str, Dict[str, Any]]) -> str:
+    """Why the group token was not applied: name bad card lines, quote near misses, or say it was mixed with free text."""
+    reasons: List[str] = []
+    free_text = False
     picked: Dict[str, str] = {}
+    near: List[str] = []
+    for ln in text.splitlines():
+        if not ln.strip() or _group_line(ln, cards):
+            continue
+        if _GROUP_START.match(ln):
+            near.append(ln.strip())
+            continue
+        m = _FAST_LINE.match(ln)
+        if m is None:
+            free_text = True
+            continue
+        cid, oid = m.group(1), m.group(2)
+        if cid not in cards:
+            same = [c for c in cards if c.lower() == cid.lower()]
+            hint = " (write it as %s)" % same[0] if same else ""
+            reasons.append("unknown card id %s%s" % (cid, hint))
+        elif oid not in [o["id"] for o in cards[cid]["options"]]:
+            reasons.append("%s has no option %s" % (cid, oid))
+        elif picked.get(cid, oid) != oid:
+            reasons.append("conflicting picks for %s" % cid)
+        else:
+            picked[cid] = oid
+    if near:
+        reasons.append("write the line as exactly `approve-panel` or `approve-panel except <id> ...` (you wrote: %s, "
+                       "which was read as ordinary words)" % "; ".join('"%s"' % ln for ln in near))
+    if free_text:
+        reasons.append("the reply mixed it with free text")
+    return ("approve-panel was not applied%s. Reply `approve-panel` alone, or with `<card id>: <option id>` lines."
+            % (": " + "; ".join(reasons) if reasons else ""))
+
+
+def _hold_back_panel_picks(text: str, cards: Dict[str, Dict[str, Any]], placed: Dict[str, Dict[str, str]],
+                           unplaced: List[str]) -> None:
+    """
+    For a reply that mentions the group token but was not a valid fast reply: the interpreter must not turn the
+    mention into approvals. On a card showing the panel's agreement it may only choose a different option; the
+    panel's pick (or an answer naming no option) is taken only from the human's own `<id>: <option>` line.
+    """
+    explicit: Dict[str, Set[str]] = {}
+    for ln in text.splitlines():
+        m = _FAST_LINE.match(ln)
+        if m is not None:
+            explicit.setdefault(m.group(1), set()).add(m.group(2))
+    for cid in list(placed):
+        ev = cards[cid].get("consensus_eval")
+        if not isinstance(ev, dict) or ev.get("shown") is not True:
+            continue
+        oid = placed[cid]["option_id"]
+        if oid in ("", _pick_of(cards[cid])) and explicit.get(cid) != {oid}:
+            del placed[cid]
+            unplaced.append("%s: the reply mentions approve-panel, so reply `%s: <option id>` on its own line to "
+                            "answer this card" % (cid, cid))
+
+
+def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastReply]:
+    picked: Dict[str, str] = {}
+    group = False
+    empty_except = False
+    excluded: List[str] = []
+    unknown: List[str] = []
+    open_by_lower = {cid.lower(): cid for cid in cards}
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if not lines:
         return None
     for line in lines:
+        g = _group_line(line, cards)
+        if g:
+            group = True
+            toks = [t for t in re.split(r"[\s,]+", g.group(1) or "") if t]
+            if g.group(1) is not None and not toks:
+                empty_except = True
+            for tok in toks:
+                hit = open_by_lower.get(tok.lower())
+                if hit is None:
+                    unknown.append(tok)
+                elif hit not in excluded:
+                    excluded.append(hit)
+            continue
         m = _FAST_LINE.match(line)
         if not m or m.group(1) not in cards:
             return None
@@ -1972,7 +2144,10 @@ def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[Dict[str
         if picked.get(cid, oid) != oid:
             return None
         picked[cid] = oid
-    return picked
+    if not picked and not group:
+        return None
+    return FastReply(picks=picked, group=group, excluded=tuple(excluded), unknown_excluded=tuple(unknown),
+                     empty_except=empty_except)
 
 
 def _interpret_items(out: Dict[str, Any], cards: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, str]], List[str]]:
@@ -2008,7 +2183,7 @@ def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     """
     Take the human's reply. It is saved verbatim first. Confident answers close their cards;
     anything unplaced or contradictory leaves its card open; directions bind every later step.
-    In a fleet, each answer also becomes a ruling the other tickets can reuse (docs/v3/EPIC.md).
+    In an epic group, each answer also becomes a ruling the other tickets can reuse (docs/tower/USING.md "Epic groups").
     """
     with _batch_lock(ctx.flow):
         return _apply_reply(ctx, text)
@@ -2025,22 +2200,61 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         voice.say(flow, text, source="reply")
         return {"answered": [], "still_open": [], "directions": [text],
                 "summary": "No questions were open; your words were kept as a direction.", "complete": True}
+    agreed = panel_group(cards.values())  # before any answer is applied
+    # Cards the panel agreed on whose overrules could not be read: shown, but never grouped. A held-out card is
+    # not one of them: naming its pick in the reply would break the hold-out.
+    unreadable = [cid for cid, c in cards.items()
+                  if isinstance(c.get("consensus_eval"), dict) and c["consensus_eval"].get("overrule_unknown")
+                  and c["consensus_eval"].get("shown") is True]
 
     directions: List[str] = []
     unplaced: List[str] = []
+    notes: List[str] = []
+    grouped: Set[str] = set()
+    group_approved: List[str] = []
     fast = _fast_path(text, cards)
+    placed: Dict[str, Dict[str, Any]]
     if fast is not None:
-        placed = {cid: {"option_id": oid, "text": next(o["label"] for o in cards[cid]["options"] if o["id"] == oid),
-                        "reason": ""} for cid, oid in fast.items()}
-        record.save_interpretation(flow, rel, {
+        picks = dict(fast.picks)
+        if fast.group and fast.empty_except:
+            notes.append("approve-panel except needs at least one card id; nothing was approved through the group.")
+        elif fast.group and fast.unknown_excluded:
+            notes.append("approve-panel was not applied: %s is not an open question here. "
+                         "Nothing was approved through the group."
+                         % ", ".join(fast.unknown_excluded))
+        elif fast.group:
+            for cid in agreed:
+                if cid in fast.excluded or cid in picks:
+                    continue
+                picks[cid] = _pick_of(cards[cid])
+                grouped.add(cid)
+                group_approved.append(cid)
+        placed = {cid: {"option_id": oid, "text": _pick_label(cards[cid], oid),
+                        "reason": GROUP_REASON if cid in grouped else "", "in_group": cid in grouped}
+                  for cid, oid in picks.items()}
+        interp: Dict[str, Any] = {
             "fast_path": True, "directions": [], "unplaced": [],
             "answers": [{"question_id": cid, "option_id": p["option_id"], "answer": p["text"],
-                         "reason_quote": "", "confidence": "high"} for cid, p in placed.items()]})
+                         "reason_quote": "", "confidence": "high"} for cid, p in placed.items()]}
+        if fast.group:
+            interp["group_approved"] = list(group_approved)
+            interp["excluded"] = list(fast.excluded)
+            interp["unknown_excluded"] = list(fast.unknown_excluded)
+        record.save_interpretation(flow, rel, interp)
     else:
-        out = voice.interpret(ctx, text, list(cards.values()))
+        # A correctly written group line is a command, not words, so only that whole line is kept from the
+        # interpreter. Everything else reaches it exactly as written; what it may answer is limited below.
+        interp_text = "\n".join(ln for ln in text.splitlines() if not _group_line(ln, cards))
+        if interp_text.strip():
+            out = voice.interpret(ctx, interp_text, list(cards.values()))
+        else:
+            out = {"fast_path": False, "directions": [], "unplaced": [], "answers": []}
         record.save_interpretation(flow, rel, out)
         placed, unplaced = _interpret_items(out, cards)
         directions = [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
+        if _GROUP_MENTION.search(text):
+            _hold_back_panel_picks(text, cards, placed, unplaced)
+            notes.append(_group_not_applied_note(text, cards))
 
     _settle_fact_choices(cards, placed, unplaced)
     answered: List[str] = []
@@ -2050,20 +2264,23 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for cid, p in placed.items():
         card = cards[cid]
         answer = Answer(cid, p["option_id"], p["text"], "human", reason=p["reason"], verbatim_path=rel,
-                        shape=p.get("shape", ""))
+                        shape=p.get("shape", ""), in_group=bool(p.get("in_group")))
         card["status"] = "answered"
         card["answer"] = dataclasses.asdict(answer)
         _record(ctx, stage, card, answer, batch_id)
-        record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
+        if cid in grouped:
+            record.journal(flow, "Question %s answered by you (approved with the panel group): %s" % (cid, answer.text))
+        else:
+            record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
         if card.get("from_fact") and answer.option_id in _AMEND_OPTIONS:
             amend.append((card, answer))
         answered.append(cid)
         if answer.option_id == SPLIT_OPTION and is_merged(card):
-            continue  # a split is not a decision, so it is not a ruling for the fleet
+            continue  # a split is not a decision, so it is not a ruling for the epic
         try:
             _epic().note_answer(ctx, card, answer, batch_id)
         except Exception as exc:  # the answer itself is recorded; only its reuse by other tickets is lost (F16)
-            record.journal(flow, "Could not add the answer to %s to the fleet's rulings: %s" % (cid, exc))
+            record.journal(flow, "Could not add the answer to %s to the epic's rulings: %s" % (cid, exc))
     for d in directions:
         voice.say(flow, d, source="reply")
         record.journal(flow, "Direction from you: %s" % d)
@@ -2090,12 +2307,28 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     lines: List[str] = []
     for cid in answered:
         ans = cards[cid]["answer"]
+        if cid in grouped:
+            lines.append("Recorded %s: %s (you approved the panel's pick)" % (cid, ans["text"]))
+            continue
         quote = ' (you said: "%s")' % ans["reason"] if ans.get("reason") else ""
         lines.append("Recorded %s: %s%s" % (cid, ans["text"], quote))
     for d in directions:
         lines.append("Direction noted, binding on later steps: %s" % d)
     for u in unplaced:
         lines.append("Could not place: %s" % u)
+    lines.extend(notes)
+    group_nothing = (fast is not None and fast.group and not fast.empty_except and not fast.unknown_excluded
+                     and not grouped)
+    if group_nothing and not agreed and unreadable:
+        left = ", ".join("%s: %s" % (cid, _pick_of(cards[cid])) for cid in unreadable
+                         if cards[cid].get("status") == "open")
+        lines.append("approve-panel: your earlier overrules could not be read, so the panel's picks cannot be approved "
+                     "as a group%s" % ("; answer these cards one by one: %s" % left if left else "."))
+    elif group_nothing and not agreed:
+        lines.append("approve-panel: no open card the panel agreed on, nothing approved.")
+    elif group_nothing:
+        lines.append("approve-panel: every card the panel agreed on was excluded or answered on its own line; "
+                     "nothing else to approve.")
     for cid in still_open:
         lines.append("Still open: %s" % cid)
     if not lines:
@@ -2104,14 +2337,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
             "summary": "\n".join(lines), "complete": not still_open}
 
 
-# -- the fleet's sweep (docs/v3/EPIC.md) ------------------------------------------------------
+# -- the epic sweep (docs/tower/USING.md "Epic groups") ------------------------------------------------------
 
 def apply_epic(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], Optional[Mapping[str, object]]]],
                version: int, created: str = "", texts: Optional[Mapping[str, str]] = None,
                active_ids: Optional[List[str]] = None, versions: Optional[Mapping[str, int]] = None,
                tries: Optional[Mapping[str, Mapping[str, object]]] = None) -> Dict[str, Any]:
     """
-    Give the open cards what the fleet's matcher concluded: an answer closes the card and is recorded
+    Give the open cards what the epic matcher concluded: an answer closes the card and is recorded
     like any other; a note (or none) replaces the card's earlier note. Each card named is marked as checked
     against ledger `version`. Cards the human answered in the meantime are left alone. When `created` is
     given and the open batch has since changed, nothing is applied; when `texts` is given, a card whose
@@ -2176,7 +2409,7 @@ def _apply_epic_locked(ctx: Ctx, results: Mapping[str, Tuple[Optional[Answer], O
 def mark_epic_checked(flow: FlowDir, version: int) -> None:
     """
     Mark every open card as checked against ledger `version`, when the check itself could not run. If
-    the batch lock is held by another process nothing is marked: the caller is the fleet's supervisor,
+    the batch lock is held by another process nothing is marked: the caller is the epic sweep,
     which must not wait on a human's reply, and the next pass comes back to these cards.
     """
     try:

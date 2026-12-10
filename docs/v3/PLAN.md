@@ -53,7 +53,7 @@ In:
 
 - One ticket, end to end, in its own worktree: plan, plan verification, implement, check, review,
   fix, re-review, ship, merge.
-- A fleet: five or six tickets running at once, with one inbox for everything that needs the human
+- Many tickets at once (run by Tower), with one inbox for everything that needs the human
   (section 10).
 - Per-repo process: each repo declares its own install, checks, and merge procedure (section 9).
 - Answers in the human's own words: a typed or dictated reply is interpreted, saved verbatim, and
@@ -82,9 +82,9 @@ Out (not built; may come later):
 ```
 scripts/flow3/
   __main__.py      entry: python3 -m scripts.flow3 <subcommand>
-  cli.py           init | doctor | run | fleet | inbox | answer | say | resume | status | merge | principles
+  cli.py           init | doctor | run | inbox | answer | say | resume | status | merge | principles
   repoconfig.py    read and validate the repo's flow.yaml (section 9)
-  fleet.py         launch and supervise several flows; the inbox (section 10)
+  detach.py        launch a driver as a detached process
   record.py        the audit record: step records, journal, decision records (section 8)
   voice.py         interpret a free-text or dictated reply into answers and directions (section 6)
   driver.py        the state machine: one pure function (state, event) -> (state, action)
@@ -135,7 +135,7 @@ Every failure is classified by `heal.py` before anything else happens:
 | `limit` | usage limit, rate limit, overloaded | wait with backoff (up to a configurable ceiling, default 6h) and retry the same call | stop `limit` |
 | `transient` | call timed out, CLI crashed, empty or unparseable result | retry once in a fresh session | stop `runner` |
 | `schema` | output did not match the schema | resume the same session once with the validation error | stop `runner` |
-| `environment` | missing dependency, stale install, missing tool | frozen install from the lockfile once, re-run | stop `environment` |
+| `environment` | missing dependency, stale install, missing tool | the repo's install command once, re-run; its tracked, non-protected changes (for example a rewritten lockfile) are committed by the driver and recorded | stop `environment` |
 | `base-stale` | branch behind base, conflicts | merge base into branch; on conflict one resolver call, then check | stop `conflict` |
 | `check-flaky` | a test fails then passes on immediate re-run | re-run once (skipped when `check.confirm_red: false`); record the flaky test name | continue |
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
@@ -272,7 +272,7 @@ resumed once to supply it):
   what it costs, and whether it can be undone later. `consequence` stays literal about what the driver will do.
   An option may also carry `affects`, `[{issue: int, how: str}]` (the shape Tower's ticket reads), shown as
   `Affects #N: how`: the other tickets that option would change. Only the first plan synthesis is given the sibling
-  block. The driver keeps an entry only when its issue is in the flow's saved sibling set (fleet, depends-on, and the
+  block. The driver keeps an entry only when its issue is in the flow's saved sibling set (epic, depends-on, and the
   open issues and PRs, read once per flow) and is not this ticket, at most 5; it drops the rest and journals them
   once per card. This guarantees the named ticket exists in that set, not that it is relevant. A card is not
   re-filtered after it is built. A malformed `affects` entry is a schema mismatch like any other field: the reply is
@@ -390,9 +390,12 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 
 ### 7.1 Worktree
 
-The driver creates the ticket worktree and branch from the base, runs the frozen dependency install,
-and runs the check once on the untouched base. A red base is a stop (`base-red`) before any model
-is spent: the flow cannot tell its own failures from inherited ones otherwise.
+The driver creates the ticket worktree and branch from the base, runs the repo's install command (not a
+frozen install: its tracked, non-protected changes are committed by the driver, see INTERFACES.md
+"Current resume behaviour"), and runs the check once on the base plus any commit the driver's install made (for example a rewritten
+lockfile). A red base is a stop (`base-red`) before any model is spent: the flow cannot tell its own
+failures from inherited ones otherwise. A `base-red` after a driver install commit may come from that
+commit rather than from the base; `git show` of the driver commit is the place to look.
 
 ### 7.2 Plan
 
@@ -634,7 +637,8 @@ its card, the verbatim reply, and the step that acted on it.
 with step, role, and model. `flow3 status` and the inbox show cost and elapsed time per ticket, per
 step, and a running total for the day. A repo sets a soft budget per ticket (default 15 USD): crossing
 it adds a line to the inbox and does not stop the flow. A hard ceiling (default 40 USD) is a stop
-(`budget`). On a subscription these are notional figures; they are still the honest measure of which
+(`budget`) between stages: a stage that started under the ceiling runs to its end, including after a
+park or a resume, and may go over it; the next stage that needs a model call stops. On a subscription these are notional figures; they are still the honest measure of which
 steps are expensive. Per-call limits (turns, wall clock) are in the config table.
 
 **Speed.** Experts run in parallel, reviewers run in parallel, tickets run in parallel. Mid-flow
@@ -690,7 +694,7 @@ models: {}                   # overrides for the table in section 7
   `comments.trust_org_members`, and `budget` soft/hard above the built-in defaults are clamped to the
   safe values (`trust: low`, `epic_answers` no higher than `suggest`, `confirm_plan` on, `consensus`
   `show`, `trust_org_members` off, budgets capped at the defaults). `flow3 doctor`, `flow3 run` and
-  `flow3 fleet start` warn loudly about each ignored key, and say where to put it to use it. Commands
+  Tower's ticket start warn loudly about each ignored key, and say where to put it to use it. Commands
   and `protected_paths` are still read from the committed file, with a warning. `.claude/flow.yaml`
   and the principles file are always protected from agents, whatever the config says.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
@@ -701,12 +705,12 @@ models: {}                   # overrides for the table in section 7
   than trusting the command's exit code.
 - Where a repo's old process cannot be expressed this way, change the repo, not v3.
 
-## 10. Fleet and inbox
+## 10. Many tickets and the inbox
 
-A flow is one process with its state on disk, so a fleet is thin:
+A flow is one process with its state on disk, so running many is thin. Tower (`docs/tower/USING.md`)
+queues tickets, orders them by their requirements, launches one driver per ticket in its own worktree, shares
+answers within an epic and retries `limit` and `merge-contended` stops.
 
-- `flow3 fleet start <issue> <issue> ... [--max 4]` launches one driver process per ticket, each in
-  its own worktree. `A>B` on the command line means B starts only after A has merged.
 - All calls from all flows share one cap on concurrent model calls (file-based slots, default 6), so
   six tickets cannot stampede the usage limit. A `limit` failure in one flow makes every flow back off.
 - A ticket that needs the human parks: it writes its batch and exits. The others keep going.
@@ -717,7 +721,4 @@ A flow is one process with its state on disk, so a fleet is thin:
   typed or pasted spoken reply for one ticket or several at once, runs the interpretation, and hands
   the answers to the driver. It contains no flow logic.
 - Merges still happen one at a time in the repo's shared merge line, each tested on the tree that lands.
-- The supervisor has two bounded auto-resume classes: a `limit` stop is resumed once after 15 minutes, and a
-  `merge-contended` stop once after 2 minutes, each at most twice per ticket. It also sends `answered` to a parked ticket whose questions
-  are all answered and that no driver picked up, after a 60 second grace period. See `EPIC.md`,
-  `Self-healing`.
+

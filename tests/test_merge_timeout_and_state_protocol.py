@@ -4,7 +4,8 @@ Test suite for merge timeout configuration and PR-scoped state protocol.
 
 Tests spec changes:
 1. Configurable merge timeout with DEFAULT_MERGE_APPLY_TIMEOUT_SECS and _get_merge_apply_timeout()
-2. PR-scoped state directory /tmp/merge-and-cleanup.pr-{PR_NUM} with validation and self-cleaning
+2. Repo-scoped, PR-scoped state directory /tmp/merge-and-cleanup.<MC_REPO_SLUG>.pr-<PR_NUM>
+   with validation and self-cleaning
 
 Run with: python3 tests/test_merge_timeout_and_state_protocol.py
 """
@@ -254,19 +255,20 @@ if __name__ == "__main__":
         )
 
     print()
-    print("[Section 10] merge-and-cleanup.md uses PR-scoped state directory pattern")
+    print("[Section 10] merge-and-cleanup.md uses repo-scoped, PR-scoped state directory pattern")
 
     try:
         merge_cmd_content = merge_cmd_path.read_text()
-        has_pr_pattern = "/tmp/merge-and-cleanup.pr-" in merge_cmd_content
+        # /tmp/merge-and-cleanup.<MC_REPO_SLUG>.pr-<PR_NUM>; the bare pr- form is rejected.
+        has_pr_pattern = re.search(r"/tmp/merge-and-cleanup\.[^\s\"/]+\.pr-", merge_cmd_content) is not None
         test_result(
-            "merge-and-cleanup.md contains /tmp/merge-and-cleanup.pr- pattern",
+            "merge-and-cleanup.md contains /tmp/merge-and-cleanup.<slug>.pr- pattern",
             has_pr_pattern,
-            "Should use PR-scoped state directory"
+            "Should use repo-scoped, PR-scoped state directory"
         )
     except Exception as e:
         test_result(
-            "merge-and-cleanup.md contains /tmp/merge-and-cleanup.pr- pattern",
+            "merge-and-cleanup.md contains /tmp/merge-and-cleanup.<slug>.pr- pattern",
             False,
             str(e)
         )
@@ -279,7 +281,7 @@ if __name__ == "__main__":
     # state -- not the mere presence of the string "pr_num" (which the Phase 1 write alone
     # would satisfy, leaving a deleted cross-check undetected).
     pr_num_checks = re.findall(
-        r'if \[ "\$\(cat "\$MC_STATE_DIR/pr_num".*?\)" != "\$PR_NUM" \]; then',
+        r'if \[ "\$\(cat "(?:\$MC_STATE_DIR|<state dir printed in Phase 1>)/pr_num".*?\)" != "\$PR_NUM" \]; then',
         merge_cmd_content)
     test_result(
         "pr_num cross-check compares against $PR_NUM at all read sites",
@@ -308,15 +310,16 @@ if __name__ == "__main__":
     rm_lines = [ln.strip() for blk in extract_bash_blocks(merge_cmd_content)
                 for ln in blk.split("\n")
                 if re.search(r"\brm\b", ln) and not ln.strip().startswith("#")]
+    STATE_REF = ("$MC_STATE_DIR", "<state dir printed in Phase 1>")
     test_result(
         "every rm targets the state dir",
-        bool(rm_lines) and all("$MC_STATE_DIR" in ln for ln in rm_lines),
-        f"found rm lines not scoped to $MC_STATE_DIR: "
-        f"{[ln for ln in rm_lines if '$MC_STATE_DIR' not in ln]}")
+        bool(rm_lines) and all(any(ref in ln for ref in STATE_REF) for ln in rm_lines),
+        f"found rm lines not scoped to the state dir: "
+        f"{[ln for ln in rm_lines if not any(ref in ln for ref in STATE_REF)]}")
     test_result(
         "the state dir is removed recursively on the success path",
-        any(re.search(r'rm -rf "\$MC_STATE_DIR"\s*$', ln) for ln in rm_lines),
-        'expected a `rm -rf "$MC_STATE_DIR"` line')
+        any(re.search(r'rm -rf "(?:\$MC_STATE_DIR|<state dir printed in Phase 1>)"\s*$', ln) for ln in rm_lines),
+        'expected a `rm -rf "<state dir printed in Phase 1>"` line')
 
     print("[Section 14] merge-and-cleanup.md frontmatter grants Bash(rm:*)")
 

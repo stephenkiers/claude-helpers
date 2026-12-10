@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Dispatcher mechanics for /expert-fleet: fleet state, background ticket runs, status, inbox.
 
+DEPRECATED: use Tower (docs/tower/USING.md) to run linked tickets. This script and /expert-fleet still
+work; their removal is a separate change.
+
 The fleet session (the model running /expert-fleet) decides; this script does the bookkeeping that
 must be deterministic. Each ticket runs as its own headless `claude -p` process driving
 `/expert-flow <N> --fleet`; a ticket that needs a human parks by writing `fleet-ask.json` into its

@@ -1,7 +1,7 @@
 ---
 name: flow3
 description: Experimental Flow v3 front door. Run, resume, answer, merge and inspect tickets driven by the Python flow3 driver.
-argument-hint: "run <issue> | status | inbox | reply | merge <issue> | fleet start 12,13>14 | watch [fleet id] | ..."
+argument-hint: "run <issue> | wait <issue> | status | inbox | reply | merge <issue> | ..."
 allowed-tools: Bash(python3 -m scripts.flow3:*), Bash(cd:*), Bash(readlink:*), Bash(ls:*), AskUserQuestion, Read
 ---
 
@@ -34,7 +34,7 @@ PROJECT="${PWD}"
 cd "$(dirname "${D}")" && python3 -m scripts.flow3 <command> ... --repo-root "${PROJECT}"
 ```
 
-Every command takes `--repo-root "${PROJECT}"` except `fleet status`, `fleet rulings`, `fleet rule`, `fleet supervise` and `drive` (internal). `status` and `inbox` accept it too, and then show only that checkout's repo (without it, or `--repo NAME`, they cover every repo or the named one).
+Every command takes `--repo-root "${PROJECT}"` except `drive` (internal). `status` and `inbox` accept it too, and then show only that checkout's repo (without it, or `--repo NAME`, they cover every repo or the named one).
 
 ## Commands
 
@@ -42,6 +42,7 @@ Pass the human's arguments through to the driver as they typed them. The surface
 
 - `init`, `doctor`: set up and check the repo. `run` refuses until `doctor` has passed.
 - `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. After saving, it runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern; it never runs `check.fast` or `check.full`. If no base file matches, the tests command is skipped and reported as NOT run, so nothing is validated: say so to the human. It does not prove the command selects the spec tests, only that it starts on that file and the base is green. If it exits 1, show the output and do not resume (the command stays saved). Use `--no-check` only when the human asks.
+- `wait <issue> [--timeout SECONDS]`: blocks until no driver holds the flow's run lock (and no freshly launched detached driver is still about to take it) and its state has settled (stopped, waiting, merge-gate, done or died), or until the timeout passes, when it prints `FLOW running`; see "Watching a flow"
 - `principles init`, `principles suggest`
 - `run <issue> [--detach]`, `resume <issue> [--detach]`
 - `status`, `inbox`: add `--json` for machine output
@@ -51,16 +52,12 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `stop-screen <issue>`, `why <issue> <query>`
 - `abandon <issue>`: put a stopped flow away (its record is moved, not deleted). Only when the human asks.
 - `merged-elsewhere <issue> [--repo R | --repo-root P] [--branch B] [--pr N] [--quiet]`: record that the flow's PR was merged outside flow3 (by hand, or by another tool) and mark the flow done. It checks the PR itself and asks the provider for its state. The PR is `--pr N`, else the flow's recorded PR; if neither is known the flow is left in place (exit 3). `--branch B` is only a safety check: it refuses a flow that records a different branch. `/cleanup` runs this only when its HEAD-SHA check says the branch was merged, and passes the PR number that check verified as `--pr`. Otherwise it leaves the flow in place, says so, and prints the command to run later. It closes the flow only if that PR is merged. Exit codes: 0 closed, or nothing to do (already done, or no flow for the issue); 3 left in place, with a reason and the command to run later; 1 error. The flow stays in `status`: its stage and status both become done; the previous stage and status are kept in the `merged_elsewhere` data (`previous_stage`, `previous_status`) and in the events.jsonl row; there is no undo command. Post-merge commands are listed as not run, never run. It works for a flow whose worktree is already gone, so it is how to clear any flow whose PR was merged by hand. It records a merge that already happened; it never answers a merge gate on the human's behalf (`merge <issue> --merge` is still the only way through the gate, and this command does not replace it). `--quiet` suppresses only the no-flow and already-done lines. `/cleanup` closes flow3 records only through this command, which checks the PR itself. `/cleanup` never deletes or moves a flow record, and never edits one directly. A flow closed this way carries `merged_elsewhere` data, not `merge` data.
-- `fleet start 12,13>14 [--max N] [--rule TEXT]`, `fleet status [id]`
-- `fleet board [id] [--wait] [--timeout SECONDS] [--json]`: everything a fleet needs from the human, in one list. `--json` prints the board as JSON
-- `fleet rule <id> TEXT`, `fleet rulings [id]`: state a rule for the whole fleet, and list what is in force
-- `watch [fleet id]`: not a driver command; see "Watching a fleet" below
 
 With no arguments, run `inbox` and show it.
 
 ## Relaying a human's answer
 
-Exit codes: 0 fine, 1 error (one line on stderr), 2 the flow stopped for a human.
+Exit codes: 0 fine, 1 error (one line on stderr), 2 the flow stopped for a human. `wait` always exits 0 when it reaches a verdict; read its first line (`FLOW <verdict>`).
 
 When the inbox shows open questions, show the driver's rendering unchanged, ask the human with
 AskUserQuestion (or in prose), and pass the reply on stdin, exactly as given, through a quoted heredoc so nothing is expanded or altered.
@@ -75,12 +72,9 @@ FLOW3_REPLY
 
 Before sending, check whether any line of the human's text is exactly the heredoc delimiter. If one is, use a delimiter that does not appear in the text, for example `FLOW3_REPLY_<random suffix>`. Keep it quoted so the shell expands nothing. This applies to the single reply and to every split block.
 
-Run it in a Bash call with `run_in_background: true`; see "Waiting for a started flow".
+When one flow is waiting, use `answer <issue>` (the safe path). Use `reply` when several flows are waiting. Every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. `reply` is global: the CLI still accepts a reply with no `#ISSUE:` header and sends it to the single waiting flow in the repo that `--repo-root` resolves to (default: the current directory, which after the `cd` is the claude-helpers checkout), so it can land on the wrong flow. Do not rely on that.
 
-When one flow is waiting, prefer `answer <issue>` (the safe path). `reply` is still allowed for a single flow with no header, when that ticket is the only one with open questions. When several flows are waiting, `reply` is required, every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. `reply` is global: a reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to (default: the current directory, which after the `cd` is the claude-helpers checkout), so it can land on the wrong flow.
-
-A reply is either `<card id>: <option id>` lines or free text. A reply for one ticket needs no header when
-that ticket is the only one with open questions. Otherwise each block starts with `#<issue>:`:
+A reply is either `<card id>: <option id>` lines or free text. Whenever `reply` is used, every block starts with `#<issue>:`, even when only one ticket is waiting. A single ticket's answer with no header goes through `answer <issue>` instead. Example of a `reply` for two tickets:
 
 ```text
 #629: q-629-plan: go
@@ -90,8 +84,7 @@ that ticket is the only one with open questions. Otherwise each block starts wit
 Never choose an option for the human, never shorten their words, and never answer a merge gate: merging
 needs the human's explicit `merge --merge`.
 
-When the reply covers more than one ticket (this applies outside `watch`; the fleet `watch` loop keeps
-sending one `reply`), do not send it as one `reply`. Split it first:
+When the reply covers more than one ticket, do not send it as one `reply`. Split it first:
 
 - Split on lines that start with `#<issue>:`. A block's text is the rest of its header line (after the colon
   and one optional space or tab) plus every following line up to the next header. `split_reply` in
@@ -113,42 +106,40 @@ If some starts fail, report which tickets were sent and which were not. Never re
 already have been applied.
 
 When a detached flow stops, or during recovery, run `stop-screen <issue> --repo-root "${PROJECT}"` and show it. A foreground run
-already printed it. Do not retry on your own.
+already printed it. Do not retry on your own. For a detached flow, the watch loop in "Watching a flow" also
+handles the stop.
 
-## Watching a fleet
+## Watching a flow
 
-`watch [fleet id]` is a loop that you run. The driver does the grouping, the reuse of earlier answers and the
-healing; you wait, show and relay. Repeat these steps until the board says `finished` or the human stops you.
+When `run`, `resume`, `answer`, `reply` or `merge` prints `running in the background`, start this loop at
+once. Never end the turn after `running in the background` without starting it; it is the only way a
+background flow gets noticed.
 
-1. Wait for the board. Run this in the foreground with a Bash timeout of 600000 ms. Give the fleet id if the
-   human gave one; otherwise leave it out, and the project's unfinished fleet is used:
+1. Wait. Run this in a Bash call with `run_in_background: true`, then tell the human you are watching the
+   ticket and end the turn. The harness re-invokes you when the call exits, so the session stays free:
 
    ```bash
-   python3 -m scripts.flow3 fleet board <fleet id> --wait --timeout 540 --repo-root "${PROJECT}"
+   python3 -m scripts.flow3 wait <issue> --timeout 3600 --repo-root "${PROJECT}"
    ```
 
-2. Read the first line.
-   - `BOARD unchanged`: say nothing and go back to step 1.
-   - `BOARD finished`: show the board and stop.
-   - `BOARD changed` or `BOARD blocked-on-you`: show everything below that line to the human, unchanged and
-     in full. It is the whole set of what needs them, not only the new items.
-3. Ask the human for their answers in prose. Pass what they say to `reply`, as in "Relaying a human's
-   answer". One reply may answer cards in several tickets. Do not answer a card yourself, even when the
-   board shows an earlier answer on it.
-4. When the human states something that holds for the whole fleet ("every wall is wood"), record it with
-   `fleet rule <fleet id>` and their words on stdin, through a quoted heredoc. Go back to step 1.
+   Re-arm rule: a flow that is still running in the background always has exactly one `wait` in flight. If
+   that call was interrupted or killed, or the session was resumed or compacted and you cannot tell that one
+   is still running, start a new `wait` for the ticket. A `wait` only reads, so an extra one is harmless;
+   re-arming never means running `resume`.
 
-For a stop on the board, run `stop-screen <issue> --repo-root "${PROJECT}"` and show it. Say what you would do and why, and run
-`resume <issue>` only when the human says so. For a merge gate, run `gate <issue>` and show it; the human
-decides. If the human asks to change an answer the board lists as reused, run the `overrule` command shown
-beside it with their choice and their reason.
+2. When the call exits, read the first line of its output.
+   - `FLOW running`: show the one heartbeat line below it, so the human can see the flow is working. Go back to step 1.
+   - `FLOW stopped`: show everything below, unchanged. Say what you would do and why. Resume only when the human says so.
+   - `FLOW waiting`: show the cards unchanged and ask the human. Relay their words with `answer <issue>`, as in "Relaying a human's answer". Then go back to step 1.
+   - `FLOW merge-gate`: run `gate <issue>`, show it, and let the human decide.
+   - `FLOW done`: show it and stop.
+   - `FLOW died`: show it (no driver process is alive) and offer resume. Run `resume <issue>` only when the human says so, then go back to step 1.
 
 ## Waiting for a started flow
 
 1. What to run. For one ticket, run each of these in a Bash call with `run_in_background: true`:
    - `answer <issue> --wait`
    - `merge <issue> --merge --wait`, `merge <issue> --send-back NOTES --wait`, `merge <issue> --stop --wait`
-   - `reply --wait`, when the reply holds exactly one ticket's text
    - `run <issue>` or `resume <issue>`, with no `--detach`. `run` and `resume` have no `--wait` flag; they run in the foreground unless `--detach` is given. Never write `--wait` after a `run` or `resume` command.
 
    Before each background call, check the single-driver rule in step 2.
@@ -179,7 +170,15 @@ beside it with their choice and their reason.
 
 5. Report. Start with one headline line naming only the ticket and its state, with no interpretation and no option choice, for example `#629 is at the merge gate.`. Then show the driver output unchanged. When several calls finish close together, each ticket gets its own headline and its own output, never merged.
 
-6. Detach. If the human types `--detach`, pass it through as typed. Say the run will not be watched and that `status` shows progress. These per-ticket background runs are the interim front-door behaviour; fleets are watched through `watch` and #632's board.
+6. Detach. If the human types `--detach`, pass it through as typed, then watch the flow as in "Watching a flow". That section covers every call that prints `running in the background`; its `FLOW died` rule (resume only when the human says so) applies there, not step 4. These per-ticket background runs are the interim front-door behaviour; to run linked tickets, use Tower.
+
+## Tower epics
+
+`python3 -m scripts.tower add N --repo R --epic` queues issue N in Tower as an epic: its sub-issues and
+body task-list issues become its requirements, after one confirmation of the whole plan. The epic is
+never launched; when all requirements are met it is ready to close, and only the human closes it (the
+card's Close button). The tickets it requires share answers. See
+`docs/tower/USING.md`, "Epics".
 
 ## Rules
 

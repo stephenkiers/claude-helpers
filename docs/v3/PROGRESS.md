@@ -422,7 +422,7 @@ If this session restarts: read this file first, then continue from the first uni
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
 57. **Auto-resume and the answered heal are bounded, named cases in the stop table (2026-12-03).** A
-    fleet is run as one epic (`docs/v3/EPIC.md`). Answers given in a fleet are rulings, and one matcher
+    fleet is run as one epic (since removed in #787; see `docs/tower/USING.md`). Answers given in a fleet are rulings, and one matcher
     call may reuse a ruling for the same question in another ticket. `questions.epic_answers` sets this:
     `suggest` (the default, decision 58), `apply`, or `off`. A `risk` or `purpose` question is never answered this way.
     The sweep re-checks open cards only against rulings they have not seen, with at most eight matcher
@@ -603,7 +603,7 @@ If this session restarts: read this file first, then continue from the first uni
     the shared rebuttal-round fingerprint is unchanged. Residual: correlated injection via planted question text
     is mitigated by the kind allow-list (architecture/behaviour/detail only) and reversibility (explicit true),
     with every answer listed at merge (a human backstop). Follow-ups (D12-D13, out of scope): review apply
-    (#706, after #691/#680), grouping cards for fast approval (#708), fallback trust widening (#709, including a
+    (#706, after #691/#680), grouping cards for fast approval (#708, done), fallback trust widening (#709, including a
     runtime check of a branch-local `.claude/flow.yaml`), `cli.py` `_apply_set` support (#707).
     *Amendment (2026-12-06, from the #693 review; unattended run, recommended options taken):*
     - The guards trust fields the synthesis call declares about its own question: `kind`, `reversible` and the paths
@@ -620,12 +620,21 @@ If this session restarts: read this file first, then continue from the first uni
       as Precedent Pat does) and every decision row records `consensus_shown`. `apply` is justified when, on the
       held-out rows, the human picks the panel's option at least 95% of the time over at least 40 agreeing questions,
       with no overrule of an applied answer that changed the shipped behaviour.
-    - Not done: a split stance row logs `consensus_pick: null` even when the live panel was unanimous on a
-      non-recommended option; a later trial-log change can add that pick.
+    - Fixed in #708: a `recommended_differs` split row now logs the panel's unanimous pick in `consensus_pick`
+      (it used to log null), together with `consensus_split`.
     - `panel_decided` should become a field of #694's structured gate summary, not a separate text section.
     - `consensus_seats` and the review-stage marker read the review stance views, so #680's re-keying must cover them.
     - The stance fingerprint now normalises whitespace and case in each consequence, so stances saved before this
       change are re-asked once; a re-ask caused only by a changed consequence is journaled.
+    *Amendment (2026-12, #708):*
+    - Grouped approval exists: `approve-panel` answers every open card the panel agreed on (or all but those named
+      after `except`). Grouped answers are the human's, with `answered_in_group: true`, not `consensus`.
+    - Held-out cards are never grouped, and cards stay in place, so the `apply` evidence is still the held-out rows
+      only and the threshold is unchanged.
+    - `apply` evidence wording: an agreeing question is a row with a non-null `consensus_pick` and a null or missing
+      `consensus_split`. A split row with a non-null `consensus_pick` does not count (rows before #708 never had a
+      pick on a split).
+    - `answered_in_group` is diagnostic: it lets the trial compare grouped and single agreement on shown rows.
     Cross-references: 48, 58, 61, 62.
     *Amendment (2026-12-06, #709; from the human)*: resolves D7. The in-repo fallback is clamped in
     `repoconfig.load` (option 1, chosen over a base-ref comparison, a doctor failure, and a base-ref read). When
