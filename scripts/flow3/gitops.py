@@ -37,12 +37,13 @@ def git(args: List[str], cwd: Path, check: bool = True) -> str:
 
 def _git_rc(args: List[str], cwd: Path) -> Tuple[int, str, str]:
     """Run git and return (exit code, stdout, stderr). A directory that cannot be entered or a missing git
-    comes back as a non-zero code with the error as stderr, never as an exception."""
+    comes back as exit code 127 with the error as stderr, never as an exception. 127 is not 1, so a caller
+    that reads exit code 1 as a real git answer (symbolic-ref: detached HEAD) is not misled."""
     try:
         proc = subprocess.run(["git"] + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     except OSError as exc:
-        return 1, "", str(exc)
+        return 127, "", str(exc)
     return proc.returncode, proc.stdout, proc.stderr
 
 

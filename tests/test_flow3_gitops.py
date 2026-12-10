@@ -243,4 +243,10 @@ sh(["git", "checkout", "-q", "-b", "other"], ip_wrong)
 h.test_result("in_progress: HEAD on another branch is named",
               gitops.in_progress(ip_wrong, "main") == "HEAD is on other, not on main")
 
+# git cannot run at all (the worktree directory does not exist, so the subprocess raises OSError): a
+# non-strict check cannot say, so it returns "" and does not report a detached HEAD.
+ip_missing_cwd = Path(ip_clean).parent / "no-such-worktree-820"
+h.test_result("in_progress: non-strict with git unable to run returns '' (not a detached HEAD)",
+              gitops.in_progress(ip_missing_cwd, "main") == "", repr(gitops.in_progress(ip_missing_cwd, "main")))
+
 h.summarize_and_exit()
