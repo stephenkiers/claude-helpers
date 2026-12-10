@@ -3,7 +3,7 @@
 Minimum check selector for this repo: lint + typecheck + tests for changed files.
 
 Maps changed file paths to test files (matching tests/ names by module/path).
-Falls back to the full test suite when the base is unresolved or a changed path is unmappable.
+Falls back to the full test suite when the base is unresolved or a changed file under tests/ is a helper, runner or fixture (not a test suite); other unmapped paths are left to the merge gate.
 
 Selection is deliberately narrow: what a change owns, not everything that mentions it. The merge gate runs the
 full suite and is the authority, so a break this selection misses is found there.
@@ -221,9 +221,10 @@ def map_files_to_tests(files: list) -> tuple:
     """
     Map changed file paths to test files. Return (test_modules, unmapped_files).
 
-    A changed scripts/*.py file selects every tests/test_*.py that names it (by path, file name or
-    import) plus the test files named after it. A changed tests/test_*.py file selects itself. Anything
-    else, including a non-test file under tests/, is unmapped, which sends the caller to the full suite.
+    A changed scripts/*.py file selects the suites it owns (_owned_tests); if it owns none, it selects up
+    to REFERENCE_LIMIT referencing suites, smallest first. A tests/test_*.py file selects itself. Unmapped
+    paths go back to the caller, which runs the full suite only for shared test support
+    (_is_shared_test_support) and otherwise leaves them to the merge gate.
     """
     tests_dir = TESTS_DIR
     test_files: Set[str] = set()
