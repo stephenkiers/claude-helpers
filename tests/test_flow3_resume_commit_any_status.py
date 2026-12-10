@@ -362,8 +362,27 @@ def t15() -> None:
         proc.kill()
 
 
+def t16() -> None:
+    # A dead driver's agent may have edited a spec test: a running flow must refuse to commit it, and name only that file.
+    spec = "tests/test_spec_guard.py"
+    clone, flow = box("t16")
+    at(flow, "implement", "running")
+    flow.set("protected", [spec])
+    dirty(clone)
+    (clone / spec).parent.mkdir(parents=True, exist_ok=True)
+    (clone / spec).write_text("assert True\n")
+    head, state = gitops.head_sha(clone), flow.flow_state()
+    runs: List[str] = []
+    message = refusal(flow, runs)
+    h.test_result("T16 a running flow refuses when a protected file is dirty alongside src/hand.py",
+                  message.startswith("resume refused:") and spec in message and HAND not in message, message)
+    h.test_result("T16 HEAD and the flow state are unchanged and no stage ran",
+                  gitops.head_sha(clone) == head and flow.flow_state() == state and runs == [],
+                  "%s %s" % (flow.flow_state(), runs))
+
+
 for label, fn in (("T1", t1), ("T2", t2), ("T3", t3), ("T4", t4), ("T5", t5), ("T6", t6), ("T7", t7),
-                  ("T8", t8), ("T9", t9), ("T10", t10), ("T14", t14), ("T15", t15)):
+                  ("T8", t8), ("T9", t9), ("T10", t10), ("T14", t14), ("T15", t15), ("T16", t16)):
     case(label, fn)
 
 h.summarize_and_exit()
