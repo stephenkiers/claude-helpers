@@ -5,6 +5,7 @@ Run with: python3 tests/test_flow3_agents.py
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, List
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -58,6 +60,43 @@ def test_stop_all(h: Harness, tmp: Path) -> None:
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+
+
+def test_stop_all_sigkill(h: Harness, tmp: Path) -> None:
+    d = tmp / "t14"
+    # The shell ignores SIGTERM and the sleep it runs inherits that ignore, so only SIGKILL stops the group.
+    proc = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60"], start_new_session=True)
+    try:
+        agents.record(d, proc.pid, "judge", "L1")
+        time.sleep(0.3)
+        stopped, failures = agents.stop_all(d, grace=0.5)
+        proc.wait(5)
+        h.test_result("T14 ignoring SIGTERM is killed", proc.poll() is not None, repr(proc.returncode))
+        h.test_result("T14 returned in stopped", [r.pid for r in stopped] == [proc.pid], repr(stopped))
+        h.test_result("T14 no failures", failures == [], repr(failures))
+        h.test_result("T14 record file removed", not (d / ("%d.json" % proc.pid)).exists())
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+
+
+def test_stop_all_permission(h: Harness, tmp: Path) -> None:
+    d = tmp / "t15"
+    proc = sleeper()
+    try:
+        agents.record(d, proc.pid, "judge", "L1")
+        with mock.patch.object(agents.os, "killpg", side_effect=PermissionError("denied")):
+            stopped, failures = agents.stop_all(d, grace=0.2)
+        h.test_result("T15 nothing reported stopped", stopped == [], repr(stopped))
+        h.test_result("T15 failure returned", len(failures) == 1 and "could not be signalled" in failures[0],
+                      repr(failures))
+        h.test_result("T15 record kept", (d / ("%d.json" % proc.pid)).exists())
+        h.test_result("T15 process still alive", proc.poll() is None, repr(proc.returncode))
+    finally:
+        cleanup(proc)
 
 
 def test_stale_records(h: Harness, tmp: Path) -> None:
@@ -148,6 +187,8 @@ def main() -> None:
     h = Harness("Flow v3 agents")
     tmp = Path(tempfile.mkdtemp(prefix="flow3-agents-"))
     test_stop_all(h, tmp)
+    test_stop_all_sigkill(h, tmp)
+    test_stop_all_permission(h, tmp)
     test_stale_records(h, tmp)
     test_runner_records(h, tmp)
     h.summarize_and_exit()
