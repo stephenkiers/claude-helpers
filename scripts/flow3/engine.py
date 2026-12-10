@@ -169,14 +169,14 @@ def _dirty_files_strict(flow: FlowDir) -> List[str]:
 
 
 def _merged_dirty_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> Optional[str]:
-    """At the merge stages, a commit of dirty files is refused when the PR is merged (it would never ship), or when
+    """At any stage, a commit of dirty files is refused when the PR is merged (it would never ship), or when
     the PR state cannot be read."""
     wt = str(flow.get("worktree") or "")
     try:
         merged = _pr_merged(flow, build_ctx)
     except FlowStop as stop:
-        return ("resume refused: %s. --commit at the merge stage needs the PR state; resume again once it can be "
-                "read." % stop.reason)
+        return ("resume refused: %s. --commit needs the PR state; resume again once it can be read."
+                % stop.reason)
     if not merged:
         return None
     pr = flow.get("pr") or (flow.data("ship") or {}).get("pr") or "?"
