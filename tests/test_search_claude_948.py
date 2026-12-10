@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from _tempdirs import temp_dir
 from _test_harness import REPO_ROOT, Harness
 
 SCRIPT = REPO_ROOT / "scripts" / "search-claude.sh"
@@ -34,7 +35,7 @@ WARNING = "warning: search incomplete"
 h = Harness("SEARCH-CLAUDE INCOMPLETE-RESULTS TEST SUITE (#948)")
 t = h.test_result
 
-ROOT = Path(tempfile.mkdtemp(prefix="sc948-"))
+ROOT = Path(temp_dir(prefix="sc948-"))
 
 
 def _cleanup():

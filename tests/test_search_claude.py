@@ -28,7 +28,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
@@ -708,7 +707,7 @@ t("Workers=100 g_multi results use pipe-delimited format (7+ fields)",
   "format check failed")
 
 # --- T11 variant: caller ignores SIGPIPE; file has more than LIMIT matches and is larger than the pipe buffer ---
-big_root = Path(tempfile.mkdtemp(prefix="search-claude-sigpipe-"))
+big_root = Path(temp_dir(prefix="search-claude-sigpipe-"))
 try:
     big_dir = big_root / "-Users-test-big"
     big_dir.mkdir(parents=True)
@@ -749,7 +748,7 @@ finally:
     shutil.rmtree(big_root, ignore_errors=True)
 
 # --- Missing worker: search-claude.sh copied without search-claude-worker.sh beside it ---
-missing_root = Path(tempfile.mkdtemp(prefix="search-claude-noworker-"))
+missing_root = Path(temp_dir(prefix="search-claude-noworker-"))
 try:
     lone_script = missing_root / "search-claude.sh"
     lone_script.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")

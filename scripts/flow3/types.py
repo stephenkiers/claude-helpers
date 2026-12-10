@@ -96,7 +96,7 @@ ABSENT_SKIPS: FrozenSet[AbsentCode] = frozenset({ABSENT_CAP, ABSENT_ROSTER, ABSE
 ABSENT_UNKNOWN_TEXT = "its reply could not be used"
 ABSENT_TEXT: Dict[AbsentCode, str] = {
     ABSENT_CAP: "the call limit was reached",
-    ABSENT_ROSTER: "it was not on this stage's panel",
+    ABSENT_ROSTER: "it was not on this plan's panel",
     ABSENT_PROMPT: "its request could not be prepared",
     ABSENT_CALL: "its call failed, so no reply was received",
     ABSENT_NO_POSITIONS: "its reply held no usable position",
