@@ -876,4 +876,30 @@ write_cfg(single, "true", '  tests: "pytest {files}"\n')
 h.test_result("doctor does not warn when every test file is one kind",
               not any(x.startswith("WARN tests:") and "test files, but" in x for x in repoconfig.doctor(single).lines))
 
+# -- render validates the trust-widening booleans the way parse does (r1-1) and names the outside file (r1-6)
+def render_error(values):
+    try:
+        repoconfig.render(values)
+    except ConfigError as exc:
+        return str(exc)
+    return ""
+
+
+msg = render_error({"check": {"full": "x"}, "comments": {"trust_org_members": "false"}})
+h.test_result("render refuses comments.trust_org_members given as a string, naming the key",
+              msg == "comments.trust_org_members: expected true or false", msg)
+msg = render_error({"check": {"full": "x"}, "questions": {"panel_stances": "true"}})
+h.test_result("render refuses questions.panel_stances given as a string with its own error, not the consensus error",
+              msg == "questions.panel_stances: expected true or false", msg)
+msg = render_error({"check": {"full": "x"}, "questions": {"confirm_plan": "false"}})
+h.test_result("render refuses questions.confirm_plan given as a string, naming the key",
+              msg == "questions.confirm_plan: expected true or false", msg)
+h.test_result("render still accepts real booleans for these keys",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}, "comments": {"trust_org_members": True},
+                                                  "questions": {"panel_stances": True, "confirm_plan": False}})
+                               ).comments_trust_org_members is True)
+h.test_result("the template comment says the outside file path, and not 'this repo file'",
+              "(<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped"
+              in repoconfig.render({"check": {"full": "x"}}) and "this repo file" not in repoconfig.render({"check": {"full": "x"}}))
+
 h.summarize_and_exit()
