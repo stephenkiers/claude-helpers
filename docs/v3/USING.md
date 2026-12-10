@@ -271,6 +271,12 @@ interrupted. A flow holds a lock, so two drivers never run the same flow.
 
 When more than one repo has the same issue number, add `--repo <name>`.
 
+**The worktree stage** creates the ticket's branch from the base and runs the repo's install command. The driver commits only
+the dependency manifests and lockfiles that the install rewrites (e.g., `package-lock.json`, `Cargo.lock`, `uv.lock`,
+`poetry.lock` and their manifest counterparts), so a rewritten lockfile is visible in history. Any other files the install
+changed are left uncommitted for a person to judge. When a check runs and makes changes, it reverts them all (including any hand edits
+made during the check) and saves a copy, since a check must not change the tree. The worktree is never left dirty between steps.
+
 The plan is made from the issue's body and its comments. The body is the ticket. Comments are shown to the
 planners as comments, each with its author and date, and the planners decide which ones change the work. A
 project member is the repo's owner or a collaborator (organisation members too only when flow.yaml sets
