@@ -900,7 +900,7 @@ ns.IN_FLIGHT_SCRIPT = NS_STUB
 _NS_N = [9000]
 ADR_TEXT = "Decision: keep one helper for sums.\n"
 ADR_REL = [{"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "keep one helper for sums", "touches": "src/calc.py"}]
-DOC_REL = [{"id": "README", "where": "README.md:1", "says": "A small calculator", "touches": ""}]
+DOC_REL = [{"id": "README", "where": "README.md:1", "says": "A small calculator for the team", "touches": ""}]
 
 
 def ns_mode(mode):

@@ -1027,10 +1027,10 @@ h.test_result("NS T10: a failing review scout is attempted twice",
 h.test_result("NS T10: a lens still blind after two attempts is raised to the human",
               ns.raised_lenses(st) == [("docs", "call-failed")] and row.get("raised") is True, str(ns.raised_lenses(st)))
 h.test_result("NS T10: the raised lens is in the journal",
-              "North Star lens docs could not be read after 2 attempts" in (ctx.flow.path / "journal.md").read_text())
+              "North Star lens docs could not be read (2 attempts, call-failed); raised to the human." in (ctx.flow.path / "journal.md").read_text())
 gate = mergegate.screen(ctx)
 h.test_result("NS T10: the merge gate screen lists the lens Nick could not read, with its reason",
-              "North Star lenses Nick could not read\n- docs: blind after two attempts in review (call-failed)." in gate,
+              "North Star lenses Nick could not read\n- docs: blind after 2 attempts in review (call-failed)." in gate,
               gate[-900:])
 
 ctx, clone = ns_box()

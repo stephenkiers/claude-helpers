@@ -606,9 +606,10 @@ if True:
            + [panel(panel_q("o1")), verdict("o1")])
     res, exc = run_catching(ctx)
     seq = sorted((r["role"], r["label"]) for r in invocations())
-    # Nick's scouts run before the experts; a local-provider repo has no in-flight lens.
+    # Nick's scouts run before the experts; a local-provider repo has no in-flight lens, and this repo has no
+    # decision folder, so the adrs lens makes no call either.
     want = sorted([("plan_selector", "selector")] + [("plan_expert", n) for n in SEATED]
-                  + [("north_star_scout", "adrs"), ("north_star_scout", "docs")]
+                  + [("north_star_scout", "docs")]
                   + [("plan_synthesis", "synthesis")] + [("plan_rebuttal", "rebuttal:" + n) for n in SEATED]
                   + [("plan_synthesis", "synthesis-panel"), ("resolver", "o1")])
     h.test_result("flag off: the call list is today's, with no plan_stances call",

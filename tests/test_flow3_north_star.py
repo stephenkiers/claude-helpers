@@ -316,6 +316,7 @@ def t8():
                   runs() == before and fresh.made_at == made_at, repr((before, runs(), made_at, fresh.made_at)))
     text = north_star.render(state, stage="plan", snap=fresh)
     h.test_result("T8: the block says when the snapshot was made", "as of %s UTC" % fresh.made_at in text, text)
+    north_star._SNAPS.clear()  # an in-memory snapshot of this flow is reused whatever its age; a fresh process is not
     north_star.current_snapshot(ctx, state, now=time.time() + config.IN_FLIGHT_MAX_AGE_SECS + 60)
     h.test_result("T8: an old snapshot reruns the script", runs() == before + 1, repr((before, runs())))
 
