@@ -239,7 +239,8 @@ def t6_rejected_and_missing():
     paths, missing = paths_at_base(make_ctx(files))
     h.test_result("T6: a good configured path is kept", "docs/adr" in paths, repr(paths))
     h.test_result("T6: absolute and '..' paths are rejected",
-                  not any(p.startswith("/") or ".." in p for p in paths), repr(paths))
+                  not any(p.startswith("/") or ".." in p for p in paths | missing),
+                  repr((paths, missing)))
     h.test_result("T6: a configured path that is missing is reported", "records/missing" in missing, repr(missing))
 
 
