@@ -451,7 +451,7 @@ def _run_stage(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
         ctx = build_ctx(flow)
         hard_usd = getattr(getattr(ctx, "cfg", None), "hard_usd", None)
         if hard_usd is not None:
-            heal.admit_stage(flow, stage, hard_usd)
+            heal.admit_stage(flow, stage, hard_usd, heal.budget_source(ctx.cfg))
         result = fn(ctx)
         if not isinstance(result, StageResult):
             raise TypeError(f"stage {stage!r} returned {type(result).__name__}, not StageResult")

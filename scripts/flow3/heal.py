@@ -343,15 +343,28 @@ def _stop(ctx: Ctx, failure_cls: str, reason: str, evidence: Optional[str], trie
 # Budget
 # ---------------------------------------------------------------------------------------------
 
-def admit_stage(flow: Any, stage: str, hard_usd: float) -> None:
+def budget_source(cfg: Any) -> str:
+    """Where the hard ceiling in force came from, for the budget events and the stop (#940). The config is read again
+    for every stage, so an edit to the file changes the ceiling from the next stage on."""
+    where = "the repo's .claude/flow.yaml" if getattr(cfg, "source", "external") == "in_repo" \
+        else "the flow.yaml outside the repo"
+    for key, requested in getattr(cfg, "ignored", ()) or ():
+        if key == "budget.hard_usd":
+            where += " (it asked for %s; a repo's own file cannot raise the ceiling)" % requested
+    return where
+
+
+def admit_stage(flow: Any, stage: str, hard_usd: float, source: str = "") -> None:
     """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end
-    however much it spends, including across a park or a resume; the ceiling stops the next one."""
+    however much it spends, including across a park or a resume; the ceiling stops the next one. Each decision is
+    logged with the ceiling in force and its source (#940)."""
     held = flow.data("budget_admitted") or {}
     if held.get("stage") != stage:
-        if flow.total_cost() < hard_usd:
-            flow.set_data("budget_admitted", {"stage": stage})
-        else:
-            flow.set_data("budget_admitted", {})
+        total = flow.total_cost()
+        admitted = total < hard_usd
+        flow.set_data("budget_admitted", {"stage": stage} if admitted else {})
+        flow.event("budget_admit", stage=stage, total_usd=round(total, 4), hard_usd=hard_usd, source=source,
+                   admitted=admitted)
 
 
 def end_stage(flow: Any) -> None:
@@ -360,12 +373,19 @@ def end_stage(flow: Any) -> None:
 
 
 def _budget_hard(ctx: Ctx) -> None:
-    if ctx.flow.data("budget_admitted"):
-        return
+    held = ctx.flow.data("budget_admitted") or {}
     total = ctx.flow.total_cost()
-    if total >= ctx.cfg.hard_usd:
-        raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD"
-                       % (total, ctx.cfg.hard_usd), evidence=str(ctx.flow.path / "events.jsonl"),
+    hard = ctx.cfg.hard_usd
+    source = budget_source(ctx.cfg)
+    # Every check is logged with the ceiling in force and where it came from, so a stop well over the ceiling can be
+    # traced to the ceiling each call actually ran under (#940).
+    ctx.flow.event("budget_check", total_usd=round(total, 4), hard_usd=hard, source=source,
+                   admitted_stage=str(held.get("stage") or ""))
+    if held:
+        return
+    if total >= hard:
+        raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD, set in %s"
+                       % (total, hard, source), evidence=str(ctx.flow.path / "events.jsonl"),
                        resumable=True)
 
 

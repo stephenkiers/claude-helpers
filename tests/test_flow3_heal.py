@@ -421,6 +421,19 @@ heal.admit_stage(b4.flow, "review", 2.0)
 stop = expect_stop(lambda: heal.call(b4.ctx, judge_spec(b4)), "budget", tried=False)
 h.test_result("budget: the next stage stops", stop is not None and len(b4.launches()) == 2, str(stop))
 
+# #940: every budget check, admission and stop names the ceiling in force and where it was set.
+budget_checks = [e for e in b4.flow.events() if e["kind"] == "budget_check"]
+admits = [e for e in b4.flow.events() if e["kind"] == "budget_admit"]
+h.test_result("#940: each budget check logs the ceiling in force and its source",
+              len(budget_checks) == 3 and all(e.get("hard_usd") == 2.0 and "flow.yaml" in str(e.get("source"))
+                                              for e in budget_checks)
+              and [e.get("admitted_stage") for e in budget_checks] == ["implement", "implement", ""], str(budget_checks))
+h.test_result("#940: each stage admission logs the ceiling, its source and the decision",
+              [(e.get("stage"), e.get("admitted"), e.get("hard_usd")) for e in admits]
+              == [("implement", True, 2.0), ("review", False, 2.0)], str(admits))
+h.test_result("#940: the budget stop names where its ceiling was set",
+              stop is not None and "flow.yaml" in stop.reason and "2.00 USD" in stop.reason, str(stop))
+
 # =============================================================================================
 # environment
 # =============================================================================================
