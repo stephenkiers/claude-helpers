@@ -137,10 +137,15 @@ for pattern in "${query_words[@]}"; do
       echo "search-claude: error scanning $filepath" >&2
       exit 1
     fi
-    # SIGPIPE on the upstream reverse is expected when grep -m stops reading early.
-    if [ "$rev_rc" -ne 0 ] && { [ "$rev_rc" -ne 141 ] || [ "$grep_rc" -ne 0 ]; }; then
-      echo "search-claude: error scanning $filepath" >&2
-      exit 1
+    # grep -m stops reading early on purpose once it has returned exactly $limit lines. The
+    # reverser then dies of SIGPIPE (141), or gets EPIPE (1) when the caller ignores SIGPIPE,
+    # which bash cannot undo. Accept any non-zero reverser status only in that case.
+    if [ "$rev_rc" -ne 0 ]; then
+      matched_count=$(printf '%s' "$matched_lines" | grep -c '')
+      if [ "$grep_rc" -ne 0 ] || [ "$matched_count" -ne "$limit" ]; then
+        echo "search-claude: error scanning $filepath" >&2
+        exit 1
+      fi
     fi
     # grep_rc 1 means no match: matched_lines stays empty.
     is_first_word=0

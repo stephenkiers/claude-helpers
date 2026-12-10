@@ -89,6 +89,7 @@ fi
 
 # --- Setup for parallel worker execution ---
 WORKER_SCRIPT="$(dirname "$0")/search-claude-worker.sh"
+[ -r "$WORKER_SCRIPT" ] || { echo "error: search-claude-worker.sh not found next to search-claude.sh ($WORKER_SCRIPT); re-run install.sh (/setup-local)" >&2; exit 1; }
 WORKDIR=$(mktemp -d) || { echo "error: cannot create temp dir" >&2; exit 1; }
 trap 'rm -rf "$WORKDIR"' EXIT
 # Worker output lives in its own directory so it stays apart from the
@@ -179,12 +180,17 @@ xargs -0 -r -n 1 -P "$WORKERS" bash "$WORKER_SCRIPT" "$OUTDIR" "$LIMIT" "$EXCLUD
 FANOUT_RC=$?
 
 # Collect results from all worker output files and pipe through jq + sort + limit
-find "$OUTDIR" -type f -exec cat {} + | jq -R -r --arg cutoff "$CUTOFF_ISO" "$JQ_BATCH_FILTER" > "$WORKDIR/records"
+# Each stage writes to its own file so every status is read directly.
+find "$OUTDIR" -type f -exec cat {} + > "$WORKDIR/all"
+CAT_RC=$?
+jq -R -r --arg cutoff "$CUTOFF_ISO" "$JQ_BATCH_FILTER" < "$WORKDIR/all" > "$WORKDIR/records"
 COLLECT_RC=$?
-LC_ALL=C sort -t'|' -k2 -r "$WORKDIR/records" | head -n "$LIMIT"
+LC_ALL=C sort -t'|' -k2 -r "$WORKDIR/records" > "$WORKDIR/sorted"
+SORT_RC=$?
+head -n "$LIMIT" "$WORKDIR/sorted"
 
 # Any non-zero status (xargs codes differ between BSD and GNU) means incomplete.
-if [ "$FIND_RC" -ne 0 ] || [ "$FANOUT_RC" -ne 0 ] || [ "$COLLECT_RC" -ne 0 ]; then
+if [ "$FIND_RC" -ne 0 ] || [ "$FANOUT_RC" -ne 0 ] || [ "$CAT_RC" -ne 0 ] || [ "$COLLECT_RC" -ne 0 ] || [ "$SORT_RC" -ne 0 ]; then
   echo "warning: search incomplete; some transcripts were not searched, so matching sessions may be missing" >&2
   exit 3
 fi
