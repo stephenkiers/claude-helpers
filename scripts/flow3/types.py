@@ -290,6 +290,8 @@ class Event:
       "merge_decision" decision ("merge" | "send_back" | "stop"), notes
       "resume"                                  the human (or fleet) re-entered the flow; release and
                                                 release_paths ask for the one-attempt spec-file release
+      "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
+                                                checked it
     """
 
     kind: str
@@ -356,6 +358,8 @@ class Answer:
     ruling_id: str = ""  # the fleet ruling reused, when source == "epic" (docs/v3/EPIC.md)
     # the voters, when source == "consensus"
     consensus_experts: Tuple[str, ...] = ()
+    # True when the human answered through `approve-panel` (#708): the answer is still the human's.
+    in_group: bool = False
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:

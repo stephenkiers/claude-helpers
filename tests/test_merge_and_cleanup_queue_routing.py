@@ -230,7 +230,8 @@ print("[Test 8] MC_STATE_DIR is used for all phase state storage")
 
 if phase1_block:
     # Count uses of MC_STATE_DIR
-    state_dir_uses = phase1_block.count('$MC_STATE_DIR')
+    # Phase 1 derives the state dir once; the literal printed path is also a valid reference.
+    state_dir_uses = phase1_block.count('$MC_STATE_DIR') + phase1_block.count('<state dir printed in Phase 1>')
     t("Phase 1 uses MC_STATE_DIR for state storage",
       state_dir_uses > 0,
       f"expected MC_STATE_DIR references in Phase 1, found {state_dir_uses}")
@@ -265,12 +266,12 @@ print("[Test 10] Queue-route marker is cleaned up after Phase 4-Q")
 phase4q_text = extract_phase_block(MERGE, "Phase 4-Q")
 if phase4q_text:
     # Look for cleanup that removes the entire state directory (which includes route file)
-    # Pattern: rm -rf "$MC_STATE_DIR"
-    cleanup_pattern = r'rm\s+-rf\s+"\$MC_STATE_DIR"'
+    # Pattern: rm -rf "<state dir>" (the Phase 1 literal, or $MC_STATE_DIR)
+    cleanup_pattern = r'rm\s+-rf\s+"(?:\$MC_STATE_DIR|<state dir printed in Phase 1>)"'
     has_cleanup = bool(re.search(cleanup_pattern, phase4q_text))
     t("Phase 4-Q cleans up route marker file",
       has_cleanup,
-      "Phase 4-Q should remove the entire state directory with: rm -rf \"$MC_STATE_DIR\"")
+      "Phase 4-Q should remove the entire state directory with: rm -rf \"<state dir printed in Phase 1>\"")
 else:
     # If Phase 4-Q section extraction fails, test cannot be meaningfully run
     t("Phase 4-Q section found", False, "could not extract Phase 4-Q section")

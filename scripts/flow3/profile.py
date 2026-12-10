@@ -702,7 +702,7 @@ def push(root: Path, remote: str = 'origin') -> str:
         )
     if state == 'public':
         raise ProfileRefused(
-            f'refusing to push: {_redact(url)} is public. Make it private, then push again.'
+            f'refusing to push: {_redact(url or remote)} is public. Make it private, then push again.'
         )
     if state != 'private' or url is None:
         raise ProfileRefused(
@@ -891,7 +891,7 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
             _append_text(target, principles.as_text('', [principle]))
             written.append(target)
 
-            if evid_path is not None:
+            if evid_path is not None and evidence is not None:
                 quote_lines = '\n'.join('> ' + line for line in evidence.quote.strip().splitlines())
                 block = (f'## {evidence.date} {evidence.session}\n'
                          f'source: {source_key}\n\n{quote_lines}\n')

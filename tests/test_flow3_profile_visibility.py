@@ -97,7 +97,7 @@ def t9_gh_answers():
         h.test_result("T9 %s gives %s" % (label, want), got == want, repr(got))
         log = GH_LOG.read_text()
         h.test_result("T9 %s asks gh about the repo" % label,
-                      "repo view octo/prefs --json visibility" in log, repr(log))
+                      "repo view github.com/octo/prefs --json visibility" in log, repr(log))
 
 
 def t9_no_gh():

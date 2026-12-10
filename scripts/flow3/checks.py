@@ -13,7 +13,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from scripts.flow3 import gitops
 from scripts.flow3.paths import repo_dir
@@ -48,13 +48,16 @@ UNQUEUED_MODES = ("install", "format")
 def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
         env: Optional[Mapping[str, str]] = None,
         on_wait: Optional[check_queue.OnWait] = None,
-        priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
+        priority: int = check_queue.PRIORITY_NORMAL,
+        on_start: Optional[Callable[[], None]] = None) -> CheckRun:
     """
     Run `command` through the shell in cwd, streaming stdout and stderr to out_path. The process runs
     in its own session; on timeout the whole group is killed. When the repo limits concurrent checks
     (check.max_concurrent) this waits for a turn first, and that wait counts toward neither the timeout
     nor the duration. install and format are not queued. The tree id is read once the turn is taken.
     on_wait may take (position, limit) or (position, limit, ahead); slot picks the form by arity.
+    on_start, when given, is called once the turn is held and before the command starts, so a caller
+    can sample the worktree at the moment the command begins rather than while it queued.
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     queued = mode not in UNQUEUED_MODES
@@ -69,6 +72,8 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
         if env:
             child_env.update(env)
         child_env.update(held)
+        if on_start is not None:
+            on_start()
         timed_out = False
         start = time.monotonic()
         with open(str(out_path), "wb") as sink:

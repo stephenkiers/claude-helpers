@@ -322,7 +322,7 @@ abs_profile_path() {
     local p="$1"
     case "$p" in
         "~") p="$HOME" ;;
-        "~/"*) p="$HOME/${p#\~/}" ;;
+        \~/*) p="$HOME/${p#\~/}" ;;
     esac
     case "$p" in
         /*) printf '%s\n' "$p" ;;

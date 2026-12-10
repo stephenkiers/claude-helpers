@@ -81,6 +81,8 @@ h.test_result("gate stop with notes", new.status == "stopped" and act.kind == "s
               and act.stop.cls == "human" and act.stop.reason == "not now" and act.stop.resume_command == RC and new.stop == act.stop)
 new, act = driver.step(gate, Event("merge_decision", decision="stop"), RC)
 h.test_result("gate stop default reason", act.stop is not None and act.stop.reason.strip() != "")
+check("merge that left the approved head -> ship again", S("merge"),
+      Event("stage_done", stage="merge", info={"reship": True}), "ship", "running", "run_stage")
 check("merge done -> done", S("merge"), done("merge"), "done", "done", "finish")
 check("needs_human parks", S("plan"), Event("stage_needs_human", stage="plan"), "plan", "waiting_human", "park")
 check("answered reruns", S("plan", "waiting_human"), Event("answered"), "plan", "running", "run_stage")
@@ -96,6 +98,10 @@ gstop = replace(S("merge_gate", "stopped"), stop=make_stop("human", "no", "merge
 check("resume stopped at gate returns to gate", gstop, Event("resume"), "merge_gate", "merge_gate", "merge_gate", stop=None)
 check("resume waiting_human parks", S("plan", "waiting_human"), Event("resume"), "plan", "waiting_human", "park")
 check("resume at gate", gate, Event("resume"), "merge_gate", "merge_gate", "merge_gate")
+check("resume commit at gate re-ships", gate, Event("resume", commit=True), "ship", "running", "run_stage")
+check("resume commit at stopped gate re-ships", gstop, Event("resume", commit=True), "ship", "running", "run_stage")
+check("resume commit while running at merge re-ships", S("merge"), Event("resume", commit=True), "ship", "running", "run_stage")
+check("resume commit while running at other stage reruns it", S("plan"), Event("resume", commit=True), "plan", "running", "run_stage")
 for ev in (Event("resume"), done("done"), Event("start"), Event("answered")):
     check(f"done absorbs {ev.kind}", S("done", "done"), ev, "done", "done", "finish")
 

@@ -1,14 +1,84 @@
+#!/usr/bin/env python3
 """Regression tests for the review findings on scripts/flow3/profile.py and cli.py."""
 import argparse
+import contextlib
+import inspect
+import io
 import os
 import subprocess
+import sys
+import tempfile
+import traceback
 from pathlib import Path
+from types import SimpleNamespace
 
-import pytest
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
+os.environ['GIT_CONFIG_GLOBAL'] = os.devnull
+os.environ['GIT_CONFIG_NOSYSTEM'] = '1'
+os.environ['GIT_TERMINAL_PROMPT'] = '0'
+for _who in ('AUTHOR', 'COMMITTER'):
+    os.environ['GIT_%s_NAME' % _who] = 'Test'
+    os.environ['GIT_%s_EMAIL' % _who] = 'test@example.com'
 
-from scripts.flow3 import cli
-from scripts.flow3 import principles
-from scripts.flow3 import profile as pm
+from _test_harness import Harness  # noqa: E402
+
+from scripts.flow3 import cli  # noqa: E402
+from scripts.flow3 import principles  # noqa: E402
+from scripts.flow3 import profile as pm  # noqa: E402
+
+
+@contextlib.contextmanager
+def _raises(expected):
+    try:
+        yield
+    except expected:
+        return
+    raise AssertionError('did not raise %s' % expected.__name__)
+
+
+class _MonkeyPatch:
+    def __init__(self):
+        self._undo = []
+        self._env = dict(os.environ)
+        self._cwd = os.getcwd()
+
+    def setattr(self, target, name, value):
+        self._undo.append((target, name, getattr(target, name)))
+        setattr(target, name, value)
+
+    def setenv(self, name, value):
+        os.environ[name] = value
+
+    def chdir(self, path):
+        os.chdir(path)
+
+    def undo(self):
+        for target, name, value in reversed(self._undo):
+            setattr(target, name, value)
+        os.environ.clear()
+        os.environ.update(self._env)
+        os.chdir(self._cwd)
+
+
+class _Capsys:
+    def __init__(self, out, err):
+        self._out, self._err = out, err
+
+    def readouterr(self):
+        result = SimpleNamespace(out=self._out.getvalue(), err=self._err.getvalue())
+        for buf in (self._out, self._err):
+            buf.seek(0)
+            buf.truncate()
+        return result
+
+
+def _parametrize(name, values):
+    def mark(fn):
+        fn.params = (name, values)
+        return fn
+    return mark
 
 
 def _git(root, *args):
@@ -21,7 +91,6 @@ def _principle(pid='P-one', statement='Keep the work small and reversible.', tit
                                 revisit_if=revisit_if, scope='personal')
 
 
-@pytest.fixture
 def profile(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     home.mkdir()
@@ -55,16 +124,16 @@ def test_visibility_uses_explicit_github_host(tmp_path, monkeypatch):
 
 # ---- r0-2 / r0-9 / r0-27 / r0-39 / r0-46: validation before any write
 
-@pytest.mark.parametrize('pid', ['a:b', 'my id'])
+@_parametrize('pid', ['a:b', 'my id'])
 def test_bad_principle_id_is_rejected_and_tree_unchanged(profile, pid):
-    with pytest.raises(pm.ProfileError):
+    with _raises(pm.ProfileError):
         pm.add_principle(profile, _principle(pid=pid), 'personal', 'owner.name',
                          evidence=pm.Evidence('a quote that is long enough', 's1', '2026-01-01'))
     assert _clean(profile)
 
 
 def test_newline_injection_in_statement_is_rejected(profile):
-    with pytest.raises(pm.ProfileError):
+    with _raises(pm.ProfileError):
         pm.add_principle(profile, _principle(statement='fine\n## P-x: y'), 'personal', 'owner.name')
     assert _clean(profile)
 
@@ -78,7 +147,7 @@ def _principles_only(profile):
 def test_quote_in_title_is_refused_for_principles_only(profile):
     _principles_only(profile)
     quote = 'the quoted sentence that must never reach the profile'
-    with pytest.raises(pm.ProfileError):
+    with _raises(pm.ProfileError):
         pm.add_principle(profile, _principle(title=quote), 'personal', 'owner.name',
                          evidence=pm.Evidence(quote, 's1', '2026-01-01'))
     assert _clean(profile)
@@ -88,14 +157,14 @@ def test_reflowed_quote_is_refused_for_principles_only(profile):
     _principles_only(profile)
     quote = 'a quote that spans\nlines  with doubled spaces in it'
     statement = 'a quote that spans lines with doubled spaces in it, reflowed.'
-    with pytest.raises(pm.ProfileError):
+    with _raises(pm.ProfileError):
         pm.add_principle(profile, _principle(statement=statement), 'personal', 'owner.name',
                          evidence=pm.Evidence(quote, 's1', '2026-01-01'))
 
 
 # ---- r0-4 / r0-30 / r0-31: sources.yaml parsing
 
-@pytest.mark.parametrize('line', ['owner.name exclude', 'owner.name=exclude'])
+@_parametrize('line', ['owner.name exclude', 'owner.name=exclude'])
 def test_malformed_exclude_line_is_exclude(profile, line):
     (profile / 'sources.yaml').write_text(line + '\n', encoding='utf-8')
     assert pm.source_mode(profile, 'owner.name') == 'exclude'
@@ -134,7 +203,7 @@ def test_adopt_leaves_link_when_commit_fails(profile, tmp_path, monkeypatch):
         raise pm.ProfileError('commit exploded')
 
     monkeypatch.setattr(pm, '_commit', boom)
-    with pytest.raises(pm.ProfileError):
+    with _raises(pm.ProfileError):
         pm._adopt(profile, link, profile / 'principles.md')
     assert link.is_symlink()
     assert link.resolve() == (profile / 'principles.md').resolve()
@@ -146,7 +215,7 @@ def test_failed_commit_rolls_back_and_retry_succeeds(profile, monkeypatch):
     before = (profile / 'principles.md').read_bytes()
     real_commit = pm._commit
     monkeypatch.setattr(pm, '_commit', lambda *a, **k: (_ for _ in ()).throw(pm.ProfileError('hook')))
-    with pytest.raises(pm.ProfileError):
+    with _raises(pm.ProfileError):
         pm.add_principle(profile, _principle(), 'personal', 'owner.name')
     assert (profile / 'principles.md').read_bytes() == before
     monkeypatch.setattr(pm, '_commit', real_commit)
@@ -161,7 +230,7 @@ def test_push_updates_tracking_ref(profile, tmp_path, monkeypatch):
     subprocess.run(['git', 'init', '--bare', '-q', str(bare)], check=True)
     _git(profile, 'remote', 'add', 'origin', str(bare))
     _git(profile, 'add', '-A')
-    _git(profile, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x')
+    _git(profile, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'x')
     monkeypatch.setattr(pm, 'remote_visibility',
                         lambda root, remote='origin': ('private', str(bare), 'private on GitHub'))
     pm.push(profile)
@@ -173,6 +242,7 @@ def test_push_updates_tracking_ref(profile, tmp_path, monkeypatch):
 
 def test_push_uses_timeout_and_no_prompt(profile, monkeypatch):
     seen = {}
+    real_git = pm._git
 
     def fake_git(root, args, **kwargs):
         if args[:1] == ['push']:
@@ -183,12 +253,7 @@ def test_push_uses_timeout_and_no_prompt(profile, monkeypatch):
                 stdout = ''
                 stderr = ''
             return Done()
-
-        class Other:
-            returncode = 0
-            stdout = 'main\n'
-            stderr = ''
-        return Other()
+        return real_git(root, args, **kwargs)
 
     monkeypatch.setattr(pm, 'remote_visibility', lambda root, remote='origin': ('private', 'https://github.com/o/n', 'ok'))
     monkeypatch.setattr(pm, '_git', fake_git)
@@ -216,7 +281,7 @@ def test_mode_prompt_runs_without_holding_lock(profile):
 
 def test_subdirectory_of_a_repo_is_rejected(profile):
     sub = profile / 'projects'
-    with pytest.raises(pm.ProfileError):
+    with _raises(pm.ProfileError):
         pm.validate_root(sub)
 
 
@@ -290,3 +355,41 @@ def test_noop_mode_with_unrelated_dirty_file_returns_zero(profile):
     pm.set_source_mode(profile, 'owner.name', 'include')
     (profile / 'principles.md').write_text('unrelated edit\n', encoding='utf-8')
     pm.set_source_mode(profile, 'owner.name', 'include')
+
+
+def _run(h, fn, extra, label):
+    monkeypatch = _MonkeyPatch()
+    out, err = io.StringIO(), io.StringIO()
+    problem = ''
+    with tempfile.TemporaryDirectory(prefix='flow3-test-') as tmp:
+        tmp_path = Path(tmp).resolve()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                monkeypatch.setenv('HOME', str(tmp_path / 'userhome'))
+                monkeypatch.setenv('FLOW3_HOME', str(tmp_path / 'flows'))
+                (tmp_path / 'userhome').mkdir()
+                made = {'tmp_path': tmp_path, 'monkeypatch': monkeypatch, 'capsys': _Capsys(out, err)}
+                names = inspect.signature(fn).parameters
+                if 'profile' in names:
+                    made['profile'] = profile(tmp_path, monkeypatch)
+                fn(**{n: made[n] for n in names if n in made}, **extra)
+        except Exception:
+            problem = traceback.format_exc()
+        finally:
+            monkeypatch.undo()
+    h.test_result(label, not problem, problem)
+
+
+def main():
+    h = Harness('Flow v3 profile review fixes')
+    tests = [(n, f) for n, f in list(globals().items()) if n.startswith('test_')]
+    for name, fn in tests:
+        key, values = getattr(fn, 'params', (None, [None]))
+        for value in values:
+            extra = {key: value} if key else {}
+            _run(h, fn, extra, '%s %r' % (name, value) if key else name)
+    h.summarize_and_exit()
+
+
+if __name__ == '__main__':
+    main()

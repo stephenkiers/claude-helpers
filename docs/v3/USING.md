@@ -119,7 +119,18 @@ favours one option, Contrarian Carl is included, and no view marks it as needing
 marker ("Panel agrees 3/3") but the question still goes to you. One question in eight (picked by a hash of the flow
 and question id) gets no marker, so the trial log can compare your answers with and without it; the decision row's
 `consensus_shown` says which. The marker shows on plan and review cards; only plan answers are applied (review apply is
-#706). At `apply`, the panel answers the question
+#706).
+
+When an open card is eligible for the group (marked (shown, not held out, not a split), not overruled, not excluded because earlier overrules could not be read, and not merged), `show` opens questions.md with a count line: "<N> the panel agreed on, <M> need you."
+When two or more agreeing cards are open, they are listed at the top under "The panel agreed on these", and the reply
+`approve-panel` records the panel's pick on each as your answer (source human, `answered_in_group: true`). `approve-panel
+except Q3` leaves Q3 open (ids ignore case). An id that is not an open question makes the group approve nothing, and the
+reply says which id. A `Q3: b` line answers Q3 your way. Held-out, split, overruled, merged, and cards whose earlier overrules could not be read are never included,
+and mixing the token with free text does not apply it. The group line is exactly `approve-panel` or `approve-panel except <id> ...`;
+anything else (`approve panel`, words after the ids) is read as ordinary words. Your words are never cut or dropped from what is read.
+When a reply mentions the token but the group was not applied, a card showing the panel's agreement takes the panel's pick
+only from your own `<id>: <option id>` line (reading your words can still choose a different option). Grouped approval works at both plan and review for those cards. A decision row's `consensus_split` gives the split reason; a `recommended_differs` split now logs the panel's
+unanimous pick in `consensus_pick`. At `apply`, the panel answers the question
 directly and skips the card, with the answer listed at the merge gate under "Decided by the panel" and on the epic
 board; the answer source is `consensus` and can be overruled with the same command as an epic answer. Apply requires
 `questions.panel_stances: true` and is checked when the config is parsed. To turn on `apply` without `init --set` support (#707), edit
@@ -263,11 +274,21 @@ tests are written before the implementation and cannot pass such a hook. Only th
 
 ```
 run <issue> --repo-root <project> [--title TEXT] [--detach]
+wait <issue> [--timeout SECONDS] [--grace SECONDS] [--json] [--repo-root <project>]
 ```
 
 `--detach` creates the flow, starts a background driver and returns at once. Without it the driver runs in
 the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue>`) continues a flow that was
 interrupted. A flow holds a lock, so two drivers never run the same flow.
+
+`wait` blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate,
+done or died). A freshly launched detached driver that has not yet taken the lock counts as holding it, for a
+short grace period. It also returns once
+the timeout passes, and then prints `FLOW running`. It prints `FLOW <verdict>` as its first
+line: `stopped`, `waiting` (a question or direction is needed), `merge-gate`, `done`, `died` (the driver is gone
+without finishing), or `running` (the timeout passed and the flow is still moving; a heartbeat line follows). `wait`
+exits 0 for every verdict, so callers must read the first line. The driver keeps `<flow home>/watch.json`, the last
+activity time of every flow, and `wait` reads it to tell a live driver from a dead one.
 
 When more than one repo has the same issue number, add `--repo <name>`.
 
@@ -304,7 +325,7 @@ Each line is `<card id>: <option id>`; free text is also accepted and is saved a
 does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
 
-The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session, but the front door does not watch it; check `status`, or use `/flow3 watch` for a fleet.
+The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session; the front door watches it with `wait <issue>` while the chat session lasts (`/flow3 watch` does this for a fleet).
 
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
 
@@ -318,6 +339,9 @@ merge <issue> --merge             merge it
 merge <issue> --send-back NOTES   run fix again with your notes
 merge <issue> --stop [NOTES]      stop the flow
 ```
+
+`merge --merge --expect-head SHA` merges only if the branch is still at that commit (Tower passes the head you
+approved). If it moved, nothing is merged: the flow ships the new head and returns to the merge gate.
 
 ## Merging alongside the merge queue
 
@@ -367,7 +391,22 @@ the flow with the same question. Nothing that was dirty beforehand is reverted.
 and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
 For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
 (`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
-worktree still exists, and `git branch -D` only if a branch is recorded). Only a stopped flow can be abandoned.
+worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.
+
+`merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged
+outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and
+closes the flow only if that PR is merged. The PR is `--pr N`, else the flow's recorded PR; if neither is known the
+flow is left in place (exit 3). `--branch B` is only a safety check: it refuses a flow that records a different branch,
+except when that flow recorded no PR and `--pr` is given (a ticket you took over and finished on your own branch).
+`/cleanup` runs this only when its HEAD-SHA check says the branch was merged, and passes the PR number that check verified as `--pr`. Otherwise it leaves the flow in place, says so, and prints the command to run later. Exit codes: 0 closed, already
+done, or no flow; 3 left in place (it prints the reason and the command to run later); 1 error. The flow stays in
+`status`: its stage and status both become done; the previous stage and status are kept in the
+`merged_elsewhere` data (`previous_stage`, `previous_status`) and in the events.jsonl row; there is no undo command.
+Post-merge commands are listed as not run, never run. It works when the flow's worktree is already gone, so it is
+the way to clear any flow whose PR was merged by hand. It records a merge that already happened; it does not answer a
+merge gate, so `merge <issue> --merge` is still the only way through the gate. `/cleanup` closes flow3 records only
+through this command, which checks the PR itself, and never deletes or moves them. A flow closed this way carries
+`merged_elsewhere` data, not `merge` data.
 
 ## Fleets
 
