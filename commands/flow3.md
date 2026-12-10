@@ -76,12 +76,9 @@ FLOW3_REPLY
 
 Before sending, check whether any line of the human's text is exactly the heredoc delimiter. If one is, use a delimiter that does not appear in the text, for example `FLOW3_REPLY_<random suffix>`. Keep it quoted so the shell expands nothing. This applies to the single reply and to every split block.
 
-Use `reply` only when several flows are waiting, and then every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. A reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to. That defaults to the current directory, which after the `cd` is the claude-helpers checkout, so it can land on the wrong flow.
+When one flow is waiting, use `answer <issue>` (the safe path). Use `reply` when several flows are waiting, and in the `watch` loop. Every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. `reply` is global: the CLI still accepts a reply with no `#ISSUE:` header and sends it to the single waiting flow in the repo that `--repo-root` resolves to (default: the current directory, which after the `cd` is the claude-helpers checkout), so it can land on the wrong flow. Do not rely on that.
 
-When one flow is waiting, prefer `answer <issue>` (the safe path). `reply` is still allowed for a single flow with no header, when that ticket is the only one with open questions. When several flows are waiting, `reply` is required, every block must be headed `#<issue>:`, and you always pass `--repo-root "${PROJECT}"`. `reply` is global: a reply with no `#ISSUE:` header goes to the single waiting flow in the repo that `--repo-root` resolves to (default: the current directory, which after the `cd` is the claude-helpers checkout), so it can land on the wrong flow.
-
-A reply is either `<card id>: <option id>` lines or free text. A reply for one ticket needs no header when
-that ticket is the only one with open questions. Otherwise each block starts with `#<issue>:`:
+A reply is either `<card id>: <option id>` lines or free text. Whenever `reply` is used, every block starts with `#<issue>:`, even when only one ticket is waiting. A single ticket's answer with no header goes through `answer <issue>` instead. Example of a `reply` for two tickets:
 
 ```text
 #629: q-629-plan: go
@@ -176,7 +173,6 @@ beside it with their choice and their reason.
 1. What to run. For one ticket, run each of these in a Bash call with `run_in_background: true`:
    - `answer <issue> --wait`
    - `merge <issue> --merge --wait`, `merge <issue> --send-back NOTES --wait`, `merge <issue> --stop --wait`
-   - `reply --wait`, when the reply holds exactly one ticket's text
    - `run <issue>` or `resume <issue>`, with no `--detach`. `run` and `resume` have no `--wait` flag; they run in the foreground unless `--detach` is given. Never write `--wait` after a `run` or `resume` command.
 
    Before each background call, check the single-driver rule in step 2.
