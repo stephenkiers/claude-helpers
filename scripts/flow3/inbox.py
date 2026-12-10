@@ -8,8 +8,11 @@ Read-only notes: `flow_entry`, `build_row` and `item_for` only read a flow; they
 `is_running` (and so `flow_row` and `collect`) creates `.run.lock` in each flow it probes.
 `collect` walks the flows through `FlowDir.all`, which creates directories under the flow home.
 
-Tower (`scripts/tower/reader.py`), fleet status and the epic board share the row and item logic
-(`flow_entry`, `build_row`, `item_for`) and the unreadable-row shape (`unreadable_row`). Their inputs
+Who calls what: `collect` uses `flow_entry` (which runs `build_row` then `item_for`). Tower
+(`scripts/tower/reader.py`) uses `build_row` and `item_for` separately, and `unreadable_row` for a bad
+flow. Fleet status and the epic board use the row source (`flow_row`/`build_row`) and `unreadable_row`;
+the epic board still builds its own question, gate and stop items from `questions.open_batch`,
+`_open_cards` and `record.read_stop`, so a change to `item_for` does not reach it. Their inputs
 differ on purpose: `alive` is supplied by the caller (`collect` and `flow_row` probe every flow with
 `is_running`; Tower probes only running flows, F25), and Tower reads events tolerantly (`reader._events`
 skips a bad line) while `collect` uses the strict `FlowDir.events`. Tower keeps its own directory walk,
@@ -171,8 +174,10 @@ def flow_entry(flow: FlowDir, events: List[Dict[str, Any]],
                alive: Callable[[FlowDir, str], bool]) -> Tuple[Dict[str, Any], Optional[Tuple[str, Dict[str, Any]]]]:
     """One flow's row and its inbox item, as (row, item). item is None or (kind, dict).
 
-    Read-only. `alive` is the liveness probe and must not create files. Errors are not caught here;
-    the caller decides what to do with a bad flow. Tower probes only running flows on purpose (F25).
+    flow_entry itself writes nothing. Whether the whole call is read-only depends on the `alive` probe
+    passed in: viewers such as Tower must pass a probe that creates no files. `collect` and `flow_row`
+    deliberately pass `is_running`, which creates `.run.lock`. Errors are not caught here; the caller
+    decides what to do with a bad flow. Tower probes only running flows on purpose (F25).
     """
     row = build_row(flow, events, alive)
     return row, item_for(flow, row, events)

@@ -2,10 +2,12 @@
 Tower reader: flow3 state for one repo, strictly read-only.
 
 Tower owns the directory walk, the read-only liveness probe (`_alive`), the tolerant event reader
-(`_events`) and per-flow error isolation. It takes its row and item shapes from `inbox.flow_entry` and
-`inbox.build_row`, and its timestamps from `inbox.parse_ts` and `inbox.last_ts`, so it matches
-`inbox.collect` without calling it and without copying the inbox row logic: `collect` is not read-only
-(`is_running` opens `.run.lock` with O_CREAT, and `FlowDir.all` makes directories).
+(`_events`) and per-flow error isolation. It takes its row and item shapes from `inbox.build_row` and
+`inbox.item_for`, the two halves of `inbox.flow_entry`, and its timestamps from `inbox.parse_ts` and
+`inbox.last_ts`, so it matches `inbox.collect` without calling it and without copying the inbox row logic.
+`snapshot` calls `build_row` and `item_for` separately so it can skip another repo's flow before building
+that flow's item; `flow_detail` uses only `build_row`. `collect` is not read-only (`is_running` opens
+`.run.lock` with O_CREAT, and `FlowDir.all` makes directories).
 """
 
 import fcntl
