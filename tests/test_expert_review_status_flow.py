@@ -30,7 +30,7 @@ def git(cwd, *args):
 
 
 def tmpdir():
-    return Path(tempfile.mkdtemp(prefix="ersf-")).resolve()
+    return Path(temp_dir(prefix="ersf-")).resolve()
 
 
 def make_repo():

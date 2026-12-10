@@ -31,19 +31,19 @@ rewritten: an absolute template path embedded anywhere else is copied verbatim a
 the template, so list every file that embeds one.
 """
 
-import atexit
 import io
 import os
 import runpy
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 import types
 from contextlib import contextmanager
 from pathlib import Path
+
+from _tempdirs import temp_dir
 
 _CODE = {}
 _ACTIVE = False  # True while a run_python call is in progress (single-threaded guard)
@@ -159,8 +159,7 @@ class RepoTemplate:
 
     def copy(self, dest):
         if self._root is None:
-            root = tempfile.mkdtemp(prefix="repo-template-")
-            atexit.register(shutil.rmtree, root, True)
+            root = temp_dir(prefix="repo-template-")
             self.meta = self._build(Path(root))
             self._root = root
         dest = Path(dest)
