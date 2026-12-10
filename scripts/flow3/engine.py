@@ -190,8 +190,8 @@ def _bounded(text: str) -> str:
 
 def _refuse(flow: FlowDir, message: str, stage: str = REFUSED_STAGE) -> NoReturn:
     """Refuse a resume. Journal the message, record it as an event with `stage` and on the stop's tried list
-    (a newer refusal replaces the older one there), then raise. `stage` is resume_commit only for a commit
-    that failed."""
+    (a newer refusal replaces the older one there), then raise. `stage` defaults to resume_refused; pass
+    resume_commit only for a commit that failed."""
     record.journal(flow, message)
     flow.event("error", stage=stage, reason=message)
     record.note_stop_tried(flow, message)
@@ -235,28 +235,23 @@ def _released_files(fix_progress: Mapping[str, Any]) -> List[str]:
 
 
 def _pr_merged(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
-    """True only when the provider says the flow's PR is merged. Unknown (no PR, provider error) is False."""
+    """True only when the provider says the flow's PR is merged. Raises FlowStop when the state is unknown."""
     pr = int(flow.get("pr") or (flow.data("ship") or {}).get("pr") or 0)
     if not pr:
         return False
     try:
-        return build_ctx(flow).provider.pr_state(pr) == "merged"
-    except Exception:
+        state = build_ctx(flow).provider.pr_state(pr)
+    except Exception as exc:
+        record.journal(flow, f"Could not read PR #{pr} state: {exc}")
+        raise FlowStop("merge_gate", f"could not determine whether PR #{pr} is merged: {exc}",
+                       tried=["tried to ask the provider for the PR state"])
+    if state == "merged":
+        return True
+    if state == "open" or state == "closed":
         return False
-
-
-def _merge_reference(flow: FlowDir) -> str:
-    """The commit the merge gate last judged: merge.head when the merge stage recorded it after this ship, else
-    the ship head. Empty when nothing was shipped."""
-    ship = flow.data("ship") or {}
-    shipped = str(ship.get("head") or "")
-    if not shipped:
-        return ""
-    merge = flow.data("merge") or {}
-    # merge.head counts only when the merge stage recorded it after this ship, so a re-ship never compares
-    # against a head from an earlier round.
-    recorded = str(merge.get("head") or "")
-    return recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
+    record.journal(flow, f"PR #{pr} has unknown state: {state}")
+    raise FlowStop("merge_gate", f"PR #{pr} has unknown state: {state}",
+                   tried=["tried to ask the provider for the PR state"])
 
 
 def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
@@ -266,7 +261,7 @@ def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> boo
     here; a merged PR with a moved HEAD is refused instead (see _merged_hand_commit_refusal)."""
     if flow.flow_state().stage not in MERGE_STAGES:
         return False
-    reference = _merge_reference(flow)
+    reference = record.merge_reference(flow)
     if not reference:
         return False
     try:
@@ -283,7 +278,7 @@ def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], An
     worktree and delete the branch, so those commits would be lost. Refuse, and name them."""
     if flow.flow_state().stage not in MERGE_STAGES:
         return None
-    reference = _merge_reference(flow)
+    reference = record.merge_reference(flow)
     wt = str(flow.get("worktree") or "")
     if not reference or not wt:
         return None
@@ -291,7 +286,12 @@ def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], An
         head = gitops.head_sha(Path(wt))
     except (GitError, OSError):
         return None
-    if not head or head == reference or not _pr_merged(flow, build_ctx):
+    try:
+        is_merged = _pr_merged(flow, build_ctx)
+    except FlowStop:
+        # Unknown state: treat as not merged to let the merge proceed
+        is_merged = False
+    if not head or head == reference or not is_merged:
         return None
     try:
         log = gitops.git(["log", "--oneline", "%s..HEAD" % reference], Path(wt)).strip()
@@ -389,9 +389,10 @@ def _merge_run_start(flow: FlowDir) -> Tuple[str, str]:
     stage does not compare HEAD with the reference. Never raises: an empty pair records nothing at the end of the
     run."""
     try:
-        reference = _merge_reference(flow)
+        reference = record.merge_reference(flow)
         start = _head_or_empty(flow)
-        flow.set_data("merge_run", {"reference": reference})
+        # merge_run.reference was never read; merge_run is overwritten at stage end (see _note_merge_head).
+        flow.set_data("merge_run", {})
         return start, reference
     except Exception as exc:
         print("flow3: could not note the merge start (the merge head will not be recorded): %s" % exc,

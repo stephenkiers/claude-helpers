@@ -416,12 +416,8 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
 
 
 def _judged_head(flow: Any) -> str:
-    """The commit the merge gate last judged: the merge head recorded after this ship, else the ship head (the same
-    rule as engine._merge_reference, which this module cannot import)."""
-    shipped = str((flow.data("ship") or {}).get("head") or "")
-    merge = flow.data("merge") or {}
-    recorded = str(merge.get("head") or "")
-    return recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
+    """The commit the merge gate last judged: the merge head recorded after this ship, else the ship head."""
+    return record.merge_reference(flow)
 
 
 def _unjudged(ctx: Ctx, judged: str) -> List[str]:
@@ -435,7 +431,7 @@ def _unjudged(ctx: Ctx, judged: str) -> List[str]:
         return ["could not list the commits past %s: %s" % (judged[:12], exc)]
 
 
-def _post_merge(ctx: Ctx, wt: Path, branch: str, unjudged: Sequence[str] = ()) -> List[str]:
+def _post_merge(ctx: Ctx, wt: Path, branch: str, judged_head: str) -> List[str]:
     warnings: List[str] = []
 
     def add(what: str, fn: Any) -> None:
@@ -449,6 +445,8 @@ def _post_merge(ctx: Ctx, wt: Path, branch: str, unjudged: Sequence[str] = ()) -
             if not run.ok:
                 raise RuntimeError("exit %d (output: %s)" % (run.exit_code, run.output_path))
         add("post-merge command `%s`" % command, hook)
+    # Recompute unjudged commits just before removal, as they may have changed during post-merge commands.
+    unjudged = _unjudged(ctx, judged_head)
     if unjudged:
         # Kept, not removed: the commits are in the branch and the worktree, and nothing has judged them.
         warnings.append("kept the worktree %s and the branch %s: they hold commits the merge gate never judged (%s); "
@@ -479,7 +477,6 @@ def run(ctx: Ctx) -> StageResult:
                 return StageResult("done", {"reship": True})
             won = result
             _confirm_merged(ctx, pr)
-        unjudged = _unjudged(ctx, str(won["head"]))
         merged_sha = ""
         try:
             gitops.fetch(wt)
@@ -498,7 +495,7 @@ def run(ctx: Ctx) -> StageResult:
                     record.journal(ctx.flow, "Main was not marked verified: %s." % exc)
             else:
                 record.journal(ctx.flow, "Main was not marked verified: the new base sha is unknown.")
-        warnings = _post_merge(ctx, wt, branch, unjudged)
+        warnings = _post_merge(ctx, wt, branch, str(won["head"]))
         ctx.flow.set_data("merge", {"attempts": won["attempts"], "merged": True, "merged_sha": merged_sha,
                                     "warnings": warnings})
         record.write_step_record(ctx.flow, "merge", [

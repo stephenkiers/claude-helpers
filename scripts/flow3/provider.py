@@ -439,6 +439,19 @@ class GithubProvider(Provider):
         except ValueError:
             raise ProviderError("gh %s returned something that is not JSON" % " ".join(args[:2]))
 
+    def _gh_raw(self, args: List[str], timeout: float) -> str:
+        """Run a raw gh command with explicit timeout, returning stdout or raising ProviderError on failure."""
+        argv = [self.gh_bin] + args
+        try:
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProviderError("gh %s could not run: %s" % (" ".join(args[:2]), exc))
+        if proc.returncode != 0:
+            raise ProviderError("gh %s failed (exit %d): %s" % (
+                " ".join(args[:2]), proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+        return proc.stdout.decode("utf-8", "replace")
+
     @staticmethod
     def _as_pr(rec: Dict[str, Any]) -> PullRequest:
         return PullRequest(number=int(rec["number"]), url=str(rec.get("url") or ""),
@@ -503,30 +516,24 @@ class GithubProvider(Provider):
 
         `gh api` takes no `-R`, so the owner and name go in as query variables. GitHub answers a missing
         number with an error beside partial data; that data is still used. ProviderError when gh cannot run,
-        or exits non-zero without usable data.
+        or exits non-zero without usable data. Issue numbers outside 1..2147483647 are ignored.
         """
-        nums = [n for n in dict.fromkeys(int(x) for x in numbers) if n > 0]
+        nums = [n for n in dict.fromkeys(int(x) for x in numbers) if 1 <= n <= 2147483647]
         if not nums:
             return {}
         owner, _, name = self.slug.partition("/")
         fields = " ".join("i%d: issueOrPullRequest(number: %d) { ... on Issue { state } ... on PullRequest { state } }"
                           % (n, n) for n in nums)
         query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { %s } }" % fields
-        argv = [self.gh_bin, "api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
-                "-f", "name=" + name]  # -f: raw strings (-F would send a numeric owner or name as an int)
+        output = self._gh_raw(["api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
+                               "-f", "name=" + name], _GH_STATES_TIMEOUT_SECS)  # -f: raw strings
         try:
-            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, timeout=_GH_STATES_TIMEOUT_SECS)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ProviderError("gh api graphql could not run: %s" % exc)
-        try:
-            doc = json.loads(proc.stdout.decode("utf-8", "replace"))
+            doc = json.loads(output)
         except ValueError:
             doc = None
         repo = (doc.get("data") or {}).get("repository") if isinstance(doc, dict) else None
         if not isinstance(repo, dict):
-            raise ProviderError("gh api graphql failed (exit %d): %s" % (
-                proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+            raise ProviderError("gh api graphql returned unexpected data")
         out: Dict[int, str] = {}
         for n in nums:
             node = repo.get("i%d" % n)
