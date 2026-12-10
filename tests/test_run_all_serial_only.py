@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""No suite is serial-only: the last four run in the parallel pool."""
+"""Only the worktree isolation suite is serial-only; the last four #796 suites run in the parallel pool."""
 import sys
 from pathlib import Path
 
@@ -16,6 +16,7 @@ for name in ("test_fleet.py", "test_flow3_fleet.py",
              "test_flow3_slot_priority.py", "test_flow3_slot_priority_extra.py"):
     h.test_result(f"{name} is not serial-only", name not in run_all.SERIAL_ONLY)
 
-h.test_result("SERIAL_ONLY is empty", run_all.SERIAL_ONLY == frozenset())
+h.test_result("SERIAL_ONLY holds only the worktree isolation suite",
+              run_all.SERIAL_ONLY == frozenset({"test_run_all_worktree_isolation.py"}))
 
 h.summarize_and_exit()
