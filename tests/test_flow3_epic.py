@@ -712,7 +712,10 @@ def _patch_flow(repo, number, **changes):
 
 _patch_flow(repo_k, 2, flow=None)
 _patch_flow(repo_k, 3, issue=[1, 2])
-_patch_flow(repo_k, 4, review_round=None)
+_path_k4 = FlowDir.find(repo_k, 4).path / "state.json"  # review_round lives in the "flow" block, not at the top
+_doc_k4 = json.loads(_path_k4.read_text())
+_doc_k4["flow"]["review_round"] = None
+_path_k4.write_text(json.dumps(_doc_k4))
 _patch_flow(repo_k, 5, flow="running")
 with contextlib.redirect_stderr(io.StringIO()):
     epic.add_ruling(repo_k, fid_k, {"source": "stated", "answer_text": "walls are brick"})
