@@ -34,13 +34,13 @@ Priorities (in add and set_priority) are exactly urgent|high|normal|low; anythin
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-commands-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="tower-commands-")).resolve()
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["HOME"] = str(TMP / "userhome")
