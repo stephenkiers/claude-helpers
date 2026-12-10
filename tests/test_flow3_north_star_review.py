@@ -95,8 +95,10 @@ class Box:
         sh(["git", "config", "user.name", "t"], self.clone)
         sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
         (self.clone / ".claude").mkdir()
-        (self.clone / ".claude" / "flow.yaml").write_text(
-            "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, confirm_plan: false}\n")
+        _cfg = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, confirm_plan: false}\n"
+        (self.clone / ".claude" / "flow.yaml").write_text(_cfg)
+        repoconfig.external_config_file(self.clone).parent.mkdir(parents=True, exist_ok=True)
+        repoconfig.external_config_file(self.clone).write_text(_cfg)
         (self.clone / "README.md").write_text("# Tool\n\n%s\n\n%s\n" % (OLD["docs"]["says"], NEW["docs"]["says"]))
         (self.clone / "docs" / "adr").mkdir(parents=True)
         (self.clone / ADR_PATH).write_text(

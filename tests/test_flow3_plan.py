@@ -65,6 +65,8 @@ def make_ctx(trust="normal", confirm=False, stances=False):
     (clone / "docs" / "principles.md").write_text(
         "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
         "Revisit if: The helper does not fit.\n")
+    (clone / "docs" / "adr").mkdir()
+    (clone / "docs" / "adr" / "0001.md").write_text("NICK-SAYS-ADR keep one helper\n")
     sh(["git", "add", "-A"], clone)
     sh(["git", "commit", "-q", "-m", "init"], clone)
     sh(["git", "push", "-q", "origin", "main"], clone)
@@ -97,7 +99,7 @@ def invocations(role=None):
 NICK = "North Star Nick"
 CARL = "Contrarian Carl"
 PICKED = ["Rachel", "Tara TypeSafe", "Uncle Bob"]
-LENSES = ("adrs", "docs", "in-flight")  # Nick's three north-star lenses (north_star.LENSES)
+LENSES = ("adrs", "docs")  # a local-provider repo runs no in-flight lens (that one needs a github provider)
 
 
 def scout_ok(lens, related=None):
@@ -108,7 +110,7 @@ def scout_ok(lens, related=None):
 
 def scouts_ok():
     """Nick's three scouts, one per lens. The adrs lens finds one item, so a test can see it reach Nick's prompt."""
-    rel = [{"id": "ADR-1", "where": "docs/adr/0001.md", "says": "NICK-SAYS-ADR keep one helper", "touches": "src/mod.py"}]
+    rel = [{"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "NICK-SAYS-ADR keep one helper", "touches": "src/mod.py"}]
     return [scout_ok(lens, rel if lens == "adrs" else None) for lens in LENSES]
 
 
@@ -866,6 +868,10 @@ res = plan.run(ctx)
 h.test_result("re-run: a second entry on the same questions makes 0 plan_stances calls", not invocations("plan_stances"), repr(res))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
+# The kill-and-resume test above left a shared back-off (a limit that resets in 2100); with the real sleeps
+# back, the first scout call below would wait on it. Clear it.
+runner._limit_path().unlink(missing_ok=True)
+
 # ---- North Star scouts (scripts/flow3/north_star.py): the plan stage --------------------------------------
 # No test here runs gh: the in-flight snapshot script is a stub, and every model call is the fake binary.
 from scripts.flow3 import config as ns_config, north_star as ns  # noqa: E402
@@ -962,6 +968,7 @@ h.test_result("NS T1: every lens is ok after the plan stage",
 # T2: one failed scout gives its blind line; the flow continues with the other two
 ns_mode("ok")
 script([ns_scout("adrs", ADR_REL), {"role": "north_star_scout", "label": "docs", "mode": "empty"},
+        {"role": "north_star_scout", "label": "docs", "mode": "empty"},  # the one fresh retry fails too
         ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper issue", "touches": ""}],
                  ["in-flight snapshot"])])
 ctx = ns_make()
@@ -982,10 +989,14 @@ script([ns_scout("adrs", ADR_REL), {"role": "north_star_scout", "label": "docs",
                  ["in-flight snapshot"])])
 ctx = ns_make()
 stopped = None
+os.environ["FLOW3_LIMIT_CEILING_SECS"] = "0"  # a limit stops the flow now instead of waiting it out
 try:
     ns.ensure(ctx, stage="plan", subject="Add the thing.")
 except FlowStop as exc:
     stopped = exc
+finally:
+    os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
+    runner._limit_path().unlink(missing_ok=True)  # the resume below must not wait on the recorded back-off
 h.test_result("NS T3: a usage-limit stop during a scout still stops the flow", stopped is not None,
               "no FlowStop raised")
 saved = (ns.load_state(ctx).get("lenses") or {})

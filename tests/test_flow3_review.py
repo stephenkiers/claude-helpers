@@ -65,6 +65,8 @@ class Box:
         (self.clone / ".claude" / "flow.yaml").write_text(
             "provider: local\ncheck: {full: 'true'}\n" + ("questions: {panel_stances: true}\n" if stances else ""))
         (self.clone / "README.md").write_text("hi\n")
+        (self.clone / "docs" / "adr").mkdir(parents=True)
+        (self.clone / "docs" / "adr" / "0001.md").write_text("NICK-SAYS-ADR keep one helper\n")
         sh(["git", "add", "-A"], self.clone)
         sh(["git", "commit", "-q", "-m", "init"], self.clone)
         sh(["git", "push", "-q", "origin", "main"], self.clone)
@@ -109,12 +111,12 @@ def counts() -> Dict[str, int]:
 
 
 NICK = "North Star Nick"
-NICK_LENSES = ("adrs", "docs", "in-flight")  # Nick's north-star lenses (north_star.LENSES)
+NICK_LENSES = ("adrs", "docs")  # a local-provider repo runs no in-flight lens (that one needs a github provider)
 
 
 def nick_scouts() -> List[Dict[str, Any]]:
-    """Nick's three north-star scouts, one per lens. The adrs lens finds one item, so a test can see it reach Nick."""
-    rel = [{"id": "ADR-1", "where": "docs/adr/0001.md", "says": "NICK-SAYS-ADR keep one helper", "touches": "src/a.py"}]
+    """Nick's north-star scouts, one per lens a local-provider repo runs. The adrs lens finds one item, so a test can see it reach Nick."""
+    rel = [{"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "NICK-SAYS-ADR keep one helper", "touches": "src/a.py"}]
     return [{"role": "north_star_scout", "label": lens,
              "output": {"sources_read": ["docs/adr/0001.md"], "unreadable": [], "related": rel if lens == "adrs" else []}}
             for lens in NICK_LENSES]
@@ -797,6 +799,7 @@ first = counts().get("review_stances", 0)
 script([dict(good, label="stances:Rachel")])
 res2 = review.run(sbox.ctx)
 os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
+runner._limit_path().unlink(missing_ok=True)  # the back-off recorded above must not hold up later calls
 h.test_result("stances on: a resumable stop on one of three calls, then the resume makes only the stopped call",
               isinstance(res1, FlowStop) and res1.resumable and first == 3 and counts().get("review_stances") == 1
               and res2.kind == "needs_human", "%s %s %s" % (res1, first, counts()))
@@ -1012,14 +1015,14 @@ h.test_result("NS T9: a snapshot over an hour old is made again, with the time i
 # T10: a review scout that fails is tried twice, then raised to the human; the flow continues
 ns_mode("ok")
 ctx, clone = ns_box()
-script([ns_scout("adrs", [], ["docs/adr"]), {"role": "north_star_scout", "label": "docs", "mode": "empty"},
-        {"role": "north_star_scout", "label": "docs", "mode": "empty"},
-        ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper", "touches": ""}], ["in-flight snapshot"])])
+# each of the two attempts is a call plus the call's own one fresh transient retry, so four failing calls
+script([ns_scout("adrs", [], ["docs/adr"])] + [{"role": "north_star_scout", "label": "docs", "mode": "empty"}] * 4 + [
+    ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper", "touches": ""}], ["in-flight snapshot"])])
 st = ns.ensure(ctx, stage="review", subject="Add the a module.")
 docs_calls = [r for r in invocations("north_star_scout") if r["label"] == "docs"]
 row = st["lenses"]["docs"]
 h.test_result("NS T10: a failing review scout is attempted twice",
-              len(docs_calls) == 2 and row["attempts"] == 2, "calls %d, attempts %r" % (len(docs_calls), row.get("attempts")))
+              len(docs_calls) == 4 and row["attempts"] == 2, "calls %d, attempts %r" % (len(docs_calls), row.get("attempts")))
 h.test_result("NS T10: a lens still blind after two attempts is raised to the human",
               ns.raised_lenses(st) == [("docs", "call-failed")] and row.get("raised") is True, str(ns.raised_lenses(st)))
 

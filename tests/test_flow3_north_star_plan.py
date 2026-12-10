@@ -81,8 +81,10 @@ def make_ctx():
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text(
-        "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, confirm_plan: false}\n")
+    _cfg = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, confirm_plan: false}\n"
+    (clone / ".claude" / "flow.yaml").write_text(_cfg)
+    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+    repoconfig.external_config_file(clone).write_text(_cfg)
     (clone / "README.md").write_text("# Tool\n\n%s\n" % QUOTES["docs"])
     (clone / "docs" / "adr").mkdir(parents=True)
     (clone / ADR_PATH).write_text("# ADR-0001: Parser\n\n%s\n" % QUOTES["adrs"])
