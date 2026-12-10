@@ -7,10 +7,13 @@ Each record is one JSON line in ``$TOWER_HOME/<repo>/timings.jsonl``:
 Field meanings:
   ms       wall time of the whole tick or snapshot build, in milliseconds.
   flows    tick: flows that are not 'unreadable' (the flows the tick acted on).
-           snapshot: the same count, the rows the server put in the snapshot.
+           snapshot: the same rule as tick (flows that are not 'unreadable'); null
+           when the repo's read failed. Such records stay in the log but are left
+           out of summaries.
   read_ms  tick only: total time spent reading flows in one tick. tick() reads
            twice (before and after consuming commands), so this is the sum of
            both reads. The slow-read rule compares it to a poll-interval budget.
+           Null when the tick did not complete both reads.
 
 Only ``tick`` and ``snapshot`` are stored kinds. ``read`` is a derived group
 (see GROUP_READ), never written as a record.
@@ -24,7 +27,7 @@ import statistics
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional, TypeGuard
+from typing import Any, Callable, Literal, Optional, TypeGuard
 
 from . import store
 from .paths import repo_dir
@@ -40,8 +43,9 @@ HIGH_WATER = 2500
 RECENT = 100
 # SLOW_FRACTION: the share of a poll interval that a tick's flow reads may use before the notice shows.
 SLOW_FRACTION = 0.10
-KIND_TICK = "tick"
-KIND_SNAPSHOT = "snapshot"
+Kind = Literal["tick", "snapshot"]
+KIND_TICK: Kind = "tick"
+KIND_SNAPSHOT: Kind = "snapshot"
 # Derived group, not a record kind: read_recent builds it from tick rows' read_ms and never stores it.
 GROUP_READ = "read"
 GROUPS = (KIND_TICK, GROUP_READ, KIND_SNAPSHOT)
@@ -63,7 +67,7 @@ def elapsed_ms(start: float, end: float) -> float:
 
 def record(
     repo: str,
-    kind: str,
+    kind: Kind,
     ms: float,
     flows: Optional[int],
     read_ms: Optional[float] = None,
@@ -125,6 +129,8 @@ def read_recent(repo: str, limit: int = RECENT) -> dict[str, list[dict[str, Any]
         if kind not in (KIND_TICK, KIND_SNAPSHOT):
             continue
         if not _is_number(ms) or ms < 0:
+            continue
+        if kind == KIND_SNAPSHOT and row.get("flows") is None:
             continue
         groups.setdefault(kind, []).append({"ms": ms, "time": row.get("time")})
         if kind == KIND_TICK:
