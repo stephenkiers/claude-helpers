@@ -19,7 +19,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import driver as driver_mod, engine, epic, fleet as fleet_mod, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions, tickets, watch
@@ -306,12 +306,7 @@ def _read_stdin(what: str) -> str:
 
 
 def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
-    if event.kind == "merge_decision" and event.decision == "merge":
-        guard: ContextManager[None] = _merge_intent(flow, str(event.info.get("expect_head") or ""))
-    else:
-        guard = contextlib.nullcontext()
-    with guard:
-        action = engine.run_flow(flow, event, stages, build_ctx)
+    action = engine.run_flow(flow, event, stages, build_ctx)
     if action.kind == "stop":
         print(record.stop_screen(flow))
         return 2
@@ -343,7 +338,7 @@ def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engin
             extra = [event.kind]
             if event.kind == "merge_decision":
                 extra += ["--decision", event.decision, "--notes", event.notes,
-                          "--expect-head", str(event.info.get("expect_head") or "")]
+                          "--expect-head", event.expect_head]
             if event.kind == "resume" and event.release:
                 extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
             if event.kind == "resume" and event.commit:
@@ -432,9 +427,9 @@ def cmd_init(args: Any) -> int:
             in_force = repoconfig.config_file(root)
             try:
                 value = repoconfig.load(root).questions_consensus
-            except ConfigError:
-                print("NOTE: questions.consensus is apply in %s, but %s is in force and decides."
-                      % (target, in_force))
+            except (ConfigError, UnicodeError) as exc:
+                print("NOTE: questions.consensus is apply in %s, but %s is in force and decides, and it does not "
+                      "load: %s. Fix that file, then run `%s doctor`." % (target, in_force, exc, DRIVER))
             else:
                 print("NOTE: questions.consensus is apply in %s, but %s is in force and decides; its "
                       "questions.consensus is %s." % (target, in_force, value))
@@ -760,37 +755,13 @@ def cmd_gate(args: Any, build_ctx: BuildCtx) -> int:
     return 0
 
 
-MERGE_LOCK = ".merge.lock"  # held by a merge decision from its head write to the end of its run
-
-
-@contextlib.contextmanager
-def _merge_intent(flow: FlowDir, expect: str) -> Iterator[None]:
-    """
-    Hold the merge lock for one merge decision, from writing its approved head to the end of its run.
-    The head is written here, not by the caller, so only the driver that will merge sets it. The status is
-    re-read under the lock. run_flow takes .run.lock itself and flock cannot be taken twice in one process,
-    so this is a separate lock file. A second merge decision is refused as busy until this one ends.
-    """
-    with contextlib.ExitStack() as stack:
-        try:
-            stack.enter_context(nonblocking_flock(flow.path / MERGE_LOCK))
-        except LockHeld:
-            raise FlowBusy("another process is already running %s" % flow.name) from None
-        status = flow.flow_state().status
-        if status != "merge_gate":
-            raise CliError("%s is %s, not at the merge gate" % (flow.name, status))
-        flow.set_data("merge_expect", {"head": expect} if expect else {})
-        yield
-
-
 def _refuse_if_busy(flow: FlowDir) -> None:
-    """Refuse a merge call now, in this process, when a driver or another merge decision holds the flow."""
-    for name in (MERGE_LOCK, ".run.lock"):
-        try:
-            with nonblocking_flock(flow.path / name):
-                pass
-        except LockHeld:
-            raise FlowBusy("another process is already running %s" % flow.name) from None
+    """Refuse a merge call now, in this process, when a driver holds the flow."""
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            pass
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
 
 
 def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
@@ -802,9 +773,9 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.expect_head is not None and not (args.do_merge and re.fullmatch(r"[0-9a-f]{7,64}", expect)):
         raise CliError("--expect-head goes with --merge and needs a hex commit sha")
     if args.do_merge:
-        # The head is carried on the event and written by the driver under its lock (see _merge_intent).
+        # The head is carried on the event and written by the driver under its run lock (see engine._run_flow).
         _refuse_if_busy(flow)
-        event = Event("merge_decision", decision="merge", info={"expect_head": expect})
+        event = Event("merge_decision", decision="merge", expect_head=expect)
     elif args.send_back is not None:
         notes = args.send_back.strip()
         if not notes:
@@ -1218,8 +1189,7 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if flow is None:
         raise CliError("no flow for issue %d in %s" % (args.issue, args.repo))
     if args.event == "merge_decision":
-        event = Event("merge_decision", decision=args.decision, notes=args.notes,
-                      info={"expect_head": args.expect_head})
+        event = Event("merge_decision", decision=args.decision, notes=args.notes, expect_head=args.expect_head)
     elif args.event == "resume":
         event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:
