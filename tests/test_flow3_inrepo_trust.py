@@ -236,8 +236,8 @@ def t11_saving_a_tests_command_keeps_the_file():
     h.test_result("T11 the saved file still loads clamped", repoconfig.load(repo).questions_trust == "low")
 
 
-def start_and_record(repo, command):
-    """Run cmd_run or cmd_fleet start with the real start stubbed. Returns (stderr at start time, all stderr)."""
+def start_and_record(repo):
+    """Run cmd_run with the real start stubbed. Returns (stderr at start time, all stderr)."""
     err, seen = io.StringIO(), []
 
     def record(*args, **kwargs):
@@ -247,48 +247,41 @@ def start_and_record(repo, command):
     class StubFlowDir:
         create = staticmethod(record)
 
-    saved = (cli.fleet_mod.start, cli.FlowDir, cli._drive)
-    cli.fleet_mod.start = record
-    if command == "run":
-        cli.FlowDir = StubFlowDir
-        cli._drive = lambda *a, **k: 0
+    saved = (cli.FlowDir, cli._drive)
+    cli.FlowDir = StubFlowDir
+    cli._drive = lambda *a, **k: 0
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            if command == "run":
-                args = cli._parser().parse_args(["run", "7", "--title", "t", "--repo-root", str(repo)])
-                cli.cmd_run(args, {}, lambda flow: None)
-            else:
-                args = cli._parser().parse_args(["fleet", "start", "12", "--repo-root", str(repo)])
-                cli.cmd_fleet(args)
+            args = cli._parser().parse_args(["run", "7", "--title", "t", "--repo-root", str(repo)])
+            cli.cmd_run(args, {}, lambda flow: None)
     finally:
-        cli.fleet_mod.start, cli.FlowDir, cli._drive = saved
+        cli.FlowDir, cli._drive = saved
     if len(seen) != 1:
         raise AssertionError("expected one start, got %d" % len(seen))
     return seen[0], err.getvalue()
 
 
-def t12_run_and_fleet_start_warn_first():
-    for command in ("fleet", "run"):
-        repo = make_repo("t12" + command, in_repo=TRUST_ONLY)
-        report = repoconfig.doctor(repo)
-        h.test_result("T12 %s setup: doctor passed" % command, report.ok, "\n".join(report.lines))
-        before, _ = start_and_record(repo, command)
-        h.test_result("T12 %s warns on stderr before starting" % command,
-                      "WARN in-repo config: 1 trust-widening key(s) ignored" in before
-                      and "WARN ignored questions.trust: normal" in before, before)
-        quiet = make_repo("t12quiet" + command, in_repo=TRUST_ONLY, outside=TRUST_ONLY)
-        repoconfig.doctor(quiet)
-        _, err = start_and_record(quiet, command)
-        # config_source keeps this control from passing before the change exists
-        h.test_result("T12 %s prints no WARN with an outside config" % command,
-                      repoconfig.config_source(quiet) == "external" and "WARN" not in err, err)
+def t12_run_warns_first():
+    repo = make_repo("t12run", in_repo=TRUST_ONLY)
+    report = repoconfig.doctor(repo)
+    h.test_result("T12 run setup: doctor passed", report.ok, "\n".join(report.lines))
+    before, _ = start_and_record(repo)
+    h.test_result("T12 run warns on stderr before starting",
+                  "WARN in-repo config: 1 trust-widening key(s) ignored" in before
+                  and "WARN ignored questions.trust: normal" in before, before)
+    quiet = make_repo("t12quietrun", in_repo=TRUST_ONLY, outside=TRUST_ONLY)
+    repoconfig.doctor(quiet)
+    _, err = start_and_record(quiet)
+    # config_source keeps this control from passing before the change exists
+    h.test_result("T12 run prints no WARN with an outside config",
+                  repoconfig.config_source(quiet) == "external" and "WARN" not in err, err)
 
 
 for fn in (t1_in_repo_widening_is_clamped, t2_outside_file_is_not_clamped, t3_safe_in_repo_values_are_kept,
            t4_invalid_in_repo_still_raises, t5_every_field_is_classified, t6_doctor_warns_loudly,
            t7_doctor_is_quiet_with_outside_config, t8_source_is_decided_by_the_file_existing,
            t9_config_and_principles_are_always_protected, t10_init_in_repo_notes_widening_keys,
-           t11_saving_a_tests_command_keeps_the_file, t12_run_and_fleet_start_warn_first):
+           t11_saving_a_tests_command_keeps_the_file, t12_run_warns_first):
     case(fn)
 
 h.summarize_and_exit()

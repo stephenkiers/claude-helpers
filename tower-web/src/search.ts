@@ -2,6 +2,7 @@
  * Pure search functionality for Tower. No React imports or hooks.
  * Parsing rules: trim, lowercase, split on whitespace.
  * - `#` followed by digits or all digits → number token (bare `#` dropped)
+ * - `requires:N` / `required-by:N` (`#N` too) → link token, exact number
  * - `key:value` where key is in PREFIX_KEYS and value is non-empty → field token
  * - Everything else → text token
  * Matching rules:
@@ -22,7 +23,15 @@ export interface SearchFields {
   epic?: string | null;
   kind?: string | null;
   reason?: string | null;
+  requires?: number[];
+  required_by?: number[];
 }
+
+const LINK_KEYS = {
+  requires: "requires",
+  "required-by": "required_by",
+} as const;
+type LinkKey = (typeof LINK_KEYS)[keyof typeof LINK_KEYS];
 
 export const PREFIX_KEYS = [
   "status",
@@ -42,6 +51,7 @@ const _check: PrefixKeyCheck = true;
 export type Token =
   | { t: "number"; prefix: string }
   | { t: "field"; key: PrefixKey; value: string }
+  | { t: "link"; key: LinkKey; issue: number }
   | { t: "text"; value: string };
 
 function normalize(s: string): string {
@@ -76,7 +86,15 @@ export function parseQuery(q: string): readonly Token[] {
       const key = part.slice(0, colonIdx);
       const value = part.slice(colonIdx + 1);
 
-      if ((PREFIX_KEYS as readonly string[]).includes(key)) {
+      if (key === "requires" || key === "required-by") {
+        if (value === "") continue;
+        const m = /^#?(\d+)$/.exec(value);
+        tokens.push(
+          m
+            ? { t: "link", key: LINK_KEYS[key], issue: Number(m[1]) }
+            : { t: "text", value: part },
+        );
+      } else if ((PREFIX_KEYS as readonly string[]).includes(key)) {
         if (value === "") {
           // Known key with empty value: drop (Q3)
           continue;
@@ -114,6 +132,10 @@ export function matchesTokens(
         const normalized = normalize(String(fieldValue));
         const normalizedToken = normalize(token.value);
         if (!normalized.includes(normalizedToken)) return false;
+        break;
+      }
+      case "link": {
+        if (!fields[token.key]?.includes(token.issue)) return false;
         break;
       }
       case "text": {

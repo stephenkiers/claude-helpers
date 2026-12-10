@@ -111,8 +111,8 @@ BAD = [re.compile(r"`(run|resume) [^`\n]*--wait"),
        re.compile(r"scripts\.flow3 (run|resume) [^\n]*--wait")]
 h.test_result("doc never pairs run/resume with --wait",
               not any(p.search(DOC) for p in BAD))
-h.test_result("regexes do not trip on fleet board / reply --wait",
-              not any(p.search("`fleet board <fleet id> --wait` and `reply --wait`")
+h.test_result("regexes do not trip on reply --wait",
+              not any(p.search("`reply --wait`")
                       for p in BAD))
 
 

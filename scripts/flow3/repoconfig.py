@@ -146,7 +146,7 @@ class RepoConfig:
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
-    # What an earlier answer in the same fleet does to a repeated question (docs/v3/EPIC.md).
+    # What an earlier answer in the same epic does to a repeated question (docs/tower/USING.md "Epic groups").
     questions_epic_answers: EpicAnswers = "suggest"
     # A plan that needed no answer from the human still stops once and asks whether to continue, with the
     # decisions the plan made on its own shown beside it. False: such a plan goes straight on.
@@ -737,8 +737,8 @@ def render(values: Dict[str, Any]) -> str:
               "# as advice only; normal lets a principle settle a question it directly decides.",
               "questions:",
               "  trust: %s" % _q(trust_value),
-              "  # In a fleet, an answer you gave to one ticket is reused for the same question in another:",
-              "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
+              "  # In a Tower epic, an answer you gave to one ticket is reused for the same question in another:",
+              "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed at the merge gate), off.",
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
               "  confirm_plan: %s" % ("true" if confirm_plan_value else "false"),

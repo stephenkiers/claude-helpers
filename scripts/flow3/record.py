@@ -222,6 +222,20 @@ def note_stop_tried(flow: FlowDir, text: str) -> None:
         flow.set_flow_state(dataclasses.replace(state, stop=stop))
 
 
+def merge_reference(flow: FlowDir) -> str:
+    """The commit the merge gate last judged: merge.head when the merge stage recorded it after this ship, else
+    the ship head. Empty when nothing was shipped."""
+    ship = flow.data("ship") or {}
+    shipped = str(ship.get("head") or "")
+    if not shipped:
+        return ""
+    merge = flow.data("merge") or {}
+    # merge.head counts only when the merge stage recorded it after this ship, so a re-ship never compares
+    # against a head from an earlier round.
+    recorded = str(merge.get("head") or "")
+    return recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
+
+
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
     """The subset of `files` that is protected: the flow's spec tests and the repo's flow.yaml
     `protected_paths`. Never raises: when flow.yaml cannot be read, only the spec tests are matched."""
@@ -327,7 +341,7 @@ def _explain(doc: Dict[str, Any]) -> str:
     if source == "principle":
         source += f" ({answer.get('principle_id', '')})"
     elif source == "epic":
-        source = f"your earlier answer in this fleet (ruling {answer.get('ruling_id', '')})"
+        source = f"your earlier answer in this epic (ruling {answer.get('ruling_id', '')})"
     elif source == "consensus":
         source = consensus.panel_label(answer.get("consensus_experts") or [])
     lines.append(f"Decided by: {source}")

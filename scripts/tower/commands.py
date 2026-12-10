@@ -46,6 +46,10 @@ MERGE_ACTIONS = ("merge", "send_back", "stop")
 STATUSES = ("pending", "running", "ok", "error", "dry_run", "expired", "rejected")
 DEFAULT_TTL_SECS = 600
 
+# Issue number bounds: 1 to 2^31-1 (2147483647)
+MIN_ISSUE = 1
+MAX_ISSUE = 2147483647
+
 # kind -> required payload keys
 KINDS: dict[str, tuple[str, ...]] = {
     "reply": ("issue", "text"),
@@ -60,12 +64,16 @@ KINDS: dict[str, tuple[str, ...]] = {
     "pause": ("paused",),
     "retire_precedent": ("decision_key", "retired"),
     "requeue": ("issue",),
+    "close_epic": ("issue",),
     "check_move": ("key", "ticket", "enqueued", "to"),
     "check_limit": ("value",),
+    "make_rule": ("issue", "epic", "text"),
 }
 
+REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
 CHECK_MOVES = ("front", "up", "down")
 CHECK_LIMIT_MAX = 8
+RULE_TEXT_MAX = 2000
 
 _ID_RE = re.compile(r"^[0-9a-f]{1,32}$")
 _QUEUE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -75,6 +83,7 @@ _NAME_RE = re.compile(r"^(\d{1,20})-([0-9a-f]{1,32})\.json$")
 # flow3's reply splitter treats a line starting with `#<n>:` as the start of another ticket's answer.
 _FRAME_RE = re.compile(r"^#\d+:")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_RULE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # a rule may span lines
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _last_ts = [0]
 _ts_lock = threading.Lock()
@@ -133,9 +142,20 @@ def validate(kind: Any, payload: Any) -> None:
             raise ValueError("add: title must be a non-empty string")
         if "priority" in payload and payload["priority"] not in PRIORITIES:
             raise ValueError("add: priority must be one of %s" % ", ".join(PRIORITIES))
-        deps = payload.get("depends_on", [])
-        if not isinstance(deps, list) or not all(_is_int(d) for d in deps):
-            raise ValueError("add: depends_on must be a list of integers")
+        # A pending payload written before #783 carries depends_on, read as requires.
+        for key in ("requires", "related", "depends_on"):
+            links = payload.get(key, [])
+            if not isinstance(links, list) or not all(_is_int(d) for d in links):
+                raise ValueError("add: %s must be a list of integers" % key)
+            if not all(MIN_ISSUE <= d <= MAX_ISSUE for d in links):
+                raise ValueError("add: %s must be issue numbers from %d to %d" % (key, MIN_ISSUE, MAX_ISSUE))
+        origins = payload.get("requires_source", {})
+        if not isinstance(origins, dict) or not all(
+                isinstance(k, str) and k.isdigit() and v in REQUIRE_SOURCES for k, v in origins.items()):
+            raise ValueError("add: requires_source must map issue numbers to %s" % ", ".join(REQUIRE_SOURCES))
+        if payload.get("kind") not in (None, "epic"):
+            raise ValueError("add: kind must be epic")
+        # A pending payload written before #637 may carry a free-text epic label; it is ignored.
         epic = payload.get("epic")
         if epic is not None and not isinstance(epic, str):
             raise ValueError("add: epic must be a string")
@@ -155,6 +175,15 @@ def validate(kind: Any, payload: Any) -> None:
         value = payload["value"]
         if not _is_int(value) or not 0 <= value <= CHECK_LIMIT_MAX:
             raise ValueError("check_limit: value must be an integer from 0 to %d" % CHECK_LIMIT_MAX)
+    if kind == "make_rule":
+        if not _is_int(payload["epic"]):
+            raise ValueError("make_rule: epic must be an integer")
+        text = payload["text"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("make_rule: text must be a non-blank string")
+        if len(text) > RULE_TEXT_MAX or _RULE_CONTROL_RE.search(text):
+            raise ValueError("make_rule: text must be at most %d characters with no control characters"
+                             % RULE_TEXT_MAX)
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":
