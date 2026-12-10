@@ -22,8 +22,17 @@ Concurrency: suites run in parallel (``--jobs``, default: CPU count) except thos
 which run alone after the pool. Waits on real child processes are fine in the pool when they wait on
 events with generous deadlines. Parallel-safe invariant: a suite must not read, clear, or
 assert on a fixed path shared with other suites (the system temp dir, a fixed name under it). Use its
-own temp HOME, a ``mkdtemp`` name, or a per-pid name instead. A suite that cannot meet this goes in
-SERIAL_ONLY. Each suite is killed after SUITE_TIMEOUT_SECS and counted as a failure (exit 124).
+own temp HOME, a ``_tempdirs.temp_dir`` folder, or a per-pid name instead. A suite that cannot meet this
+goes in SERIAL_ONLY. Each suite is killed after SUITE_TIMEOUT_SECS and counted as a failure (exit 124).
+
+TMPDIR: each suite's TMPDIR is ``<temp HOME>/t``. The folder is created before the suite starts and is
+removed with the temp HOME after the suite ends, whether it passes, fails or times out. Entries left
+there are printed per suite but do not fail it. Suites must create temp folders with
+``tests/_tempdirs.temp_dir``, so that direct runs clean up too; tests/test_no_bare_mkdtemp.py enforces
+this. On direct runs, folders left by a killed run are swept by the next run's import of the helper.
+Known limits: a child started with a replaced env (``env={...}`` without TMPDIR) writes to the system
+temp dir, and on macOS a bare shell ``mktemp -d`` may use the per-user Darwin temp dir instead of
+TMPDIR, so shell snippets need their own ``trap``.
 
 Ordering: the pool starts the slowest suites first (longest-processing-time first), so a long suite never
 starts last and leaves the other cores idle at the end. Durations come from the previous runs, kept in
@@ -36,6 +45,7 @@ Run with: python3 tests/run_all.py [suite ...]   (no suites: every tests/test_*.
 import argparse
 import json
 import os
+import shutil
 import site
 import subprocess
 import sys
@@ -61,6 +71,15 @@ SUITE_TIMEOUT_SECS = 900
 
 AMBIENT_DROP = ("CLAUDE_CODE_SESSION_ID",)
 
+SUITE_TMP_NAME = "t"
+
+
+def suite_tmpdir(tmp_home):
+    """The suite's private TMPDIR, <tmp_home>/t, created if absent."""
+    p = Path(tmp_home) / SUITE_TMP_NAME
+    p.mkdir(exist_ok=True)
+    return p
+
 
 def suite_env(tmp_home):
     """Child environment: temp HOME, PYTHONUSERBASE pinned to the real user base, and the ambient
@@ -70,7 +89,8 @@ def suite_env(tmp_home):
     a merge gate holds while it runs this suite, would otherwise queue the suites' own checks and break
     their no-limit assertions. The check queue is then off in suites: CLAUDE_CHECK_MAX_CONCURRENT is
     forced to '0', and CLAUDE_CHECK_QUEUE_DIR and FLOW3_CONFIG_HOME point under tmp_home. A suite that
-    tests the queue sets or deletes these variables itself."""
+    tests the queue sets or deletes these variables itself. TMPDIR is set to the suite's private
+    <tmp_home>/t, which exists before the child starts."""
     env = {k: v for k, v in os.environ.items()
            if k not in AMBIENT_DROP and not k.startswith("CLAUDE_CHECK_")}
     # Suites run in parallel, so scripts' short git timeouts are raised (load, not a hang, is the
@@ -85,6 +105,7 @@ def suite_env(tmp_home):
         "CLAUDE_CHECK_MAX_CONCURRENT": "0",
         "CLAUDE_CHECK_QUEUE_DIR": str(Path(tmp_home) / "check-queue"),
         "FLOW3_CONFIG_HOME": str(Path(tmp_home) / ".claude" / "claude-helpers"),
+        "TMPDIR": str(suite_tmpdir(tmp_home)),
     }
 
 
@@ -96,10 +117,48 @@ def telemetry_leak(tmp_home):
     return sorted(str(p.relative_to(tmp_home)) for p in root.rglob("*") if p.is_file())
 
 
+def temp_leftovers(tmp_home):
+    """Sorted names of entries directly inside <tmp_home>/t; [] when that folder is absent."""
+    root = Path(tmp_home) / SUITE_TMP_NAME
+    if not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir())
+
+
+def _fix_perms_and_retry(func, path, _exc_info):
+    """rmtree onerror: make the parent and the path writable, then retry the failed call once."""
+    parent = os.path.dirname(path)
+    for target, mode in ((parent, 0o700), (path, 0o700)):
+        try:
+            os.chmod(target, mode)
+        except OSError:
+            pass
+    try:
+        func(path)
+    except OSError:
+        pass
+
+
+def _remove_home(path):
+    """Remove path, retrying up to 3 times with permissions reset; True when it is gone."""
+    for attempt in range(3):
+        try:
+            shutil.rmtree(path, onerror=_fix_perms_and_retry)
+        except OSError:
+            pass
+        if not os.path.lexists(path):
+            return True
+        if attempt < 2:
+            time.sleep(0.2)
+    return not os.path.lexists(path)
+
+
 def _run_one(suite):
-    """Run a single suite and return (suite, rc, stdout, leaked, elapsed)."""
+    """Run a single suite and return (suite, rc, stdout, leaked, elapsed, leftovers)."""
     start = time.monotonic()
-    with tempfile.TemporaryDirectory() as tmp_home:
+    tmp_home = tempfile.mkdtemp(prefix="run_all-")  # bare-mkdtemp-ok
+    output = b""
+    try:
         try:
             result = subprocess.run(
                 [sys.executable, str(suite)],
@@ -115,23 +174,30 @@ def _run_one(suite):
             note = f"\n[runner] {Path(suite).name} timed out after {SUITE_TIMEOUT_SECS}s and was killed\n"
             output = (exc.stdout or b"") + note.encode("utf-8")
         leaked = telemetry_leak(tmp_home)
-    return (suite, rc, output.decode("utf-8", "replace"), leaked, time.monotonic() - start)
+        leftovers = [] if rc == 124 else temp_leftovers(tmp_home)
+    finally:
+        if not _remove_home(tmp_home):
+            output += f"\n[runner] could not remove {tmp_home}\n".encode("utf-8")
+    return (suite, rc, output.decode("utf-8", "replace"), leaked, time.monotonic() - start, leftovers)
 
 
 def _failed_run(suite, exc):
     """Result tuple for a suite whose runner raised instead of returning (counted as a failure)."""
     text = f"[runner] {Path(suite).name} did not complete: {type(exc).__name__}: {exc}\n"
-    return (suite, 1, text, [], 0.0)
+    return (suite, 1, text, [], 0.0, [])
 
 
 def _report(result, index, total, timings):
     """Print one suite's block and return its failure label, or None when it passed."""
-    suite, rc, stdout, leaked, elapsed = result
+    suite, rc, stdout, leaked, elapsed, leftovers = result
     suite_name = Path(suite).name
     print(f"[{index}/{total}] {suite_name} finished (exit {rc})")
     print(f"\n{'#' * 70}\n# {suite_name}\n{'#' * 70}")
     print(stdout, end='')
     print(f"# {suite_name}: {elapsed:.1f}s (exit {rc})")
+    if leftovers:
+        print(f"⚠ {suite_name} left temp entries (removed by the runner; use tests/_tempdirs.temp_dir): "
+              f"{', '.join(leftovers)}")
 
     if timings is not None:
         timings[suite_name] = elapsed
@@ -261,7 +327,8 @@ def main():
         return 1
 
     print("Note: each suite runs under a temporary HOME (PYTHONUSERBASE pinned); "
-          "telemetry writes under it fail the run.")
+          "telemetry writes under it fail the run. Each suite's TMPDIR is private and removed after "
+          "the suite ends.")
 
     timings = {}
     store = timings_path()
