@@ -290,8 +290,8 @@ resumed once to supply it):
   accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
 
 The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
-accepted costs, dissent and what would change it) are required only on cards that went through the
-rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before. With
+accepted costs, dissent and what would change it) are required only on cards that went through a
+rebuttal round (section 7.2, step 4a, or section 7.5, step 4b). Other cards carry the one-line expert views as before. With
 `questions.panel_stances` on, every card carries one view per seated expert and Carl from the stance pass
 (section 7.2, step 4a): a view with its own argument and criticisms, or a typed `no_stance` view that says why the
 expert gave no stance. The card says how many experts answered, shows a `needs_human` reason as a line, and, where
@@ -464,7 +464,7 @@ commit rather than from the base; `git show` of the driver commit is the place t
    usable stance keeps the synthesis's own views and is classified as with the flag off (journaled). When a
    repair call rewrites a stance card, the driver re-attaches the stance views and checks each `favours`
    against the repaired options; one that names no option becomes `no_stance` and the drop is journaled. Review
-   runs the same pass after triage, with no rebuttal round (section 7.5, step 4b).
+   runs the same pass after triage, then the review rebuttal round on split questions (section 7.5, step 4b).
 5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
 6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
@@ -564,7 +564,15 @@ relies on the judge's own `edit_weakens` self-report.
    findings this round as its own advice, and no recommendation. The views replace the card's single-lens
    view; a card on which no expert gave a usable stance keeps the views it would have with the flag off, and
    the fallback is journaled. A panel against the recommendation is flagged on the card and in the journal.
-   There is no rebuttal round in review.
+   **Review rebuttal round (split-only, `questions.panel_stances`).** A question is split when its live views
+   favour two or more option ids, or one favours a non-option; the recommendation is not a party. Each seat that
+   holds a live view on any split *needs you* question gets one call (`review_rebuttal`), covering all of that seat's
+   split questions, that shows the other experts' live views. Each seat holds, moves, or withdraws. A withdrawal is a `no_stance` view with `absent_reason: withdrawn`
+   and is shown on the card as "withdrew from `was`". A seat that missed the call keeps its earlier view as `absent`
+   and it still counts. If every expert withdraws, the card's outcome says so and its reasoning cites a withdrawn
+   expert's argument with no option. Panel cards are not merged (step 4c) and are not consensus-eligible. The round
+   costs one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's
+   split questions, per review round. It is journaled and reported as "Round N: rebuttal".
 4c. **Merge cards.** After triage, overlapping *needs you* cards are merged. A small matcher call proposes
    groups of finding ids. The driver accepts a group only when every member has the same kind, option ids,
    recommended option and file set. CRITICAL and security findings are never merged. The round records

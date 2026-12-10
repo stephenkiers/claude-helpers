@@ -200,7 +200,9 @@ def group(ctx: Ctx, n: int, items: List[Item]) -> Tuple[List[Doc], ReviewGroups]
     Returns one question per group, and the card id to covered finding ids map."""
     plain = [q for q, _, _ in items]
     ids = [str(q["id"]) for q in plain]
-    keys: Dict[str, Key] = {str(q["id"]): structure_key(q, named) for q, f, named in items if mergeable(f)}
+    # A card the rebuttal round split (`panel`) keeps its own card: its views and reasoning are its own.
+    keys: Dict[str, Key] = {str(q["id"]): structure_key(q, named) for q, f, named in items
+                            if mergeable(f) and not q.get("panel")}
     counts: Dict[Key, int] = {}
     for k in keys.values():
         counts[k] = counts.get(k, 0) + 1
