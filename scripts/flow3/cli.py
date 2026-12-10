@@ -254,6 +254,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("event", choices=("resume", "answered", "merge_decision"))
     p.add_argument("--decision", default="")
     p.add_argument("--notes", default="")
+    p.add_argument("--expect-head", default="")  # merge_decision: the head the human approved ("" for none)
     p.add_argument("--release", action="store_true")
     p.add_argument("--path", dest="paths", action="append", default=[])
     p.add_argument("--commit", action="store_true")
@@ -297,7 +298,12 @@ def _read_stdin(what: str) -> str:
 
 
 def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
-    action = engine.run_flow(flow, event, stages, build_ctx)
+    if event.kind == "merge_decision" and event.decision == "merge":
+        guard: Any = _merge_intent(flow, str(event.info.get("expect_head") or ""))
+    else:
+        guard = contextlib.nullcontext()
+    with guard:
+        action = engine.run_flow(flow, event, stages, build_ctx)
     if action.kind == "stop":
         print(record.stop_screen(flow))
         return 2
@@ -327,7 +333,8 @@ def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engin
         if detach:
             extra = [event.kind]
             if event.kind == "merge_decision":
-                extra += ["--decision", event.decision, "--notes", event.notes]
+                extra += ["--decision", event.decision, "--notes", event.notes,
+                          "--expect-head", str(event.info.get("expect_head") or "")]
             if event.kind == "resume" and event.release:
                 extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
             if event.kind == "resume" and event.commit:
@@ -738,25 +745,37 @@ def cmd_gate(args: Any, build_ctx: BuildCtx) -> int:
     return 0
 
 
-def _set_merge_expect(flow: FlowDir, value: Dict[str, Any], merging: bool) -> None:
+MERGE_LOCK = ".merge.lock"  # held by a merge decision from its head write to the end of its run
+
+
+@contextlib.contextmanager
+def _merge_intent(flow: FlowDir, expect: str) -> Iterator[None]:
     """
-    Record the approved head for a merge decision. Written under the run lock: a driver holds it while it
-    runs, so a call made while one is running is refused as busy, and the status is re-read under the lock.
-    With `merging`, a call that would change a head already on file is refused, so a second merge call
-    cannot retarget or clear the first one's head check.
+    Hold the merge lock for one merge decision, from writing its approved head to the end of its run.
+    The head is written here, not by the caller, so only the driver that will merge sets it. The status is
+    re-read under the lock. run_flow takes .run.lock itself and flock cannot be taken twice in one process,
+    so this is a separate lock file. A second merge decision is refused as busy until this one ends.
     """
-    try:
-        with nonblocking_flock(flow.path / ".run.lock"):
-            status = flow.flow_state().status
-            if status != "merge_gate":
-                raise CliError("%s is %s, not at the merge gate" % (flow.name, status))
-            old = dict(flow.data("merge_expect") or {})
-            if merging and old and old != value:
-                raise CliError("%s already has a merge approved for another head; re-run with the same "
-                               "--expect-head, or wait for the flow to move on" % flow.name)
-            flow.set_data("merge_expect", value)
-    except LockHeld:
-        raise FlowBusy("another process is already running %s" % flow.name) from None
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(nonblocking_flock(flow.path / MERGE_LOCK))
+        except LockHeld:
+            raise FlowBusy("another process is already running %s" % flow.name) from None
+        status = flow.flow_state().status
+        if status != "merge_gate":
+            raise CliError("%s is %s, not at the merge gate" % (flow.name, status))
+        flow.set_data("merge_expect", {"head": expect} if expect else {})
+        yield
+
+
+def _refuse_if_busy(flow: FlowDir) -> None:
+    """Refuse a merge call now, in this process, when a driver or another merge decision holds the flow."""
+    for name in (".run.lock", MERGE_LOCK):
+        try:
+            with nonblocking_flock(flow.path / name):
+                pass
+        except LockHeld:
+            raise FlowBusy("another process is already running %s" % flow.name) from None
 
 
 def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
@@ -768,18 +787,17 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.expect_head is not None and not (args.do_merge and re.fullmatch(r"[0-9a-f]{7,64}", expect)):
         raise CliError("--expect-head goes with --merge and needs a hex commit sha")
     if args.do_merge:
-        _set_merge_expect(flow, {"head": expect} if expect else {}, merging=True)
-        event = Event("merge_decision", decision="merge")
+        # The head is carried on the event and written by the driver under its lock (see _merge_intent).
+        _refuse_if_busy(flow)
+        event = Event("merge_decision", decision="merge", info={"expect_head": expect})
     elif args.send_back is not None:
         notes = args.send_back.strip()
         if not notes:
             raise CliError("--send-back needs notes saying what to change")
-        _set_merge_expect(flow, {}, merging=False)
         voice.say(flow, notes, source="send_back")
         flow.set_data("sendback", {"notes": notes, "handled": False})
         event = Event("merge_decision", decision="send_back", notes=notes)
     else:
-        _set_merge_expect(flow, {}, merging=False)
         event = Event("merge_decision", decision="stop", notes=(args.stop or ""))
     _kick(flow, force=True)
     return _drive(flow, event, not args.wait, stages, build_ctx)
@@ -1170,7 +1188,8 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if flow is None:
         raise CliError("no flow for issue %d in %s" % (args.issue, args.repo))
     if args.event == "merge_decision":
-        event = Event("merge_decision", decision=args.decision, notes=args.notes)
+        event = Event("merge_decision", decision=args.decision, notes=args.notes,
+                      info={"expect_head": args.expect_head})
     elif args.event == "resume":
         event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:
