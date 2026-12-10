@@ -5,28 +5,17 @@ Status: proof of concept, built on the `tower-poc` branch, not validated on real
 like everything else there; nothing else (no command, hook or ADR) is wired up. The ticket list is `issues.json`
 beside this file; this page is the design they share.
 
-## Beside flow3's fleet and inbox, not instead of them
-
-Tower sits beside flow3's own fleet (`fleet start`, `fleet board`, the supervisor) and global inbox; it does
-not replace them, and both keep working. A Tower ticket is launched with `flow3 run --detach`, not through
-`fleet start`, so it gets none of the fleet's behaviour: no supervisor retry of a `limit` or
-`merge-contended` stop, and no epic answer reuse (`questions.epic_answers`). A stopped Tower ticket waits for
-the human. Do not run the same issue under both a fleet and Tower.
-
-Tower's **epic** is a label only: a free-text tag on a Tower ticket, used to filter the board. It is not a
-flow3 epic (`docs/v3/EPIC.md`): it starts no fleet, shares no rulings between tickets, and flow3 never sees it.
-
 ## The problem
 
 The human is the limit. With many flows in flight across several repos, almost all of them are waiting for an
-answer, a merge decision or a look at a stop. Today those items are spread over fleet boards, a global inbox
+answer, a merge decision or a look at a stop. Today those items are spread over a global inbox
 and many open Claude sessions, with no priority, no timers and no single view.
 
 ## The goal
 
 1. Tickets are planned and created elsewhere. Once started, they are run by a per-repo **orchestrator**, a
    plain Python process. There is no fleet to start: you add tickets, with dependencies, a priority and an
-   optional epic label (a board filter only; see above), and the orchestrator runs them.
+   the orchestrator runs them, with a board filter and precedent tracking.
 2. One local **web app** shows every repo's flows: what needs you first, a board of every ticket by stage with
    timers, and the precedents in force. Repos can be shown, hidden or paused.
 3. The app never talks to a model. It calls a local **API**, the API writes a **command** to the repo's queue,
@@ -44,7 +33,7 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
    ^                  │                          │ consumed by
    └── snapshot <─────┘                  per-repo orchestrator ──CLI──> flow3 (run, resume, reply, merge)
                       reads                      │ writes
-                 flow3 state (read-only)   <repo>/tickets.json.migrated, events.jsonl, receipts/
+                 flow3 state (read-only, except tickets.json)   <repo>/events.jsonl, receipts/, $FLOW3_HOME/<repo>/tickets.json (via scripts.flow3.tickets)
 ```
 
 | Part | Module | Job |
@@ -52,7 +41,7 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
 | Paths and files | `scripts/tower/paths.py`, `store.py` | Per-repo directories, atomic writes, locks |
 | Reader | `scripts/tower/reader.py` | Read flow3 state for one repo, read-only |
 | Timeline | `scripts/tower/timeline.py` | Append a row when a flow changes stage or status; time in state; stale |
-| Tickets | `scripts/flow3/tickets.py` (re-exported by `scripts/tower/tickets.py`) | The per-repo ticket registry flow3 owns: priority, dependencies, epic, state, source |
+| Tickets | `scripts/flow3/tickets.py` (re-exported by `scripts/tower/tickets.py`) | The per-repo ticket registry flow3 owns: priority, dependencies, state, source |
 | Commands | `scripts/tower/commands.py` | The queue the API writes and the orchestrator consumes |
 | Orchestrator | `scripts/tower/orchestrator.py` | One per repo: consume commands, admit and launch tickets, record the timeline |
 | Flow3 gateway | `scripts/tower/flow3cli.py` | The only place that runs a flow3 command |
@@ -94,7 +83,7 @@ Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the tick
 
 ## Ticket registry structure
 
-Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow3` or `backfill`; a missing value means `tower`). The grace check, backoff, requeue, `unseen` count and `next_to_launch` apply to Tower-sourced rows only. The `state` field is authoritative only for `tower` queue handling; every other reader takes status from the flow dir. The `depends_on` field is stored but fleet ordering from it is deferred to #637. At a live (`--live`) orchestrator start, a one-time backfill imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` and auto-discovers any flow directories not yet recorded; a dry-run start skips it. A legacy row that collides with a flow3 or backfill row is merged (Tower's priority, epic and `depends_on` are copied and the row becomes a Tower row, keeping its state); a malformed legacy row is skipped and reported by its position; an unreadable flow directory is reported and the rest are still backfilled. The legacy file is renamed to the first free `tickets.json.migrated[.N]` name, and is left alone when it is the live registry itself.
+Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow3` or `backfill`; a missing value means `tower`). The grace check, backoff, requeue, `unseen` count and `next_to_launch` apply to Tower-sourced rows only. The `state` field is authoritative only for `tower` queue handling; every other reader takes status from the flow dir. The `requires` field (named `depends_on` before #783; old rows load as `requires`) holds a ticket back until each listed issue's flow is done or the issue is closed; `related` is a hint that never affects order (see USING.md, "Requires and related"). At a live (`--live`) orchestrator start, a one-time backfill imports the pre-#675 `$TOWER_HOME/<repo>/tickets.json` and auto-discovers any flow directories not yet recorded; a dry-run start skips it. A legacy row that collides with a flow3 or backfill row is merged (Tower's priority and `requires` are copied and the row becomes a Tower row, keeping its state); a malformed legacy row is skipped and reported by its position; an unreadable flow directory is reported and the rest are still backfilled. The legacy file is renamed to the first free `tickets.json.migrated[.N]` name, and is left alone when it is the live registry itself.
 
 Tower `add` on a row flow3 started is decided by the flow directory: a live flow is adopted, a done flow is refused, and no flow directory (an abandoned start) means the row is replaced by a fresh Tower queued row. Rows are never pruned; once a repo passes about 1,000 rows, old done and removed rows should be compacted.
 
@@ -147,9 +136,19 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 ## The app
 
 - **Needs you** (default). Every waiting ticket is one collapsible row; the top row starts expanded. Enrichment
-  (similar decisions, merge-gate head) is capped at the first 3 entries; later entries carry `enriched: false` and
+  (similar decisions) is capped at the first 3 entries; later entries carry `enriched: false` and
   the UI says "Similar past decisions load for the 3 highest-priority tickets." The list order is sticky with a
-  "Re-sort (N changed)" button. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
+  "Re-sort (N changed)" button.
+
+  **Merge-gate head.** Every merge-gate entry has a `head` key: flow3's `ship.head`, or null when none is recorded. When set, the row shows its short sha. Merge sends it with the flow name,
+  and the orchestrator refuses with "decide again" if the branch moved since the decision. A refusal means look
+  again and decide again. If the refusal keeps repeating because the branch no longer matches the shipped commit
+  (for example after a commit added by hand at the gate), deciding again cannot help, because `ship.head` changes
+  only when the ship stage runs; the way forward is Send back, which re-ships and records a new head. Rows without
+  a head merge unchecked, with a visible note. The check proves the branch had not moved before the decision was
+  handled, not that the merged commit equals it, since the merge stage may still merge base into the branch before
+  merging. Send back and Stop are not blocked by a moved branch. The `/api/flow` drawer still reads the live head
+  and logs a warning when it cannot. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
   then option mini-cards (label, Recommended badge, consequence, option impact, affects chips, supporters ✓, opposers ✗,
   others line, Select this option), then similar decisions. Card order: context, "Why it matters" impact line (impact,
   else risk, else outcome), "Hard to undo" when reversible is false, the decision, the option mini-cards, similar decisions.
@@ -189,8 +188,7 @@ The machine this is built on has real flows in flight.
 ## Not in the proof of concept
 
 Deleting worktrees or build output; a model-based precedent matcher across the repo; auto-applying
-precedent; replacing the fleet supervisor's heals (the orchestrator leaves a stopped flow for the human);
-removing the fleet commands; any cross-repo sharing.
+precedent; any cross-repo sharing.
 
 ## Build order
 

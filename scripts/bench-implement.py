@@ -922,15 +922,6 @@ def _utc_now() -> str:
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
-def _local_branches(repo: Path) -> Set[str]:
-    """The names of the repo's local branches (refs/heads)."""
-    out = subprocess.run(
-        ["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    return {line for line in out.splitlines() if line}
-
-
 def run_once(
     *,
     repo: Path,
@@ -949,10 +940,12 @@ def run_once(
 
     The worktree is on its own throwaway branch (the command refuses a
     detached HEAD). The worktree and the copied plan live in a new temp
-    directory that is removed afterwards, even on failure, and every local
-    branch created during the run (the throwaway branch and any branch the
-    command made) is deleted, so runs never see each other's branches. runner is called once, for claude,
-    with an argument list, cwd=<worktree>, capture_output, text and env=claude_env().
+    directory that is removed afterwards, even on failure. Two branches at most
+    are deleted: the run's own throwaway bench-run-* branch, and the branch the
+    worktree ends on if it did not exist before the run. If the branches cannot
+    be listed beforehand, only the bench-run-* branch is deleted.
+    runner is called once, for claude, with an argument list, cwd=<worktree>,
+    capture_output, text and env=claude_env().
     The session transcript is then read from projects_root (default
     ~/.claude/projects) for the transcript metrics.
     """
@@ -962,8 +955,13 @@ def run_once(
     worktree = root / "worktree"
     plan_path = root / "plan.md"
     run_branch = "bench-run-" + root.name[len("bench-implement-"):]
-    branches_before = _local_branches(repo)
     added = False
+    listed = subprocess.run(
+        ["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        capture_output=True, text=True, check=False,
+    )
+    # None when the listing failed: no branch can then be shown to be new, so only run_branch is deleted.
+    branches_before = set(listed.stdout.split()) if listed.returncode == 0 else None
     try:
         _git(repo, ["worktree", "add", "-b", run_branch, str(worktree), base_sha])
         added = True
@@ -1023,6 +1021,17 @@ def run_once(
             transcript_path=transcript_path,
         )
     finally:
+        # The command makes its own feature branch in the worktree. Note it before the
+        # worktree goes, and delete it after, only if this run created it.
+        command_branch = None
+        if added:
+            head = subprocess.run(
+                ["git", "-C", str(worktree), "symbolic-ref", "-q", "--short", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+            name = head.stdout.strip() if head.returncode == 0 else ""
+            if name and name != run_branch and branches_before is not None and name not in branches_before:
+                command_branch = name
         if added:
             subprocess.run(
                 ["git", "-C", str(repo), "worktree", "remove", "--force", str(worktree)],
@@ -1037,9 +1046,16 @@ def run_once(
             stderr=subprocess.DEVNULL,
             check=False,
         )
-        for branch in sorted(_local_branches(repo) - branches_before):
+        if added:
             subprocess.run(
-                ["git", "-C", str(repo), "branch", "-D", branch],
+                ["git", "-C", str(repo), "branch", "-D", run_branch],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        if command_branch:
+            subprocess.run(
+                ["git", "-C", str(repo), "branch", "-D", command_branch],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -1415,6 +1431,12 @@ def select(before_dir: Path, proposals_path: Path) -> Dict[str, Any]:
                 "id": prop_id,
                 "status": "does-not-qualify",
                 "reason": "already-done entries never qualify",
+            })
+        elif status == "dropped":
+            selection["proposals"].append({
+                "id": prop_id,
+                "status": "does-not-qualify",
+                "reason": f"dropped after measurement: {proposal.get('dropped_ref', 'no reference')}",
             })
         else:
             proposal_min_share_pct = proposal.get("min_share_pct", min_share)

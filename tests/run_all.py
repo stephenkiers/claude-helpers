@@ -19,11 +19,13 @@ Known limit: a child that replaces its environment rather than extending it (e.g
 which is the real home, and this guard cannot see that write. The guard does not claim more.
 
 Concurrency: suites run in parallel (``--jobs``, default: CPU count) except those in SERIAL_ONLY,
-which run alone after the pool. A suite that is wall-clock-bounded (timing asserts, or waits on real
-child processes) belongs in SERIAL_ONLY. Parallel-safe invariant: a suite must not read, clear, or
+which run alone after the pool. Waits on real child processes are fine in the pool when they wait on
+events with generous deadlines. Parallel-safe invariant: a suite must not read, clear, or
 assert on a fixed path shared with other suites (the system temp dir, a fixed name under it). Use its
 own temp HOME, a ``mkdtemp`` name, or a per-pid name instead. A suite that cannot meet this goes in
 SERIAL_ONLY. Each suite is killed after SUITE_TIMEOUT_SECS and counted as a failure (exit 124).
+
+Suites are found in this file's own directory, and the Checkout line names the checkout a log came from.
 
 Ordering: the pool starts the slowest suites first (longest-processing-time first), so a long suite never
 starts last and leaves the other cores idle at the end. Durations come from the previous runs, kept in
@@ -49,11 +51,11 @@ TESTS_DIR = Path(__file__).resolve().parent
 # Computed once in the parent, before any HOME override.
 REAL_USER_BASE = os.environ.get("PYTHONUSERBASE") or site.getuserbase()
 
-# Wall-clock-bounded suites (timing asserts, or waits on real child processes); run alone after the pool.
-# test_flow3_integration, test_flow_guard_fail_closed and test_tower_end_to_end left this set: their time
-# bounds (240s, 30s, 30s) tolerate a loaded pool, and integration alone was ~60% of the serial tail.
-SERIAL_ONLY = frozenset({"test_fleet.py", "test_flow3_fleet.py",
-                         "test_flow3_slot_priority.py", "test_flow3_slot_priority_extra.py"})
+# Suites here run alone after the pool: for any suite that shares a fixed path or has an assert that cannot
+# tolerate a loaded pool. Waiting on real child processes is fine in the pool; test_fleet, test_flow3_fleet and
+# test_flow3_slot_priority[_extra] left this set after their sleeps became event waits (#796).
+# test_run_all_worktree_isolation.py stays serial by human decision (#759).
+SERIAL_ONLY = frozenset({"test_run_all_worktree_isolation.py"})
 
 # A suite that runs longer than this is killed and counted as a failure (exit 124).
 SUITE_TIMEOUT_SECS = 900
@@ -94,6 +96,27 @@ def telemetry_leak(tmp_home):
     if not root.exists():
         return []
     return sorted(str(p.relative_to(tmp_home)) for p in root.rglob("*") if p.is_file())
+
+
+def checkout_line(root: Path) -> str:
+    """One line naming the git checkout a run came from; never raises.
+
+    ``Checkout: <toplevel> (HEAD <sha>)`` when git answers, else ``Checkout: <root> (HEAD unknown)``."""
+    fallback = f"Checkout: {root} (HEAD unknown)"
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=10)
+        sha = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=10)
+        if top.returncode != 0 or sha.returncode != 0:
+            return fallback
+        toplevel = top.stdout.strip()
+        short = sha.stdout.strip()
+        if not toplevel or not short:
+            return fallback
+        return f"Checkout: {toplevel} (HEAD {short})"
+    except Exception:  # git missing, timeout, OSError: report, never raise
+        return fallback
 
 
 def _run_one(suite):
@@ -262,6 +285,8 @@ def main():
 
     print("Note: each suite runs under a temporary HOME (PYTHONUSERBASE pinned); "
           "telemetry writes under it fail the run.")
+    checkout = checkout_line(TESTS_DIR.parent)
+    print(checkout)
 
     timings = {}
     store = timings_path()
@@ -277,6 +302,7 @@ def main():
         print(f"  {secs:7.1f}s  {name}")
 
     print(f"\n{'=' * 70}\nAGGREGATE SUMMARY\n{'=' * 70}")
+    print(checkout)
     print(f"Suites run:    {len(suites)}")
     print(f"Wall clock:    {wall:.1f}s (jobs {args.jobs})")
     print(f"Suites failed: {len(failures)}")

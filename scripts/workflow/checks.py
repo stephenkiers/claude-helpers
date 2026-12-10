@@ -1866,20 +1866,32 @@ class ExpectedFullKey:
         return self.key.tree
 
 
-# Per-process memo of tool version probes, keyed by (argv, worktree). Only definitive answers are kept; a
-# timeout is logged and not memoised, so a later call in the same process probes again.
-_TOOL_VERSION_MEMO: Dict[Tuple[Tuple[str, ...], str], Optional[str]] = {}
+# Per-process memo of tool version probes, keyed by (argv, worktree). Only definitive answers are kept:
+# "absent" (the tool is not on PATH) and a real version line. A failed probe (non-zero exit, OSError,
+# SubprocessError, ValueError, an empty answer) or a timeout is not memoised, so a later call in the same
+# process probes again. A timeout is logged.
+_TOOL_VERSION_MEMO: Dict[Tuple[Tuple[str, ...], str], str] = {}
 
 
-def _tool_version(argv: List[str], worktree: Path) -> Optional[str]:
+@dataclass(frozen=True)
+class KeyUnavailable:
     """
-    One tool's version line for the toolchain digest. "absent" when the tool is not on PATH. None on a
-    non-zero exit, an empty answer or any other failure, which disables the cache for the run. A probe that
-    times out returns None with a distinct warning. Answers are memoised per process and worktree.
+    Why the full key cannot be computed for a tree. cause is one of: no-tree, deps-stamp-unreadable,
+    manifest-unreadable, python3-probe-failed, python3-probe-timeout, node-probe-failed, node-probe-timeout,
+    key-invalid. detail is the human-readable reason.
+    """
+    cause: str
+    detail: str
+
+
+def _tool_version_probe(argv: List[str], worktree: Path) -> Tuple[Optional[str], bool]:
+    """
+    Run one tool's version probe. Returns (value, timed_out): value is "absent", a version line, or None on
+    failure; timed_out is True only when the probe hit TOOLCHAIN_PROBE_TIMEOUT_SECS.
     """
     memo_key = (tuple(argv), str(worktree))
     if memo_key in _TOOL_VERSION_MEMO:
-        return _TOOL_VERSION_MEMO[memo_key]
+        return _TOOL_VERSION_MEMO[memo_key], False
     try:
         proc = subprocess.run(
             argv,
@@ -1891,49 +1903,64 @@ def _tool_version(argv: List[str], worktree: Path) -> Optional[str]:
         )
     except FileNotFoundError:
         _TOOL_VERSION_MEMO[memo_key] = "absent"
-        return "absent"
+        return "absent", False
     except subprocess.TimeoutExpired:
         logging.warning(
             "toolchain probe timed out after %ss: %s", TOOLCHAIN_PROBE_TIMEOUT_SECS, " ".join(argv)
         )
-        return None
+        return None, True
     except (OSError, subprocess.SubprocessError, ValueError):
-        _TOOL_VERSION_MEMO[memo_key] = None
-        return None
+        return None, False
     if proc.returncode != 0:
-        _TOOL_VERSION_MEMO[memo_key] = None
-        return None
+        return None, False
     version = proc.stdout.strip() or proc.stderr.strip()
-    _TOOL_VERSION_MEMO[memo_key] = version or None
-    return version or None
+    if not version:
+        return None, False
+    _TOOL_VERSION_MEMO[memo_key] = version
+    return version, False
 
 
-def toolchain_digest(worktree: Path) -> Optional[str]:
+def _tool_version(argv: List[str], worktree: Path) -> Optional[str]:
+    """
+    One tool's version line for the toolchain digest. "absent" when the tool is not on PATH. None on a
+    non-zero exit, an empty answer, a timeout or any other failure. Successful and absent answers are
+    memoised per process and worktree; failures are not.
+    """
+    value, _timed_out = _tool_version_probe(argv, worktree)
+    return value
+
+
+def toolchain_digest_detail(worktree: Path) -> Union[str, KeyUnavailable]:
     """
     sha256 over the toolchain and installed-dependency inputs of a check run: the manifest digest, the deps
     stamp's install fingerprint, `python3 --version`, and `node --version` when package.json exists at the
     worktree root ("n/a" otherwise). It runs `python3 --version` and `node --version` in the worktree; those
     probes are memoised per process and worktree, and a probe timeout is logged. The digest does not cover
-    ruff, mypy, just or shellcheck, a documented limitation (ADR-0021). None when an input cannot be read: a
-    probe timeout, an unexpected error, or an unreadable deps stamp. A tool that is not installed is recorded
-    as "absent".
+    ruff, mypy, just or shellcheck, a documented limitation (ADR-0021). A KeyUnavailable names the cause when
+    an input cannot be read: an unreadable manifest, an unreadable deps stamp, or a python3 or node probe that
+    failed or timed out. A tool that is not installed is recorded as "absent".
     """
     try:
         manifest = manifest_sha(worktree)
+    except Exception as e:
+        return KeyUnavailable("manifest-unreadable", str(e))
+    try:
         installed = installed_state(worktree)
-        if installed is None:
-            return None
-        python_version = _tool_version(["python3", "--version"], worktree)
-        if python_version is None:
-            return None
-        node_version = "n/a"
-        if (worktree / "package.json").exists():
-            probed_node = _tool_version(["node", "--version"], worktree)
-            if probed_node is None:
-                return None
-            node_version = probed_node
-    except Exception:
-        return None
+    except Exception as e:
+        return KeyUnavailable("deps-stamp-unreadable", str(e))
+    if installed is None:
+        return KeyUnavailable("deps-stamp-unreadable", "the deps install stamp could not be read")
+    python_version, python_timed_out = _tool_version_probe(["python3", "--version"], worktree)
+    if python_version is None:
+        cause = "python3-probe-timeout" if python_timed_out else "python3-probe-failed"
+        return KeyUnavailable(cause, "python3 --version did not produce a version")
+    node_version = "n/a"
+    if (worktree / "package.json").exists():
+        probed_node, node_timed_out = _tool_version_probe(["node", "--version"], worktree)
+        if probed_node is None:
+            cause = "node-probe-timeout" if node_timed_out else "node-probe-failed"
+            return KeyUnavailable(cause, "node --version did not produce a version")
+        node_version = probed_node
     canonical = json.dumps(
         {
             "manifest_sha256": manifest,
@@ -1946,19 +1973,37 @@ def toolchain_digest(worktree: Path) -> Optional[str]:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def toolchain_digest(worktree: Path) -> Optional[str]:
+    """The toolchain digest as a string, or None when it cannot be computed (see toolchain_digest_detail)."""
+    result = toolchain_digest_detail(worktree)
+    return None if isinstance(result, KeyUnavailable) else result
+
+
 def expected_full_key(
     worktree: Path, main_worktree: Optional[Path], timeout: int
 ) -> Optional[ExpectedFullKey]:
     """
+    The expected full key for this worktree at this run timeout, or None when it cannot be computed.
+    The caller then runs the check with no lookup and no write. See expected_full_key_detail for the cause.
+    """
+    result = expected_full_key_detail(worktree, main_worktree, timeout)
+    return None if isinstance(result, KeyUnavailable) else result
+
+
+def expected_full_key_detail(
+    worktree: Path, main_worktree: Optional[Path], timeout: int
+) -> Union[ExpectedFullKey, KeyUnavailable]:
+    """
     The expected full key for this worktree at this run timeout: the one place it is computed, so
     `checks validate` and the merge queue's gate reuse cannot drift (ADR-0013 Amendment 14).
 
-    Returns None when the tree is unavailable, the key cannot be built, or the toolchain digest cannot be
-    computed. The last case is logged, and the caller then runs the check with no lookup and no write.
+    Returns a KeyUnavailable naming the cause when the tree is unavailable (no-tree), the key cannot be
+    built (key-invalid), or the toolchain digest cannot be computed (its own cause). The toolchain case is
+    logged, as before.
     """
     tree = worktree_tree(worktree)
     if tree is None:
-        return None
+        return KeyUnavailable("no-tree", "git could not write a tree for this worktree")
     full_resolution = resolve_check_detail(worktree, main_worktree, mode="full")
     cache_data, _ = read_repo_cache(worktree / ".claude" / "repo-cache.json")
     commands_dict: Mapping[str, Optional[str]] = cache_data.commands if cache_data else {}
@@ -1969,15 +2014,15 @@ def expected_full_key(
     # a stricter one (a check that needs 400s passes at 900s and must not satisfy a 300s request).
     full_inputs["run timeout secs"] = str(timeout)
     command_digest = _commands_digest(full_inputs)
-    toolchain = toolchain_digest(worktree)
-    if toolchain is None:
+    toolchain = toolchain_digest_detail(worktree)
+    if isinstance(toolchain, KeyUnavailable):
         logging.warning("idempotency disabled: toolchain digest unavailable: this check run is not cached")
-        return None
+        return toolchain
     full_digest = _commands_digest({**full_inputs, "toolchain digest": toolchain})
     try:
         key = FullKey(tree=tree, full_digest=full_digest)
-    except ValueError:
-        return None
+    except ValueError as e:
+        return KeyUnavailable("key-invalid", str(e))
     return ExpectedFullKey(
         command_digest=command_digest,
         toolchain_digest=toolchain,

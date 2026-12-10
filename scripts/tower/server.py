@@ -31,8 +31,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from scripts.workflow import check_queue
 
-from . import (colors, commands, disk, issue_links, lineup, needs, orchestrator, precedents, reader, tickets,
-               timeline, timings)
+from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader,
+               tickets, timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import atomic_write_json, read_json
 from .supervisor import SupervisorError
@@ -59,8 +59,66 @@ _TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-web, then reload."
-ENRICH_LIMIT = 3  # Enrichment (similar decisions, merge-gate head) is capped at the first 3 entries; also needs.queue's top.
+ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
+
+
+def _link_infos(rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> Callable[[int], Dict[str, Any]]:
+    """issue -> ``{issue, title, stage, has_flow, flow}`` for showing a linked ticket (#785).
+
+    A done flow wins over any other flow of the issue, else the newest. ``stage`` is the flow's stage, else the
+    registry state, else None. ``flow`` is the flow's directory name (for the page link).
+    """
+    best: Dict[int, Dict[str, Any]] = {}
+    for f in sorted(flows, key=lambda f: (f.get("status") == "done", str(f.get("created") or ""))):
+        n = f.get("issue")
+        if isinstance(n, int) and f.get("name"):
+            best[n] = f
+    held = {t.get("issue"): t for t in rows if t.get("state") != "removed"}
+
+    def info(n: int) -> Dict[str, Any]:
+        flow = best.get(n)
+        ticket = held.get(n) or {}
+        return {"issue": n, "title": ticket.get("title") or (flow or {}).get("title") or None,
+                "stage": (flow.get("stage") if flow else ticket.get("state")) or None,
+                "has_flow": flow is not None, "flow": flow.get("name") if flow else None}
+
+    return info
+
+
+def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Copies of ``rows`` with ``requires`` as ``[{issue, met, why, queued, source, label}]``, ``required_by``,
+    ``related``, ``kind`` and ``epic`` (the epics requiring the ticket, or None). Each ``requires`` entry also has
+    ``title``, ``stage``, ``has_flow`` and ``flow``; ``required_by_links`` and ``related_links`` carry the same.
+
+    Issue states come from the orchestrator's saved lookup; the server never asks GitHub (#783).
+    """
+    states = orchestrator.saved_issue_states(repo)
+    reverse = tickets.required_by(rows)
+    epics = tickets.epic_labels(rows)
+    queued = {t.get("issue") for t in rows if t.get("state") != "removed"}
+    info = _link_infos(rows, flows)
+    out = []
+    for t in rows:
+        row = dict(t)
+        reqs = [n for n in (t.get("requires") or []) if isinstance(n, int)]
+        row["requires"] = tickets.requirement_status(reqs, flows, states)
+        origins = t.get("requires_source")
+        for link in row["requires"]:
+            n = link["issue"]
+            link.update(info(n))
+            link["queued"] = n in queued
+            link["source"] = origins.get(str(n)) if isinstance(origins, dict) else None
+            link["label"] = None if link["met"] or n in queued else "requires #%d, not queued" % n
+        issue = t.get("issue")
+        row["required_by"] = reverse.get(issue, []) if isinstance(issue, int) else []
+        row["related"] = [n for n in (t.get("related") or []) if isinstance(n, int)]
+        row["required_by_links"] = [info(n) for n in row["required_by"]]
+        row["related_links"] = [info(n) for n in row["related"]]
+        row["kind"] = t.get("kind")
+        row["epic"] = epics.get(issue) if isinstance(issue, int) else None
+        out.append(row)
+    return out
 
 
 class ApiError(Exception):
@@ -150,6 +208,11 @@ def list_assets(dist: Path) -> Dict[str, Path]:
 
 class TowerApp:
     """Socket-free request handling. ``port`` must be the bound port (Host/Origin checks use it)."""
+
+    # (repo, flow, reason) head-read failures already logged by this process; bounded, cleared when full.
+    _WARNED_CAP = 512
+    _warned: set = set()
+    _warned_lock = threading.Lock()
 
     def __init__(self, port: int, dist_dir: PathArg = None, home: PathArg = None) -> None:
         self.port = int(port)
@@ -279,7 +342,7 @@ class TowerApp:
             "/api/command": self._command_status}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
-            "/api/repo": self._register_repo,
+            "/api/repo": self._register_repo, "/api/add-plan": self._add_plan,
             "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
@@ -334,15 +397,17 @@ class TowerApp:
             repo_t0 = timings.clock()
             try:  # one repo's bad state must not take the whole board down
                 snap = reader.snapshot(repo)
-                rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+                rows = _with_links(repo, [t for t in tickets.load(repo) if isinstance(t, dict)],
+                                   snap.get("flows") or [])
                 by_issue = {t.get("issue"): t for t in rows}
+                epics = tickets.epic_labels(rows)
                 out_rows = []
                 for flow in snap.get("flows") or []:
                     row = dict(flow)
                     row["worktree"] = reader.worktree_path(row)
                     ticket = by_issue.get(row.get("issue")) or {}
                     row["priority"] = ticket.get("priority") or "normal"
-                    row["epic"] = ticket.get("epic")
+                    row["epic"] = epics.get(row.get("issue") or 0)
                     row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
                     row["stale"] = bool(timeline.is_stale(row, now, None))
                     out_rows.append(row)
@@ -357,15 +422,13 @@ class TowerApp:
             for row in out_rows:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
-        queue = needs.queue(snaps, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
-        heads: Dict[Tuple[str, str], Optional[str]] = {}
+        healed = {repo: heals.overlay(repo, snap, now) for repo, snap in snaps.items()}  # never raises
+        queue = needs.queue(healed, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
         for index, entry in enumerate(queue.get("entries") or []):
             repo = entry.get("repo")
             if index < ENRICH_LIMIT:
                 entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
                                   for card in entry.get("cards") or [] if isinstance(card, dict)]
-                if entry.get("kind") == "merge_gate":
-                    entry["head"] = self._head_of(str(repo), entry.get("flow"), flows, heads)
                 entry["enriched"] = True
             else:
                 entry["cards"] = [dict(card, similar=[]) for card in entry.get("cards") or [] if isinstance(card, dict)]
@@ -456,7 +519,10 @@ class TowerApp:
     @staticmethod
     def _head_of(repo: str, flow_name: Any, flows: Dict[str, List[Dict[str, Any]]],
                  cache: Dict[Tuple[str, str], Optional[str]]) -> Optional[str]:
-        """The HEAD commit of a merge-gate flow's worktree, sent back with a merge decision (or None)."""
+        """The HEAD commit of a flow's worktree, served to the flow detail drawer only (or None).
+
+        Merge-gate entries in the snapshot do not call this; they take their head from needs.queue.
+        """
         name = str(flow_name or "")
         if (repo, name) in cache:
             return cache[(repo, name)]
@@ -464,13 +530,29 @@ class TowerApp:
         row = next((r for r in flows.get(repo) or [] if r.get("name") == name), None)
         wt = row.get("worktree") if row else None
         if isinstance(wt, str) and wt:
+            reason: Optional[str] = None
             try:
                 proc = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True,
                                       timeout=5, check=False)
                 out = proc.stdout.strip()
-                head = out if proc.returncode == 0 and re.match(r"^[0-9a-f]{7,64}$", out) else None
-            except (OSError, subprocess.TimeoutExpired):
-                head = None
+                if proc.returncode != 0:
+                    reason = "git exited %s" % proc.returncode
+                elif re.match(r"^[0-9a-f]{7,64}$", out):
+                    head = out
+                else:
+                    reason = "not a commit sha: %s" % out[:40]
+            except OSError as exc:
+                reason = "git failed: %s" % exc
+            except subprocess.TimeoutExpired:
+                reason = "git timed out"
+            if reason is not None:
+                key = (repo, name, reason)
+                with TowerApp._warned_lock:
+                    if key not in TowerApp._warned:
+                        if len(TowerApp._warned) >= TowerApp._WARNED_CAP:
+                            TowerApp._warned.clear()
+                        TowerApp._warned.add(key)
+                        log.warning("tower: %s: cannot read the head of flow %s: %s", repo, name, reason)
         cache[(repo, name)] = head
         return head
 
@@ -555,10 +637,28 @@ class TowerApp:
         except reader.FlowDetailError as exc:
             raise ApiError(exc.status, exc.message) from None
         now = datetime.now(timezone.utc)
-        rows = [t for t in tickets.load(repo) if isinstance(t, dict) and t.get("issue") == detail["issue"]]
+        all_rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+        epic = tickets.epic_labels(all_rows).get(detail["issue"])
+        required_by = tickets.required_by(all_rows).get(detail["issue"], [])
+        held = any(t.get("issue") == detail["issue"] for t in all_rows)
+        flows = reader.snapshot(repo).get("flows") or [] if held or required_by else []
+        info = _link_infos(all_rows, flows)
+        if held:
+            all_rows = _with_links(repo, all_rows, flows)
+        rows = [t for t in all_rows if t.get("issue") == detail["issue"]]
         ticket = rows[0] if rows else {}
         detail["priority"] = ticket.get("priority") or "normal"
-        detail["epic"] = ticket.get("epic")
+        detail["epic"] = epic
+        try:  # the epic group the ticket shares rulings with (heals.group_of), for "make this a rule"
+            group = heals.group_of(repo, detail["issue"])
+        except Exception:
+            group = None
+        detail["epic_group"] = int(group["epic"]) if group else None
+        detail["requires"] = ticket.get("requires") or []
+        detail["required_by"] = required_by  # also for a flow the registry holds no ticket for
+        detail["related"] = ticket.get("related") or []
+        detail["required_by_links"] = [info(n) for n in required_by]
+        detail["related_links"] = ticket.get("related_links") or []
         detail["in_state_secs"] = round(timeline.in_state_secs(repo, detail, now), 1)
         detail["head"] = self._head_of(repo, name, {repo: [detail]}, {})
         return detail
@@ -609,6 +709,27 @@ class TowerApp:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from None
         return {"id": cid}
+
+    def _add_plan(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """What adding an issue would bring along (``addplan.build``). Writes nothing."""
+        repo = self._repo(data.get("repo"))
+        issue, title = data.get("issue"), data.get("title")
+        links = {key: data.get(key) or [] for key in ("requires", "related")}
+        if type(issue) is not int or issue <= 0:
+            raise ApiError(400, "issue must be a positive integer")
+        for key, value in links.items():
+            if not isinstance(value, list) or not all(type(n) is int and n > 0 for n in value):
+                raise ApiError(400, "%s must be a list of issue numbers" % key)
+        if title is not None and not isinstance(title, str):
+            raise ApiError(400, "title must be a string")
+        provider = addplan.provider_for(repo)
+        if provider is None:
+            raise ApiError(400, "no issue provider for %s" % repo)
+        try:
+            return addplan.build(repo, issue, provider, title=title, priority=data.get("priority") or "normal",
+                                 requires=links["requires"], related=links["related"])
+        except ValueError as exc:
+            raise ApiError(400, _one_line(str(exc))) from None
 
     @staticmethod
     def _suggest_root(repo: str) -> Optional[str]:

@@ -9,9 +9,11 @@ was already tried. No module but runner.py launches `claude`; everything here go
 import dataclasses
 import os
 import re
+import shutil
+import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from scripts.flow3 import checks, config, gitops, record, runner, schemas
 from scripts.flow3.context import Ctx
@@ -45,6 +47,7 @@ _OUTPUT_READ_CAP = 16 * 1024 * 1024
 _DEP_READ_CAP = 200 * 1024
 _TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
 _BLOCKED_TEXT_CAP = 300
+_MIN_QUOTE = 60  # room kept for the worker's quote in a fixed stop reason, before `what` is sized
 # The start of a `remaining` entry for a unit whose worker listed nothing and whose files cannot be enumerated.
 # Descriptive only: it states what is unknown and gives no next step, since the right next step depends on the stop.
 UNKNOWN_REMAINING = "unknown: the worker did not list what is left"
@@ -232,13 +235,14 @@ class UnitUnfinished(FlowStop):
     remaining: List[str] = []
 
 
-# What a blocked worker may say it needs -> (stop class, how the stop names the need).
+# What a blocked worker may say it needs -> (stop class, how the stop names the need, how to fix it or "").
+# The class routes the stop to who must act, not to the symptom: no worker has a shell, so `shell` is `implement`: its plan or task asked for something outside edit-only work (#699).
 # F14: Derived from schemas.BLOCKED_NEEDS with import-time check to prevent drift.
-BLOCKED_NEEDS: Dict[str, Tuple[str, str]] = {
-    "shell": ("environment", "a shell command to be run, and it has no shell"),
-    "other_file": ("implement", "a change in a file it may not edit"),
-    "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)"),
-    "human": ("human", "a decision from a person"),
+BLOCKED_NEEDS: Dict[str, Tuple[str, str, str]] = {
+    "shell": ("implement", "a command run, which it cannot do", "Drop or move that step with `flow3 say <issue>` and resume, or abandon and re-plan; the setup is not at fault."),
+    "other_file": ("implement", "a change in a file it may not edit", ""),
+    "environment": ("environment", "a change to the environment (a tool, a dependency or a setting)", ""),
+    "human": ("human", "a decision from a person", ""),
 }
 
 # F14: Import-time check that BLOCKED_NEEDS keys match schemas.BLOCKED_NEEDS
@@ -246,6 +250,7 @@ assert set(BLOCKED_NEEDS.keys()) == set(schemas.BLOCKED_NEEDS), (
     "BLOCKED_NEEDS keys %s do not match schemas.BLOCKED_NEEDS %s; they must stay in sync"
     % (sorted(BLOCKED_NEEDS.keys()), sorted(schemas.BLOCKED_NEEDS))
 )
+assert all(len(v) == 3 and all(isinstance(p, str) for p in v) for v in BLOCKED_NEEDS.values()), "BLOCKED_NEEDS values must be (class, phrase, fix)"
 
 class Blocked(FlowStop):
     """
@@ -254,12 +259,34 @@ class Blocked(FlowStop):
     bounds is committed. `needs` is a key of BLOCKED_NEEDS, `what` names the thing needed (may be
     empty) and `worker_reason` is the worker's own sentence, which the stop text quotes. `role` is
     the worker's role (implementer, fixer, etc.) for tracking which role is blocked.
+    The stop class records who must act (see BLOCKED_NEEDS), not the symptom.
     """
 
     needs: str = "human"
     what: str = ""
     worker_reason: str = ""
     role: str = ""
+
+
+def _fixed_reason(role: str, phrase: str, what: str, fix: str, said: str) -> str:
+    """
+    The stop reason for a need that has a fix sentence. The fix is never cut: `what` and then the worker's
+    quote are cut to the room left under the cap, so a long `what` cannot push the fix out of the reason.
+    """
+    head = "the %s cannot finish from here: it needs %s." % (role, phrase)
+    fixed = "%s %s" % (head, fix)
+    tail_open = ' It said: "'
+    reserve = min(len(said), _MIN_QUOTE)  # keep room for the worker's quote before sizing `what`
+    room_for_what = _BLOCKED_TEXT_CAP - len(fixed) - len(tail_open) - 2 - reserve
+    avail = room_for_what - 3  # room for the text inside " (" and ")"
+    what_phrase = ""
+    if what and avail >= 1:
+        what_text = what if len(what) <= avail else what[:max(0, avail - 1)] + "…"
+        what_phrase = " (%s)" % what_text
+    room_for_said = _BLOCKED_TEXT_CAP - len(fixed) - len(what_phrase) - len(tail_open) - 1
+    said_text = said if len(said) <= room_for_said else said[:max(0, room_for_said - 1)] + "…"
+    return "the %s cannot finish from here: it needs %s%s. %s%s%s\"" % (
+        role, phrase, what_phrase, fix, tail_open, said_text)
 
 
 def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional[str], tried: List[str]) -> Blocked:
@@ -278,20 +305,24 @@ def blocked_stop(ctx: Ctx, role: str, output: Dict[str, Any], evidence: Optional
 
     what = _cap_text(" ".join(str(info.get("what") or "").split()))
     said = _cap_text(" ".join(str(info.get("reason") or output.get("summary") or "").split()) or "(it gave no reason)")
-    cls, phrase = BLOCKED_NEEDS[needs]
+    cls, phrase, fix = BLOCKED_NEEDS[needs]
 
     # Construct the message once
     what_phrase = " (%s)" % what if what else ""
-    full_reason = "the %s cannot finish from here: it needs %s%s. It said: \"%s\"" % (
-        role, phrase, what_phrase, said)
-    reason = _cap_text(full_reason)
+    fix_phrase = " %s" % fix if fix else ""
+    full_reason = "the %s cannot finish from here: it needs %s%s.%s It said: \"%s\"" % (
+        role, phrase, what_phrase, fix_phrase, said)
+    if fix:
+        reason = _fixed_reason(role, phrase, what, fix, said)
+    else:
+        reason = _cap_text(full_reason)
 
     stop = Blocked(cls, reason, evidence=evidence, tried=tried)
     stop.needs, stop.what, stop.worker_reason, stop.role = needs, what, said, role
     ctx.flow.event("heal", cls="blocked", action="no retry: the worker is blocked", role=role, needs=needs,
                    what=what, reason=said)
-    record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s. "
-                             "It said: \"%s\"" % (role, phrase, what_phrase, said))
+    record.journal(ctx.flow, "A %s reported it is blocked and was not retried on a stronger model. It needs %s%s.%s "
+                             "It said: \"%s\"" % (role, phrase, what_phrase, fix_phrase, said))
     return stop
 
 
@@ -308,7 +339,25 @@ def _stop(ctx: Ctx, failure_cls: str, reason: str, evidence: Optional[str], trie
 # Budget
 # ---------------------------------------------------------------------------------------------
 
+def admit_stage(flow: Any, stage: str, hard_usd: float) -> None:
+    """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end
+    however much it spends, including across a park or a resume; the ceiling stops the next one."""
+    held = flow.data("budget_admitted") or {}
+    if held.get("stage") != stage:
+        if flow.total_cost() < hard_usd:
+            flow.set_data("budget_admitted", {"stage": stage})
+        else:
+            flow.set_data("budget_admitted", {})
+
+
+def end_stage(flow: Any) -> None:
+    """The stage finished: the next one, even the same stage again, must be under the ceiling to start."""
+    flow.set_data("budget_admitted", {})
+
+
 def _budget_hard(ctx: Ctx) -> None:
+    if ctx.flow.data("budget_admitted"):
+        return
     total = ctx.flow.total_cost()
     if total >= ctx.cfg.hard_usd:
         raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD"
@@ -477,6 +526,8 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
 
 
 _LISTED_FILES = 20
+# How many saved copies of reverted check changes a flow keeps; the oldest are removed first.
+_SAVED_COPIES = 10
 
 
 def files_summary(files: Sequence[str]) -> str:
@@ -500,18 +551,40 @@ def require_clean(wt: Path) -> None:
         raise dirty_stop(files)
 
 
+def _keep_partial(ctx: Ctx, message: str) -> Tuple[Optional[str], bool]:
+    """
+    Commit a stop's partial work. Returns (sha, failed): sha is None when there was nothing to commit, and
+    failed is True when the commit raised (a hook rejects it, or git fails). A failure is recorded and never
+    replaces the stop that is in flight; the tree then stays dirty and the stop says so.
+    """
+    try:
+        return commit(ctx, message + " (partial)"), False
+    except (gitops.GitError, OSError) as exc:
+        ctx.flow.event("error", stage="salvage", reason=str(exc)[:300])
+        return None, True
+
+
+def _kept_text(sha: Optional[str], failed: bool) -> str:
+    """What a stop's tried list says about its partial work."""
+    if failed:
+        return "the commit failed; the work is left uncommitted"
+    return "kept the partial work (%s)" % (sha or "nothing new to commit")
+
+
 def _salvage(ctx: Ctx, allowed: Sequence[str], protected: Sequence[str], message: str) -> None:
     """
     A stop is about to leave write_call. The tree was clean when it started, so what is dirty now is the
-    driver's own: drop what is out of bounds and commit the rest. Never replaces the stop in flight.
+    driver's own: drop what is out of bounds and commit the rest. Never replaces the stop in flight. When the
+    revert fails, out-of-bounds files may still be in the tree, so nothing is committed and the tree stays dirty.
     """
     try:
         violations = path_violations(gitops.changed_files(ctx.worktree), allowed, protected)
         if violations:
             gitops.revert_paths(ctx.worktree, violations)
-        commit(ctx, message + " (partial)")
     except (gitops.GitError, OSError) as exc:
         ctx.flow.event("error", stage="salvage", reason=str(exc)[:300])
+    else:
+        _keep_partial(ctx, message)
 
 
 def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
@@ -664,7 +737,7 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
         if violations:
             gitops.revert_paths(wt, violations)
             if protected_used:
-                commit(ctx, message + " (partial)")
+                _salvage(ctx, allowed, protected, message)
                 raise _stop(ctx, "protected", "changed protected or out-of-unit paths twice: %s"
                             % ", ".join(violations), evidence,
                             ["reverted %s and retried once with the rule restated" % ", ".join(reverted)])
@@ -675,19 +748,18 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
 
         if isinstance(result.output, dict) and result.output.get("status") == "blocked" and not shortfall:
             # Not a shortfall: keep what it did inside its bounds and say what it needs. No retry.
-            sha = commit(ctx, message + " (partial)")
-            raise blocked_stop(ctx, spec.role, result.output, evidence,
-                               ["kept the work it did (%s)" % (sha or "nothing to commit")])
+            sha, failed = _keep_partial(ctx, message)
+            raise blocked_stop(ctx, spec.role, result.output, evidence, [_kept_text(sha, failed)])
 
         if turn_cap:
             # Order matters: commit first, so done_when (which reads HEAD) sees this attempt's partial work.
-            sha = commit(ctx, message + " (partial)")
+            sha, failed = _keep_partial(ctx, message)
             progress = _progressed(wt, before, gitops.head_sha(wt), allowed, protected)
             if done_when is not None and done_when():
                 _heal(ctx, "unit-shortfall", "every file present after the turn cap; returning for the stage to verify",
                       role=spec.role, committed=sha)
                 return result
-            kept = "kept the partial work (%s)" % (sha or "nothing new to commit")
+            kept = _kept_text(sha, failed)
             if progress and continuations < config.SHORTFALL_CONTINUATIONS:
                 continuations += 1
                 note = _continue_note(wt, allowed, start, result, rule_note)
@@ -715,8 +787,8 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
                               evidence, [kept, "retried once on a stronger model"], wt, allowed, start, result)
 
         if shortfall:
-            sha = commit(ctx, message + " (partial)")
-            kept = "kept the partial work (%s)" % (sha or "nothing new to commit")
+            sha, failed = _keep_partial(ctx, message)
+            kept = _kept_text(sha, failed)
             if escalated:
                 raise _unfinished(ctx, "the unit is still unfinished after a retry on %s" % result.model,
                                   evidence, [kept, "retried once on a stronger model"], wt, allowed, start, result)
@@ -752,6 +824,178 @@ def _tree(wt: Path) -> str:
 
 def _is_clean(wt: Path) -> bool:
     return not gitops.changed_files(wt)
+
+
+def _was_clean(wt: Path) -> bool:
+    """Clean before a driver-run command. An unreadable tree counts as not clean, so nothing is settled blind."""
+    try:
+        return _is_clean(wt)
+    except (gitops.GitError, OSError):
+        return False
+
+
+def _save_discarded(ctx: Ctx, files: List[str]) -> str:
+    """
+    Copy what a revert is about to discard into the flow directory, so it is recoverable: a patch of the tracked
+    changes against HEAD, and a copy of each untracked file. Returns the directory. Raises OSError or GitError;
+    the caller then reverts nothing.
+
+    The patch is raw bytes from `git diff --binary`: it is not decoded, stripped or re-terminated, so `git apply`
+    accepts it on the reverted tree, and binary content and CRLF survive.
+    """
+    dest = ctx.flow.path / "driver-changes" / ("%d" % time.time_ns())
+    dest.mkdir(parents=True, exist_ok=False)
+    try:
+        # Tracked means in the index or in HEAD: a renamed or staged-only path is in one of them, and a deleted one in HEAD.
+        in_index = set(gitops.git(["ls-files", "-z", "--"] + files, ctx.worktree).split('\0'))
+        in_head = set(gitops.git(["ls-tree", "-r", "--name-only", "-z", "HEAD", "--"] + files, ctx.worktree).split('\0'))
+        tracked = [f for f in files if f in in_index or f in in_head]
+        if tracked:
+            # Prefixes and colour are fixed here, so a user's diff.noprefix or color.diff setting cannot make the patch
+            # unreadable by `git apply`.
+            proc = subprocess.run(["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color",
+                                   "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--"] + tracked,
+                                  cwd=str(ctx.worktree), stdin=subprocess.DEVNULL, capture_output=True)
+            if proc.returncode != 0:
+                raise gitops.GitError("git diff HEAD failed: %s" % proc.stderr.decode("utf-8", "replace").strip())
+            patch = dest / "tracked.patch"
+            patch.write_bytes(proc.stdout)
+            # Parses the saved patch without applying it: a copy that git cannot read is refused before any revert.
+            gitops.git(["apply", "--numstat", str(patch)], ctx.worktree)
+        for rel in files:
+            if rel in tracked:
+                continue
+            target = dest / "untracked" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(ctx.worktree / rel), str(target), follow_symlinks=False)
+        for old in sorted(dest.parent.iterdir(), key=lambda p: (len(p.name), p.name))[:-_SAVED_COPIES]:
+            shutil.rmtree(str(old), ignore_errors=True)
+        return str(dest)
+    except Exception:
+        # On failure, remove the partially-created directory so it doesn't count against retention
+        shutil.rmtree(str(dest), ignore_errors=True)
+        raise
+
+
+def _blob_at(wt: Path, rev: str, rel: str) -> str:
+    """The blob `rel` has at `rev`, or "" when it is absent there (or the revision cannot be read)."""
+    return gitops.git(["rev-parse", "--verify", "-q", "%s:%s" % (rev, rel)], wt, check=False)
+
+
+def _manifest_state(ctx: Ctx, paths: List[str]) -> Dict[str, Tuple[str, Optional[str]]]:
+    """
+    For each manifest among `paths`, its blob at HEAD and its blob at the merge-base with the base. Called before the
+    driver commits, so HEAD is still the tree the install started from. A merge-base that cannot be read gives None,
+    which never equals a blob, so such a file is not treated as the driver's own.
+    """
+    wt = ctx.worktree
+    base_rev = gitops.git(["merge-base", "HEAD", "origin/" + ctx.cfg.base], wt, check=False)
+    state: Dict[str, Tuple[str, Optional[str]]] = {}
+    for rel in paths:
+        if _is_manifest(rel):
+            state[rel] = (_blob_at(wt, "HEAD", rel), _blob_at(wt, base_rev, rel) if base_rev else None)
+    return state
+
+
+def _record_driver_install(ctx: Ctx, before: Dict[str, Tuple[str, Optional[str]]], sha: str) -> None:
+    """
+    F19: remember the blob each manifest or lockfile the driver's install committed has at HEAD, and the driver's
+    commit `sha`, so a later check of manifest changes can tell the driver's own commit from a real dependency
+    change. A record counts only while the driver's commit is still the last one to touch the file (see
+    `_manifests_changed`), so a branch commit that happens to hold the same blob is not taken for the driver's.
+
+    A path is recorded only when the file held the base's blob, or the blob already recorded for it, before the
+    install. Otherwise the file already carried a branch change, and any old record for it is dropped, so the
+    branch's own change still counts as a manifest change.
+    """
+    data = ctx.flow.data("driver_install") or {}
+    known = dict(data.get("paths") or {})
+    commits = dict(data.get("commits") or {})
+    for rel, (pre, base) in before.items():
+        prior = known.get(rel)
+        if pre == base or (prior and pre == prior):
+            blob = _blob_at(ctx.worktree, "HEAD", rel)
+            if blob:
+                known[rel] = blob
+                commits[rel] = sha
+                continue
+        known.pop(rel, None)
+        commits.pop(rel, None)
+    ctx.flow.set_data("driver_install", {"paths": known, "commits": commits})
+
+
+class Settled(NamedTuple):
+    """
+    What _settle_driver_changes did. `files` are the changed names (empty when the tree could not be read; `error`
+    then says why). `saved` is the copy's directory, "" when no copy was made. `reverted` is True only once the
+    revert has returned. `error` is the failure text, "" when none.
+    """
+
+    files: List[str]
+    saved: str
+    reverted: bool
+    error: str
+
+
+def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> Settled:
+    """
+    Called after a command the driver ran (the install, or a check), when the tree was clean before it. Whatever
+    the command left changed is the driver's own, not the model's work, so it does not reach the fixer or the
+    stage as a dirty stop. An install keeps what it wrote: only dependency manifests and lockfiles (tracked modifications that no protected path
+    covers) are committed, so a rewritten package.json or Cargo.lock is visible in history. Other changed files, untracked files,
+    and protected paths stay dirty for a person to judge. A check reverts what it wrote (including any hand edits made during the check),
+    after saving a copy: a check must not change the tree. A revert keeps the copy under the flow directory. A revert happens only after its copy exists.
+
+    Precondition: nobody else writes to the worktree between the caller's clean sample and the end of this call.
+    The caller samples it when the command starts, so a queue wait is not counted.
+
+    A failure is recorded and leaves the tree dirty, so the dirty stop names the files.
+    """
+    wt = ctx.worktree
+    try:
+        files = gitops.changed_files(wt)
+    except (gitops.GitError, OSError) as exc:
+        ctx.flow.event("error", stage="driver-changes", reason=str(exc)[:300])
+        return Settled([], "", False, str(exc)[:300])
+    if not files:
+        return Settled([], "", False, "")
+    if keep:
+        left: List[str] = []
+        sha: Optional[str] = None
+        try:
+            from scripts.flow3.steps import work  # local: steps.work imports this module
+            guarded = work.guarded_paths(ctx)
+            tracked = set(gitops.git(["diff", "--name-only", "HEAD"], wt).splitlines())
+            # Only keep dependency manifests and lockfiles
+            keep_paths = [f for f in files if f in tracked and not gitops.match_any(f, guarded) and _is_manifest(f)]
+            left = [f for f in files if f not in keep_paths]
+            if keep_paths:
+                before = _manifest_state(ctx, keep_paths)
+                sha = commit(ctx, "Driver: the %s command changed files; kept by the driver" % source, keep_paths)
+                if sha:
+                    _record_driver_install(ctx, before, sha)
+        except (gitops.GitError, OSError) as exc:
+            ctx.flow.event("error", stage="driver-changes", reason=str(exc)[:300])
+            return Settled(files, "", False, str(exc)[:300])
+        action = "committed %s" % sha[:12] if sha else "committed nothing"
+        if left:
+            action += "; left for a person to judge: %s" % files_summary(left)
+        _heal(ctx, "driver-changes", "the %s command changed files; %s" % (source, action),
+              source=source, files=files[:_LISTED_FILES], left=left[:_LISTED_FILES], saved="")
+        return Settled(files, "", False, "")
+    try:
+        saved = _save_discarded(ctx, files)
+    except (gitops.GitError, OSError) as exc:
+        ctx.flow.event("error", stage="driver-changes", reason=str(exc)[:300])
+        return Settled(files, "", False, str(exc)[:300])
+    try:
+        gitops.revert_paths(wt, files)
+    except (gitops.GitError, OSError) as exc:
+        ctx.flow.event("error", stage="driver-changes", reason=str(exc)[:300])
+        return Settled(files, saved, False, str(exc)[:300])
+    _heal(ctx, "driver-changes", "the %s command changed files; reverted them (saved at %s)" % (source, saved),
+          source=source, files=files[:_LISTED_FILES], left=[], saved=saved)
+    return Settled(files, saved, True, "")
 
 
 _NO_MODULE = re.compile(r"No module named ['\"]?([A-Za-z_][\w.]*)")
@@ -823,14 +1067,72 @@ def _run_check(ctx: Ctx, mode: str, command: str,
                priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     wt = ctx.worktree
     out = record.check_output_path(ctx.flow, mode, _tree(wt))
+    clean: List[bool] = [False]
 
     def waiting(position: int, limit: int) -> None:
         ctx.flow.event("check-wait", mode=mode, position=position, limit=limit)
 
-    run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting, priority=priority)
-    ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
-                   tree=run.tree, output=run.output_path)
+    def started() -> None:
+        # Sampled once the check holds its turn, so edits made while it queued are not taken for the check's own.
+        clean[0] = _was_clean(wt)
+
+    run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting, priority=priority,
+                     on_start=started)
+    if not clean[0]:
+        _check_event(ctx, mode, run)
+        return run
+    settled = _settle_driver_changes(ctx, "check", keep=False)
+    if run.ok and settled.files:
+        if settled.reverted and not gitops.git(["ls-files", "--"] + settled.files, wt, check=False) and _was_clean(wt):
+            # Only new files, such as a report or a cache: no code change can fix that, so no fixer is called.
+            reason = ("the check passed but left new files that git does not ignore: %s. Add them to .gitignore "
+                      "(or .git/info/exclude), then resume. They were removed; copies are at %s"
+                      % (", ".join(settled.files[:_LISTED_FILES]), settled.saved))
+            _check_event(ctx, mode, dataclasses.replace(run, ok=False, tree=""), rejected="changed-files")
+            raise _stop(ctx, "environment", reason, run.output_path, [], resumable=True)
+        # The check passed only with edits it made itself. Those are reverted, so this pass is of a tree nobody
+        # checked: it is not a pass, and no tree is recorded for it.
+        run = _downgraded(run, _changed_note(settled))
+        _check_event(ctx, mode, run, rejected="changed-files")
+        return run
+    if run.ok and settled.error and not settled.files:
+        # The tree could not be read, so nothing can say the check changed no files: it is not a pass either.
+        run = _downgraded(run, "the check passed, but the tree could not be read (%s), so the check's changes "
+                               "are unknown" % settled.error)
+        _check_event(ctx, mode, run, rejected="tree-unreadable")
+        return run
+    _check_event(ctx, mode, run)
     return run
+
+
+def _check_event(ctx: Ctx, mode: str, run: CheckRun, rejected: str = "") -> None:
+    """The `check` event, written from the run's final verdict (after any driver-change settlement)."""
+    extra: Dict[str, Any] = {"rejected": rejected} if rejected else {}
+    ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
+                   tree=run.tree, output=run.output_path, **extra)
+
+
+def _changed_note(settled: Settled) -> str:
+    """The note for a check that passed only by changing files, worded from what actually happened to them."""
+    listed = ", ".join(settled.files[:_LISTED_FILES])
+    if not settled.saved:
+        return ("the check passed only by changing files: %s; they were not reverted, because saving a copy failed "
+                "(%s); they are still in the worktree" % (listed, settled.error))
+    if settled.reverted:
+        return ("the check passed only by changing files: %s; those changes were reverted (saved at %s)"
+                % (listed, settled.saved))
+    return ("the check passed only by changing files: %s; the revert failed (%s); the changes are still in the "
+            "worktree (some may have been reverted); copy at %s" % (listed, settled.error, settled.saved))
+
+
+def _downgraded(run: CheckRun, note: str) -> CheckRun:
+    """The run as a failure, with `note` in its output file and its trimmed text. Not a pass, and no tree is recorded."""
+    try:
+        with open(run.output_path, "a", encoding="utf-8") as fh:
+            fh.write("\n" + note + "\n")
+    except OSError:
+        pass
+    return dataclasses.replace(run, ok=False, tree="", trimmed=run.trimmed + "\n" + note + "\n")
 
 
 def run_once(ctx: Ctx, mode: str, command: str) -> CheckRun:
@@ -935,7 +1237,7 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
                           "the check needs a dependency%s and no install command is configured"
                           % (" (%s is not installed)" % ", ".join(missing) if missing else ""), tried)
 
-    irun = _install(ctx, tried)
+    irun = _heal_install(ctx, tried)
     if not irun.ok:
         raise _stop_check(ctx, "environment", irun, "the install command failed", tried)
     new_run = _run_check(ctx, mode, command, priority)
@@ -964,7 +1266,7 @@ def _install_for_blocked_fixer(ctx: Ctx, blocked: Blocked, tried: List[str],
     if _manifests_changed(ctx):
         return None
 
-    irun = _install(ctx, tried)
+    irun = _heal_install(ctx, tried)
     if not irun.ok:
         return None
     current = _run_check(ctx, "fast", ctx.cfg.check_fast)
@@ -979,6 +1281,7 @@ _MANIFEST_NAMES = frozenset([
     "setup.py", "setup.cfg", "pyproject.toml", "Gemfile", "Gemfile.lock",
     "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pom.xml",
     "pubspec.yaml", "pubspec.lock", ".ruby-version", ".nvmrc", ".python-version",
+    "poetry.lock", "uv.lock", "composer.json", "composer.lock", "bun.lock", "bun.lockb",
 ])
 
 
@@ -992,14 +1295,31 @@ def _manifests_changed(ctx: Ctx) -> bool:
     """
     F19: True when a dependency manifest or lockfile differs between the branch and its base.
 
+    A manifest the driver's own install committed (recorded in `driver_install`) does not count while HEAD still
+    holds the blob the driver wrote; a later change to it by anyone else does count.
+
     Fails closed: when the diff cannot be read, it reports True so no install runs unseen.
     """
     try:
         gitops.fetch(ctx.worktree)
         out = gitops.git(["diff", "--name-only", "origin/" + ctx.cfg.base + "...HEAD"], ctx.worktree)
+        data = ctx.flow.data("driver_install") or {}
+        known = data.get("paths") or {}
+        commits = data.get("commits") or {}
+        for rel in out.splitlines():
+            if not rel or not _is_manifest(rel):
+                continue
+            blob = gitops.git(["rev-parse", "--verify", "-q", "HEAD:" + rel], ctx.worktree, check=False)
+            driver_sha = commits.get(rel) or ""
+            # The driver's record holds only while its own commit is still the last to touch the file: a later
+            # commit on the branch that restores the same blob is the branch's own change.
+            last = gitops.git(["log", "-1", "--format=%H", "HEAD", "--", rel], ctx.worktree, check=False)
+            if driver_sha and known.get(rel) and known.get(rel) == blob and last == driver_sha:
+                continue
+            return True
     except (gitops.GitError, OSError):
         return True
-    return any(_is_manifest(f) for f in out.splitlines() if f)
+    return False
 
 
 def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int], None]] = None,
@@ -1087,15 +1407,39 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     return current
 
 
-def _install(ctx: Ctx, tried: List[str]) -> CheckRun:
-    """Run the install command once. It changes the environment, so this flow's recorded reds are dropped."""
+def install(ctx: Ctx, tried: Optional[List[str]] = None) -> CheckRun:
+    """
+    The install command, run by the driver with its changes settled (see `_settle_driver_changes`). The worktree
+    stage calls this for the routine setup install, so it is not a heal: no `heal` event is written and the flow's
+    recorded reds are kept. The `tried` parameter is accepted for existing callers but not used.
+    """
+    return _install(ctx)
+
+
+def _heal_install(ctx: Ctx, tried: List[str]) -> CheckRun:
+    """
+    The install a heal runs (a missing dependency, or a blocked fixer's need): journalled as an environment heal,
+    recorded in `tried`, and the flow's recorded reds are dropped since the environment changed.
+    """
+    install = ctx.cfg.install or ""
+    _heal(ctx, "environment", "running the install command once", install=install)
+    irun = _install(ctx)
+    tried.append("ran `%s` (exit %d)" % (install, irun.exit_code))
+    checks.clear_reds(ctx.flow.path)
+    return irun
+
+
+def _install(ctx: Ctx) -> CheckRun:
+    """Run the install command once and settle what it wrote. It writes no heal event and touches no reds."""
     wt = ctx.worktree
     install = ctx.cfg.install or ""
     ipath = record.check_output_path(ctx.flow, "install", _tree(wt))
-    _heal(ctx, "environment", "running the install command once", install=install)
+    clean = _was_clean(wt)
     irun = checks.run(install, wt, "install", ctx.cfg.check_timeout_secs, ipath)
-    tried.append("ran `%s` (exit %d)" % (install, irun.exit_code))
-    checks.clear_reds(ctx.flow.path)
+    # A failed or killed install may have left half-written files: they are not committed as the driver's
+    # change. They stay dirty, so the failure stop or the dirty stop names them.
+    if clean and irun.ok:
+        _settle_driver_changes(ctx, "install", keep=True)
     return irun
 
 

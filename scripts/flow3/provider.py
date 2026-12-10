@@ -6,6 +6,8 @@ Layout under the bare remote: flow3/issues/<n>.md (first line `# <title>`, then 
 `Depends on: #4, #5`), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and
 flow3/issues/<n>.comments.json (optional: a JSON list of objects with author, association, created, body;
 association defaults to owner; read oldest first by created).
+flow3/issues/<n>.blockedby.json (optional: a JSON list of issue numbers, the native blocked-by links).
+flow3/issues/<n>.subissues.json (optional: a JSON list of issue numbers, the issue's sub-issues).
 """
 
 import argparse
@@ -109,6 +111,23 @@ class Provider:
         """Open issues, then open pull requests, at most `limit` of each. Titles only."""
         raise NotImplementedError
 
+    def issue_states(self, numbers: Sequence[int]) -> Dict[int, str]:
+        """{number: "open" | "closed"} for the given issue numbers, in one lookup. Numbers it cannot find
+        are omitted. Raises ProviderError when the lookup itself fails."""
+        raise NotImplementedError
+
+    def sub_issues(self, number: int) -> list[int]:
+        """The numbers of this issue's sub-issues in the same repository."""
+        raise NotImplementedError
+
+    def close_issue(self, number: int) -> None:
+        """Close the issue."""
+        raise NotImplementedError
+
+    def blocked_by(self, number: int) -> List[int]:
+        """The issue's native blocked-by links (same repo only). Raises ProviderError when the lookup fails."""
+        raise NotImplementedError
+
 
 _DEPENDS = re.compile(r"^\s*Depends on:\s*(.*)$", re.IGNORECASE | re.MULTILINE)
 _CLOSES = re.compile(r"\bCloses\s+#(\d+)", re.IGNORECASE)
@@ -203,6 +222,46 @@ class LocalProvider(Provider):
             lines.append(body)
             atomic_write_text(self._issue_file(number), "\n".join(lines) + "\n")
         return number
+
+    def issue_states(self, numbers: Sequence[int]) -> Dict[int, str]:
+        """Closed when `<n>.closed` exists beside `<n>.md`, open otherwise; a number with no issue file is omitted."""
+        out: Dict[int, str] = {}
+        for n in dict.fromkeys(int(x) for x in numbers):
+            if n > 0 and self._issue_file(n).is_file():
+                out[n] = "closed" if (self.data / "issues" / ("%d.closed" % n)).exists() else "open"
+        return out
+
+    def blocked_by(self, number: int) -> List[int]:
+        """From the optional `<number>.blockedby.json` (a JSON list of ints); [] without the file."""
+        path = self.data / "issues" / ("%d.blockedby.json" % number)
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            raise ProviderError("issue #%d: its blocked-by file is not readable JSON: %s" % (number, exc)) from exc
+        if not isinstance(rows, list) or not all(type(n) is int for n in rows):
+            raise ProviderError("issue #%d: its blocked-by file is not a list of numbers" % number)
+        return list(rows)
+
+    def sub_issues(self, number: int) -> List[int]:
+        """From the optional `<number>.subissues.json` (a JSON list of ints); [] without the file."""
+        path = self.data / "issues" / ("%d.subissues.json" % number)
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            raise ProviderError("issue #%d: its sub-issues file is not readable JSON: %s" % (number, exc)) from exc
+        if not isinstance(rows, list) or not all(type(n) is int for n in rows):
+            raise ProviderError("issue #%d: its sub-issues file is not a list of numbers" % number)
+        return list(rows)
+
+    def close_issue(self, number: int) -> None:
+        """Write `<number>.closed`."""
+        if not (self.data / "issues" / ("%d.md" % number)).is_file():
+            raise ProviderError("issue #%d not found" % number)
+        (self.data / "issues" / ("%d.closed" % number)).write_text("", encoding="utf-8")
 
     # -- pull requests -----------------------------------------------------------------------
     def list_open(self, limit: int) -> List[OpenItem]:
@@ -341,6 +400,7 @@ _BASE_MOVED = re.compile(r"head branch was modified|base branch was modified|mat
                          r"not mergeable|merge conflict|out of date|behind", re.IGNORECASE)
 _PR_NUMBER = re.compile(r"/pull/(\d+)")
 _GH_TIMEOUT_SECS = 120
+_GH_STATES_TIMEOUT_SECS = 20  # issue_states runs inside every Tower tick; a hang must not stall it long
 
 
 def parse_remote_url(url: str) -> str:
@@ -379,6 +439,15 @@ class GithubProvider(Provider):
         except ValueError:
             raise ProviderError("gh %s returned something that is not JSON" % " ".join(args[:2]))
 
+    def _gh_raw(self, args: List[str], timeout: float) -> "subprocess.CompletedProcess[bytes]":
+        """Run a raw gh command with an explicit timeout. ProviderError when it cannot run; the caller judges
+        the exit status, because `gh api graphql` exits non-zero beside usable partial data."""
+        try:
+            return subprocess.run([self.gh_bin] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProviderError("gh %s could not run: %s" % (" ".join(args[:2]), exc))
+
     @staticmethod
     def _as_pr(rec: Dict[str, Any]) -> PullRequest:
         return PullRequest(number=int(rec["number"]), url=str(rec.get("url") or ""),
@@ -396,6 +465,81 @@ class GithubProvider(Provider):
         return Issue(number=int(rec.get("number") or number), title=str(rec.get("title") or ""), body=body,
                      state=str(rec.get("state") or "").lower(), depends_on=tuple(dict.fromkeys(deps)),
                      comments=self._as_comments(rec.get("comments")))
+
+    def blocked_by(self, number: int) -> List[int]:
+        """GitHub's issue dependencies. A blocker in another repository is left out."""
+        return self._linked_issues(number, "dependencies/blocked_by", "blocked_by")
+
+    def sub_issues(self, number: int) -> List[int]:
+        """GitHub's sub-issues. One in another repository is left out."""
+        return self._linked_issues(number, "sub_issues", "sub_issues")
+
+    def close_issue(self, number: int) -> None:
+        argv = [self.gh_bin, "issue", "close", str(number), "-R", self.slug]
+        try:
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=_GH_STATES_TIMEOUT_SECS)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProviderError("gh issue close could not run: %s" % exc)
+        if proc.returncode != 0:
+            raise ProviderError("gh issue close failed (exit %d): %s" % (
+                proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+
+    def _linked_issues(self, number: int, endpoint: str, what: str) -> List[int]:
+        """The same-repo issue numbers an issue's list endpoint returns. `gh api` takes no `-R`."""
+        argv = [self.gh_bin, "api", "repos/%s/issues/%d/%s" % (self.slug, number, endpoint), "--paginate"]
+        try:
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=_GH_STATES_TIMEOUT_SECS)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProviderError("gh api %s could not run: %s" % (what, exc))
+        if proc.returncode != 0:
+            raise ProviderError("gh api %s failed (exit %d): %s" % (
+                what, proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+        try:
+            rows = json.loads(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            rows = None
+        if not isinstance(rows, list):
+            raise ProviderError("gh api %s returned something that is not a JSON list" % what)
+        mine = "/repos/" + self.slug.lower()
+        return [r["number"] for r in rows if isinstance(r, dict) and type(r.get("number")) is int
+                and str(r.get("repository_url") or mine).lower().endswith(mine)]
+
+    def issue_states(self, numbers: Sequence[int]) -> Dict[int, str]:
+        """One `gh api graphql` call for all numbers (an issue or a pull request by that number; a merged or
+        closed pull request reads as closed). A number GitHub does not know is omitted. No call for no numbers.
+
+        `gh api` takes no `-R`, so the owner and name go in as query variables. GitHub answers a missing
+        number with an error beside partial data; that data is still used. ProviderError when gh cannot run,
+        or exits non-zero without usable data. Issue numbers outside 1..2147483647 are ignored.
+        """
+        nums = [n for n in dict.fromkeys(int(x) for x in numbers) if 1 <= n <= 2147483647]
+        if not nums:
+            return {}
+        owner, _, name = self.slug.partition("/")
+        fields = " ".join("i%d: issueOrPullRequest(number: %d) { ... on Issue { state } ... on PullRequest { state } }"
+                          % (n, n) for n in nums)
+        query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { %s } }" % fields
+        proc = self._gh_raw(["api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
+                               "-f", "name=" + name], _GH_STATES_TIMEOUT_SECS)  # -f: raw strings
+        try:
+            doc = json.loads(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            doc = None
+        repo = (doc.get("data") or {}).get("repository") if isinstance(doc, dict) else None
+        if not isinstance(repo, dict):
+            raise ProviderError("gh api graphql failed (exit %d): %s" % (
+                proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+        out: Dict[int, str] = {}
+        for n in nums:
+            node = repo.get("i%d" % n)
+            state = str(node.get("state") or "").lower() if isinstance(node, dict) else ""
+            if state == "open":
+                out[n] = "open"
+            elif state in ("closed", "merged"):
+                out[n] = "closed"
+        return out
 
     def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
         text = body
