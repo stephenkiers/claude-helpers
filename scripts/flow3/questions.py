@@ -1496,22 +1496,36 @@ def _verdict(ctx: Ctx, q: Dict[str, Any], text: str) -> Dict[str, Any]:
 _PATH_TOKEN = re.compile(r"[A-Za-z0-9_.*/-]+")
 
 
+_EDIT_WORD = re.compile(r"\b(?:edit|chang|modif|updat|rewrit|add|remov|delet|amend|writ|replac|renam|set|drop|insert|append)\w*",
+                        re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.;!?])\s+")
+
+
 def _protected_named(ctx: Ctx, q: Dict[str, Any]) -> List[str]:
-    """Protected paths named by the question or its options (the context is not read: it often cites a spec test)."""
-    protected = [str(p) for p in repoconfig.always_protected(ctx.cfg) + list(ctx.cfg.protected_paths)
-                 + list(ctx.flow.get("protected") or [])]
-    if not protected:
+    """
+    Protected paths named by the question or its options (the context is not read: it often cites a spec test).
+    The always-protected files (the driver config and the principles file) count only in a sentence that says
+    to change something: a question or option that merely cites a principle there is not about changing it (#816).
+    """
+    always = [str(p) for p in repoconfig.always_protected(ctx.cfg)]
+    protected = [str(p) for p in list(ctx.cfg.protected_paths) + list(ctx.flow.get("protected") or [])]
+    if not protected and not always:
         return []
     parts = [str(q.get("question") or "")]
     for opt in q.get("options") or []:
         if isinstance(opt, dict):
             parts += [str(opt.get("label") or ""), str(opt.get("consequence") or "")]
     named: List[str] = []
-    for token in _PATH_TOKEN.findall(" ".join(parts)):
-        # Trailing punctuation only on the right: a leading dot is part of a path such as .claude/flow.yaml.
-        token = token.rstrip(".,;:").lstrip(",;:")
-        if ("/" in token or "." in token) and token not in named and gitops.match_any(token, protected):
-            named.append(token)
+    for part in parts:
+        for sentence in _SENTENCE_END.split(part):
+            edits = bool(_EDIT_WORD.search(sentence))
+            for token in _PATH_TOKEN.findall(sentence):
+                # Trailing punctuation only on the right: a leading dot is part of a path such as .claude/flow.yaml.
+                token = token.rstrip(".,;:").lstrip(",;:")
+                if ("/" not in token and "." not in token) or token in named:
+                    continue
+                if gitops.match_any(token, protected) or (edits and gitops.match_any(token, always)):
+                    named.append(token)
     return named
 
 

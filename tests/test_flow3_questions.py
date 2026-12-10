@@ -250,6 +250,22 @@ h.test_result("a detail whose option edits .claude/flow.yaml becomes a risk for 
               [c["id"] for c in human] == ["cf1"] and human[0]["kind"] == "risk" and ".claude/flow.yaml" in human[0]["risk"]
               and "cf1" not in auto and invocations("resolver") == [], repr((auto, human)))
 
+# #816: an option that only cites the principles file, without changing it, is not forced onto a risk card.
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+cite_opts = [{"id": "a", "label": "Name it fetch_all", "consequence": "Option a follows P-x in docs/principles.md."},
+             {"id": "b", "label": "Name it load_all", "consequence": "Matches the older helper."}]
+auto, human = questions.resolve(ctx, "plan", [q("pc1", "detail", question="Which name for the helper?", options=cite_opts)])
+h.test_result("#816: a detail whose option only cites docs/principles.md reaches the resolver, not a risk card",
+              "pc1" in auto and human == [] and invocations("resolver") != [], repr((auto, human)))
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+edit_opts = [{"id": "a", "label": "Add a principle", "consequence": "Adds P-y to docs/principles.md."},
+             {"id": "b", "label": "Leave it", "consequence": "No new principle."}]
+auto, human = questions.resolve(ctx, "plan", [q("pc2", "detail", question="Record the naming rule?", options=edit_opts)])
+h.test_result("#816: an option that changes docs/principles.md still goes to the human as a risk",
+              [c["id"] for c in human] == ["pc2"] and human[0]["kind"] == "risk" and "pc2" not in auto, repr((auto, human)))
+
 # With no principles at all, no resolver call is made.
 ctx = make_ctx(with_principles=False)
 script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
