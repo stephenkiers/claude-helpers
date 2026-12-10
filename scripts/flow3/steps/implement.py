@@ -531,7 +531,7 @@ class _Stage:
                 # before any park, so it is never empty here.
                 done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
-                return self._blocked(unit, blocked)
+                return self._blocked(unit, blocked, final)
             result = cast(CallResult, result)
             d["pending"] = {}
         else:
@@ -542,7 +542,7 @@ class _Stage:
             try:
                 result = work.run_unit_checked(ctx, unit, "implementer", prompt, message, check=False)[0]
             except heal.Blocked as stop:
-                return self._blocked(unit, stop)
+                return self._blocked(unit, stop, final)
         while work.needs_answers(result):
             u["asked"] += 1
             if u["asked"] > MAX_QUESTION_ROUNDS:
@@ -562,7 +562,7 @@ class _Stage:
                 questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
                 done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
-                return self._blocked(unit, blocked)
+                return self._blocked(unit, blocked, final)
             result = cast(CallResult, result_new)
         u["summary"] = str((result.output or {}).get("summary") or "")
         self._note_handoffs(uid, result.output)
@@ -657,13 +657,22 @@ class _Stage:
         return {"unit": uid, "files": [str(f) for f in unit["files"]],
                 "unit_ids": [str(x["id"]) for x in ordered_units(self.plan)]}
 
-    def _blocked(self, unit: Dict[str, Any], stop: "heal.Blocked") -> bool:
+    def _blocked(self, unit: Dict[str, Any], stop: "heal.Blocked", final: bool = False) -> bool:
         """
         Route a blocked unit. A file another unit still has to work on is a handoff: that unit sees
-        the need in its prompt and this one is finished. Anything else is the stop the worker described.
+        the need in its prompt and this one is finished. A unit blocked only because it cannot run the
+        project's check is finished too: its edits are committed and the driver runs the check (#778).
+        Anything else is the stop the worker described.
         """
         import os
         uid = str(unit["id"])
+        if _check_only_need(self.ctx, stop):
+            self.d["units"][uid]["summary"] = "finished; it could not run the check, which the driver runs"
+            record.journal(self.ctx.flow, "Unit %s reported it is blocked only because it cannot run the check (%s). "
+                                          "Its edits are kept and the driver runs the check." % (uid, stop.what))
+            self.ctx.flow.event("heal", cls="blocked", action="check-only block: the driver runs the check",
+                                unit=uid, what=stop.what)
+            return self._check_after(unit, final)
         if stop.needs != "other_file" or not stop.what:
             raise stop
         later: List[str] = []
@@ -1012,6 +1021,18 @@ class _Stage:
         handed_done = [u for u in d["done_units"] if u in handed_ids]
         record.journal(ctx.flow, "Implemented %d unit(s); %d handed to the human and not verified by the flow."
                        % (len(d["done_units"]) - len(handed_done), len(handed_done)))
+
+
+_CHECK_WORD = re.compile(r"\bchecks?\b", re.IGNORECASE)
+
+
+def _check_only_need(ctx: Ctx, stop: "heal.Blocked") -> bool:
+    """A `needs: shell` block whose command is the project's check, which the driver runs anyway (#778)."""
+    if stop.needs != "shell" or not stop.what:
+        return False
+    what = " ".join(stop.what.split())
+    commands = [" ".join(str(c).split()) for c in (ctx.cfg.check_fast, ctx.cfg.check_full) if c]
+    return any(c and c in what for c in commands) or bool(_CHECK_WORD.search(what))
 
 
 _GLOB = re.compile(r"[*?\[]")
