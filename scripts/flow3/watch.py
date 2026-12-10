@@ -197,7 +197,8 @@ def mark_launched(flow: FlowDir, pid: int) -> None:
 
 
 def verdict(flow: FlowDir) -> str:
-    """'' while a live process holds the run lock; else what the flow needs: stopped, waiting, merge-gate, done or died."""
+    """'' while a live process holds the run lock, or a freshly launched detached driver is still about to
+    take it (see `_launch_pending`); else what the flow needs: stopped, waiting, merge-gate, done or died."""
     if inbox.is_running(flow):
         return ""
     if _launch_pending(flow):

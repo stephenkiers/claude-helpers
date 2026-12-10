@@ -56,6 +56,7 @@ h.test_result("a valid JSON non-object watch.json is also moved aside and recove
               len(asides) == 2 and (watch.read_entry(REPO, "two") or {}).get("kind") == "call", str(asides))
 
 with contextlib.redirect_stderr(io.StringIO()):
+    watch.touch(REPO, "one", 1, "call", "plan", "running")  # the [1, 2] recovery started a new file
     watch.touch(REPO, "two", 2, "stage_start", "plan", "running")
 h.test_result("a healthy watch.json is not moved aside again, and its entries are kept",
               len(corrupt_asides()) == 2

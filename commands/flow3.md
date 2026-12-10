@@ -42,7 +42,7 @@ Pass the human's arguments through to the driver as they typed them. The surface
 
 - `init`, `doctor`: set up and check the repo. `run` refuses until `doctor` has passed.
 - `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. After saving, it runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern; it never runs `check.fast` or `check.full`. If no base file matches, the tests command is skipped and reported as NOT run, so nothing is validated: say so to the human. It does not prove the command selects the spec tests, only that it starts on that file and the base is green. If it exits 1, show the output and do not resume (the command stays saved). Use `--no-check` only when the human asks.
-- `wait <issue> [--timeout SECONDS]`: blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate, done or died), or until the timeout passes, when it prints `FLOW running`; see "Watching a flow"
+- `wait <issue> [--timeout SECONDS]`: blocks until no driver holds the flow's run lock (and no freshly launched detached driver is still about to take it) and its state has settled (stopped, waiting, merge-gate, done or died), or until the timeout passes, when it prints `FLOW running`; see "Watching a flow"
 - `principles init`, `principles suggest`
 - `run <issue> [--detach]`, `resume <issue> [--detach]`
 - `status`, `inbox`: add `--json` for machine output
@@ -123,13 +123,19 @@ When `run`, `resume`, `answer`, `reply` or `merge` prints `running in the backgr
 already in the fleet `watch` loop for that ticket, start this loop at once. Never end the turn after
 `running in the background` without starting it; it is the only way a background flow gets noticed.
 
-1. Wait. Run this in the foreground with a Bash timeout of 600000 ms:
+1. Wait. Run this in a Bash call with `run_in_background: true`, then tell the human you are watching the
+   ticket and end the turn. The harness re-invokes you when the call exits, so the session stays free:
 
    ```bash
-   python3 -m scripts.flow3 wait <issue> --timeout 540 --repo-root "${PROJECT}"
+   python3 -m scripts.flow3 wait <issue> --timeout 3600 --repo-root "${PROJECT}"
    ```
 
-2. Read the first line.
+   Re-arm rule: a flow that is still running in the background always has exactly one `wait` in flight. If
+   that call was interrupted or killed, or the session was resumed or compacted and you cannot tell that one
+   is still running, start a new `wait` for the ticket. A `wait` only reads, so an extra one is harmless;
+   re-arming never means running `resume`.
+
+2. When the call exits, read the first line of its output.
    - `FLOW running`: show the one heartbeat line below it, so the human can see the flow is working. Go back to step 1.
    - `FLOW stopped`: show everything below, unchanged. Say what you would do and why. Resume only when the human says so.
    - `FLOW waiting`: show the cards unchanged and ask the human. Relay their words with `answer <issue>`, as in "Relaying a human's answer". Then go back to step 1.

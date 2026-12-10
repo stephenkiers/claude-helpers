@@ -315,7 +315,7 @@ h.test_result("detaching writes the launch record with the driver's pid",
               str(detached.path))
 
 # ---- r2-4: verdict never deletes a newer launch record --------------------------------------------------
-newer = FlowDir.create(REPO, 61, "Newer", TMP)
+newer = FlowDir.create(REPO, 91, "Newer", TMP)
 newer.set_flow_state(FlowState(stage="plan", status="running"))
 watch.mark_launched(newer, 111)
 watch.mark_launched(newer, os.getpid())  # a newer launch overwrites the older record

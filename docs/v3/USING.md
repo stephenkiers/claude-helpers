@@ -271,7 +271,9 @@ the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue
 interrupted. A flow holds a lock, so two drivers never run the same flow.
 
 `wait` blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate,
-done or died), or until the timeout passes, when it prints `FLOW running`. It prints `FLOW <verdict>` as its first
+done or died). A freshly launched detached driver that has not yet taken the lock counts as holding it, for a
+short grace period. It also returns once
+the timeout passes, and then prints `FLOW running`. It prints `FLOW <verdict>` as its first
 line: `stopped`, `waiting` (a question or direction is needed), `merge-gate`, `done`, `died` (the driver is gone
 without finishing), or `running` (the timeout passed and the flow is still moving; a heartbeat line follows). `wait`
 exits 0 for every verdict, so callers must read the first line. The driver keeps `<flow home>/watch.json`, the last
