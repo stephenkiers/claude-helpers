@@ -269,6 +269,10 @@ nick_prompts = [c["prompt"] for c in exp_calls if c["label"] == NICK]
 h.test_result("Nick's prompt carries the scouts' findings and no other expert's prompt does",
               len(nick_prompts) == 1 and "NICK-SAYS-ADR" in nick_prompts[0]
               and not any("NICK-SAYS-ADR" in c["prompt"] for c in exp_calls if c["label"] != NICK))
+nick_start = min(c["start"] for c in exp_calls if c["label"] == NICK)
+h.test_result("every north-star scout finishes before Nick's expert call starts",
+              len(scout_calls) == 3 and all(float(r.get("end", 0)) <= nick_start for r in scout_calls),
+              repr([(r["label"], r.get("end"), nick_start) for r in scout_calls]))
 syn = invocations("plan_synthesis")
 h.test_result("synthesis saw every expert's advice, once",
               len(syn) == 1 and all(("ADVICE-" + n) in syn[0]["prompt"] for n in [NICK] + PICKED))
@@ -1041,5 +1045,24 @@ h.test_result("NS T5: a scout that read its sources and found nothing is ok, not
 h.test_result("NS T5: a related item whose quote does not verify makes its lens blind",
               st["lenses"]["docs"]["status"] == "blind" and st["lenses"]["docs"]["reason"] == "quotes-unverified",
               str(st["lenses"]["docs"]))
+
+# T-plan-blind: the docs scout fails twice in the plan stage; the flow goes on, Nick is told, the plan lists it
+_keep_sleep = heal._sleep
+heal._sleep = lambda s: None  # type: ignore[assignment]
+ns_mode("ok")
+ctx = make_ctx()
+script([router()] + [{"role": "plan_expert", "label": n, "output": {"advice": ["ADVICE-" + n]}} for n in [NICK] + PICKED]
+       + [scout_ok("adrs"), {"role": "north_star_scout", "label": "docs", "mode": "empty"},
+          {"role": "north_star_scout", "label": "docs", "mode": "empty"}]
+       + [synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+heal._sleep = _keep_sleep
+nick_p = [c["prompt"] for c in invocations("plan_expert") if c["label"] == NICK]
+rec = next((ctx.flow.path / "steps").glob("*-plan.md")).read_text()
+h.test_result("NS plan: a failed docs scout gives Nick a BLIND line for docs only, and the flow goes on",
+              res.kind == "done" and len(nick_p) == 1 and "NORTH STAR BLIND: docs scout" in nick_p[0]
+              and "NORTH STAR BLIND: adrs" not in nick_p[0], repr(res))
+h.test_result("NS plan: the plan lists the blind docs scout under Worth a look",
+              "North Star Nick's docs scout was blind" in rec, rec[-800:])
 
 h.summarize_and_exit()
