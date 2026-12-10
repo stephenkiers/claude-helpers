@@ -334,7 +334,7 @@ class TowerApp:
         flows: Dict[str, List[Dict[str, Any]]] = {}
         by_status: Dict[str, int] = {}
         repo_errors: Dict[str, str] = {}
-        measured: List[Tuple[str, float, int]] = []
+        measured: List[Tuple[str, float, Optional[int]]] = []
         for repo in repos:
             repo_t0 = timings.clock()
             try:  # one repo's bad state must not take the whole board down
@@ -355,10 +355,11 @@ class TowerApp:
                 log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))
                 repo_errors[repo] = exc_line(exc)
                 snaps[repo], ticket_rows[repo], flows[repo] = {"repo": repo, "flows": []}, [], []
-                measured.append((repo, timings.elapsed_ms(repo_t0, timings.clock()), 0))
+                measured.append((repo, timings.elapsed_ms(repo_t0, timings.clock()), None))
                 continue
             snaps[repo], ticket_rows[repo], flows[repo] = snap, rows, out_rows
-            measured.append((repo, timings.elapsed_ms(repo_t0, timings.clock()), len(out_rows)))
+            live_flows = sum(1 for r in out_rows if r.get("status") != "unreadable")
+            measured.append((repo, timings.elapsed_ms(repo_t0, timings.clock()), live_flows))
             for row in out_rows:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
