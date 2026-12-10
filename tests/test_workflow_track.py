@@ -8,7 +8,6 @@ Run with: python3 tests/test_workflow_track.py
 import sys
 import os
 import json
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
