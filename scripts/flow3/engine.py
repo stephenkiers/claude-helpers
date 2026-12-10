@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-from scripts.flow3 import checks, driver, gitops, heal, record
+from scripts.flow3 import agents, checks, driver, gitops, heal, record
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -124,27 +124,40 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
     """
     state = flow.flow_state()
     stopped = state.status == "stopped"
-    if stopped or state.stage in MERGE_STAGES:
-        # An unfinished git operation or a wrong branch refuses the resume whether or not files are dirty.
-        in_progress = _in_progress_refusal(flow)
+    if stopped or state.stage in MERGE_STAGES or event.commit:
+        # An unfinished git operation or a wrong branch refuses the resume whether or not files are dirty. A commit
+        # reads git strictly, so a git failure refuses rather than committing blind.
+        in_progress = _in_progress_refusal(flow, strict=bool(event.commit))
         if in_progress is not None:
             return in_progress, None
+    if stopped or state.stage in MERGE_STAGES:
         merged_hand = _merged_hand_commit_refusal(flow, build_ctx)
         if merged_hand is not None:
             return merged_hand, None
+    if event.commit:
+        try:
+            dirty_now = _dirty_files_strict(flow)
+        except GitError as exc:
+            return ("resume refused: git could not say what is uncommitted: %s" % _bounded(str(exc))), None
+        if state.stage in MERGE_STAGES and dirty_now:
+            merged_dirty = _merged_dirty_refusal(flow, build_ctx)
+            if merged_dirty is not None:
+                return merged_dirty, None
     if stopped and not event.release and not event.commit:
         # Before the unchanged-tree refusal: a dirty stop's real question is whether to commit those files.
         refusal = _dirty_refusal(flow, event)
         if refusal is not None:
             return refusal, None
     refusal, notice = _stop_refusal(flow, event, build_ctx)
-    if refusal is None and event.commit and not stopped:
-        # A commit is only made for a stopped flow. At merge_gate, running or waiting_human the commit would be
-        # local and unpushed (the gate judges the old head), or would sweep up a merge in progress or half-written
-        # model output without the path check. A commit already made by hand at the merge stages is re-shipped
-        # without --commit (see _moved_since_ship).
-        return ("resume refused: --commit applies only to a stopped flow (this flow is %s). Resume without "
-                "--commit, or commit the changes by hand and then resume." % state.status), notice
+    if refusal is None and event.commit and state.status in ("done", "waiting_human"):
+        # done has nothing left to ship. A parked flow at any stage would commit and then only park again. merge_gate
+        # and running are allowed: driver.step re-ships commits at the merge stages, and running agents are stopped
+        # first (_run_flow).
+        msg = ("resume refused: --commit applies only to a stopped flow (this flow is %s). Resume without "
+               "--commit, or commit the changes by hand and then resume." % state.status)
+        if state.status == "waiting_human":
+            msg += " Answer the open question first."
+        return msg, notice
     if refusal is None and stopped:
         refusal = _dirty_refusal(flow, event)
     return refusal, notice
@@ -154,10 +167,32 @@ def _dirty_files(flow: FlowDir) -> List[str]:
     return record.uncommitted(str(flow.get("worktree") or ""))
 
 
-def _in_progress_refusal(flow: FlowDir) -> Optional[str]:
+def _dirty_files_strict(flow: FlowDir) -> List[str]:
+    """The dirty files for a commit decision. Raises GitError when git cannot say."""
+    return record.uncommitted_strict(str(flow.get("worktree") or ""))
+
+
+def _merged_dirty_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> Optional[str]:
+    """At the merge stages, a commit of dirty files is refused when the PR is merged (it would never ship), or when
+    the PR state cannot be read."""
+    wt = str(flow.get("worktree") or "")
+    try:
+        merged = _pr_merged(flow, build_ctx)
+    except FlowStop as stop:
+        return ("resume refused: %s. --commit at the merge stage needs the PR state; resume again once it can be "
+                "read." % stop.reason)
+    if not merged:
+        return None
+    pr = flow.get("pr") or (flow.data("ship") or {}).get("pr") or "?"
+    return ("resume refused: PR #%s is already merged, so a commit of the uncommitted changes in %s would never be "
+            "shipped. Move them to a new branch, then resume without --commit." % (pr, wt))
+
+
+def _in_progress_refusal(flow: FlowDir, strict: bool = False) -> Optional[str]:
     """Refuse while the worktree is mid-operation (merge, cherry-pick, revert, rebase, a conflict) or off the
-    flow's branch: a commit there would record conflict markers or land on the wrong ref."""
-    what = record.git_in_progress(flow)
+    flow's branch: a commit there would record conflict markers or land on the wrong ref. With `strict`, a git
+    failure to say so is also a refusal."""
+    what = record.git_in_progress_strict(flow) if strict else record.git_in_progress(flow)
     if not what:
         return None
     return ("resume refused: the worktree %s: %s. Finish or abort it there, or check out the flow's branch, "
@@ -201,10 +236,13 @@ def _refuse(flow: FlowDir, message: str, stage: str = REFUSED_STAGE) -> NoReturn
 def _commit_by_hand(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
     """Commit the uncommitted changes. True only when a commit was actually made. Refuses an unfinished
     operation before committing, and a commit that fails or leaves files dirty (see ResumeRefused)."""
-    in_progress = _in_progress_refusal(flow)
+    in_progress = _in_progress_refusal(flow, strict=True)
     if in_progress is not None:
         _refuse(flow, in_progress)
-    files = _dirty_files(flow)
+    try:
+        files = _dirty_files_strict(flow)
+    except GitError as exc:
+        _refuse(flow, "resume refused: git could not say what is uncommitted: %s" % _bounded(str(exc)))
     if not files:
         return False
     try:
@@ -525,6 +563,15 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         if notice is not None:
             record.journal(flow, notice)
             print(notice, file=sys.stderr)
+        if event.commit and flow.flow_state().status == "running":
+            # The previous driver's agents are still working in this worktree: stop them before committing.
+            stopped_agents, failures = agents.stop_all(flow.path / "agents")
+            for rec in stopped_agents:
+                record.journal(flow, "Stopped agent %s (pid %s) left running by the previous driver before committing."
+                               % (rec.role, rec.pid))
+            if failures:
+                _refuse(flow, "resume refused: could not stop an agent still running from the previous driver: %s. "
+                        "Stop it by hand, then resume." % "; ".join(failures))
         if event.commit and not _commit_by_hand(flow, build_ctx):
             # Nothing was committed, so the resume goes on as a plain one.
             event = dataclasses.replace(event, commit=False)
