@@ -20,7 +20,8 @@ from scripts.flow3.steps import work
 from scripts.flow3.types import Action, Event, FlowStop, StageResult, StopInfo
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
-__all__ = ["StageFn", "ResumeRefused", "resume_refusal", "run_flow", "resume_command"]
+__all__ = ["StageFn", "ResumeRefused", "resume_refusal", "run_flow", "resume_command", "protected_commit_refusal",
+           "merge_command_refusal", "DEAD_DRIVER_MARKER"]
 
 OTHER_FILE = "other_file"
 IMPLEMENT = "implement"
@@ -33,6 +34,11 @@ NOTE_RELEASED_NOTHING = ("note: --release released nothing: this stop names no f
 REFUSED_STAGE = "resume_refused"
 COMMIT_FAILED_STAGE = "resume_commit"
 MERGE_STAGES = ("merge", "merge_gate")
+# The agent roles of the merge-stage commands (mergegate passes these as the check mode). A dead driver's one may be
+# merging the PR or running a post-merge script, so --commit refuses rather than kills it.
+MERGE_COMMAND_ROLES = ("merge", "pre_merge", "post_merge")
+# Set while a dead driver may have left edits no one has checked. Cleared once the tree is clean.
+DEAD_DRIVER_MARKER = "dead_driver_edits"
 TEXT_CAP = 300
 
 
@@ -127,7 +133,7 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
     if event.commit and state.status in ("done", "waiting_human"):
         # done has nothing left to ship. A parked flow at any stage would commit and then only park again. Decided
         # before any git read, so a finished flow whose worktree was removed gets this message, not a git error.
-        return _commit_refused_for_status(state.status), None
+        return _commit_refused_for_status(state.status, flow), None
     if stopped or state.stage in MERGE_STAGES or event.commit:
         # An unfinished git operation or a wrong branch refuses the resume whether or not files are dirty. A commit
         # reads git strictly, so a git failure refuses rather than committing blind.
@@ -202,14 +208,46 @@ def _in_progress_refusal(flow: FlowDir, strict: bool = False) -> Optional[str]:
             "then resume." % (worktree, what))
 
 
-def _commit_refused_for_status(status: str) -> str:
+def _commit_refused_for_status(status: str, flow: FlowDir) -> str:
     """The refusal for --commit on a done or parked (waiting_human) flow. Neither resumes with a commit, and the
     text names no resume that would fail."""
     if status == "done":
         return ("resume refused: --commit applies only to a stopped flow (or one at merge_gate or running); this flow "
                 "is done and there is nothing to resume. Put any leftover changes on a new branch.")
-    return ("resume refused: answer the open question first (`answer <issue>`); the dirty tree will then be offered "
-            "for commit. --commit applies only to a stopped flow (or one at merge_gate or running).")
+    answer = "python3 -m scripts.flow3 answer %s --repo %s" % (flow.get("issue"), flow.get("repo"))
+    return ("resume refused: answer the open question first (`%s`); if the flow later stops with uncommitted files, "
+            "you will be asked about them. --commit applies only to a stopped flow (or one at merge_gate or running)."
+            % answer)
+
+
+def protected_commit_refusal(flow: FlowDir, orphans: bool) -> Optional[str]:
+    """The refusal for a --commit that would commit protected files a dead driver's agent may have written, or None.
+    It applies when a dead driver's agent was active (`orphans`: the flow was running, or an agent was stopped), or
+    while the dead_driver_edits marker is set. The marker outlives a plain resume that has already moved the flow to
+    stopped, so the check does not depend on the status alone. A git failure refuses (strict)."""
+    if not (orphans or flow.data(DEAD_DRIVER_MARKER)):
+        return None
+    try:
+        files = _dirty_files_strict(flow)
+    except GitError as exc:
+        return "resume refused: git could not say what is uncommitted: %s" % _bounded(str(exc))
+    protected = record.protected_dirty(flow, files)
+    if not protected:
+        return None
+    return ("resume refused: the uncommitted changes in %s include protected files that a dead driver's agent may "
+            "have written: %s. To keep them, commit them by hand there; to discard them, revert them. Then resume "
+            "without --commit." % (flow.get("worktree"), ", ".join(protected)))
+
+
+def merge_command_refusal(flow: FlowDir) -> Optional[str]:
+    """The refusal while a dead driver's merge-stage command is still running. --commit does not kill it: it may be
+    merging the PR, or running a post-merge script in the main checkout. Returns None when none is running."""
+    for rec in agents.live(flow.path / "agents"):
+        if rec.role in MERGE_COMMAND_ROLES:
+            return ("resume refused: could not stop an agent: the previous driver's %s command (pid %d) is still "
+                    "running and may be merging the PR. Let it finish or stop it by hand, check the PR, then resume."
+                    % (rec.role, rec.pid))
+    return None
 
 
 def _dirty_refusal(flow: FlowDir, event: Event) -> Optional[str]:
@@ -278,6 +316,12 @@ def _commit_by_hand(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
         _refuse(flow, "resume refused: %suncommitted changes remain after the commit: %s"
                 % (made, heal.files_summary(remaining)), stage=COMMIT_FAILED_STAGE)
     return bool(sha)
+
+
+def _clear_dead_driver_marker(flow: FlowDir) -> None:
+    """Clear the dead_driver_edits marker. Called only where the tree is known clean."""
+    if flow.data(DEAD_DRIVER_MARKER):
+        flow.set_data(DEAD_DRIVER_MARKER, {})
 
 
 def _released_files(fix_progress: Mapping[str, Any]) -> List[str]:
@@ -572,6 +616,11 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             raise ValueError("%s is %s, not at the merge gate" % (flow.name, status))
         flow.set_data("merge_expect", {"head": event.expect_head} if event.expect_head else {})
     if event.kind == "resume":
+        if flow.flow_state().status == "running":
+            # The run lock is held, so the driver that was running is dead, and its agent may have left edits no one
+            # has checked against the protected paths. The marker keeps that true for every later --commit, even after
+            # a plain resume has moved the flow to stopped (a plain resume stops no agents).
+            flow.set_data(DEAD_DRIVER_MARKER, {"since": datetime.now(timezone.utc).isoformat()})
         # Decided under the run lock and before anything is cleared. A refusal records its message on the stop
         # (see _refuse) and nothing else: no stage runs and no release or stop state is cleared.
         refusal, notice = resume_refusal(flow, event, build_ctx)
@@ -582,6 +631,10 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             print(notice, file=sys.stderr)
         if event.commit:
             was_running = flow.flow_state().status == "running"
+            # A live merge-stage command is refused, not killed: it may be merging the PR right now.
+            merge_refusal = merge_command_refusal(flow)
+            if merge_refusal is not None:
+                _refuse(flow, merge_refusal)
             # The run lock is held, so every live agent record belongs to a dead driver, whatever the flow's status
             # now is (a plain resume may have moved it to stopped already). Stop them before committing.
             stopped_agents, failures = agents.stop_all(flow.path / "agents")
@@ -592,22 +645,24 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                 print(line, file=sys.stderr)
             if failures:
                 _refuse(flow, "resume refused: could not stop an agent still running from the previous driver: %s. "
-                        "Stop it by hand, then resume." % "; ".join(failures))
-            if was_running:
-                # A dead driver's agent may have left half-written edits, which were never checked against the protected
-                # paths. Refuse rather than commit them: the human inspects or reverts them first.
-                try:
-                    files = _dirty_files_strict(flow)
-                except GitError as exc:
-                    _refuse(flow, "resume refused: git could not say what is uncommitted: %s" % _bounded(str(exc)))
-                protected = record.protected_dirty(flow, files)
-                if protected:
-                    _refuse(flow, "resume refused: the running flow's uncommitted changes include protected files that "
-                            "a dead driver's agent may have written: %s. Inspect them, or revert them by hand, then "
-                            "resume." % ", ".join(protected))
-        if event.commit and not _commit_by_hand(flow, build_ctx):
-            # Nothing was committed, so the resume goes on as a plain one.
-            event = dataclasses.replace(event, commit=False)
+                        "Stop it by hand (or delete the record as above), then resume." % "; ".join(failures))
+            # A dead driver's agent may have left half-written edits, never checked against the protected paths. The
+            # status alone does not say so: a plain resume may have stopped the flow, and a stopped agent proves it.
+            protected_refusal = protected_commit_refusal(flow, orphans=was_running or bool(stopped_agents))
+            if protected_refusal is not None:
+                _refuse(flow, protected_refusal)
+            if stopped_agents:
+                # The stop took time: a merge may have landed meanwhile, so the refusal checks run again.
+                late_refusal, _ = resume_refusal(flow, event, build_ctx)
+                if late_refusal is not None:
+                    _refuse(flow, late_refusal)
+        if event.commit:
+            committed = _commit_by_hand(flow, build_ctx)
+            # _commit_by_hand returns only with a clean tree (it refuses otherwise), so the marker can go.
+            _clear_dead_driver_marker(flow)
+            if not committed:
+                # Nothing was committed, so the resume goes on as a plain one.
+                event = dataclasses.replace(event, commit=False)
         if not event.commit and _moved_since_ship(flow, build_ctx):
             # A commit made by hand at the merge stages (or one left by a refused --commit) was never judged by the
             # merge gate: go back through ship, which pushes it and asks again. Commits the merge stage made itself
@@ -679,6 +734,8 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                               tried=tuple(asked.tried),
                               blocked=dict(blocked_here) if blocked_here is not None else None)
                 continue
+            # The step boundary is clean here, so a dead driver's edits (if any) are committed or gone.
+            _clear_dead_driver_marker(flow)
             flow.event("stage_start", stage=action.stage)
             flow.set_data("card_release", {})
             attempt_released = this_release

@@ -13,7 +13,11 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+# The `started` text written by this code: ps output under TZ=UTC and LC_ALL=C. A record without this marker
+# was written by an earlier version in local time, so its mismatch proves nothing about a reused pid.
+STARTED_FMT = "utc-c"
 
 
 @dataclass(frozen=True)
@@ -32,7 +36,9 @@ def _record_path(agents_dir: Path, pid: int) -> Path:
 def _lstart(pid: int) -> str:
     """The process start time as ps reports it, or '' when ps fails.
 
-    LC_ALL and TZ are pinned so the text is the same whichever environment records or checks it.
+    LC_ALL and TZ are pinned so the text is the same whichever environment records or checks it. Records written
+    before this pin hold local-time text and have no `started_fmt` marker. On a mismatch they are kept as
+    unverified, never dropped as a reused pid (see _scan), so an agent left over across the upgrade is not lost.
     """
     env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
     try:
@@ -98,8 +104,24 @@ def _leader_gone(pid: int) -> bool:
     return False
 
 
+def _boot_id() -> str:
+    """An identifier of the running boot: the kernel boot time on macOS, the boot_id on Linux. '' on any other
+    platform or on any failure. A group cannot survive a reboot, so a record from another boot is stale."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=10,
+                                 env={**os.environ, "LC_ALL": "C"})
+            return out.stdout.strip() if out.returncode == 0 else ""
+        if sys.platform.startswith("linux"):
+            return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return ""
+
+
 def record(agents_dir: Path, pid: int, role: str, label: str) -> AgentRecord:
-    """Record a newly started agent. Never raises; an OSError is printed to stderr."""
+    """Record a newly started agent. Never raises; an OSError is printed to stderr. The JSON also carries
+    `started_fmt` (the UTC/C-locale start text) and `boot` (see _boot_id); AgentRecord does not."""
     rec = AgentRecord(pid=pid, pgid=pid, role=role, label=label, started=_lstart(pid))
     try:
         agents_dir.mkdir(parents=True, exist_ok=True)
@@ -108,6 +130,7 @@ def record(agents_dir: Path, pid: int, role: str, label: str) -> AgentRecord:
         tmp.write_text(json.dumps({
             "pid": rec.pid, "pgid": rec.pgid, "role": rec.role,
             "label": rec.label, "started": rec.started,
+            "started_fmt": STARTED_FMT, "boot": _boot_id(),
         }))
         os.replace(tmp, target)
     except OSError as e:
@@ -143,24 +166,42 @@ def _drop(path: Path) -> None:
         pass
 
 
+def _raw(path: Path) -> Dict[str, Any]:
+    """The record's JSON object as written, for the fields AgentRecord does not carry; {} when unreadable."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
     """Split the live records into (verified, unverified).
 
-    A record is dropped only when its group is gone or its pid was reused (ps gave a different, non-empty
-    start time). A live group whose identity cannot be confirmed (ps failed, or the record has no start
-    time) is kept as unverified. A live group whose leader has exited is verified: a pgid cannot be
-    reused while the group has members.
+    A record is dropped when its group is gone, when its boot differs from this boot (both boot ids known: the
+    group cannot have survived a reboot), or when its pid was reused: ps gave a different, non-empty start time
+    AND the record carries the UTC/C-locale marker, so the text is comparable. A record without the marker was
+    written in local time by an earlier version; a mismatch there is kept as unverified, not dropped.
+    A live group whose identity cannot be confirmed (ps failed, the record has no start time, or an old record
+    does not match) is unverified. A live group whose leader has exited is verified only when the record's boot
+    equals this boot (both non-empty): otherwise its pgid might have been reused, so it is unverified too.
     """
     if not agents_dir.is_dir():
         return [], []
     verified: List[AgentRecord] = []
     unverified: List[AgentRecord] = []
+    current_boot = _boot_id()
     for path in sorted(agents_dir.glob("*.json")):
         rec = _read(path)
         if rec is None:
             _drop(path)
             continue
         if not _alive(rec.pgid):
+            _drop(path)
+            continue
+        raw = _raw(path)
+        stored_boot = str(raw.get("boot") or "")
+        if stored_boot and current_boot and stored_boot != current_boot:
             _drop(path)
             continue
         if not rec.started:
@@ -170,12 +211,14 @@ def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
         if now == rec.started:
             verified.append(rec)
         elif now == "":
-            if _leader_gone(rec.pid):
+            if _leader_gone(rec.pid) and stored_boot and stored_boot == current_boot:
                 verified.append(rec)
             else:
                 unverified.append(rec)
-        else:
+        elif raw.get("started_fmt") == STARTED_FMT:
             _drop(path)
+        else:
+            unverified.append(rec)
     return verified, unverified
 
 
@@ -196,8 +239,9 @@ def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], L
     verified, unverified = _scan(agents_dir)
     for rec in unverified:
         failures.append(
-            "could not verify agent %s (pid %d) is stopped; its group is still running, so it was not signalled"
-            % (rec.role, rec.pid)
+            "could not verify agent %s (pid %d, group %d); its group is still running, so it was not signalled. "
+            "Check it with `ps -g %d`; if it is not a flow3 agent, delete %s"
+            % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid))
         )
     for rec in verified:
         try:

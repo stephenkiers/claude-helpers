@@ -598,6 +598,10 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     flow = _find(args, int(raw))
     event = Event("resume", release=release, release_paths=paths,
                   commit=bool(getattr(args, "commit", False)))
+    # A --commit resume of a running flow is only accepted if no driver holds the run lock. Probe it first, before
+    # any git state is read or journaled: a live driver's git operation is not the user's problem to abort.
+    if event.commit and flow.flow_state().status == "running":
+        _refuse_if_busy(flow)
     refusal, notice = engine.resume_refusal(flow, event, build_ctx)
     if refusal is not None:
         print(refusal, file=sys.stderr)
@@ -607,10 +611,20 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
         except (OSError, KeyError, AttributeError):
             pass  # flow may not be accessible yet
         return 1
-    # A --commit resume of a running flow is only accepted if no driver holds the run lock. Probe it here,
-    # before detaching or running, so a live driver is reported in the foreground, not lost in driver.log.
-    if event.commit and flow.flow_state().status == "running":
-        _refuse_if_busy(flow)
+    if event.commit:
+        # The run-time check in engine._run_flow stays authoritative. Here it runs in the foreground, so a --detach
+        # caller sees the refusal and the protected files, not only driver.log.
+        status = flow.flow_state().status
+        commit_refusal = engine.merge_command_refusal(flow)
+        if commit_refusal is None and (status == "running" or flow.data(engine.DEAD_DRIVER_MARKER)):
+            commit_refusal = engine.protected_commit_refusal(flow, orphans=status == "running")
+        if commit_refusal is not None:
+            print(commit_refusal, file=sys.stderr)
+            try:
+                record.journal(flow, f"Resume refused: {commit_refusal}")
+            except (OSError, KeyError, AttributeError):
+                pass  # flow may not be accessible yet
+            return 1
     # A foreground run prints the notice inside engine._run_flow. A detached run would
     # print it only to driver.log, so print it here, for the caller, before launching.
     if notice is not None and args.detach:
