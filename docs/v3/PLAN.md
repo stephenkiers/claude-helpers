@@ -53,7 +53,7 @@ In:
 
 - One ticket, end to end, in its own worktree: plan, plan verification, implement, check, review,
   fix, re-review, ship, merge.
-- A fleet: five or six tickets running at once, with one inbox for everything that needs the human
+- Many tickets at once (run by Tower), with one inbox for everything that needs the human
   (section 10).
 - Per-repo process: each repo declares its own install, checks, and merge procedure (section 9).
 - Answers in the human's own words: a typed or dictated reply is interpreted, saved verbatim, and
@@ -82,9 +82,9 @@ Out (not built; may come later):
 ```
 scripts/flow3/
   __main__.py      entry: python3 -m scripts.flow3 <subcommand>
-  cli.py           init | doctor | run | fleet | inbox | answer | say | resume | status | merge | principles
+  cli.py           init | doctor | run | inbox | answer | say | resume | status | merge | principles
   repoconfig.py    read and validate the repo's flow.yaml (section 9)
-  fleet.py         launch and supervise several flows; the inbox (section 10)
+  detach.py        launch a driver as a detached process
   record.py        the audit record: step records, journal, decision records (section 8)
   voice.py         interpret a free-text or dictated reply into answers and directions (section 6)
   driver.py        the state machine: one pure function (state, event) -> (state, action)
@@ -135,13 +135,13 @@ Every failure is classified by `heal.py` before anything else happens:
 | `limit` | usage limit, rate limit, overloaded | wait with backoff (up to a configurable ceiling, default 6h) and retry the same call | stop `limit` |
 | `transient` | call timed out, CLI crashed, empty or unparseable result | retry once in a fresh session | stop `runner` |
 | `schema` | output did not match the schema | resume the same session once with the validation error | stop `runner` |
-| `environment` | missing dependency, stale install, missing tool | frozen install from the lockfile once, re-run | stop `environment` |
+| `environment` | missing dependency, stale install, missing tool | the repo's install command once, re-run; its tracked, non-protected changes (for example a rewritten lockfile) are committed by the driver and recorded | stop `environment` |
 | `base-stale` | branch behind base, conflicts | merge base into branch; on conflict one resolver call, then check | stop `conflict` |
 | `check-flaky` | a test fails then passes on immediate re-run | re-run once (skipped when `check.confirm_red: false`); record the flaky test name | continue |
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
 | `unit-shortfall` | an implementer or fixer ran out of turns before finishing its unit | a turn-cap stop that committed new in-bounds work continues on the same model, up to `SHORTFALL_CONTINUATIONS` (3), within `hard_usd`. Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on that model. If the continuations run out while each attempt is still making progress, the stage stops with `unit-shortfall` and does not escalate. When every file in the unit is present, the stage verifies (check, or the spec_tests confirm call) instead of continuing. That check is consulted only after a turn-cap stop and after the partial work is committed, and it must not raise. A directory or glob unit never satisfies it, so it always uses its continuations or the escalation. `blocked` is never retried | stop `implement` once the continuations and the escalation are spent, or once the continuations run out with progress (a fixer's unit instead leaves its findings open, decision 29) |
-| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command or a human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
+| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command: no heal, the plan or task is at fault (stop `implement`; `flow3 say` to drop or move the run step, then resume, or abandon and re-plan). A human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
 | `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
@@ -156,7 +156,8 @@ covers a path in `protected_paths`, which stays protected:
   spec files for the one stage attempt that the resume starts. The flag is applied and cleared under the
   run lock, and it is cleared when that attempt ends (done, stop or error), but persists across a park
   so the blocked worker can resume with the file still released (stored in `fix_progress.resume_released`,
-  separate from the fix-stage release). Only the blocked unit or role may edit the released files (N1).
+  separate from the fix-stage release). The release ends at the next dirty stop (decision of 2026-12-07 below).
+  Only the blocked unit or role may edit the released files (N1).
 
 **Decision, 2026-12-07 (blocked-fixer recovery, #716).** A blocked `other_file` implement stop
 can be left in a loop: the human resumes without an edit, and the same fixer block recurs. So a resume
@@ -172,6 +173,14 @@ the release is one attempt, not a stored state. Item 4 (least-privilege scope) r
 unit or role may edit the released files, never other workers in the stage or the check fixer; this is tracked
 in the separate `fix_progress.resume_released_role` key so the fix-stage release (if any) is never confused
 with the resume release.
+
+**Decision, 2026-12-07 (release ends at a dirty stop; merge-gate re-ship; protected files marked).** A
+spec-file release (`resume --release`) ends at the next dirty stop: when the worktree is dirty between steps,
+the flow stops and asks, and the release does not carry into that stop. `--release` must be given again; it is
+accepted on that stop only where the stop is an implement-stage "other file" stop, the same rule as any release. A resume on a dirty worktree is refused until `--commit`. A `resume --commit`
+that creates a commit at the merge stage re-runs ship and returns to the merge gate, so the merge gate always
+judges the committed tree. A spec test whose author call stopped is re-authored on resume. Protected files
+are marked in the commit prompt, never blocked. Tower can commit and release together (`commit_release_resume`).
 
 Each automatic response is bounded as written and recorded in `events.jsonl` with what it did. A stop
 writes `stop.json` and prints one screen: what failed, the evidence file, what was already tried,
@@ -263,7 +272,7 @@ resumed once to supply it):
   what it costs, and whether it can be undone later. `consequence` stays literal about what the driver will do.
   An option may also carry `affects`, `[{issue: int, how: str}]` (the shape Tower's ticket reads), shown as
   `Affects #N: how`: the other tickets that option would change. Only the first plan synthesis is given the sibling
-  block. The driver keeps an entry only when its issue is in the flow's saved sibling set (fleet, depends-on, and the
+  block. The driver keeps an entry only when its issue is in the flow's saved sibling set (epic, depends-on, and the
   open issues and PRs, read once per flow) and is not this ticket, at most 5; it drops the rest and journals them
   once per card. This guarantees the named ticket exists in that set, not that it is relevant. A card is not
   re-filtered after it is built. A malformed `affects` entry is a schema mismatch like any other field: the reply is
@@ -381,9 +390,12 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 
 ### 7.1 Worktree
 
-The driver creates the ticket worktree and branch from the base, runs the frozen dependency install,
-and runs the check once on the untouched base. A red base is a stop (`base-red`) before any model
-is spent: the flow cannot tell its own failures from inherited ones otherwise.
+The driver creates the ticket worktree and branch from the base, runs the repo's install command (not a
+frozen install: its tracked, non-protected changes are committed by the driver, see INTERFACES.md
+"Current resume behaviour"), and runs the check once on the base plus any commit the driver's install made (for example a rewritten
+lockfile). A red base is a stop (`base-red`) before any model is spent: the flow cannot tell its own
+failures from inherited ones otherwise. A `base-red` after a driver install commit may come from that
+commit rather than from the base; `git show` of the driver commit is the place to look.
 
 ### 7.2 Plan
 
@@ -430,7 +442,7 @@ is spent: the flow cannot tell its own failures from inherited ones otherwise.
    (`synthesis-panel`) takes the replies and returns the updated views. The round runs at most once per
    question id and content (text plus option ids) on every synthesis batch. A question whose text or options
    change counts as a new question and may get one new round. It never runs on auditor questions, and is bounded by `MAX_REBUTTAL_CALLS`
-   (`MAX_EXPERTS * MAX_QUESTION_ROUNDS`). Results are saved by question id and reused on re-entry, so a
+   (`(MAX_EXPERTS + 2) * MAX_QUESTION_ROUNDS`; decision 61). Results are saved by question id and reused on re-entry, so a
    resumed stage does not spend the calls again. Agreement settles nothing by itself; see decision 63. This follows the
    blind-first, two-pass pattern of `docs/adr/0002-blind-first-two-pass-review.md`: independent views first,
    then a second pass that sees the disagreement. The driver derives hold/moved from the expert's favoured
@@ -676,6 +688,14 @@ models: {}                   # overrides for the table in section 7
   `flow3 tests-command PATTERN COMMAND` adds or replaces one entry, keeps the rest of the file, and
   keeps an existing doctor pass.
 - `questions.trust` is `low` or `normal` (default `low`); section 6 says what it changes.
+- Trust and budget keys are read only from the outside file. A committed `.claude/flow.yaml` cannot
+  widen trust or raise budgets: `questions.trust`, `epic_answers`, `confirm_plan`, `consensus`,
+  `comments.trust_org_members`, and `budget` soft/hard above the built-in defaults are clamped to the
+  safe values (`trust: low`, `epic_answers` no higher than `suggest`, `confirm_plan` on, `consensus`
+  `show`, `trust_org_members` off, budgets capped at the defaults). `flow3 doctor`, `flow3 run` and
+  Tower's ticket start warn loudly about each ignored key, and say where to put it to use it. Commands
+  and `protected_paths` are still read from the committed file, with a warning. `.claude/flow.yaml`
+  and the principles file are always protected from agents, whatever the config says.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
   untouched base, and dry-runs the merge procedure as far as it safely can. A repo that fails doctor
   cannot start a flow.
@@ -684,12 +704,12 @@ models: {}                   # overrides for the table in section 7
   than trusting the command's exit code.
 - Where a repo's old process cannot be expressed this way, change the repo, not v3.
 
-## 10. Fleet and inbox
+## 10. Many tickets and the inbox
 
-A flow is one process with its state on disk, so a fleet is thin:
+A flow is one process with its state on disk, so running many is thin. Tower (`docs/tower/USING.md`)
+queues tickets, orders them by their requirements, launches one driver per ticket in its own worktree, shares
+answers within an epic and retries `limit` and `merge-contended` stops.
 
-- `flow3 fleet start <issue> <issue> ... [--max 4]` launches one driver process per ticket, each in
-  its own worktree. `A>B` on the command line means B starts only after A has merged.
 - All calls from all flows share one cap on concurrent model calls (file-based slots, default 6), so
   six tickets cannot stampede the usage limit. A `limit` failure in one flow makes every flow back off.
 - A ticket that needs the human parks: it writes its batch and exits. The others keep going.
@@ -700,7 +720,4 @@ A flow is one process with its state on disk, so a fleet is thin:
   typed or pasted spoken reply for one ticket or several at once, runs the interpretation, and hands
   the answers to the driver. It contains no flow logic.
 - Merges still happen one at a time in the repo's shared merge line, each tested on the tree that lands.
-- The supervisor has two bounded auto-resume classes: a `limit` stop is resumed once after 15 minutes, and a
-  `merge-contended` stop once after 2 minutes, each at most twice per ticket. It also sends `answered` to a parked ticket whose questions
-  are all answered and that no driver picked up, after a 60 second grace period. See `EPIC.md`,
-  `Self-healing`.
+

@@ -50,6 +50,10 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
     if state.status == "done":
         return state, Action("finish")
 
+    if kind == "merged_elsewhere":
+        # The PR was merged outside flow3 and the caller has checked it: close the flow from any status.
+        return dataclasses.replace(state, stage="done", status="done", stop=None), Action("finish")
+
     if kind == "start":
         if (state.stage, state.status, state.review_round, state.sendbacks) != ("worktree", "running", 0, 0):
             raise _bad(state, event)
@@ -78,6 +82,9 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
             return new, Action("merge_gate")
         if stage == "merge":
+            if event.info.get("reship"):
+                # The branch left the approved commit: ship it again so the merge gate asks about the new head.
+                return _run(state, "ship")
             new = dataclasses.replace(state, stage="done", status="done")
             return new, Action("finish")
         raise _bad(state, event)
@@ -115,6 +122,12 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
         raise ValueError(f"unknown merge decision: {event.decision!r}")
 
     if kind == "resume":
+        if event.commit and state.stage in ("merge", "merge_gate") and state.status in ("stopped", "merge_gate", "running"):
+            # A commit made at the merge stage goes back through ship, whatever the status, and the merge gate asks again.
+            # engine.resume_refusal only lets a stopped flow use --commit, but the engine also sets event.commit for a
+            # commit made by hand (engine._moved_since_ship), so merge_gate and running are covered here too and the
+            # gate never judges a stale head.
+            return _run(state, "ship")
         if state.status == "stopped":
             if state.stage == "merge_gate":
                 new = dataclasses.replace(state, status="merge_gate", stop=None)

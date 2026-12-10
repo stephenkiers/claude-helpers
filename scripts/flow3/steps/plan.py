@@ -410,14 +410,12 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
     beyond: Dict[str, Any] = d.setdefault("beyond", {})
     for b in syn.get("beyond_ticket") or []:
         if isinstance(b, dict) and str(b.get("id") or ""):
-            # Driver owns beyond ids: re-id on collision to ensure uniqueness across runs.
+            # Same id means same finding. The synthesis re-lists findings when it is resumed with the human's
+            # answers, so a repeat must never become a new question. Once a finding is asked or answered its stored
+            # text and recorded outcome are kept; before that, the newer wording replaces the pending one.
             bid = str(b["id"])
-            if bid in beyond or bid in (d.get("beyond_asked") or []):
-                # Collision: generate a unique driver-owned id by appending a counter.
-                counter = 1
-                while "%s-%d" % (bid, counter) in beyond:
-                    counter += 1
-                bid = "%s-%d" % (bid, counter)
+            if bid in (d.get("beyond_asked") or []) or bid in (d.get("beyond_out") or {}):
+                continue
             beyond[bid] = b
     d["syn"] = syn
     d["session"] = result.session_id or d.get("session")
@@ -461,7 +459,7 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
         if a is None or not rec or a.option_id != rec:
             return False
         if a.source == "human":
-            if a.reason.strip():
+            if a.reason.strip() and not getattr(a, 'in_group', False):
                 return False
             labels = [str(o.get("label") or "") for o in q.get("options") or []
                       if isinstance(o, dict) and str(o.get("id")) == rec]
@@ -1791,11 +1789,13 @@ def run(ctx: Ctx) -> StageResult:
             elif waiting == "confirm":
                 _note_answers(d, answers)
                 a = answers.get(CONFIRM_ID)
-                words = (a.reason.strip() or (a.text.strip() if not a.option_id else "")) if a is not None else ""
+                in_group = bool(getattr(a, 'in_group', False)) if a is not None else False
+                words = ((a.reason.strip() if not in_group else "")
+                         or (a.text.strip() if not a.option_id else "")) if a is not None else ""
                 # Words the human gave since the plan was written (a direction, or a reason beside the answer)
                 # mean the plan must hear them before any work starts.
                 spoke = len(ctx.flow.get("directions") or []) != d.get("directions_seen")
-                if a is not None and a.option_id == "continue" and not a.reason.strip() and not spoke:
+                if a is not None and a.option_id == "continue" and not words and not spoke:
                     d["confirmed"] = True
                     _save(ctx, d)
                 elif words or spoke:
@@ -1817,7 +1817,7 @@ def run(ctx: Ctx) -> StageResult:
                 _note_answers(d, answers)
                 _apply_beyond(ctx, d, answers)
                 # The beyond-the-ticket cards in this batch are answered; mark them so they are not asked again
-                # and a re-listed finding is re-id'd on collision.
+                # and a re-listed finding is recognised by its id (see _take).
                 asked_now = list(d.get("beyond_asked") or [])
                 for q in d.get("batch_extra") or []:
                     qid = str(q.get("id") or "")

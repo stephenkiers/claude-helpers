@@ -5,10 +5,10 @@
 ## Context
 
 `docs/tower/PLAN.md` used to say Tower never writes `$FLOW3_HOME` and that every file has one writer.
-The ticket registry (#675) changes that. Priority, dependencies, epic label, state and source for each
+The ticket registry (#675) changes that. Priority, dependencies, state and source for each
 ticket live in one per-repo file, `$FLOW3_HOME/<repo>/tickets.json`, and both sides need to change it:
-flow3 records a ticket when `FlowDir.create` makes its flow directory, and Tower edits priority, epic and
-queue state. flow3 core now imports `scripts.flow3.tickets`, so flow3 depends on the registry module.
+flow3 records a ticket when `FlowDir.create` makes its flow directory, and Tower edits priority
+and queue state. flow3 core now imports `scripts.flow3.tickets`, so flow3 depends on the registry module.
 
 ## Decision
 

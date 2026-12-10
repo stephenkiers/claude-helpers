@@ -133,7 +133,9 @@ test("allNeeds takes priority from the ticket, then the flow row", () => {
         issue: 9,
         title: "t",
         priority: "urgent",
-        depends_on: [],
+        requires: [],
+        required_by: [],
+        related: [],
         epic: null,
         added: "",
         state: "launched",
@@ -197,6 +199,18 @@ test("needsCount includes the counts beyond the top", () => {
   const s = snap([entry()]);
   s.needs.rest = { alpha: { question: 2, stop: 1 } };
   expect(needsCount(s)).toBe(4);
+});
+
+test("needsCount counts hidden-repo stops but not hidden non-stop entries", () => {
+  const s = snap(
+    [entry()],
+    ["beta"],
+    [
+      flow({ repo: "beta", issue: 5, status: "stopped" }),
+      flow({ repo: "beta", issue: 6, status: "waiting_human" }),
+    ],
+  );
+  expect(needsCount(s)).toBe(2);
 });
 
 // ---- side-effecting shell ----

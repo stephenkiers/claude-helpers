@@ -66,10 +66,10 @@ class FlowInfo: issue: int; status: str; title: str; created: Optional[str]
 def home_dir() -> Path
 def registry_path(repo: str) -> Path
 def load(repo: str) -> List[Ticket]
-def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, epic: Optional[str] = None, depends_on: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
-def add(repo: str, issue: int, title: str = "", priority: str = "normal", depends_on: Iterable[int] = (), epic: Optional[str] = None, now: Optional[str] = None) -> Ticket
+def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, requires: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
+def add(repo: str, issue: int, title: str = "", priority: str = "normal", requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
 def set_priority(repo: str, issue: int, priority: str) -> Ticket
-def set_epic(repo: str, issue: int, epic: Optional[str]) -> Ticket
+def set_requires(repo: str, issue: int, requires: Optional[Iterable[int]]) -> Ticket
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
 def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
 def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
@@ -110,6 +110,7 @@ Pure: no I/O, no clock. `resume_command` is only copied into a `StopInfo`. Trans
 | waiting_human at S | `answered` | S, running | run_stage S |
 | running at S | `stage_failed` | S, stopped, `stop` set | stop |
 | stopped at S | `resume` | S, running, `stop` cleared | run_stage S |
+| stopped/merge_gate/running at merge or merge_gate | `resume` with `commit` (or HEAD moved past ship) | ship, running | run_stage ship |
 | waiting_human | `resume` | unchanged | park |
 | merge_gate | `resume` | unchanged | merge_gate |
 | done | any | unchanged | finish |
@@ -126,14 +127,15 @@ def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
 def resume_command(flow: FlowDir) -> str        # "python3 -m scripts.flow3 resume <repo> <issue>"
 def resume_refusal(flow: FlowDir, event: Event, build_ctx) -> Tuple[Optional[str], Optional[str]]
     # (refusal, notice). Read-only. Called under .run.lock before anything is cleared.
-class ResumeRefused(Exception)                  # message is the refusal text; nothing in the flow has changed
+class ResumeRefused(Exception)                  # message is the refusal text. The stage does not run and the stop is kept; the refusal is recorded (journal, event, latest refusal on the stop). A --commit may already have committed.
 ```
 
 `StopInfo` (types.py) gains defaulted fields after its existing ones: `blocked` (dict or None: `needs`, `what`,
 `said`, `files`, and `log` or `log_tail`), `worktree` (str), `head` (str), `tree` (str, the `worktree_fingerprint`,
 not a git tree id) and `released` (tuple of paths released for the attempt that produced the stop). `Event`
-gains `blocked` (set on `stage_failed`), `release` (bool) and `release_paths` (tuple). Old stop.json and state.json
-files load with these defaults.
+gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
+files load with these defaults. `Event.expect_head` (string, empty when none) is the commit approved by a `merge_decision`
+merge; `run_flow` writes it to the flow's `merge_expect` data under `.run.lock`, after checking the flow is at the merge gate.
 
 `resume_refusal` refuses, on a stopped flow, `--release` unless the stop is `other_file` at `implement` and the
 requested paths pass `work.release_refusal`. Without release, an `other_file` stop whose `head` and `tree` equal the
@@ -141,10 +143,20 @@ current values is refused. A stop with empty `head`/`tree` resumes with a notice
 `head` and `tree` on the stop before `write_stop`. Release is set with `work.set_released(flow, paths, owner="resume")`
 and cleared when that attempt ends. A leftover `resume`-owned release is swept at the start of the next `run_flow`.
 
-`cli.py` `resume <repo> <issue> [--release] [--path=P]...` (`--path` needs `--release`) runs `resume_refusal` before
+`cli.py` `resume <repo> <issue> [--release] [--path=P]... [--commit]` (`--path` needs `--release`) runs `resume_refusal` before
 the kick and before any detached driver starts. A refusal prints to stderr and exits 1. The detached `drive`
-subcommand forwards both flags, and the engine re-checks under the lock. Tower runs `resume --release --detach`
-through `flow3cli.Gateway.release_resume`, which never passes `--path`.
+subcommand forwards `--release`, `--path` and `--commit`, and the engine re-checks under the lock. Tower runs `resume --release --detach`
+through `flow3cli.Gateway.release_resume`, which never passes `--path`. Tower's **Commit, release and resume**
+runs `resume --commit --release --detach` through `flow3cli.Gateway.commit_release_resume` (kind
+`commit_release_resume`), offered only where a release is offered.
+
+Current resume behaviour: a resume on a dirty worktree is refused until `--commit` is given. A dirty worktree
+between steps stops and asks; it is never reverted. "Never reverted" does not cover files written by driver-run commands. The driver-command settle policy (hardened in #770) is: a check that changes a tree that was clean before it has those changes reverted, after a copy is saved under the flow directory, and a green result that needed them is not accepted. When a green check only added new files that git does not ignore, the flow stops at once (`environment`, resumable), names them and asks for a `.gitignore` entry; no fixer is called. The newest 10 saved copies are kept. A successful install's tracked, non-protected modifications (for example a rewritten lockfile) are committed by the driver, and F19 ignores them; untracked files and protected paths are left dirty for the dirty stop. Anything else is left for the dirty stop. A spec-file release ends at that dirty stop, so `--release`
+must be given again, and it is accepted on that stop only where the stop is an implement-stage "other file"
+stop, the same rule as any release. A `--commit` that creates a commit at the merge stage re-runs
+ship and returns to the merge gate. A spec test whose author call stopped is re-authored on resume. Protected
+files in the dirty list are marked (`dirty_protected`, from `record.protected_dirty`), never blocked. Tower's
+flow detail and needs view carry that list.
 
 Feeds `event` to `driver.step`, saves the state, performs the action, and loops while the action is
 `run_stage`. Returns the action that ended the loop. A `FlowStop` from a stage becomes a

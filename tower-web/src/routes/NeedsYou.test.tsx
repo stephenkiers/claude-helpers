@@ -20,7 +20,7 @@
 //     button with aria-expanded whose name contains the title (#681). A collapsed row's body stays mounted
 //     but hidden.
 //   - Entries of a repo that the view hides (view.repos[repo].shown === false) are NOT rendered unless the
-//     entry's priority is "urgent". The component filters itself; it does not rely on the server having done it.
+//     entry's priority is "urgent" or it is a stop. The component filters itself; it does not rely on the server having done it.
 //   - Question entry: one textbox with accessible name /reply/i and a button named "Send reply". Sending POSTs
 //     /api/command {repo, kind: "reply", payload: {issue, text}} via api.postCommand. From the send until the
 //     receipt exists, the textbox and the Send button are disabled. The receipt is fetched with
@@ -30,7 +30,8 @@
 //   - An option's "Select this option" button (inside the option's group, named by its label) POSTs kind
 //     "answer_option", payload {issue, card: card.id, option: option.id}.
 //   - Merge gate entry: buttons "Merge", "Send back" and "Stop" and a textbox with name /notes/i. They POST
-//     kind "merge", payload {issue, action: "merge" | "send_back" | "stop", notes?: <trimmed notes>}.
+//     kind "merge", payload {issue, action: "merge" | "send_back" | "stop", notes?: <trimmed notes>,
+//     flow: <entry.flow>, head?: <entry.head, only with action "merge" and only when the entry has one>}.
 //     "Merge" first turns into "Confirm merge" / "Cancel"; only "Confirm merge" posts. "Send back" is disabled
 //     until the notes are non-empty. Once a decision is accepted every decision button is disabled; a refused
 //     POST shows the error (role=alert) and offers the buttons again.
@@ -291,6 +292,41 @@ test("hiding a repo removes its tickets unless urgent", () => {
   expect(screen.getByTestId("ticket-beta-3")).toBeInTheDocument();
 });
 
+test("a non-urgent stop in a hidden repo is still shown", () => {
+  const top = [entry({ repo: "alpha", issue: 4, kind: "stop", cards: [] })];
+  render(ui(snap(top, { view: { repos: { alpha: { shown: false } } } })));
+  expect(screen.getByTestId("ticket-alpha-4")).toBeInTheDocument();
+});
+
+test("the orchestrator banner is kept for a hidden repo with a stop", async () => {
+  const reason = "orchestrator crashed";
+  await renderInRouter(
+    ui(
+      snap(
+        [entry({ repo: "beta", issue: 7, kind: "stop", cards: [], reason })],
+        {
+          view: { repos: { beta: { shown: false } } },
+          orchestrators: {
+            beta: { alive: false, last_tick: null, last_error: "lock held" },
+          },
+        },
+      ),
+    ),
+  );
+  const notice = screen.getByTestId("orchestrator-notice-beta");
+  expect(notice).toHaveTextContent(/beta: orchestrator not running/);
+  expect(within(notice).getByRole("status")).toBeVisible();
+
+  const stopRow = screen.getByTestId("ticket-beta-7");
+  expect(stopRow).toBeInTheDocument();
+  expect(stopRow).toBeVisible();
+
+  expect(within(stopRow).getByText(new RegExp(reason))).toBeInTheDocument();
+  const resumeBtn = within(stopRow).getByRole("button", { name: "Resume" });
+  expect(resumeBtn).toBeInTheDocument();
+  expect(resumeBtn).not.toBeDisabled();
+});
+
 test("a repo that is shown keeps all its tickets", () => {
   const top = [
     entry({ repo: "alpha", issue: 1 }),
@@ -318,7 +354,7 @@ test("merge asks for confirmation before anything is posted", async () => {
   expect(commandsPosted()[0]).toEqual({
     repo: "alpha",
     kind: "merge",
-    payload: { issue: 20, action: "merge" },
+    payload: { issue: 20, action: "merge", flow: "12-ticket-aaaa" },
   });
 });
 
@@ -339,6 +375,7 @@ test("send back needs notes and sends them trimmed", async () => {
     issue: 20,
     action: "send_back",
     notes: "fix the naming",
+    flow: "12-ticket-aaaa",
   });
 });
 
@@ -346,7 +383,11 @@ test("stop sends, then every decision button is disabled", async () => {
   const t = mergeGate();
   await userEvent.click(t.getByRole("button", { name: "Stop" }));
   await waitFor(() => expect(commandsPosted()).toHaveLength(1));
-  expect(commandsPosted()[0]?.payload).toEqual({ issue: 20, action: "stop" });
+  expect(commandsPosted()[0]?.payload).toEqual({
+    issue: 20,
+    action: "stop",
+    flow: "12-ticket-aaaa",
+  });
   await waitFor(() =>
     expect(t.getByRole("button", { name: "Stop" })).toBeDisabled(),
   );
@@ -1230,7 +1271,7 @@ test("when the search hides an entry with priority urgent, the status line inclu
   expect(status).toHaveTextContent("2 urgent hidden");
 });
 
-test("kind:merge_gate filters by kind, and status:stopped shows no rows on Needs you", () => {
+test("kind:merge_gate filters by kind, and status: matches the Board vocabulary", () => {
   const entries = [
     entry({
       issue: 1,
@@ -1259,9 +1300,14 @@ test("kind:merge_gate filters by kind, and status:stopped shows no rows on Needs
   expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 
   fireEvent.change(searchbox, { target: { value: "status:stopped" } });
-  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toEqual([]);
-  const status = screen.getByRole("status");
-  expect(status).toHaveTextContent("Showing 0 of 3");
+  expect(rowOrder()).toEqual(["ticket-alpha-3"]);
+  expect(screen.getByRole("status")).toHaveTextContent("Showing 1 of 3");
+
+  fireEvent.change(searchbox, { target: { value: "status:waiting_human" } });
+  expect(rowOrder()).toEqual(["ticket-alpha-2"]);
+
+  fireEvent.change(searchbox, { target: { value: "status:merge_gate" } });
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 });
 
 test("an urgent entry in a hidden repo stays visible with an empty query and search can filter it out", () => {

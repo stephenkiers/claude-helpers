@@ -77,7 +77,7 @@ If this session restarts: read this file first, then continue from the first uni
     a test goes to the human as a risk question.
 19. **A file the edit judge does not rule on counts as weakening** (fail closed).
 20. **Ship appends `Closes #N`** to the PR body; the merge lock is one file per repo with a small info
-    file beside it naming the holder. (amended by 57)
+    file beside it naming the holder. (amended by 71)
 21. **The prompt is passed after `--`.** The real binary read a prompt that followed `--tools` as a
     value of that option (found by the first real sandbox run; the fake binary did not care).
 22. **A red spec test is work, not environment.** Superseded by 46/47 (2026-11-29) for spec-test routing; `heal.py` `_local_missing_only` still routes on output text. A failing check whose output names a protected spec
@@ -88,6 +88,15 @@ If this session restarts: read this file first, then continue from the first uni
     edited without the edit judge. Implement drops protected paths from unit file lists and from
     `existing_test_edits`. Found by the first real run: the plan put new tests in the existing test
     file and the implementer was told both to edit it and never to edit it.
+    Amendment (#709): the protected paths dropped from a unit are split. A spec test already written by the
+    spec_tests stage is not the human's to change: a unit left with only such files is marked done and
+    journaled "satisfied by the spec tests", with no stop. A unit left with no files after dropping the
+    driver config, the principles file or a repo protected path (all matched ignoring case) stops, in dependency
+    order, and the stop records the unit in `handed_to_human`. The human makes the change by hand, commits it in
+    the worktree and runs `resume`; only a commit that changes those files marks the unit handled. Units already
+    in `done_units` are only filtered. Each dropped (unit, file) pair is journaled once. When no unit is left to
+    run, the spec tests are still measured and a red goes to the judge; a fixer is never started with an empty
+    allow-list, and the flow stops instead.
 24. **A finding in a protected file is left open, not sent to a fixer.** The fix stage strips protected
     paths from each finding's files; a finding with nothing left is recorded as blocked and shown open
     at the merge gate. Found by a real fleet run: the fix unit listed a spec test as both allowed and
@@ -174,6 +183,7 @@ If this session restarts: read this file first, then continue from the first uni
     there is no install; `shell` stops as `environment` naming the command; `human` stops as `human`.
     Every stop quotes the worker's reason. In the fix stage a blocked fix does not stop the flow: the
     finding stays open and reaches the merge gate, because the other fixes are still worth landing.
+    *Amended by #699: `shell` now stops as `implement` — the plan or task asked for a run; the fix is to drop or move that step with `flow3 say <issue>` and resume, or abandon and re-plan.*
 41. **Only a question a person alone can answer becomes a card (#570).** The resolver now returns
     `who` (`human` or `driver`) and, for `driver`, a kind: ownership, ordering, tooling or fact.
     Ownership and ordering are settled by a fixed rule (the worker stays inside its unit and describes
@@ -412,7 +422,7 @@ If this session restarts: read this file first, then continue from the first uni
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
 57. **Auto-resume and the answered heal are bounded, named cases in the stop table (2026-12-03).** A
-    fleet is run as one epic (`docs/v3/EPIC.md`). Answers given in a fleet are rulings, and one matcher
+    fleet is run as one epic (since removed in #787; see `docs/tower/USING.md`). Answers given in a fleet are rulings, and one matcher
     call may reuse a ruling for the same question in another ticket. `questions.epic_answers` sets this:
     `suggest` (the default, decision 58), `apply`, or `off`. A `risk` or `purpose` question is never answered this way.
     The sweep re-checks open cards only against rulings they have not seen, with at most eight matcher
@@ -593,7 +603,7 @@ If this session restarts: read this file first, then continue from the first uni
     the shared rebuttal-round fingerprint is unchanged. Residual: correlated injection via planted question text
     is mitigated by the kind allow-list (architecture/behaviour/detail only) and reversibility (explicit true),
     with every answer listed at merge (a human backstop). Follow-ups (D12-D13, out of scope): review apply
-    (#706, after #691/#680), grouping cards for fast approval (#708), fallback trust widening (#709, including a
+    (#706, after #691/#680), grouping cards for fast approval (#708, done), fallback trust widening (#709, including a
     runtime check of a branch-local `.claude/flow.yaml`), `cli.py` `_apply_set` support (#707).
     *Amendment (2026-12-06, from the #693 review; unattended run, recommended options taken):*
     - The guards trust fields the synthesis call declares about its own question: `kind`, `reversible` and the paths
@@ -610,13 +620,34 @@ If this session restarts: read this file first, then continue from the first uni
       as Precedent Pat does) and every decision row records `consensus_shown`. `apply` is justified when, on the
       held-out rows, the human picks the panel's option at least 95% of the time over at least 40 agreeing questions,
       with no overrule of an applied answer that changed the shipped behaviour.
-    - Not done: a split stance row logs `consensus_pick: null` even when the live panel was unanimous on a
-      non-recommended option; a later trial-log change can add that pick.
+    - Fixed in #708: a `recommended_differs` split row now logs the panel's unanimous pick in `consensus_pick`
+      (it used to log null), together with `consensus_split`.
     - `panel_decided` should become a field of #694's structured gate summary, not a separate text section.
     - `consensus_seats` and the review-stage marker read the review stance views, so #680's re-keying must cover them.
     - The stance fingerprint now normalises whitespace and case in each consequence, so stances saved before this
       change are re-asked once; a re-ask caused only by a changed consequence is journaled.
+    *Amendment (2026-12, #708):*
+    - Grouped approval exists: `approve-panel` answers every open card the panel agreed on (or all but those named
+      after `except`). Grouped answers are the human's, with `answered_in_group: true`, not `consensus`.
+    - Held-out cards are never grouped, and cards stay in place, so the `apply` evidence is still the held-out rows
+      only and the threshold is unchanged.
+    - `apply` evidence wording: an agreeing question is a row with a non-null `consensus_pick` and a null or missing
+      `consensus_split`. A split row with a non-null `consensus_pick` does not count (rows before #708 never had a
+      pick on a split).
+    - `answered_in_group` is diagnostic: it lets the trial compare grouped and single agreement on shown rows.
     Cross-references: 48, 58, 61, 62.
+    *Amendment (2026-12-06, #709; from the human)*: resolves D7. The in-repo fallback is clamped in
+    `repoconfig.load` (option 1, chosen over a base-ref comparison, a doctor failure, and a base-ref read). When
+    `config_source(repo_root)` is `in_repo`, trust-widening keys are reset to safe values and the ignored ones are
+    recorded. The fallback is read from `repo_root` (context.py:39), not the ticket worktree, so the real paths
+    are a foreign branch checked out at `repo_root` and a merged ticket carrying its own `flow.yaml` edit. The second is
+    closed at its source by always protecting `.claude/flow.yaml` (`work.protected_paths`). The loud WARNs are in
+    `doctor` and at run start (`run` and `fleet start`), per the human's direction. Key table (TRUST_WIDENING):
+    `questions.trust` → low; `questions.epic_answers` apply → suggest; `questions.confirm_plan` → true;
+    `questions.consensus` → show; `comments.trust_org_members` → false; `budget.soft_usd` and `budget.hard_usd`
+    capped at the defaults. Still open, filed as follow-ups: command keys and `protected_paths` still read from
+    the in-repo file (#729); the doctor re-check on resume (#741); config audit in the flow record (#734); and the
+    RepoConfig consensus invariant (#738).
 
 65. **The plan panel gets its experts back (2026-12-03, from the human, after ten audits of v3 runs).** The
     audits found one pattern: experts raised the right things and the plan buried them (questions settled

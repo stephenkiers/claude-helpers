@@ -21,7 +21,7 @@ os.environ["FLOW3_FAKE_PLAN"] = str(PLAN)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, fleet, principles, repoconfig  # noqa: E402
+from scripts.flow3 import cli, detach, principles, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from tests import flow3_fake_stages  # noqa: E402
 
@@ -105,6 +105,48 @@ h.test_result("init --force --set writes a file that parses, with list and dotte
 rc, out, err = call(["init", "--repo-root", str(bare), "--force", "--set", "nope=1"])
 h.test_result("init rejects an unknown --set key", rc == 1 and "KEY=VALUE" in err, err)
 
+outside_repo = make_repo("outside-apply", with_config=False)
+outside_file = repoconfig.external_config_file(outside_repo)
+outside_file.parent.mkdir(parents=True, exist_ok=True)
+outside_file.write_text('provider: "local"\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n'
+                        '  consensus: apply\n')
+rc, out, err = call(["init", "--repo-root", str(outside_repo), "--in-repo", "--force",
+                     "--set", "questions.panel_stances=true", "--set", "questions.consensus=apply"])
+h.test_result("init --in-repo consensus NOTE names the outside file that wins, and its apply value",
+              rc == 0 and "effective value is show" not in out and str(outside_file) in out
+              and "consensus is apply" in out and "is in force and decides" in out
+              and "its questions.consensus is apply." in out, out + err)
+
+
+def consensus_note_over(text):
+    """`init --in-repo` asking for apply while the outside flow.yaml, which is in force, holds `text`."""
+    outside_file.write_text(text)
+    return call(["init", "--repo-root", str(outside_repo), "--in-repo", "--force",
+                 "--set", "questions.panel_stances=true", "--set", "questions.consensus=apply"])
+
+
+rc, out, err = consensus_note_over('provider: "local"\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n'
+                                   '  consensus: show\n')
+h.test_result("init --in-repo consensus NOTE reports show when the outside file in force says show",
+              rc == 0 and str(outside_file) in out and "its questions.consensus is show." in out
+              and "effective value is show" not in out and "does not load" not in out, out + err)
+for label, text, reason in (
+        ("invalid", 'provider: "local"\ncheck:\n  full: "true"\nquestions:\n  consensus: bogus\n',
+         "must be show or apply"),
+        ("unparseable", 'provider: "local"\ncheck: [\n', None)):
+    outside_file.write_text(text)
+    try:
+        repoconfig.load(outside_repo)
+        load_error = ""
+    except repoconfig.ConfigError as exc:
+        load_error = str(exc)
+    rc, out, err = consensus_note_over(text)
+    h.test_result("init --in-repo consensus NOTE says an %s outside file does not load, and why" % label,
+                  rc == 0 and bool(load_error) and (reason is None or reason in load_error)
+                  and str(outside_file) in out and "is in force and decides, and it does not load: " + load_error in out
+                  and "doctor" in out and "its questions.consensus is" not in out
+                  and outside_file.read_text() == text, out + err)
+
 proj = make_repo("proj")
 REPO = repoconfig.repo_name(proj)
 rc, out, err = call(["run", "1", "--repo-root", str(proj)])
@@ -135,8 +177,8 @@ rc, out, err = call(["merge", "1", "--repo", REPO, "--merge", "--stop"])
 h.test_result("merge choices are mutually exclusive", rc == 1, err)
 
 launched = []
-real_launch = fleet.launch_detached
-fleet.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4242
+real_launch = detach.launch_detached
+detach.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4242
 rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "tighten the docs"])
 fl = flow_of(REPO, 1)
 h.test_result("send-back saves the direction and the notes, then detaches a drive child",
@@ -145,7 +187,7 @@ h.test_result("send-back saves the direction and the notes, then detaches a driv
               and fl.data("sendback") == {"notes": "tighten the docs", "handled": False}
               and any("tighten the docs" in str(d.get("text")) for d in fl.get("directions")),
               "%s %s" % (launched, out + err))
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "tighten the docs", "--wait"])
 fl = flow_of(REPO, 1)
 h.test_result("send-back --wait drives in this process, back to the gate",
@@ -189,9 +231,9 @@ h.test_result("inbox shows both questions in full", rc == 0 and "q-3-plan" in ou
 rc, out, err = call(["answer", "3", "--repo", REPO], "")
 h.test_result("answer with nothing on stdin is refused", rc == 1 and "stdin" in err, err)
 launched.clear()
-fleet.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4243
+detach.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4243
 rc, out, err = call(["answer", "3", "--repo", REPO], "q-3-plan: go\n")
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 h.test_result("answer records, then detaches `drive ... answered` by default",
               rc == 0 and launched and launched[-1][0] == ["drive", REPO, "3", "answered"]
               and "All answered" in out, "%s %s" % (launched, out + err))
@@ -272,9 +314,9 @@ h.test_result("principles init rejects an unknown theme", rc == 1 and "unknown t
 
 # ---- detach on run, status, usage -----------------------------------------------------------------------
 launched.clear()
-fleet.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4244
+detach.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4244
 rc, out, err = call(["run", "7", "--repo-root", str(proj), "--detach"])
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 h.test_result("run --detach creates the flow in the parent and launches `drive ... resume`",
               rc == 0 and flow_of(REPO, 7) is not None and launched[-1][0] == ["drive", REPO, "7", "resume"]
               and launched[-1][1].endswith("driver.log"), "%s %s" % (launched, out + err))
@@ -286,9 +328,6 @@ rc, out, err = call(["status"])
 h.test_result("status with no repo shows all repos", rc == 0 and "FLOWS" in out and "Today" in out, out)
 h.test_result("bad usage exits 1", call(["bogus"])[0] == 1 and call([])[0] == 1 and call(["run"])[0] == 1)
 h.test_result("--help exits 0", call(["--help"])[0] == 0)
-h.test_result("fleet needs a subcommand", call(["fleet"])[0] == 1)
-rc, out, err = call(["fleet", "start", "1>x", "--repo-root", str(proj)])
-h.test_result("fleet start with a bad spec is one error line", rc == 1 and err.count("\n") == 1, err)
 
 # ---- tests-command ----------------------------------------------------------------------------
 tc = make_repo("testscmd")
@@ -581,7 +620,7 @@ _c12 = _repo716("f716-12")
 _fl12 = _start716("f716-12", 12, _c12, _blocked716("cannot edit tests/test_a.py"))
 (_c12 / "tests" / "test_a.py").write_text("a = 2\n")
 _calls12 = []
-_rc12, _err12 = _resume716(["resume", "f716-12", "12"], _c12, _calls12, _done716)
+_rc12, _err12 = _resume716(["resume", "f716-12", "12", "--commit"], _c12, _calls12, _done716)
 h.test_result("716-12 an uncommitted edit to a tracked file lets resume run the stage once",
               _rc12 == 0 and _calls12.count("implement") == 1, "rc=%s err=%r calls=%r" % (_rc12, _err12, _calls12))
 
@@ -758,7 +797,7 @@ h.test_result("716-24 a plain resume of an unchanged other_file stop with no nam
               "rc=%s err=%r calls=%r" % (_rc24b, _err24b, _calls24b))
 (_c24b / "src" / "app.py").write_text("x = 2\n")
 _calls24c = []
-_rc24c, _err24c = _resume716(["resume", "f716-24b", "125"], _c24b, _calls24c, _done716)
+_rc24c, _err24c = _resume716(["resume", "f716-24b", "125", "--commit"], _c24b, _calls24c, _done716)
 h.test_result("716-24 the same stop resumes once the worktree changed",
               _rc24c == 0 and "implement" in _calls24c, "rc=%s err=%r calls=%r" % (_rc24c, _err24c, _calls24c))
 
@@ -950,7 +989,7 @@ _c35 = _repo716("f716-35")
 _fl35 = _start716("f716-35", 37, _c35, _blocked716("cannot edit tests/test_a.py"))
 (_c35 / "tests" / "test_a.py").write_text("a = 2\n")
 _calls35 = []
-_rc35, _err35 = _resume716(["resume", "f716-35", "37"], _c35, _calls35, _done716)
+_rc35, _err35 = _resume716(["resume", "f716-35", "37", "--commit"], _c35, _calls35, _done716)
 h.test_result("716-35 D1: plain resume fires the stage after worktree changes",
               _rc35 == 0 and "implement" in _calls35 and NOTHING716 not in _err35,
               "rc=%s err=%r calls=%r" % (_rc35, _err35, _calls35))
@@ -991,5 +1030,99 @@ h.test_result("716-37 _end_release failure: leftover resume release is swept on 
               _rc36b == 0 and _leftover_swept, "rc=%s progress=%r resume_active=%s"
               % (_rc36b, _progress36b, _work716.resume_release_active(_fl36)))
 
+
+# ---- merge decisions: one lock (.run.lock) guards the approved head ---------------------------
+from scripts.flow3.types import FlowState, StageResult  # noqa: E402
+
+
+def gate_flow(repo):
+    f = FlowDir.create(repo, 1, "Gate", TMP / "gate-root")
+    f.set_flow_state(FlowState(stage="merge_gate", status="merge_gate"))
+    f.set_data("merge_expect", {"head": "0000000"})
+    return f
+
+
+def merge_call(argv, stages):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(argv, stages=stages, build_ctx=lambda f: f)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def untouched(f):
+    return f.data("merge_expect") == {"head": "0000000"} and f.flow_state().status == "merge_gate"
+
+
+seen = []
+
+
+def merge_stage(f):
+    """The merge stage: what head it was given, and what a second decision made meanwhile does to it."""
+    try:
+        engine.run_flow(f, Event("merge_decision", decision="merge", expect_head="bbbbbbb"), {}, lambda x: x)
+        second = "ran"
+    except engine.FlowBusy:
+        second = "busy"
+    rc2, out2, err2 = merge_call(["merge", "1", "--repo", f.get("repo"), "--merge", "--expect-head", "ccccccc"], {})
+    seen.append((second, rc2, "not at the merge gate" in err2, f.data("merge_expect")))
+    return StageResult(kind="done")
+
+
+launched = []
+real_launch = fleet.launch_detached
+fleet.launch_detached = lambda argv, log: launched.append(argv) or 12345
+try:
+    busy = gate_flow("o.busy")
+    with nonblocking_flock(busy.path / ".run.lock"):
+        for extra in (["--wait"], []):
+            rc, out, err = merge_call(["merge", "1", "--repo", "o.busy", "--merge", "--expect-head", "aaaaaaa"]
+                                      + extra, {"merge": merge_stage})
+            h.test_result("merge %s is refused while the run lock is held, and changes nothing" % (extra or "detached"),
+                          rc == 1 and "already running" in err and untouched(busy) and not launched and not seen,
+                          out + err)
+        try:
+            engine.run_flow(busy, Event("merge_decision", decision="merge", expect_head="aaaaaaa"), {}, lambda x: x)
+            refused = False
+        except engine.FlowBusy:
+            refused = True
+        h.test_result("the driver refuses a merge decision on a held lock before writing the head",
+                      refused and untouched(busy), str(busy.data("merge_expect")))
+
+    for label, status, stage in (("done", "done", "done"), ("stopped", "stopped", "merge_gate")):
+        late = gate_flow("o.late-" + label)
+        late.set_flow_state(FlowState(stage=stage, status=status))
+        try:
+            engine.run_flow(late, Event("merge_decision", decision="merge", expect_head="aaaaaaa"), {}, lambda x: x)
+            message = ""
+        except ValueError as exc:
+            message = str(exc)
+        h.test_result("the driver refuses a merge decision on a %s flow and leaves the head alone" % label,
+                      "not at the merge gate" in message and late.data("merge_expect") == {"head": "0000000"},
+                      message)
+
+    for bad in (["--merge", "--expect-head", "not-a-sha"], ["--stop", "no", "--expect-head", "aaaaaaa"]):
+        f = gate_flow("o.bad" + bad[0])
+        rc, out, err = merge_call(["merge", "1", "--repo", "o.bad" + bad[0]] + bad, {})
+        h.test_result("merge %s %s rejects --expect-head and changes nothing" % (bad[0], bad[-1]),
+                      rc == 1 and "--expect-head" in err and untouched(f) and not launched, out + err)
+
+    waited = gate_flow("o.waited")
+    rc, out, err = merge_call(["merge", "1", "--repo", "o.waited", "--merge", "--expect-head", "AAAAAAA", "--wait"],
+                              {"merge": merge_stage})
+    h.test_result("merge --wait hands the approved head to the merge stage, and a second decision cannot replace it",
+                  rc == 0 and seen == [("busy", 1, True, {"head": "aaaaaaa"})], str((rc, seen, out, err)))
+
+    for extra, expected in ((["--expect-head", "ddddddd"], {"head": "ddddddd"}), ([], {})):
+        repo = "o.detached%d" % len(extra)
+        f = gate_flow(repo)
+        del launched[:], seen[:]
+        rc, out, err = merge_call(["merge", "1", "--repo", repo, "--merge"] + extra, {"merge": merge_stage})
+        h.test_result("a detached merge %s leaves the head for the driver to write" % (extra or "without a head"),
+                      rc == 0 and len(launched) == 1 and untouched(f), str((rc, launched, out, err)))
+        rc, out, err = merge_call(launched[0], {"merge": merge_stage})
+        h.test_result("the detached driver gives the merge stage the head from its command line %s" % (expected,),
+                      rc == 0 and [x[3] for x in seen] == [expected], str((rc, seen, out, err)))
+finally:
+    fleet.launch_detached = real_launch
 
 h.summarize_and_exit()

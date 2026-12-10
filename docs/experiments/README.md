@@ -42,3 +42,4 @@ Public-repo rule: no private project names, issue numbers from private projects,
 | Date | Experiment | Verdict |
 |---|---|---|
 | 2026-12-06 | [P6 pre-warm round sizing](2026-12-06-p6-prewarm-round-sizing.md) | Not adopted |
+| 2026-12-07 | [P3 optimistic final check](2026-12-07-p3-optimistic-final-check.md) | Not adopted |

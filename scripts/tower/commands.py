@@ -46,6 +46,10 @@ MERGE_ACTIONS = ("merge", "send_back", "stop")
 STATUSES = ("pending", "running", "ok", "error", "dry_run", "expired", "rejected")
 DEFAULT_TTL_SECS = 600
 
+# Issue number bounds: 1 to 2^31-1 (2147483647)
+MIN_ISSUE = 1
+MAX_ISSUE = 2147483647
+
 # kind -> required payload keys
 KINDS: dict[str, tuple[str, ...]] = {
     "reply": ("issue", "text"),
@@ -53,25 +57,33 @@ KINDS: dict[str, tuple[str, ...]] = {
     "merge": ("issue", "action"),
     "resume": ("issue",),
     "release_resume": ("issue",),
+    "commit_resume": ("issue",),
+    "commit_release_resume": ("issue",),
     "add": ("issue", "title"),
     "set_priority": ("issue", "priority"),
     "pause": ("paused",),
     "retire_precedent": ("decision_key", "retired"),
     "requeue": ("issue",),
+    "close_epic": ("issue",),
     "check_move": ("key", "ticket", "enqueued", "to"),
     "check_limit": ("value",),
+    "make_rule": ("issue", "epic", "text"),
 }
 
+REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
 CHECK_MOVES = ("front", "up", "down")
 CHECK_LIMIT_MAX = 8
+RULE_TEXT_MAX = 2000
 
 _ID_RE = re.compile(r"^[0-9a-f]{1,32}$")
 _QUEUE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _TICKET_RE = re.compile(r"^\d{1,20}\.json$")
 _NAME_RE = re.compile(r"^(\d{1,20})-([0-9a-f]{1,32})\.json$")
+# ids and names are matched with fullmatch(): a `$` with match() also accepts a trailing newline.
 # flow3's reply splitter treats a line starting with `#<n>:` as the start of another ticket's answer.
 _FRAME_RE = re.compile(r"^#\d+:")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_RULE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # a rule may span lines
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _last_ts = [0]
 _ts_lock = threading.Lock()
@@ -123,25 +135,36 @@ def validate(kind: Any, payload: Any) -> None:
         if flow is not None and (not isinstance(flow, str) or not flow or "/" in flow):
             raise ValueError("merge: flow must be a flow directory name")
         head = payload.get("head")
-        if head is not None and (not isinstance(head, str) or not _HEAD_RE.match(head)):
+        if head is not None and (not isinstance(head, str) or not _HEAD_RE.fullmatch(head)):
             raise ValueError("merge: head must be a hex commit sha")
     if kind == "add":
         if not isinstance(payload["title"], str) or not payload["title"]:
             raise ValueError("add: title must be a non-empty string")
         if "priority" in payload and payload["priority"] not in PRIORITIES:
             raise ValueError("add: priority must be one of %s" % ", ".join(PRIORITIES))
-        deps = payload.get("depends_on", [])
-        if not isinstance(deps, list) or not all(_is_int(d) for d in deps):
-            raise ValueError("add: depends_on must be a list of integers")
+        # A pending payload written before #783 carries depends_on, read as requires.
+        for key in ("requires", "related", "depends_on"):
+            links = payload.get(key, [])
+            if not isinstance(links, list) or not all(_is_int(d) for d in links):
+                raise ValueError("add: %s must be a list of integers" % key)
+            if not all(MIN_ISSUE <= d <= MAX_ISSUE for d in links):
+                raise ValueError("add: %s must be issue numbers from %d to %d" % (key, MIN_ISSUE, MAX_ISSUE))
+        origins = payload.get("requires_source", {})
+        if not isinstance(origins, dict) or not all(
+                isinstance(k, str) and k.isdigit() and v in REQUIRE_SOURCES for k, v in origins.items()):
+            raise ValueError("add: requires_source must map issue numbers to %s" % ", ".join(REQUIRE_SOURCES))
+        if payload.get("kind") not in (None, "epic"):
+            raise ValueError("add: kind must be epic")
+        # A pending payload written before #637 may carry a free-text epic label; it is ignored.
         epic = payload.get("epic")
         if epic is not None and not isinstance(epic, str):
             raise ValueError("add: epic must be a string")
     if kind == "set_priority" and payload["priority"] not in PRIORITIES:
         raise ValueError("set_priority: priority must be one of %s" % ", ".join(PRIORITIES))
     if kind == "check_move":
-        if not isinstance(payload["key"], str) or not _QUEUE_KEY_RE.match(payload["key"]):
+        if not isinstance(payload["key"], str) or not _QUEUE_KEY_RE.fullmatch(payload["key"]):
             raise ValueError("check_move: key must be a queue key")
-        if not isinstance(payload["ticket"], str) or not _TICKET_RE.match(payload["ticket"]):
+        if not isinstance(payload["ticket"], str) or not _TICKET_RE.fullmatch(payload["ticket"]):
             raise ValueError("check_move: ticket must be a ticket file name like 0000000012.json")
         enq = payload["enqueued"]
         if isinstance(enq, bool) or not isinstance(enq, (int, float)):
@@ -152,6 +175,15 @@ def validate(kind: Any, payload: Any) -> None:
         value = payload["value"]
         if not _is_int(value) or not 0 <= value <= CHECK_LIMIT_MAX:
             raise ValueError("check_limit: value must be an integer from 0 to %d" % CHECK_LIMIT_MAX)
+    if kind == "make_rule":
+        if not _is_int(payload["epic"]):
+            raise ValueError("make_rule: epic must be an integer")
+        text = payload["text"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("make_rule: text must be a non-blank string")
+        if len(text) > RULE_TEXT_MAX or _RULE_CONTROL_RE.search(text):
+            raise ValueError("make_rule: text must be at most %d characters with no control characters"
+                             % RULE_TEXT_MAX)
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":
@@ -240,7 +272,7 @@ def _move(src: Path, dest_dir: Path, row: dict[str, Any]) -> None:
 
 
 def _id_from_name(name: str) -> str:
-    m = _NAME_RE.match(name)
+    m = _NAME_RE.fullmatch(name)
     return m.group(2) if m else ""
 
 
@@ -266,7 +298,7 @@ def claim_one(repo: str, now_ns: Optional[int] = None) -> Optional[dict[str, Any
         problem = ""
         if row is None:
             problem = "unreadable command file"
-        elif not isinstance(row.get("id"), str) or not _ID_RE.match(row["id"]) or row["id"] != _id_from_name(src.name):
+        elif not isinstance(row.get("id"), str) or not _ID_RE.fullmatch(row["id"]) or row["id"] != _id_from_name(src.name):
             problem = "command id does not match its file name"
         else:
             try:
@@ -296,7 +328,7 @@ def finish(repo: str, id: str, status: str, detail: Optional[str] = None, receip
 
     ValueError for a bad id, a status that is not a finished status, or an unknown command.
     """
-    if not _ID_RE.match(id):
+    if not _ID_RE.fullmatch(id):
         raise ValueError("invalid command id: %r" % (id,))
     if status not in ("ok", "error", "dry_run", "expired"):
         raise ValueError("invalid finished status: %r" % (status,))
@@ -393,7 +425,7 @@ def _named(repo: str, path: Path, where: str) -> dict[str, Any]:
 
 def status(repo: str, id: str) -> Optional[dict[str, Any]]:
     """The record for command ``id``, or None when it is unknown (or the id is malformed)."""
-    if not isinstance(id, str) or not _ID_RE.match(id):
+    if not isinstance(id, str) or not _ID_RE.fullmatch(id):
         return None
     suffix = "-%s.json" % id
     for where in (DONE, REJECTED, RUNNING, PENDING):
