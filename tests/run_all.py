@@ -49,12 +49,14 @@ import json
 import os
 import shutil
 import site
+import stat
 import subprocess
 import sys
-import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+
+import _tempdirs
 
 TESTS_DIR = Path(__file__).resolve().parent
 
@@ -74,6 +76,9 @@ SUITE_TIMEOUT_SECS = 900
 AMBIENT_DROP = ("CLAUDE_CODE_SESSION_ID",)
 
 SUITE_TMP_NAME = "t"
+
+# Suites that left temp entries in the current run; reset by run_suites, printed in the AGGREGATE SUMMARY.
+LEFTOVER_SUITES: list = []
 
 
 def suite_tmpdir(tmp_home):
@@ -127,26 +132,51 @@ def temp_leftovers(tmp_home):
     return sorted(p.name for p in root.iterdir())
 
 
-def _fix_perms_and_retry(func, path, _exc_info):
-    """rmtree onerror: make the parent and the path writable, then retry the failed call once."""
-    parent = os.path.dirname(path)
-    for target, mode in ((parent, 0o700), (path, 0o700)):
-        try:
-            os.chmod(target, mode)
-        except OSError:
-            pass
+def _chmod_dir(p):
+    """chmod p to 0700 when it is a real directory (never a symlink). Never raises."""
     try:
-        func(path)
+        if stat.S_ISDIR(os.lstat(p).st_mode):
+            os.chmod(p, 0o700)
     except OSError:
         pass
 
 
+def _reset_tree(root):
+    """Make root and every real directory under it 0700, top-down, without following symlinks."""
+    _chmod_dir(root)
+    try:
+        for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+            for d in dirnames:
+                _chmod_dir(os.path.join(dirpath, d))
+    except Exception:
+        pass
+
+
+def _fix_perms_and_retry(root):
+    """rmtree onerror factory: reset permissions of the failed path and, when it is inside the temp HOME,
+    of its parent. Never calls func again (fd-based rmtree passes os.open or os.scandir, which need
+    arguments), never chmods above root, and never chmods through a symlink."""
+    def _reset(func, path, _exc_info):
+        _chmod_dir(path)
+        if os.path.abspath(path) != root:
+            _chmod_dir(os.path.dirname(path))
+    return _reset
+
+
 def _remove_home(path):
-    """Remove path, retrying up to 3 times with permissions reset; True when it is gone."""
+    """Remove path, retrying up to 3 times with permissions reset; True when it is gone. Never raises."""
+    root = os.path.abspath(path)
     for attempt in range(3):
         try:
-            shutil.rmtree(path, onerror=_fix_perms_and_retry)
-        except OSError:
+            shutil.rmtree(path, onerror=_fix_perms_and_retry(root))
+        except Exception:
+            pass
+        if not os.path.lexists(path):
+            return True
+        _reset_tree(root)
+        try:
+            shutil.rmtree(path, onerror=_fix_perms_and_retry(root))
+        except Exception:
             pass
         if not os.path.lexists(path):
             return True
@@ -179,7 +209,7 @@ def checkout_line(root: Path) -> str:
 def _run_one(suite):
     """Run a single suite and return (suite, rc, stdout, leaked, elapsed, leftovers)."""
     start = time.monotonic()
-    tmp_home = tempfile.mkdtemp(prefix="run_all-")  # bare-mkdtemp-ok
+    tmp_home = _tempdirs.temp_dir(prefix="run_all-")  # carries -tdp<pid>, so a killed runner's HOME is swept (#920)
     output = b""
     try:
         try:
@@ -219,6 +249,7 @@ def _report(result, index, total, timings):
     print(stdout, end='')
     print(f"# {suite_name}: {elapsed:.1f}s (exit {rc})")
     if leftovers:
+        LEFTOVER_SUITES.append(suite_name)
         print(f"⚠ {suite_name} left temp entries (removed by the runner; use tests/_tempdirs.temp_dir): "
               f"{', '.join(leftovers)}")
 
@@ -289,6 +320,7 @@ def run_suites(suites, jobs=1, timings=None, known=None):
 
     Parallel suites are reported as each one finishes (streamed, in completion order). All reporting
     happens in this thread, so no lock is needed. SERIAL_ONLY suites run after the pool, one at a time."""
+    LEFTOVER_SUITES.clear()
     parallel = [s for s in suites if Path(s).name not in SERIAL_ONLY]
     if known is not None:
         parallel = longest_first(parallel, known)
@@ -375,6 +407,8 @@ def main():
     print(f"Suites failed: {len(failures)}")
     for name in failures:
         print(f"  ✗ {name}")
+    if LEFTOVER_SUITES:
+        print(f"⚠ Suites that left temp entries: {', '.join(sorted(LEFTOVER_SUITES))}")
     if not failures:
         print("✓ All suites PASSED")
     return 1 if failures else 0
