@@ -614,8 +614,8 @@ class Orchestrator:
                        now: datetime) -> dict[int, str]:
         """One batched issue-state lookup for the requirements of live tickets no done flow meets.
 
-        No call when there are none. A raised lookup is logged and gives {} (fail closed). The result,
-        or the error, is saved for the server when it differs from what is saved.
+        No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
+        do not demote). The result, or the error, is saved for the server when it differs from what is saved.
         """
         merged = {f.get("issue") for f in flows if f.get("status") == "done"}
         wanted: set[int] = set()
@@ -633,9 +633,18 @@ class Orchestrator:
                 got = self.issue_states(sorted(wanted))
                 states = {int(k): str(v) for k, v in (got or {}).items()
                           if int(k) in wanted and v in ("open", "closed")}
-            except Exception as exc:  # fail closed: the requirements stay unmet this tick
+            except Exception as exc:  # fail closed: reuse cached result briefly (back off, don't demote)
                 error = _one_line(exc)
-                log.warning("tower: %s: issue state lookup failed; requirements stay unmet: %s", self.repo, error)
+                log.warning("tower: %s: issue state lookup failed; reusing cached result: %s", self.repo, error)
+                # Reuse the previous successful result to avoid demoting ready epics
+                try:
+                    current = read_json(_issue_states_path(self.repo), {})
+                    if isinstance(current, dict) and "states" in current:
+                        cached = current.get("states") or {}
+                        states = {int(k): v for k, v in cached.items()
+                                  if int(k) in wanted and v in ("open", "closed")}
+                except (OSError, ValueError):
+                    pass  # no cached result; states stays empty (fail closed)
         doc = {"states": {str(k): v for k, v in sorted(states.items())}, "error": error}
         try:
             current = read_json(_issue_states_path(self.repo), {})
@@ -705,7 +714,9 @@ class Orchestrator:
         rows = tickets.load(self.repo)
         done += self._update_epics(rows, flows, states)  # not a launch, so a pause does not hold it
         paused = bool(self._control().get("paused", False))
-        unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue)
+        # Exclude epics from unseen: they're never launched like normal tickets, only moved to ready/done by _update_epics
+        unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower"
+                     and tk["issue"] not in by_issue and tk.get("kind") != "epic")
         healed = 0
         try:  # runs while paused too: it then sends nothing but still writes heals.json
             running = sum(1 for f in flows if f.get("status") == "running")

@@ -74,7 +74,10 @@ def _load(repo: str) -> dict[str, Any]:
         doc = read_json(_path(repo), {})
     except (OSError, ValueError):
         doc = {}
-    return doc if isinstance(doc, dict) else {}
+    if not isinstance(doc, dict):
+        log.warning("tower: %s: heals.json is corrupt, treating as empty", repo)
+        return {}
+    return doc
 
 
 def _int(value: Any) -> Optional[int]:
@@ -232,17 +235,32 @@ def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok:
         if fails >= MAX_FAILED:
             exhausted[str(issue)] = cls  # every try failed: the human takes it from here
             continue
+        # Cool off after failed resume before retrying
+        if fails > 0:
+            last_try = parse_iso(fail.get("last_try"))
+            if last_try is not None and (now - last_try).total_seconds() < COOLOFF_SECS[cls]:
+                # Failed resume still cooling off: will mark pending if still cooling
+                if not any(i == issue for i in pending):
+                    pending.append(issue)
+                    pending_stops[str(issue)] = stamp
+                continue
         if paused:
             continue
-        if not fails:  # a stop whose resume failed stays visible while it is retried
-            pending.append(issue)
-            pending_stops[str(issue)] = stamp
         path = _flow_path(repo, item)
         mtime = _mtime(path / "stop.json") if path is not None else None
-        if path is None or mtime is None or now.timestamp() - mtime < COOLOFF_SECS[cls] or sent >= room:
+        # Mark pending only if cooling off (will be sent after cooloff) or if we're about to send it
+        in_cooloff = path is not None and mtime is not None and now.timestamp() - mtime < COOLOFF_SECS[cls]
+        if in_cooloff and not fails:
+            pending.append(issue)
+            pending_stops[str(issue)] = stamp
+        if path is None or mtime is None or in_cooloff or sent >= room:
             continue
         if not _still_stopped(path, cls, str(item.get("since") or "")):
             continue  # changed since the snapshot; the next tick judges it afresh
+        # Will try to send: mark pending now if not already marked
+        if not fails and issue not in pending:
+            pending.append(issue)
+            pending_stops[str(issue)] = stamp
         try:
             res = gateway.resume(repo, issue, priority=prio(issue))
         except Exception as exc:
@@ -257,7 +275,8 @@ def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok:
                 pending_stops.pop(str(issue), None)
             sent += 1
         elif not (isinstance(res, dict) and res.get("dry_run")):
-            kept_failed[str(issue)] = {"stamp": stamp, "count": fails + 1}  # shown now; retried next tick
+            # Failed resume: record and cool off (don't retry next tick immediately)
+            kept_failed[str(issue)] = {"stamp": stamp, "count": fails + 1, "last_try": _iso(now)}
             if issue in pending:
                 pending.remove(issue)
                 pending_stops.pop(str(issue), None)
@@ -285,6 +304,7 @@ def _heal_answered(repo: str, doc: dict[str, Any], waiting: list[dict[str, Any]]
                    gateway: Any, prio: Callable[[int], str], now: datetime, paused: bool, room: int) -> int:
     sent = 0
     answered = doc.setdefault("answered", {})
+    failed: dict[str, dict[str, Any]] = doc.setdefault("failed", {})
     stalled: list[int] = []
     for item in waiting:
         issue = item.get("issue")
@@ -310,16 +330,45 @@ def _heal_answered(repo: str, doc: dict[str, Any], waiting: list[dict[str, Any]]
             continue
         if paused or sent >= room or _driver_running(path):
             continue
+        res: Any = None
         try:
             res = gateway.drive_answered(repo, issue, priority=prio(issue))
         except Exception as exc:  # tried again next tick
             log.warning("tower: %s: sending #%d on failed: %s", repo, issue, exc_line(exc))
+            # Record failed attempt
+            fail_key = "answered_%s_%s" % (issue, key)
+            fail_entry = failed.get(fail_key) or {}
+            fails = int(fail_entry.get("count") or 0)
+            if fails < MAX_FAILED:
+                failed[fail_key] = {"stamp": _iso(now), "count": fails + 1}
             continue
         if _sent(res):
             answered.setdefault(str(issue), {})[key] = {"count": count + 1, "last": _iso(now)}
             doc.setdefault("inflight", {})[str(issue)] = _iso(now)
+            # Clear failure tracking on success
+            fail_key = "answered_%s_%s" % (issue, key)
+            failed.pop(fail_key, None)
+            # Save after each send to isolate per-item errors
+            try:
+                atomic_write_json(_path(repo), doc)
+            except Exception as exc:
+                log.warning("tower: %s: could not persist heals after sending #%d on: %s", repo, issue, exc_line(exc))
             sent += 1
+        elif not (isinstance(res, dict) and res.get("dry_run")):
+            # Record failed send (not dry run and not sent)
+            exit_code = res.get("exit") if isinstance(res, dict) else "unknown"
+            stderr = res.get("stderr") if isinstance(res, dict) else ""
+            msg = "exit %s" % exit_code
+            if stderr:
+                msg += ": " + " ".join(str(stderr).split()[:20])  # limit stderr output
+            log.warning("tower: %s: sending #%d on failed: %s", repo, issue, msg)
+            fail_key = "answered_%s_%s" % (issue, key)
+            fail_entry = failed.get(fail_key) or {}
+            fails = int(fail_entry.get("count") or 0)
+            if fails < MAX_FAILED:
+                failed[fail_key] = {"stamp": _iso(now), "count": fails + 1}
     doc["stalled"] = stalled
+    doc["failed"] = failed
     return sent
 
 
@@ -331,12 +380,16 @@ def _sweep_epics(repo: str, doc: dict[str, Any], gateway: Any, now: datetime) ->
             if group is None:
                 continue
             ledger = epic_rulings.epic_dir_path(repo, str(group["id"])) / "rulings.jsonl"
-            if not ledger.is_file() or not epic_matcher.unchecked(group):
+            if not ledger.is_file():
                 continue
             version = epic_rulings.ledger_version(epic_rulings.read_rulings(repo, str(group["id"])))
             last = sweeps.get(str(epic)) or {}
             age = _secs_since(last.get("last"), now)
+            # Check throttle first; only do read-only probe after throttle passes
             if last.get("version") == version and age is not None and 0 <= age < SWEEP_EVERY_SECS:
+                continue
+            # Read-only probe after throttle to avoid taking run lock unnecessarily every tick
+            if not epic_matcher.unchecked(group):
                 continue
             res = gateway.epic_sweep(repo, epic)
             if _sent(res):
