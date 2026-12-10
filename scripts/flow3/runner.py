@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import IO, Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
-from scripts.flow3 import config, schemas
+from scripts.flow3 import agents, config, schemas
 from scripts.flow3.paths import flow_home
 from scripts.flow3.types import CallResult, CallSpec
 
@@ -398,7 +398,8 @@ def _kill_group(proc: "subprocess.Popen[str]") -> None:
         pass
 
 
-def _launch(argv: List[str], spec: CallSpec, timeout: int) -> Dict[str, Any]:
+def _launch(argv: List[str], spec: CallSpec, timeout: int,
+            agents_dir: Optional[Path] = None) -> Dict[str, Any]:
     env = dict(os.environ)
     env["FLOW3_ROLE"] = spec.role
     env["FLOW3_LABEL"] = spec.label
@@ -410,13 +411,19 @@ def _launch(argv: List[str], spec: CallSpec, timeout: int) -> Dict[str, Any]:
     except OSError as exc:
         return {"stdout": "", "stderr": "could not launch %s: %s" % (argv[0], exc), "code": 127,
                 "timed_out": False, "wall_ms": 0}
+    if agents_dir is not None:
+        agents.record(agents_dir, proc.pid, spec.role, spec.label)
     timed_out = False
     try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_group(proc)
-        out, err = proc.communicate()
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_group(proc)
+            out, err = proc.communicate()
+    finally:
+        if agents_dir is not None:
+            agents.forget(agents_dir, proc.pid)
     return {"stdout": out or "", "stderr": err or "", "code": proc.returncode,
             "timed_out": timed_out, "wall_ms": int((time.time() - started) * 1000)}
 
@@ -446,9 +453,11 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
     wait = limit_wait_remaining()
     if wait > 0:
         _sleep(wait)
+    flow_path = getattr(flow, "path", None) if flow is not None else None
+    agents_dir = Path(flow_path) / "agents" if flow_path is not None else None
     slot = _take_slot()
     try:
-        launched = _launch(argv, spec, timeout)
+        launched = _launch(argv, spec, timeout, agents_dir)
     finally:
         _release_slot(slot)
 
