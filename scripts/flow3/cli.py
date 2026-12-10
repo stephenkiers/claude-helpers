@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions, tickets, watch
+from scripts.flow3 import agents as agents_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
 from scripts.flow3.gitops import GitError
@@ -580,6 +581,22 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
     return _drive(flow, Event("resume") if args.detach else Event("start"), args.detach, stages, build_ctx)
 
 
+def _stop_dead_agents_for_detach(flow: FlowDir) -> Tuple[Optional[str], bool]:
+    """Stop the agents a dead driver left, as engine._run_flow does before a --commit, so that a --detach caller
+    sees the refusal in the foreground and not only in driver.log. Returns (refusal or None, any agent stopped).
+    The run-time check in engine._run_flow stays authoritative."""
+    stopped, failures = agents_mod.stop_all(flow.path / "agents")
+    for rec in stopped:
+        line = ("Stopped agent %s (pid %s) left running by the previous driver before committing."
+                % (rec.role, rec.pid))
+        record.journal(flow, line)
+        print(line, file=sys.stderr)
+    if failures:
+        return ("resume refused: could not stop an agent still running from the previous driver: %s. "
+                "Stop it by hand (or delete the record as above), then resume." % "; ".join(failures)), bool(stopped)
+    return None, bool(stopped)
+
+
 def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     if len(args.target) == 2:
         repo, raw = args.target
@@ -616,8 +633,12 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
         # caller sees the refusal and the protected files, not only driver.log.
         status = flow.flow_state().status
         commit_refusal = engine.merge_command_refusal(flow)
-        if commit_refusal is None and (status == "running" or flow.data(engine.DEAD_DRIVER_MARKER)):
-            commit_refusal = engine.protected_commit_refusal(flow, orphans=status == "running")
+        stopped = False
+        if commit_refusal is None and args.detach:
+            # The detached child would stop these agents and then refuse; a refusal there reaches only driver.log.
+            commit_refusal, stopped = _stop_dead_agents_for_detach(flow)
+        if commit_refusal is None and (status == "running" or stopped or flow.data(engine.DEAD_DRIVER_MARKER)):
+            commit_refusal = engine.protected_commit_refusal(flow, orphans=status == "running" or stopped)
         if commit_refusal is not None:
             print(commit_refusal, file=sys.stderr)
             try:

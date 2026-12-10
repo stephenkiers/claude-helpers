@@ -1088,6 +1088,30 @@ h.test_result("dd-e a pre-pin record that does not match is reported as could no
               not dd_e_stopped and any("could not verify" in f for f in dd_e_failures) and dd_e_kept and dd_e_alive,
               repr((dd_e_stopped, dd_e_failures)))
 
+# F: --commit --detach on a dead running flow whose agent cannot be stopped or verified: refused in the foreground,
+# the refusal names the agent, and no detached child is launched.
+dd_f = dd_repo("dd-f")
+dd_f_flow = dd_flow("dd-f", 45, dd_f, "running")
+dd_f_launched = []
+dd_f_real_launch = detach.launch_detached
+detach.launch_detached = lambda argv, log: dd_f_launched.append(argv) or 12345
+dd_f_proc = subprocess.Popen(["sleep", "300"], start_new_session=True)
+try:
+    dd_f_rec = dd_f_flow.path / "agents" / ("%d.json" % dd_f_proc.pid)
+    dd_f_rec.parent.mkdir(parents=True, exist_ok=True)
+    dd_f_rec.write_text(json.dumps({"pid": dd_f_proc.pid, "pgid": dd_f_proc.pid, "role": "implement",
+                                    "label": "sleep 300", "started": "Mon Jan  1 00:00:00 2001"}))
+    dd_f_rc, dd_f_err = dd_call(["resume", "dd-f", "45", "--commit", "--detach"], [])
+    dd_f_kept = dd_f_rec.exists() and dd_f_proc.poll() is None
+finally:
+    detach.launch_detached = dd_f_real_launch
+    if dd_f_proc.poll() is None:
+        dd_f_proc.kill()
+        dd_f_proc.wait()
+h.test_result("dd-f --commit --detach with an agent that cannot be verified exits 1 in the foreground and launches nothing",
+              dd_f_rc == 1 and "could not stop an agent" in dd_f_err and dd_f_kept and not dd_f_launched,
+              "rc=%s err=%r launched=%r" % (dd_f_rc, dd_f_err, dd_f_launched))
+
 # 32. N1: role matching - release with implementer role, test that fixer does NOT include it
 _c32 = _repo716("f716-32")
 _fl32 = _start716("f716-32", 34, _c32, _blocked716("cannot edit tests/test_a.py"))
