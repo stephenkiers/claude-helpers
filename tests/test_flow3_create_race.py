@@ -4,7 +4,6 @@
 import fcntl
 import os
 import sys
-import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -13,7 +12,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # Resolved: atomic_write_text writes to the real path, and macOS reaches the temp dir through a symlink.
-_TMP = str(Path(tempfile.mkdtemp(prefix="flow3-race-test-")).resolve())
+from _tempdirs import temp_dir  # noqa: E402
+_TMP = str(Path(temp_dir(prefix="flow3-race-test-")).resolve())
 os.environ["FLOW3_HOME"] = _TMP
 
 from _test_harness import Harness  # noqa: E402

@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import REPO_ROOT, Harness
+from _tempdirs import temp_dir
 
 HELPER = REPO_ROOT / "scripts" / "precedent-log.py"
 DIGEST = REPO_ROOT / "scripts" / "precedent-digest.py"
@@ -51,8 +52,8 @@ class Fixture:
     """A temp HOME and temp log root for testing."""
 
     def __init__(self):
-        self.home = Path(tempfile.mkdtemp(prefix="precedent-log-test-")).resolve()
-        self.log_root = Path(tempfile.mkdtemp(prefix="precedent-log-root-")).resolve()
+        self.home = Path(temp_dir(prefix="precedent-log-test-")).resolve()
+        self.log_root = Path(temp_dir(prefix="precedent-log-root-")).resolve()
         assert_temp_home(self.home)
         assert_temp_home(self.log_root)
 

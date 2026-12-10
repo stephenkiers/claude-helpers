@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 from _test_harness import REPO_ROOT, Harness
+from _tempdirs import temp_dir  # noqa: E402
 
 DOC = (REPO_ROOT / "commands" / "merge-and-cleanup.md").read_text()
 BLOCKS = re.findall(r"```bash\n(.*?)```", DOC, re.DOTALL)
@@ -233,7 +234,7 @@ def final_rm_checks(t):
         state_dir = Path(f"/tmp/merge-and-cleanup.acme-alpha.pr-{PR_NUM}")
         state_dir.mkdir(mode=0o700, exist_ok=True)
         (state_dir / "pr_num").write_text(f"{PR_NUM}\n")
-        gone = tempfile.mkdtemp()
+        gone = temp_dir()
         script = 'cd "$1" && rmdir "$1" || exit 99\n' + block.replace(PLACEHOLDER, str(state_dir))
         r = subprocess.run(["bash", "-c", script, "bash", gone], env=clean_env(),
                            capture_output=True, text=True, timeout=60)

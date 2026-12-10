@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, str(Path(__file__).parent))
 
 from _test_harness import Harness, REPO_ROOT  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 sys.path.insert(0, str(REPO_ROOT))
 from scripts.flow3 import runner  # noqa: E402
@@ -59,7 +59,7 @@ def spec(cwd: Path, **kw: Any) -> CallSpec:
 
 def main() -> None:
     h = Harness("Flow v3 runner")
-    tmp = Path(tempfile.mkdtemp(prefix="flow3-runner-"))
+    tmp = Path(temp_dir(prefix="flow3-runner-"))
     home = tmp / "home"
     work = tmp / "work"
     work.mkdir()
