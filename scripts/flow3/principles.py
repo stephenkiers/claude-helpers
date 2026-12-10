@@ -257,6 +257,9 @@ def mark_overruled(repo: str, flow_name: str, question_id: str, new_answer: str,
         if row.get("flow") == flow_name and row.get("id") == question_id and not row.get("overruled"):
             original = row
     base: Dict[str, Any] = dict(original) if original else {"flow": flow_name, "id": question_id}
+    if "answered_in_group" in base:
+        # The overrule is a single answer, not the grouped one it replaces.
+        base["answered_in_group"] = False
     label = _option_label(base, new_answer)
     base.update({
         "ts": _now(), "answer": new_answer, "answer_text": label or new_answer,

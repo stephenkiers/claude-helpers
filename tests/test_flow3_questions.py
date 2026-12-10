@@ -1266,6 +1266,9 @@ finally:
     panel_decided.overruled_ids = _real_overruled
 h.test_result("Test 31: an unreadable decision log means the agreement is shown, not applied",
               "q31" not in auto31 and any(c.get("id") == "q31" for c in human31), "%r / %r" % (auto31, human31))
+journal31 = (ctx31.flow.path / "journal.md").read_text()
+h.test_result("Test 31: at plan under apply the journal says the agreements were shown, not applied",
+              "agreements were shown, not applied" in journal31, journal31)
 
 # Test 32: the hold-out is deterministic and close to 1 in HOLD_OUT_EVERY
 consensus.held_out = _REAL_HELD_OUT
