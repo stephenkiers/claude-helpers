@@ -228,6 +228,30 @@ h.test_result("normalize: duplicate keeps needs_you first; unknown and refuted i
 norm2 = review._normalize({}, fs[2:3])
 h.test_result("normalize: not triaged reason", norm2["deferred"] == [{"finding_id": "c", "reason": "not triaged"}])
 
+# ---- #938: a long diff names every file it leaves out ------------------------------------------
+
+
+def _fdiff(path: str, size: int) -> str:
+    return "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n+%s\n" % (path, path, path, path, "x" * size)
+
+
+big = _fdiff("src/a.py", 20000) + _fdiff("src/huge.py", 50000) + _fdiff("src/c.py", 20000) + _fdiff("src/d.py", 30000)
+text938, note938 = review._cap_diff(big)
+h.test_result("#938: a long diff keeps whole files that fit and names each file it leaves out",
+              len(text938) <= review.DIFF_CAP and "+++ b/src/a.py" in text938 and "+++ b/src/c.py" in text938
+              and "src/huge.py" not in text938 and "- src/huge.py" in note938 and "- src/d.py" in note938
+              and "- src/a.py" not in note938, note938)
+h.test_result("#938: a short diff is shown whole with no note", review._cap_diff(_fdiff("a.py", 10)) == (_fdiff("a.py", 10), ""))
+one = _fdiff("src/one.py", review.DIFF_CAP + 10)
+t1, n1 = review._cap_diff(one)
+h.test_result("#938: a single file too long to fit shows its start and is named",
+              len(t1) == review.DIFF_CAP and "- src/one.py" in n1, n1)
+sec938 = review._sections({"round": 0, "from": "a" * 40, "to": "b" * 40, "findings": [], "triage": {}, "measurements": [], "answers": {},
+                           "size": {"lines": 900, "small": False, "not_inline": ["src/huge.py", "src/d.py"]}},
+                          3, [], True)
+h.test_result("#938: the review record says which files were not shown inline",
+              "not in it" in sec938[0][1] and "src/huge.py, src/d.py" in sec938[0][1], sec938[0][1])
+
 # ---- a full round, no questions ---------------------------------------------------------------
 
 box = Box()
@@ -357,7 +381,7 @@ h.test_result("round 1 reviews rounds[0].to..HEAD only",
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
 c1 = box.commit("src/a.py", "a = 2\n")
-stub = {"findings": [], "triage": {}, "measurements": [], "gut_check": "", "answers": {}}
+stub = {"findings": [], "triage": {}, "measurements": [], "answers": {}, "gut_check": ""}
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
                                         dict(stub, round=1, **{"from": c0, "to": c1})]})
 box.commit("src/a.py", "a = 3\n" + BIG)

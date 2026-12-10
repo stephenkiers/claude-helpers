@@ -24,7 +24,7 @@ os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, questions, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, mergegate, questions, runner  # noqa: E402
 from scripts.flow3.types import CheckRun  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
@@ -250,6 +250,21 @@ h.test_result("the later unit's prompt carries what the earlier unit left",
               and "Left for you by earlier units" not in ls[0]["prompt"])
 h.test_result("the handoff is kept in the stage record",
               b.flow.data("implement").get("handoffs") == [{"from": "u1", "text": "src/b.py: pass the new argument to f()"}])
+h.test_result("#923: a handoff a later unit owns is not owed by hand", b.flow.data("implement").get("owed_edits") == [])
+
+# #923: a change no later unit owns is owed by hand and listed at the merge gate, never silently dropped
+b = mkbox("i-elsewhere-orphan", mkplan())
+b.script([w("unit-u1", "src/a.py"),
+          w("unit-u2", "src/b.py", output={"status": "done", "summary": "b done",
+                                           "elsewhere": ["src/cli/registry.py: register the new command"]})])
+res = implement.run(b.ctx)
+owed = b.flow.data("implement").get("owed_edits")
+step = "".join(p.read_text() for p in b.flow.path.rglob("*implement*.md"))
+h.test_result("#923: a handoff no later unit owns is owed by hand, journaled, and in the step record",
+              res.kind == "done" and owed == ["unit u2 needs a change no later unit owns: src/cli/registry.py: "
+                                              "register the new command"]
+              and "No later unit owns the file" in (b.flow.path / "journal.md").read_text() and "src/cli/registry.py" in step,
+              "%s %s" % (owed, step[-400:]))
 
 # -- partial unit escalation --------------------------------------------------------------------
 b = mkbox("i-partial", mkplan(two=False))
@@ -481,6 +496,29 @@ h.test_result("a keeps_or_tightens edit is applied with no question, before any 
               and labels(b) == ["test-edits", "edit-judge", "unit-u1"], str(labels(b)))
 h.test_result("it is recorded as applied", b.flow.data("implement")["test_edits"][0]["applied"] is True)
 
+# #937: one entry naming several files, with a note and a short name, is split into real paths.
+b = mkbox("e-combined", mkplan(two=False, edits=[{"file": "tests/test_a.py, test_old.py (test mod)", "why": "rename"}]),
+          files={"tests/unit/test_old.py": OLD})
+b.script([w("test-edits", "tests/unit/test_old.py", NEWTIGHT),
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/unit/test_old.py", "verdict": "keeps_or_tightens",
+                                                       "reason": "adds one"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+h.test_result("#937: a combined existing-test entry is split; the short name resolves and the edit is applied",
+              res.kind == "done" and b.read("tests/unit/test_old.py") == NEWTIGHT
+              and labels(b) == ["test-edits", "edit-judge", "unit-u1"], "%s %s" % (res.kind, labels(b)))
+h.test_result("#937: the spec test named in the same entry is still left out of the edit",
+              b.read("tests/test_a.py") == "def test_one():\n    assert True\n")
+split = implement.split_edit_entries(b.clone, [{"file": "tests/test_a.py, `tests/*.py`, test_old.py (test mods)",
+                                                "why": "w"}, {"file": "tests/plain.py", "why": "x"}, "junk"])
+h.test_result("#937: split keeps globs, resolves short names, keeps a clean entry as written",
+              [e["file"] for e in split] == ["tests/test_a.py", "tests/*.py", "tests/unit/test_old.py", "tests/plain.py"]
+              and all(e["why"] for e in split), str(split))
+stop = expect_stop(lambda: implement.split_edit_entries(b.clone, [{"file": "tests/test_a.py, nothere.py", "why": "w"}]),
+                   "implement")
+h.test_result("#937: a combined entry naming no real file is a stop naming the entry",
+              stop is not None and "nothere.py" in stop.reason, str(stop))
+
 LOST = "Nothing checks that 2 == 2 any more."
 weak = [{"file": "tests/test_old.py", "verdict": "weakens", "reason": "dropped an assertion", "no_longer_proven": LOST}]
 b = edit_box("e-weak", NEWWEAK, weak)
@@ -510,11 +548,53 @@ h.test_result("declining keeps the original test and the flow carries on",
               res.kind == "done" and b.read("tests/test_old.py") == OLD
               and b.flow.data("implement")["test_edits"][0]["applied"] is False)
 
+# #812: after "keep", a later unit that makes the refused edit is blocked; the kept test ends unchanged.
+plan = mkplan(two=False, edits=EDITS)
+plan["units"][0]["files"] = ["src/a.py", "tests/test_old.py"]  # in scope, so only the keep guards it
+b = mkbox("e-keep-guard", plan, files={"tests/test_old.py": OLD})
+both = {"tests/test_old.py": NEWWEAK, "src/a.py": "x = 1\n"}
+b.script([w("test-edits", "tests/test_old.py", NEWWEAK), {"role": "edit_judge", "output": {"edits": weak}},
+          {"role": "implementer", "label": "unit-u1", "write_files": both, "output": DONE},
+          {"role": "implementer", "label": "unit-u1", "write_files": both, "output": DONE}])
+implement.run(b.ctx)
+questions.apply_reply(b.ctx, "%s: keep" % card_of(b)["id"])
+stop = expect_stop(lambda: implement.run(b.ctx), "protected")
+h.test_result("#812: a unit that edits a test the human kept is reverted and stopped, and the test is unchanged",
+              stop is not None and "tests/test_old.py" in stop.reason and b.read("tests/test_old.py") == OLD,
+              "%s %s %r" % (labels(b), stop, b.read("tests/test_old.py")))
+h.test_result("#812: the kept file is recorded as kept",
+              b.flow.data("implement")["test_edits"][0].get("kept") is True, str(b.flow.data("implement")["test_edits"]))
+
 b = edit_box("e-unclassified", NEWTIGHT, [])
 res = implement.run(b.ctx)
 card = card_of(b) if res.kind == "needs_human" else {}
 h.test_result("an edit the judge did not classify counts as weakens: reverted and asked",
               res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and card.get("kind") == "risk", str(res))
+
+# #928: a check fixer that edits a test which existed before the flow goes to the edit judge.
+def fixer_box(name: str, verdict: Dict[str, Any]) -> Box:
+    plan = mkplan(two=False)
+    plan["units"][0]["files"] = ["src/a.py", "tests/test_old.py"]
+    bx = mkbox(name, plan, files={"tests/test_old.py": OLD})
+    bx.flow.set_data("spec_tests", {"files": [], "commit": None, "skipped": "none"})
+    bx.results("fail", "fail", "pass")
+    bx.script([w("unit-u1", "src/a.py"), w("fix-r1", "tests/test_old.py", NEWWEAK, role="fixer"),
+               {"role": "edit_judge", "output": {"edits": [verdict]}}])
+    return bx
+
+
+b = fixer_box("e-fixer-weak", weak[0])
+stop = expect_stop(lambda: implement.run(b.ctx), "protected")
+h.test_result("#928: a check fixer's weakening edit to an existing test is reverted and the flow stops",
+              stop is not None and "tests/test_old.py" in stop.reason and LOST in stop.reason
+              and b.read("tests/test_old.py") == OLD and "fixer-edit-judge-r1" in labels(b),
+              "%s %s %r" % (labels(b), stop, b.read("tests/test_old.py")))
+b = fixer_box("e-fixer-tight", {"file": "tests/test_old.py", "verdict": "keeps_or_tightens", "reason": "renames"})
+res = implement.run(b.ctx)
+h.test_result("#928: a check fixer's edit the judge passes is kept and recorded for the merge gate",
+              res.kind == "done" and b.read("tests/test_old.py") == NEWWEAK
+              and [e["file"] for e in b.flow.data("fixer_test_edits").get("edits") or []] == ["tests/test_old.py"],
+              "%s %s" % (labels(b), b.flow.data("fixer_test_edits")))
 
 # A stop during the edit call salvages the partial edit to an existing test and leaves it committed. On
 # re-entry the judge must still see that edit (from the base saved before the call), not just the later delta.
@@ -762,6 +842,21 @@ stop = expect_stop(lambda: implement.run(b.ctx), "implement")
 h.test_result("a unit that needs a command run stops naming it, quoting the worker, with one launch",
               stop is not None and "npm run codegen" in stop.reason
               and "The types are generated by a command." in stop.reason and labels(b) == ["unit-u1"], str(stop))
+
+# #778: a unit blocked only because it cannot run the check is finished; the driver runs the check.
+b = mkbox("i-blocked-check", mkplan())
+b.script([w("unit-u1", "src/a.py", output=blocked("shell", "just check", "I cannot run the full check.")),
+          w("unit-u2", "src/b.py")])
+res = implement.run(b.ctx)
+h.test_result("#778: a unit blocked only on running the check continues; its edit is kept and the next unit runs",
+              res.kind == "done" and labels(b) == ["unit-u1", "unit-u2"] and b.read("src/a.py") == "x = 1\n"
+              and "u1" in b.flow.data("implement")["done_units"], "%s %s" % (res.kind, labels(b)))
+b = mkbox("i-blocked-check-last", mkplan(two=False))
+b.results("pass")
+b.script([w("unit-u1", "src/a.py", output=blocked("shell", "run the project check", "No shell."))])
+res = implement.run(b.ctx)
+h.test_result("#778: when it is the last unit the driver's own check decides",
+              res.kind == "done" and b.runs() >= 1, "%s runs=%d" % (res.kind, b.runs()))
 
 b = mkbox("i-blocked-nobody", mkplan(two=False))
 b.script([w("unit-u1", "src/a.py", output=blocked("other_file", "src/zzz.py", "The bug is elsewhere."))])
@@ -1170,6 +1265,47 @@ for tag, what, prot in (("cfg-protected", "cannot edit tests/test_a.py", ["docs/
     stop = expect_stop(lambda: implement.run(b.ctx), "implement")
     h.test_result("a %s block stays a plain stop: no card is opened" % tag,
                   stop is not None and questions.open_batch(b.flow) is None, str(stop))
+
+# -- #923: a worker blocked on an existing source file outside its list gets it for one attempt, listed at the gate
+def blocked_unit_box(name: str, what: str, extra: Optional[Dict[str, str]] = None,
+                     then: Optional[Dict[str, Any]] = None) -> Box:
+    bx = mkbox(name, mkplan(two=False), files=dict({"src/zzz.py": "z = 0\n"}, **(extra or {})))
+    bx.script([w("unit-u1", "src/a.py", output=blocked("other_file", what, "f() is defined there."))]
+              + ([then] if then else []))
+    return bx
+
+
+b = blocked_unit_box("i-923-auto", "src/zzz.py",
+                     then={"role": "implementer", "label": "unit-u1",
+                           "write_files": {"src/a.py": "x = 1\n", "src/zzz.py": "z = 1\n"}, "output": DONE})
+res = implement.run(b.ctx)
+h.test_result("#923: a unit blocked on an existing source file outside its list gets it without a card, and its edit lands",
+              res.kind == "done" and questions.open_batch(b.flow) is None and b.read("src/zzz.py") == "z = 1\n"
+              and labels(b) == ["unit-u1", "unit-u1"], "%s %s %r" % (res.kind, labels(b), b.read("src/zzz.py")))
+h.test_result("#923: the release ends with the attempt", work.released_paths(b.flow) == []
+              and not work.resume_release_active(b.flow))
+gate = mergegate.screen(b.ctx)
+h.test_result("#923: the merge gate lists the file added without asking, with the worker's reason",
+              "Files added to a worker's list without asking you" in gate and "src/zzz.py" in gate
+              and "f() is defined there." in gate, gate[-600:])
+
+b = blocked_unit_box("i-923-twice", "src/zzz.py",
+                     then=w("unit-u1", "src/a.py", output=blocked("other_file", "src/zzz.py", "still need it.")))
+stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+h.test_result("#923: a second block in the widened attempt is a stop, and the release ends",
+              stop is not None and questions.open_batch(b.flow) is None and work.released_paths(b.flow) == []
+              and not work.resume_release_active(b.flow), str(stop))
+
+# a protected path, a test that is not a spec test, or a new file is never added: a plain stop, no card
+for tag, what, extra in (("protected", "docs/x.md", {"docs/x.md": "d\n"}),
+                         ("test-file", "tests/test_b.py", {"tests/test_b.py": "def test_b():\n    pass\n"}),
+                         ("with-new-file", "src/zzz.py and src/new.py", None)):
+    b = blocked_unit_box("i-923-no-" + tag, what, extra)
+    stop = expect_stop(lambda: implement.run(b.ctx), "implement")
+    h.test_result("#923: a block naming %s stays a plain stop: nothing added, no card" % tag,
+                  stop is not None and questions.open_batch(b.flow) is None
+                  and not b.flow.data("implement").get("widened"), str(stop))
+
 
 # -- a human's commit made while the flow is stopped is never judged or reverted (edit_base scope) ----
 def hand_commit(bx: Box, rel: str, text: str, msg: str) -> None:

@@ -318,4 +318,21 @@ d, names = gitops.own_change(ocf, "origin/main", ocf_first)
 h.test_result("own_change: when the in-memory merge conflicts, only the ticket's own files are shown",
               merged.returncode != 0 and names == ["t.txt"] and "main other" not in d, repr((merged.returncode, names)))
 
+# #915 (8): a non-ASCII file name read from `diff --name-only` matches the raw name `changed_files` (-z) reports
+# and a plan writes, instead of coming back C-quoted ("caf\303\251.py").
+from scripts.flow3 import heal  # noqa: E402
+
+repo, _ = make_repo("quoted-names")
+since = gitops.head_sha(repo)
+(repo / "café.py").write_text("x = 1\n")
+h.test_result("#915: changed_files reports the raw non-ASCII name", gitops.changed_files(repo) == ["café.py"],
+              str(gitops.changed_files(repo)))
+sh(["git", "add", "-A"], repo)
+sh(["git", "commit", "-q", "-m", "add"], repo)
+h.test_result("#915: diff_names reports the raw non-ASCII name, not a quoted one",
+              gitops.diff_names(repo, since) == ["café.py"], str(gitops.diff_names(repo, since)))
+present, missing, _concrete = heal.allowed_status(repo, ["café.py"], since)
+h.test_result("#915: a unit that wrote its non-ASCII file counts it as present",
+              present == ["café.py"] and missing == [], str((present, missing)))
+
 h.summarize_and_exit()

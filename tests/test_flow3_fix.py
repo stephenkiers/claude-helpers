@@ -365,6 +365,21 @@ b.flow.set_data("sendback", {"notes": "do them all", "handled": False})
 h.test_result("last round with a send-back: every doing_it finding is a candidate",
               [i["id"] for i in fix.candidates(b.ctx)[1]] == ["r0-1", "r0-2"], str(fix.candidates(b.ctx)))
 
+# #767: a finding filed against one file whose fix lies in another file its text names may edit that file too.
+named = finding("r0-1", "src/a.py")
+named["detail"] = "The numbering in src/a.py comes from README.md; docs/spec.md and .claude/flow.yaml repeat it."
+b = Box("text-named", [named])
+h.test_result("#767: a repo file named in the finding's text joins the fixer's files; protected ones do not",
+              fix.candidates(b.ctx)[1][0]["files"] == ["src/a.py", "README.md"], str(fix.candidates(b.ctx)))
+b.script([w("unit-a1-1", "README.md", "renumbered\n"), verdicts(("r0-1", True))])
+try:
+    res = fix.run(b.ctx)
+    got = (res.kind, b.rounds()[0]["fixed"], b.clone.joinpath("README.md").read_text())
+except FlowStop as stop:
+    got = ("stop", stop.cls, stop.reason)
+h.test_result("#767: the fixer's edit to that file is kept and the finding is fixed",
+              got == ("done", ["r0-1"], "renumbered\n"), str(got))
+
 mixed = finding("r0-1", "src/a.py")
 b = Box("prot-mixed", [mixed])
 b.flow.set("protected", ["tests/spec_test.py"])

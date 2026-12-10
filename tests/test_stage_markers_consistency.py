@@ -144,6 +144,22 @@ def test_no_bare_stage_id_markers():
     return True, ""
 
 
+def test_resume_paths_close_plan_sizing():
+    """Both resume branches skip init, so each must close plan-sizing itself (#922 r4-23)."""
+    content = (REPO_ROOT / "commands" / "implement-with-haiku.md").read_text()
+    start = content.find('if [[ -z "$PENDING_UNITS" ]]; then')
+    end = content.find("elif [[ $CHECK_EXIT -eq 3 ]]", start)
+    if start < 0 or end < 0:
+        return False, "resume-detection block not found"
+    block = content[start:end]
+    nothing, _, pending = block.partition("\n  else\n")
+    close = "stage-end --stage plan-sizing --outcome success"
+    if not pending:
+        return False, "no else branch for pending units"
+    missing = [name for name, part in (("nothing pending", nothing), ("pending units", pending)) if close not in part]
+    return (not missing), "plan-sizing left open on: " + ", ".join(missing)
+
+
 if __name__ == "__main__":
     h = Harness("STAGE MARKERS CONSISTENCY TEST SUITE")
 
@@ -161,6 +177,9 @@ if __name__ == "__main__":
 
     passed, msg = test_no_bare_stage_id_markers()
     test_result("stage-end markers use explicit --stage-id (not name resolution alone)", passed, msg)
+
+    passed, msg = test_resume_paths_close_plan_sizing()
+    test_result("both resume branches close plan-sizing (init does not run there)", passed, msg)
 
     print()
 
