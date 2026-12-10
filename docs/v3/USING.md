@@ -111,8 +111,10 @@ have with the flag off, and the journal says so. In review, Code Rot Cody and th
 stance. On a plan, a question where the stances differ, or none favours the recommendation, goes to the rebuttal round as before; with `questions.consensus: show`,
 a card with panel agreement shows "Panel agrees N/N[, K gave no stance]" but the question still goes to the human.
 A `needs_human` reason an expert gives is shown on the card and written to the journal. It costs one call per seated expert plus Carl per batch, and the rebuttal round gets larger
-because a split now calls every expert that gave a stance. Turns and cost are in the plan report's "Stance pass"
-section and the journal. Set it with `init --set questions.panel_stances=true`.
+because a split now calls every expert that gave a stance. In review, each seat that holds a live view on any split question gets one
+`review_rebuttal` call per review round, covering all of that seat's split questions: each expert holds, moves, or withdraws after reading the others.
+That adds at most one call per seat per review round, on top of the stance calls. Plan turns and cost are in the plan report's "Stance pass"
+section; review turns and cost are in the review report's "Round N: stance pass" and "Round N: rebuttal" sections; both are also journaled. Set it with `init --set questions.panel_stances=true`.
 
 `questions.consensus` takes `show` (the default) or `apply` (plan only). At `show`, when every live stance view
 favours one option, Contrarian Carl is included, and no view marks it as needing human review, the card carries a
