@@ -25,18 +25,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import REPO_ROOT, Harness
 from _inproc import run_python
+from _tempdirs import temp_dir
 
 SCRIPT = REPO_ROOT / "scripts" / "run-metrics.py"
 
 # Shared by every run_script call that does not pass its own --state-dir, so no test writes session
 # state under the default <HOME>/.claude/telemetry/state (#280). Shared, not per-call, so state
 # still carries across calls within this suite as it did with the default directory.
-_DEFAULT_STATE_DIR = tempfile.mkdtemp(prefix="run-metrics-test-state-")
+_DEFAULT_STATE_DIR = temp_dir(prefix="run-metrics-test-state-")
 atexit.register(shutil.rmtree, _DEFAULT_STATE_DIR, ignore_errors=True)
 
 # Same idea for the event log: a standalone run of this suite must never append to the real
 # <HOME>/.claude/telemetry/events.jsonl. Callers that pass their own --log are unaffected.
-_DEFAULT_LOG_DIR = tempfile.mkdtemp(prefix="run-metrics-test-log-")
+_DEFAULT_LOG_DIR = temp_dir(prefix="run-metrics-test-log-")
 atexit.register(shutil.rmtree, _DEFAULT_LOG_DIR, ignore_errors=True)
 
 

@@ -4,16 +4,16 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 h = Harness("cleanup flow3 shell")
-TMP = Path(tempfile.mkdtemp(prefix="cleanup-flow3-shell-")).resolve()
+TMP = Path(temp_dir(prefix="cleanup-flow3-shell-")).resolve()
 DOC = (ROOT / "commands" / "cleanup.md").read_text(encoding="utf-8")
 BLOCKS = re.findall(r"^```bash\n(.*?)^```", DOC, re.M | re.S)
 

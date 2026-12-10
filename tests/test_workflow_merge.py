@@ -22,13 +22,14 @@ from workflow.merge import QueueDetection, QueueGuardDecision
 from workflow.merge import _resolve_pr_from_worktree
 from workflow.merge import _run_merge_gate_checks
 from _test_harness import Harness
+from _tempdirs import temp_dir  # noqa: E402
 
 
 if __name__ == "__main__":
     # apply_merge now writes its lock file under ~/.claude/state/merge-locks/ (moved
     # out of the target worktree — see workflow.merge.merge_lock_path). Redirect HOME
     # for this whole run so the suite never touches the real developer machine's home.
-    fake_home = tempfile.mkdtemp()
+    fake_home = temp_dir()
     os.environ["HOME"] = fake_home
 
     # These suites predate the merge-queue guard and use non-git fake worktrees, which the
@@ -386,7 +387,7 @@ if __name__ == "__main__":
         print("[Section 11b] merge gate resolves the full check and reuses or forces per base-ancestor precondition")
 
         def _gate_repo(prefix: str, cache_text=None, yaml_text=None, justfile_text=None) -> Path:
-            root = Path(tempfile.mkdtemp(prefix=prefix))
+            root = Path(temp_dir(prefix=prefix))
             (root / ".claude").mkdir()
             if cache_text is not None:
                 (root / ".claude" / "repo-cache.json").write_text(cache_text)
@@ -494,7 +495,7 @@ if __name__ == "__main__":
             shutil.rmtree(wt, ignore_errors=True)
 
         # 11a-4: a KeyboardInterrupt during the gate propagates and leaves no merge lock behind.
-        wt_int = Path(tempfile.mkdtemp(prefix="gate-interrupt-"))
+        wt_int = Path(temp_dir(prefix="gate-interrupt-"))
         try:
             plan_int = MergePlan(pr_number=53, head_ref="feature", target_worktree=str(wt_int), blocking_failures=[])
             interrupted = False

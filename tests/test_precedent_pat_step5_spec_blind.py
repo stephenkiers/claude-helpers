@@ -36,11 +36,11 @@ Run with: python3 tests/test_precedent_pat_step5_spec_blind.py
 import json
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import REPO_ROOT, Harness
+from _tempdirs import temp_dir
 
 SCRIPT = REPO_ROOT / "scripts" / "precedent-render.py"
 
@@ -66,7 +66,7 @@ class TempFiles:
         self.files = {}
 
     def __enter__(self):
-        self.tmpdir = tempfile.mkdtemp(prefix="precedent-step5-test-")
+        self.tmpdir = temp_dir(prefix="precedent-step5-test-")
         return self
 
     def __exit__(self, *args):

@@ -181,7 +181,13 @@ sizes both to the change:
   the verifier still checks every finding, so nothing a scout saw is dropped. The review record says what was
   skipped and why.
 - A follow-up review round on a small diff (the fixes from the round before) runs Security Sage and North
-  Star Nick, then Contrarian Carl, with no new scout sweep.
+  Star Nick, then Contrarian Carl, with no new scout sweep. Nick is briefed by three North Star scouts, one per
+  lens (`adrs`, `docs`, `in-flight`). Before the plan, a scout that could not be used is shown as
+  `NORTH STAR BLIND: <lens> scout could not be used (<reason>)` and listed under Worth a look. "Blind" is not
+  "empty": a scout that ran and found nothing says so. Review reuses the scouts unless the merge-base or the
+  stored plan has changed; if they have, Nick is shown what changed. A lens that still cannot be read after two
+  attempts appears in the merge gate section "North Star lenses Nick could not read". The open issues and pull
+  requests list is dated, and refreshed when it is over an hour old.
 - When the plan synthesis asks questions, it also returns the plan it would write if every question got its
   recommended option. If you choose the recommended option on every card, with no words of your own and no
   new direction, that draft is the plan and the synthesis is not called a second time. Any other answer goes

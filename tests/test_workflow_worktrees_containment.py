@@ -14,7 +14,6 @@ Run with: python3 tests/test_workflow_worktrees_containment.py
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import workflow.worktrees as worktrees_module
 import workflow.git as git_module
 from _test_harness import Harness
+from _tempdirs import temp_dir  # noqa: E402
 
 
 def _porcelain(*entries):
@@ -44,7 +44,7 @@ if __name__ == "__main__":
     test_result = h.test_result
 
     original_home = os.environ.get("HOME")
-    tmp_root = Path(tempfile.mkdtemp())
+    tmp_root = Path(temp_dir())
     try:
         # Fake HOME with a real ~/.claude tree the containment check must protect.
         home = tmp_root / "home"

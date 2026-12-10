@@ -671,6 +671,7 @@ If this session restarts: read this file first, then continue from the first uni
     Precedent Pat is not wired in (cards still show earlier decisions from the decision log); the review
     stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
     pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
+    *Amended by 72: the three Haiku scouts are restored, which closes the "not restored yet" line about Nick's scouts above.*
 
 66. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
     The second half of decision 65. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
@@ -766,6 +767,25 @@ If this session restarts: read this file first, then continue from the first uni
     experts appear in the card's expert list. The card needs a non-empty outcome, `why_this`, `relied_on`, and `would_change_if`, and
     `dissent` and `open_point` when `hold`/`moved` views favour two or more options. The journal and report
     ("Round N: rebuttal") record the counts, moves and withdrawals.
+
+72. **North Star scouts are back in the plan and the review, with a reuse key and fail-open handling (2026-12-09, #782; closes the scouts line of decision 65).**
+    - Three Haiku scouts (`north_star_scout`, one per lens: `adrs`, `docs`, `in-flight`) run before Nick in the plan,
+      and again in the review when needed. Each returns the sources it read, related entries with quotes, and what it
+      could not read. The driver verifies each quote against its source and drops any that do not match.
+    - Blind is not empty. A lens whose scout could not be used is blind, with its reason. A scout that ran and found
+      nothing is empty. Blind lenses go under Worth a look in the plan.
+    - Reuse key. Review reuses the scouts while the merge-base (`git merge-base origin/<base> HEAD`) and the plan
+      fingerprint are unchanged. The fingerprint is of the stored final plan (`flow data('plan')['plan']`, never the
+      synthesis), so answered plan-interface addenda count as a change. A rerun saves the new base sha and plan hash
+      before the scouts are called, and shows Nick what changed per lens. This is a reuse rule, not a freshness guarantee
+      against main: before review the merge-base moves mainly through `heal.sync_base` after a red check.
+    - The open issues and pull requests list is timestamped (`Open issues and pull requests as of <made_at> UTC`) and
+      refreshed when it is more than an hour old.
+    - Fail open. A scout failure does not stop the plan or the review; its lens is blind and the flow goes on. A
+      resumable stop is re-raised, so the stage can be resumed rather than silently swallowed. In review a blind lens is
+      retried, and after two failed attempts (`NORTH_STAR_REVIEW_ATTEMPTS`) it is raised at the merge gate under
+      "North Star lenses Nick could not read".
+    - Review gets the scouts' quotes only, without the `touches` commentary.
 
 ## Spend (notional USD, real model calls)
 

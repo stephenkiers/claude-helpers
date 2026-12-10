@@ -10,7 +10,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -21,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 from scripts.workflow import merge_line  # noqa: E402
 
@@ -34,7 +34,7 @@ _dirs: List[Path] = []
 
 
 def new_state_dir(with_tickets: bool = True) -> Path:
-    sd = Path(tempfile.mkdtemp(prefix="mlpos-")).resolve()
+    sd = Path(temp_dir(prefix="mlpos-")).resolve()
     _dirs.append(sd)
     if with_tickets:
         (sd / "tickets").mkdir()

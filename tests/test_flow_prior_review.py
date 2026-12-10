@@ -7,12 +7,12 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _test_harness import Harness, REPO_ROOT  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 MODULE_PATH = REPO_ROOT / "scripts" / "flow_prior_review.py"
 REVIEW_DOC = REPO_ROOT / "docs" / "v3" / "e2e" / "cmd-1-add-char-count" / "steps" / "05-review.md"
@@ -38,7 +38,7 @@ def git(cwd, *args):
 
 def make_repo(extra_commits=2):
     """Tmp git repo on BRANCH. Returns (realpath, commit C, [commits after C])."""
-    d = Path(tempfile.mkdtemp(prefix="fpr-repo-")).resolve()
+    d = Path(temp_dir(prefix="fpr-repo-")).resolve()
     git(d, "init", "-q")
     git(d, "checkout", "-q", "-b", BRANCH)
     git(d, "commit", "-q", "--allow-empty", "-m", "base")
@@ -51,7 +51,7 @@ def make_repo(extra_commits=2):
 
 
 def tmpdir():
-    return Path(tempfile.mkdtemp(prefix="fpr-")).resolve()
+    return Path(temp_dir(prefix="fpr-")).resolve()
 
 
 def write(path, text):

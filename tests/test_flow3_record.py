@@ -3,11 +3,11 @@
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-_TMP = tempfile.mkdtemp(prefix="flow3-test-")
+from _tempdirs import temp_dir  # noqa: E402
+_TMP = temp_dir(prefix="flow3-test-")
 os.environ["FLOW3_HOME"] = _TMP
 
 from _test_harness import Harness  # noqa: E402
@@ -141,7 +141,6 @@ for source in ANSWER_SOURCES:
 
 # -- #716: structured stop record, backward compatible (spec-blind round 2) ---------------------------
 import json as _json716  # noqa: E402
-import tempfile as _tempfile716  # noqa: E402
 from pathlib import Path as _Path716  # noqa: E402
 from scripts.flow3 import state as _state716  # noqa: E402
 from scripts.flow3.state import FlowDir as _FlowDir716  # noqa: E402
@@ -153,7 +152,7 @@ h.test_result("716-1 an old stop.json loads with the new fields defaulted",
               _legacy_stop716.reason == "lint failed" and _legacy_stop716.blocked is None
               and _legacy_stop716.worktree == "" and _legacy_stop716.head == "" and _legacy_stop716.tree == ""
               and tuple(_legacy_stop716.released) == (), repr(_legacy_stop716))
-_flow716a = _FlowDir716.create("proj716a", 1, "Legacy stop", _Path716(_tempfile716.mkdtemp()))
+_flow716a = _FlowDir716.create("proj716a", 1, "Legacy stop", _Path716(temp_dir()))
 (_flow716a.path / "stop.json").write_text(_json716.dumps(_LEGACY716))
 _screen716a = record.stop_screen(_flow716a)
 h.test_result("716-1 an old stop prints no Blocked, Files or Worktree line",
@@ -167,13 +166,13 @@ h.test_result("716-2 make_stop with no new keywords has the defaults",
               and _plain716.tree == "" and tuple(_plain716.released) == (), repr(_plain716))
 _rt716 = make_stop("human", "held", "implement", "rc716", blocked=_BLOCKED716,
                    worktree="/w/t", head="abc123", tree="def456")
-_flow716b = _FlowDir716.create("proj716b", 2, "Round trip", _Path716(_tempfile716.mkdtemp()))
+_flow716b = _FlowDir716.create("proj716b", 2, "Round trip", _Path716(temp_dir()))
 record.write_stop(_flow716b, _rt716)
 _back716 = _state716._stop_from_dict(_json716.loads((_flow716b.path / "stop.json").read_text()))
 h.test_result("716-2 a stop with blocked round-trips through write_stop and _stop_from_dict unchanged",
               _back716 == _rt716, repr(_back716))
 
-_flow716c = _FlowDir716.create("proj716c", 3, "Two files", _Path716(_tempfile716.mkdtemp()))
+_flow716c = _FlowDir716.create("proj716c", 3, "Two files", _Path716(temp_dir()))
 record.write_stop(_flow716c, make_stop(
     "human", "needs a test decision", "implement", "python3 -m scripts.flow3 resume proj716c 3",
     blocked={"needs": "other_file", "what": "cannot edit tests/test_a.py or tests/test_b.py",
@@ -188,7 +187,7 @@ h.test_result("716-3 other_file stop screen lists the files and a --release resu
 # -- #770: refusal notes replace each other; an unfinished git state offers no resume ------------------
 import subprocess as _sp770  # noqa: E402
 
-_flow770a = FlowDir.create("proj770a", 1, "Refusals", Path(tempfile.mkdtemp()))
+_flow770a = FlowDir.create("proj770a", 1, "Refusals", Path(temp_dir()))
 record.write_stop(_flow770a, make_stop("check", "lint is red", "fix", "rc770", tried=["fixer"]))
 record.note_stop_tried(_flow770a, "resume refused: first")
 record.note_stop_tried(_flow770a, "resume refused: second")
@@ -202,7 +201,7 @@ def _git770(cwd: Path, *args: str) -> None:
                 "-c", "core.hooksPath=/dev/null", *args], cwd=str(cwd), check=True, capture_output=True)
 
 
-_wt770 = Path(tempfile.mkdtemp())
+_wt770 = Path(temp_dir())
 _git770(_wt770, "init", "-q")
 _git770(_wt770, "checkout", "-q", "-b", "work")
 _git770(_wt770, "commit", "-q", "--allow-empty", "-m", "one")

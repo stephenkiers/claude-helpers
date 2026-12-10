@@ -12,7 +12,6 @@ import multiprocessing
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -20,7 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="check-queue-grants-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="check-queue-grants-")).resolve()
 os.environ["CLAUDE_CHECK_QUEUE_DIR"] = str(TMP / "queue")
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "config")

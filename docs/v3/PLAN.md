@@ -382,6 +382,7 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 | spec-blind test author | sonnet |
 | implementer, fixer | haiku, escalating to sonnet |
 | review scouts | haiku |
+| North Star scouts (`north_star_scout`, three per run, plan and review) | haiku |
 | full reviewers, Contrarian Carl's review pass, verifier | sonnet |
 | Code Rot Cody, Consistency Checker (marked haiku in the index) | haiku |
 | triage | opus |
@@ -410,8 +411,13 @@ commit rather than from the base; `git show` of the driver commit is the place t
    seating, with the reason for each seat and whether the selector or the driver chose it, is saved
    and shown to the human. Each expert runs isolated, in parallel, read-only, and returns structured
    advice, risks, questions, and what it found beyond the ticket. Nick is also given a snapshot of the
-   repository's open issues and pull requests (`scripts/in-flight-snapshot.py`, github provider only);
-   when the snapshot cannot be made he is told he is blind.
+   repository's open issues and pull requests (github provider only; timestamped, and refreshed when more
+   than an hour old). Before Nick is called, three Haiku North Star scouts run, one per lens (`adrs`, `docs`,
+   `in-flight`). Each returns the sources it read, related entries with quotes, and what it could not read; the
+   driver checks every quote against its source. A scout that could not be used is **blind**. That is not the
+   same as **empty**, which is a scout that ran and found nothing. Each blind lens is listed under Worth a look
+   (`North Star Nick's <lens> scout was blind (<reason>)`), and Nick judges the plan without that source. The
+   stored final plan is stamped with a fingerprint, which the review stage uses for its reuse rule (7.5, step 2).
 2a. Contrarian Carl runs after the others (`plan_carl`, on opus) with all of their advice in front of
    him, and challenges it. His advice goes to the synthesis with the rest, and he takes part in the
    rebuttal round like any other seat.
@@ -538,6 +544,15 @@ relies on the judge's own `edit_weakens` self-report.
    lines or fewer, seats are limited to the always-on lenses plus the three lenses with the most scout
    candidates; the candidates of the unseated lenses become findings, so the verifier still sees them
    (decision 53).
+   **North Star scouts.** Nick's three scouts are reused unless the merge-base has moved or the stored plan has
+   changed, including plan-interface addenda from answered cards. The reuse key is the merge-base sha and the
+   plan fingerprint saved with the plan. A rerun saves the new key before the scouts are called, and shows Nick
+   what changed (the new and gone entries per lens, with the reason). Review gets the scouts' quotes only, without
+   the `touches` commentary. The open-work list is timestamped and refreshed when it is over an hour old. A blind
+   lens is retried; after two failed attempts it is raised at the merge gate under "North Star lenses Nick could
+   not read". This is a reuse rule, not a freshness guarantee against main. Before review the merge-base changes
+   mainly after a red check, when `heal.sync_base` merges the base in. A main that moved without that does not
+   force a rerun, so the scouts may judge the change against an older main.
 2a. **Contrarian Carl, after the others.** One call (`review_carl`) reads the diff and every finding
    the others returned. He adds what they walked past and names the findings he thinks are wrong,
    with his reason. A disputed finding carries that reason to the verifier, the Triage Chief and the

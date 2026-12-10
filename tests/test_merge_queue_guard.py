@@ -34,11 +34,12 @@ from workflow.merge import (
 )
 from workflow.merge_queue import resolve_config_path, LayoutMismatchError
 from _test_harness import Harness
+from _tempdirs import temp_dir
 
 
 if __name__ == "__main__":
     # Redirect HOME so merge locks go to a temp dir
-    fake_home = tempfile.mkdtemp()
+    fake_home = temp_dir()
     os.environ["HOME"] = fake_home
 
     # Clear queue config env var to avoid interference
