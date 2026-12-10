@@ -534,6 +534,11 @@ near_tail = _mk_check_log("near-tail", b"start\n", line_1k, 300, MISSING)
 h.test_result("classify_check: a missing module in the tail of a large log is an environment failure",
               heal.classify_check(_red_run_on(near_tail), None).cls == "environment")
 
+# #939: a passing test whose name quotes a dependency error is not a missing dependency.
+passing_name = _mk_check_log("passing-name", b"start\n", "\u2713 Cannot find module pattern gives INCONCLUSIVE\n".encode(), 3, b"AGGREGATE SUMMARY\nSuites failed: 1\n  \xe2\x9c\x97 test_real.py\n")
+h.test_result("classify_check: a passing test named after a dependency error is a work failure (#939)",
+              heal.classify_check(_red_run_on(passing_name), None).cls == "check-work")
+
 # a check log over the 16 MB cap: only its last 16 MB is read, and invalid UTF-8 does not raise
 invalid_filler = b"\xff\xfe" * (512 * 1024)  # 1 MB of undecodable bytes per copy
 huge_head = _mk_check_log("huge-head", MISSING, invalid_filler, 18, b"FAIL tests/x.py::t1 - assert\n")
@@ -750,8 +755,8 @@ h.test_result("blocked: with no detail it is a human need quoting the summary",
 # =============================================================================================
 
 
-def behind_box(name: str, own: Dict[str, str], upstream: Dict[str, str]) -> Box:
-    b = Box(name, files={"shared.txt": "base\n"})
+def behind_box(name: str, own: Dict[str, str], upstream: Dict[str, str], install: bool = False) -> Box:
+    b = Box(name, files={"shared.txt": "base\n"}, install=install)
     sh(["git", "checkout", "-q", "-b", "flow/x"], b.clone)
     for rel, text in own.items():
         (b.clone / rel).write_text(text)
@@ -785,6 +790,15 @@ run = heal.check(s1c.ctx, "fast")
 h.test_result("base-stale: a red check on a branch behind the base merges the base before any fixer",
               run.ok and (s1c.clone / "theirs.txt").exists() and s1c.runs() == 2
               and len(s1c.launches()) == 0 and len(s1c.heals("base-stale")) == 1)
+
+# #939: the base merge brings in a new dependency; the red after it is healed by the install, not a fixer.
+s1d = behind_box("sb1d", {"mine.txt": "m\n"}, {"theirs.txt": "t\n"}, install=True)
+s1d.script([])
+s1d.results("fail", "dep", "pass")
+run = heal.check(s1d.ctx, "fast", fixer=lambda r, n: (_ for _ in ()).throw(AssertionError("fixer called")))
+h.test_result("base-stale: a missing dependency after the base merge runs the install, with no fixer (#939)",
+              run.ok and s1d.installs() == 1 and s1d.runs() == 3 and len(s1d.launches()) == 0,
+              "%s installs=%d runs=%d" % (run.ok, s1d.installs(), s1d.runs()))
 
 s2 = behind_box("sb2", {"shared.txt": "mine\n"}, {"shared.txt": "theirs\n"})
 s2.script([{"role": "conflict_resolver", "write_files": {"shared.txt": "mine and theirs\n"}, "output": DONE}])

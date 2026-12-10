@@ -34,6 +34,9 @@ _MISSING_DEP = re.compile(
     r"ModuleNotFoundError|No module named|command not found|Cannot find module|ERR_MODULE_NOT_FOUND"
     r"|node_modules[^\n]*(?:not found|missing|no such)|(?:missing|no such)[^\n]*node_modules",
     re.IGNORECASE)
+# A passing test's own line: its name may quote a dependency error ("✓ Cannot find module pattern ..."),
+# which is not one (#939).
+_PASSED_LINE = re.compile(r"^\s*(?:✓|✔|PASS(?:ED)?\b|ok\b)")
 # Name-extracting patterns for failed-test lines. checks.FAILED_TEST detects the same runners' failure
 # lines without extracting names. A new runner format must be added to both.
 _FAILED_TEST_LINES = (
@@ -204,7 +207,8 @@ def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure:
         return Failure("environment", "the check timed out", evidence=first.output_path,
                        detail={"kind": "timeout"})
     output = _read_output(first)
-    if first.exit_code == 127 or _MISSING_DEP.search(_read_tail(first)):
+    tail = "\n".join(ln for ln in _read_tail(first).splitlines() if not _PASSED_LINE.match(ln))
+    if first.exit_code == 127 or _MISSING_DEP.search(tail):
         return Failure("environment", "the check could not find a dependency or tool",
                        evidence=first.output_path, detail={"kind": "missing-dependency"})
     if rerun is not None and rerun.ok:
@@ -1359,7 +1363,10 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
                 return _passed(ctx, rerun)
-            current = rerun
+            # The merge can bring in new dependencies, so the red after it gets the environment heal (#939).
+            current, installed = _heal_environment(ctx, rerun, mode, command, tried, priority)
+            if current.ok:
+                return _passed(ctx, current)
             _record_red(ctx, current)
         else:
             tried.append("used the failing result already recorded for this tree")
@@ -1383,6 +1390,11 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                 return _passed(ctx, rerun)
             current = rerun
             tried.append("re-ran the check once; it failed again")
+            if synced and not installed:
+                # The merge can bring in new dependencies, so the red after it gets the environment heal (#939).
+                current, installed = _heal_environment(ctx, rerun, mode, command, tried, priority)
+                if current.ok:
+                    return _passed(ctx, current)
         _record_red(ctx, current)
 
     if fixer is not None:
