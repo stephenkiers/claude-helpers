@@ -391,6 +391,17 @@ refused and lists the files; `resume <repo> <issue> --commit` commits them and r
 resume**). A dirty tree found before a stage or a writing call, for example after a card is answered, stops
 the flow with the same question. Nothing that was dirty beforehand is reverted.
 
+`--commit` works on a stopped, merge_gate or running flow. Its rules:
+
+- At the merge or merge_gate stage it commits, re-ships the commit and asks the merge gate again.
+- On a running flow it first stops the agents left behind by a dead driver. Each agent is recorded under
+  `<flow dir>/agents/` (one `<pid>.json` per live agent process) while it runs, and a record is removed when the
+  agent exits. Each agent stopped this way is written to the journal. If an agent cannot be stopped, the resume is refused.
+- It is refused during an unfinished git operation (a merge, cherry-pick, revert or rebase in progress, or unmerged
+  files). If git cannot say whether one is in progress, it is refused too.
+- It is refused when the PR is already merged, and on a done or parked (waiting for a human) flow. Refusals
+  print `resume refused: ...` to stderr and exit 1.
+
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
 and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
