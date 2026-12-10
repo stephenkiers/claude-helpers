@@ -144,7 +144,7 @@ and the panel's agreements are shown, not applied. Trust-widening keys take effe
 `budget.hard_usd`. An in-repo `.claude/flow.yaml` (on a branch you check out, or one a ticket merged) is
 reset to the safe value for each of them: trust goes to `low`, `epic_answers` `apply` becomes `suggest`
 (`off` stays), `confirm_plan` is forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
-the budgets are capped at the defaults. `doctor` and `run` print a `WARN` naming each key
+the budgets are capped at the defaults. `doctor`, `run` and `resume` print a `WARN` naming each key
 that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, then delete every key you do not want to grant: everything in the outside file takes effect, including the ignored keys listed here and the command keys. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection (with or without `--force`), so copying keeps your edits and `init` does not. Agents can never
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
 written; that gap is open (#729).

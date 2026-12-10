@@ -608,6 +608,9 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     # print it only to driver.log, so print it here, for the caller, before launching.
     if notice is not None and args.detach:
         print(notice, file=sys.stderr)
+    # The config is read again on resume, so say which in-repo keys are ignored, as `run` does (#922 r4-18).
+    if flow.get("repo_root"):
+        _warn_ignored_config(Path(str(flow.get("repo_root"))))
     return _drive(flow, event, args.detach, stages, build_ctx)
 
 
