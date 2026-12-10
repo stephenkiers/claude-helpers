@@ -191,6 +191,23 @@ def uncommitted(worktree: str) -> List[str]:
         return []
 
 
+def uncommitted_strict(worktree: str) -> List[str]:
+    """The uncommitted paths in a worktree; empty when there is no worktree. Unlike uncommitted, a failing
+    `git status` raises gitops.GitError, so a caller that must not act on an unknown state fails closed."""
+    if not worktree or not Path(worktree).is_dir():
+        return []
+    return gitops.changed_files(Path(worktree))
+
+
+def git_in_progress_strict(flow: FlowDir) -> str:
+    """The in-progress phrase for the flow's worktree ('' when clean). With no worktree recorded it says so
+    rather than reporting clean; a git failure comes back as a 'git could not say' phrase."""
+    wt = str(flow.get("worktree") or "")
+    if not wt:
+        return "no worktree is recorded for this flow, so git cannot say whether an operation is in progress"
+    return gitops.in_progress(Path(wt), str(flow.get("branch") or ""), strict=True)
+
+
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
     """The subset of `files` that is protected: the flow's spec tests and the repo's flow.yaml
     `protected_paths`. Never raises: when flow.yaml cannot be read, only the spec tests are matched."""
