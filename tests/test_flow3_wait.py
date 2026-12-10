@@ -23,7 +23,7 @@ os.environ["FLOW3_FAKE_PLAN"] = str(PLAN)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import cli, fleet, repoconfig, watch  # noqa: E402
+from scripts.flow3 import cli, detach, repoconfig, watch  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState, make_stop  # noqa: E402
 from tests import flow3_fake_stages  # noqa: E402
@@ -124,10 +124,10 @@ plan({"2": {"plan": {"mode": "stop"}}, "3": {"plan": {"mode": "needs_human"}},
 for n in (2, 3, 4, 5):
     call(["run", str(n), "--repo-root", str(proj)])
 launched = []
-real_launch = fleet.launch_detached
-fleet.launch_detached = lambda args, log: launched.append(list(args)) or 4300
+real_launch = detach.launch_detached
+detach.launch_detached = lambda args, log: launched.append(list(args)) or 4300
 call(["answer", "4", "--repo", REPO], "q-4-plan: go\n")  # every card answered, nobody driving
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 stopped, waiting, answered, gate = (FlowDir.find(REPO, n) for n in (2, 3, 4, 5))
 
 # ---- T3: stopped, nobody running ---------------------------------------------------------------------
@@ -224,10 +224,10 @@ h.test_result("wait --json prints verdict, issue, status, stage and text",
               and doc.get("status") == "stopped" and doc.get("stage") == "plan" and doc.get("text"), out + err)
 
 launched.clear()
-fleet.launch_detached = lambda args, log: launched.append(list(args)) or 4301
+detach.launch_detached = lambda args, log: launched.append(list(args)) or 4301
 plan({})
 rc, out, err = call(["run", "7", "--repo-root", str(proj), "--detach"])
-fleet.launch_detached = real_launch
+detach.launch_detached = real_launch
 h.test_result("run --detach says it is in the background and points at wait",
               rc == 0 and launched and "running in the background" in out and "wait 7" in out, out + err)
 
