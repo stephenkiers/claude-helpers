@@ -693,6 +693,50 @@ def main():
     finally:
         os.chdir(prev_cwd)
 
+    print("[Section 6] root docs through read helpers, deleted modules, and the reference limit")
+    saved = (selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tests").mkdir()
+        (root / "scripts").mkdir()
+        selector.TESTS_DIR, selector.REPO_ROOT = root / "tests", root
+        try:
+            (root / "tests" / "test_reads_doc.py").write_text('read_file("CLAUDE.md")\n')
+            (root / "tests" / "test_unrelated.py").write_text('"CLAUDE.md"\n')
+            modules, unmapped = selector.map_files_to_tests(["CLAUDE.md"])
+            test_result(
+                "a root CLAUDE.md change selects the suite that reads it through a helper, and no other",
+                modules == ["test_reads_doc.py"] and unmapped == [],
+                f"modules={modules} unmapped={unmapped}",
+            )
+
+            (root / "tests" / "test_user.py").write_text('"scripts/gone.py"\n')
+            selector._existed_at_base = lambda path, base: path == "scripts/gone.py"
+            modules, unmapped = selector.map_files_to_tests(["scripts/gone.py"], check_base="abc1234")
+            test_result(
+                "a deleted module that a suite still references selects that suite",
+                modules == ["test_user.py"] and unmapped == [],
+                f"modules={modules} unmapped={unmapped}",
+            )
+
+            (root / "scripts" / "lonely.py").write_text("")
+            for count in (selector.REFERENCE_LIMIT, selector.REFERENCE_LIMIT + 1):
+                for i in range(count):
+                    (root / "tests" / f"test_ref{i}.py").write_text('"scripts/lonely.py"\n')
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    modules, _ = selector.map_files_to_tests(["scripts/lonely.py"])
+                over = count > selector.REFERENCE_LIMIT
+                test_result(
+                    f"{count} referencing suites select {selector.REFERENCE_LIMIT} and "
+                    f"{'report' if over else 'do not report'} the rest",
+                    len(modules) == selector.REFERENCE_LIMIT
+                    and ("left to the merge gate" in err.getvalue()) is over,
+                    f"modules={modules} err={err.getvalue()!r}",
+                )
+        finally:
+            selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base = saved
+
     print()
     h.summarize_and_exit()
 

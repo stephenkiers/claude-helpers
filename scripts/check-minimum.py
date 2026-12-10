@@ -92,7 +92,12 @@ def _read_exported_changed_files(path: Path) -> Optional[tuple]:
 
 
 def get_check_base_and_files() -> tuple:
-    """Get base and changed files from env or compute them."""
+    """
+    Get base and changed files from CHECK_CHANGED_FILES or CHECK_BASE env vars, or compute them.
+
+    Returns (base_sha, changed_files_list). The base is a hex SHA or '' (unresolved). Handles malformed
+    CHECK_BASE (non-hex) and missing/unreadable CHECK_CHANGED_FILES gracefully by computing both.
+    """
     worktree = Path.cwd()
 
     # Check for override env vars
@@ -230,8 +235,8 @@ _EXTRA_OWNERS = {
 
 def _owned_tests(file_path: str, names: List[str]) -> Set[str]:
     """
-    Suites named after the module: test_[<pkg>_]<name>.py or test_[<pkg>_]<name>_*.py, plus the
-    _EXTRA_OWNERS prefixes for that module (each owns <prefix>.py and <prefix>_*.py).
+    Suites named after the module: test_[<pkg>_]<name>.py or test_[<pkg>_]<name>_*.py, plus
+    explicit test suite names from _EXTRA_OWNERS (each matching <name>.py and <name>_*.py via regex).
     """
     parts = Path(file_path).with_suffix("").parts[1:]
     # Deeper modules also match without the middle directories: flow3/steps/plan.py owns test_flow3_plan*.py.
@@ -258,7 +263,9 @@ def map_files_to_tests(files: list, check_base: Optional[str] = None) -> tuple:
     A changed scripts/*.py file selects the suites it owns (_owned_tests, including _EXTRA_OWNERS). A module
     that owns none selects at most REFERENCE_LIMIT suites that reference it (by path, file name or import),
     and only when the file exists here or existed at check_base (a deleted or renamed module). A changed
-    tests/test_*.py file selects itself. Anything else, including a non-test file under tests/, is unmapped.
+    tests/test_*.py file selects itself. Markdown files select tests that name them and (for root-level
+    README.md/CLAUDE.md only) also tests that read them via read() or read_file() helpers. Anything else,
+    including a non-test file under tests/, is unmapped.
     """
     tests_dir = TESTS_DIR
     test_files: Set[str] = set()
