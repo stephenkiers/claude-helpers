@@ -4,7 +4,6 @@ batched issue-state lookup, the snapshot fields and the add payload. Temp homes 
 import json
 import os
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -12,7 +11,10 @@ from typing import Any, Dict, List, Optional
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-requires-")).resolve()
+
+from _tempdirs import temp_dir  # noqa: E402
+
+TMP = Path(temp_dir(prefix="tower-requires-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["HOME"] = str(TMP / "userhome")
