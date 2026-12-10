@@ -287,7 +287,7 @@ class Event:
       "stage_needs_human" stage                 a stage wrote a question batch
       "stage_failed"   stage, stop_cls, reason, evidence, tried
       "answered"                                the open batch has been answered
-      "merge_decision" decision ("merge" | "send_back" | "stop"), notes
+      "merge_decision" decision ("merge" | "send_back" | "stop"), notes, expect_head
       "resume"                                  the human (or Tower) re-entered the flow; release and
                                                 release_paths ask for the one-attempt spec-file release
       "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
@@ -303,6 +303,8 @@ class Event:
     tried: Tuple[str, ...] = ()
     decision: str = ""
     notes: str = ""
+    # merge_decision "merge": the commit the human approved (full or short sha); "" when none was named.
+    expect_head: str = ""
     # stage_failed: the blocked record the stage raised with (None when there is none).
     blocked: Optional[Dict[str, Any]] = None
     # resume: release the blocked spec files for one stage attempt; release_paths narrows the set.

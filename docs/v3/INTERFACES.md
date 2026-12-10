@@ -134,7 +134,8 @@ class ResumeRefused(Exception)                  # message is the refusal text. T
 `said`, `files`, and `log` or `log_tail`), `worktree` (str), `head` (str), `tree` (str, the `worktree_fingerprint`,
 not a git tree id) and `released` (tuple of paths released for the attempt that produced the stop). `Event`
 gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
-files load with these defaults.
+files load with these defaults. `Event.expect_head` (string, empty when none) is the commit approved by a `merge_decision`
+merge; `run_flow` writes it to the flow's `merge_expect` data under `.run.lock`, after checking the flow is at the merge gate.
 
 `resume_refusal` refuses, on a stopped flow, `--release` unless the stop is `other_file` at `implement` and the
 requested paths pass `work.release_refusal`. Without release, an `other_file` stop whose `head` and `tree` equal the

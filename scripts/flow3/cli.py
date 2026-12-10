@@ -232,6 +232,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("event", choices=("resume", "answered", "merge_decision"))
     p.add_argument("--decision", default="")
     p.add_argument("--notes", default="")
+    p.add_argument("--expect-head", default="")  # merge_decision: the head the human approved ("" for none)
     p.add_argument("--release", action="store_true")
     p.add_argument("--path", dest="paths", action="append", default=[])
     p.add_argument("--commit", action="store_true")
@@ -319,7 +320,8 @@ def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engin
         if detach:
             extra = [event.kind]
             if event.kind == "merge_decision":
-                extra += ["--decision", event.decision, "--notes", event.notes]
+                extra += ["--decision", event.decision, "--notes", event.notes,
+                          "--expect-head", event.expect_head]
             if event.kind == "resume" and event.release:
                 extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
             if event.kind == "resume" and event.commit:
@@ -334,8 +336,8 @@ _LIST_KEYS = ("protected_paths", "merge.pre_merge", "merge.post_merge")
 _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
-             "merge.command", "check.tests", "questions.trust", "questions.epic_answers")
-_BOOL_KEYS = ("questions.confirm_plan",)
+             "merge.command", "check.tests", "questions.trust", "questions.epic_answers", "questions.consensus")
+_BOOL_KEYS = ("questions.confirm_plan", "questions.panel_stances", "comments.trust_org_members")
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:
@@ -400,8 +402,26 @@ def cmd_init(args: Any) -> int:
             print("NOTE: %s sets %s, which an in-repo flow.yaml cannot widen; they are ignored. To use them, copy "
                   "it to %s, then delete every key you do not want to grant: everything in the outside file takes "
                   "effect, including the ignored keys listed here and the command keys. `init` writes a fresh file "
-                  "from detection that cannot set questions.consensus or comments.trust_org_members."
+                  "from detection (including with --force), so copying keeps your edits and `init` does not."
                   % (target, ", ".join(key for key, _ in ignored), repoconfig.external_config_file(root)))
+    if (values.get("questions") or {}).get("consensus") == "apply":
+        if in_repo and repoconfig.config_file(root) != target:
+            # An outside file exists and wins whole: the in-repo file just written is never read.
+            in_force = repoconfig.config_file(root)
+            try:
+                value = repoconfig.load(root).questions_consensus
+            except (ConfigError, UnicodeError) as exc:
+                print("NOTE: questions.consensus is apply in %s, but %s is in force and decides, and it does not "
+                      "load: %s. Fix that file, then run `%s doctor`." % (target, in_force, exc, DRIVER))
+            else:
+                print("NOTE: questions.consensus is apply in %s, but %s is in force and decides; its "
+                      "questions.consensus is %s." % (target, in_force, value))
+        elif in_repo:
+            print("NOTE: questions.consensus is apply, but it is ignored in an in-repo file; the effective value is "
+                  "show. To turn it on, put it in %s." % repoconfig.external_config_file(root))
+        else:
+            print("NOTE: questions.consensus is apply: plan questions may be answered by a unanimous panel that includes "
+                  "Carl, listed at the merge gate with an overrule command.")
     print("Detected: %s" % detected)
     if missing:
         print("NOTE: no check command was found or given, so `check.full` is a comment. Set it "
@@ -714,6 +734,15 @@ def cmd_gate(args: Any, build_ctx: BuildCtx) -> int:
     return 0
 
 
+def _refuse_if_busy(flow: FlowDir) -> None:
+    """Refuse a merge call now, in this process, when a driver holds the flow."""
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            pass
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+
+
 def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = _find(args, args.issue)
     status = flow.flow_state().status
@@ -723,8 +752,9 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.expect_head is not None and not (args.do_merge and re.fullmatch(r"[0-9a-f]{7,64}", expect)):
         raise CliError("--expect-head goes with --merge and needs a hex commit sha")
     if args.do_merge:
-        flow.set_data("merge_expect", {"head": expect} if expect else {})
-        event = Event("merge_decision", decision="merge")
+        # The head is carried on the event and written by the driver under its run lock (see engine._run_flow).
+        _refuse_if_busy(flow)
+        event = Event("merge_decision", decision="merge", expect_head=expect)
     elif args.send_back is not None:
         notes = args.send_back.strip()
         if not notes:
@@ -1088,7 +1118,7 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
             extra += ["--path", path]
         return _detach(flow, extra)
     if args.event == "merge_decision":
-        event = Event("merge_decision", decision=args.decision, notes=args.notes)
+        event = Event("merge_decision", decision=args.decision, notes=args.notes, expect_head=args.expect_head)
     elif args.event == "resume":
         event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:

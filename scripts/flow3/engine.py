@@ -505,6 +505,14 @@ class FlowBusy(Exception):
 def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
               build_ctx: Callable[[FlowDir], Any]) -> Action:
     pending_release: Optional[Tuple[str, ...]] = None
+    if event.kind == "merge_decision" and event.decision == "merge":
+        # Written under the run lock, so only the driver that will merge sets the approved head: a second
+        # decision is refused as busy before it gets here. The status is read again under the lock, and checked
+        # here because driver.step accepts any event on a done flow.
+        status = flow.flow_state().status
+        if status != "merge_gate":
+            raise ValueError("%s is %s, not at the merge gate" % (flow.name, status))
+        flow.set_data("merge_expect", {"head": event.expect_head} if event.expect_head else {})
     if event.kind == "resume":
         # Decided under the run lock and before anything is cleared. A refusal records its message on the stop
         # (see _refuse) and nothing else: no stage runs and no release or stop state is cleared.
