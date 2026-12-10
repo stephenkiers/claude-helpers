@@ -22,6 +22,11 @@ def config_home() -> Path:
     return repo_identity.config_home()
 
 
+def watch_file() -> Path:
+    """The shared watcher file: one entry per flow, keyed "<repo>/<flow name>"."""
+    return flow_home() / "watch.json"
+
+
 def repo_dir(repo: str) -> Path:
     """The per-repo state directory, created on demand."""
     if not repo or "/" in repo or repo in (".", ".."):

@@ -263,11 +263,21 @@ tests are written before the implementation and cannot pass such a hook. Only th
 
 ```
 run <issue> --repo-root <project> [--title TEXT] [--detach]
+wait <issue> [--timeout SECONDS] [--grace SECONDS] [--json] [--repo-root <project>]
 ```
 
 `--detach` creates the flow, starts a background driver and returns at once. Without it the driver runs in
 the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue>`) continues a flow that was
 interrupted. A flow holds a lock, so two drivers never run the same flow.
+
+`wait` blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate,
+done or died). A freshly launched detached driver that has not yet taken the lock counts as holding it, for a
+short grace period. It also returns once
+the timeout passes, and then prints `FLOW running`. It prints `FLOW <verdict>` as its first
+line: `stopped`, `waiting` (a question or direction is needed), `merge-gate`, `done`, `died` (the driver is gone
+without finishing), or `running` (the timeout passed and the flow is still moving; a heartbeat line follows). `wait`
+exits 0 for every verdict, so callers must read the first line. The driver keeps `<flow home>/watch.json`, the last
+activity time of every flow, and `wait` reads it to tell a live driver from a dead one.
 
 When more than one repo has the same issue number, add `--repo <name>`.
 
@@ -304,7 +314,7 @@ Each line is `<card id>: <option id>`; free text is also accepted and is saved a
 does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
 
-The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session, but the front door does not watch it; check `status`, or use `/flow3 watch` for a fleet.
+The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session; the front door watches it with `wait <issue>` while the chat session lasts (`/flow3 watch` does this for a fleet).
 
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
 
