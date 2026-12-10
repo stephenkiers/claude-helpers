@@ -117,8 +117,20 @@ export function StopSummary(props: {
   flow?: string;
   worktree?: string | null;
   blocked?: StopBlocked | null;
+  /** The latest refused resume and why, when one was refused. */
+  lastRefusal?: string | null;
 }) {
-  const { stage, cls, reason, evidence, repo, flow, worktree, blocked } = props;
+  const {
+    stage,
+    cls,
+    reason,
+    evidence,
+    repo,
+    flow,
+    worktree,
+    blocked,
+    lastRefusal,
+  } = props;
   return (
     <div className="space-y-2" data-testid="stop-summary">
       <p className="text-sm text-amber-800">
@@ -132,6 +144,14 @@ export function StopSummary(props: {
       ) : null}
       {blocked ? (
         <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
+      ) : null}
+      {lastRefusal ? (
+        <p
+          className="text-xs text-amber-800 whitespace-pre-wrap break-words"
+          data-testid="stop-last-refusal"
+        >
+          Last attempt: {lastRefusal}
+        </p>
       ) : null}
       {evidence ? (
         <details className="text-xs text-slate-600">
@@ -225,6 +245,16 @@ export function ReleaseResumeButton(props: {
   );
 }
 
+/** An unfinished git operation: every resume is refused until it is finished or aborted, so no resume is offered. */
+function GitInProgressNote(props: { what: string }) {
+  return (
+    <p className="text-sm text-amber-800" data-testid="stop-git-in-progress">
+      Not offered: {props.what}. Finish or abort it in the worktree, then
+      resume.
+    </p>
+  );
+}
+
 /** The "should I commit this?" question: the uncommitted files and the one action that commits them. */
 export function CommitResume(props: {
   repo: string;
@@ -234,12 +264,27 @@ export function CommitResume(props: {
   protectedFiles?: string[] | null;
   /** Spec files released for one attempt when the stop qualifies for release; absent otherwise. */
   releaseFiles?: string[] | null;
+  /** The stop's flow stage; at merge and merge_gate a commit goes back through ship and the merge gate. */
+  stage?: string | null;
+  /** What is unfinished in the worktree (a merge, a conflict, a detached HEAD): Commit is not offered then. */
+  gitInProgress?: string | null;
   disabled?: boolean;
 }) {
-  const { repo, issue, files, protectedFiles, releaseFiles, disabled } = props;
+  const {
+    repo,
+    issue,
+    files,
+    protectedFiles,
+    releaseFiles,
+    stage,
+    gitInProgress,
+    disabled,
+  } = props;
   const refresh = useRefreshAfter(repo);
   const cmd = useCommand(repo, { onSettled: refresh });
   const protectedSet = new Set(protectedFiles ?? []);
+  const mergeStage = stage === "merge" || stage === "merge_gate";
+  if (gitInProgress) return <GitInProgressNote what={gitInProgress} />;
   return (
     <div className="space-y-1">
       <p className="text-sm text-amber-800">
@@ -260,6 +305,11 @@ export function CommitResume(props: {
       >
         Commit and resume
       </button>
+      {mergeStage ? (
+        <p className="text-xs text-slate-600" data-testid="stop-merge-note">
+          This pushes the commit and the merge gate will ask again.
+        </p>
+      ) : null}
       {releaseFiles && releaseFiles.length > 0 ? (
         <div className="space-y-1">
           <button
@@ -293,15 +343,26 @@ export function StopActions(props: {
   blocked?: StopBlocked | null;
   dirty?: string[] | null;
   dirtyProtected?: string[] | null;
+  /** What is unfinished in the worktree, when anything is (see CommitResume). */
+  gitInProgress?: string | null;
   disabled?: boolean;
 }) {
-  const { repo, issue, stage, blocked, dirty, dirtyProtected, disabled } =
-    props;
+  const {
+    repo,
+    issue,
+    stage,
+    blocked,
+    dirty,
+    dirtyProtected,
+    gitInProgress,
+    disabled,
+  } = props;
   // The server accepts a release only for the implement stage.
   const offerRelease =
     stage === "implement" &&
     blocked?.needs === "other_file" &&
     blocked.files.length > 0;
+  if (gitInProgress) return <GitInProgressNote what={gitInProgress} />;
   if (dirty && dirty.length > 0)
     return (
       <CommitResume
@@ -310,6 +371,8 @@ export function StopActions(props: {
         files={dirty}
         protectedFiles={dirtyProtected}
         releaseFiles={offerRelease && blocked ? blocked.files : null}
+        stage={stage}
+        gitInProgress={gitInProgress}
         disabled={disabled}
       />
     );

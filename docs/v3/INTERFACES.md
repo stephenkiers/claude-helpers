@@ -110,6 +110,7 @@ Pure: no I/O, no clock. `resume_command` is only copied into a `StopInfo`. Trans
 | waiting_human at S | `answered` | S, running | run_stage S |
 | running at S | `stage_failed` | S, stopped, `stop` set | stop |
 | stopped at S | `resume` | S, running, `stop` cleared | run_stage S |
+| stopped/merge_gate/running at merge or merge_gate | `resume` with `commit` (or HEAD moved past ship) | ship, running | run_stage ship |
 | waiting_human | `resume` | unchanged | park |
 | merge_gate | `resume` | unchanged | merge_gate |
 | done | any | unchanged | finish |
@@ -126,13 +127,13 @@ def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
 def resume_command(flow: FlowDir) -> str        # "python3 -m scripts.flow3 resume <repo> <issue>"
 def resume_refusal(flow: FlowDir, event: Event, build_ctx) -> Tuple[Optional[str], Optional[str]]
     # (refusal, notice). Read-only. Called under .run.lock before anything is cleared.
-class ResumeRefused(Exception)                  # message is the refusal text; nothing in the flow has changed
+class ResumeRefused(Exception)                  # message is the refusal text. The stage does not run and the stop is kept; the refusal is recorded (journal, event, latest refusal on the stop). A --commit may already have committed.
 ```
 
 `StopInfo` (types.py) gains defaulted fields after its existing ones: `blocked` (dict or None: `needs`, `what`,
 `said`, `files`, and `log` or `log_tail`), `worktree` (str), `head` (str), `tree` (str, the `worktree_fingerprint`,
 not a git tree id) and `released` (tuple of paths released for the attempt that produced the stop). `Event`
-gains `blocked` (set on `stage_failed`), `release` (bool) and `release_paths` (tuple). Old stop.json and state.json
+gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
 files load with these defaults.
 
 `resume_refusal` refuses, on a stopped flow, `--release` unless the stop is `other_file` at `implement` and the
@@ -141,15 +142,15 @@ current values is refused. A stop with empty `head`/`tree` resumes with a notice
 `head` and `tree` on the stop before `write_stop`. Release is set with `work.set_released(flow, paths, owner="resume")`
 and cleared when that attempt ends. A leftover `resume`-owned release is swept at the start of the next `run_flow`.
 
-`cli.py` `resume <repo> <issue> [--release] [--path=P]...` (`--path` needs `--release`) runs `resume_refusal` before
+`cli.py` `resume <repo> <issue> [--release] [--path=P]... [--commit]` (`--path` needs `--release`) runs `resume_refusal` before
 the kick and before any detached driver starts. A refusal prints to stderr and exits 1. The detached `drive`
-subcommand forwards both flags, and the engine re-checks under the lock. Tower runs `resume --release --detach`
+subcommand forwards `--release`, `--path` and `--commit`, and the engine re-checks under the lock. Tower runs `resume --release --detach`
 through `flow3cli.Gateway.release_resume`, which never passes `--path`. Tower's **Commit, release and resume**
 runs `resume --commit --release --detach` through `flow3cli.Gateway.commit_release_resume` (kind
 `commit_release_resume`), offered only where a release is offered.
 
 Current resume behaviour: a resume on a dirty worktree is refused until `--commit` is given. A dirty worktree
-between steps stops and asks; it is never reverted. A spec-file release ends at that dirty stop, so `--release`
+between steps stops and asks; it is never reverted. "Never reverted" does not cover files written by driver-run commands. The driver-command settle policy (hardened in #770) is: a check that changes a tree that was clean before it has those changes reverted, after a copy is saved under the flow directory, and a green result that needed them is not accepted. When a green check only added new files that git does not ignore, the flow stops at once (`environment`, resumable), names them and asks for a `.gitignore` entry; no fixer is called. The newest 10 saved copies are kept. A successful install's tracked, non-protected modifications (for example a rewritten lockfile) are committed by the driver, and F19 ignores them; untracked files and protected paths are left dirty for the dirty stop. Anything else is left for the dirty stop. A spec-file release ends at that dirty stop, so `--release`
 must be given again, and it is accepted on that stop only where the stop is an implement-stage "other file"
 stop, the same rule as any release. A `--commit` that creates a commit at the merge stage re-runs
 ship and returns to the merge gate. A spec test whose author call stopped is re-authored on resume. Protected
