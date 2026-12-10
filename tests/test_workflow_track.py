@@ -23,6 +23,7 @@ from workflow.cache import read_local_tracker, write_local_tracker
 from workflow.providers.local import LocalProvider
 from _test_harness import Harness
 from _git_fixture import GitFixture
+from _tempdirs import temp_dir  # noqa: E402
 
 
 if __name__ == "__main__":
@@ -235,7 +236,7 @@ if __name__ == "__main__":
     print()
     print("[Section 5] LocalProvider implementation")
 
-    tmpdir = Path(tempfile.mkdtemp())
+    tmpdir = Path(temp_dir())
     try:
         tracker_path = tmpdir / "issues.json"
         plans_dir = tmpdir / "plans"
@@ -406,7 +407,7 @@ if __name__ == "__main__":
         os.chdir(fixture.repo_root)
         fixture.create_initial_commit("Initial commit")
 
-        tmpdir = Path(tempfile.mkdtemp())
+        tmpdir = Path(temp_dir())
         tracker_path = tmpdir / "issues.json"
         plans_dir = tmpdir / "plans"
 
@@ -485,7 +486,7 @@ if __name__ == "__main__":
         os.chdir(fixture.repo_root)
         fixture.create_initial_commit("Initial commit")
 
-        tmpdir = Path(tempfile.mkdtemp())
+        tmpdir = Path(temp_dir())
         tracker_path = tmpdir / "issues.json"
         plans_dir = tmpdir / "plans"
 
@@ -533,7 +534,7 @@ if __name__ == "__main__":
         os.chdir(fixture.repo_root)
         fixture.create_initial_commit("Initial commit")
 
-        tmpdir = Path(tempfile.mkdtemp())
+        tmpdir = Path(temp_dir())
         tracker_path = tmpdir / "issues.json"
         plans_dir = tmpdir / "plans"
 
@@ -603,7 +604,7 @@ if __name__ == "__main__":
         os.chdir(fixture.repo_root)
         fixture.create_initial_commit("Initial commit")
 
-        tmpdir = Path(tempfile.mkdtemp())
+        tmpdir = Path(temp_dir())
         tracker_path = tmpdir / "issues.json"
         plans_dir = tmpdir / "plans"
 

@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _test_harness import Harness, REPO_ROOT
 from _inproc import run_python
+from _tempdirs import temp_dir  # noqa: E402
 
 from scripts.workflow.cache import read_repo_cache  # noqa: E402
 from scripts.workflow.models import RepoCacheData  # noqa: E402
@@ -427,7 +428,7 @@ def section_opt_out(t):
 
 
 def section_no_pyyaml(t):
-    shim = Path(tempfile.mkdtemp())
+    shim = Path(temp_dir())
     try:
         (shim / "yaml").mkdir()
         write(shim / "yaml" / "__init__.py", 'raise ImportError("simulated: PyYAML is not installed")\n')
