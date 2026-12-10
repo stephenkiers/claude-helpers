@@ -70,8 +70,10 @@ def last_ts(events: List[Dict[str, Any]], kind: str) -> str:
     return ""
 
 
-def blocked_view(raw: Any) -> Optional[Dict[str, Any]]:
-    """The stop's blocked record with only the known string and list fields kept, or None when absent."""
+def blocked_view(raw: Any, released: Any = None) -> Optional[Dict[str, Any]]:
+    """The stop's blocked record with only the known string and list fields kept, or None when absent.
+    `released` is the stop's released list: the view's `released` is true when every blocked file is already in
+    it, so the release is not offered again (the CLI stop screen hides it the same way; #915)."""
     if not isinstance(raw, dict):
         return None
     out: Dict[str, Any] = {}
@@ -80,6 +82,8 @@ def blocked_view(raw: Any) -> Optional[Dict[str, Any]]:
             out[key] = raw[key]
     files = raw.get("files")
     out["files"] = [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
+    done = {f for f in released if isinstance(f, str)} if isinstance(released, list) else set()
+    out["released"] = bool(out["files"]) and set(out["files"]) <= done
     return out
 
 
@@ -160,7 +164,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any],
             wt = flow.get("worktree")
         wt = wt if isinstance(wt, str) and wt else None
         item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
-                    blocked=blocked_view(stop.get("blocked")), worktree=wt,
+                    blocked=blocked_view(stop.get("blocked"), stop.get("released")), worktree=wt,
                     dirty=record.uncommitted(wt or ""),
                     git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
                     cls=str(stop.get("cls") or ""),

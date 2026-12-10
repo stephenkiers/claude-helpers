@@ -460,13 +460,26 @@ def _judged_head(flow: Any) -> str:
     return record.merge_reference(flow)
 
 
-def _unjudged(ctx: Ctx, judged: str) -> List[str]:
+def _branch_exists(ctx: Ctx, branch: str) -> bool:
+    return bool(branch) and bool(gitops.git(["rev-parse", "-q", "--verify", "refs/heads/%s" % branch], ctx.repo_root,
+                                            check=False))
+
+
+def _unjudged(ctx: Ctx, judged: str, branch: str = "") -> List[str]:
     """The commits the worktree holds past the commit the merge gate judged. Removing the worktree and deleting the
-    branch would lose them. An unreadable history counts as unjudged, so nothing is removed unseen."""
+    branch would lose them. When the worktree is already gone, the branch is what is left to lose, so its commits
+    are listed from the main checkout (#915). An unreadable history counts as unjudged, so nothing is removed
+    unseen."""
     if not judged:
         return []
     try:
-        return [line for line in gitops.git(["log", "--oneline", "%s..HEAD" % judged], ctx.worktree).splitlines() if line]
+        if Path(ctx.worktree).is_dir():
+            out = gitops.git(["log", "--oneline", "%s..HEAD" % judged], ctx.worktree)
+        elif _branch_exists(ctx, branch):
+            out = gitops.git(["log", "--oneline", "%s..refs/heads/%s" % (judged, branch)], ctx.repo_root)
+        else:
+            return []  # neither the worktree nor the branch is left: nothing to lose
+        return [line for line in out.splitlines() if line]
     except (gitops.GitError, OSError) as exc:
         return ["could not list the commits past %s: %s" % (judged[:12], exc)]
 
@@ -486,14 +499,17 @@ def _post_merge(ctx: Ctx, wt: Path, branch: str, judged_head: str) -> List[str]:
                 raise RuntimeError("exit %d (output: %s)" % (run.exit_code, run.output_path))
         add("post-merge command `%s`" % command, hook)
     # Recompute unjudged commits just before removal, as they may have changed during post-merge commands.
-    unjudged = _unjudged(ctx, judged_head)
+    unjudged = _unjudged(ctx, judged_head, branch)
     if unjudged:
         # Kept, not removed: the commits are in the branch and the worktree, and nothing has judged them.
-        warnings.append("kept the worktree %s and the branch %s: they hold commits the merge gate never judged (%s); "
-                        "move them to a new branch, or remove them by hand" % (wt, branch, "; ".join(unjudged[:5])))
+        kept = ("the worktree %s and the branch %s: they hold" % (wt, branch) if Path(wt).is_dir()
+                else "the branch %s (the worktree %s is already gone): it holds" % (branch, wt))
+        warnings.append("kept %s commits the merge gate never judged (%s); move them to a new branch, or remove "
+                        "them by hand" % (kept, "; ".join(unjudged[:5])))
         return warnings
     add("removing the worktree", lambda: gitops.remove_worktree(ctx.repo_root, wt))
-    add("deleting the local branch", lambda: gitops.git(["branch", "-D", branch], ctx.repo_root))
+    if _branch_exists(ctx, branch):
+        add("deleting the local branch", lambda: gitops.git(["branch", "-D", branch], ctx.repo_root))
     return warnings
 
 

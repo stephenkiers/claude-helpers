@@ -620,6 +620,13 @@ def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
         return False
 
 
+def _exclude_file(wt: Path) -> str:
+    """The repo's local exclude file. In a linked worktree `.git` is a file, so `.git/info/exclude` does not exist
+    there; git keeps the file in the common git directory (#915)."""
+    out = gitops.git(["rev-parse", "--git-path", "info/exclude"], wt, check=False)
+    return str((wt / out).resolve()) if out else ".git/info/exclude"
+
+
 def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[str], List[str], bool]:
     """
     What a unit has written so far, as (present, missing, concrete), judged on committed HEAD against `since`
@@ -1110,8 +1117,8 @@ def _run_check(ctx: Ctx, mode: str, command: str,
         if settled.reverted and not gitops.git(["ls-files", "--"] + settled.files, wt, check=False) and _was_clean(wt):
             # Only new files, such as a report or a cache: no code change can fix that, so no fixer is called.
             reason = ("the check passed but left new files that git does not ignore: %s. Add them to .gitignore "
-                      "(or .git/info/exclude), then resume. They were removed; copies are at %s"
-                      % (", ".join(settled.files[:_LISTED_FILES]), settled.saved))
+                      "(or %s), then resume. They were removed; copies are at %s"
+                      % (", ".join(settled.files[:_LISTED_FILES]), _exclude_file(wt), settled.saved))
             _check_event(ctx, mode, dataclasses.replace(run, ok=False, tree=""), rejected="changed-files")
             raise _stop(ctx, "environment", reason, run.output_path, [], resumable=True)
         # The check passed only with edits it made itself. Those are reverted, so this pass is of a tree nobody
@@ -1472,6 +1479,13 @@ def _install(ctx: Ctx) -> CheckRun:
     # change. They stay dirty, so the failure stop or the dirty stop names them.
     if clean and irun.ok:
         _settle_driver_changes(ctx, "install", keep=True)
+    if clean:
+        # Mark what a failed install left, so the stop and the resume refusal offer to restore it rather than
+        # commit it as the human's change; a passing install clears the mark (#915).
+        try:
+            record.mark_install_leftovers(ctx.flow, [] if irun.ok else gitops.changed_files(wt))
+        except (gitops.GitError, OSError):
+            pass
     return irun
 
 

@@ -660,3 +660,38 @@ finally:
 h.test_result("Test 33c: the gate shows the read-error note in the panel section",
               "Note: the decision log could not be read" in screen_err.partition("Decisions made without you")[0],
               screen_err)
+
+# #915 (4, 9): after the merge, the worktree and branch are removed only when they hold nothing unjudged.
+def _branches(b: Box) -> List[str]:
+    return sh(["git", "branch", "--list", b.branch], b.clone).split()
+
+
+def _extra_commit(b: Box) -> None:
+    (b.wt / "late.txt").write_text("late\n")
+    gitops.commit_all(b.wt, "after the gate")
+
+
+b = Box("g915-keep")
+judged = gitops.head_sha(b.wt)
+_extra_commit(b)
+warns = mergegate._post_merge(b.ctx, b.wt, b.branch, judged)
+h.test_result("#915: a worktree holding a commit the gate never judged is kept with its branch, and the warning says so",
+              b.wt.is_dir() and b.branch in _branches(b) and len(warns) == 1 and "kept the worktree" in warns[0]
+              and "after the gate" in warns[0], str(warns))
+
+b = Box("g915-gone")
+judged = gitops.head_sha(b.wt)
+gitops.remove_worktree(b.clone, b.wt)
+warns = mergegate._post_merge(b.ctx, b.wt, b.branch, judged)
+h.test_result("#915: with the worktree already gone and nothing unjudged, the local branch is deleted and nothing warns",
+              warns == [] and _branches(b) == [], "%s %s" % (warns, _branches(b)))
+
+b = Box("g915-gone-extra")
+judged = gitops.head_sha(b.wt)
+_extra_commit(b)
+gitops.remove_worktree(b.clone, b.wt)
+warns = mergegate._post_merge(b.ctx, b.wt, b.branch, judged)
+h.test_result("#915: with the worktree gone but the branch past the judged commit, the branch is kept and the warning "
+              "does not claim a worktree was kept",
+              b.branch in _branches(b) and len(warns) == 1 and "already gone" in warns[0]
+              and "kept the worktree" not in warns[0] and "after the gate" in warns[0], str(warns))

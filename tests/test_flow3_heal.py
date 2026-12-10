@@ -1180,6 +1180,16 @@ h.test_result("new files: a passing check that only adds un-ignored files stops 
               and "report.xml" in nf_stop.reason and ".gitignore" in nf_stop.reason
               and gitops.changed_files(nf.clone) == [], repr(nf_stop))
 
+# #915 (7): in a linked worktree `.git` is a file, so the stop must name the exclude file git really reads.
+linked = TMP / "new-files-linked"
+sh(["git", "worktree", "add", "-q", "-b", "linked-915", str(linked)], nf.clone)
+excl = Path(heal._exclude_file(linked))
+h.test_result("#915: the exclude file named for a linked worktree is in the common git directory, where it can be "
+              "written", excl.parent.is_dir() and excl.name == "exclude" and not str(excl).startswith(str(linked)),
+              str(excl))
+h.test_result("#915: the new-files stop names that exclude file", nf_stop is not None
+              and str(Path(heal._exclude_file(nf.clone))) in nf_stop.reason, repr(nf_stop))
+
 # Saved copies of reverted check changes are capped.
 for _ in range(heal._SAVED_COPIES + 2):
     heal._run_check(nf.ctx, "fast", "echo r > report.xml; exit 1")
@@ -1210,6 +1220,37 @@ fi_head = fi.head()
 fi_run = heal.install(fi.ctx, [])
 h.test_result("install: a failed install's half-written file is not committed",
               not fi_run.ok and fi.head() == fi_head and gitops.changed_files(fi.clone) == ["poetry.lock"])
+
+# #915 §5: the files a failed install left are marked as the driver's, so the resume refusal offers to restore
+# them first instead of only offering to commit them as the human's change.
+from scripts.flow3 import engine as _engine915, record as _record915  # noqa: E402
+from scripts.flow3.types import Event as _Event915  # noqa: E402
+fl = Box("install-fails-leftovers", install=True, files={"poetry.lock": "v1\n"})
+(fl.ctl / "install.sh").write_text('echo half > poetry.lock\necho x > half.tmp\nexit 3\n')
+heal.install(fl.ctx, [])
+fl_dirty = gitops.changed_files(fl.clone)
+fl_refusal = _engine915._dirty_refusal(fl.flow, _Event915(kind="resume")) or ""
+h.test_result("install (#915): the refusal names a failed install's leftovers as the driver's and offers restore first",
+              "left by the failed install" in fl_refusal and "checkout HEAD -- poetry.lock" in fl_refusal
+              and "clean -f -- half.tmp" in fl_refusal
+              and fl_refusal.index("Restore them") < fl_refusal.index("--commit"), fl_refusal)
+fl_restore = _record915.install_leftovers_restore(fl.flow, fl_dirty)
+subprocess.run(fl_restore, shell=True, check=True)
+h.test_result("install (#915): the offered restore leaves the tree clean", gitops.changed_files(fl.clone) == [])
+# A leftover the human has edited since is theirs: no restore is offered.
+fl2 = Box("install-fails-edited", install=True, files={"poetry.lock": "v1\n"})
+(fl2.ctl / "install.sh").write_text('echo half > poetry.lock\nexit 3\n')
+heal.install(fl2.ctx, [])
+(fl2.clone / "poetry.lock").write_text("the human's fix\n")
+fl2_refusal = _engine915._dirty_refusal(fl2.flow, _Event915(kind="resume")) or ""
+h.test_result("install (#915): a leftover edited since is not offered for restore",
+              "left by the failed install" not in fl2_refusal and "--commit" in fl2_refusal, fl2_refusal)
+# A passing install clears the mark.
+(fl2.ctl / "install.sh").write_text('exit 0\n')
+sh(["git", "checkout", "HEAD", "--", "poetry.lock"], fl2.clone)
+heal.install(fl2.ctx, [])
+h.test_result("install (#915): a passing install clears the leftover mark",
+              not (fl2.flow.data("install_leftovers") or {}).get("paths"))
 
 # Salvage: when the revert fails, nothing is committed and the tree stays dirty.
 sv = Box("salvage-fails")

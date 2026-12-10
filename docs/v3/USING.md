@@ -357,6 +357,13 @@ merge <issue> --stop [NOTES]      stop the flow
 approved). Without `--expect-head`, the commit is the one the merge gate showed. If the branch moved, nothing is
 merged: the flow ships the new head and returns to the merge gate.
 
+Commits you add to the branch by hand after the gate are never merged unseen. On a resume before the merge they
+are shipped and the gate is shown again. If the PR was already merged with commits the gate never judged, the
+resume is refused and the refusal says how to save them on a new branch, or `merged-elsewhere` closes the flow as
+it is. After a merge, the worktree and branch are removed only when they hold no commit beyond the one merged;
+otherwise both are kept and the warning names the commits (when the worktree is already gone, only the branch is
+kept).
+
 ## Merging alongside the merge queue
 
 flow3, the local merge queue and `/merge-and-cleanup`'s direct route share one merge line per repo. The line is
@@ -398,7 +405,9 @@ A stop written before this check has no recorded worktree state. Its resume goes
 The worktree is never left dirty between steps. If it has uncommitted changes (a hand fix, say), `resume` is
 refused and lists the files; `resume <repo> <issue> --commit` commits them and resumes (Tower: **Commit and
 resume**). A dirty tree found before a stage or a writing call, for example after a card is answered, stops
-the flow with the same question. Nothing that was dirty beforehand is reverted.
+the flow with the same question. Nothing that was dirty beforehand is reverted. When every dirty file is still
+exactly what a failed install left in a clean tree, the refusal and the stop screen say so and offer the git
+command that restores them first; `--commit` stays available.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree

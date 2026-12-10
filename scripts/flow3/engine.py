@@ -178,6 +178,11 @@ def _dirty_refusal(flow: FlowDir, event: Event) -> Optional[str]:
     flags += "".join(" --path=%s" % p for p in event.release_paths)
     protected = set(record.protected_dirty(flow, files))
     listing = "\n".join("  %s%s" % (f, " (protected)" if f in protected else "") for f in files)
+    restore = record.install_leftovers_restore(flow, files)
+    if restore:
+        return ("resume refused: the worktree %s has uncommitted changes, all left by the failed install command, "
+                "not by you.\n%s\nRestore them, then resume: %s && %s%s\nOr commit them and resume: %s%s --commit"
+                % (wt, listing, restore, resume_command(flow), flags, resume_command(flow), flags))
     return ("resume refused: the worktree %s has uncommitted changes. Should they be committed?\n%s\n"
             "Commit them and resume: %s%s --commit"
             % (wt, listing, resume_command(flow), flags))

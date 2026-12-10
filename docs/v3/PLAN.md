@@ -632,7 +632,9 @@ After approval, `mergegate.py`:
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
    repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most
    three times, then stop `merge-contended`.
-5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
+5. Confirms the provider reports the PR merged, removes the worktree, releases the line. The worktree and
+   branch are kept, with a warning naming the commits, when they hold a commit the gate did not judge. Hand
+   commits found on a resume are shipped back to the gate; on an already-merged PR they refuse the resume.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
 force-push. The shared helper reaps a dead holder's ticket. After a merge this stage performed (not a resumed, already-merged PR), flow3 records the new main sha as base-verified, best effort: a failed write is journaled, not fatal.

@@ -326,6 +326,19 @@ _oi716 = _items716.get(_old716.path.name, {})
 h.test_result("716-36 an old stop item carries blocked null",
               "blocked" in _oi716 and _oi716.get("blocked") is None, repr(_oi716)[:300])
 
+# #915 §6: a stop whose blocked files were already released says so, so Tower does not offer the release again.
+_rel915 = make_flow("blk716", 6, "Released stop", "implement", "stopped", worktree="/w/rel915")
+(_rel915.path / "stop.json").write_text(json.dumps({
+    "cls": "human", "reason": "blocked again", "stage": "implement", "evidence": "", "tried": [],
+    "resume_command": "python3 -m scripts.flow3 resume blk716 6", "released": ["tests/test_a.py"],
+    "blocked": {"needs": "other_file", "what": "x", "files": ["tests/test_a.py"]}}))
+_items915 = {s.get("flow"): s for s in _reader716.snapshot("blk716")["stops"]}
+h.test_result("#915 a stop whose blocked files were all released carries blocked.released true",
+              (_items915.get(_rel915.path.name, {}).get("blocked") or {}).get("released") is True,
+              repr(_items915.get(_rel915.path.name))[:400])
+h.test_result("#915 a stop not yet released carries blocked.released false",
+              (_items915.get(_blk716.path.name, {}).get("blocked") or {}).get("released") is False)
+
 
 # -- r0-22: a stop's dirty files are split into dirty_protected (marked, never blocked) ---------------
 _dirty22 = make_flow("dirtyp", 9, "Dirty stop", "implement", "stopped", worktree="/w/dirtyp")

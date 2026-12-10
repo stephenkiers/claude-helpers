@@ -16,6 +16,11 @@ class GitError(Exception):
     """A git command failed. The message carries the command and its stderr."""
 
 
+# Paths in git's output come back as they are on disk, not C-quoted, so a non-ASCII name read from `diff
+# --name-only` or `ls-files` matches the same name read with `-z` (`changed_files`) or written in a plan (#915).
+_UNQUOTED = ["-c", "core.quotePath=false"]
+
+
 def git(args: List[str], cwd: Path, check: bool = True) -> str:
     """
     Run `git <args>` in cwd and return stripped stdout.
@@ -24,7 +29,7 @@ def git(args: List[str], cwd: Path, check: bool = True) -> str:
     stdout is returned whatever the exit code.
     """
     try:
-        proc = subprocess.run(["git"] + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
+        proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               universal_newlines=True)
     except OSError as exc:
@@ -36,7 +41,7 @@ def git(args: List[str], cwd: Path, check: bool = True) -> str:
 
 
 def _git_rc(args: List[str], cwd: Path) -> Tuple[int, str, str]:
-    proc = subprocess.run(["git"] + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
+    proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     return proc.returncode, proc.stdout, proc.stderr
 
