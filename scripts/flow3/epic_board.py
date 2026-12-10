@@ -318,7 +318,10 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
     # A stop the fleet will retry by itself is not yet something for the human.
     keys = [i["key"] for i in q_items] + [g["key"] for g in gates] + [s["key"] for s in stops if not s["healing"]]
     alive = supervisor_alive(doc)
-    settling = unchecked(doc)
+    try:
+        settling = unchecked(doc)
+    except Exception:  # a wrong-typed flow must not take down the board (epic_matcher is outside this change)
+        settling = []
     moving = [t["issue"] for t in tickets if t["state"] in ("active", "ready", "waiting")]
     moving += [s["issue"] for s in stops if s["healing"]] + resuming
     record_path = read_json_object(_supervisor_path(doc)) or {}

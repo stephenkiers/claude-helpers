@@ -696,6 +696,45 @@ except Exception as exc:
     render_err_w = repr(exc)
 h.test_result("rendering a board with wrong-typed flows does not raise", render_err_w is None, str(render_err_w))
 
+# r0-2 / r0-9 / r0-30 / r0-35: with a ruling on file the matcher's check (unchecked) also runs over every flow.
+# Wrong-typed flows (flow null, flow as a string, issue as a list, review_round null) must not take the board down.
+proj_k, repo_k, fid_k = _fresh_epic("wrong-shape-rulings", "1,2,3,4,5")
+for n in (1, 2, 3, 4, 5):
+    call(["run", str(n), "--repo-root", str(proj_k), "--title", "Wall %d" % n])
+
+
+def _patch_flow(repo, number, **changes):
+    path_k = FlowDir.find(repo, number).path / "state.json"
+    doc_k = json.loads(path_k.read_text())
+    doc_k.update(changes)
+    path_k.write_text(json.dumps(doc_k))
+
+
+_patch_flow(repo_k, 2, flow=None)
+_patch_flow(repo_k, 3, issue=[1, 2])
+_patch_flow(repo_k, 4, review_round=None)
+_patch_flow(repo_k, 5, flow="running")
+with contextlib.redirect_stderr(io.StringIO()):
+    epic.add_ruling(repo_k, fid_k, {"source": "stated", "answer_text": "walls are brick"})
+data_k = None
+err_k = None
+try:
+    data_k = epic.board(fleet.load_fleet(fid_k))
+except Exception as exc:
+    err_k = repr(exc)
+rows_k = {int(r["issue"]): r for r in (data_k or {}).get("tickets") or [] if isinstance(r, dict)}
+h.test_result("with rulings on file, wrong-typed flows do not stop the board listing every ticket",
+              err_k is None and sorted(rows_k) == [1, 2, 3, 4, 5], "%s %s" % (err_k, sorted(rows_k)))
+h.test_result("with rulings on file, the healthy ticket beside them still shows its title",
+              rows_k.get(1, {}).get("status") != "unreadable" and rows_k.get(1, {}).get("title") == "Wall 1",
+              str(rows_k.get(1)))
+for n_k in (2, 3, 4, 5):
+    row_k = rows_k.get(n_k, {})
+    h.test_result("with rulings on file, ticket #%d is an unreadable row with name, repo and error" % n_k,
+                  row_k.get("status") == "unreadable" and row_k.get("repo") == repo_k
+                  and str(row_k.get("name", "")).startswith("%d-" % n_k) and row_k.get("error")
+                  and "\n" not in row_k["error"], str(row_k))
+
 # D28: rule text is stripped; blank text is refused, and fleet start refuses it before writing anything.
 h.test_result("a stated rule is stripped of surrounding space", epic.check_rule_text("  brick  ") == "brick", "")
 try:
