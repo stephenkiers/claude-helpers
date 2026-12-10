@@ -46,6 +46,10 @@ MERGE_ACTIONS = ("merge", "send_back", "stop")
 STATUSES = ("pending", "running", "ok", "error", "dry_run", "expired", "rejected")
 DEFAULT_TTL_SECS = 600
 
+# Issue number bounds: 1 to 2^31-1 (2147483647)
+MIN_ISSUE = 1
+MAX_ISSUE = 2147483647
+
 # kind -> required payload keys
 KINDS: dict[str, tuple[str, ...]] = {
     "reply": ("issue", "text"),
@@ -143,6 +147,8 @@ def validate(kind: Any, payload: Any) -> None:
             links = payload.get(key, [])
             if not isinstance(links, list) or not all(_is_int(d) for d in links):
                 raise ValueError("add: %s must be a list of integers" % key)
+            if not all(MIN_ISSUE <= d <= MAX_ISSUE for d in links):
+                raise ValueError("add: %s must be issue numbers from %d to %d" % (key, MIN_ISSUE, MAX_ISSUE))
         origins = payload.get("requires_source", {})
         if not isinstance(origins, dict) or not all(
                 isinstance(k, str) and k.isdigit() and v in REQUIRE_SOURCES for k, v in origins.items()):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import re
 import threading
 import time
 from pathlib import Path
@@ -23,6 +24,13 @@ from .store import LockBusy, read_json
 from .util import one_line
 
 DEFAULT_PORT = 8787
+
+_CONTROL_CHARS = re.compile(r'[\x00-\x1f\x7f]')
+
+
+def _strip_control_chars(text: str) -> str:
+    """Remove control characters (including terminal escapes) from text."""
+    return _CONTROL_CHARS.sub('', text)
 
 
 class _UsageError(Exception):
@@ -190,8 +198,9 @@ def _issue_list(raw: Optional[str], flag: str) -> list[int]:
         nums = [int(x.strip().lstrip("#")) for x in raw.split(",") if x.strip()]
     except ValueError:
         raise _UsageError("%s must be comma-separated issue numbers" % flag) from None
-    if any(n <= 0 for n in nums):
-        raise _UsageError("%s must be comma-separated issue numbers" % flag)
+    # Issue numbers must be between 1 and 2^31-1 (2147483647)
+    if any(n < 1 or n > 2147483647 for n in nums):
+        raise _UsageError("%s must be issue numbers from 1 to 2147483647" % flag)
     return nums
 
 
@@ -228,9 +237,13 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
                          requires=payload["requires"], related=payload["related"], epic=args.epic)
     for warning in plan["warnings"]:
         out.write("warning: %s\n" % one_line(warning))
+    if plan.get("incomplete") and args.yes:
+        raise ValueError("cannot queue with --yes: some requirements could not be looked up")
     if args.epic:
         _show_epic(plan, out)
-        return plan["accept"] if args.yes or _confirmed("Queue the epic and everything listed? [y/N] ", out) else []
+        return plan["accept"] if args.yes or _confirmed("Queue the epic and everything listed?",
+                                                        "Queuing the epic and everything listed.",
+                                                        "Not queuing anything.", out) else []
     offered = {o["issue"]: o["title"] for o in plan["offers"]}
     shown = [link for link in plan["links"] if link["source"] != "given" or link["issue"] in offered]
     accepted = True
@@ -238,22 +251,38 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
         out.write("Requirements found for #%d:\n" % args.issue)
         for link in shown:
             n = link["issue"]
-            what = one_line(offered[n]) if n in offered else (
+            what = _strip_control_chars(one_line(offered[n])) if n in offered else (
                 "already queued" if link["queued"] else "%s, not queued" % link["state"])
             if link.get("flow"):
                 what += ", flow running at %s" % link["flow"]
             out.write("  #%d %s (required by #%d, %s)\n" % (n, what, link["from"], link["source"]))
         if not args.yes:
-            accepted = _confirmed("Apply these links and queue the open ones? [y/N] ", out)
+            accepted = _confirmed("Apply these links and queue the open ones?",
+                                 "Applying links and queuing the open ones.",
+                                 "Not queuing anything.", out)
+    elif plan.get("incomplete"):
+        out.write("Could not look up all requirements for #%d.\n" % args.issue)
+        if not args.yes:
+            accepted = _confirmed("Continue and queue only what was found?",
+                                 "Queuing what was found.",
+                                 "Not queuing anything.", out)
     return plan["accept" if accepted else "decline"]
 
 
-def _confirmed(question: str, out: IO[str]) -> bool:
-    out.write(question)
+def _confirmed(question: str, yes_outcome: str, no_outcome: str, out: IO[str]) -> bool:
+    """Ask a yes/no question and return True if user answers yes. Explain outcomes."""
+    out.write("%s [y/N] " % question)
     out.flush()
     try:
-        return input().strip().lower() in ("y", "yes")
+        answer = input().strip().lower()
+        result = answer in ("y", "yes")
+        if result:
+            out.write("%s\n" % yes_outcome)
+        else:
+            out.write("%s\n" % no_outcome)
+        return result
     except EOFError:
+        out.write("%s\n" % no_outcome)
         return False
 
 
@@ -262,14 +291,14 @@ def _show_epic(plan: dict[str, Any], out: IO[str]) -> None:
     root = plan["issue"]
 
     def describe(link: dict[str, Any]) -> str:
-        text = "#%d %s (%s)" % (link["issue"], one_line(link["title"]), link["source"])
+        text = "#%d %s (%s)" % (link["issue"], _strip_control_chars(one_line(link["title"])), link["source"])
         if link["state"] == "closed":
             return text + " - closed, met"
         if link.get("flow"):
             return text + " - flow running at %s, adopted" % link["flow"]
         return text + (" - already queued" if link["queued"] else "")
 
-    out.write("Epic #%d %s\n" % (root, one_line(plan["title"])))
+    out.write("Epic #%d %s\n" % (root, _strip_control_chars(one_line(plan["title"]))))
     direct = [link for link in plan["links"] if link["from"] == root]
     for link in direct:
         out.write("  %s\n" % describe(link))

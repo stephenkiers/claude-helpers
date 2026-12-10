@@ -17,11 +17,15 @@ from .util import exc_line
 
 log = logging.getLogger("tower")
 
+# Issue number bounds: 1 to 2^31-1 (2147483647)
+MIN_ISSUE = 1
+MAX_ISSUE = 2147483647
+
 _LINE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:requires|blocked\s+by|depends\s+on)\b"
-                   r"[*_]*\s*:?[*_]*\s*(#\d.*)$", re.IGNORECASE)
-_REF = re.compile(r"(?<![\w/])#(\d+)")  # not owner/repo#5: requirements are same-repo only
+                   r"[*_]*\s*:?[*_]*\s*(#\d{1,10}.*)$", re.IGNORECASE)
+_REF = re.compile(r"(?<![\w/])#(\d{1,10})")  # not owner/repo#5: requirements are same-repo only
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
-_TASK = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+#(\d+)\b")
+_TASK = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+#(\d{1,10})\b")
 
 
 def provider_for(repo: str) -> Optional[Any]:
@@ -56,7 +60,8 @@ def body_requirements(body: str) -> list[int]:
             continue
         match = None if fenced else _LINE.match(line)
         if match:
-            found.update((int(n), None) for n in _REF.findall(match.group(1)) if int(n) > 0)
+            found.update((int(n), None) for n in _REF.findall(match.group(1))
+                        if MIN_ISSUE <= int(n) <= MAX_ISSUE)
     return list(found)
 
 
@@ -69,8 +74,10 @@ def task_list_refs(body: str) -> list[int]:
             fenced = not fenced
             continue
         match = None if fenced else _TASK.match(line)
-        if match and int(match.group(1)) > 0:
-            found[int(match.group(1))] = None
+        if match:
+            n = int(match.group(1))
+            if MIN_ISSUE <= n <= MAX_ISSUE:
+                found[n] = None
     return list(found)
 
 
@@ -235,6 +242,8 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
         ordered.append(number)
 
     visit(issue)
+    incomplete = bool(warnings)
     return {"issue": issue, "title": root_title, "links": links, "offers": offers,
             "accept": [payload(n, sources[n]) for n in ordered],
-            "decline": [] if epic else [payload(issue, dict.fromkeys(given, "given"))], "warnings": warnings}
+            "decline": [] if epic else [payload(issue, dict.fromkeys(given, "given"))], "warnings": warnings,
+            "incomplete": incomplete}
