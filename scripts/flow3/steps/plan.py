@@ -377,8 +377,12 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
         if isinstance(b, dict) and str(b.get("id") or ""):
             # Same id means same finding. The synthesis re-lists findings when it is resumed with the human's
             # answers, so a repeat must never become a new question. Once a finding is asked or answered its stored
-            # text and recorded outcome are kept; before that, the newer wording replaces the pending one.
+            # text and recorded outcome are kept; before that, the newer wording replaces the pending one. The
+            # synthesis may hand back the card id ("beyond-<id>", even twice wrapped), which is the same finding.
             bid = str(b["id"])
+            while bid.startswith("beyond-") and len(bid) > len("beyond-"):
+                bid = bid[len("beyond-"):]  # the card id came back as the finding id (#848)
+            b = dict(b, id=bid)
             if bid in (d.get("beyond_asked") or []) or bid in (d.get("beyond_out") or {}):
                 continue
             beyond[bid] = b
