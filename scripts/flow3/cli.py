@@ -411,7 +411,18 @@ def cmd_init(args: Any) -> int:
                   "from detection (including with --force), so copying keeps your edits and `init` does not."
                   % (target, ", ".join(key for key, _ in ignored), repoconfig.external_config_file(root)))
     if (values.get("questions") or {}).get("consensus") == "apply":
-        if in_repo:
+        if in_repo and repoconfig.config_file(root) != target:
+            # An outside file exists and wins whole: the in-repo file just written is never read.
+            in_force = repoconfig.config_file(root)
+            try:
+                value = repoconfig.load(root).questions_consensus
+            except ConfigError:
+                print("NOTE: questions.consensus is apply in %s, but %s is in force and decides."
+                      % (target, in_force))
+            else:
+                print("NOTE: questions.consensus is apply in %s, but %s is in force and decides; its "
+                      "questions.consensus is %s." % (target, in_force, value))
+        elif in_repo:
             print("NOTE: questions.consensus is apply, but it is ignored in an in-repo file; the effective value is "
                   "show. To turn it on, put it in %s." % repoconfig.external_config_file(root))
         else:
@@ -727,6 +738,27 @@ def cmd_gate(args: Any, build_ctx: BuildCtx) -> int:
     return 0
 
 
+def _set_merge_expect(flow: FlowDir, value: Dict[str, Any], merging: bool) -> None:
+    """
+    Record the approved head for a merge decision. Written under the run lock: a driver holds it while it
+    runs, so a call made while one is running is refused as busy, and the status is re-read under the lock.
+    With `merging`, a call that would change a head already on file is refused, so a second merge call
+    cannot retarget or clear the first one's head check.
+    """
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            status = flow.flow_state().status
+            if status != "merge_gate":
+                raise CliError("%s is %s, not at the merge gate" % (flow.name, status))
+            old = dict(flow.data("merge_expect") or {})
+            if merging and old and old != value:
+                raise CliError("%s already has a merge approved for another head; re-run with the same "
+                               "--expect-head, or wait for the flow to move on" % flow.name)
+            flow.set_data("merge_expect", value)
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+
+
 def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = _find(args, args.issue)
     status = flow.flow_state().status
@@ -736,16 +768,18 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.expect_head is not None and not (args.do_merge and re.fullmatch(r"[0-9a-f]{7,64}", expect)):
         raise CliError("--expect-head goes with --merge and needs a hex commit sha")
     if args.do_merge:
-        flow.set_data("merge_expect", {"head": expect} if expect else {})
+        _set_merge_expect(flow, {"head": expect} if expect else {}, merging=True)
         event = Event("merge_decision", decision="merge")
     elif args.send_back is not None:
         notes = args.send_back.strip()
         if not notes:
             raise CliError("--send-back needs notes saying what to change")
+        _set_merge_expect(flow, {}, merging=False)
         voice.say(flow, notes, source="send_back")
         flow.set_data("sendback", {"notes": notes, "handled": False})
         event = Event("merge_decision", decision="send_back", notes=notes)
     else:
+        _set_merge_expect(flow, {}, merging=False)
         event = Event("merge_decision", decision="stop", notes=(args.stop or ""))
     _kick(flow, force=True)
     return _drive(flow, event, not args.wait, stages, build_ctx)

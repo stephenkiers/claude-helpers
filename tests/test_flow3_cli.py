@@ -105,6 +105,17 @@ h.test_result("init --force --set writes a file that parses, with list and dotte
 rc, out, err = call(["init", "--repo-root", str(bare), "--force", "--set", "nope=1"])
 h.test_result("init rejects an unknown --set key", rc == 1 and "KEY=VALUE" in err, err)
 
+outside_repo = make_repo("outside-apply", with_config=False)
+outside_file = repoconfig.external_config_file(outside_repo)
+outside_file.parent.mkdir(parents=True, exist_ok=True)
+outside_file.write_text('provider: "local"\ncheck:\n  full: "true"\nquestions:\n  panel_stances: true\n'
+                        '  consensus: apply\n')
+rc, out, err = call(["init", "--repo-root", str(outside_repo), "--in-repo", "--force",
+                     "--set", "questions.panel_stances=true", "--set", "questions.consensus=apply"])
+h.test_result("init --in-repo consensus NOTE names the outside file that wins, and its apply value",
+              rc == 0 and "effective value is show" not in out and str(outside_file) in out
+              and "consensus is apply" in out and "is in force and decides" in out, out + err)
+
 proj = make_repo("proj")
 REPO = repoconfig.repo_name(proj)
 rc, out, err = call(["run", "1", "--repo-root", str(proj)])
