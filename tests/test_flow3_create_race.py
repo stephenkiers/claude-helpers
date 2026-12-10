@@ -278,6 +278,48 @@ def t9_leftovers_are_refused_and_kept():
         assert before == after, f"{label}: leftovers changed: {before!r} -> {after!r}"
 
 
+def t10_skeleton_under_other_slug_is_cleared():
+    issue = 820
+    old = skeleton(issue)  # <issue>-title-a
+    flow = state.FlowDir.create(REPO, issue, "Title B", ROOT)
+    assert not old.exists() and not os.path.islink(old), f"old skeleton survived: {old}"
+    assert flow.path.name.startswith(f"{issue}-title-b"), flow.path
+    assert issue_dirs(issue) == [flow.path], issue_dirs(issue)
+    assert (flow.path / "state.json").is_file()
+
+
+def t11_non_skeleton_under_other_slug_is_kept():
+    base = state.repo_dir(REPO)
+    base.mkdir(parents=True, exist_ok=True)
+    outside = Path(_TMP) / "outside-other-slug"
+    outside.mkdir(exist_ok=True)
+
+    def calls_file(issue):
+        path = base / f"{issue}-title-a"
+        (path / "calls").mkdir(parents=True)
+        (path / "calls" / "001-x.txt").write_text("keep")
+        return path
+
+    def symlinked_dir(issue):
+        target = Path(_TMP) / f"other-target-{issue}"
+        target.mkdir()
+        (target / "keep.txt").write_text("keep")
+        path = base / f"{issue}-title-a"
+        path.symlink_to(target)
+        return path
+
+    for offset, (label, build) in enumerate((("file inside calls/ under other slug", calls_file),
+                                            ("symlinked dir under other slug", symlinked_dir))):
+        issue = 830 + offset
+        leftover = build(issue)
+        before = fingerprint(leftover)
+        flow = state.FlowDir.create(REPO, issue, "Title B", ROOT)
+        assert flow.path.name.startswith(f"{issue}-title-b"), f"{label}: {flow.path}"
+        after = fingerprint(leftover)
+        assert before == after, f"{label}: leftover changed: {before!r} -> {after!r}"
+        assert (flow.path / "state.json").is_file(), label
+
+
 for name, test in (
     ("T1 concurrent starts with different titles make one flow", t1_deterministic_race),
     ("T2 repeated races always have one winner", t2_repeated_race),
@@ -288,6 +330,8 @@ for name, test in (
     ("T7 failed create leaves nothing and releases the lock", t7_partial_create_is_cleaned_up),
     ("T8 killed-start skeleton with a temp file is cleared and create succeeds", t8_killed_start_skeleton_is_cleared),
     ("T9 leftovers that are not a killed-start skeleton are refused and kept", t9_leftovers_are_refused_and_kept),
+    ("T10 killed-start skeleton under another slug is cleared on a retry with a new title", t10_skeleton_under_other_slug_is_cleared),
+    ("T11 non-skeleton leftovers under another slug are kept and do not block the start", t11_non_skeleton_under_other_slug_is_kept),
 ):
     try:
         test()
