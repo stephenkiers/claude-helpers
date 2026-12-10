@@ -13,6 +13,7 @@ card is open and picks up from the saved phase when the answers arrive.
 """
 
 import json
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
@@ -691,9 +692,24 @@ class _Stage:
         for text in rows:
             if {"from": uid, "text": text} not in kept:
                 kept.append({"from": uid, "text": text})
+        # #923: a change no later unit owns would be silently dropped, leaving code nothing calls. It is
+        # owed by hand and listed at the merge gate.
+        later: List[str] = []
+        seen = False
+        for other in ordered_units(self.plan):
+            if seen and str(other["id"]) not in self.d["done_units"]:
+                later += [str(f) for f in other["files"]]
+            seen = seen or str(other["id"]) == uid
+        orphans = [t for t in rows if not any(f and re.search(r"(?<![\w./-])%s(?![\w/-])" % re.escape(f), t)
+                                              for f in later)]
+        for text in orphans:
+            self._owe("unit %s needs a change no later unit owns: %s" % (uid, text))
         self.save()
         record.journal(self.ctx.flow, "Unit %s left %d change(s) for the unit that owns the file: %s"
                        % (uid, len(rows), "; ".join(rows)))
+        if orphans:
+            record.journal(self.ctx.flow, "No later unit owns the file for %d of them; they are owed by hand and "
+                                          "listed at the merge gate: %s" % (len(orphans), "; ".join(orphans)))
 
     def _judge(self, unit: Dict[str, Any], run: CheckRun) -> bool:
         """

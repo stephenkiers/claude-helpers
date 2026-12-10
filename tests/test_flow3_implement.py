@@ -250,6 +250,21 @@ h.test_result("the later unit's prompt carries what the earlier unit left",
               and "Left for you by earlier units" not in ls[0]["prompt"])
 h.test_result("the handoff is kept in the stage record",
               b.flow.data("implement").get("handoffs") == [{"from": "u1", "text": "src/b.py: pass the new argument to f()"}])
+h.test_result("#923: a handoff a later unit owns is not owed by hand", b.flow.data("implement").get("owed_edits") == [])
+
+# #923: a change no later unit owns is owed by hand and listed at the merge gate, never silently dropped
+b = mkbox("i-elsewhere-orphan", mkplan())
+b.script([w("unit-u1", "src/a.py"),
+          w("unit-u2", "src/b.py", output={"status": "done", "summary": "b done",
+                                           "elsewhere": ["src/cli/registry.py: register the new command"]})])
+res = implement.run(b.ctx)
+owed = b.flow.data("implement").get("owed_edits")
+step = "".join(p.read_text() for p in b.flow.path.rglob("*implement*.md"))
+h.test_result("#923: a handoff no later unit owns is owed by hand, journaled, and in the step record",
+              res.kind == "done" and owed == ["unit u2 needs a change no later unit owns: src/cli/registry.py: "
+                                              "register the new command"]
+              and "No later unit owns the file" in (b.flow.path / "journal.md").read_text() and "src/cli/registry.py" in step,
+              "%s %s" % (owed, step[-400:]))
 
 # -- partial unit escalation --------------------------------------------------------------------
 b = mkbox("i-partial", mkplan(two=False))
