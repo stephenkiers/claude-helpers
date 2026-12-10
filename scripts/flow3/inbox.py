@@ -45,6 +45,9 @@ def is_running(flow: FlowDir) -> bool:
 parse_ts = record.parse_ts
 
 
+# The single unreadable-row shape: {name, repo, status: 'unreadable', error}, the Tower shape. Open PR
+# #749 (fix/flow3-inbox-isolate-unreadable-flow) must rebase onto this branch and reuse this helper
+# (extend it here if needed), not add a second helper with a different shape.
 def unreadable_row(name: str, repo: str, exc: BaseException) -> Dict[str, Any]:
     """The row for a flow that could not be read: the error on one line, at most 300 characters."""
     msg = " ".join(("%s: %s" % (type(exc).__name__, exc)).split()) or type(exc).__name__
