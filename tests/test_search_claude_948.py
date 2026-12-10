@@ -103,7 +103,7 @@ def search(args, env, interpreter=("/bin/bash",), script=SCRIPT):
 
 
 def warned(result):
-    return any(l.startswith(WARNING) for l in result.stderr.splitlines())
+    return any(line.startswith(WARNING) for line in result.stderr.splitlines())
 
 
 def describe(result):
@@ -131,7 +131,7 @@ def run_worker(words, filepath, env, have_tac=None, limit="10"):
     result = execute(cmd, env)
     records = []
     for output in workdir.iterdir():
-        records += [l for l in output.read_text(errors="replace").split("\n") if l]
+        records += [line for line in output.read_text(errors="replace").split("\n") if line]
     return result, records
 
 
@@ -300,16 +300,16 @@ def test_t9_command_display():
         f"echo {shlex.quote(record)}\n"
         "echo 'warning: search incomplete STDERRMARKER' >&2\nexit 3\n")
     lines = (result.stdout + result.stderr).splitlines()
-    numbered = [l for l in result.stdout.splitlines() if re.match(r"\d+\. ", l)]
+    numbered = [line for line in result.stdout.splitlines() if re.match(r"\d+\. ", line)]
     t("T9a: says the search is incomplete",
-      any(l.startswith("Incomplete search:") for l in lines), describe(result))
+      any(line.startswith("Incomplete search:") for line in lines), describe(result))
     t("T9a: shows the result with a resume command",
       "Resume:" in result.stdout and f"claude --resume {session_id}" in result.stdout,
       describe(result))
     t("T9a: stderr text is not a numbered result",
       len(numbered) == 1 and not any(
-          "STDERRMARKER" in l for l in lines
-          if re.match(r"\s*(\d+\. |Session:|Prompt:|Match:|Resume:)", l)),
+          "STDERRMARKER" in line for line in lines
+          if re.match(r"\s*(\d+\. |Session:|Prompt:|Match:|Resume:)", line)),
       describe(result))
 
     result = run_command_block("exit 3\n")
