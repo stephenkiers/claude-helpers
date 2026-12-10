@@ -24,13 +24,13 @@ Run with: python3 tests/test_flow3_comments.py
 """
 
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-comments-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-comments-test-")).resolve()
 
 from _test_harness import Harness  # noqa: E402
 

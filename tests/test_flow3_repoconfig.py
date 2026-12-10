@@ -2,13 +2,13 @@
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ.pop("FLOW3_CONFIG_HOME", None)  # this suite checks the default location; run_all pins it
 os.environ.pop("CLAUDE_CHECK_MAX_CONCURRENT", None)  # run_all pins it to 0; this suite asserts doctor's default and flow.yaml limit notes
@@ -371,8 +371,7 @@ rep = repoconfig.doctor(nt, run_checks=True)
 h.test_result("doctor FAILS when the check.tests program is missing", not rep.ok and any(x.startswith("FAIL tests:") for x in rep.lines),
               "\n".join(rep.lines))
 # -- round 2 (spec-blind author): F4 doctor runs check.tests once; F17 trust value is case-sensitive
-import tempfile as _tempfile  # noqa: E402
-cnt_dir = Path(_tempfile.mkdtemp(prefix="f4-count-")).resolve()
+cnt_dir = Path(temp_dir(prefix="f4-count-")).resolve()
 (cnt_dir / "count.py").write_text("open(%r, 'a').write('x')\n" % str(cnt_dir / "runs.txt"))
 write_tests_cfg(nt, "python3 %s {files}" % (cnt_dir / "count.py"))
 repoconfig.doctor(nt, run_checks=True)

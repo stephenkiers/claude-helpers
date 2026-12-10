@@ -586,6 +586,7 @@ If this session restarts: read this file first, then continue from the first uni
     merged-card stance test is added here, because merged cards do not exist on this branch.
     *Amended by 63: a unanimous panel may answer a plan question under a separate rule and opt-in (consensus
     is an independent rule that runs before the human, using the stance views as its input).*
+    *Amended by 65: review now has a rebuttal round, behind the same flag, for split needs-you questions only.*
 
 63. **Panel consensus answers a plan question (2026-12-06, from the human; the driver's rule and listing #693).**
     When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions below all hold, the
@@ -670,6 +671,7 @@ If this session restarts: read this file first, then continue from the first uni
     Precedent Pat is not wired in (cards still show earlier decisions from the decision log); the review
     stage is unchanged and is the next change (the four always-run reviewers, Carl after, the second
     pass, and no silent deferrals). Cost: one more opus call per plan and up to four more expert calls.
+    *Amended by 72: the three Haiku scouts are restored, which closes the "not restored yet" line about Nick's scouts above.*
 
 66. **The review gets its always-run reviewers, Carl and honest deferrals back (2026-12-03, from the human).**
     The second half of decision 65. (a) Code Rot Cody, the Consistency Checker, Security Sage and North Star
@@ -743,6 +745,47 @@ If this session restarts: read this file first, then continue from the first uni
     else moved main between the merge and the fetch. Harden it later if a problem is seen. Evidence is one private
     repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
     amendment has the details (re-entry env, D4 refusal, mixed-version window).
+
+65. **Review gets a rebuttal round for split questions (2026-12-09, #691).** The review stage's counterpart to
+    decision 61's plan round, and the rule that decision 62 left for a follow-up. (a) It runs only when
+    `questions.panel_stances` is on (decision 62), and only after the stance pass. (b) It covers only
+    `needs_you` questions whose live stance views are split: `questions.stance_split` is true when
+    `live_views(q)` has two or more views and they favour two or more option ids, or one favours a value
+    that is not an option. (c) The recommendation is not a party to the review split. Unlike plan (decision 62),
+    a panel against `recommended` does not open a round. (d) An expert may withdraw: a `favours` of `''`
+    becomes `no_stance` with `absent_reason: 'withdrawn'` (`types.ABSENT_WITHDRAWN`, not a skip code), and the
+    withdrawal is journaled and reported. (e) Split cards are not merged and are not consensus-eligible.
+    Decision 63 (consensus) reads plan only, so a review split card never gets `consensus_pick`; this is the gap
+    #706 (consensus apply at review) must close. (f) One round, with no call cap beyond one call per seat per review
+    round. Decision 61's `MAX_REBUTTAL_CALLS` does not apply here; a call cap for review is #724. (g) Views that
+    stay with the card are `hold`, `moved`, `absent`, or a withdrawal. `questions.reattach_stance_views` keeps those
+    on a panel card, with `origin` and `needs_human` carried over. (h) The driver builds the card's reasoning:
+    `review._panel_reason` relies on one backing view (a hold or moved view favouring the recommendation, else any
+    live view favouring it). If none backs it, the reasoning gives triage's reason and cites one opposing view's
+    criticism of the option it criticised, or that view's argument. The strongest opposing view goes to `dissent`.
+    If every expert who gave a view withdrew, it cites a withdrawn expert's argument with option ''. The other
+    experts appear in the card's expert list. The card needs a non-empty outcome, `why_this`, `relied_on`, and `would_change_if`, and
+    `dissent` and `open_point` when `hold`/`moved` views favour two or more options. The journal and report
+    ("Round N: rebuttal") record the counts, moves and withdrawals.
+
+72. **North Star scouts are back in the plan and the review, with a reuse key and fail-open handling (2026-12-09, #782; closes the scouts line of decision 65).**
+    - Three Haiku scouts (`north_star_scout`, one per lens: `adrs`, `docs`, `in-flight`) run before Nick in the plan,
+      and again in the review when needed. Each returns the sources it read, related entries with quotes, and what it
+      could not read. The driver verifies each quote against its source and drops any that do not match.
+    - Blind is not empty. A lens whose scout could not be used is blind, with its reason. A scout that ran and found
+      nothing is empty. Blind lenses go under Worth a look in the plan.
+    - Reuse key. Review reuses the scouts while the merge-base (`git merge-base origin/<base> HEAD`) and the plan
+      fingerprint are unchanged. The fingerprint is of the stored final plan (`flow data('plan')['plan']`, never the
+      synthesis), so answered plan-interface addenda count as a change. A rerun saves the new base sha and plan hash
+      before the scouts are called, and shows Nick what changed per lens. This is a reuse rule, not a freshness guarantee
+      against main: before review the merge-base moves mainly through `heal.sync_base` after a red check.
+    - The open issues and pull requests list is timestamped (`Open issues and pull requests as of <made_at> UTC`) and
+      refreshed when it is more than an hour old.
+    - Fail open. A scout failure does not stop the plan or the review; its lens is blind and the flow goes on. A
+      resumable stop is re-raised, so the stage can be resumed rather than silently swallowed. In review a blind lens is
+      retried, and after two failed attempts (`NORTH_STAR_REVIEW_ATTEMPTS`) it is raised at the merge gate under
+      "North Star lenses Nick could not read".
+    - Review gets the scouts' quotes only, without the `touches` commentary.
 
 ## Spend (notional USD, real model calls)
 

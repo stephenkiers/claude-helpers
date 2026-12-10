@@ -6,9 +6,10 @@ Provides real git init setup with worktrees for testing mutation operations.
 
 import json
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Optional
+
+from _tempdirs import temp_dir
 
 
 class GitFixture:
@@ -23,7 +24,7 @@ class GitFixture:
                    Must be empty or not exist.
         """
         if tmpdir is None:
-            self.tmpdir = Path(tempfile.mkdtemp())
+            self.tmpdir = Path(temp_dir())
         else:
             self.tmpdir = Path(tmpdir)
             self.tmpdir.mkdir(parents=True, exist_ok=True)

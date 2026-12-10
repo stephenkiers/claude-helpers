@@ -15,11 +15,11 @@ import importlib.util
 import json
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import Harness, REPO_ROOT
+from _tempdirs import temp_dir
 
 FLOW_LOG = REPO_ROOT / "scripts" / "flow_log.py"
 _spec = importlib.util.spec_from_file_location("flow_log", FLOW_LOG)
@@ -51,7 +51,7 @@ def record(**overrides):
 
 
 def write_log(lines):
-    path = Path(tempfile.mkdtemp()) / "log.md"
+    path = Path(temp_dir()) / "log.md"
     path.write_text("# flow log\n" + "\n".join(lines) + "\n")
     return path
 

@@ -290,8 +290,8 @@ resumed once to supply it):
   accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
 
 The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
-accepted costs, dissent and what would change it) are required only on cards that went through the
-rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before. With
+accepted costs, dissent and what would change it) are required only on cards that went through a
+rebuttal round (section 7.2, step 4a, or section 7.5, step 4b). Other cards carry the one-line expert views as before. With
 `questions.panel_stances` on, every card carries one view per seated expert and Carl from the stance pass
 (section 7.2, step 4a): a view with its own argument and criticisms, or a typed `no_stance` view that says why the
 expert gave no stance. The card says how many experts answered, shows a `needs_human` reason as a line, and, where
@@ -382,6 +382,7 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 | spec-blind test author | sonnet |
 | implementer, fixer | haiku, escalating to sonnet |
 | review scouts | haiku |
+| North Star scouts (`north_star_scout`, three per run, plan and review) | haiku |
 | full reviewers, Contrarian Carl's review pass, verifier | sonnet |
 | Code Rot Cody, Consistency Checker (marked haiku in the index) | haiku |
 | triage | opus |
@@ -410,8 +411,13 @@ commit rather than from the base; `git show` of the driver commit is the place t
    seating, with the reason for each seat and whether the selector or the driver chose it, is saved
    and shown to the human. Each expert runs isolated, in parallel, read-only, and returns structured
    advice, risks, questions, and what it found beyond the ticket. Nick is also given a snapshot of the
-   repository's open issues and pull requests (`scripts/in-flight-snapshot.py`, github provider only);
-   when the snapshot cannot be made he is told he is blind.
+   repository's open issues and pull requests (github provider only; timestamped, and refreshed when more
+   than an hour old). Before Nick is called, three Haiku North Star scouts run, one per lens (`adrs`, `docs`,
+   `in-flight`). Each returns the sources it read, related entries with quotes, and what it could not read; the
+   driver checks every quote against its source. A scout that could not be used is **blind**. That is not the
+   same as **empty**, which is a scout that ran and found nothing. Each blind lens is listed under Worth a look
+   (`North Star Nick's <lens> scout was blind (<reason>)`), and Nick judges the plan without that source. The
+   stored final plan is stamped with a fingerprint, which the review stage uses for its reuse rule (7.5, step 2).
 2a. Contrarian Carl runs after the others (`plan_carl`, on opus) with all of their advice in front of
    him, and challenges it. His advice goes to the synthesis with the rest, and he takes part in the
    rebuttal round like any other seat.
@@ -464,7 +470,7 @@ commit rather than from the base; `git show` of the driver commit is the place t
    usable stance keeps the synthesis's own views and is classified as with the flag off (journaled). When a
    repair call rewrites a stance card, the driver re-attaches the stance views and checks each `favours`
    against the repaired options; one that names no option becomes `no_stance` and the drop is journaled. Review
-   runs the same pass after triage, with no rebuttal round (section 7.5, step 4b).
+   runs the same pass after triage, then the review rebuttal round on split questions (section 7.5, step 4b).
 5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
 6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
@@ -538,6 +544,15 @@ relies on the judge's own `edit_weakens` self-report.
    lines or fewer, seats are limited to the always-on lenses plus the three lenses with the most scout
    candidates; the candidates of the unseated lenses become findings, so the verifier still sees them
    (decision 53).
+   **North Star scouts.** Nick's three scouts are reused unless the merge-base has moved or the stored plan has
+   changed, including plan-interface addenda from answered cards. The reuse key is the merge-base sha and the
+   plan fingerprint saved with the plan. A rerun saves the new key before the scouts are called, and shows Nick
+   what changed (the new and gone entries per lens, with the reason). Review gets the scouts' quotes only, without
+   the `touches` commentary. The open-work list is timestamped and refreshed when it is over an hour old. A blind
+   lens is retried; after two failed attempts it is raised at the merge gate under "North Star lenses Nick could
+   not read". This is a reuse rule, not a freshness guarantee against main. Before review the merge-base changes
+   mainly after a red check, when `heal.sync_base` merges the base in. A main that moved without that does not
+   force a rerun, so the scouts may judge the change against an older main.
 2a. **Contrarian Carl, after the others.** One call (`review_carl`) reads the diff and every finding
    the others returned. He adds what they walked past and names the findings he thinks are wrong,
    with his reason. A disputed finding carries that reason to the verifier, the Triage Chief and the
@@ -564,7 +579,15 @@ relies on the judge's own `edit_weakens` self-report.
    findings this round as its own advice, and no recommendation. The views replace the card's single-lens
    view; a card on which no expert gave a usable stance keeps the views it would have with the flag off, and
    the fallback is journaled. A panel against the recommendation is flagged on the card and in the journal.
-   There is no rebuttal round in review.
+   **Review rebuttal round (split-only, `questions.panel_stances`).** A question is split when its live views
+   favour two or more option ids, or one favours a non-option; the recommendation is not a party. Each seat that
+   holds a live view on any split *needs you* question gets one call (`review_rebuttal`), covering all of that seat's
+   split questions, that shows the other experts' live views. Each seat holds, moves, or withdraws. A withdrawal is a `no_stance` view with `absent_reason: withdrawn`
+   and is shown on the card as "withdrew from `was`". A seat that missed the call keeps its earlier view as `absent`
+   and it still counts. If every expert withdraws, the card's outcome says so and its reasoning cites a withdrawn
+   expert's argument with no option. Panel cards are not merged (step 4c) and are not consensus-eligible. The round
+   costs one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's
+   split questions, per review round. It is journaled and reported as "Round N: rebuttal".
 4c. **Merge cards.** After triage, overlapping *needs you* cards are merged. A small matcher call proposes
    groups of finding ids. The driver accepts a group only when every member has the same kind, option ids,
    recommended option and file set. CRITICAL and security findings are never merged. The round records

@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import telemetry_schema
 
 from _test_harness import Harness, REPO_ROOT
+from _tempdirs import temp_dir  # noqa: E402
 
 
 def test_invalid_event_type():
@@ -635,7 +636,7 @@ def test_append_event_to_existing_common_dir():
     """append_event works when pointing to an existing directory like /tmp without crashing."""
     # Parallel-safe (run_all.py runs suites concurrently): a unique dir per call, not a fixed name
     # under the shared temp dir, so a peer suite cannot race this one's unlink/rmdir.
-    tmpbase = Path(tempfile.mkdtemp(prefix=".test-append-existing-"))
+    tmpbase = Path(temp_dir(prefix=".test-append-existing-"))
 
     log_path = tmpbase / "test.jsonl"
     try:

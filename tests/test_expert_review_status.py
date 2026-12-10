@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from _test_harness import Harness
+from _tempdirs import temp_dir
 
 
 def create_temp_git_repo(initial_commit: bool = True) -> Path:
@@ -21,7 +22,7 @@ def create_temp_git_repo(initial_commit: bool = True) -> Path:
     Create a temporary git repository, optionally with an initial empty commit.
     Returns the repo path.
     """
-    tmpdir = Path(tempfile.mkdtemp())
+    tmpdir = Path(temp_dir())
     subprocess.run(
         ["git", "init"],
         cwd=tmpdir,

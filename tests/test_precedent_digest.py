@@ -24,6 +24,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import REPO_ROOT, Harness
 from _inproc import run_python, RepoTemplate
+from _tempdirs import temp_dir
 
 SCRIPT = REPO_ROOT / "scripts" / "precedent-digest.py"
 _spec = importlib.util.spec_from_file_location("precedent_digest", SCRIPT)
@@ -56,7 +57,7 @@ class Fixture:
     """A temp HOME holding a synthetic ~/.claude tree. Removed on exit."""
 
     def __init__(self):
-        self.home = Path(tempfile.mkdtemp(prefix="precedent-digest-")).resolve()
+        self.home = Path(temp_dir(prefix="precedent-digest-")).resolve()
         assert_temp_home(self.home)
         self.claude = self.home / ".claude"
 
