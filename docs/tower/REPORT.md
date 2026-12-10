@@ -165,7 +165,7 @@ so for unchanged state one repo's `read_ms` is about 2 × (41 / 3) ≈ 27 ms. Th
 1.2 ms is the per-flow cost `read_ms / (2 × flows)`. To take a comparable measurement now, run
 `python3 -m scripts.tower timings` and take the repo's `read` row `median_ms`. Divide it by 2 × that repo's
 flow count (the `flows` field of its records in `$TOWER_HOME/<repo>/timings.jsonl`), and compare the result
-with 1.2 ms per flow. Unreadable flows are read but not counted in `flows`, and `flows` comes from the first of the two reads, so the per-flow figure is approximate when unreadable flows exist or a consumed command changes the flow set between the reads.
+with 1.2 ms per flow. Unreadable flows are read but not counted in `flows`, and `flows` comes from the first of the two reads, so the per-flow figure is approximate when unreadable flows exist or the flow set changes between the two reads (for example after a consumed command, or a flow process starting, finishing or becoming unreadable in between).
 
 Headroom: the slow notice is per repo and fires when `read_ms` exceeds 10% of the poll interval (500 ms at
 the 5 s default). At 1.2 ms per flow that is roughly 200 flows in one repo (500 / (2 × 1.2) ≈ 208). Total
