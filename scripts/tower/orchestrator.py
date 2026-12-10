@@ -192,7 +192,10 @@ class Orchestrator:
                 self._migrate_registry()
             except Exception as exc:
                 log.warning("tower: %s: ticket registry migration failed: %s", self.repo, _one_line(exc))
-        self._write_status(running=True, pid=os.getpid(), last_error=None)
+        self.last_read_ms = None
+        self.last_flow_count = None
+        self._write_status(running=True, pid=os.getpid(), last_error=None, last_tick_ms=None,
+                           last_read_ms=None, poll_secs=None)
 
     def _migrate_registry(self) -> None:
         """Import the pre-#675 ``$TOWER_HOME/<repo>/tickets.json`` and any unrecorded flows.
@@ -490,7 +493,6 @@ class Orchestrator:
         t0 = timings.clock()
         snap = reader.snapshot(self.repo)
         read_total += timings.clock() - t0
-        self.last_read_ms = timings.elapsed_ms(0.0, read_total)
         flows = [f for f in snap.get("flows") or [] if isinstance(f, dict)]
         self.last_flow_count = len([f for f in flows if f.get("status") != "unreadable"])
         self._flows = flows
@@ -503,7 +505,7 @@ class Orchestrator:
         t1 = timings.clock()
         second = reader.snapshot(self.repo).get("flows") or []
         read_total += timings.clock() - t1
-        self.last_read_ms = timings.elapsed_ms(0.0, read_total)  # both reads, summed
+        self.last_read_ms = timings.elapsed_ms(0.0, read_total)  # set only after both reads finish, summed
         flows = [f for f in second
                  if isinstance(f, dict) and f.get("status") != "unreadable"]
         self._flows = flows
