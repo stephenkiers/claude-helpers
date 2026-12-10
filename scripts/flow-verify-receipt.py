@@ -4120,6 +4120,11 @@ def _file_column_index(header_cells: List[str]) -> Optional[int]:
     return None
 
 
+def _doing_it_declares_zero(action_plan_text: str) -> bool:
+    """True when a `## Doing it: 0` heading explicitly declares zero items in an action plan."""
+    return any(re.match(r"^##\s+Doing it:\s*0\b", line) for line in action_plan_text.split("\n"))
+
+
 def _parse_doing_it_rows(action_plan_text: str) -> List[DoingItRow]:
     """Parse the data rows of the `## Doing it:` table in an action plan, in table order.
 
@@ -5780,17 +5785,24 @@ def coverage_mode(
             _write_unavailable_coverage(coverage_out, evidence_out, step, f"Plan file not found: {plan_path}")
         error(f"Plan file not found: {plan_path}")
 
-    plan_text = read_file(plan_file)
+    if hand_finished:
+        try:
+            plan_text = plan_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError, IsADirectoryError) as e:
+            _write_unavailable_coverage(coverage_out, evidence_out, step, f"Cannot read plan: {e}")
+    else:
+        plan_text = read_file(plan_file)
 
-    # Read receipt file
+    # Read receipt file. Hand-finished mode never reads the receipt (OUTSTANDING lines are ignored).
     receipt_file = Path(receipt_path)
     receipt_text = ""
-    if receipt_file.exists():
+    if not hand_finished and receipt_file.exists():
         receipt_text = read_file(receipt_file)
 
     # Enumerate units based on step
     units: List[str] = []
     doing_it_rows: List[DoingItRow] = []
+    action_plan_text = ""
     if step == "implement":
         units = _enumerate_step_headings(plan_text)
     elif step == "fix":
@@ -5799,9 +5811,23 @@ def coverage_mode(
         # which is typically in the same review directory
         action_plan_path = plan_file  # The --plan argument is the action plan for fix
         if action_plan_path.exists():
-            action_plan_text = read_file(action_plan_path)
+            if hand_finished:
+                try:
+                    action_plan_text = action_plan_path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError, IsADirectoryError) as e:
+                    _write_unavailable_coverage(coverage_out, evidence_out, step, f"Cannot read plan: {e}")
+            else:
+                action_plan_text = read_file(action_plan_path)
             doing_it_rows = _parse_doing_it_rows(action_plan_text)
             units = [row.unit_id for row in doing_it_rows]
+
+    # Hand-finished: zero parsed units must not read as a clean table (the parser may simply not
+    # recognise the plan). A fix action plan that explicitly declares '## Doing it: 0' keeps UNITS: 0.
+    if hand_finished and not units:
+        if step == "implement":
+            _write_unavailable_coverage(coverage_out, evidence_out, step, "plan has no ### Step N headings")
+        if step == "fix" and not _doing_it_declares_zero(action_plan_text):
+            _write_unavailable_coverage(coverage_out, evidence_out, step, "action plan has no parsable Doing it rows")
 
     # Resolve the branch to a tip SHA once. None (unresolvable) is the git-failure state.
     tip_sha = _resolve_commit(repo, branch)
@@ -6003,6 +6029,8 @@ def coverage_mode(
             temp_path.write_text(json.dumps(artifact, indent=2), encoding="utf-8")
             temp_path.replace(evidence_out)
         except OSError as e:
+            if hand_finished:
+                _write_unavailable_coverage(coverage_out, evidence_out, step, f"Cannot write evidence artifact: {e}")
             error(f"Cannot write evidence artifact: {e}")
 
     # Print output
@@ -6666,26 +6694,18 @@ def main() -> None:
         error(f"Receipt file not found: {args.receipt}")
 
     # coverage_mode treats a missing receipt as empty text (hand-finished mode never reads OUTSTANDING)
-    receipt = read_file(receipt_file) if receipt_file.exists() else ""
+    # Hand-finished coverage never reads the receipt (its OUTSTANDING lines are ignored), so an unreadable
+    # receipt cannot block the table.
+    receipt = "" if hand_finished_coverage or not receipt_file.exists() else read_file(receipt_file)
 
     # Handle --coverage mode (read-only, no --since required)
     if args.coverage:
-        if not args.plan:
-            error("--coverage requires --plan")
-        if args.step not in ["implement", "fix"]:
-            error("--coverage only supported for implement/fix steps")
-        if not all([args.repo, args.branch, args.base]):
-            error("--coverage requires --repo, --branch, --base")
         if args.hand_finished and not args.coverage_out:
             error("--hand-finished requires --coverage-out")
-        # Refs are validated once here: a ref starting with '-' would be read by git as an option
-        for ref in (args.branch, args.base):
-            if ref.startswith("-"):
-                error(f"invalid ref (must not start with '-'): {ref}")
-        if (args.coverage_out or args.evidence_out) and not args.flow_dir:
-            error("--coverage-out and --evidence-out require --flow-dir (the artifacts live under its steps/)")
         coverage_out = Path(args.coverage_out) if args.coverage_out else None
         evidence_out = Path(args.evidence_out) if args.evidence_out else None
+        if (args.coverage_out or args.evidence_out) and not args.flow_dir:
+            error("--coverage-out and --evidence-out require --flow-dir (the artifacts live under its steps/)")
         # The fix artifacts are read back by assess and the outstanding gate from <flow_dir>/steps/ only
         flow_steps_dir = (Path(args.flow_dir) / "steps").resolve() if args.flow_dir else None
         for flag, out_path in (("--coverage-out", coverage_out), ("--evidence-out", evidence_out)):
@@ -6695,6 +6715,22 @@ def main() -> None:
                 out_path.resolve().relative_to(flow_steps_dir)
             except ValueError:
                 error(f"{flag} must be under {flow_steps_dir} when --flow-dir is given: {out_path}")
+        # Hand-finished: once the --coverage-out containment check has passed, every exit 2 writes the reasoned STUB
+        def _coverage_fail(msg: str) -> NoReturn:
+            if args.hand_finished:
+                _write_unavailable_coverage(coverage_out, evidence_out, args.step or "", msg)
+            error(msg)
+
+        if not args.plan:
+            _coverage_fail("--coverage requires --plan")
+        if args.step not in ["implement", "fix"]:
+            _coverage_fail("--coverage only supported for implement/fix steps")
+        if not all([args.repo, args.branch, args.base]):
+            _coverage_fail("--coverage requires --repo, --branch, --base")
+        # Refs are validated once here: a ref starting with '-' would be read by git as an option
+        for ref in (args.branch, args.base):
+            if ref.startswith("-"):
+                _coverage_fail(f"invalid ref (must not start with '-'): {ref}")
         coverage_mode(args.step, args.plan, args.receipt, args.repo, args.branch, args.base,
                       coverage_out=coverage_out, evidence_out=evidence_out,
                       hand_finished=bool(args.hand_finished))
