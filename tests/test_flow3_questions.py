@@ -1067,6 +1067,24 @@ h.test_result("reattach_stance_views: the rebuilt card no longer reports missing
 h.test_result("reattach_stance_views: the dropped criticism and the lost criticisms are journaled",
               any("none left on the card's options" in d for d in rp_drop), repr(rp_drop))
 
+# r0-7 / r0-13 / r0-17: a repaired card (fix and leave only) whose expert held a custom third option `c`. That view
+# must favour nothing, count as not live, and not reach the panel reason's dissent or relied_on.
+from scripts.flow3.steps import review as review_step  # noqa: E402
+rc_card = {"id": "rc", "panel": True, "outcome": "Go", "reasoning": {"why_this": "w", "relied_on": [], "would_change_if": "x"},
+           "options": [{"id": "fix", "label": "Fix", "consequence": "x"}, {"id": "leave", "label": "Leave", "consequence": "y"}],
+           "expert_views": [{"expert": "Ann", "favours": "c", "why": "w", "stance": "hold",
+                             "criticisms": [{"option": "fix", "problem": "OLD"}], "origin": "stance"}]}
+rc_stance = [{"expert": "Ann", "favours": "c", "why": "w", "origin": "stance",
+              "criticisms": [{"option": "fix", "problem": "OLD"}]}]
+rc_out = questions.reattach_stance_views(rc_card, rc_stance, [])
+rc_view = rc_out["expert_views"][0]
+rc_reason = review_step._panel_reason(rc_out)
+h.test_result("reattach_stance_views: a repaired card's view on a removed option favours nothing and is not live",
+              rc_view.get("favours") == "" and questions.gave_no_stance(rc_view)
+              and questions.live_views(rc_out) == [], repr(rc_view))
+h.test_result("reattach_stance_views: a removed option is not named in the panel reason's dissent or relied_on",
+              "`c`" not in json.dumps(rc_reason) and '"option": "c"' not in json.dumps(rc_reason), repr(rc_reason))
+
 # r1-21: a review card where every expert withdrew has no live view. It must not say "No expert disagreed".
 wd_card = {"id": "wd", "kind": "architecture", "ticket": TICKET, "decision": "D?", "why": "W", "stage": "review",
            "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
