@@ -355,8 +355,9 @@ def budget_source(cfg: Any) -> str:
 
 
 def admit_stage(flow: Any, stage: str, hard_usd: float, source: str = "") -> None:
-    """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end
-    however much it spends, including across a park or a resume; the ceiling stops the next one. Each decision is
+    """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end,
+    including across a park or a resume, unless its spend reaches the ceiling plus STAGE_OVERRUN (#940); the
+    ceiling stops the next one. Each decision is
     logged with the ceiling in force and its source (#940)."""
     held = flow.data("budget_admitted") or {}
     if held.get("stage") != stage:
@@ -372,6 +373,10 @@ def end_stage(flow: Any) -> None:
     flow.set_data("budget_admitted", {})
 
 
+# How far past the hard ceiling a stage that started under it may spend to finish (#940).
+STAGE_OVERRUN = 0.25
+
+
 def _budget_hard(ctx: Ctx) -> None:
     held = ctx.flow.data("budget_admitted") or {}
     total = ctx.flow.total_cost()
@@ -382,6 +387,14 @@ def _budget_hard(ctx: Ctx) -> None:
     ctx.flow.event("budget_check", total_usd=round(total, 4), hard_usd=hard, source=source,
                    admitted_stage=str(held.get("stage") or ""))
     if held:
+        # #940: an admitted stage may finish over the ceiling, but not without limit: past the ceiling plus
+        # STAGE_OVERRUN it stops before its next call.
+        cap = hard * (1 + STAGE_OVERRUN)
+        if total >= cap:
+            raise FlowStop("budget", "spend %.2f USD reached %.2f USD, the hard ceiling of %.2f USD plus %d%% that a "
+                           "stage already running (%s) may spend to finish; the ceiling is set in %s"
+                           % (total, cap, hard, round(STAGE_OVERRUN * 100), held.get("stage") or "?", source),
+                           evidence=str(ctx.flow.path / "events.jsonl"), resumable=True)
         return
     if total >= hard:
         raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD, set in %s"

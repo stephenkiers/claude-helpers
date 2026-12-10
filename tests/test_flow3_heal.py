@@ -410,7 +410,7 @@ h.test_result("budget: soft threshold writes exactly one event and continues",
 b4 = Box("budstage", hard=2.0, soft=1.0)
 b4.script([], default={"output": GOOD_JUDGE})
 heal.admit_stage(b4.flow, "implement", 2.0)
-b4.flow.event("call", cost_usd=5.0)
+b4.flow.event("call", cost_usd=2.4)  # over the ceiling, under the ceiling plus 25% (#940)
 r = heal.call(b4.ctx, judge_spec(b4))
 heal.admit_stage(b4.flow, "implement", 2.0)  # a resume of the same stage keeps it
 heal.call(b4.ctx, judge_spec(b4))
@@ -420,6 +420,18 @@ heal.end_stage(b4.flow)
 heal.admit_stage(b4.flow, "review", 2.0)
 stop = expect_stop(lambda: heal.call(b4.ctx, judge_spec(b4)), "budget", tried=False)
 h.test_result("budget: the next stage stops", stop is not None and len(b4.launches()) == 2, str(stop))
+
+# #940: an admitted stage stops once its spend reaches the ceiling plus 25%.
+b5 = Box("budstagecap", hard=2.0, soft=1.0)
+b5.script([], default={"output": GOOD_JUDGE})
+heal.admit_stage(b5.flow, "implement", 2.0)
+b5.flow.event("call", cost_usd=2.49)
+r5 = heal.call(b5.ctx, judge_spec(b5))
+b5.flow.event("call", cost_usd=0.01)
+stop5 = expect_stop(lambda: heal.call(b5.ctx, judge_spec(b5)), "budget", tried=False)
+h.test_result("#940: an admitted stage under the ceiling plus 25% calls; at it, it stops before the call",
+              r5.ok and stop5 is not None and len(b5.launches()) == 1 and "2.50 USD" in stop5.reason
+              and "implement" in stop5.reason and "flow.yaml" in stop5.reason, "%s %s" % (b5.launches(), stop5))
 
 # #940: every budget check, admission and stop names the ceiling in force and where it was set.
 budget_checks = [e for e in b4.flow.events() if e["kind"] == "budget_check"]
