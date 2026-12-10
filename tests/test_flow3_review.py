@@ -381,7 +381,7 @@ h.test_result("round 1 reviews rounds[0].to..HEAD only",
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
 c1 = box.commit("src/a.py", "a = 2\n")
-stub = {"findings": [], "triage": {}, "measurements": [], "answers": {}, "gut_check": "", "answers": {}}
+stub = {"findings": [], "triage": {}, "measurements": [], "answers": {}, "gut_check": ""}
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
                                         dict(stub, round=1, **{"from": c0, "to": c1})]})
 box.commit("src/a.py", "a = 3\n" + BIG)
