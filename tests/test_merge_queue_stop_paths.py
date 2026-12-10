@@ -28,13 +28,22 @@ from _test_harness import REPO_ROOT, Harness
 DOC = (REPO_ROOT / "commands" / "merge-and-cleanup.md").read_text()
 # Unique PR number per process to avoid collision in parallel test runs
 PR_NUM = f"{os.getpid()}"
+# Repo-scoped state dir: /tmp/merge-and-cleanup.<MC_REPO_SLUG>.pr-<PR_NUM>
+MC_REPO_SLUG = "stoptest"
+STATE_PATH = f"/tmp/merge-and-cleanup.{MC_REPO_SLUG}.pr-{PR_NUM}"
 
 
-def phase_4q_block():
-    start = DOC.index("### Phase 4-Q")
+def phase_block(heading):
+    start = DOC.index(heading)
     m = re.search(r"```bash\n(.*?)\n```", DOC[start:], re.DOTALL)
-    assert m, "Phase 4-Q bash block not found"
-    return m.group(1).replace("PR_NUM=<PR number from Phase 1>", f"PR_NUM={PR_NUM}")
+    assert m, f"{heading} bash block not found"
+    return m.group(1)
+
+
+def phase_4q_block(state_literal=STATE_PATH):
+    block = phase_block("### Phase 4-Q").replace("PR_NUM=<PR number from Phase 1>", f"PR_NUM={PR_NUM}")
+    # Only the printed-literal placeholder is substituted; the block's own state-dir handling is left as written.
+    return block.replace("<state dir printed in Phase 1>", state_literal)
 
 
 def run_case(result, pr_state):
@@ -50,7 +59,7 @@ def run_case(result, pr_state):
         gh.write_text(f"#!/bin/sh\nprintf '%s\\n' '{pr_state}'\n")
         gh.chmod(0o755)
 
-        state = Path(f"/tmp/merge-and-cleanup.pr-{PR_NUM}")
+        state = Path(STATE_PATH)
         state.mkdir(exist_ok=True)
         started = time.time() - 60
         (state / "pr_num").write_text(PR_NUM)
@@ -71,8 +80,63 @@ def run_case(result, pr_state):
             shutil.rmtree(state, ignore_errors=True)
 
 
+def check_phase4q_uses_phase1_state_dir(h):
+    """Run the unmodified Phase 1 block, take the MC_STATE_DIR literal it prints, and check that the
+    Phase 4-Q block (only its placeholder substituted) reads pr_num, route and wt from that directory."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home, helpers, bindir, wt = tmp / "home", tmp / "helpers", tmp / "bin", tmp / "wt"
+        for d in (home / ".claude" / "scripts", helpers, bindir, wt):
+            d.mkdir(parents=True)
+        (home / ".claude" / "scripts" / "resolve-claude-helpers-dir.sh").write_text(
+            f'export CLAUDE_HELPERS_DIR="{helpers}"\n')
+        subprocess.run(["git", "init", "-q", str(wt)], check=True)
+        plan = tmp / "plan.json"
+        plan.write_text(json.dumps({
+            "pr_number": int(PR_NUM), "head_ref": "stop-test", "target_worktree": str(wt),
+            "blocking_failures": [],
+            "queue": {"decision": "merge", "detection": {"state": "configured"}},
+        }))
+        # Stub only the plan call (python3) and gh; every other command is real.
+        (bindir / "python3").write_text(f"#!/bin/sh\ncat '{plan}'\n")
+        (bindir / "gh").write_text("#!/bin/sh\nprintf '%s\\n' 'OPEN'\n")
+        for name in ("python3", "gh"):
+            (bindir / name).chmod(0o755)
+        env = dict(os.environ, HOME=str(home), ARGUMENTS="",
+                   PATH=f"{bindir}:{os.environ['PATH']}")
+
+        p1 = subprocess.run(["bash", "-c", phase_block("### Phase 0 & 1")], capture_output=True,
+                            text=True, env=env, cwd=wt, timeout=60)
+        m = re.search(r"^MC_STATE_DIR=(\S+)$", p1.stdout, re.MULTILINE)
+        h.test_result("Phase 1 runs and prints MC_STATE_DIR", p1.returncode == 0 and m is not None,
+                      f"rc={p1.returncode}\n{(p1.stdout + p1.stderr)[-400:]}")
+        if not m:
+            return
+        literal = m.group(1)
+        state = Path(literal)
+        try:
+            # Phase 1 does not write route/wt for a direct route, so write them as Phase 2Q would.
+            (state / "pr_num").write_text(PR_NUM)
+            (state / "route").write_text("queue\n")
+            (state / "wt").write_text(str(wt) + "\n")
+            (state / "queue_started_at").write_text(str(time.time() - 60))
+            qdir = wt / ".git" / "merge-queue"
+            qdir.mkdir()
+            (qdir / f"result-{PR_NUM}.json").write_text(
+                json.dumps({"outcome": "refused", "reason": "dirty base", "timestamp": time.time()}))
+            p4 = subprocess.run(["bash", "-c", phase_4q_block(literal)], capture_output=True,
+                                text=True, env=env, timeout=30)
+            out = p4.stdout + p4.stderr
+            h.test_result("Phase 4-Q reads pr_num, route and wt from the Phase 1 state dir",
+                          p4.returncode == 3 and "Outcome: refused" in out,
+                          f"rc={p4.returncode}\n{out[-400:]}")
+        finally:
+            shutil.rmtree(state, ignore_errors=True)
+
+
 def main():
     h = Harness("MERGE QUEUE STOP PATHS (Phase 4-Q, #359)")
+    check_phase4q_uses_phase1_state_dir(h)
 
     cases = [
         ("kickback", {"outcome": "kickback", "reason": "gate failed"}, 2),
