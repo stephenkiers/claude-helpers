@@ -162,7 +162,7 @@ alone. Each question has:
   empty and say why in `untestable_reason`.
   New tests go in new files: name a `test_file` that does not exist yet, and do not list it in any
   unit's `files` (a separate author writes the tests first; units never write them).
-- `existing_test_edits`: existing tests whose current assertions the plan expects to change, and why.
+- `existing_test_edits`: existing tests whose current assertions the plan expects to change, and why. One entry per file: `file` is one repo-relative path or glob, never a list or a note.
   Adding new tests is not an existing-test edit.
 - `settled`: every expert question you settled without asking the human, and every disagreement
   between experts you resolved yourself. Each entry has `question`, `chosen` (what was decided, in

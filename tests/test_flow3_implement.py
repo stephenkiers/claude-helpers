@@ -496,6 +496,29 @@ h.test_result("a keeps_or_tightens edit is applied with no question, before any 
               and labels(b) == ["test-edits", "edit-judge", "unit-u1"], str(labels(b)))
 h.test_result("it is recorded as applied", b.flow.data("implement")["test_edits"][0]["applied"] is True)
 
+# #937: one entry naming several files, with a note and a short name, is split into real paths.
+b = mkbox("e-combined", mkplan(two=False, edits=[{"file": "tests/test_a.py, test_old.py (test mod)", "why": "rename"}]),
+          files={"tests/unit/test_old.py": OLD})
+b.script([w("test-edits", "tests/unit/test_old.py", NEWTIGHT),
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/unit/test_old.py", "verdict": "keeps_or_tightens",
+                                                       "reason": "adds one"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+h.test_result("#937: a combined existing-test entry is split; the short name resolves and the edit is applied",
+              res.kind == "done" and b.read("tests/unit/test_old.py") == NEWTIGHT
+              and labels(b) == ["test-edits", "edit-judge", "unit-u1"], "%s %s" % (res.kind, labels(b)))
+h.test_result("#937: the spec test named in the same entry is still left out of the edit",
+              b.read("tests/test_a.py") == "def test_one():\n    assert True\n")
+split = implement.split_edit_entries(b.clone, [{"file": "tests/test_a.py, `tests/*.py`, test_old.py (test mods)",
+                                                "why": "w"}, {"file": "tests/plain.py", "why": "x"}, "junk"])
+h.test_result("#937: split keeps globs, resolves short names, keeps a clean entry as written",
+              [e["file"] for e in split] == ["tests/test_a.py", "tests/*.py", "tests/unit/test_old.py", "tests/plain.py"]
+              and all(e["why"] for e in split), str(split))
+stop = expect_stop(lambda: implement.split_edit_entries(b.clone, [{"file": "tests/test_a.py, nothere.py", "why": "w"}]),
+                   "implement")
+h.test_result("#937: a combined entry naming no real file is a stop naming the entry",
+              stop is not None and "nothere.py" in stop.reason, str(stop))
+
 LOST = "Nothing checks that 2 == 2 any more."
 weak = [{"file": "tests/test_old.py", "verdict": "weakens", "reason": "dropped an assertion", "no_longer_proven": LOST}]
 b = edit_box("e-weak", NEWWEAK, weak)

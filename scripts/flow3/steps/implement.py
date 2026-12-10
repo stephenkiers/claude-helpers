@@ -14,6 +14,7 @@ card is open and picks up from the saved phase when the answers arrive.
 
 import json
 import re
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
@@ -262,9 +263,7 @@ class _Stage:
             if dropped_human and not unit["files"]:
                 self.hand_units[uid] = dropped_human
         edits = []
-        for e in self.plan.get("existing_test_edits") or []:
-            if not isinstance(e, dict):
-                continue
+        for e in split_edit_entries(self.wt, self.plan.get("existing_test_edits") or []):
             name = str(e.get("file"))
             if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_protected(name, guarded):
                 key = "edit|%s" % name
@@ -1013,6 +1012,44 @@ class _Stage:
         handed_done = [u for u in d["done_units"] if u in handed_ids]
         record.journal(ctx.flow, "Implemented %d unit(s); %d handed to the human and not verified by the flow."
                        % (len(d["done_units"]) - len(handed_done), len(handed_done)))
+
+
+_GLOB = re.compile(r"[*?\[]")
+
+
+def split_edit_entries(wt: Path, entries: List[Any]) -> List[Dict[str, Any]]:
+    """
+    #937: a plan's existing_test_edits entry may name several files in one string, with notes and short
+    names ("pkg/a.rs, b.rs (test mod)"). Each becomes one entry per repo-relative path or glob, so the path
+    guard and the protected filter see real paths. A short name is resolved to the one tracked file it ends.
+    A clean single entry is kept as written; a combined one naming a file that cannot be resolved is a stop
+    naming the entry. Pure but for one `git ls-files`.
+    """
+    out: List[Dict[str, Any]] = []
+    tracked: Optional[List[str]] = None
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        raw = str(e.get("file") or "")
+        parts = [re.sub(r"\s*\([^)]*\)\s*$", "", p).strip().strip("`") for p in raw.split(",")]
+        parts = [p for p in parts if p]
+        if len(parts) <= 1 and (not parts or parts[0] == raw.strip()):
+            out.append(e)
+            continue
+        for part in parts:
+            path = part[2:] if part.startswith("./") else part
+            if not _GLOB.search(path) and not (wt / path).exists():
+                if tracked is None:
+                    tracked = gitops.git(["ls-files"], wt, check=False).splitlines()
+                hits = [t for t in tracked if t.endswith("/" + path)]
+                if len(hits) != 1:
+                    raise FlowStop("implement", "the plan's existing-test edit entry %r names %r, which %s"
+                                   % (raw, part, "matches several files" if hits else "matches no file"),
+                                   tried=["split the entry on commas and resolved short names against the repo"],
+                                   evidence="Each existing_test_edits entry should be one repo-relative path or glob.")
+                path = hits[0]
+            out.append(dict(e, file=path))
+    return out
 
 
 BLOCKED_QID = "blocked-spec-files"
