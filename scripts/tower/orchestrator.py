@@ -335,7 +335,20 @@ class Orchestrator:
         return out
 
     def _check_merge(self, p: dict[str, Any]) -> None:
-        """Refuse a merge decision that no longer matches the flow it was made for."""
+        """Refuse a merge decision that no longer matches the flow it was made for.
+
+        Both `flow` and `head` in the payload are optional. `flow` is the flow dir name
+        the decision was made for; if it is given and the issue's current flow has a
+        different name, the merge is refused. `head` is the commit the human looked at
+        (flow3's ship.head). A missing head skips the commit check. When present, head
+        matches when the worktree HEAD starts with it (validate requires at least 7 hex
+        chars). The check proves the branch had not moved before the decision was
+        handled. It does not prove the merged commit equals it, since base may be merged in.
+
+        Every refusal raises a ValueError ending in 'decide again', except a missing flow
+        ('no flow found for #N') and an unreadable worktree ('cannot read the head commit ...').
+        A refused merge never reaches gateway.merge.
+        """
         issue = p["issue"]
         flow = self._flow_for(issue, refresh=True)
         if flow is None:
@@ -347,7 +360,7 @@ class Orchestrator:
             raise ValueError("#%s is not at its merge gate (now %s/%s); decide again"
                              % (issue, flow.get("stage"), flow.get("status")))
         head = p.get("head")
-        if head:
+        if head and p["action"] == "merge":
             actual = _git_head(reader.worktree_path(flow))
             if actual is None:
                 raise ValueError("cannot read the head commit of #%s's worktree to check it" % issue)
@@ -425,8 +438,10 @@ class Orchestrator:
                     out = self._gw(self.gateway.answer_option, repo, issue, p["card"], p["option"], priority=prio)
                 else:
                     self._check_merge(p)
+                    # flow3 checks the approved head again under the merge lock; the check above can go stale.
+                    expect = {"expect_head": p["head"]} if p["action"] == "merge" and p.get("head") else {}
                     out = self._gw(self.gateway.merge, repo, issue, p["action"], p.get("notes") or "",
-                                   priority=prio)
+                                   priority=prio, **expect)
             except Exception as exc:
                 out = {"ok": False, "error": _one_line(exc)}
             self._receipt(cid, str(kind), issue, out)

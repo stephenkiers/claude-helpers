@@ -304,4 +304,38 @@ h.test_result("716-36 an old stop item carries blocked null",
               "blocked" in _oi716 and _oi716.get("blocked") is None, repr(_oi716)[:300])
 
 
+# -- r0-22: a stop's dirty files are split into dirty_protected (marked, never blocked) ---------------
+_dirty22 = make_flow("dirtyp", 9, "Dirty stop", "implement", "stopped", worktree="/w/dirtyp")
+add_stop(_dirty22)
+_dirty22.set("protected", ["tests/test_*.py"])
+_real_uncommitted22 = reader.record.uncommitted
+reader.record.uncommitted = lambda wt: ["tests/test_a.py", "src/app.py"]  # type: ignore[assignment]
+try:
+    _snap22 = reader.snapshot("dirtyp")
+finally:
+    reader.record.uncommitted = _real_uncommitted22  # type: ignore[assignment]
+_stop22 = next((s for s in _snap22["stops"] if s.get("flow") == _dirty22.path.name), {})
+h.test_result("r0-22 a dirty stop lists its dirty files and marks only the protected one as dirty_protected",
+              _stop22.get("dirty") == ["tests/test_a.py", "src/app.py"]
+              and _stop22.get("dirty_protected") == ["tests/test_a.py"], repr(_stop22)[:400])
+
+
+# -- 770: a stop's last refused resume (r1-63) reaches the stop item and flow_detail ------------------
+_ref770 = make_flow("ref770", 11, "Refused stop", "implement", "stopped", worktree="/w/ref770")
+(_ref770.path / "stop.json").write_text(json.dumps({
+    "cls": "check", "reason": "commit refused", "stage": "implement", "evidence": "", "tried": [
+        "fixer", "resume refused: first", "resume refused: second"],
+    "resume_command": "python3 -m scripts.flow3 resume ref770 11"}))
+_snap770 = _reader716.snapshot("ref770")
+_ri770 = next((s for s in _snap770["stops"] if s.get("flow") == _ref770.path.name), {})
+h.test_result("770 a stop item carries the latest 'resume refused' note as last_refusal",
+              _ri770.get("last_refusal") == "resume refused: second", repr(_ri770)[:400])
+h.test_result("770 a stop item carries git_in_progress",
+              "git_in_progress" in _ri770, repr(_ri770)[:400])
+_fd770 = _reader716.flow_detail("ref770", _ref770.path.name)
+h.test_result("770 flow_detail's stop carries last_refusal and git_in_progress",
+              (_fd770.get("stop") or {}).get("last_refusal") == "resume refused: second"
+              and "git_in_progress" in (_fd770.get("stop") or {}), repr(_fd770.get("stop"))[:400])
+
+
 h.summarize_and_exit()

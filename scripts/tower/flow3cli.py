@@ -101,9 +101,11 @@ class Gateway:
                         timeout=self.answer_timeout)
 
     def merge(self, repo: str, issue: int, action: str, notes: str,
-              priority: Optional[str] = None) -> Dict[str, Any]:
+              priority: Optional[str] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
         if action == "merge":
             decision = ["--merge"]
+            if expect_head:
+                decision.append("--expect-head=%s" % expect_head)
         elif action == "send_back":
             if not notes.strip():
                 raise ValueError("send_back needs notes")

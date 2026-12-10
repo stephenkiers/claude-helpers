@@ -171,5 +171,14 @@ h.test_result("the step record says the base was not checked",
               "not run" in (ctx.flow.path / "steps").joinpath(
                   sorted(p.name for p in (ctx.flow.path / "steps").iterdir() if "worktree" in p.name)[0]).read_text())
 
+# ---- an install that rewrites a tracked file: the stage ends on a clean tree -------------------
+ctx, _ = make_ctx(install="echo changed > README.md")
+res = worktree.run(ctx)
+wt_rw = Path(str(ctx.flow.get("worktree")))
+h.test_result("an install that rewrites a tracked file ends the stage on a clean tree",
+              res.kind == "done" and sh(["git", "status", "--porcelain"], wt_rw) == "", repr(res))
+h.test_result("the install's rewrite is committed with the driver's message",
+              sh(["git", "log", "-1", "--format=%s"], wt_rw).startswith("Driver: the install command changed files"))
+
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

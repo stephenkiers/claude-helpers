@@ -113,10 +113,14 @@ export interface NeedsEntry {
   dirty?: string[] | null;
   /** The subset of `dirty` that is protected (marked in the commit prompt, not blocked). */
   dirty_protected?: string[] | null;
+  /** What is unfinished in the worktree (a merge, conflict, rebase or detached HEAD), or empty. */
+  git_in_progress?: string | null;
+  /** The latest refused resume of this stop, from its tried list, or empty. */
+  last_refusal?: string | null;
   epic?: string | null;
   tags?: string[];
   enriched?: boolean;
-  /** Merge-gate head SHA (unenriched entries may not have this) */
+  /** On merge gates: flow3's recorded ship head, or null when none is recorded. */
   head?: string | null;
 }
 
@@ -199,7 +203,15 @@ export interface OrchestratorState {
 export interface CommandPayloads {
   reply: { issue: number; text: string };
   answer_option: { issue: number; card: string; option: string };
-  merge: { issue: number; action: MergeAction; notes?: string };
+  merge: {
+    issue: number;
+    action: MergeAction;
+    notes?: string;
+    /** flow3 flow directory name; sent on every merge-gate action. */
+    flow?: string;
+    /** Recorded ship head; sent with 'merge' only, when known. */
+    head?: string;
+  };
   resume: { issue: number };
   release_resume: { issue: number };
   commit_resume: { issue: number };
@@ -506,6 +518,8 @@ export interface FlowDetail {
     worktree?: string | null;
     dirty?: string[] | null;
     dirty_protected?: string[] | null;
+    git_in_progress?: string | null;
+    last_refusal?: string | null;
   } | null;
   open_questions: {
     id: string;

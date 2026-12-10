@@ -23,7 +23,7 @@ from _test_harness import Harness  # noqa: E402
 
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
-from scripts.flow3 import cli, inbox, repoconfig  # noqa: E402
+from scripts.flow3 import cli, inbox, record, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from tests import flow3_fake_stages  # noqa: E402
 
@@ -138,12 +138,12 @@ subprocess.run(["git", "commit", "-q", "-m", "c"], cwd=str(stale_wt), check=True
                env={**os.environ, "GIT_COMMITTER_DATE": head_time.isoformat(), "GIT_AUTHOR_DATE": head_time.isoformat()})
 fake = _FakeFlow(str(stale_wt))
 h.test_result("a HEAD commit newer than the stop is stale",
-              inbox._head_moved_since(fake, head_time - timedelta(hours=1)) is True)
+              record.head_moved_since(fake, head_time - timedelta(hours=1)) is True)
 h.test_result("a HEAD commit at the stop time or older is not stale",
-              inbox._head_moved_since(fake, head_time) is False
-              and inbox._head_moved_since(fake, head_time + timedelta(hours=1)) is False)
+              record.head_moved_since(fake, head_time) is False
+              and record.head_moved_since(fake, head_time + timedelta(hours=1)) is False)
 h.test_result("no worktree or no stop time is never stale",
-              inbox._head_moved_since(_FakeFlow(""), head_time) is False and inbox._head_moved_since(fake, None) is False)
+              record.head_moved_since(_FakeFlow(""), head_time) is False and record.head_moved_since(fake, None) is False)
 def _render_with_stale(flag):
     d = inbox.collect(REPO)
     for st in d["stops"]:

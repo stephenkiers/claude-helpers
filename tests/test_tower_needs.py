@@ -259,4 +259,14 @@ by_issue = {e["issue"]: e for e in res["entries"]}
 h.test_result("an entry carries its ticket row's epic", by_issue[1]["epic"] == "E7", str(by_issue))
 h.test_result("an entry without a ticket row has epic None", by_issue[2]["epic"] is None, str(by_issue))
 
+# 770: a stop's git_in_progress and last_refusal reach the entry (Tower hides Commit and Resume on them)
+_gip_stop = dict(stop("alpha", 3), git_in_progress="a merge is in progress", last_refusal="resume refused: no")
+res = run_entries({"alpha": snap("alpha", stops=[_gip_stop, stop("alpha", 4)])})
+_gip_by_issue = {e["issue"]: e for e in res["entries"]}
+h.test_result("770 a stop entry forwards git_in_progress and last_refusal",
+              _gip_by_issue[3]["git_in_progress"] == "a merge is in progress"
+              and _gip_by_issue[3]["last_refusal"] == "resume refused: no", str(_gip_by_issue))
+h.test_result("770 a stop with neither field has empty git_in_progress and last_refusal",
+              _gip_by_issue[4]["git_in_progress"] == "" and _gip_by_issue[4]["last_refusal"] == "", str(_gip_by_issue))
+
 h.summarize_and_exit()

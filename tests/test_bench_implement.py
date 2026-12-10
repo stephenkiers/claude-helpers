@@ -726,6 +726,40 @@ def test_run_batch_end_to_end_with_fake_claude():
     return True, ""
 
 
+def test_failed_branch_listing_keeps_the_commands_branch():
+    """If the branches cannot be listed beforehand, no branch can be called new, so only bench-run-* is deleted."""
+    mod = _load_bench_module()
+    real_run = subprocess.run
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        repo, fixture_dir, base_sha = _make_bench_repo(tmp)
+        log = tmp / "events.jsonl"
+        log.write_text("")
+        calls = {"listed": 0}
+
+        def failing_listing(cmd, *args, **kwargs):
+            if "for-each-ref" in cmd:
+                calls["listed"] += 1
+                return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="boom")
+            return real_run(cmd, *args, **kwargs)
+
+        fake = FakeClaude(log)
+        mod.subprocess.run = failing_listing
+        try:
+            mod.run_batch(repo=repo, fixture_dir=fixture_dir, batch="before", runs=1, out_dir=tmp / "out",
+                          tooling_sha=base_sha, telemetry_log=log, runner=fake, bench_dir=tmp / "bench",
+                          projects_root=tmp / "projects")
+        finally:
+            mod.subprocess.run = real_run
+        if not calls["listed"]:
+            return False, "the branch listing was never made to fail"
+        branches = real_run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+                            capture_output=True, text=True, check=True).stdout.split()
+        if "bench-sample-impl" not in branches or any(b.startswith("bench-run-") for b in branches):
+            return False, f"wrong branches kept: {branches}"
+    return True, ""
+
+
 def test_units_from_commits_counts_distinct_unit_id_trailers():
     """units_from_commits counts distinct Unit-Id trailers since base; None when there are none."""
     import tempfile
@@ -1232,6 +1266,7 @@ if __name__ == "__main__":
             (test_select_reports_unmeasured_and_fingerprint, "select reports unmeasured and fingerprint"),
             (test_report_refuses_mismatched_fingerprints, "report refuses mismatched fingerprints"),
             (test_validate_record_accepts_null_expected_units, "validate_record accepts null expected_units"),
+            (test_failed_branch_listing_keeps_the_commands_branch, "a failed branch listing deletes no other branch"),
             (test_medium_fixture_verifies_and_is_selectable, "medium fixture verifies and is selectable"),
             (test_run_batch_records_provenance_and_transcript_metrics, "run_batch records provenance and transcript metrics"),
         ]),
