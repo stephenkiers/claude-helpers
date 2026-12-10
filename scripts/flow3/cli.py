@@ -806,7 +806,6 @@ def cmd_abandon(args: Any) -> int:
         raise CliError("could not move %s to %s: %s; the flow was not moved and is still at %s"
                        % (flow.path, dest, e, flow.path)) from None
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
-    print("To undo: mv %s %s" % (shlex.quote(str(dest)), shlex.quote(str(flow.path))))
     show_branch = branch_state in ("exists", "unknown")
     if worktree_path or show_branch:
         print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
