@@ -39,8 +39,16 @@ export function AddTicket({ repos }: { repos: string[] }) {
   async function queue(to: string, payloads: CommandPayloads["add"][]) {
     const last = payloads[payloads.length - 1];
     if (!last) return;
+    const queued: number[] = [];
     for (const payload of payloads.slice(0, -1)) {
-      await postCommand(to, "add", payload);
+      try {
+        await postCommand(to, "add", payload);
+      } catch (err) {
+        if (queued.length === 0) throw err;
+        const names = queued.map((n) => `#${n}`).join(", ");
+        throw new Error(`${errorText(err)} (already queued: ${names})`);
+      }
+      queued.push(payload.issue);
     }
     command.send({ kind: "add", payload: last }, to);
     setPending(null);
@@ -125,7 +133,8 @@ export function AddTicket({ repos }: { repos: string[] }) {
         <div data-testid="add-plan" className="space-y-1 rounded border p-2">
           {pending.plan.incomplete ? (
             <p className="text-amber-800 font-semibold">
-              Plan is incomplete: requirements lookup may have failed. Confirm before queueing.
+              Plan is incomplete: requirements lookup may have failed. Confirm
+              before queueing.
             </p>
           ) : (
             <p>

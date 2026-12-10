@@ -220,7 +220,9 @@ and reused answers that you did not overrule.
   seconds, at most 5 times for one state of the ledger; a new ruling starts the count again. The first and
   fifth failures are logged and journaled.
 - **Sweep.** Each tick, for each group whose ledger has a ruling that some parked card has not been checked
-  against, the orchestrator starts one detached `python3 -m scripts.flow3 epic sweep <repo> <N>`. At most
+  against, the orchestrator starts one detached `python3 -m scripts.flow3 epic sweep <repo> <N>`. Tower's
+  sweep only answers cards (`--answer-only`); Tower then resumes the answered tickets within its running
+  limit. At most
   one sweep runs per epic (a lock), and Tower starts one at most every 30 seconds per epic unless the
   ledger has grown. Not while the repo is paused.
 - **Reused answers.** The ticket's flow page lists the answers taken from the ledger, each with the

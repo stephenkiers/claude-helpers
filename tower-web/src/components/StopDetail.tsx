@@ -248,7 +248,10 @@ export function ReleaseResumeButton(props: {
 /** An unfinished git operation: every resume is refused until it is finished or aborted, so no resume is offered. */
 function GitInProgressNote(props: { what: string; branch?: string | null }) {
   let fix = "Finish or abort it";
-  if (props.what === "HEAD is detached" || props.what?.startsWith("HEAD is on ")) {
+  if (
+    props.what === "HEAD is detached" ||
+    props.what?.startsWith("HEAD is on ")
+  ) {
     fix = props.branch
       ? `Check out ${props.branch}`
       : "Check out the flow's branch";
@@ -373,7 +376,8 @@ export function StopActions(props: {
     stage === "implement" &&
     blocked?.needs === "other_file" &&
     blocked.files.length > 0;
-  if (gitInProgress) return <GitInProgressNote what={gitInProgress} branch={branch} />;
+  if (gitInProgress)
+    return <GitInProgressNote what={gitInProgress} branch={branch} />;
   if (dirty && dirty.length > 0)
     return (
       <CommitResume
@@ -403,7 +407,7 @@ export function StopActions(props: {
               try {
                 if (!navigator.clipboard) throw new Error("no clipboard");
                 await navigator.clipboard.writeText(
-                  `python3 -m scripts.flow3 drive ${repo} ${issue} answered`
+                  `python3 -m scripts.flow3 drive ${repo} ${issue} answered`,
                 );
               } catch {
                 // ignore clipboard errors

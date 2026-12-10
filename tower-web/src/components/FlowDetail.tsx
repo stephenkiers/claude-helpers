@@ -83,11 +83,14 @@ function issueUrl(pr: string | null, issue: number): string | null {
 }
 
 /** The linked ticket's flow page, else its GitHub issue when the repo key is <owner>.<name> or issue_url_base is known. */
-function linkHref(repo: string, link: TicketLink, issueUrlBase: string | null = null): string | null {
+function linkHref(
+  repo: string,
+  link: TicketLink,
+  issueUrlBase: string | null = null,
+): string | null {
   if (link.has_flow)
     return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(link.flow ?? String(link.issue))}`;
-  if (issueUrlBase)
-    return `${issueUrlBase}/issues/${link.issue}`;
+  if (issueUrlBase) return `${issueUrlBase}/issues/${link.issue}`;
   const m = /^([^.]+)\.(.+)$/.exec(repo);
   return m ? `https://github.com/${m[1]}/${m[2]}/issues/${link.issue}` : null;
 }
@@ -448,7 +451,10 @@ export function FlowDetail({
           </p>
         ))}
         {(d.answered_questions ?? []).map((c, i) => (
-          <p key={`${repo}/${flow}/${c.id}-${i}`} data-testid="answered-question">
+          <p
+            key={`${repo}/${flow}/${c.id}-${i}`}
+            data-testid="answered-question"
+          >
             {c.question || c.id}: <em>{c.answer}</em> <Ago iso={c.ts} />
             {typeof d.epic_group === "number" && !isReused(c) ? (
               <MakeRuleButton

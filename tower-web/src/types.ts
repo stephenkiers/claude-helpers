@@ -227,7 +227,8 @@ export interface CommandPayloads {
     /** Related issues: a hint only, never affects launch order. */
     related?: number[];
     epic?: string | null;
-    requires_source?: Record<string, "github-link" | "body">;
+    requires_source?: Record<string, RequireSource>;
+    kind?: "epic" | null;
   };
   close_epic: { issue: number };
   set_priority: { issue: number; priority: Priority };
@@ -306,7 +307,7 @@ export interface RequirementLink extends TicketLink {
   /** Whether Tower holds a ticket for it. */
   queued?: boolean;
   /** Where an imported link came from; null when it was typed. */
-  source?: "github-link" | "body" | null;
+  source?: RequireSource | null;
   /** Set for an unmet, unqueued requirement: "requires #N, not queued". */
   label?: string | null;
 }
@@ -321,7 +322,7 @@ export interface AddPlan {
   links: {
     from: number;
     issue: number;
-    source: "given" | "github-link" | "body" | "sub-issue" | "task-list";
+    source: "given" | RequireSource | "sub-issue" | "task-list";
     state: "open" | "closed" | "unknown";
     queued: boolean;
     /** The stage of the linked ticket's flow, when one is not done. */

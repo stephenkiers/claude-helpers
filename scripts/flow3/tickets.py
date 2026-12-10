@@ -13,7 +13,7 @@ list. ``related`` is a hint for the human and the planner and never affects orde
 ``requires`` may not. ``required_by`` (the reverse of ``requires``) is computed on read and never stored.
 ``requires_source`` (optional) maps an imported requirement to where it came from (``github-link`` or ``body``).
 Rows written before #783 carry ``depends_on``: reads treat it as ``requires`` and the next write converts the
-row. For one release, new rows also carry ``depends_on`` for backward compatibility with old Tower code.
+row. For one release, every stored row also carries ``depends_on`` for backward compatibility with old Tower code.
 **Stop Tower before updating flow3** to avoid confusion from old Tower code that ignores the new ``kind``
 field.
 
@@ -274,7 +274,10 @@ def _mutator_retries() -> int:
 
 def _save(repo: str, rows: list[Ticket]) -> None:
     """Write rows as JSON to tickets.json atomically, fsyncing the file and its directory."""
-    atomic_write_text(registry_path(repo), json.dumps(rows), fsync=True)
+    # For one release each stored row also carries ``depends_on``, so a Tower still running old code keeps its
+    # dependencies. Reads fold it back into ``requires``.
+    out = [{**row, "depends_on": list(row.get("requires") or [])} for row in rows]
+    atomic_write_text(registry_path(repo), json.dumps(out), fsync=True)
 
 
 def source_of(row: Ticket) -> Optional[Source]:
@@ -358,7 +361,6 @@ def _new_row(issue: int, title: str, *, state: str, source: str, priority: Optio
         "title": title,
         "priority": priority or "normal",
         "requires": requires,
-        "depends_on": requires,  # D2: preserve for one release (backward compat with old Tower code)
         "related": related,
         "added": stamp,
         "state": state,

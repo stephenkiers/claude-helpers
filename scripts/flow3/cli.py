@@ -235,6 +235,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("repo")
     p.add_argument("epic", type=int, help="the epic ticket's issue number")
     p.add_argument("--detach", action="store_true", help="run the pass in the background")
+    p.add_argument("--answer-only", action="store_true", help=argparse.SUPPRESS)  # Tower: it resumes the tickets
     p = esub.add_parser("rule", help="state a decision that holds for every ticket of the epic")
     p.add_argument("repo")
     p.add_argument("epic", type=int, help="the epic ticket's issue number")
@@ -1032,13 +1033,14 @@ def cmd_epic(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
         return 0
     where = epic.epic_dir(args.repo, str(doc["id"]))
     if args.detach:
-        pid = detach.launch_detached(["epic", "sweep", args.repo, str(args.epic)], where / "sweep.log")
+        argv = ["epic", "sweep", args.repo, str(args.epic)] + (["--answer-only"] if args.answer_only else [])
+        pid = detach.launch_detached(argv, where / "sweep.log")
         print("Epic #%d: sweep running in the background (pid %d). Log: %s" % (args.epic, pid, where / "sweep.log"))
         return 0
     try:
         with nonblocking_flock(where / "sweep.lock"):
             lines = epic.sweep(doc, build_ctx, lambda a, p: detach.launch_detached(a, p),
-                               max_calls=epic.SWEEP_CALLS_PER_PASS)
+                               max_calls=epic.SWEEP_CALLS_PER_PASS, answer_only=args.answer_only)
     except LockHeld:
         print("Epic #%d: a sweep is already running." % args.epic)
         return 0

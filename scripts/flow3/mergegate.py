@@ -12,7 +12,7 @@ import contextlib
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from scripts.flow3 import checks, config, gitops, heal, panel_decided, record
 from scripts.flow3.context import Ctx

@@ -87,7 +87,7 @@ class Gateway:
 
     def epic_sweep(self, repo: str, epic: int) -> Dict[str, Any]:
         """Start one detached sweep of an epic group's open cards against its rulings."""
-        return self._go(["epic", "sweep", repo, str(epic), "--detach"])
+        return self._go(["epic", "sweep", repo, str(epic), "--answer-only", "--detach"])
 
     def epic_rule(self, repo: str, epic: int, text: str) -> Dict[str, Any]:
         """Add a stated rule to an epic group's ledger (the text goes on stdin, never as an option)."""

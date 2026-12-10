@@ -1,7 +1,6 @@
 import { useState } from "react";
 import type { FlowDetail } from "../types";
 import { PHASE_TEXT, useCommand } from "../useCommand";
-import { CopyFlowCommand } from "./CopyFlowCommand";
 
 type Answered = FlowDetail["answered_questions"][number];
 

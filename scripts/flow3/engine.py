@@ -243,14 +243,14 @@ def _pr_merged(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
         state = build_ctx(flow).provider.pr_state(pr)
     except Exception as exc:
         record.journal(flow, f"Could not read PR #{pr} state: {exc}")
-        raise FlowStop("merge_gate", f"could not determine whether PR #{pr} is merged: {exc}",
+        raise FlowStop("merge", f"could not determine whether PR #{pr} is merged: {exc}",
                        tried=["tried to ask the provider for the PR state"])
     if state == "merged":
         return True
     if state == "open" or state == "closed":
         return False
     record.journal(flow, f"PR #{pr} has unknown state: {state}")
-    raise FlowStop("merge_gate", f"PR #{pr} has unknown state: {state}",
+    raise FlowStop("merge", f"PR #{pr} has unknown state: {state}",
                    tried=["tried to ask the provider for the PR state"])
 
 
@@ -270,7 +270,11 @@ def _moved_since_ship(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> boo
         return False
     if not head or head == reference:
         return False
-    return not _pr_merged(flow, build_ctx)
+    try:
+        return not _pr_merged(flow, build_ctx)
+    except FlowStop as stop:
+        # The state was readable when the refusal check ran and is not now.
+        _refuse(flow, "resume refused: %s. Resume again once the PR state can be read." % stop.reason)
 
 
 def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> Optional[str]:
@@ -286,13 +290,15 @@ def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], An
         head = gitops.head_sha(Path(wt))
     except (GitError, OSError):
         return None
-    try:
-        is_merged = _pr_merged(flow, build_ctx)
-    except FlowStop:
-        # Unknown state: treat as not merged to let the merge proceed
-        is_merged = False
-    if not head or head == reference or not is_merged:
+    if not head or head == reference:
         return None
+    try:
+        if not _pr_merged(flow, build_ctx):
+            return None
+    except FlowStop as stop:
+        # Unknown state with commits the merge gate never judged: refuse rather than ship or discard them.
+        return ("resume refused: %s. The worktree has commits made since ship; resume again once the PR state "
+                "can be read." % stop.reason)
     try:
         log = gitops.git(["log", "--oneline", "%s..HEAD" % reference], Path(wt)).strip()
     except (GitError, OSError):

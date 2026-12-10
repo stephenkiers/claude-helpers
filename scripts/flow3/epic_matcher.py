@@ -293,10 +293,12 @@ def _member(repo: str, gid: str, issue: int) -> bool:
 
 
 def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
-          max_calls: Optional[int] = None, now: Optional[float] = None) -> List[str]:
+          max_calls: Optional[int] = None, now: Optional[float] = None,
+          answer_only: bool = False) -> List[str]:
     """
     Re-check every parked ticket's open cards against the rulings they have not seen. A card that a
-    ruling decides is answered; a ticket whose last card was answered this way is sent on. A card whose
+    ruling decides is answered; a ticket whose last card was answered this way is sent on, unless
+    `answer_only` (Tower's sweep, which leaves resuming to its answered heal). A card whose
     matcher call failed is left unchecked and tried again after MATCHER_RETRY_SECS, at most
     MATCHER_MAX_TRIES times; then it is left for the human until a new ruling arrives. The first failure
     and the last are journaled and logged, the ones between are not. A card with more unseen rulings than
@@ -374,9 +376,12 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
                 if said:
                     lines.append("#%d %s %s" % (issue, cid, said))
                     record.journal(flow, "Question %s %s." % (cid, said))
-            # D15: answered heal sends drivers within max_running; sweep only answers cards
-            if done["complete"] and done["answered"]:
-                lines.append("#%d every question is answered" % issue)
+            if done["complete"] and done["answered"] and _parked_on_questions(flow):
+                if answer_only:  # Tower's answered heal resumes it, within max_running
+                    lines.append("#%d every question is answered" % issue)
+                else:
+                    launch(["drive", repo, str(issue), "answered"], flow.path / "driver.log")
+                    lines.append("#%d every question is answered; sent on" % issue)
         except Exception as exc:  # one ticket's trouble is logged and the rest are still swept
             lines.append("#%d sweep failed: %s: %s" % (issue, type(exc).__name__, exc))
             try:
