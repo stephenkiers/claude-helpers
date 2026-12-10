@@ -59,7 +59,10 @@ def ensure_supervisor(doc: Dict[str, Any], force: bool = False, launch: Optional
     states = fleet.classify(doc)
     if all(s == "done" for s in states.values()) or supervisor_alive(doc):
         return False
-    movable = any(s in ("active", "ready", "parked", "waiting") for s in states.values())
+    unreadable = {i for i, s in states.items() if s == "unreadable"}
+    behind = _behind_unreadable(_dependencies(doc.get("tickets") or []), unreadable)
+    movable = any(s in ("active", "ready", "parked") or (s == "waiting" and i not in behind)
+                  for i, s in states.items())
     if not (force or movable or fleet.heal_pending(doc)):
         return False
     previous = read_json_object(_supervisor_path(doc)) or {}
@@ -295,6 +298,45 @@ def _is_unreadable(t: Dict[str, Any]) -> bool:
     return t.get("status") == "unreadable" or t.get("state") == "unreadable"
 
 
+def _after_of(t: Dict[str, Any]) -> List[int]:
+    """The issues a ticket runs after; a value that is not a number is skipped."""
+    out: List[int] = []
+    for a in t.get("after") or []:
+        try:
+            out.append(int(a))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _dependencies(tickets: List[Dict[str, Any]]) -> Dict[int, List[int]]:
+    """Each ticket's `after` list, keyed by issue."""
+    out: Dict[int, List[int]] = {}
+    for t in tickets:
+        try:
+            issue = int(t["issue"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[issue] = _after_of(t)
+    return out
+
+
+def _behind_unreadable(after: Dict[int, List[int]], unreadable: Set[int]) -> Set[int]:
+    """The tickets that run after an unreadable one, directly or through a chain of `after`. Such a ticket
+    cannot start, so it is not moving: the board says blocked-on-you instead of waiting for ever."""
+    behind: Set[int] = set()
+    changed = True
+    while changed:
+        changed = False
+        for issue, deps in after.items():
+            if issue in unreadable or issue in behind:
+                continue
+            if any(d in unreadable or d in behind for d in deps):
+                behind.add(issue)
+                changed = True
+    return behind
+
+
 def _unreadable_row(t: Dict[str, Any], state: str, exc: Exception, repo: str) -> Dict[str, Any]:
     """The ticket row for a flow the board could not read; the board carries on with the next ticket.
 
@@ -329,6 +371,12 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
         tickets.append(row)
         for key, items in local.items():
             out[key].extend(items)
+    # A ticket waiting behind an unreadable one cannot start: it is blocked, not waiting (see _behind_unreadable).
+    unreadable_issues = {int(t["issue"]) for t in tickets if _is_unreadable(t)}
+    behind = _behind_unreadable({int(t["issue"]): t["after"] for t in tickets}, unreadable_issues)
+    for t in tickets:
+        if t["issue"] in behind and t["state"] == "waiting":
+            t["state"] = "blocked"
     q_items, gates, stops = out["q_items"], out["gates"], out["stops"]
     reused, panel_rows, resuming = out["reused"], out["panel_decided"], out["resuming"]
     all_rulings = read_rulings(repo, fid)
