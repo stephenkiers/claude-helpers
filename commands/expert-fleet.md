@@ -8,6 +8,7 @@ allowed-tools: Bash(python3 "$HOME/.claude/scripts/fleet.py":*), Bash(python3 "$
 
 > **Deprecated.** Use Tower to run an epic or any linked tickets (`docs/tower/USING.md`, "Epics"). This
 > command and `scripts/fleet.py` still work but get no new features; their removal is a separate change.
+> Tower has not yet been validated on a real ticket (ADR-0025, 2026-12-09 amendment).
 
 Point it at an epic and it runs the epic. Each sub-issue is its own `/expert-flow` run, executed as a
 **headless background process** (`claude -p "/expert-flow <N> --fleet"`), up to `--max` at once

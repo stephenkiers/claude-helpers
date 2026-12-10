@@ -40,7 +40,7 @@ def _registry_links(repo: str, me: int) -> List[Tuple[int, str]]:
     mine = next((r for r in rows if r.get("issue") == me), None)
     out: List[Tuple[int, str]] = []
     if mine is not None:
-        out += [(n, "requires") for n in registry._requires_of(mine)]
+        out += [(n, "requires") for n in registry.requires_of(mine)]
     epics = {r["issue"] for r in rows if r.get("kind") == "epic"}
     out += [(n, "required_by") for n in registry.required_by(rows).get(me, []) if n not in epics]
     related = list(mine.get("related") or []) if mine is not None else []
