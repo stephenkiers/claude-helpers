@@ -3,7 +3,8 @@
 
 Each suite drives the shared Harness, which calls sys.exit() at the end — so the suites cannot be
 imported into a single process. Run them as subprocesses instead. A fork inherits coverage for free:
-drop a new test_*.py into this directory and it runs here with no extra wiring.
+every new test_*.py must ``import _test_harness`` at module top, before anything that touches HOME, the
+environment or the filesystem; tests/test_suites_import_harness.py enforces this.
 
 Every suite runs under its own temporary HOME (with PYTHONUSERBASE pinned to the real user base so
 user site-packages still resolve). After each suite the runner checks that nothing was written under
@@ -16,8 +17,10 @@ HOME, and no CLAUDE_CHECK_QUEUE_HELD. A suite that tests the queue sets or delet
 
 Direct runs are isolated too: starting any tests/test_*.py file directly re-runs it as a child under
 suite_env(tmp) (see _test_harness), so it gets the same temp HOME and queue settings. Children that
-replace their environment (e.g. ``env={}``) must still carry HOME, or a ``# keeps-home`` pragma;
-tests/test_child_env_keeps_home.py enforces this.
+replace their environment (e.g. ``env={}``) must still carry HOME, or a ``# keeps-home`` pragma.
+tests/test_child_env_keeps_home.py checks dict-literal and keyword-only ``dict(...)`` ``env=`` arguments,
+including names bound to them in enclosing scopes. Envs built by helpers, comprehensions, ``pop`` or
+positional passing are not checked and remain the author's responsibility.
 
 Concurrency: suites run in parallel (``--jobs``, default: CPU count) except those in SERIAL_ONLY,
 which run alone after the pool. A suite that is wall-clock-bounded (timing asserts, or waits on real
@@ -60,21 +63,24 @@ SERIAL_ONLY = frozenset({"test_fleet.py", "test_flow3_fleet.py",
 SUITE_TIMEOUT_SECS = 900
 
 
-AMBIENT_DROP = ("CLAUDE_CODE_SESSION_ID",)
+AMBIENT_DROP = ("CLAUDE_CODE_SESSION_ID", "FLOW3_HOME", "TOWER_HOME")
 
 
 def suite_env(tmp_home):
     """Child environment: temp HOME, PYTHONUSERBASE pinned to the real user base, and the ambient
     CLAUDE_CODE_SESSION_ID dropped (a suite must not depend on, or write state for, the session
-    that happens to be running it). The ambient check-queue variables (CLAUDE_CHECK_*, including
+    that happens to be running it). FLOW3_HOME and TOWER_HOME are dropped too: they override the
+    HOME-based default state roots (~/.claude/flow3 and ~/.claude/tower), so an ambient value would
+    bypass the temp HOME, and flow3 and Tower state resolve under the temp HOME instead. The ambient
+    check-queue variables (CLAUDE_CHECK_*, including
     CLAUDE_CHECK_QUEUE_HELD) are dropped too: a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn
     a merge gate holds while it runs this suite, would otherwise queue the suites' own checks and break
     their no-limit assertions. The check queue is then off in suites: CLAUDE_CHECK_MAX_CONCURRENT is
     forced to '0', and CLAUDE_CHECK_QUEUE_DIR and FLOW3_CONFIG_HOME point under tmp_home. A suite that
-    tests the queue sets or deletes these variables itself."""
+    tests the queue sets or deletes these variables itself. CLAUDE_TESTS_ISOLATED=1 marks the child
+    as isolated, so the _test_harness re-run does not nest."""
     env = {k: v for k, v in os.environ.items()
-           if k not in AMBIENT_DROP and not k.startswith("CLAUDE_CHECK_")
-           and k not in ("FLOW3_HOME", "TOWER_HOME")}
+           if k not in AMBIENT_DROP and not k.startswith("CLAUDE_CHECK_")}
     # Suites run in parallel, so scripts' short git timeouts are raised (load, not a hang, is the
     # usual cause of a slow git call here). A suite that sets its own value keeps it.
     for key in ("FLOW_VERIFY_GIT_TIMEOUT_SECS", "PRECEDENT_DIGEST_GIT_TIMEOUT_SECS"):

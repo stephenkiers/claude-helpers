@@ -61,7 +61,11 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
 - Direct runs (`python3 tests/test_x.py`) are safe and isolated: the harness (`tests/_test_harness.py`) re-runs the
   file as a child under `run_all.suite_env(tmp)`, so `HOME` points at a temp dir and nothing leaks into
   `~/.claude`. The re-run sets `CLAUDE_TESTS_ISOLATED=1`, which marks the child as already isolated (no second
-  re-run). Any child env a test builds must keep `HOME` (do not drop it), or the isolation breaks.
+  re-run). Every new `tests/test_*.py` must `import _test_harness` at module top, before anything that touches HOME,
+  the environment or the filesystem; `tests/test_suites_import_harness.py` enforces this. Any child env a test builds
+  must keep `HOME` (do not drop it), or the isolation breaks. `tests/test_child_env_keeps_home.py` checks only
+  dict-literal and keyword-only `dict(...)` `env=` arguments, including names bound to them in enclosing scopes;
+  envs built by helpers, comprehensions, `pop` or positional passing are not checked and remain the author's responsibility.
 - `scripts/check-pseudonyms.py` (run by `just lint`) — fails with `file:line` only if a tracked file contains a term from the local, uncommitted `~/.claude/pseudonyms.txt` (override: `CLAUDE_PSEUDONYMS_FILE`); skips silently when the file is absent, so forks are unaffected.
 - `just fix` — `ruff check . --fix` for what's auto-fixable.
 
