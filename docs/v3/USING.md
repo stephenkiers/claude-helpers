@@ -402,12 +402,23 @@ the flow with the same question. Nothing that was dirty beforehand is reverted.
 `--commit` works on a stopped, merge_gate or running flow. Its rules:
 
 - At the merge or merge_gate stage it commits, re-ships the commit and asks the merge gate again.
+- The agents, the check, format and install commands, and the merge-stage commands (`merge`, `pre_merge` and
+  `post_merge`) are each recorded under `<flow dir>/agents/` (one `<pid>.json` per live process) while they run, and
+  a record is removed when the process exits.
 - Whatever the flow's status, it first stops the agents and the check, format and install commands left behind by
-  a dead driver. Each agent and command is recorded under `<flow dir>/agents/` (one `<pid>.json` per live process)
-  while it runs, and a record is removed when the process exits. Each one stopped this way is written to the journal
-  and printed. If one cannot be stopped, the resume is refused. On a running flow, a dirty tree that holds protected
-  files (the spec tests or `protected_paths`) is refused too, and the files are listed: a dead driver's agent may have
-  written them without the check, so inspect or revert them by hand first.
+  a dead driver. Each one stopped this way is written to the journal and printed. If one cannot be stopped, or cannot
+  be verified as the recorded process, the resume is refused. The message for an unverified one names its process
+  group and record file, so you can check it and delete the record if it is not a flow3 agent.
+- Merge-stage commands are refused, not killed: while a dead driver's `merge`, `pre_merge` or `post_merge` command is
+  still running, `--commit` is refused, because it may be merging the PR. Let it finish or stop it by hand, check the
+  PR, then resume. If anything was stopped, the refusal checks (including "already merged") run again before the
+  commit.
+- After a dead driver, a dirty tree that holds protected files (the spec tests or `protected_paths`) is refused, and
+  the files are listed: the dead driver's agent may have written them without the check. This applies to a running
+  flow, when an agent had to be stopped, and while the flow's `dead_driver_edits` marker is set. Any resume that finds
+  the flow running sets the marker, so `--commit` keeps refusing protected files until the tree is clean, even once a
+  plain resume has stopped the flow. To keep the changes, commit them by hand in the worktree; to discard them, revert
+  them. Then resume without `--commit`.
 - It is refused during an unfinished git operation (a merge, cherry-pick, revert or rebase in progress, or unmerged
   files). If git cannot say whether one is in progress, it is refused too.
 - It is refused when the PR is already merged, and on a done or parked (waiting for a human) flow. Refusals
