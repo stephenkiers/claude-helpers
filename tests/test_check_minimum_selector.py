@@ -408,10 +408,10 @@ def main():
     plan = selector.build_plan("some-base", ["tests/test_deleted_zz.py"])
     test_result("a deleted suite does not force the full run", plan["full_suite"] is False, f"plan={plan}")
 
-    modules, _ = selector.map_files_to_tests(["scripts/flow3/review.py"])
+    modules, _ = selector.map_files_to_tests(["scripts/flow3/steps/review.py"])
     test_result(
         "a package module selects its prefixed suites",
-        "test_flow3_review.py" in modules and all(m.startswith("test_flow3_review") for m in modules),
+        "test_flow3_review_merge.py" in modules and all(m.startswith("test_flow3_review") for m in modules),
         f"modules={modules}",
     )
 
