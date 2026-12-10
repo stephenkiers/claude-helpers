@@ -1168,8 +1168,6 @@ h.test_result("716-37 _end_release failure: leftover resume release is swept on 
 
 
 # ---- merge decisions: one lock (.run.lock) guards the approved head ---------------------------
-from scripts.flow3.types import FlowState, StageResult  # noqa: E402
-
 
 def gate_flow(repo):
     f = FlowDir.create(repo, 1, "Gate", TMP / "gate-root")
