@@ -4,6 +4,8 @@ Tower server snapshot timings: snapshot()["timings"] reports the previous build'
 repo's latest tick timings (from orchestrator.json); every build appends one 'snapshot' record per
 repo; an unwritable timing log never breaks the snapshot. Fake flow3 state, temporary TOWER_HOME.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

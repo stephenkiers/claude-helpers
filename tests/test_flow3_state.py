@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/state.py: flow directory, locked updates, events, call directories."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import os
 import sys
 import tempfile

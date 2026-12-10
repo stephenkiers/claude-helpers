@@ -8,6 +8,8 @@ Assumed interface (the implementer must conform):
   valid_color(value) -> str | None:
     Returns the name only when it is a str in VIEW_COLORS. Returns None otherwise.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import re
 import sys

@@ -182,7 +182,7 @@ apply_sparse_cone() {
 }
 
 # Exact-line match to avoid substring matches on prefix PR numbers
-if git -C "${MAIN_WORKTREE}" worktree list --porcelain 2>&1 | grep -Fxq "worktree ${WORKTREE_PATH}"; then
+if grep -Fxq "worktree ${WORKTREE_PATH}" < <(git -C "${MAIN_WORKTREE}" worktree list --porcelain 2>&1); then
   # Worktree already exists (re-review after the author pushed new commits). The branch is checked
   # out here, so fetching pull/N/head straight into it fails ("refusing to fetch into checked-out
   # branch"). Fetch to FETCH_HEAD instead, then reset the worktree — which advances the checked-out

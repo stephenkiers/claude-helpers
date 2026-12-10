@@ -23,13 +23,30 @@ no flow within ``LAUNCH_GRACE_SECS`` counts as a failed attempt. The grace check
 apply only to Tower-sourced rows (``source == "tower"``). The tickets live in flow3's registry,
 ``$FLOW3_HOME/<repo>/tickets.json`` (``scripts.flow3.tickets``).
 
+Requirements: a queued ticket starts only when every issue it ``requires`` is met, meaning its flow is
+``done`` or its issue is closed. Issue states come from one batched lookup per tick (``issue_states``, by
+default the repo's flow3 provider), asked only for requirements of live tickets that no done flow already
+meets, and not at all when there are none. A failed lookup is logged and leaves those requirements unmet
+(fail closed). The result is saved to ``$TOWER_HOME/<repo>/issue_states.json`` for the server, which never
+calls GitHub itself (``saved_issue_states``).
+
+Epics: a row with ``kind: "epic"`` is never launched. Each tick it goes ``queued`` -> ``ready_to_close``
+once it has requirements and all are met (back again if one is unmet), and ``done`` once its own issue is
+seen closed. Only the ``close_epic`` command closes the issue (``close_issue``, by default the repo's
+provider); Tower never closes one on its own.
+
+Heals: each tick ``heals.run`` resumes ``limit`` and ``merge-contended`` stops after their cool-off, sends
+on answered-but-parked flows, and starts epic sweeps (see ``scripts.tower.heals``). A heal takes a launch
+slot. A heal failure is logged and never fails the tick.
+
 Public API:
-  Orchestrator(repo, repo_root, gateway, cfg)
+  Orchestrator(repo, repo_root, gateway, cfg, issue_states, close_issue)
     acquire() / release()            acquire raises store.LockBusy (one-line message) when held
     tick(now) -> {"consumed", "errors", "expired", "rejected", "launched", "dry_run_launches",
                   "done", "launch_errors"}
     run_forever(poll_secs=5, max_ticks=None)
   liveness(repo) -> {"alive", "last_tick", "last_error"}
+  saved_issue_states(repo) -> {issue: "open" | "closed"}
 """
 from __future__ import annotations
 
@@ -46,7 +63,7 @@ from typing import Any, Callable, Optional, Union
 
 from scripts.workflow import check_queue
 
-from . import commands, precedents, reader, tickets, timeline, timings
+from . import commands, heals, precedents, reader, tickets, timeline, timings
 from .paths import repo_dir
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .util import exc_line, one_line, parse_iso
@@ -141,6 +158,51 @@ def liveness(repo: str) -> dict[str, Any]:
             "last_error": last_error if isinstance(last_error, str) else None}
 
 
+def _issue_states_path(repo: str) -> Path:
+    return repo_dir(repo) / "issue_states.json"
+
+
+def saved_issue_states(repo: str) -> dict[int, str]:
+    """The issue states the orchestrator's last lookup saved: {issue: "open" | "closed"}.
+
+    Empty for a missing or damaged file, or after a failed lookup. Never raises for a bad file.
+    """
+    try:
+        doc = read_json(_issue_states_path(repo), {})
+    except (OSError, ValueError):
+        return {}
+    raw = doc.get("states") if isinstance(doc, dict) else None
+    out: dict[int, str] = {}
+    for key, value in (raw.items() if isinstance(raw, dict) else ()):
+        if str(key).isdigit() and value in ("open", "closed"):
+            out[int(key)] = value
+    return out
+
+
+def _default_issue_states(repo_root: str) -> Callable[[list[int]], dict[int, str]]:
+    """A lookup through the repo's flow3 provider (its flow.yaml picks local or GitHub)."""
+
+    def lookup(numbers: list[int]) -> dict[int, str]:
+        from scripts.flow3 import provider, repoconfig  # lazy: only a tick with requirements pays for it
+
+        root = Path(repo_root)
+        return provider.for_repo(root, repoconfig.load(root)).issue_states(numbers)
+
+    return lookup
+
+
+def _default_close_issue(repo_root: str) -> Callable[[int], None]:
+    """Close an issue through the repo's flow3 provider."""
+
+    def close(number: int) -> None:
+        from scripts.flow3 import provider, repoconfig  # lazy, as _default_issue_states
+
+        root = Path(repo_root)
+        provider.for_repo(root, repoconfig.load(root)).close_issue(number)
+
+    return close
+
+
 def _git_head(worktree: Optional[str]) -> Optional[str]:
     if not worktree:
         return None
@@ -155,12 +217,16 @@ def _git_head(worktree: Optional[str]) -> Optional[str]:
 
 class Orchestrator:
     def __init__(self, repo: str, repo_root: Union[str, Path], gateway: Any,
-                 cfg: Optional[dict[str, Any]] = None) -> None:
+                 cfg: Optional[dict[str, Any]] = None,
+                 issue_states: Optional[Callable[[list[int]], dict[int, str]]] = None,
+                 close_issue: Optional[Callable[[int], None]] = None) -> None:
         self.dir = repo_dir(repo)  # validates the name; no I/O
         self.repo = repo
         self.repo_root = str(repo_root)
         self.gateway = gateway
         self.cfg: dict[str, Any] = dict(cfg or {})
+        self.issue_states = issue_states if issue_states is not None else _default_issue_states(self.repo_root)
+        self.close_issue = close_issue if close_issue is not None else _default_close_issue(self.repo_root)
         self._lock: Optional[contextlib.ExitStack] = None
         self._flows: list[dict[str, Any]] = []
         self.last_read_ms: Optional[float] = None
@@ -335,7 +401,20 @@ class Orchestrator:
         return out
 
     def _check_merge(self, p: dict[str, Any]) -> None:
-        """Refuse a merge decision that no longer matches the flow it was made for."""
+        """Refuse a merge decision that no longer matches the flow it was made for.
+
+        Both `flow` and `head` in the payload are optional. `flow` is the flow dir name
+        the decision was made for; if it is given and the issue's current flow has a
+        different name, the merge is refused. `head` is the commit the human looked at
+        (flow3's ship.head). A missing head skips the commit check. When present, head
+        matches when the worktree HEAD starts with it (validate requires at least 7 hex
+        chars). The check proves the branch had not moved before the decision was
+        handled. It does not prove the merged commit equals it, since base may be merged in.
+
+        Every refusal raises a ValueError ending in 'decide again', except a missing flow
+        ('no flow found for #N') and an unreadable worktree ('cannot read the head commit ...').
+        A refused merge never reaches gateway.merge.
+        """
         issue = p["issue"]
         flow = self._flow_for(issue, refresh=True)
         if flow is None:
@@ -347,7 +426,7 @@ class Orchestrator:
             raise ValueError("#%s is not at its merge gate (now %s/%s); decide again"
                              % (issue, flow.get("stage"), flow.get("status")))
         head = p.get("head")
-        if head:
+        if head and p["action"] == "merge":
             actual = _git_head(reader.worktree_path(flow))
             if actual is None:
                 raise ValueError("cannot read the head commit of #%s's worktree to check it" % issue)
@@ -357,6 +436,44 @@ class Orchestrator:
 
     def _dry(self) -> bool:
         return bool(getattr(self.gateway, "dry_run", False))
+
+    def _close_epic(self, issue: int) -> dict[str, Any]:
+        """Close a ready epic's issue and mark its row done; only on the human's command. A dry run records only."""
+        row = next((t for t in tickets.load(self.repo) if t["issue"] == issue), None)
+        if row is None or row.get("kind") != "epic" or row.get("state") != "ready_to_close":
+            return {"ok": False, "error": "#%d is not an epic that is ready to close" % issue}
+        if self._dry():
+            return {"ok": True, "error": None, "gateway": {"dry_run": True}}
+        try:
+            self.close_issue(issue)
+        except Exception as exc:  # the row stays ready_to_close
+            return {"ok": False, "error": _one_line(exc)}
+        tickets.set_state(self.repo, issue, "done")
+        return {"ok": True, "error": None}
+
+    def _update_epics(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
+                      states: dict[int, str]) -> list[int]:
+        """Move epic rows between queued, ready_to_close and done. Returns the epics now done.
+
+        A requirement whose state could not be looked up counts as unmet.
+        """
+        done: list[int] = []
+        for tk in rows:
+            state = tk.get("state")
+            if tk.get("kind") != "epic" or state in ("done", "removed"):
+                continue
+            issue = tk["issue"]
+            if states.get(issue) == "closed":
+                tickets.set_state(self.repo, issue, "done")
+                done.append(issue)
+                continue
+            links = tickets.requirement_status(tk.get("requires") or [], flows, states)
+            ready = bool(links) and all(link["met"] for link in links)
+            if state == "queued" and ready:
+                tickets.set_state(self.repo, issue, "ready_to_close")
+            elif state == "ready_to_close" and not ready:
+                tickets.set_state(self.repo, issue, "queued")
+        return done
 
     def _check_move(self, p: dict[str, Any]) -> dict[str, Any]:
         """Move one waiting check through ``check_queue.move`` (the queue owns the edit). A dry run records only."""
@@ -388,15 +505,38 @@ class Orchestrator:
             return {"ok": False, "error": _one_line(exc)}
         return {"ok": True, "error": None, "value": p["value"]}
 
+    def _make_rule(self, cid: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Add a stated rule to an epic group's ledger through flow3, with a receipt.
+
+        Refused (with a receipt) when the issue is not in that epic's group, or the text is blank.
+        """
+        issue, epic, text = p["issue"], p["epic"], str(p["text"]).strip()
+        try:
+            group = heals.group_of(self.repo, issue)
+            if not text:
+                out: dict[str, Any] = {"ok": False, "error": "a rule needs some words"}
+            elif group is None or group.get("epic") != epic:
+                out = {"ok": False, "error": "#%d is not in epic #%d's group" % (issue, epic)}
+            else:
+                out = self._gw(self.gateway.epic_rule, self.repo, epic, text)
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, "make_rule", issue, out)
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
         repo = self.repo
         if kind == "add":
+            requires = p["requires"] if "requires" in p else p.get("depends_on")  # a pre-#783 payload
             tickets.add(repo, p["issue"], p["title"], p.get("priority") or "normal",
-                        p.get("depends_on") or [], p.get("epic"))
+                        requires or [], related=p.get("related") or [],
+                        requires_source=p.get("requires_source"), kind=p.get("kind"))
         elif kind == "set_priority":
             tickets.set_priority(repo, p["issue"], p["priority"])
+        elif kind == "close_epic":
+            return self._close_epic(p["issue"])
         elif kind == "requeue":
             tickets.requeue(repo, p["issue"])
         elif kind == "pause":
@@ -407,6 +547,8 @@ class Orchestrator:
             return self._check_move(p)
         elif kind == "check_limit":
             return self._check_limit(p)
+        elif kind == "make_rule":
+            return self._make_rule(cid, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)
@@ -425,8 +567,10 @@ class Orchestrator:
                     out = self._gw(self.gateway.answer_option, repo, issue, p["card"], p["option"], priority=prio)
                 else:
                     self._check_merge(p)
+                    # flow3 checks the approved head again under the merge lock; the check above can go stale.
+                    expect = {"expect_head": p["head"]} if p["action"] == "merge" and p.get("head") else {}
                     out = self._gw(self.gateway.merge, repo, issue, p["action"], p.get("notes") or "",
-                                   priority=prio)
+                                   priority=prio, **expect)
             except Exception as exc:
                 out = {"ok": False, "error": _one_line(exc)}
             self._receipt(cid, str(kind), issue, out)
@@ -466,6 +610,54 @@ class Orchestrator:
         except (TypeError, ValueError):
             return DEFAULT_MAX_RUNNING
 
+    def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
+                       now: datetime) -> dict[int, str]:
+        """One batched issue-state lookup for the requirements of live tickets no done flow meets.
+
+        No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
+        do not demote). The result, or the error, is saved for the server when it differs from what is saved.
+        """
+        merged = {f.get("issue") for f in flows if f.get("status") == "done"}
+        wanted: set[int] = set()
+        for tk in rows:
+            if tk.get("state") in ("done", "removed"):
+                continue
+            wanted.update(n for n in tk.get("requires") or []
+                          if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
+            if tk.get("kind") == "epic":
+                wanted.add(tk["issue"])  # an epic closed elsewhere is done
+        states: dict[int, str] = {}
+        error: Optional[str] = None
+        if wanted:
+            try:
+                got = self.issue_states(sorted(wanted))
+                states = {int(k): str(v) for k, v in (got or {}).items()
+                          if int(k) in wanted and v in ("open", "closed")}
+            except Exception as exc:  # fail closed: reuse cached result briefly (back off, don't demote)
+                error = _one_line(exc)
+                log.warning("tower: %s: issue state lookup failed; reusing cached result: %s", self.repo, error)
+                # Reuse the previous successful result to avoid demoting ready epics
+                try:
+                    current = read_json(_issue_states_path(self.repo), {})
+                    if isinstance(current, dict) and "states" in current:
+                        cached = current.get("states") or {}
+                        states = {int(k): v for k, v in cached.items()
+                                  if int(k) in wanted and v in ("open", "closed")}
+                except (OSError, ValueError):
+                    pass  # no cached result; states stays empty (fail closed)
+        doc = {"states": {str(k): v for k, v in sorted(states.items())}, "error": error}
+        try:
+            current = read_json(_issue_states_path(self.repo), {})
+        except (OSError, ValueError):
+            current = {}
+        if not isinstance(current, dict) or {k: current.get(k) for k in doc} != doc:
+            try:
+                atomic_write_json(_issue_states_path(self.repo),
+                                  dict(doc, checked=now.astimezone(timezone.utc).isoformat()))
+            except OSError as exc:
+                log.warning("tower: %s: could not save issue states: %s", self.repo, _one_line(exc))
+        return states
+
     def tick(self, now: datetime) -> dict[str, Any]:
         """One pass: timeline, commands, done tickets, launches. See the module docstring."""
         self.last_read_ms = None
@@ -486,7 +678,8 @@ class Orchestrator:
 
         # Commands may have changed nothing on disk in flow3, but re-read so done/launch see fresh state.
         t1 = timings.clock()
-        second = reader.snapshot(self.repo).get("flows") or []
+        fresh = reader.snapshot(self.repo)
+        second = fresh.get("flows") or []
         read_total += timings.clock() - t1
         self.last_read_ms = timings.elapsed_ms(0.0, read_total)  # both reads, summed
         flows = [f for f in second
@@ -500,8 +693,8 @@ class Orchestrator:
         done: list[int] = []
         launch_errors: list[dict[str, Any]] = []
         for tk in tickets.load(self.repo):
-            if tk.get("state") in ("done", "removed"):
-                continue
+            if tk.get("state") in ("done", "removed") or tk.get("kind") == "epic":
+                continue  # an epic finishes when its issue closes (_update_epics), not with a flow
             if any(f.get("status") == "done" for f in by_issue.get(tk["issue"], [])):
                 tickets.set_state(self.repo, tk["issue"], "done")
                 done.append(tk["issue"])
@@ -514,16 +707,34 @@ class Orchestrator:
 
         launched: list[int] = []
         dry: list[int] = []
-        if not self._control().get("paused", False):
-            rows = tickets.load(self.repo)
-            unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower" and tk["issue"] not in by_issue)
-            pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen), now=now)
+        rows = tickets.load(self.repo)
+        states = self._lookup_states(rows, flows, now)
+        # Re-read after the lookup (it may take up to its timeout): another writer may have launched or
+        # removed a ticket, or added a requirement the lookup was not asked about (unknown, so unmet).
+        rows = tickets.load(self.repo)
+        done += self._update_epics(rows, flows, states)  # not a launch, so a pause does not hold it
+        paused = bool(self._control().get("paused", False))
+        # Exclude epics from unseen: they're never launched like normal tickets, only moved to ready/done by _update_epics
+        unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower"
+                     and tk["issue"] not in by_issue and tk.get("kind") != "epic")
+        healed = 0
+        try:  # runs while paused too: it then sends nothing but still writes heals.json
+            running = sum(1 for f in flows if f.get("status") == "running")
+            healed = heals.run(self.repo, fresh, rows, self.gateway, now, paused,
+                               self._max_running() - running - unseen)
+        except Exception as exc:  # a heal failure never fails the tick
+            log.warning("tower: %s: heal pass failed: %s", self.repo, _one_line(exc))
+        if not paused:
+            closed = frozenset(n for n, st in states.items() if st == "closed")
+            pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen - healed), now=now,
+                                          closed=closed)
+            effective = tickets.effective_priorities(rows)
             for tk in pick["launch"]:
                 res: Any = None
                 err: Optional[str]
                 try:
                     res = self.gateway.run_detached(self.repo_root, tk["issue"], tk.get("title") or "",
-                                                    tk.get("priority") or "normal", repo=self.repo)
+                                                    effective[tk["issue"]], repo=self.repo)
                     err = _gateway_error(res)
                 except Exception as exc:
                     err = _one_line(exc)
@@ -602,4 +813,4 @@ def _jsonable(res: Any) -> Any:
     return {k: res[k] for k in keep if k in res}
 
 
-__all__ = ["Orchestrator", "DEFAULT_MAX_RUNNING", "LAUNCH_GRACE_SECS", "liveness"]
+__all__ = ["Orchestrator", "DEFAULT_MAX_RUNNING", "LAUNCH_GRACE_SECS", "liveness", "saved_issue_states"]

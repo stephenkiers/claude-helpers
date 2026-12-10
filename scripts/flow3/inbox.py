@@ -28,7 +28,6 @@ def is_running(flow: FlowDir) -> bool:
 
 
 _parse = record.parse_ts
-_head_moved_since = record.head_moved_since
 
 
 def fmt_secs(secs: float) -> str:

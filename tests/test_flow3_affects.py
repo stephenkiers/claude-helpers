@@ -5,6 +5,8 @@ cards and rendering (C), resolve journaling (R) and the plan_synthesis prompt (B
 the fake claude binary answers. Test names carry the plan's test number.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess
@@ -53,7 +55,10 @@ def make_ctx(with_worktree: bool = False, issue: int = 0, extra_issues: Dict[int
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n")
+    text = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n"
+    (clone / ".claude" / "flow.yaml").write_text(text)
+    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)  # trust only counts outside
+    repoconfig.external_config_file(clone).write_text(text)
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(
@@ -289,20 +294,20 @@ def plan_script() -> List[Dict[str, Any]]:
 
 
 EMPTY_NOTE = "No sibling tickets"
-orig_fleet = epic_rulings.fleet_of
+orig_fleet = epic_rulings.group_of
 
-# siblings exist: a fleet sibling (680), also an open issue 700 (local provider reads origin/flow3/issues)
+# siblings exist: an epic sibling (680), also an open issue 700 (local provider reads origin/flow3/issues)
 ctx = make_ctx(True, extra_issues={680: "Fleet sibling title", 700: "Other open issue title"})
-epic_rulings.fleet_of = lambda repo, issue: {"tickets": [{"issue": ctx.issue}, {"issue": 680}]}  # type: ignore[assignment]
+epic_rulings.group_of = lambda repo, issue: {"repo": repo, "id": "epic-1", "epic": 1, "tickets": [{"issue": ctx.issue}, {"issue": 680}]}  # type: ignore[assignment]
 try:
     script(plan_script())
     res = plan.run(ctx)
 finally:
-    epic_rulings.fleet_of = orig_fleet  # type: ignore[assignment]
+    epic_rulings.group_of = orig_fleet  # type: ignore[assignment]
 synth = invocations("plan_synthesis")
 sp = synth[0]["prompt"] if synth else ""
 h.test_result("B7: the plan ran to synthesis", bool(synth), repr(res))
-h.test_result("B7: synthesis prompt carries the fleet sibling line", "#680 (same fleet)" in sp and "Fleet sibling title" in sp, sp[-1500:])
+h.test_result("B7: synthesis prompt carries the epic sibling line", "#680 (same epic)" in sp and "Fleet sibling title" in sp, sp[-1500:])
 h.test_result("B7: synthesis prompt carries the open issue line", "#700 (open issue)" in sp)
 h.test_result("B7: synthesis prompt never lists this ticket as a sibling", ("#%d (" % ctx.issue) not in sp)
 h.test_result("B7: synthesis prompt has a fenced block", "[s-" in sp and "] begin" in sp and "] end" in sp)
@@ -312,12 +317,12 @@ h.test_result("B7: the saved set is in flow data", "680" in ctx.flow.data("sibli
 
 # no siblings at all: the empty note
 ctx = make_ctx(True)
-epic_rulings.fleet_of = lambda repo, issue: None  # type: ignore[assignment]
+epic_rulings.group_of = lambda repo, issue: None  # type: ignore[assignment]
 try:
     script(plan_script())
     plan.run(ctx)
 finally:
-    epic_rulings.fleet_of = orig_fleet  # type: ignore[assignment]
+    epic_rulings.group_of = orig_fleet  # type: ignore[assignment]
 sp = (invocations("plan_synthesis") or [{"prompt": ""}])[0]["prompt"]
 h.test_result("B7: with no siblings the synthesis prompt has the empty-block note", EMPTY_NOTE in sp and "Leave `affects` out" in sp, sp[-800:])
 h.test_result("B7: with no siblings there are no entry lines", "\n- #" not in sp)
@@ -331,7 +336,7 @@ def boom(limit: int) -> Any:
 
 
 ctx.provider.list_open = boom  # type: ignore[assignment]
-epic_rulings.fleet_of = lambda repo, issue: None  # type: ignore[assignment]
+epic_rulings.group_of = lambda repo, issue: None  # type: ignore[assignment]
 err = None
 try:
     script(plan_script())
@@ -339,7 +344,7 @@ try:
 except Exception as exc:  # noqa: BLE001
     err, res = exc, None
 finally:
-    epic_rulings.fleet_of = orig_fleet  # type: ignore[assignment]
+    epic_rulings.group_of = orig_fleet  # type: ignore[assignment]
 sp = (invocations("plan_synthesis") or [{"prompt": ""}])[0]["prompt"]
 h.test_result("B8: a failed list_open does not stop the plan", err is None and bool(invocations("plan_synthesis")), repr((err, res)))
 h.test_result("B8: the prompt says the read failed", "No sibling tickets could be read" in sp and "gh is down" in sp, sp[-800:])

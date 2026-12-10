@@ -2,15 +2,17 @@
 
 Order: priority (urgent, high, normal, low), then merge gates before other kinds, then questions
 before stops (a stop is only a "look at this" and sorts after a question at the same priority),
-then fewer open cards first, then longer waiting first. Each entry carries the registry ``epic``.
+then fewer open cards first, then longer waiting first. Each entry's ``epic`` names the epic tickets requiring it.
 With ``with_entries=True`` the result also has ``entries``: every waiting ticket, sorted, sharing the
 dict objects of ``top`` (the snapshot sends all of them as rows; ``top``/``rest`` keep their cap).
+Merge-gate entries also carry ``head`` (the flow's recorded ship head, or None); other kinds have no ``head`` key.
 """
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
+from .tickets import epic_labels
 from .util import parse_iso
 
 PRIORITY_RANK = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
@@ -39,11 +41,15 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
     entries: list[dict[str, Any]] = []
     for repo, snap in snapshots.items():
         prio_by_issue = {t.get("issue"): t.get("priority", "normal") for t in tickets.get(repo, [])}
-        epic_by_issue = {t.get("issue"): t.get("epic") for t in tickets.get(repo, [])}
+        epic_by_issue = epic_labels(tickets.get(repo, []))
         hidden = (repos_view.get(repo) or {}).get("shown") is False
         best: dict[Any, dict[str, Any]] = {}
         for key, kind in _KIND_SOURCE:
-            for item in snap.get(key) or []:
+            items = snap.get(key) or []
+            if kind == "merge_gate":  # newest flow first: the same (created, flow) key as Orchestrator._flow_for
+                items = sorted(items, key=lambda i: (str(i.get("created") or ""), str(i.get("flow") or "")),
+                               reverse=True)
+            for item in items:
                 issue = item.get("issue")
                 if issue in best:
                     continue
@@ -62,7 +68,11 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     "blocked": item.get("blocked"), "worktree": item.get("worktree"),
                     "dirty": item.get("dirty") or [],
                     "dirty_protected": item.get("dirty_protected") or [],
+                    "git_in_progress": item.get("git_in_progress") or "",
+                    "last_refusal": item.get("last_refusal") or "",
                 }
+                if kind == "merge_gate":
+                    best[issue]["head"] = item.get("head")
         entries.extend(best.values())
     entries.sort(key=_sort_key)
     n = max(0, top)

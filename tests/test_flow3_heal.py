@@ -29,6 +29,8 @@ test names printed by this file):
       tried is non-empty wherever a heal was attempted
   Also: limit, denied, check-flaky, budget (hard and soft), pure classification
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import dataclasses
 import json
 import os
@@ -407,6 +409,20 @@ soft = [e for e in b3.flow.events() if e["kind"] == "budget_soft"]
 h.test_result("budget: soft threshold writes exactly one event and continues",
               len(soft) == 1 and len(b3.launches()) == 2, str(soft))
 
+b4 = Box("budstage", hard=2.0, soft=1.0)
+b4.script([], default={"output": GOOD_JUDGE})
+heal.admit_stage(b4.flow, "implement", 2.0)
+b4.flow.event("call", cost_usd=5.0)
+r = heal.call(b4.ctx, judge_spec(b4))
+heal.admit_stage(b4.flow, "implement", 2.0)  # a resume of the same stage keeps it
+heal.call(b4.ctx, judge_spec(b4))
+h.test_result("budget: a stage that started under the ceiling finishes over it",
+              r.ok and len(b4.launches()) == 2, str(b4.launches()))
+heal.end_stage(b4.flow)
+heal.admit_stage(b4.flow, "review", 2.0)
+stop = expect_stop(lambda: heal.call(b4.ctx, judge_spec(b4)), "budget", tried=False)
+h.test_result("budget: the next stage stops", stop is not None and len(b4.launches()) == 2, str(stop))
+
 # =============================================================================================
 # environment
 # =============================================================================================
@@ -687,13 +703,19 @@ except FlowStop as exc:
 k1s = caught[0] if caught else None
 h.test_result("blocked: one fixer launch, no retry on a stronger model, no second round",
               len(k1.launches()) == 1 and k1.runs() == 2, "%d launches" % len(k1.launches()))
-h.test_result("blocked: the stop is `environment`, names the need and quotes the fixer",
-              isinstance(k1s, heal.Blocked) and k1s.cls == "environment" and "a shell command" in k1s.reason
+h.test_result("blocked: the stop is `implement`, names the plan as the cause and re-planning as the fix",
+              isinstance(k1s, heal.Blocked) and k1s.cls == "implement" and "re-plan" in k1s.reason
+              and "environment" not in k1s.reason
               and "git merge origin/main" in k1s.reason
               and "The branch is behind the base and I have no shell." in k1s.reason, str(k1s))
 h.test_result("blocked: recorded as a heal event and in the journal, not as a shortfall",
               len(k1.heals("blocked")) == 1 and k1.heals("blocked")[0]["needs"] == "shell"
               and not k1.heals("unit-shortfall") and "not retried on a stronger model" in journal_of(k1))
+shell_row = heal.BLOCKED_NEEDS["shell"]
+h.test_result("blocked: the shell need maps to an implement stop via a three-element tuple with a fix sentence",
+              len(shell_row) == 3 and shell_row[0] == "implement" and "re-plan" in shell_row[2]
+              and heal.BLOCKED_NEEDS["environment"][0] == "environment" and heal.BLOCKED_NEEDS["human"][0] == "human",
+              str(shell_row))
 
 k2 = Box("blocked2", install=True)
 k2.results("fail", "fail", "pass")
@@ -1077,6 +1099,251 @@ ro2.results("fail", "pass")
 ro_run2 = heal.run_once(ro2.ctx, "fast", ro2.ctx.cfg.check_fast)
 h.test_result("round 3: run_once with confirm_red on re-runs a red once", ro_run2.ok and ro2.runs() == 2,
               "runs=%d" % ro2.runs())
+
+
+# -- driver-owned command changes: check reverts with a saved copy, install commits, F19 ----------
+# A check that writes a tracked and an untracked file: both are reverted and a copy of each is saved.
+cw = Box("check-writes")
+cw_run = heal._run_check(cw.ctx, "fast", "echo changed >> README.md && echo new > newfile.txt && exit 1")
+cw_saved = cw.heals("driver-changes")[-1]["saved"] if cw.heals("driver-changes") else ""
+h.test_result("check changes: a tracked and an untracked file written by a check are both reverted",
+              gitops.changed_files(cw.clone) == [] and (cw.clone / "README.md").read_text() == "hi\n"
+              and not (cw.clone / "newfile.txt").exists(), repr(gitops.changed_files(cw.clone)))
+h.test_result("check changes: the reverted tracked change and the untracked copy are saved",
+              bool(cw_saved) and "changed" in (Path(cw_saved) / "tracked.patch").read_text()
+              and (Path(cw_saved) / "untracked" / "newfile.txt").read_text() == "new\n", repr(cw_saved))
+
+# A check that passes only with edits it made is not a pass: no tree is recorded for it.
+ac = Box("autofix-check")
+ac_run = heal._run_check(ac.ctx, "fast", "echo fixed >> README.md && exit 0")
+h.test_result("autofix: a check that passes only by changing files is not a pass",
+              not ac_run.ok and ac_run.tree == "" and gitops.changed_files(ac.clone) == []
+              and "passed only by changing files" in Path(ac_run.output_path).read_text(), repr(ac_run))
+
+# A passing check that only leaves new, un-ignored files stops at once and names them.
+nf = Box("new-files")
+try:
+    heal._run_check(nf.ctx, "fast", "echo r > report.xml && exit 0")
+    nf_stop = None
+except FlowStop as exc:
+    nf_stop = exc
+h.test_result("new files: a passing check that only adds un-ignored files stops and names them",
+              nf_stop is not None and nf_stop.cls == "environment" and nf_stop.resumable
+              and "report.xml" in nf_stop.reason and ".gitignore" in nf_stop.reason
+              and gitops.changed_files(nf.clone) == [], repr(nf_stop))
+
+# Saved copies of reverted check changes are capped.
+for _ in range(heal._SAVED_COPIES + 2):
+    heal._run_check(nf.ctx, "fast", "echo r > report.xml; exit 1")
+h.test_result("new files: saved copies are capped",
+              len(list((nf.ctx.flow.path / "driver-changes").iterdir())) == heal._SAVED_COPIES)
+
+# A tree that was dirty before the check is left alone, and nothing is saved or reverted.
+dt = Box("dirty-before")
+(dt.clone / "README.md").write_text("human edit\n")
+heal._run_check(dt.ctx, "fast", "echo x > check-made.txt; exit 1")
+h.test_result("a tree dirty before a check is left untouched",
+              (dt.clone / "README.md").read_text() == "human edit\n" and (dt.clone / "check-made.txt").exists()
+              and dt.heals("driver-changes") == [])
+
+# An install that rewrites a tracked file is committed as the driver's change, and the tree is left clean.
+iw = Box("install-rewrites", install=True, files={"poetry.lock": "v1\n"})
+(iw.ctl / "install.sh").write_text('echo ran >> "%s/install.log"\necho v2 > poetry.lock\n' % iw.ctl)
+iw_head = iw.head()
+iw_run = heal.install(iw.ctx, [])
+h.test_result("install: a tracked file the install rewrites is committed as the driver's change",
+              iw_run.ok and iw.head() != iw_head and iw.log_subjects()[0].startswith(
+                  "Driver: the install command changed files") and gitops.changed_files(iw.clone) == [])
+
+# A failed install that writes a tracked file does not move HEAD and leaves the file for the stop to name.
+fi = Box("install-fails", install=True, files={"poetry.lock": "v1\n"})
+(fi.ctl / "install.sh").write_text('echo half > poetry.lock\nexit 3\n')
+fi_head = fi.head()
+fi_run = heal.install(fi.ctx, [])
+h.test_result("install: a failed install's half-written file is not committed",
+              not fi_run.ok and fi.head() == fi_head and gitops.changed_files(fi.clone) == ["poetry.lock"])
+
+# Salvage: when the revert fails, nothing is committed and the tree stays dirty.
+sv = Box("salvage-fails")
+(sv.clone / "locked.txt").write_text("out of bounds\n")
+sv_head = sv.head()
+_real_revert = gitops.revert_paths
+
+
+def _revert_boom(cwd: Path, paths: List[str]) -> None:
+    raise gitops.GitError("index.lock is held")
+
+
+gitops.revert_paths = _revert_boom  # type: ignore[assignment]
+try:
+    heal._salvage(sv.ctx, ["src/"], [], "unit sv")
+finally:
+    gitops.revert_paths = _real_revert  # type: ignore[assignment]
+h.test_result("salvage: when the revert fails, HEAD does not move and the out-of-bounds file stays dirty",
+              sv.head() == sv_head and "locked.txt" in gitops.changed_files(sv.clone))
+
+# A rejected partial commit: the stop says the work is left uncommitted, and the stop in flight is kept.
+rb = Box("partial-hook")
+reject_hook(rb)
+rb.script([{"write_files": {"src/a.py": "x\n"}, "output": blocked("human", "a decision", "needs one")}])
+rb_stop = None
+try:
+    heal.write_call(rb.ctx, work_spec(rb), ["src/"], [], "unit rb")
+except FlowStop as exc:
+    rb_stop = exc
+h.test_result("partial commit: a rejected commit keeps the blocked stop and says the work is uncommitted",
+              rb_stop is not None and rb_stop.cls == "human"
+              and any("the commit failed; the work is left uncommitted" in t for t in rb_stop.tried),
+              repr(rb_stop and rb_stop.tried))
+
+# F19: an install that rewrites a lockfile and is committed by the driver does not count as a manifest change,
+# so a later blocked fixer's environment need still runs the install.
+f19 = Box("f19-driver-install", install=True, files={"poetry.lock": "v1\n"})
+(f19.ctl / "install.sh").write_text('echo ran >> "%s/install.log"\necho v2 > poetry.lock\n' % f19.ctl)
+heal.install(f19.ctx, [])
+f19_blocked = heal.Blocked("environment", "a tool is missing", evidence=None, tried=[])
+f19_blocked.needs = "environment"
+f19_healed = heal._install_for_blocked_fixer(f19.ctx, f19_blocked, [], False)
+h.test_result("F19: a driver-committed lockfile does not stop the blocked fixer's install",
+              f19.installs() == 2 and f19_healed is not None, "installs=%d" % f19.installs())
+
+
+# -- saved copies of reverted changes: bytes kept exactly, and git apply restores them -------------------
+def round_trip(name: str, path: str, before: bytes, after: bytes) -> Any:
+    """Commit `before`, write `after`, save the copy, revert, then git apply the saved patch. (ok, stderr)."""
+    b = Box(name)
+    (b.clone / path).write_bytes(before)
+    sh(["git", "add", "-A"], b.clone)
+    sh(["git", "commit", "-q", "-m", "seed " + name], b.clone)
+    (b.clone / path).write_bytes(after)
+    dest = Path(heal._save_discarded(b.ctx, [path]))
+    sh(["git", "checkout", "--", path], b.clone)
+    applied = subprocess.run(["git", "apply", str(dest / "tracked.patch")], cwd=str(b.clone),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    restored = (b.clone / path).read_bytes() == after
+    return applied.returncode == 0 and restored, applied.stderr.decode("utf-8", "replace")[:200]
+
+
+rt_bin_ok, rt_bin_err = round_trip("save-binary", "img.bin", b"\x89PNG\x00\x01\x02\xff\xfe", b"\x00\xff\x10\x80\x00\x7f\r\n")
+h.test_result("save: a binary change is saved in full, and git apply restores it", rt_bin_ok, rt_bin_err)
+rt_crlf_ok, rt_crlf_err = round_trip("save-crlf", "notes.txt", b"a\r\nb\r\nc\r\n", b"a\r\nB\r\nc\r\n")
+h.test_result("save: a CRLF change is saved byte for byte, and git apply restores it", rt_crlf_ok, rt_crlf_err)
+rt_blank_ok, rt_blank_err = round_trip("save-blank", "blank.txt", b"x\nkeep\n \n\n \n", b"y\nkeep\n \n\n \n")
+h.test_result("save: a last hunk ending in a blank context line is kept, and git apply restores it",
+              rt_blank_ok, rt_blank_err)
+rt_latin_ok, rt_latin_err = round_trip("save-latin1", "latin.txt", b"caf\xe9\n", b"caf\xe9 au lait\n")
+h.test_result("save: a non-UTF-8 text change is saved and git apply restores it", rt_latin_ok, rt_latin_err)
+
+# A revert that raises: the note says the revert failed and the changes are still there; nothing says they were reverted.
+rf = Box("revert-fails")
+
+
+def _revert_raises(cwd: Path, paths: List[str]) -> None:
+    raise gitops.GitError("index.lock is held")
+
+
+_real_revert_for_rf = gitops.revert_paths
+gitops.revert_paths = _revert_raises  # type: ignore[assignment]
+try:
+    rf_run = heal._run_check(rf.ctx, "fast", "echo more >> README.md && exit 0")
+finally:
+    gitops.revert_paths = _real_revert_for_rf  # type: ignore[assignment]
+rf_text = Path(rf_run.output_path).read_text()
+h.test_result("revert fails: the note says the revert failed and the changes are still in the worktree",
+              not rf_run.ok and "the revert failed" in rf_text and "still in the worktree" in rf_text
+              and "were reverted" not in rf_text and (rf.clone / "README.md").read_text() == "hi\nmore\n",
+              repr(rf_text[-300:]))
+# A save that raises: nothing is reverted, and the note says the changes were not reverted.
+sf = Box("save-fails")
+
+
+def _save_raises(ctx: Any, files: List[str]) -> str:
+    raise gitops.GitError("disk full")
+
+
+_real_save_for_sf = heal._save_discarded
+heal._save_discarded = _save_raises  # type: ignore[assignment]
+try:
+    sf_run = heal._run_check(sf.ctx, "fast", "echo more >> README.md && exit 0")
+finally:
+    heal._save_discarded = _real_save_for_sf  # type: ignore[assignment]
+sf_text = Path(sf_run.output_path).read_text()
+h.test_result("save fails: nothing is reverted, and the note says the changes were not reverted",
+              not sf_run.ok and (sf.clone / "README.md").read_text() == "hi\nmore\n"
+              and "were not reverted" in sf_text and "saved at" not in sf_text, repr(sf_text[-300:]))
+
+# F19: the branch commits its own lockfile change, then a _heal_environment install rewrites that lockfile. The
+# driver's commit must not record the file as its own, so _manifests_changed still reports the branch's change.
+bl = Box("f19-branch-lock", install=True, files={"poetry.lock": "v1\n"})
+(bl.clone / "poetry.lock").write_text("v-branch\n")
+sh(["git", "commit", "-qam", "branch changes the lock"], bl.clone)
+(bl.ctl / "install.sh").write_text('echo ran >> "%s/install.log"\necho v2 > poetry.lock\n' % bl.ctl)
+bl_out = bl.ctl / "missing.out"
+bl_out.write_text("ModuleNotFoundError: No module named 'foo'\n")
+bl_cmd = "python3 %s/check.py %s" % (bl.ctl, bl.ctl)
+bl_missing = CheckRun(ok=False, command=bl_cmd, mode="fast", exit_code=1, timed_out=False, duration_secs=0.0,
+                      tree="", output_path=str(bl_out), trimmed="ModuleNotFoundError: No module named 'foo'\n")
+heal._heal_environment(bl.ctx, bl_missing, "fast", bl_cmd, [])
+h.test_result("F19: an install that rewrites a branch's own lockfile change leaves _manifests_changed True",
+              bl.installs() == 1 and heal._manifests_changed(bl.ctx) is True, "installs=%d" % bl.installs())
+
+# F9: install auto-commit commits only tracked, unprotected manifests/lockfiles; protected, untracked and
+# non-manifest changes stay dirty (action plan Decision 1 A)
+f9 = Box("f9-install-protected-untracked", install=True,
+         files={"poetry.lock": "v1\n", "package.json": "{}\n", "src.py": "x = 1\n"}, protected=["package.json"])
+(f9.ctl / "install.sh").write_text(
+    'echo ran >> "%s/install.log"\necho v2 > poetry.lock\necho changed > package.json\n'
+    'echo "x = 2" > src.py\necho new > go.sum\n' % f9.ctl)
+f9_head = f9.head()
+f9_run = heal.install(f9.ctx, [])
+f9_changed = sorted(gitops.changed_files(f9.clone))
+f9_committed = sh(["git", "diff", "--name-only", f9_head, "HEAD"], f9.clone).splitlines()
+h.test_result("F9: install commits only tracked unprotected manifests; protected, untracked and other files stay dirty",
+              f9_run.ok and f9_committed == ["poetry.lock"] and f9_changed == ["go.sum", "package.json", "src.py"],
+              "committed=%s changed=%s" % (f9_committed, f9_changed))
+
+# F10: clean-sample guard prevents revert of a tree that was dirty before the check
+cs = Box("f10-clean-sample-guard", files={"sample.txt": "original\n"})
+(cs.clone / "sample.txt").write_text("user edit\n")
+try:
+    heal._run_check(cs.ctx, "fast", "echo x > check-made.txt; exit 0")
+    cs_ok = True
+except FlowStop:
+    cs_ok = False
+h.test_result("F10: clean-sample guard: a tree dirty before the check is not reverted on pass",
+              cs_ok and (cs.clone / "sample.txt").read_text() == "user edit\n",
+              "ok=%s content=%s" % (cs_ok, (cs.clone / "sample.txt").read_text()))
+
+# F10: tree-unreadable downgrade: the check passes, then the tree cannot be read, so the pass is not a pass
+tu = Box("f10-tree-unreadable")
+_real_changed = gitops.changed_files
+_tu_calls = {"n": 0}
+
+
+def _changed_after_sample_fails(cwd: Path) -> List[str]:
+    _tu_calls["n"] += 1
+    if _tu_calls["n"] >= 2:  # call 1 is the clean sample at check start; every later read fails
+        raise gitops.GitError("Permission denied")
+    return _real_changed(cwd)
+
+
+gitops.changed_files = _changed_after_sample_fails  # type: ignore[assignment]
+try:
+    tu_run = heal._run_check(tu.ctx, "fast", "exit 0")
+finally:
+    gitops.changed_files = _real_changed  # type: ignore[assignment]
+tu_events = [e for e in tu.flow.events() if e["kind"] == "check"]
+h.test_result("F10: tree-unreadable: a pass whose tree cannot be read afterwards is downgraded to not a pass",
+              not tu_run.ok and tu_run.tree == "" and "could not be read" in tu_run.trimmed
+              and tu_events[-1].get("rejected") == "tree-unreadable" and _tu_calls["n"] == 2,
+              "ok=%s tree=%r calls=%d events=%r" % (tu_run.ok, tu_run.tree, _tu_calls["n"], tu_events))
+
+# A routine setup install (the worktree stage's call) is not a heal: no heal event is written.
+ni = Box("install-no-heal", install=True)
+heal.install(ni.ctx, [])
+h.test_result("install: a routine setup install writes no heal event",
+              ni.installs() == 1 and [e for e in ni.flow.events() if e["kind"] == "heal"] == [],
+              repr([e["kind"] for e in ni.flow.events()]))
 
 
 if __name__ == "__main__":

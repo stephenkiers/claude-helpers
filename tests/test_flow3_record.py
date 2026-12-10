@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/record.py plus the "no stop without a reason" rule."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import os
 import sys
 import tempfile
@@ -184,6 +186,56 @@ _files716c = [line for line in _lines716c if line.startswith("Files:")]
 h.test_result("716-3 other_file stop screen lists the files and a --release resume line",
               bool(_files716c) and "tests/test_a.py, tests/test_b.py" in _files716c[0]
               and any("resume" in line and "--release" in line for line in _lines716c), _screen716c)
+
+# -- #770: refusal notes replace each other; an unfinished git state offers no resume ------------------
+import subprocess as _sp770  # noqa: E402
+
+_flow770a = FlowDir.create("proj770a", 1, "Refusals", Path(tempfile.mkdtemp()))
+record.write_stop(_flow770a, make_stop("check", "lint is red", "fix", "rc770", tried=["fixer"]))
+record.note_stop_tried(_flow770a, "resume refused: first")
+record.note_stop_tried(_flow770a, "resume refused: second")
+_tried770 = (record.read_stop(_flow770a) or {}).get("tried")
+h.test_result("770 a newer refusal replaces the older one on the stop's tried list",
+              _tried770 == ["fixer", "resume refused: second"], repr(_tried770))
+
+
+def _git770(cwd: Path, *args: str) -> None:
+    _sp770.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                "-c", "core.hooksPath=/dev/null", *args], cwd=str(cwd), check=True, capture_output=True)
+
+
+_wt770 = Path(tempfile.mkdtemp())
+_git770(_wt770, "init", "-q")
+_git770(_wt770, "checkout", "-q", "-b", "work")
+_git770(_wt770, "commit", "-q", "--allow-empty", "-m", "one")
+_git770(_wt770, "checkout", "-q", "--detach")
+_flow770b = FlowDir.create("proj770b", 1, "Detached", _wt770)
+_flow770b.set("worktree", str(_wt770))
+_flow770b.set("branch", "work")
+record.write_stop(_flow770b, make_stop("check", "lint is red", "fix", "rc770"))
+_clean770 = record.stop_screen(_flow770b)
+h.test_result("770 a clean detached HEAD says to check out the branch, then gives the resume command",
+              "Git:       HEAD is detached. Check out work, then run: rc770" in _clean770
+              and "Resume:" not in _clean770, _clean770)
+(_wt770 / "new.txt").write_text("x")
+_dirty770 = record.stop_screen(_flow770b)
+h.test_result("770 a dirty detached HEAD lists the files without asking to commit them",
+              "Uncommitted:\n" in _dirty770 and "commit these?" not in _dirty770 and "Commit:" not in _dirty770
+              and "Resume:" not in _dirty770 and "Check out work, then run: rc770" in _dirty770, _dirty770)
+_git770(_wt770, "checkout", "-q", "-b", "elsewhere")
+_flow770c = FlowDir.create("proj770c", 2, "Wrong branch", _wt770)
+_flow770c.set("worktree", str(_wt770))
+_flow770c.set("branch", "work")
+record.write_stop(_flow770c, make_stop("check", "lint is red", "fix", "rc770c"))
+_wrong770 = record.stop_screen(_flow770c)
+h.test_result("770 a wrong branch says to check out the flow's branch, then gives the resume command",
+              "Git:       HEAD is on elsewhere, not on work. Check out work, then run: rc770c" in _wrong770
+              and "Resume:" not in _wrong770, _wrong770)
+(_wt770 / ".git" / "MERGE_HEAD").write_text("0" * 40 + "\n")
+_merge770 = record.stop_screen(_flow770c)
+h.test_result("770 an unfinished merge says to finish or abort it, then gives the resume command",
+              "Git:       a merge is in progress. Finish or abort it, then run: rc770c" in _merge770
+              and "Resume:" not in _merge770, _merge770)
 
 
 h.summarize_and_exit()

@@ -23,6 +23,8 @@ tests/test_flow3_questions.py, tests/test_flow3_record.py, tests/test_flow3_epic
 tests/test_flow3_cli.py, tests/test_tower_precedents.py.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess
@@ -68,8 +70,11 @@ def make_ctx(trust="normal"):
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
     (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text(
-        "provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
+    text = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust
+    (clone / ".claude" / "flow.yaml").write_text(text)
+    # trust only counts from the outside file
+    repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
+    repoconfig.external_config_file(clone).write_text(text)
     (clone / "README.md").write_text("hi\n")
     (clone / "docs").mkdir()
     (clone / "docs" / "principles.md").write_text(

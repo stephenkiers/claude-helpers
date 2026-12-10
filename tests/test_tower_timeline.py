@@ -36,6 +36,8 @@ status == "running" and alive is false. ``now`` is accepted for interface symmet
 ``history(repo, flow) -> list[dict]``: ``flow`` is the flow name (str). That flow's timeline rows,
 oldest first (append order), as written. Empty list for an unknown flow or repo.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

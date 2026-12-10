@@ -34,6 +34,8 @@ cached; status, stage, in_state_secs and suggestion are always recomputed from t
 
 The module never removes anything: no os.remove/unlink/rmtree/rmdir calls, no "rm" argv.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import ast
 import json
 import os

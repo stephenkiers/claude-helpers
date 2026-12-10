@@ -4,6 +4,8 @@ Tests for an implementer unit run through work.run_unit_checked when the worker 
 having made progress: it continues on the same model, and a unit whose files are all written is not
 launched again. Fake claude binary only.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import subprocess
 import sys
@@ -209,5 +211,38 @@ _after716 = _object_count716(_fp_clone716)
 h.test_result("716-5 worktree_fingerprint writes no objects with an untracked file present",
               _after716 == _before716, "before=%d after=%d" % (_before716, _after716))
 
+
+# -- in_progress: REBASE_HEAD alone is not a rebase; git's rebase directories are ---------------
+# A leftover REBASE_HEAD with no rebase directory: git can leave it after a finished rebase.
+ip_stale, _ = make_repo("ip-stale-rebase-head")
+stale_git_dir = Path(sh(["git", "rev-parse", "--absolute-git-dir"], ip_stale))
+(stale_git_dir / "REBASE_HEAD").write_text(sh(["git", "rev-parse", "HEAD"], ip_stale) + "\n")
+h.test_result("in_progress: a leftover REBASE_HEAD with no rebase directory is not a rebase",
+              gitops.in_progress(ip_stale, "main") == "", repr(gitops.in_progress(ip_stale, "main")))
+
+# A live conflicted rebase still reports a rebase.
+ip_live, _ = make_repo("ip-live-rebase", {"f.txt": "base\n"})
+commit_push(ip_live, "f.txt", "main side\n", "main change", branch="main")
+sh(["git", "checkout", "-q", "-b", "topic", "HEAD~1"], ip_live)
+commit_push(ip_live, "f.txt", "topic side\n", "topic change", branch="topic")
+rebase = subprocess.run(["git", "rebase", "main"], cwd=str(ip_live), stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+h.test_result("in_progress: a live conflicted rebase reports a rebase in progress",
+              rebase.returncode != 0 and gitops.in_progress(ip_live, "topic") == "a rebase is in progress",
+              repr(gitops.in_progress(ip_live, "topic")))
+subprocess.run(["git", "rebase", "--abort"], cwd=str(ip_live), stdin=subprocess.DEVNULL,
+               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+# A clean worktree on the expected branch reports nothing; a detached HEAD and a wrong branch are named.
+ip_clean, _ = make_repo("ip-clean")
+h.test_result("in_progress: a clean worktree on the expected branch reports nothing",
+              gitops.in_progress(ip_clean, "main") == "")
+ip_det, _ = make_repo("ip-detached")
+sh(["git", "checkout", "-q", "--detach"], ip_det)
+h.test_result("in_progress: a detached HEAD is named", gitops.in_progress(ip_det, "main") == "HEAD is detached")
+ip_wrong, _ = make_repo("ip-wrong-branch")
+sh(["git", "checkout", "-q", "-b", "other"], ip_wrong)
+h.test_result("in_progress: HEAD on another branch is named",
+              gitops.in_progress(ip_wrong, "main") == "HEAD is on other, not on main")
 
 h.summarize_and_exit()

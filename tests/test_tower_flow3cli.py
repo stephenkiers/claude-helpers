@@ -72,6 +72,8 @@ Module: scripts/tower/flow3cli.py
   Every argv carries the repo (as "--repo <repo>", or for resume as the positional before the issue).
   None of the methods adds --wait (flow3 would then drive the flow inside the gateway call).
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import subprocess
 import sys

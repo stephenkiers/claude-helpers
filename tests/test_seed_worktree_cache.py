@@ -8,6 +8,8 @@ and doc consistency.
 Run with: python3 tests/test_seed_worktree_cache.py
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import sys
 import os
 import json

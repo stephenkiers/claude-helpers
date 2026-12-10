@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/steps/worktree.py. No real model is called: the fake claude binary is the only one."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess
@@ -170,6 +172,34 @@ h.test_result("a skipped base check is still a finished stage on re-entry", work
 h.test_result("the step record says the base was not checked",
               "not run" in (ctx.flow.path / "steps").joinpath(
                   sorted(p.name for p in (ctx.flow.path / "steps").iterdir() if "worktree" in p.name)[0]).read_text())
+
+# ---- an install that rewrites a manifest is committed; other files are left for a person -------
+
+
+def ctx_with_manifest(install):
+    ctx, _ = make_ctx(install=install)
+    clone = TMP / ("c%d" % _COUNTER[0])
+    (clone / "package.json").write_text("{}\n")
+    sh(["git", "add", "package.json"], clone)
+    sh(["git", "commit", "-q", "-m", "manifest"], clone)
+    sh(["git", "push", "-q", "origin", "main"], clone)
+    return ctx
+
+
+ctx = ctx_with_manifest("echo changed > package.json")
+res = worktree.run(ctx)
+wt_rw = Path(str(ctx.flow.get("worktree")))
+h.test_result("an install that rewrites a manifest ends the stage on a clean tree",
+              res.kind == "done" and sh(["git", "status", "--porcelain"], wt_rw) == "", repr(res))
+h.test_result("the install's rewrite is committed with the driver's message",
+              sh(["git", "log", "-1", "--format=%s"], wt_rw).startswith("Driver: the install command changed files"))
+
+ctx = ctx_with_manifest("echo changed > package.json; echo changed > README.md")
+res = worktree.run(ctx)
+wt_rw = Path(str(ctx.flow.get("worktree")))
+h.test_result("an install's non-manifest rewrite is not committed",
+              sh(["git", "show", "--name-only", "--format=", "HEAD"], wt_rw) == "package.json"
+              and "README.md" in sh(["git", "status", "--porcelain"], wt_rw), repr(res))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

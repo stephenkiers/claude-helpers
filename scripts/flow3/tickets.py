@@ -1,4 +1,4 @@
-"""The per-repo ticket registry that flow3 owns: priority, dependencies, epic label, state, source.
+"""The per-repo ticket registry that flow3 owns: priority, requirements, related links, kind, state, source.
 
 Persisted at ``$FLOW3_HOME/<repo>/tickets.json`` (a JSON list, written atomically with fsync under an
 flock on ``$FLOW3_HOME/<repo>/tickets.lock``). The registry is an index and intent record; the flow
@@ -7,7 +7,19 @@ dir's ``state.json`` is the status truth.
 ``state`` is authoritative only for ``source == "tower"`` queue handling, and every other reader takes
 status from the flow dir.
 
-``depends_on`` is stored with Tower's ``--after`` meaning, and fleet ordering from it belongs to #637.
+``requires`` lists the issues (same repo) a Tower ticket waits for: it starts only once each is met, meaning
+its flow is ``done`` or its issue is closed (``next_to_launch``'s ``closed``). A met requirement stays in the
+list. ``related`` is a hint for the human and the planner and never affects order; it may form cycles, while
+``requires`` may not. ``required_by`` (the reverse of ``requires``) is computed on read and never stored.
+``requires_source`` (optional) maps an imported requirement to where it came from (``github-link`` or ``body``).
+Rows written before #783 carry ``depends_on``: reads treat it as ``requires`` and the next write converts the
+row. For one release, every stored row also carries ``depends_on`` for backward compatibility with old Tower code.
+**Stop Tower before updating flow3** to avoid confusion from old Tower code that ignores the new ``kind``
+field.
+
+A row with ``kind: "epic"`` is a ticket that requires others and never runs a flow: ``next_to_launch`` skips
+it, and the orchestrator moves it between ``queued`` and ``ready_to_close``. ``epic_labels`` names, on read,
+the epics requiring each issue. The free-text ``epic`` label of older rows is dropped.
 
 A ``backfill``-sourced ``done`` row carries no merge evidence (for #663).
 
@@ -28,15 +40,24 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, Optional, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, Optional, TypedDict, get_args
 
 from scripts.workflow.fsutil import atomic_write_text
 
 log = logging.getLogger("flow3")
 
 Priority = Literal["urgent", "high", "normal", "low"]
-State = Literal["queued", "launched", "launch_failed", "done", "removed"]
+State = Literal["queued", "launched", "launch_failed", "done", "removed", "ready_to_close"]
 Source = Literal["tower", "flow3", "backfill"]
+
+
+class RequirementStatus(TypedDict):
+    """One requirement entry as returned by requirement_status()."""
+
+    issue: int
+    met: bool
+    why: Literal["merged", "closed", "stopped", "open", "unknown"]
+
 
 PRIORITIES: tuple[str, ...] = get_args(Priority)
 STATES: tuple[str, ...] = get_args(State)
@@ -53,7 +74,7 @@ BACKOFF_BASE_SECS = 30
 BACKOFF_MAX_SECS = 600
 # FlowDir.create waits about 250 ms (5 retries x 50 ms) for the registry lock, then warns and goes on
 # without a row: a flow must never fail to start because Tower holds the lock. The miss is recovered
-# later, because set_priority, set_epic and backfill record any flow dir that has no row.
+# later, because set_priority and backfill record any flow dir that has no row.
 CREATE_LOCK_RETRIES = 5
 CREATE_LOCK_RETRY_SECS = 0.05
 # Mutators wait this long for the registry lock, then raise RegistryBusy. The sections under the lock
@@ -107,7 +128,7 @@ def home_dir() -> Path:
     return Path(raw) if raw else Path.home() / ".claude" / "flow3"
 
 
-def _repo_dir(repo: str) -> Path:
+def repo_dir(repo: str) -> Path:
     """``home_dir() / repo``, never created.
 
     Raises ValueError for an empty name, a name containing '/', a backslash, a NUL or '..', a dots-only
@@ -126,11 +147,11 @@ def _repo_dir(repo: str) -> Path:
 
 def registry_path(repo: str) -> Path:
     """The repo's ``tickets.json`` path. Never creates directories. ValueError for a bad repo name."""
-    return _repo_dir(repo) / "tickets.json"
+    return repo_dir(repo) / "tickets.json"
 
 
 def _lock_path(repo: str) -> Path:
-    return _repo_dir(repo) / "tickets.lock"
+    return repo_dir(repo) / "tickets.lock"
 
 
 def _now_iso() -> str:
@@ -186,12 +207,30 @@ def _valid_row(row: Any) -> bool:
     return isinstance(issue, int) and not isinstance(issue, bool)
 
 
+def _int_list(value: Any) -> list[int]:
+    """``value`` as a list of ints when it is a list of ints (bools excluded), else ``[]``."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, int) and not isinstance(v, bool)]
+
+
+def _normalize(row: Ticket) -> Ticket:
+    """The row with ``requires`` and ``related`` set and any pre-#783 ``depends_on`` folded into
+    ``requires`` (an existing ``requires`` wins). Mutates and returns ``row``."""
+    legacy = row.pop("depends_on", None)
+    if "requires" not in row:
+        row["requires"] = _int_list(legacy)
+    row.setdefault("related", [])
+    row.pop("epic", None)  # the pre-#637 free-text label
+    return row
+
+
 def load(repo: str) -> list[Ticket]:
     """Every valid ticket recorded for ``repo`` (including removed), in the order added.
 
     A missing or corrupt file, or a non-list, gives ``[]``. Rows that are not dicts with an int
     ``issue`` are dropped. Each such problem logs one warning per change to the file. Never creates a
-    directory.
+    directory. A row stored with ``depends_on`` (before #783) is returned with it as ``requires``.
     """
     path = registry_path(repo)
     try:
@@ -205,7 +244,7 @@ def load(repo: str) -> list[Ticket]:
     if not isinstance(data, list):
         _warn_once(path, "flow3: ticket registry %s is not a JSON list", path)
         return []
-    rows = [r for r in data if _valid_row(r)]
+    rows = [_normalize(r) for r in data if _valid_row(r)]
     if len(rows) != len(data):
         _warn_once(path, "flow3: ticket registry %s has %d malformed row(s), skipped", path,
                    len(data) - len(rows))
@@ -214,7 +253,8 @@ def load(repo: str) -> list[Ticket]:
 
 def _load_strict(repo: str) -> list[Ticket]:
     """Load for a mutator. A missing file gives []. RegistryCorrupt when unreadable, not a list, or
-    holding a row that is not a dict with an int ``issue``."""
+    holding a row that is not a dict with an int ``issue``. Rows are normalized (``depends_on`` becomes
+    ``requires``), so the mutator's write converts old rows."""
     path = registry_path(repo)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -224,7 +264,7 @@ def _load_strict(repo: str) -> list[Ticket]:
         raise RegistryCorrupt(path) from exc
     if not isinstance(data, list) or not all(_valid_row(r) for r in data):
         raise RegistryCorrupt(path)
-    return list(data)
+    return [_normalize(r) for r in data]
 
 
 def _mutator_retries() -> int:
@@ -234,7 +274,10 @@ def _mutator_retries() -> int:
 
 def _save(repo: str, rows: list[Ticket]) -> None:
     """Write rows as JSON to tickets.json atomically, fsyncing the file and its directory."""
-    atomic_write_text(registry_path(repo), json.dumps(rows), fsync=True)
+    # For one release each stored row also carries ``depends_on``, so a Tower still running old code keeps its
+    # dependencies. Reads fold it back into ``requires``.
+    out = [{**row, "depends_on": list(row.get("requires") or [])} for row in rows]
+    atomic_write_text(registry_path(repo), json.dumps(out), fsync=True)
 
 
 def source_of(row: Ticket) -> Optional[Source]:
@@ -276,8 +319,8 @@ def _find(rows: list[Ticket], issue: int) -> Ticket:
 
 
 def _has_cycle(rows: list[Ticket], issue: int, deps: list[int]) -> bool:
-    """True if adding ``issue`` with ``deps`` would let ``issue`` reach itself."""
-    graph = {r["issue"]: list(r.get("depends_on", [])) for r in rows
+    """True if adding ``issue`` requiring ``deps`` would let ``issue`` reach itself through ``requires``."""
+    graph = {r["issue"]: _int_list(r.get("requires")) for r in rows
              if r["issue"] != issue and r.get("state") != "removed"}
     stack = list(deps)
     seen: set[int] = set()
@@ -312,13 +355,13 @@ def _iso(now: datetime.datetime) -> str:
 
 
 def _new_row(issue: int, title: str, *, state: str, source: str, priority: Optional[str],
-             epic: Optional[str], depends_on: list[int], stamp: str) -> Ticket:
+             requires: list[int], related: list[int], stamp: str) -> Ticket:
     return {
         "issue": issue,
         "title": title,
         "priority": priority or "normal",
-        "depends_on": depends_on,
-        "epic": epic,
+        "requires": requires,
+        "related": related,
         "added": stamp,
         "state": state,
         "source": source,
@@ -341,28 +384,42 @@ def _ensure_locked(
     state: str,
     source: str,
     priority: Optional[str] = None,
-    epic: Optional[str] = None,
-    depends_on: Optional[list[int]] = None,
+    kind: Optional[str] = None,
+    requires: Optional[list[int]] = None,
+    related: Optional[list[int]] = None,
     stamp: str,
     flow_status: Optional[FlowStatusLookup] = None,
+    requires_source: Optional[dict[str, str]] = None,
 ) -> tuple[Ticket, bool]:
     """The upsert rules behind ``ensure``; the caller holds the lock. Mutates rows in place.
 
     Returns (row, changed). ``flow_status`` maps an issue to its flow dir's status (None when there is
     no flow dir); it is consulted only by rule 2. The rules are documented on ``ensure``.
     """
-    deps = list(depends_on or [])
+    deps = list(requires or [])
+    links = list(related or [])
+    origins = {k: v for k, v in (requires_source or {}).items() if k.isdigit() and int(k) in deps}
     _check_state_source(state, source)
     if priority is not None:
         _check_priority(priority)
     if _has_cycle(rows, issue, deps):
-        raise ValueError(f"dependency cycle: issue {issue} cannot depend on {deps}")
+        raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
 
     def fresh() -> Ticket:
-        return _new_row(issue, title, state=state, source=source, priority=priority, epic=epic,
-                        depends_on=deps, stamp=stamp)
+        row = _new_row(issue, title, state=state, source=source, priority=priority,
+                       requires=deps, related=links, stamp=stamp)
+        if kind == "epic":
+            row["kind"] = kind
+        if origins:
+            row["requires_source"] = origins
+        return row
 
     idx = next((i for i, r in enumerate(rows) if r["issue"] == issue), None)
+    tower_add = source == "tower" and state == "queued"
+
+    # An epic never runs a flow, so an issue with a live flow cannot become one.
+    if tower_add and kind == "epic" and flow_status is not None and flow_status(issue) not in (None, "done"):
+        raise ValueError(f"issue {issue} has a running flow and cannot be an epic")
 
     # Rule 1: no row -> append one.
     if idx is None:
@@ -371,11 +428,10 @@ def _ensure_locked(
         return row, True
 
     existing = rows[idx]
-    tower_add = source == "tower" and state == "queued"
     existing_state = existing.get("state")
 
     # Rule 2: a Tower add on a live row flow3 or backfill recorded. Decided by the flow dir: a live
-    # flow is adopted (Tower's priority, epic and depends_on are written; state, source, title and
+    # flow is adopted (Tower's priority, epic, requires and related are written; state, source, title and
     # added are kept, so it never enters the queue); a done flow is refused; no flow dir (abandoned
     # or removed by hand) means the row is stale and a fresh Tower row replaces it.
     if tower_add and existing_state != "removed" and source_of(existing) != "tower":
@@ -386,7 +442,32 @@ def _ensure_locked(
             row = fresh()
             rows[idx] = row
             return row, True
-        existing.update(priority=priority or "normal", epic=epic, depends_on=deps)
+        existing.update(priority=priority or "normal", requires=deps, related=links)
+        existing.pop("requires_source", None)
+        if origins:
+            existing["requires_source"] = origins
+        if not existing.get("title") and title:
+            existing["title"] = title
+        return existing, True
+
+    # An epic add on a live Tower row marks it an epic and adds the new links; nothing is removed.
+    if tower_add and existing_state != "removed" and kind == "epic":
+        if existing_state == "done":
+            raise ValueError(f"issue {issue} is already done")
+        if existing_state == "launched":
+            raise ValueError(f"issue {issue} is already launched")
+        union = _int_list(existing.get("requires"))
+        union += [n for n in deps if n not in union]
+        if _has_cycle(rows, issue, union):
+            raise ValueError(f"requirement cycle: issue {issue} cannot require {union}")
+        also = _int_list(existing.get("related"))
+        also += [n for n in links if n not in also]
+        existing.update(kind=kind, requires=union, related=also, state="queued", attempts=0,
+                        last_error=None, next_attempt_at=None, launched_at=None)
+        if origins:
+            existing["requires_source"] = {**origins, **(existing.get("requires_source") or {})}
+        if priority not in (None, "normal"):
+            existing["priority"] = priority
         if not existing.get("title") and title:
             existing["title"] = title
         return existing, True
@@ -430,10 +511,12 @@ def ensure(
     state: str,
     source: str,
     priority: Optional[str] = None,
-    epic: Optional[str] = None,
-    depends_on: Optional[Iterable[int]] = None,
+    kind: Optional[str] = None,
+    requires: Optional[Iterable[int]] = None,
+    related: Optional[Iterable[int]] = None,
     now: Optional[str] = None,
     lock_retries: Optional[int] = None,
+    requires_source: Optional[dict[str, str]] = None,
 ) -> Ticket:
     """Record ``issue`` in the registry, or update its row, under the registry lock. Returns the row.
 
@@ -445,26 +528,29 @@ def ensure(
 
     1. No row: a new row stores every argument.
     2. Tower add (``tower``/``queued``) on a live ``flow3`` or ``backfill`` row: with a live flow dir,
-       the row is adopted (priority, epic and depends_on are written; state, source, added and a
+       the row is adopted (priority, requires and related are written; state, source, added and a
        non-empty title are kept); with no flow dir, a fresh Tower row replaces it; a done flow is
        refused.
-    3. Tower add on a live Tower row: refused.
+    3. Tower add on a live Tower row: refused, unless ``kind`` is ``"epic"``: then the row becomes an
+       epic, the new requires and related are added to its own, and it is queued again.
     4. Tower add on a removed row: a fresh row replaces it.
     5. ``launched`` on a launched row: nothing changes.
     6. ``launched`` on any other row: it becomes launched with attempts, last_error and
        next_attempt_at cleared, its source kept, and ``launched_at`` set to ``now`` for a Tower row.
     7. Anything else: only ``state`` is written; the source is kept.
 
-    Rules 5 to 7 ignore title, priority, epic and depends_on.
+    Rules 5 to 7 ignore title, priority, kind, requires and related.
+    A ``kind="epic"`` add is refused for an issue with a live flow: an epic never runs one.
 
     Raises:
-        ValueError: a bad state, source, (state, source) pair or priority; a dependency cycle
-            (including self-dependency); rule 2 on a done flow; rule 3.
+        ValueError: a bad state, source, (state, source) pair or priority; a ``requires`` cycle
+            (including requiring itself; ``related`` may form cycles); rule 2 on a done flow; rule 3.
         RegistryCorrupt: tickets.json cannot be parsed (a ValueError too).
         RegistryBusy: ``lock_retries`` ran out.
         OSError: the lock or the file could not be opened or written.
     """
-    deps = [int(d) for d in depends_on] if depends_on is not None else []
+    deps = [int(d) for d in requires] if requires is not None else []
+    links = [int(d) for d in related] if related is not None else []
     stamp = now if now is not None else _now_iso()
 
     def flow_status(i: int) -> Optional[str]:
@@ -474,8 +560,9 @@ def ensure(
     with _locked(repo, _mutator_retries() if lock_retries is None else lock_retries):
         rows = _load_strict(repo)
         row, changed = _ensure_locked(
-            rows, issue, title, state=state, source=source, priority=priority, epic=epic,
-            depends_on=deps, stamp=stamp, flow_status=flow_status,
+            rows, issue, title, state=state, source=source, priority=priority, kind=kind,
+            requires=deps, related=links, stamp=stamp, flow_status=flow_status,
+            requires_source=requires_source,
         )
         if changed:
             _save(repo, rows)
@@ -487,20 +574,22 @@ def add(
     issue: int,
     title: str = "",
     priority: str = "normal",
-    depends_on: Iterable[int] = (),
-    epic: Optional[str] = None,
+    requires: Iterable[int] = (),
     now: Optional[str] = None,
+    related: Iterable[int] = (),
+    requires_source: Optional[dict[str, str]] = None,
+    kind: Optional[str] = None,
 ) -> Ticket:
     """Record a new queued Tower ticket and return its row (``ensure`` rules 1 to 4).
 
-    Raises ValueError (one line) for a bad priority, a dependency cycle (including self-dependency),
+    Raises ValueError (one line) for a bad priority, a ``requires`` cycle (including requiring itself),
     an issue already recorded by Tower and not removed, or an issue whose flow is done. Re-adding a
     removed issue replaces it. A row flow3 or backfill recorded is adopted when its flow dir is live
-    (Tower's priority, epic and depends_on are written onto it, its state and source are kept), and
+    (Tower's priority, requires and related are written onto it, its state and source are kept), and
     replaced by a fresh queued row when no flow dir exists.
     """
     return ensure(repo, issue, title, state="queued", source="tower", priority=priority,
-                  depends_on=depends_on, epic=epic, now=now)
+                  requires=requires, related=related, kind=kind, now=now, requires_source=requires_source)
 
 
 def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket:
@@ -533,16 +622,6 @@ def set_priority(repo: str, issue: int, priority: str) -> Ticket:
     return _update_or_backfill(repo, issue, "priority", priority)
 
 
-def set_epic(repo: str, issue: int, epic: Optional[str]) -> Ticket:
-    """Set or clear (None) a ticket's epic label and return its row.
-
-    If no row exists but a flow dir for the issue does, records a ``backfill`` row (state from the
-    flow) carrying this epic. KeyError when neither a row nor a flow dir exists, RegistryCorrupt when
-    tickets.json cannot be parsed.
-    """
-    return _update_or_backfill(repo, issue, "epic", epic)
-
-
 def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowInfo]:
     """Yield one FlowInfo per readable flow dir of ``repo``, in name order. Read-only; never creates.
 
@@ -552,7 +631,7 @@ def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowI
     """
     from scripts.flow3.state import FlowDir  # lazy: state.py imports this module
 
-    base = _repo_dir(repo)
+    base = repo_dir(repo)
     try:
         children = sorted(base.iterdir())
     except (FileNotFoundError, NotADirectoryError):
@@ -589,7 +668,7 @@ def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
 
 
 def set_state(repo: str, issue: int, state: str, **extra: Any) -> Ticket:
-    """Set a ticket's state (queued, launched, launch_failed, done or removed), for the orchestrator.
+    """Set a ticket's state (see STATES), for the orchestrator.
 
     ``extra`` fields are stored on the ticket too. ValueError for an unknown state, KeyError for an
     unknown issue.
@@ -667,47 +746,140 @@ def priority_of(repo: str, issue: int) -> str:
     return "normal"
 
 
+def effective_priorities(rows: Iterable[Ticket]) -> dict[int, str]:
+    """{issue: priority} where a ticket's priority is at least the highest priority of any live (not done,
+    not removed) ticket that requires it, directly or through a chain of live tickets. Pure, never stored.
+    """
+    rows = list(rows)
+    rank = {p: i for i, p in enumerate(PRIORITIES)}
+    best = {r["issue"]: rank.get(r.get("priority", "normal"), rank["normal"]) for r in rows}
+    live = {r["issue"]: requires_of(r) for r in rows if r.get("state") not in ("done", "removed")}
+    todo = list(live)
+    while todo:
+        issue = todo.pop()
+        for dep in live.get(issue, []):
+            if dep in best and best[issue] < best[dep]:
+                best[dep] = best[issue]
+                todo.append(dep)
+    return {issue: PRIORITIES[i] for issue, i in best.items()}
+
+
 def next_to_launch(
     tickets: list[Ticket],
     flows: list[dict[str, Any]],
     max_running: int,
     now: Optional[datetime.datetime] = None,
+    closed: Iterable[int] = frozenset(),
 ) -> dict[str, list[Any]]:
-    """Pick the queued Tower tickets to launch now, and report those blocked by a stopped dependency.
+    """Pick the queued Tower tickets to launch now, and report those blocked by a stopped requirement.
 
-    Pure. Ready means every dependency has a flow row with status ``done``. A queued ticket with a
-    dependency whose flow is ``stopped`` is blocked (``{"issue", "blocker"}``, first stopped
-    dependency in declared order) and never launched. A queued ticket that already has a flow which
+    Pure. A requirement is met when it has a flow row with status ``done`` or its issue number is in
+    ``closed`` (issues known to be closed); ready means every requirement is met. A queued ticket with
+    an unmet requirement whose flow is ``stopped`` is blocked (``{"issue", "blocker"}``, first such
+    requirement in declared order) and never launched; a met requirement never blocks, even when its
+    flow is stopped. A queued ticket that already has a flow which
     is not done is never launched again (flow3 already owns it). With ``now``, a ticket whose
     ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is
-    priority, then ``added``, then input position, capped at ``max_running`` minus the flows that
-    are ``running``. Only Tower-sourced rows (source == "tower") are considered.
+    effective priority (``effective_priorities``), then ``added``, then input position, capped at ``max_running`` minus the flows that
+    are ``running``. Only Tower-sourced rows (source == "tower") are considered, and never an epic.
     """
     status = {f["issue"]: f.get("status") for f in flows}
+    done = {f["issue"] for f in flows if f.get("status") == "done"} | set(closed)
     has_flow = {f["issue"] for f in flows if f.get("status") not in ("done", "unreadable")}
     running = sum(1 for f in flows if f.get("status") == "running")
     slots = max(0, max_running - running)
     rank = {p: i for i, p in enumerate(PRIORITIES)}
+    effective = effective_priorities(tickets)
     ready: list[tuple[int, str, int, Ticket]] = []
     blocked: list[dict[str, int]] = []
 
     for pos, tk in enumerate(tickets):
         if source_of(tk) != "tower":  # flow3, backfill, or a damaged source (None): never launched here
             continue
-        if tk.get("state") != "queued" or tk["issue"] in has_flow:
+        if tk.get("kind") == "epic" or tk.get("state") != "queued" or tk["issue"] in has_flow:
             continue
         retry_at = _parse_iso(tk.get("next_attempt_at"))
         if now is not None and retry_at is not None and retry_at > now:
             continue
-        deps = list(tk.get("depends_on", []))
+        deps = [d for d in requires_of(tk) if d not in done]
         stopped = next((d for d in deps if status.get(d) == "stopped"), None)
         if stopped is not None:
             blocked.append({"issue": tk["issue"], "blocker": stopped})
-        elif all(status.get(d) == "done" for d in deps):
-            ready.append((rank.get(tk.get("priority", "normal"), rank["normal"]), str(tk.get("added", "")), pos, tk))
+        elif not deps:
+            ready.append((rank[effective[tk["issue"]]], str(tk.get("added", "")), pos, tk))
 
     ready.sort(key=lambda r: r[:3])
     return {"launch": [r[3] for r in ready[:slots]], "blocked": blocked}
+
+
+def requires_of(row: Ticket) -> list[int]:
+    """The row's requirements: ``requires``, else a pre-#783 ``depends_on`` (rows not read through load)."""
+    if "requires" in row:
+        return _int_list(row.get("requires"))
+    return _int_list(row.get("depends_on"))
+
+
+def requirement_status(
+    requires: Iterable[int],
+    flows: Iterable[dict[str, Any]],
+    states: dict[int, str],
+) -> list[RequirementStatus]:
+    """Each requirement as ``{"issue", "met", "why"}``, in the given order. Pure.
+
+    ``flows`` are flow rows (``issue``, ``status``); ``states`` maps issue numbers to ``"open"`` or
+    ``"closed"`` for what is known. ``why`` is ``merged`` (a flow is done), ``closed`` (the issue is
+    closed), ``stopped`` (unmet, its flow is stopped), ``open`` (unmet, the issue is open) or
+    ``unknown`` (unmet, its state is not known). A done flow wins over any other flow for the issue.
+    """
+    status: dict[int, str] = {}
+    for f in flows:
+        issue, st = f.get("issue"), f.get("status")
+        if isinstance(issue, int) and isinstance(st, str) and status.get(issue) != "done":
+            status[issue] = st
+    out: list[RequirementStatus] = []
+    for n in requires:
+        if status.get(n) == "done":
+            met, why = True, "merged"
+        elif states.get(n) == "closed":
+            met, why = True, "closed"
+        elif status.get(n) == "stopped":
+            met, why = False, "stopped"
+        elif states.get(n) == "open":
+            met, why = False, "open"
+        else:
+            met, why = False, "unknown"
+        out.append({"issue": n, "met": met, "why": why})  # type: ignore[typeddict-item]
+    return out
+
+
+def required_by(rows: Iterable[Ticket]) -> dict[int, list[int]]:
+    """The reverse of ``requires`` over rows that are not removed: issue -> sorted issues requiring it.
+
+    Pure, computed on read and never stored. An issue nothing requires is absent.
+    """
+    out: dict[int, set[int]] = {}
+    for row in rows:
+        if row.get("state") == "removed":
+            continue
+        for n in requires_of(row):
+            if n != row.get("issue"):
+                out.setdefault(n, set()).add(row["issue"])
+    return {n: sorted(v) for n, v in sorted(out.items())}
+
+
+def epic_labels(rows: Iterable[Ticket]) -> dict[int, str]:
+    """issue -> ``"#<epic> <title>"`` for each epic row (not removed) requiring it, joined with ", ".
+
+    Pure, computed on read and never stored. An issue no epic requires is absent.
+    """
+    found: dict[int, list[str]] = {}
+    for row in sorted((r for r in rows if r.get("kind") == "epic" and r.get("state") != "removed"),
+                      key=lambda r: r["issue"]):
+        label = f"#{row['issue']} {row.get('title') or ''}".strip()
+        # Ints as stored, or the server's ``{"issue", "met", ...}`` entries.
+        for n in _int_list([d.get("issue") if isinstance(d, dict) else d for d in row.get("requires") or []]):
+            found.setdefault(n, []).append(label)
+    return {n: ", ".join(v) for n, v in found.items()}
 
 
 def _valid_legacy(row: Any) -> Optional[Ticket]:
@@ -715,7 +887,7 @@ def _valid_legacy(row: Any) -> Optional[Ticket]:
 
     Valid means: a dict whose ``issue`` is a positive int (not a bool); ``state``, ``priority`` and
     ``source`` (when present) are known values and the (state, source) pair is allowed; ``depends_on``
-    (when present) is a list of ints.
+    (when present) is a list of ints. The copy carries it as ``requires`` (with ``related`` empty).
     """
     if not isinstance(row, dict):
         return None
@@ -726,11 +898,15 @@ def _valid_legacy(row: Any) -> Optional[Ticket]:
     out.setdefault("title", "")
     out.setdefault("priority", "normal")
     out.setdefault("depends_on", [])
-    out.setdefault("epic", None)
+    out.setdefault("related", [])
+    out.pop("epic", None)
     out.setdefault("state", "queued")
     out.setdefault("source", "tower")
-    deps = out["depends_on"]
+    deps = out.pop("depends_on")
     if not isinstance(deps, list) or any(isinstance(d, bool) or not isinstance(d, int) for d in deps):
+        return None
+    out.setdefault("requires", deps)
+    if not isinstance(out["requires"], list) or not isinstance(out["related"], list):
         return None
     if out["priority"] not in PRIORITIES:
         return None
@@ -745,7 +921,7 @@ def _import_legacy(rows: list[Ticket], legacy: list[Any], result: dict[str, list
     """Import pre-#675 Tower rows into rows (caller holds the lock). Returns True when rows changed.
 
     An issue with no row is imported. A collision with a Tower row is skipped (the registry row wins).
-    A collision with a flow3 or backfill row takes Tower's priority, epic and depends_on and becomes a
+    A collision with a flow3 or backfill row takes Tower's priority and requirements and becomes a
     Tower row with its state kept (a launched row without ``launched_at`` gets ``stamp``, so Tower's
     grace check applies). An invalid row is reported by its position in ``legacy``.
     """
@@ -764,7 +940,7 @@ def _import_legacy(rows: list[Ticket], legacy: list[Any], result: dict[str, list
         elif source_of(existing) == "tower":
             result["skipped"].append(issue)
         else:
-            existing.update(priority=row["priority"], epic=row["epic"], depends_on=row["depends_on"], source="tower")
+            existing.update(priority=row["priority"], requires=row["requires"], source="tower")
             if existing.get("state") == "launched" and not existing.get("launched_at"):
                 existing["launched_at"] = stamp
             result["merged"].append(issue)
@@ -841,14 +1017,17 @@ __all__ = [
     "ensure",
     "add",
     "set_priority",
-    "set_epic",
     "set_state",
     "mark_launched",
     "launch_failed",
     "requeue",
     "remove",
     "priority_of",
+    "effective_priorities",
     "next_to_launch",
+    "requirement_status",
+    "epic_labels",
+    "required_by",
     "backfill",
     "source_of",
 ]

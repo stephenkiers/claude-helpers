@@ -29,7 +29,7 @@ def run_script(files, absolute=False):
     """Run the script in a scratch project with stubbed python3 and npx; return (rc, calls, project)."""
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp).resolve() / "project"
-        for name in ["tests/run_all.py", *files]:
+        for name in ["tests/run_all.py", "tests/_test_harness.py", *files]:
             path = project / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()

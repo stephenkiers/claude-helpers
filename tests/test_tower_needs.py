@@ -32,6 +32,8 @@ Assumed interface for scripts/tower/needs.py (the implementer must conform; this
   "rest" counts the entries not in "top" as {repo: {kind: count}}; repos and kinds with a zero count are
   absent. Entries are counted per ticket (not per card).
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import sys
 import tempfile
@@ -90,7 +92,7 @@ def snap(repo, questions=(), gates=(), stops=()):
 
 
 def tk(issue, priority="normal"):
-    return {"issue": issue, "title": "T%d" % issue, "priority": priority, "depends_on": [], "epic": None,
+    return {"issue": issue, "title": "T%d" % issue, "priority": priority, "requires": [], "epic": None,
             "added": "2026-01-01T00:00:00+00:00", "state": "launched"}
 
 
@@ -254,9 +256,19 @@ h.test_result("a hidden repo's entries are filtered out", [e["repo"] for e in re
 
 # epic field
 res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 3)])},
-                  {"alpha": [dict(tk(1, "normal"), epic="E7")]})
+                  {"alpha": [tk(1, "normal"), dict(tk(900, "normal"), title="E7", kind="epic", requires=[1])]})
 by_issue = {e["issue"]: e for e in res["entries"]}
-h.test_result("an entry carries its ticket row's epic", by_issue[1]["epic"] == "E7", str(by_issue))
+h.test_result("an entry carries its ticket row's epic", by_issue[1]["epic"] == "#900 E7", str(by_issue))
 h.test_result("an entry without a ticket row has epic None", by_issue[2]["epic"] is None, str(by_issue))
+
+# 770: a stop's git_in_progress and last_refusal reach the entry (Tower hides Commit and Resume on them)
+_gip_stop = dict(stop("alpha", 3), git_in_progress="a merge is in progress", last_refusal="resume refused: no")
+res = run_entries({"alpha": snap("alpha", stops=[_gip_stop, stop("alpha", 4)])})
+_gip_by_issue = {e["issue"]: e for e in res["entries"]}
+h.test_result("770 a stop entry forwards git_in_progress and last_refusal",
+              _gip_by_issue[3]["git_in_progress"] == "a merge is in progress"
+              and _gip_by_issue[3]["last_refusal"] == "resume refused: no", str(_gip_by_issue))
+h.test_result("770 a stop with neither field has empty git_in_progress and last_refusal",
+              _gip_by_issue[4]["git_in_progress"] == "" and _gip_by_issue[4]["last_refusal"] == "", str(_gip_by_issue))
 
 h.summarize_and_exit()

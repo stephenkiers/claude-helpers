@@ -40,11 +40,11 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       and, without --live, a line containing "DRY RUN" (with --live no line contains it).
       If another orchestrator already holds a repo's lock, up returns 1 with one line naming the repo.
 
-  add ISSUE --repo R [--priority P] [--after N,N,...] [--epic E] [--title T]
+  add ISSUE --repo R [--priority P] [--requires N,N,...] [--related N,N,...] [--epic] [--title T]
       Queues ONE command via scripts.tower.commands.submit(R, "add", payload) with payload
-      {"issue": int, "title": str (non-empty; defaults if --title is absent), ["priority": P], "depends_on": [ints],
-       ["epic": E]}. It never writes tickets.json. Prints the command id (one line) on stdout; exit 0.
-      A bad priority, non-integer issue or --after item, or missing --repo is exit 1 with one line and no command.
+      {"issue": int, "title": str (non-empty; defaults if --title is absent), ["priority": P], "requires": [ints], "related": [ints],
+       ["kind": "epic"]}. It never writes tickets.json. Prints the command id (one line) on stdout; exit 0.
+      A bad priority, non-integer issue or --requires/--related item, or missing --repo is exit 1 with one line and no command.
 
   status
       Read-only. For every repo directory under TOWER_HOME prints at least the repo name, and for each ticket its
@@ -53,6 +53,8 @@ Assumed interface (the scope leaves these open; the implementation must conform 
   token
       Prints the token (creating <TOWER_HOME>/token with mode 0600 on first use) as the only stdout line. Exit 0.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import errno
 import io
 import os
@@ -306,16 +308,16 @@ def lock_held() -> None:
 
 # ---- acceptance 2: add writes a command, not tickets.json ------------------------------------------
 def add_cmd() -> None:
-    code, out, err = run(["add", "42", "--repo", "eps", "--priority", "high", "--after", "3,4",
-                          "--epic", "E1", "--title", "Do the thing"])
+    code, out, err = run(["add", "42", "--repo", "eps", "--priority", "high", "--requires", "3,4", "--related", "5",
+                          "--title", "Do the thing"])
     pend = commands.pending("eps")
     h.test_result("add exits 0 with nothing on stderr", code == 0 and err == "", repr((code, err)))
     h.test_result("add writes exactly one command", len(pend) == 1, repr(pend))
     p = pend[0] if pend else {"kind": None, "payload": {}}
-    h.test_result("add writes an 'add' command with the issue, title, priority, deps and epic",
+    h.test_result("add writes an 'add' command with the issue, title, priority and deps",
                   p["kind"] == "add" and p["payload"].get("issue") == 42
                   and p["payload"].get("title") == "Do the thing" and p["payload"].get("priority") == "high"
-                  and p["payload"].get("depends_on") == [3, 4] and p["payload"].get("epic") == "E1", repr(p))
+                  and p["payload"].get("requires") == [3, 4] and p["payload"].get("related") == [5] and "epic" not in p["payload"], repr(p))
     h.test_result("add does not write tickets.json", not (tower_home() / "eps" / "tickets.json").exists())
     h.test_result("add prints the command id", bool(pend) and pend[0]["id"] in out and out.count("\n") == 1, out)
     # the queued command is valid for the orchestrator: a tick turns it into a ticket
@@ -333,7 +335,9 @@ def add_errors() -> None:
     cases = {
         "bad priority": ["add", "9", "--repo", "zeta", "--priority", "whenever"],
         "non-integer issue": ["add", "abc", "--repo", "zeta"],
-        "bad --after item": ["add", "9", "--repo", "zeta", "--after", "1,x"],
+        "bad --requires item": ["add", "9", "--repo", "zeta", "--requires", "1,x"],
+        "bad --related item": ["add", "9", "--repo", "zeta", "--related", "x"],
+        "removed --after flag": ["add", "9", "--repo", "zeta", "--after", "1"],
         "missing --repo": ["add", "9"],
     }
     for label, argv in cases.items():

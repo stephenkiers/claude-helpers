@@ -6,6 +6,8 @@ a flow3 merge leaves main verified, and the full check is requested at gate prio
 
 Local provider with a temp bare origin. No network. Run with: python3 tests/test_flow3_merge_line.py
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import atexit
 import contextlib
 import fcntl

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """`flow3 doctor` explains which check limit is in force and where it came from (#605)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

@@ -170,7 +170,7 @@ def _decisions(ctx: Ctx) -> List[str]:
             continue
         who = "principle %s" % ans.get("principle_id") if source == "principle" else source
         if source == "epic":
-            who = "your earlier answer in this fleet, ruling %s" % ans.get("ruling_id")
+            who = "your earlier answer in this epic, ruling %s" % ans.get("ruling_id")
         card = _d(doc.get("card"))
         lines.append("  - [%s] %s -> %s (%s). Reason: %s" % (
             doc.get("question_id"), card.get("decision") or card.get("question") or "", ans.get("text")
@@ -360,7 +360,23 @@ def _already_merged(ctx: Ctx, pr: int) -> bool:
         return False
 
 
-def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
+def _head_moved(ctx: Ctx) -> Optional[str]:
+    """The worktree HEAD when it is no longer the commit the human approved, else None."""
+    expect = str(ctx.flow.data("merge_expect").get("head") or "")
+    if not expect:
+        return None
+    head = gitops.head_sha(ctx.worktree)
+    return None if head.startswith(expect) else head
+
+
+def _approve_head(ctx: Ctx) -> None:
+    """After the driver itself moved HEAD (base merged in), the approval follows it."""
+    if ctx.flow.data("merge_expect").get("head"):
+        ctx.flow.set_data("merge_expect", {"head": gitops.head_sha(ctx.worktree)})
+
+
+def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
+    """Merge the PR. None means nothing was merged because the branch left the approved head."""
     wt = ctx.worktree
     branch = str(ctx.flow.get("branch"))
     ship = ctx.flow.data("ship")
@@ -370,7 +386,10 @@ def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
     title = str(ship.get("title") or ctx.flow.get("title") or "Issue #%d" % ctx.issue)
     attempts = 0
     for attempts in range(1, config.MAX_MERGE_ATTEMPTS + 1):
+        if _head_moved(ctx):  # before sync_base, which moves HEAD itself
+            return None
         if heal.sync_base(ctx):
+            _approve_head(ctx)
             record.journal(ctx.flow, "Merge attempt %d: base had moved and was merged into the branch." % attempts)
         heal.check(ctx, "full", priority=check_queue.PRIORITY_GATE)
         for command in ctx.cfg.pre_merge:
@@ -378,11 +397,16 @@ def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
             if not run.ok:
                 raise FlowStop("check", "the pre-merge command failed (exit %d): %s" % (run.exit_code, command),
                                evidence=run.output_path, tried=["ran it on the exact tree that would merge"])
+        if _head_moved(ctx):  # a commit made while the check ran is not approved either
+            return None
+        # The commit the full check and the pre-merge commands judged is the one pushed and merged. Recorded in the
+        # merge run, so the engine records it as the merge head only if the branch still sits on it at the end.
+        head = gitops.head_sha(wt)
+        ctx.flow.set_data("merge_run", {**(ctx.flow.data("merge_run") or {}), "judged": head})
         gitops.push(wt, branch)
         if _base_moved(ctx):  # moved during the check
             record.journal(ctx.flow, "Merge attempt %d: base moved during the check; going round again." % attempts)
             continue
-        head = gitops.head_sha(wt)
         if _merge_once(ctx, pr, branch, head, title):
             return {"attempts": attempts, "head": head}
         record.journal(ctx.flow, "Merge attempt %d: the provider reported base moved; going round again." % attempts)
@@ -391,7 +415,23 @@ def _merge_locked(ctx: Ctx) -> Dict[str, Any]:
                    tried=["merged base in and re-ran the full check %d times" % attempts])
 
 
-def _post_merge(ctx: Ctx, wt: Path, branch: str) -> List[str]:
+def _judged_head(flow: Any) -> str:
+    """The commit the merge gate last judged: the merge head recorded after this ship, else the ship head."""
+    return record.merge_reference(flow)
+
+
+def _unjudged(ctx: Ctx, judged: str) -> List[str]:
+    """The commits the worktree holds past the commit the merge gate judged. Removing the worktree and deleting the
+    branch would lose them. An unreadable history counts as unjudged, so nothing is removed unseen."""
+    if not judged:
+        return []
+    try:
+        return [line for line in gitops.git(["log", "--oneline", "%s..HEAD" % judged], ctx.worktree).splitlines() if line]
+    except (gitops.GitError, OSError) as exc:
+        return ["could not list the commits past %s: %s" % (judged[:12], exc)]
+
+
+def _post_merge(ctx: Ctx, wt: Path, branch: str, judged_head: str) -> List[str]:
     warnings: List[str] = []
 
     def add(what: str, fn: Any) -> None:
@@ -405,6 +445,13 @@ def _post_merge(ctx: Ctx, wt: Path, branch: str) -> List[str]:
             if not run.ok:
                 raise RuntimeError("exit %d (output: %s)" % (run.exit_code, run.output_path))
         add("post-merge command `%s`" % command, hook)
+    # Recompute unjudged commits just before removal, as they may have changed during post-merge commands.
+    unjudged = _unjudged(ctx, judged_head)
+    if unjudged:
+        # Kept, not removed: the commits are in the branch and the worktree, and nothing has judged them.
+        warnings.append("kept the worktree %s and the branch %s: they hold commits the merge gate never judged (%s); "
+                        "move them to a new branch, or remove them by hand" % (wt, branch, "; ".join(unjudged[:5])))
+        return warnings
     add("removing the worktree", lambda: gitops.remove_worktree(ctx.repo_root, wt))
     add("deleting the local branch", lambda: gitops.git(["branch", "-D", branch], ctx.repo_root))
     return warnings
@@ -420,9 +467,15 @@ def run(ctx: Ctx) -> StageResult:
         if resumed:
             # a resumed merge stage: never hand an already merged PR to the merge command again
             record.journal(ctx.flow, "PR #%d was already merged; the merge was not run again." % pr)
-            won: Dict[str, Any] = {"attempts": 0, "head": gitops.head_sha(wt)}
+            # The head the gate last judged, not the head now: a hand commit since then must not pass as judged.
+            won: Dict[str, Any] = {"attempts": 0, "head": _judged_head(ctx.flow) or gitops.head_sha(wt)}
         else:
-            won = _merge_locked(ctx)
+            result = _merge_locked(ctx)
+            if result is None:
+                record.journal(ctx.flow, "Not merged: the branch is at %s, not the approved commit. Shipping it "
+                                         "again, then asking again." % gitops.head_sha(wt)[:12])
+                return StageResult("done", {"reship": True})
+            won = result
             _confirm_merged(ctx, pr)
         merged_sha = ""
         try:
@@ -442,7 +495,7 @@ def run(ctx: Ctx) -> StageResult:
                     record.journal(ctx.flow, "Main was not marked verified: %s." % exc)
             else:
                 record.journal(ctx.flow, "Main was not marked verified: the new base sha is unknown.")
-        warnings = _post_merge(ctx, wt, branch)
+        warnings = _post_merge(ctx, wt, branch, str(won["head"]))
         ctx.flow.set_data("merge", {"attempts": won["attempts"], "merged": True, "merged_sha": merged_sha,
                                     "warnings": warnings})
         record.write_step_record(ctx.flow, "merge", [

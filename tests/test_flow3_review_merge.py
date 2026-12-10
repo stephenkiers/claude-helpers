@@ -8,6 +8,8 @@ line, collapsed prior decisions and the shared-risk section. No real model is ca
 Test names carry the plan's test number as "T<n>".
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess
@@ -75,8 +77,10 @@ class Box:
         sh(["git", "config", "user.name", "t"], self.clone)
         sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
         (self.clone / ".claude").mkdir()
-        (self.clone / ".claude" / "flow.yaml").write_text(
-            "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n")
+        text = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal}\n"
+        (self.clone / ".claude" / "flow.yaml").write_text(text)
+        repoconfig.external_config_file(self.clone).parent.mkdir(parents=True, exist_ok=True)  # trust only counts outside
+        repoconfig.external_config_file(self.clone).write_text(text)
         (self.clone / "README.md").write_text("hi\n")
         sh(["git", "add", "-A"], self.clone)
         sh(["git", "commit", "-q", "-m", "init"], self.clone)
@@ -708,7 +712,7 @@ h.test_result("T28: no ledger row and no decision file for it",
               len(principles.read_decisions(box.ctx.repo)) == ledger_before
               and not (box.flow.path / "decisions" / "r1-1.json").exists())
 
-# ---- T29: resolve never consults the fleet for a merged card (D10, review fix 2b) ------------------------
+# ---- T29: resolve never consults the epic for a merged card (D10, review fix 2b) ------------------------
 
 consulted: List[str] = []
 
@@ -728,10 +732,10 @@ try:
     auto, human = questions.resolve(box.ctx, "review", [dict(merged_q, kind="behaviour")])
 finally:
     questions._epic = _real_epic  # type: ignore[assignment]
-h.test_result("T29: an answering fleet still leaves the merged card for the human",
+h.test_result("T29: an answering epic still leaves the merged card for the human",
               auto == {} and len(human) == 1 and "d1" not in consulted, repr((auto, human, consulted)))
 
-# ---- T30: a split reply is no fleet ruling and no ledger row (D10, review fixes 2c and 7) ----------------
+# ---- T30: a split reply is no epic ruling and no ledger row (D10, review fixes 2c and 7) ----------------
 
 noted: List[str] = []
 
@@ -754,7 +758,7 @@ try:
     questions.apply_reply(box.ctx, "r1-1: split\nr1-2: leave")
 finally:
     questions._epic = _real_epic  # type: ignore[assignment]
-h.test_result("T30: only the real answer is noted for the fleet", noted == ["r1-2"], str(noted))
+h.test_result("T30: only the real answer is noted for the epic", noted == ["r1-2"], str(noted))
 h.test_result("T30: the split writes no decision file", not (box.flow.path / "decisions" / "r1-1.json").exists())
 h.test_result("T30: only the real answer adds a ledger row",
               len(principles.read_decisions(box.ctx.repo)) == ledger_before + 1)

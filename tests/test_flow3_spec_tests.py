@@ -3,6 +3,8 @@
 Tests for scripts/flow3/steps/spec_tests.py: the spec-blind test author (PLAN.md section 7.3).
 No real model is called: FLOW3_CLAUDE_BIN is tests/flow3_fake_claude.py, scripted per scenario.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import copy
 import dataclasses
 import json
@@ -198,6 +200,49 @@ b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY},
 spec_tests.run(b.ctx)
 h.test_result("the protected list is merged and sorted", b.flow.get("protected") == ["docs/keep.md", "tests/test_a.py"],
               str(b.flow.get("protected")))
+
+# -- an always-protected file is never authored -----------------------------------------------
+named = copy.deepcopy(PLAN)
+named["test_spec"].append({"id": "t2", "behaviour": "the driver config", "test_file": ".claude/flow.yaml"})
+b = Box("s-cfg", plan=named)
+config_before = b.read(".claude/flow.yaml")
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY, ".claude/flow.yaml": "x: 1\n"},
+           "output": DONE}])
+res = spec_tests.run(b.ctx)
+h.test_result("a plan naming .claude/flow.yaml as a test file does not author it",
+              res.kind == "done" and b.read(".claude/flow.yaml") == config_before
+              and ".claude/flow.yaml" not in (b.flow.data("spec_tests").get("files") or []),
+              str(b.flow.data("spec_tests")))
+h.test_result("the behaviour aimed at the protected file is recorded as left untested",
+              any(u.get("question_id") == "t2" and ".claude/flow.yaml" in str(u.get("text"))
+                  for u in b.flow.data("spec_tests").get("untested") or []), str(b.flow.data("spec_tests")))
+
+# A protected test file named in a different case is still protected (macOS is case-insensitive).
+cased = copy.deepcopy(PLAN)
+cased["test_spec"].append({"id": "t3", "behaviour": "the driver config, cased", "test_file": ".Claude/flow.yaml"})
+b = Box("s-case", plan=cased)
+config_before = b.read(".claude/flow.yaml")
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": TEST_BODY}, "output": DONE}])
+res = spec_tests.run(b.ctx)
+h.test_result("a plan naming .Claude/flow.yaml as a test file does not author it or touch the config",
+              res.kind == "done" and b.read(".claude/flow.yaml") == config_before
+              and b.flow.data("spec_tests").get("files") == ["tests/test_a.py"]
+              and any(u.get("question_id") == "t3" for u in b.flow.data("spec_tests").get("untested") or []),
+              str(b.flow.data("spec_tests")))
+
+# A plan whose only test_spec row names a protected file: no author, a stop that names the file.
+only = copy.deepcopy(PLAN)
+only["test_spec"] = [{"id": "t2", "behaviour": "the driver config", "test_file": ".claude/flow.yaml"}]
+b = Box("s-only-protected", plan=only)
+b.script([])
+stop = None
+try:
+    spec_tests.run(b.ctx)
+except FlowStop as exc:
+    stop = exc
+h.test_result("a plan whose only test file is protected stops, naming that file, with no author call",
+              stop is not None and stop.cls == "implement" and ".claude/flow.yaml" in stop.reason
+              and "no spec test file" not in stop.reason and b.launches() == [], str(stop and stop.reason))
 
 # -- untestable --------------------------------------------------------------------------------
 untestable = copy.deepcopy(PLAN)
@@ -408,6 +453,41 @@ h.test_result("resume launches exactly one call, the full author call again (no 
 h.test_result("the resumed author's body replaces the half-written file in HEAD",
               sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == FRESH_BODY.rstrip("\n"),
               sh(["git", "show", "HEAD:tests/test_a.py"], b.clone))
+
+# A non-FlowStop error during authoring (here: the process dies after a half-written file is committed) leaves the
+# partial marker, so the next run re-authors the file in full instead of only confirming it.
+b = Box("s-crash", plan=PLAN)
+_real_write_call = heal.write_call
+
+
+def _crashing_write_call(ctx: Any, spec: Any, allowed: Any, protected: Any, message: Any, done_when: Any = None) -> Any:
+    (b.clone / "tests").mkdir(exist_ok=True)  # the fresh clone has no tests directory yet
+    (b.clone / "tests/test_a.py").write_text("# half written\n")
+    sh(["git", "add", "-A"], b.clone)
+    sh(["git", "commit", "-q", "-m", "half"], b.clone)
+    raise RuntimeError("killed mid-call")
+
+
+heal.write_call = _crashing_write_call  # type: ignore[assignment]
+try:
+    spec_tests.run(b.ctx)
+    crashed = False
+except RuntimeError:
+    crashed = True
+finally:
+    heal.write_call = _real_write_call  # type: ignore[assignment]
+h.test_result("a non-FlowStop error escapes the stage", crashed)
+h.test_result("the partial marker is saved for the file whose call died",
+              b.flow.data("spec_tests").get("partial") == "tests/test_a.py", str(b.flow.data("spec_tests")))
+b.script([{"role": "test_author", "write_files": {"tests/test_a.py": FRESH_BODY}, "output": DONE}])
+res = spec_tests.run(b.ctx)
+crash_resume = b.launches()
+h.test_result("after the crash the resume re-authors in full, not only the confirm call",
+              res.kind == "done" and len(crash_resume) == 1 and "ran out of turns" not in crash_resume[0]["prompt"]
+              and crash_resume[0].get("resume") is None
+              and sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == FRESH_BODY.rstrip("\n"),
+              str([x["prompt"][-120:] for x in crash_resume]))
+h.test_result("the marker is cleared once the file is recorded done", "partial" not in b.flow.data("spec_tests"))
 
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS

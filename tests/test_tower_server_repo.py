@@ -3,6 +3,8 @@
 
 Socket-free (TowerApp.handle). Everything runs under a temporary HOME, FLOW3_HOME and TOWER_HOME.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

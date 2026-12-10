@@ -23,6 +23,8 @@ Covers:
 Run with: python3 tests/test_flow3_comments.py
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import sys
 import tempfile
 from pathlib import Path

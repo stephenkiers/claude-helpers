@@ -44,6 +44,8 @@ similar(repo: str, card: dict, limit: int = 3, now: datetime | None = None) -> l
   the current UTC time. Ties in score keep the more recent row first. Rows of another repo can never
   appear. Missing decisions file -> []. No model call, no network.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

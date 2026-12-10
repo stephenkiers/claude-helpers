@@ -159,7 +159,7 @@ with tempfile.TemporaryDirectory() as base:
                 rc = parent.wait(timeout=30)
             except subprocess.TimeoutExpired:
                 rc = None
-            h.test_result("T5: the parent exits 143", rc == 143, f"exit {rc}")
+            h.test_result("T5: the parent dies by SIGTERM (143 in a shell)", rc == -signal.SIGTERM, f"exit {rc}")
             deadline = time.monotonic() + 5
             while alive(report["pid"]) and time.monotonic() < deadline:
                 time.sleep(0.05)

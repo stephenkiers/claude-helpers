@@ -102,7 +102,7 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
         # that names only protected files is left open for the human instead of handing a fixer a
         # unit that contradicts its own protected list.
         guarded = work.protected_paths(ctx)
-        files = [x for x in named if not gitops.match_any(x, guarded)]
+        files = [x for x in named if not gitops.match_protected(x, guarded)]
         release: List[str] = []
         if named and not files:
             # The one exception: the human answered `fix` on a finding against this flow's own spec
@@ -110,7 +110,7 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
             # A path the repo's flow.yaml protects is never released.
             spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
             if (fid in human_fix and all(x in spec for x in named)
-                    and not any(gitops.match_any(x, list(ctx.cfg.protected_paths)) for x in named)):
+                    and not any(gitops.match_protected(x, list(ctx.cfg.protected_paths)) for x in named)):
                 files, release = list(named), list(named)
             else:
                 blocked.append(fid)
@@ -167,13 +167,16 @@ class _Stage:
         self.p = p
 
     def save(self) -> None:
-        # The release is written by work.set_released, not kept in self.p, so it is carried over here from
-        # the stored record: the fix release and its owner, and any one-attempt resume release.
+        # All release keys (work.RELEASE_KEYS), including the resume release's role, come only from the stored
+        # record, which work.set_released writes. Whatever release keys this stage's in-memory progress holds
+        # are dropped here, so a stale copy never overwrites the stored release.
         stored = self.ctx.flow.data(PROGRESS)
-        kept = {"released": list(stored.get("released") or []), "released_by": stored.get("released_by"),
-                "resume_released": stored.get("resume_released")}
-        kept = {k: v for k, v in kept.items() if v is not None}
-        self.ctx.flow.set_data(PROGRESS, {**self.p, **kept})
+        base = {k: v for k, v in self.p.items() if k not in work.RELEASE_KEYS}
+        kept: Dict[str, Any] = {"released": list(stored.get("released") or [])}
+        for k in work.RELEASE_KEYS:
+            if k != "released" and stored.get(k) is not None:
+                kept[k] = stored.get(k)
+        self.ctx.flow.set_data(PROGRESS, {**base, **kept})
 
     def _release(self, paths: List[str]) -> None:
         """Set (or, with []), end the spec-test release. Written at once so protected_paths sees it."""
@@ -201,7 +204,7 @@ class _Stage:
                              for i in unit["ids"])
         allowed = work.list_text(unit["files"], "Any file except the protected paths below.")
         return prompts.render("fix_unit", items=body, allowed=allowed,
-                              protected=work.list_text(work.protected_paths(self.ctx)),
+                              protected=work.list_text(work.protected_paths(self.ctx, role="fixer")),
                               interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(self.ctx)),
                               directions=voice.directions_text(self.ctx.flow))
 
@@ -444,9 +447,15 @@ def _fresh(ctx: Ctx) -> Doc:
 def run(ctx: Ctx) -> StageResult:
     """Run the fix stage. Safe to re-enter; returns needs_human when a fixer's question needs the human."""
     p = ctx.flow.data(PROGRESS)
-    if not p:
-        p = _fresh(ctx)
-        ctx.flow.set_data(PROGRESS, p)
+    # Started only when the progress holds a key that is not a release key. A record of release keys alone
+    # (a resume release on a stage that has not started) starts fresh, keeping those release keys.
+    if not any(k not in work.RELEASE_KEYS for k in p):
+        fresh = _fresh(ctx)
+        for k in work.RELEASE_KEYS:
+            if k in p:
+                fresh[k] = p[k]
+        ctx.flow.set_data(PROGRESS, fresh)
+        p = fresh
     if p.get("result"):
         return publish(ctx, p)
     return _Stage(ctx, p).run()

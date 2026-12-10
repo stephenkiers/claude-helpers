@@ -365,5 +365,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     result = _run(["python3", "tests/run_all.py", *test_modules])
     return result.returncode
 
+
 if __name__ == "__main__":
     sys.exit(main())

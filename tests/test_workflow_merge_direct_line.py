@@ -5,6 +5,8 @@ the line is taken before the check runs, the check runs at gate priority, the he
 squash merge, and the line is released on every exit. Real git repos with a temp bare origin; gh and the
 check are mocked. Run with: python3 tests/test_workflow_merge_direct_line.py
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import fcntl
 import json
 import os

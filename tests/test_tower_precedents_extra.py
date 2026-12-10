@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tower T11: precedents rows carry recommended, principle_pick and took_recommendation."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

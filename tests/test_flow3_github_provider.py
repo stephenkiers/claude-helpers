@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests for GithubProvider in scripts/flow3/provider.py, against a fake `gh` executable. No network."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import stat
@@ -185,6 +187,27 @@ h.test_result("other failure is ProviderError, not BaseMoved", err is not None a
 # -- every call carries -R, and nothing else dangerous
 h.test_result("every recorded call carried -R owner/name",
               all(c["argv"][c["argv"].index("-R") + 1] == SLUG for c in calls()))
+
+# -- issue_states (#783): one graphql call, partial data used, failure is ProviderError
+fixture(api_graphql={"code": 1, "stderr": "Could not resolve to an issue or pull request with the number of 404.",
+                     "stdout": json.dumps({"data": {"repository": {
+                         "i40": {"state": "CLOSED"}, "i41": {"state": "OPEN"}, "i42": {"state": "MERGED"},
+                         "i404": None}}})})
+states = prov.issue_states([40, 41, 42, 404, 40])
+argv = last_argv()
+h.test_result("issue_states maps OPEN/CLOSED/MERGED and omits a number GitHub does not know",
+              states == {40: "closed", 41: "open", 42: "closed"}, repr(states))
+h.test_result("issue_states makes exactly one gh api graphql call with owner and name variables",
+              len(calls()) == 1 and argv[:2] == ["api", "graphql"] and "owner=example-org" in argv
+              and "name=example-repo" in argv and "-R" not in argv, repr(argv))
+h.test_result("issue_states asks for each number once",
+              sum("i40:" in a for a in argv) == 1 and "i404:" in " ".join(argv), repr(argv))
+fixture(api_graphql={"code": 0, "stdout": ""})
+prov.issue_states([])
+h.test_result("issue_states with no numbers makes no call", calls() == [])
+fixture(api_graphql={"code": 1, "stderr": "HTTP 401: Bad credentials", "stdout": ""})
+err = raises(lambda: prov.issue_states([1]), ProviderError)
+h.test_result("issue_states with no usable data raises ProviderError", err is not None and "401" in str(err), repr(err))
 
 # -- a missing binary
 missing = GithubProvider(SLUG, gh_bin=str(TMP / "does-not-exist"))

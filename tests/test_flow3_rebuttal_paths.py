@@ -7,6 +7,8 @@ Every module attribute this file replaces is replaced inside `patched(...)`, whi
 test fails), so the file is safe to collect into a larger process.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import copy
 import os
 import sys
@@ -193,6 +195,9 @@ class _Flow:
 
     def get(self, key: str) -> None:
         return None
+
+    def data(self, stage: str) -> dict:
+        return {}
 
 
 def _heal_ctx() -> SimpleNamespace:

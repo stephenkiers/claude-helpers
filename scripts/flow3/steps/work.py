@@ -31,14 +31,21 @@ def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
     """
     The repo's protected paths plus the spec tests recorded by the spec_tests stage, less any spec test
     the human released for the unit or the stage attempt now running (`data.fix_progress.released`, set
-    and cleared by the fix stage and by a `resume --release` attempt). A path from the repo's flow.yaml is
-    never released.
+    and cleared by the fix stage and by a `resume --release` attempt). `.claude/flow.yaml` and the
+    principles file are always protected and never released. A path from the repo's flow.yaml is never
+    released.
 
-    With a `role` (the worker about to write), a `resume --release` file stays protected for every role but
-    the one it was released to (N1); a fix-owned release applies to any role. Without a role (a prompt
-    listing), every released file is left out.
+    Callers pass the worker's role, both for the prompt listing and for enforcement: a `resume --release` file
+    stays protected for every role but the one it was released to (N1); a fix-owned release applies to any
+    role. The role-less form leaves out every released file, so it is not what a worker prompt should use.
     """
-    out: List[str] = list(ctx.cfg.protected_paths)
+    out: List[str] = []
+    for always in repoconfig.always_protected(ctx.cfg):
+        if always not in out:
+            out.append(always)
+    for path in ctx.cfg.protected_paths:
+        if path not in out:
+            out.append(path)
     progress = ctx.flow.data("fix_progress")
     released = set(released_paths(ctx.flow))
     resume_role = progress.get("resume_released_role")
@@ -46,6 +53,20 @@ def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
         released -= {str(x) for x in progress.get("resume_released") or []} - {str(x) for x in progress.get("released") or []}
     for path in ctx.flow.get("protected") or []:
         if str(path) not in out and str(path) not in released:
+            out.append(str(path))
+    return out
+
+
+def guarded_paths(ctx: Ctx) -> List[str]:
+    """
+    The repo's protected paths plus every path in flow.yaml's `protected`, with nothing subtracted for
+    releases. Used to decide plan contents (which files a unit may name), not enforcement: a released
+    spec test reaches a worker only through `allowed_with_released` for its role, and `protected_paths`
+    is the list enforcement reads.
+    """
+    out: List[str] = list(ctx.cfg.protected_paths)
+    for path in ctx.flow.get("protected") or []:
+        if str(path) not in out:
             out.append(str(path))
     return out
 
@@ -61,6 +82,11 @@ def released_paths(flow: FlowDir) -> List[str]:
             if str(x) not in out:
                 out.append(str(x))
     return out
+
+
+# The keys of `fix_progress` that hold the release. set_released owns these keys: no other writer may set
+# them in a stage's working state, and a stage that saves its state keeps them only from the stored record.
+RELEASE_KEYS: Tuple[str, ...] = ("released", "released_by", "resume_released", "resume_released_role")
 
 
 def set_released(flow: FlowDir, paths: Sequence[str], owner: str = "fix", role: Optional[str] = None) -> None:
@@ -121,20 +147,24 @@ def allowed_with_released(ctx: Ctx, allowed: Sequence[str], role: Optional[str] 
     out = [str(f) for f in allowed]
     if not out:
         return out
-    # A path from flow.yaml `protected_paths` is never released, whatever the record says: a hand-edited or
-    # stale record must not widen what a worker may edit.
+    # A path from flow.yaml `protected_paths`, or an always-protected one, is never released, whatever the
+    # record says: a hand-edited or stale record must not widen what a worker may edit.
     cfg_protected = list(ctx.cfg.protected_paths)
+
+    def never_released(path: str) -> bool:
+        return repoconfig.is_always_protected(path, ctx.cfg) or gitops.match_protected(path, cfg_protected)
+
     # Include fix-stage released files unconditionally
     progress = ctx.flow.data("fix_progress")
     for path in progress.get("released") or []:
-        if str(path) not in out and not gitops.match_any(str(path), cfg_protected):
+        if str(path) not in out and not never_released(str(path)):
             out.append(str(path))
     # Include resume release only when role is passed and it matches or is not recorded (N1: least privilege)
     resume_released = progress.get("resume_released") or []
     resume_role = progress.get("resume_released_role")
     if resume_released and role is not None and (not resume_role or role == resume_role):
         for path in resume_released:
-            if str(path) not in out and not gitops.match_any(str(path), cfg_protected):
+            if str(path) not in out and not never_released(str(path)):
                 out.append(str(path))
     return out
 
@@ -171,9 +201,10 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
         model = base if rnd <= 1 else config.stronger(base)
         task = ("The %s check failed. Fix the code so it passes. This is fixer round %d."
                 "\n\nCheck output (trimmed):\n%s" % (run.mode, rnd, run.trimmed or "(no output was captured)"))
-        prompt = fixer_prompt(ctx, task, allowed_list, protected_paths(ctx))
+        protected = protected_paths(ctx, role="fixer")
+        prompt = fixer_prompt(ctx, task, allowed_list, protected)
         spec = worker_spec(ctx, "fixer", prompt, "fix-r%d" % rnd, model=model)
-        heal.write_call(ctx, spec, allowed_list, protected_paths(ctx, role="fixer"),
+        heal.write_call(ctx, spec, allowed_list, protected,
                         "flow3 #%d: fix the %s check (round %d)" % (ctx.issue, run.mode, rnd))
 
     return fix
@@ -224,7 +255,7 @@ def blocked_files(what: str, check_text: str, spec_files: Sequence[str], cfg_pro
     text = "%s\n%s" % (what or "", check_text or "")
     out: List[str] = []
     for path in files:
-        if path in out or gitops.match_any(path, cfg_protected):
+        if path in out or gitops.match_protected(path, cfg_protected):
             continue
         base = PurePosixPath(path).name
         names = [path]
@@ -292,7 +323,7 @@ def release_refusal(ctx: Ctx, paths: Sequence[str], recorded: Sequence[str]) -> 
         if (not path or path.startswith("/") or PurePosixPath(path).is_absolute()
                 or ".." in PurePosixPath(path).parts or "\0" in path or "\n" in path):
             return "resume refused: %s is not a relative path in the worktree" % raw
-        if gitops.match_any(path, ctx.cfg.protected_paths):
+        if gitops.match_protected(path, ctx.cfg.protected_paths):
             return "resume refused: %s is protected by flow.yaml and is never released" % path
         if path not in spec:
             return "resume refused: %s is not one of this flow's spec test files" % path

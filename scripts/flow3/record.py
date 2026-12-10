@@ -153,6 +153,7 @@ def clear_stop(flow: FlowDir) -> None:
         pass
 
 
+REFUSAL_PREFIX = "resume refused"
 STALE_NOTE = "the branch has new commits since this stop, so the evidence may describe an earlier state"
 
 
@@ -191,6 +192,50 @@ def uncommitted(worktree: str) -> List[str]:
         return []
 
 
+def git_in_progress(flow: FlowDir) -> str:
+    """What is unfinished in the flow's worktree (a merge, a rebase, a conflict, a detached HEAD), or "" when
+    nothing is or git cannot say. Read-only."""
+    wt = str(flow.get("worktree") or "")
+    if not wt or not Path(wt).is_dir():
+        return ""
+    try:
+        return gitops.in_progress(Path(wt), str(flow.get("branch") or ""))
+    except (gitops.GitError, OSError):
+        return ""
+
+
+def note_stop_tried(flow: FlowDir, text: str) -> None:
+    """Record why a resume was refused on the stop's `tried` list, so the stop screen and Tower say it. A refusal
+    replaces the earlier refusal line(s), so repeated refused resumes do not pile up. No stop, no change."""
+    def kept(items: Any) -> List[str]:
+        return [str(t) for t in items or [] if not str(t).startswith(REFUSAL_PREFIX)] + [text]
+
+    doc = read_stop(flow)
+    if doc is None:
+        return
+    doc["tried"] = kept(doc.get("tried"))
+    atomic_write_text(flow.path / "stop.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
+    # The flow's own state keeps a copy of the stop, and that copy is what the stop screen and Tower read.
+    state = flow.flow_state()
+    if state.stop is not None:
+        stop = dataclasses.replace(state.stop, tried=tuple(kept(state.stop.tried)))
+        flow.set_flow_state(dataclasses.replace(state, stop=stop))
+
+
+def merge_reference(flow: FlowDir) -> str:
+    """The commit the merge gate last judged: merge.head when the merge stage recorded it after this ship, else
+    the ship head. Empty when nothing was shipped."""
+    ship = flow.data("ship") or {}
+    shipped = str(ship.get("head") or "")
+    if not shipped:
+        return ""
+    merge = flow.data("merge") or {}
+    # merge.head counts only when the merge stage recorded it after this ship, so a re-ship never compares
+    # against a head from an earlier round.
+    recorded = str(merge.get("head") or "")
+    return recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
+
+
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
     """The subset of `files` that is protected: the flow's spec tests and the repo's flow.yaml
     `protected_paths`. Never raises: when flow.yaml cannot be read, only the spec tests are matched."""
@@ -202,7 +247,7 @@ def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
         patterns += list(repoconfig.load(Path(str(flow.get("repo_root")))).protected_paths)
     except Exception:
         pass  # fall back to whatever could be determined
-    return [f for f in files if gitops.match_any(str(f), patterns)]
+    return [f for f in files if gitops.match_protected(str(f), patterns)]
 
 
 def stop_screen(flow: FlowDir) -> str:
@@ -219,6 +264,9 @@ def stop_screen(flow: FlowDir) -> str:
     if worktree:
         extra += f"Worktree:  {worktree}\n"
     dirty = uncommitted(str(flow.get("worktree") or ""))
+    # An unfinished merge, rebase or conflict refuses every resume, so the resume command goes in the Git line instead.
+    busy = git_in_progress(flow)
+    resume_cmd = str(stop.get("resume_command", "") or "")
     blocked = stop.get("blocked")
     if isinstance(blocked, dict):
         needs = str(blocked.get("needs") or "")
@@ -226,18 +274,39 @@ def stop_screen(flow: FlowDir) -> str:
         files = [f for f in blocked.get("files") or [] if isinstance(f, str)]
         extra += f"Blocked:   needs {needs}" + (f": {what}" if what else "") + "\n"
         extra += f"Files:     {', '.join(files) if files else 'none found'}\n"
-        if needs == "other_file" and files and stop.get("stage") == "implement":
-            # A dirty tree needs the commit too, or the release command stops again to ask about it.
-            commit_flag = " --commit" if dirty else ""
-            extra += f"Release:   {stop.get('resume_command', '')} --release{commit_flag}\n"
+        released = {str(f) for f in stop.get("released") or []}
+        if needs == "other_file" and files and stop.get("stage") == "implement" and not busy:
+            if set(files) <= released:
+                extra += "Release:   already applied for these files; edit them in the worktree, then resume\n"
+            else:
+                # A dirty tree needs the commit too, or the release command stops again to ask about it.
+                commit_flag = " --commit" if dirty else ""
+                extra += f"Release:   {stop.get('resume_command', '')} --release{commit_flag}\n"
+    if busy:
+        # The command stays on screen as the last step, after the git state is put right.
+        if busy == "HEAD is detached" or busy.startswith("HEAD is on "):
+            branch = str(flow.get("branch") or "")
+            fix = f"Check out {branch}" if branch else "Check out the flow's branch"
+        else:
+            fix = "Finish or abort it"
+        extra += f"Git:       {busy}. {fix}, then run: {resume_cmd}\n"
     if dirty:
         protected = set(protected_dirty(flow, dirty))
-        extra += "Uncommitted (commit these?):\n" + "".join(
+        # The Commit line is left out under an unfinished git operation, so the header says only that the files are
+        # uncommitted; "commit these?" is asked only when a Commit line follows.
+        header = "Uncommitted:" if busy else "Uncommitted (commit these?):"
+        extra += header + "\n" + "".join(
             f"  {f}{' (protected)' if f in protected else ''}\n" for f in dirty)
-        extra += f"Commit:    {stop.get('resume_command', '')} --commit\n"
+        if not busy:
+            # Under an unfinished git operation --commit is refused, so the Git line above replaces this one.
+            merge_note = (" This pushes the commit and the merge gate will ask again."
+                          if stop.get("stage") in ("merge", "merge_gate") else "")
+            extra += f"Commit:    {resume_cmd} --commit{merge_note}\n"
     stopped_at = next((str(r["ts"]) for r in reversed(flow.events()) if r.get("kind") == "stop" and r.get("ts")), "")
     if head_moved_since(flow, parse_ts(stopped_at)):
         extra += f"Note:      {STALE_NOTE}\n"
+    # Under an unfinished git operation no resume is offered, so the Resume line is left out with the Git line.
+    resume_line = "" if busy else f"Resume:    {resume_cmd}{' --commit' if dirty else ''}\n"
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"
@@ -248,7 +317,8 @@ def stop_screen(flow: FlowDir) -> str:
         f"Evidence:  {evidence}\n"
         f"Already tried:\n{tried_text}\n"
         f"\n"
-        f"Resume:    {stop.get('resume_command', '')}\n"
+        # On a dirty tree the last line carries --commit, since the plain command is refused there.
+        f"{resume_line}"
     )
 
 
@@ -271,7 +341,7 @@ def _explain(doc: Dict[str, Any]) -> str:
     if source == "principle":
         source += f" ({answer.get('principle_id', '')})"
     elif source == "epic":
-        source = f"your earlier answer in this fleet (ruling {answer.get('ruling_id', '')})"
+        source = f"your earlier answer in this epic (ruling {answer.get('ruling_id', '')})"
     elif source == "consensus":
         source = consensus.panel_label(answer.get("consensus_experts") or [])
     lines.append(f"Decided by: {source}")

@@ -7,6 +7,8 @@ files. No real model is called: FLOW3_CLAUDE_BIN is tests/flow3_fake_claude.py, 
 The fake hands out scripted entries in order, so each scenario scripts, per file: the author call, then
 its confirm call. A confirm launch is recognised by `--max-turns config.CONFIRM_TURNS`.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

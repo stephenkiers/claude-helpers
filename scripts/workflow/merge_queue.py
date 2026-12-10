@@ -15,7 +15,6 @@ Subcommands:
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -25,15 +24,16 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, asdict, fields, replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Dict, Any, Tuple, Sequence, get_args
+from typing import Iterator, List, Mapping, Optional, Dict, Any, Tuple, Sequence, get_args
 
-from . import check_queue, git
+from . import check_queue, git, worktrees
 from .checks import full_record_seen_for_tree
-from .gate_reuse import GateReuse, Miss, MissReason, Reuse, decide_gate_reuse, effective_gate_timeout
+from .gate_reuse import GateReuse, Miss, MissReason, Reuse, decide_gate_reuse, diagnose_gate_step, effective_gate_timeout
 from .git import abs_git_common_dir
 from . import merge_line
 
@@ -95,6 +95,7 @@ class MergeQueueConfig:
     steps: List[Step]  # Normalized step definitions
     cleanup: bool = False
     scratch_setup: List[str] = field(default_factory=list)
+    gate_setup: List[str] = field(default_factory=list)  # Commands run in the PR worktree before the gate, only when reuse misses
     inherit_lock_fd: bool = False
     allow_unverified: List[str] = field(default_factory=list)
     mutation_timeout_secs: int = 300  # Timeout for long-running git mutations (default 5 min)
@@ -265,15 +266,17 @@ def _validate_positive_int(value: Any, field_label: str) -> None:
         raise ValueError(f"{field_label} must be a positive integer")
 
 
-def load_and_validate_config(config_path: Path) -> MergeQueueConfig:
+def load_and_validate_config(config_path: Path, cwd: Optional[Path] = None) -> MergeQueueConfig:
     """
-    Load and validate the merge-queue config.
+    Load and validate the merge-queue config. `cwd` selects the repository whose default branch `base`
+    must equal; None means the process cwd (see validate_config_data).
 
     Enforces strict schema:
     - base: non-empty string, must equal repo's default branch
     - steps: non-empty list of non-empty strings or {cmd: str, timeout_secs?: int}
     - cleanup: bool
     - scratch_setup: list of strings (optional)
+    - gate_setup: list of non-empty strings (optional)
     - scratch_env_strip: list of non-empty strings (optional)
     - scratch_env: object mapping strings to strings (optional)
     - inherit_lock_fd: bool (optional, default false)
@@ -290,7 +293,7 @@ def load_and_validate_config(config_path: Path) -> MergeQueueConfig:
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid JSON in config: {e}")
 
-    return validate_config_data(data)
+    return validate_config_data(data, cwd=cwd)
 
 
 def validate_config_data(data: Any, cwd: Optional[Path] = None) -> MergeQueueConfig:
@@ -303,7 +306,7 @@ def validate_config_data(data: Any, cwd: Optional[Path] = None) -> MergeQueueCon
         raise ValueError("Config must be a JSON object (dict), not a list or primitive value")
     data = dict(data)
 
-    known_keys = {"base", "steps", "cleanup", "scratch_setup", "scratch_env_strip", "scratch_env", "inherit_lock_fd", "allow_unverified", "mutation_timeout_secs", "pr_merge_poll_secs", "gate_reuse_disabled"}
+    known_keys = {"base", "steps", "cleanup", "scratch_setup", "gate_setup", "scratch_env_strip", "scratch_env", "inherit_lock_fd", "allow_unverified", "mutation_timeout_secs", "pr_merge_poll_secs", "gate_reuse_disabled"}
     unknown = set(data.keys()) - known_keys
     if unknown:
         raise ValueError(f"Unknown config keys: {unknown}")
@@ -340,6 +343,13 @@ def validate_config_data(data: Any, cwd: Optional[Path] = None) -> MergeQueueCon
         for cmd in data["scratch_setup"]:
             if not isinstance(cmd, str) or not cmd:
                 raise ValueError("scratch_setup: each command must be a non-empty string")
+
+    if "gate_setup" in data:
+        if not isinstance(data["gate_setup"], list):
+            raise ValueError("gate_setup must be a list of strings")
+        for cmd in data["gate_setup"]:
+            if not isinstance(cmd, str) or not cmd:
+                raise ValueError("gate_setup: each command must be a non-empty string")
 
     if "scratch_env_strip" in data:
         if not isinstance(data["scratch_env_strip"], list):
@@ -467,10 +477,10 @@ def get_scratch_dir() -> Path:
     scratch location per repo across invocations.
     """
     git_common_dir = Path(git.get_git_common_dir()).resolve()
-    digest = hashlib.sha256(str(git_common_dir).encode()).hexdigest()[:16]
-    scratch_root = Path.home() / ".claude" / "merge-queue-scratch" / digest
+    scratch = worktrees.merge_queue_scratch_path(git_common_dir)
+    scratch_root = scratch.parent
     scratch_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-    return scratch_root / "scratch"
+    return scratch
 
 
 def get_merge_lock_path() -> Path:
@@ -648,23 +658,13 @@ def run_step(
     )
 
 
-def run_gate_step(
-    cmd: str,
-    cwd: Path,
-    log_path: Path,
-    timeout_secs: Optional[int] = None,
-    lock_fd_to_inherit: Optional[int] = None,
-    env: Optional[Dict[str, str]] = None,
-) -> StepOutcome:
+@contextmanager
+def gate_slot(cwd: Path) -> Iterator[Dict[str, str]]:
     """
-    Run one gate step through run_step after taking a turn in the repo's check queue.
+    Take one turn in the repo's check queue for the gate. Yields the held env (empty with no slot or no limit).
 
-    A gate step is the repo's check, so it counts against check.max_concurrent like any other check.
-    The wait happens before run_step starts its timeout and is bounded: after GATE_QUEUE_MAX_WAIT_SECS,
-    the step runs unqueued if a turn has not arrived. The wait happens while the caller holds merge.lock,
-    so lock order is merge.lock first, then the check slot. The gate goes ahead of ordinary check-queue
-    waiters (PRIORITY_GATE) but never preempts a check that is already running.
-    With no limit set this is run_step unchanged.
+    The wait is bounded by GATE_QUEUE_MAX_WAIT_SECS, after which the caller runs unqueued. The gate goes
+    ahead of ordinary check-queue waiters (PRIORITY_GATE) but never preempts a check that is already running.
     """
     def on_wait_callback(position: int, limit: int, ahead: Sequence[check_queue.Ahead] = ()) -> None:
         nearest = check_queue.nearest_ahead(ahead)
@@ -692,10 +692,21 @@ def run_gate_step(
     with check_queue.slot(cwd, label="merge-gate", max_wait=GATE_QUEUE_MAX_WAIT_SECS,
                           on_wait=on_wait_callback,
                           priority=check_queue.PRIORITY_GATE) as held:
-        if held:
-            env = {**(os.environ if env is None else env), **held}
-        return run_step(cmd, cwd, log_path, timeout_secs=timeout_secs,
-                        lock_fd_to_inherit=lock_fd_to_inherit, env=env)
+        yield dict(held) if held else {}
+
+
+def gate_setup_env(base_env: Mapping[str, str], main_worktree: Optional[Path]) -> Dict[str, str]:
+    """
+    Env for gate_setup commands: base_env plus CLAUDE_HELPERS_DIR (the checkout containing scripts/workflow)
+    and MERGE_QUEUE_MAIN_WORKTREE (removed when main_worktree is None). Not used for gate steps.
+    """
+    env = dict(base_env)
+    env["CLAUDE_HELPERS_DIR"] = str(Path(__file__).resolve().parents[2])
+    if main_worktree is not None:
+        env["MERGE_QUEUE_MAIN_WORKTREE"] = str(main_worktree)
+    else:
+        env.pop("MERGE_QUEUE_MAIN_WORKTREE", None)
+    return env
 
 
 # ============================================================================
@@ -1702,7 +1713,9 @@ def _phase_verify_base(
         else:
             # Try to verify the base by running gate in scratch worktree
             # M9: Thread lock_fd_to_inherit through to _verify_base_in_scratch
-            verify_outcome = _verify_base_in_scratch(base_sha, config, lock_fd_to_inherit=lock_fd_to_inherit)
+            failure: Dict[str, str] = {}
+            verify_outcome = _verify_base_in_scratch(base_sha, config, lock_fd_to_inherit=lock_fd_to_inherit, failure=failure)
+            setup_note = _gate_setup_failure_note(failure)
             if verify_outcome == VerifyBaseOutcome.VERIFIED:
                 # Gate passed; write verified record
                 os.makedirs(verified_path.parent, exist_ok=True)
@@ -1717,6 +1730,7 @@ def _phase_verify_base(
                     worktree=worktree,
                     orig_head=orig_head,
                     reason="Base verification infrastructure failed; retry later",
+                    details=setup_note or None,
                 )
             else:
                 # Gate failed; write failed record only on first failure
@@ -1724,10 +1738,13 @@ def _phase_verify_base(
                     os.makedirs(failed_path.parent, exist_ok=True)
                     _touch_record(failed_path)
 
+                details = f"Unverified: {', '.join(poison_shas[:3])}..."
+                if setup_note:
+                    details += f"; {setup_note}"
                 return _kickback(
                     pr, branch, worktree, orig_head,
                     "Base has unverified commits; run 'merge-queue bootstrap' or 'merge-queue reverify'",
-                    details=f"Unverified: {', '.join(poison_shas[:3])}..."
+                    details=details
                 )
 
     return None
@@ -1896,7 +1913,8 @@ def _phase_run_gate_and_assertions(
     """
     Phase 7: Record tested_sha, decide gate reuse (#491), run gate steps on a miss, re-assert HEAD/tree.
     Returns (KICKBACK if fails, tested_sha, gate_fields). gate_fields holds the gate_reuse result fields and
-    is empty when tested_sha could not be recorded.
+    is empty when tested_sha could not be recorded. Exception: a gate_setup failure with no main worktree
+    resolved returns a retryable INTERNAL_ERROR (failing_step and log set), not a KICKBACK.
     """
     # Record tested_sha
     try:
@@ -1911,7 +1929,7 @@ def _phase_run_gate_and_assertions(
     decided_at = datetime.now(timezone.utc).isoformat()
     outcome: GateReuse
     if main_worktree is None:
-        outcome = Miss("digest-uncomputable", "main worktree could not be resolved")
+        outcome = Miss("digest-uncomputable", "main worktree could not be resolved; cause: main-worktree-unresolved")
     else:
         outcome = decide_gate_reuse(config, cwd, main_worktree, tested_sha, base_sha)
 
@@ -1951,6 +1969,13 @@ def _phase_run_gate_and_assertions(
                 f"merge-queue: PR #{pr}: gate reuse miss ({outcome.reason}) could not be logged: {e}",
                 file=sys.stderr,
             )
+        try:
+            print(
+                f"merge-queue: PR #{pr}: gate reuse miss ({outcome.reason}): {outcome.detail}; running gate",
+                file=sys.stderr,
+            )
+        except Exception:
+            pass
 
     # Opportunity diagnostic (measurement only): computed after the decision is final, and it cannot change it.
     full_record_seen: Optional[bool]
@@ -1964,30 +1989,95 @@ def _phase_run_gate_and_assertions(
             full_record_seen = None
     gate_fields = _gate_reuse_fields(outcome, full_record_seen, decided_at)
 
-    # Run gate steps (none when the gate was reused)
+    # Gate setup and gate steps run only on a Miss (none when the gate was reused). Setup and steps share one
+    # check-queue slot, so the gate takes a single turn.
     state_dir = ensure_state_dir()
-    steps_to_run = config.steps if isinstance(outcome, Miss) else []
-    for i, step in enumerate(steps_to_run):
-        step_name = f"step-{i}"
-        log_path = state_dir / "logs" / f"{pr}-{step_name}.log"
+    run_gate = isinstance(outcome, Miss)
+    setup_cmds = list(config.gate_setup) if run_gate else []
+    steps_to_run = config.steps if run_gate else []
+    # gate_setup runs without MERGE_QUEUE_MAIN_WORKTREE when no main worktree resolves (the variable is removed).
+    # A setup failure in that case is an infrastructure fault, retryable, and is not blamed on the PR.
+    slot =gate_slot(cwd) if (setup_cmds or steps_to_run) else nullcontext({})
+    with slot as held:
+        run_env = {**os.environ, **held}
+        for i, setup_cmd in enumerate(setup_cmds):
+            setup_name = f"setup-{i}"
+            setup_log = state_dir / "logs" / f"{pr}-{setup_name}.log"
+            setup_outcome = run_step(
+                setup_cmd,
+                cwd,
+                setup_log,
+                timeout_secs=config.mutation_timeout_secs,
+                lock_fd_to_inherit=lock_fd_to_inherit,
+                env=gate_setup_env(run_env, main_worktree),
+            )
+            if not setup_outcome.success:
+                if main_worktree is None:
+                    return MergeResult(
+                        outcome=MergeOutcome.INTERNAL_ERROR,
+                        pr=pr,
+                        branch=branch,
+                        worktree=worktree,
+                        orig_head=orig_head,
+                        reason=f"Setup {setup_name} failed with no main worktree resolved; retry later",
+                        failing_step=setup_name,
+                        log_path=str(setup_log),
+                        details=setup_outcome.error,
+                    ), tested_sha, gate_fields
+                return _kickback(
+                    pr, branch, worktree, orig_head,
+                    f"Setup {setup_name} failed",
+                    tested_sha=tested_sha,
+                    failing_step=setup_name,
+                    log_path=str(setup_log),
+                    details=setup_outcome.error
+                ), tested_sha, gate_fields
 
-        step_outcome = run_gate_step(
-            step.cmd,
-            cwd,
-            log_path,
-            timeout_secs=effective_gate_timeout(config, step, cwd, main_worktree),
-            lock_fd_to_inherit=lock_fd_to_inherit,
-        )
+        if setup_cmds:
+            # gate_setup may move HEAD or dirty the tree (e.g. an install that rewrites the lockfile).
+            try:
+                setup_head = Runner.run_git(["rev-parse", "HEAD"], cwd=cwd).strip()
+                if setup_head != tested_sha:
+                    return _kickback(
+                        pr, branch, worktree, orig_head,
+                        "HEAD moved during gate_setup",
+                        tested_sha=tested_sha
+                    ), tested_sha, gate_fields
+                if not is_tree_clean(cwd):
+                    return _kickback(
+                        pr, branch, worktree, orig_head,
+                        "Tree became dirty during gate_setup (use a frozen-lockfile install)",
+                        tested_sha=tested_sha
+                    ), tested_sha, gate_fields
+            except Exception as e:
+                return _kickback(
+                    pr, branch, worktree, orig_head,
+                    f"Failed to re-assert HEAD after gate_setup: {e}",
+                    tested_sha=tested_sha
+                ), tested_sha, gate_fields
 
-        if not step_outcome.success:
-            return _kickback(
-                pr, branch, worktree, orig_head,
-                f"Step {step_name} failed",
-                tested_sha=tested_sha,
-                failing_step=step_name,
-                log_path=str(log_path),
-                details=step_outcome.error
-            ), tested_sha, gate_fields
+        for i, step in enumerate(steps_to_run):
+            step_name = f"step-{i}"
+            log_path = state_dir / "logs" / f"{pr}-{step_name}.log"
+
+            step_outcome = run_step(
+                step.cmd,
+                cwd,
+                log_path,
+                timeout_secs=effective_gate_timeout(config, step, cwd, main_worktree),
+                lock_fd_to_inherit=lock_fd_to_inherit,
+                env=run_env,
+            )
+
+            if not step_outcome.success:
+                return _kickback(
+                    pr, branch, worktree, orig_head,
+                    f"Step {step_name} failed",
+                    tested_sha=tested_sha,
+                    failing_step=step_name,
+                    log_path=str(log_path),
+                    details=step_outcome.error
+                ), tested_sha, gate_fields
 
     # Re-assert HEAD == tested_sha and clean tree
     try:
@@ -2384,21 +2474,49 @@ def _scratch_step_env(config: MergeQueueConfig) -> Dict[str, str]:
     return env
 
 
-def _verify_base_in_scratch(base_sha: str, config: MergeQueueConfig, lock_fd_to_inherit: Optional[int] = None) -> VerifyBaseOutcome:
+def _gate_setup_failure_note(failure: Dict[str, str]) -> str:
+    """One line naming the failed gate_setup log from a base verification, or "" when none failed."""
+    if not failure.get("log"):
+        return ""
+    cause = {"timeout": "timed out", "error": "could not run"}.get(failure.get("cause", ""), "failed")
+    return f"gate_setup {cause}; see {failure['log']}"
+
+
+def _verify_base_in_scratch(
+    base_sha: str,
+    config: MergeQueueConfig,
+    lock_fd_to_inherit: Optional[int] = None,
+    main_worktree: Optional[Path] = None,
+    failure: Optional[Dict[str, str]] = None,
+) -> VerifyBaseOutcome:
     """
     Verify the base by running the main gate in a scratch worktree.
 
-    Creates or reuses a scratch worktree, checks out base_sha, runs setup commands,
-    and runs all gate steps.
+    Creates or reuses a scratch worktree, checks out base_sha, then runs scratch_setup, gate_setup and
+    all gate steps inside one check-queue slot. gate_setup and the steps get the same timeout Phase 7 gives.
+
+    main_worktree defaults to the main worktree of the process cwd when not passed.
 
     Returns:
     - VERIFIED: base verified (all gates passed)
-    - GATE_FAILED: base failed gate (gate step or setup failed)
-    - INFRA_ERROR: infrastructure error (worktree creation, clone, etc. failed)
+    - GATE_FAILED: base failed gate (a gate step or scratch_setup failed, or a gate_setup command
+      exited non-zero)
+    - INFRA_ERROR: infrastructure error (worktree creation, clone, etc. failed; gate_setup is
+      configured and the main worktree cannot be resolved; or a gate_setup command timed out or
+      could not be run). Retryable: the caller writes no base-failed record.
+
+    When a gate_setup command fails and `failure` is passed, it is filled with "log" (that
+    command's base-verify-gate-setup-<i>.log path) and "cause" ("exit", "timeout" or "error"),
+    so the caller can name the log.
     """
     state_dir = ensure_state_dir()
     scratch_dir = get_scratch_dir()
     step_env = _scratch_step_env(config)
+    if main_worktree is None:
+        main_worktree = _main_worktree_of(Path.cwd())
+    if config.gate_setup and main_worktree is None:
+        # Checked before the scratch is touched and before the slot is taken, so no scratch_setup runs first.
+        return VerifyBaseOutcome.INFRA_ERROR
 
     try:
         # Create or update scratch worktree
@@ -2445,24 +2563,44 @@ def _verify_base_in_scratch(base_sha: str, config: MergeQueueConfig, lock_fd_to_
                 # Infrastructure error (git operations failed)
                 return VerifyBaseOutcome.INFRA_ERROR
 
-        # Run setup commands
-        for setup_cmd in config.scratch_setup:
-            log_path = state_dir / "logs" / "setup.log"
-            # M9: Thread lock_fd_to_inherit through to run_step
-            outcome = run_step(setup_cmd, scratch_dir, log_path, timeout_secs=config.mutation_timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=step_env)
-            if not outcome.success:
-                # Setup failed; this is a gate failure, not infra error
-                return VerifyBaseOutcome.GATE_FAILED
+        # scratch_setup, gate_setup and the gate steps share one check-queue slot, so the gate takes a single turn.
+        with gate_slot(scratch_dir) as held:
+            run_env = {**step_env, **held}
 
-        # Run gate steps
-        for i, step in enumerate(config.steps):
-            log_path = state_dir / "logs" / f"base-verify-step-{i}.log"
-            timeout_secs = step.timeout_secs if step.timeout_secs is not None else config.mutation_timeout_secs
-            # M9: Thread lock_fd_to_inherit through to run_step
-            outcome = run_gate_step(step.cmd, scratch_dir, log_path, timeout_secs=timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=step_env)
-            if not outcome.success:
-                # Gate step failed; this is a gate failure, not infra error
-                return VerifyBaseOutcome.GATE_FAILED
+            # Run setup commands
+            for setup_cmd in config.scratch_setup:
+                log_path = state_dir / "logs" / "setup.log"
+                # M9: Thread lock_fd_to_inherit through to run_step
+                outcome = run_step(setup_cmd, scratch_dir, log_path, timeout_secs=config.mutation_timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=run_env)
+                if not outcome.success:
+                    # Setup failed; this is a gate failure, not infra error
+                    return VerifyBaseOutcome.GATE_FAILED
+
+            # Run gate_setup commands (same env as Phase 7, scratch step env underneath)
+            for i, setup_cmd in enumerate(config.gate_setup):
+                log_path = state_dir / "logs" / f"base-verify-gate-setup-{i}.log"
+                outcome = run_step(setup_cmd, scratch_dir, log_path, timeout_secs=config.mutation_timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=gate_setup_env(run_env, main_worktree))
+                if not outcome.success:
+                    # A timeout or a run error says nothing about the base code (gate_setup is usually an
+                    # install, cold after `git clean`): retryable. A non-zero exit stays a gate failure.
+                    transient = bool(outcome.timed_out or outcome.error)
+                    if failure is not None:
+                        failure["log"] = str(log_path)
+                        failure["cause"] = "timeout" if outcome.timed_out else ("error" if outcome.error else "exit")
+                    return VerifyBaseOutcome.INFRA_ERROR if transient else VerifyBaseOutcome.GATE_FAILED
+
+            # Run gate steps, each with the same timeout Phase 7 gives it
+            for i, step in enumerate(config.steps):
+                log_path = state_dir / "logs" / f"base-verify-step-{i}.log"
+                try:
+                    timeout_secs = effective_gate_timeout(config, step, scratch_dir, main_worktree)
+                except Exception:
+                    timeout_secs = step.timeout_secs if step.timeout_secs is not None else config.mutation_timeout_secs
+                # M9: Thread lock_fd_to_inherit through to run_step
+                outcome = run_step(step.cmd, scratch_dir, log_path, timeout_secs=timeout_secs, lock_fd_to_inherit=lock_fd_to_inherit, env=run_env)
+                if not outcome.success:
+                    # Gate step failed; this is a gate failure, not infra error
+                    return VerifyBaseOutcome.GATE_FAILED
 
         return VerifyBaseOutcome.VERIFIED
 
@@ -2597,6 +2735,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     Subcommands:
       enqueue (default) [--no-claude] [--config PATH] -- queue a PR
       status -- show queue status
+      position --pr N -- show this PR's position in the merge line (read-only)
       reverify [SHA] -- clear base-failed record
       bootstrap [--yes] -- anchor base history
       resume [--pr N] -- resume a failed Claude hand-off
@@ -2618,6 +2757,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _cmd_enqueue(enqueue_argv)
     elif argv[0] == "status":
         return _cmd_status(argv[1:])
+    elif argv[0] == "position":
+        return _cmd_position(argv[1:])
     elif argv[0] == "reverify":
         return _cmd_reverify(argv[1:])
     elif argv[0] == "bootstrap":
@@ -2734,6 +2875,7 @@ def _cmd_enqueue(argv: List[str]) -> int:
 # hand. Read only by the status summary (#491). Mirrors MissReason in gate_reuse.py.
 _GUARD_REFUSALS: Tuple[str, ...] = (
     "stale-base", "dirty-tree", "disabled", "steps-unmappable", "command-mismatch", "tracked-state", "digest-mismatch",
+    "deps-not-covered", "deps-unstamped",
 )
 _UNEXPECTED_MISSES: Tuple[str, ...] = (
     "error", "digest-uncomputable", "records-unsafe", "tree-mismatch", "record-unparseable", "audit-write-failed",
@@ -2810,20 +2952,50 @@ def _gate_reuse_status_lines(state_dir: Path, since: Optional[datetime]) -> List
         f"misses: {_fmt_counts(_miss_counts(records), miss_names)}",
     ]
 
-    seen = [r for r in records if r.get("gate_reuse_full_record_seen") is True]
-    unknown = sum(1 for r in records if r.get("gate_reuse_full_record_seen") is None)
+    # A deps-not-covered run cannot hit (ADR-0021 #609 amendment), so it is left out of the opportunity count.
+    excluded = sum(1 for r in records if r.get("gate_reuse") == "miss:deps-not-covered")
+    judged = [r for r in records if r.get("gate_reuse") != "miss:deps-not-covered"]
+    seen = [r for r in judged if r.get("gate_reuse_full_record_seen") is True]
+    unknown = sum(1 for r in judged if r.get("gate_reuse_full_record_seen") is None)
+    excluded_note = f" (excluded, cannot hit: {excluded})" if excluded else ""
     lines.append(
-        f"Opportunity: {len(seen)}/{total} runs had a full record for the tested tree (unknown: {unknown})"
+        f"Opportunity: {len(seen)}/{len(judged)} runs had a full record for the tested tree "
+        f"(unknown: {unknown}){excluded_note}"
     )
 
-    seen_reused = sum(1 for r in seen if r.get("gate_reuse") == "reused")
-    seen_misses = _miss_counts(seen)
+    # The correctness rule covers every run with a full record, including those the opportunity count leaves out.
+    all_seen = [r for r in records if r.get("gate_reuse_full_record_seen") is True]
+    seen_reused = sum(1 for r in all_seen if r.get("gate_reuse") == "reused")
+    seen_misses = _miss_counts(all_seen)
+    label = f"Of those {len(seen)}" if len(all_seen) == len(seen) else (
+        f"Of all {len(all_seen)} with a full record (excluded included)"
+    )
     lines.append(
-        f"Of those {len(seen)}: reused {seen_reused}; "
+        f"{label}: reused {seen_reused}; "
         f"refused by guard: {_fmt_counts(seen_misses, _GUARD_REFUSALS)}; "
         f"unexpected: {_fmt_counts(seen_misses, _UNEXPECTED_MISSES)}"
     )
     return lines
+
+
+def _cmd_position(argv: List[str]) -> int:
+    """
+    Print this PR's merge-line position as one line. Read-only; exit 0 after a successful parse.
+    A missing or invalid --pr is an argparse usage error (non-zero).
+    """
+    parser = argparse.ArgumentParser(description="Show this PR's merge-line position")
+    parser.add_argument("--pr", type=int, required=True, help="PR number")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 1
+
+    try:
+        state_dir = get_state_dir()
+        print(merge_line.format_position(merge_line.line_position(state_dir, args.pr)))
+    except Exception as e:
+        print(f"merge line: queue position unavailable ({type(e).__name__}: {e})")
+    return 0
 
 
 def _cmd_status(argv: List[str]) -> int:
@@ -2883,11 +3055,50 @@ def _cmd_status(argv: List[str]) -> int:
         for line in _gate_reuse_status_lines(state_dir, since):
             print(line)
 
+        _print_gate_reuse_config_lines()
+
         return 0
 
     except Exception as e:
         print(f"Status check failed: {e}", file=sys.stderr)
         return 1
+
+
+def _print_gate_reuse_config_lines() -> None:
+    """
+    Print where the reuse check was resolved from, and whether reuse can hit for the configured queue (#609).
+
+    Read-only and advisory: never changes the exit code. Prints nothing when the config cannot load.
+    """
+    try:
+        config = load_and_validate_config(resolve_config_path())
+    except Exception:
+        return
+    try:
+        cwd = _worktree_root_or_cwd()
+        main_worktree = _main_worktree_of(cwd)
+        print(f"Gate reuse check resolved from: worktree {cwd}; main worktree {main_worktree or 'unresolved'}")
+        problems = diagnose_gate_step(config, cwd, main_worktree)
+    except Exception as e:
+        print(f"Gate reuse config warning: resolution-error: {type(e).__name__}: {e}")
+        return
+    if not problems:
+        print("Gate reuse config: reuse can hit for this step")
+        return
+    for problem in problems:
+        print(f"Gate reuse config warning: {problem.reason}: {problem.detail}")
+
+
+def _worktree_root_or_cwd() -> Path:
+    """
+    The top-level directory of the worktree that holds the current directory, so a status run from a subdirectory
+    diagnoses the worktree root (where the lockfile and .claude files are). Falls back to the cwd (#609).
+    """
+    try:
+        top = Runner.run_git(["rev-parse", "--show-toplevel"], cwd=Path.cwd()).strip()
+        return Path(top).resolve()
+    except Exception:
+        return Path.cwd().resolve()
 
 
 def _cmd_reverify(argv: List[str]) -> int:
@@ -2975,7 +3186,11 @@ def _cmd_bootstrap(argv: List[str]) -> int:
             print(f"Verifying base {base_sha[:8]}...")
             # M9: Thread lock fd if configured to inherit
             lock_fd_to_pass = merge_lock_fd if config.inherit_lock_fd else None
-            verify_outcome = _verify_base_in_scratch(base_sha, config, lock_fd_to_inherit=lock_fd_to_pass)
+            failure: Dict[str, str] = {}
+            verify_outcome = _verify_base_in_scratch(base_sha, config, lock_fd_to_inherit=lock_fd_to_pass, failure=failure)
+            setup_note = _gate_setup_failure_note(failure)
+            if setup_note:
+                print(setup_note, file=sys.stderr)
             if verify_outcome == VerifyBaseOutcome.VERIFIED:
                 # Write base-verified record
                 state_dir = ensure_state_dir()

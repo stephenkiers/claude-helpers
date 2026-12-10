@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getSnapshot } from "../api";
+import { AddTicket } from "../components/AddTicket";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { PrioritySelect } from "../components/PrioritySelect";
@@ -32,8 +33,13 @@ const COLUMNS = [
 ] as const;
 const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
-/** Flow statuses that wait on the human ("Needs me only"). */
-const NEEDS_ME = new Set(["waiting_human", "merge_gate", "stopped"]);
+/** Statuses that wait on the human ("Needs me only"); ready_to_close is an epic's ticket state. */
+const NEEDS_ME = new Set([
+  "waiting_human",
+  "merge_gate",
+  "stopped",
+  "ready_to_close",
+]);
 
 /** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
 const columnOf = (i: BoardItem) =>
@@ -42,6 +48,23 @@ const columnOf = (i: BoardItem) =>
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
   const running = new Set<string>();
+  // Links come from the ticket rows; a flow card borrows its ticket's.
+  const links = (repo: string, issue: number) => {
+    const rows = snap.tickets?.[repo] ?? [];
+    const own = rows.find((t) => t.issue === issue && t.state !== "removed");
+    return {
+      requires: own?.requires ?? [],
+      requiredBy:
+        own?.required_by ??
+        rows
+          .filter(
+            (t) =>
+              t.state !== "removed" &&
+              t.requires?.some((r) => r.issue === issue),
+          )
+          .map((t) => t.issue),
+    };
+  };
   for (const [repo, rows] of Object.entries(snap.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
@@ -61,12 +84,15 @@ function buildItems(snap: Snapshot): BoardItem[] {
         flow: r.name,
         stale: r.stale === true,
         baseSecs: r.in_state_secs ?? 0,
+        ...links(rrepo, r.issue),
       });
     }
   }
   for (const [repo, rows] of Object.entries(snap.tickets ?? {})) {
     for (const t of rows) {
-      if (t.state !== "queued" || running.has(`${repo}-${t.issue}`)) continue;
+      const ready = t.kind === "epic" && t.state === "ready_to_close";
+      if (!ready && (t.state !== "queued" || running.has(`${repo}-${t.issue}`)))
+        continue;
       items.push({
         key: `${repo}-queued-${t.issue}`,
         repo,
@@ -75,11 +101,14 @@ function buildItems(snap: Snapshot): BoardItem[] {
         epic: t.epic,
         priority: toPriority(t.priority),
         created: t.added,
-        status: null,
+        status: ready ? "ready_to_close" : null,
+        isEpic: t.kind === "epic",
         stage: "queued",
         flow: null,
         stale: false,
         baseSecs: null,
+        requires: t.requires ?? [],
+        requiredBy: t.required_by ?? [],
       });
     }
   }
@@ -115,6 +144,8 @@ function boardFields(i: BoardItem): SearchFields {
     repo: i.repo,
     status: i.status,
     epic: i.epic,
+    requires: i.requires?.map((r) => r.issue),
+    required_by: i.requiredBy,
   };
 }
 
@@ -272,16 +303,17 @@ export function Board() {
           options={["priority", "arrival"]}
         />
       </div>
+      <AddTicket repos={snap.repos} />
       <CheckLineup hidden={hiddenRepo} repos={snap.repos} />
       <div className="flex gap-3 overflow-x-auto">
         {COLUMNS.map((col) => (
           <section
             key={col}
             data-testid={`column-${col}`}
-            className={`w-56 shrink-0 space-y-2 ${col === "needs_action" ? "rounded border border-amber-300 bg-amber-50 p-2" : ""}`}
+            className={`w-56 shrink-0 space-y-2 ${col === "needs_action" ? "rounded border border-blue-300 bg-blue-50 p-2" : ""}`}
           >
             <h3
-              className={`text-xs font-semibold uppercase ${col === "needs_action" ? "text-amber-800" : "text-slate-500"}`}
+              className={`text-xs font-semibold uppercase ${col === "needs_action" ? "text-blue-800" : "text-slate-500"}`}
             >
               {COLUMN_LABEL[col] ?? col.replace("_", " ")}
             </h3>
@@ -360,7 +392,15 @@ export function Board() {
               >
                 Open as a page
               </a>
-              <FlowDetail repo={open.repo} flow={open.flow} hideTitle />
+              <FlowDetail
+                key={`${open.repo}/${open.flow}`}
+                repo={open.repo}
+                flow={open.flow}
+                hideTitle
+                issueUrlBase={
+                  snap.repo_meta?.[open.repo]?.issue_url_base ?? null
+                }
+              />
               <details>
                 <summary className="cursor-pointer text-xs font-semibold uppercase text-slate-500">
                   State changes

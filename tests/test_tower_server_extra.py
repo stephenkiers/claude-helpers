@@ -5,6 +5,8 @@ Covers the acceptance lines (no token 401, Host evil.example 403, foreign Origin
 including encoded variants, unknown-repo command 400 writing nothing) and the snapshot, view, command,
 receipt, precedents, timeline, disk and static-file behaviours, without binding a port.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import io
 import json
 import os
@@ -71,7 +73,8 @@ recent = (NOW - timedelta(days=1)).isoformat()
 (FLOW3 / "beta" / "decisions.jsonl").write_text(json.dumps(
     {"ts": recent, "flow": "7-z", "issue": 7, "stage": "plan", "id": "q-auth", "question": "beta: auth?",
      "kind": "choice", "themes": ["auth"], "answer": "b", "source": "human", "overruled": False}) + "\n")
-tickets.add("alpha", 1, title="Alpha waiting", priority="high", epic="E1")
+tickets.add("alpha", 1, title="Alpha waiting", priority="high")
+tickets.add("alpha", 900, title="E1", requires=[1], kind="epic")
 timeline.observe("alpha", reader.snapshot("alpha")["flows"], NOW - timedelta(minutes=5))
 (TOWER / "alpha" / "receipts").mkdir(parents=True, exist_ok=True)
 (TOWER / "alpha" / "receipts" / "r1.json").write_text(json.dumps({"id": "r1"}))
@@ -278,8 +281,8 @@ h.test_result("snapshot 200 JSON with all keys", s == 200 and all(k in snap for 
 h.test_result("snapshot repos are alpha, beta, gamma", snap.get("repos") == ["alpha", "beta", "gamma"], repr(snap.get("repos")))
 h.test_result("snapshot view defaults to {'repos': {}}", snap.get("view") == {"repos": {}})
 af = {r["issue"]: r for r in snap.get("flows", {}).get("alpha", [])}
-h.test_result("alpha row 1 has priority high and epic E1", af.get(1, {}).get("priority") == "high"
-              and af.get(1, {}).get("epic") == "E1")
+h.test_result("alpha row 1 has priority high and epic #900 E1", af.get(1, {}).get("priority") == "high"
+              and af.get(1, {}).get("epic") == "#900 E1")
 h.test_result("alpha row 2 defaults priority normal, epic None",
               af.get(2, {}).get("priority") == "normal" and "epic" in af.get(2, {}) and af[2]["epic"] is None)
 ins = af.get(1, {}).get("in_state_secs")
@@ -674,6 +677,6 @@ h.test_result("precedents.similar runs only for cards of the first 3 entries",
 gate_positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge_gate"]
 h.test_result("merge gates sit at position 4 or later in this fixture",
               bool(gate_positions) and min(gate_positions) >= 3, str(gate_positions))
-h.test_result("_head_of is never called for a merge gate past the top 3", head_calls == [], str(head_calls))
+h.test_result("_head_of is never called while building the snapshot, for any entry", head_calls == [], str(head_calls))
 
 h.summarize_and_exit()

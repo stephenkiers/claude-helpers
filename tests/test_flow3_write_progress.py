@@ -4,6 +4,8 @@ Tests for heal.write_call when a writing call runs out of turns but made progres
 same model (bounded by config.SHORTFALL_CONTINUATIONS), escalates only when a launch made no progress,
 and stops with a reason that says how far the unit got. Fake claude binary only.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import re
@@ -163,7 +165,7 @@ h.test_result("T4: UnitUnfinished names the turns and the continuation count",
               isinstance(stop, heal.UnitUnfinished) and "ran out of turns" in stop.reason
               and str(CONT) in stop.reason, str(stop and stop.reason))
 
-# T5: the hard budget bounds the loop too
+# T5: the hard budget bounds the loop too, outside an admitted stage
 b = Box("t5", hard=1.0, soft=0.5)
 b.script([], default={"mode": "max_turns", "cost": 0.6, "run": "mkdir -p src && printf x >> src/a.py"})
 stop = stop_of(lambda: heal.write_call(b.ctx, b.spec(), [A], [], "unit 5"))
