@@ -271,7 +271,7 @@ h.test_result("Nick's prompt carries the scouts' findings and no other expert's 
               and not any("NICK-SAYS-ADR" in c["prompt"] for c in exp_calls if c["label"] != NICK))
 nick_start = min(c["start"] for c in exp_calls if c["label"] == NICK)
 h.test_result("every north-star scout finishes before Nick's expert call starts",
-              len(scout_calls) == 3 and all(float(r.get("end", 0)) <= nick_start for r in scout_calls),
+              len(scout_calls) == len(LENSES) and all(float(r.get("end", 0)) <= nick_start for r in scout_calls),
               repr([(r["label"], r.get("end"), nick_start) for r in scout_calls]))
 syn = invocations("plan_synthesis")
 h.test_result("synthesis saw every expert's advice, once",
