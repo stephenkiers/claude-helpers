@@ -9,7 +9,7 @@ check: lint typecheck test
 lint:
     ruff check .
     python3 scripts/check-pseudonyms.py
-    shellcheck $(find . -name '*.sh' -not -path './.git/*')
+    shellcheck $(git ls-files '*.sh')
 
 test:
     python3 tests/run_all.py

@@ -21,6 +21,7 @@ from workflow import check_diagnostics as diag, validation, git, procs
 from workflow.checks import CheckResult, execute_check
 from workflow.validation import ValidationVerdict
 from _test_harness import Harness
+from _tempdirs import temp_dir  # noqa: E402
 
 # apply_cleanup's dirty/unpushed probes run real git; this suite mocks the worktree, so pin them.
 import workflow.cleanup as _cl_probe
@@ -76,7 +77,7 @@ if __name__ == "__main__":
     _setup_test_isolation()
     h = Harness("CHECK DIAGNOSTICS TEST SUITE")
     test_result = h.test_result
-    tmp_root = Path(tempfile.mkdtemp(prefix="diag-test-"))
+    tmp_root = Path(temp_dir(prefix="diag-test-"))
     # Private temp root for the whole suite: make_log_dir globs/prunes cleanup-checks-* under
     # tempfile.gettempdir(), so a shared root lets peer suites (run_all.py runs them concurrently)
     # create and delete dirs underneath it and perturb the pruning count and log-dir assertions.
@@ -204,7 +205,7 @@ if __name__ == "__main__":
         # make_log_dir prune can remove a peer suite's dirs, but no assertion here depends on them.
         created_test_dirs = []
         for i in range(diag.LOG_DIR_RETENTION_COUNT + 5):
-            test_dir = Path(tempfile.mkdtemp(prefix=f"{diag.LOG_DIR_PREFIX}test-{os.getpid()}-"))
+            test_dir = Path(temp_dir(prefix=f"{diag.LOG_DIR_PREFIX}test-{os.getpid()}-"))
             created_test_dirs.append(test_dir)
 
         # Verify all were created

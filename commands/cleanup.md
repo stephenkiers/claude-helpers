@@ -1290,7 +1290,7 @@ except Exception:
   exit 0
 fi
 
-source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo 'flow3 step skipped: helpers not found'; exit 0; }
+source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo 'flow3 step skipped: helpers not found'; printf 'if a flow is open for #%s, close it later with: ' "$ISSUE_NUM"; flow3_close_cmd "$PR_SIGNAL_PR"; exit 0; }
 
 # Optional args go in "$@" (not an unquoted ${VAR:+...}): zsh does not word-split that, so --pr would arrive as one argument.
 set --

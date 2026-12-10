@@ -436,6 +436,22 @@ FACT_SCOUT: Schema = _obj(
 )
 
 # A draft for a fact question nobody has answered: one entry per part the question asks for (PLAN.md section 6).
+# One North Star lens scout's sweep (north_star.py). The lens is not a model field: the driver assigns it.
+# `says` is a verbatim quote for adrs and docs and a paraphrase for in-flight; `where` is a path:line or '#<number>'.
+NORTH_STAR_SCOUT: Schema = _obj(
+    {
+        "sources_read": _arr(_STR),
+        "unreadable": _arr(_STR),
+        "related": _arr(
+            _obj(
+                {"id": _TEXT, "where": _STR, "says": _STR, "touches": _STR},
+                required=["id"],
+            )
+        ),
+    },
+    required=["sources_read", "unreadable", "related"],
+)
+
 PROPOSER: Schema = _obj(
     {
         "question_id": _TEXT,
@@ -569,6 +585,7 @@ BY_ROLE: Dict[str, Schema] = {
     "triage": TRIAGE,
     "fix_verify": FIX_VERIFY,
     "fact_scout": FACT_SCOUT,
+    "north_star_scout": NORTH_STAR_SCOUT,
     "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,

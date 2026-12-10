@@ -39,7 +39,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -47,7 +46,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-store-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="tower-store-")).resolve()
 os.environ["TOWER_HOME"] = str(TMP / "tower-home")
 os.environ["FLOW3_HOME"] = str(TMP / "flow3-home")
 os.environ["HOME"] = str(TMP / "userhome")
