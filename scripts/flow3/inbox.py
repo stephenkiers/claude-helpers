@@ -2,18 +2,31 @@
 The inbox (PLAN.md section 10): every flow's state, cost and elapsed time, and everything that is
 waiting for the human, grouped as questions, merge gates and stops, oldest first.
 
-`collect` gathers plain data (what `inbox --json` prints); `render` turns it into text. Nothing here
-changes a flow.
+`collect` gathers plain data (what `inbox --json` prints); `render` turns it into text.
+
+Read-only notes: `flow_entry`, `build_row` and `item_for` only read a flow; they never write.
+`is_running` (and so `flow_row` and `collect`) creates `.run.lock` in each flow it probes.
+`collect` walks the flows through `FlowDir.all`, which creates directories under the flow home.
+
+Who calls what: `collect` uses `flow_entry` (which runs `build_row` then `item_for`). Tower
+(`scripts/tower/reader.py`) uses `build_row` and `item_for` separately, and `unreadable_row` for a bad
+flow. Their inputs
+differ on purpose: `alive` is supplied by the caller (`collect` and `flow_row` probe every flow with
+`is_running`; Tower probes only running flows, F25), and Tower reads events tolerantly (`reader._events`
+skips a bad line) while `collect` uses the strict `FlowDir.events`. Tower keeps its own directory walk,
+read-only liveness probe and tolerant event reader.
 """
 
+import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from scripts.flow3 import questions, record
+from scripts.flow3 import questions, record, state
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
 DRIVER = "python3 -m scripts.flow3"
+_HEAD_RE = re.compile(r"[0-9a-f]{7,64}")  # used with fullmatch: a trailing newline does not pass
 
 
 def is_running(flow: FlowDir) -> bool:
@@ -27,7 +40,16 @@ def is_running(flow: FlowDir) -> bool:
         return False
 
 
-_parse = record.parse_ts
+parse_ts = record.parse_ts
+
+
+# The single unreadable-row shape: {name, repo, status: 'unreadable', error}, the Tower shape. Open PR
+# #749 (fix/flow3-inbox-isolate-unreadable-flow) must rebase onto this branch and reuse this helper
+# (extend it here if needed), not add a second helper with a different shape.
+def unreadable_row(name: str, repo: str, exc: BaseException) -> Dict[str, Any]:
+    """The row for a flow that could not be read: the error on one line, at most 300 characters."""
+    msg = " ".join(("%s: %s" % (type(exc).__name__, exc)).split()) or type(exc).__name__
+    return {"name": name, "repo": repo, "status": "unreadable", "error": msg[:300]}
 
 
 def fmt_secs(secs: float) -> str:
@@ -40,35 +62,132 @@ def fmt_secs(secs: float) -> str:
     return "%dh%02dm" % (total // 3600, (total % 3600) // 60)
 
 
-def _last_ts(events: List[Dict[str, Any]], kind: str) -> str:
+def last_ts(events: List[Dict[str, Any]], kind: str) -> str:
+    """The ts of the last event of that kind that has a ts; '' when there is none."""
     for row in reversed(events):
         if row.get("kind") == kind and row.get("ts"):
             return str(row["ts"])
     return ""
 
 
-def flow_row(flow: FlowDir, events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """One flow's summary: stage, status, cost, elapsed, and whether it is over its soft budget."""
-    rows = flow.events() if events is None else events
+def blocked_view(raw: Any) -> Optional[Dict[str, Any]]:
+    """The stop's blocked record with only the known string and list fields kept, or None when absent."""
+    if not isinstance(raw, dict):
+        return None
+    out: Dict[str, Any] = {}
+    for key in ("needs", "what", "said", "log", "log_tail"):
+        if isinstance(raw.get(key), str):
+            out[key] = raw[key]
+    files = raw.get("files")
+    out["files"] = [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
+    return out
+
+
+def last_refusal(tried: Any) -> Optional[str]:
+    """The latest 'resume refused' note on a stop's tried list, or None: why the last resume was refused."""
+    if not isinstance(tried, list):
+        return None
+    refusals = [t for t in tried if isinstance(t, str) and t.startswith(record.REFUSAL_PREFIX)]
+    return refusals[-1] if refusals else None
+
+
+def build_row(flow: FlowDir, events: List[Dict[str, Any]],
+              alive: Callable[[FlowDir, str], bool]) -> Dict[str, Any]:
+    """One flow's summary row, built from an events list already read by the caller.
+
+    Reads state.json once. Never reads events.jsonl, so `events` is the only source of cost and
+    activity. `alive` is called once with the flow and its status.
+    """
     doc = flow.load()
-    st = flow.flow_state()
-    created = _parse(doc.get("created"))
-    last = _parse(rows[-1].get("ts")) if rows else None
+    st = state.flow_state_of(doc)
+    created = parse_ts(doc.get("created"))
+    last = parse_ts(events[-1].get("ts")) if events else None
     elapsed = (last - created).total_seconds() if created and last else 0.0
     soft = None
-    for row in rows:
+    for row in events:
         if row.get("kind") == "budget_soft":
             soft = row
     return {
         "name": flow.name, "repo": str(doc.get("repo") or ""), "issue": int(doc.get("issue") or 0),
         "title": str(doc.get("title") or ""), "stage": st.stage, "status": st.status,
         "review_round": st.review_round, "sendbacks": st.sendbacks,
-        "cost_usd": round(flow.total_cost(), 4), "elapsed_secs": round(elapsed, 1),
-        "created": str(doc.get("created") or ""), "last_activity": str(rows[-1].get("ts")) if rows else "",
-        "alive": is_running(flow),
+        "cost_usd": round(state.cost_of(events), 4), "elapsed_secs": round(elapsed, 1),
+        "created": str(doc.get("created") or ""),
+        "last_activity": str(events[-1].get("ts")) if events else "",
+        "alive": alive(flow, st.status),
         "over_soft_budget": bool(doc.get("budget_soft_noted")) or soft is not None,
         "soft_usd": soft.get("soft_usd") if soft else None,
     }
+
+
+def item_for(flow: FlowDir, row: Dict[str, Any],
+             events: List[Dict[str, Any]]) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """The inbox item for a flow waiting on the human, as (kind, dict); None for any other status.
+
+    kind is 'questions' (waiting_human), 'merge_gates' (merge_gate) or 'stops' (stopped).
+    A merge gate carries the shipped head (None unless it looks like a commit sha). A stop carries
+    its blocked record and the worktree's uncommitted files, read with git.
+    Read-only: never writes under the flow home.
+    """
+    base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
+            "stage": row["stage"]}
+    if row["status"] == "waiting_human":
+        batch = questions.open_batch(flow)
+        item: Dict[str, Any] = dict(base)
+        if batch is None:
+            item.update(since=last_ts(events, "park") or row["last_activity"], cards=[], markdown="",
+                        note="parked, but no open question batch is recorded")
+        else:
+            cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
+            note = "" if cards else "every question is answered; the flow continues when the answer is sent"
+            item.update(since=str(batch.get("created") or "") or row["last_activity"], cards=cards,
+                        markdown=questions.render_md(batch), note=note)
+        return ("questions", item)
+    if row["status"] == "merge_gate":
+        item = dict(base)
+        head = flow.data("ship").get("head")
+        item.update(since=last_ts(events, "merge_gate") or row["last_activity"],
+                    created=row["created"],
+                    see="%s gate %d" % (DRIVER, row["issue"]),
+                    head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
+        return ("merge_gates", item)
+    if row["status"] == "stopped":
+        stop = record.read_stop(flow) or {}
+        item = dict(base)
+        stopped_at = last_ts(events, "stop") or row["last_activity"]
+        wt = stop.get("worktree")
+        if not (isinstance(wt, str) and wt):
+            wt = flow.get("worktree")
+        wt = wt if isinstance(wt, str) and wt else None
+        item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
+                    blocked=blocked_view(stop.get("blocked")), worktree=wt,
+                    dirty=record.uncommitted(wt or ""),
+                    git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
+                    cls=str(stop.get("cls") or ""),
+                    reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
+                    resume_command=str(stop.get("resume_command") or ""))
+        item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
+        return ("stops", item)
+    return None
+
+
+def flow_entry(flow: FlowDir, events: List[Dict[str, Any]],
+               alive: Callable[[FlowDir, str], bool]) -> Tuple[Dict[str, Any], Optional[Tuple[str, Dict[str, Any]]]]:
+    """One flow's row and its inbox item, as (row, item). item is None or (kind, dict).
+
+    flow_entry itself writes nothing. Whether the whole call is read-only depends on the `alive` probe
+    passed in: viewers such as Tower must pass a probe that creates no files. `collect` and `flow_row`
+    deliberately pass `is_running`, which creates `.run.lock`. Errors are not caught here; the caller
+    decides what to do with a bad flow. Tower probes only running flows on purpose (F25).
+    """
+    row = build_row(flow, events, alive)
+    return row, item_for(flow, row, events)
+
+
+def flow_row(flow: FlowDir, events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """One flow's summary: stage, status, cost, elapsed, and whether it is over its soft budget."""
+    rows = flow.events() if events is None else events
+    return build_row(flow, rows, lambda f, _status: is_running(f))
 
 
 def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -79,12 +198,15 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
     waiting_q: List[Dict[str, Any]] = []
     gates: List[Dict[str, Any]] = []
     stops: List[Dict[str, Any]] = []
+    groups = {"questions": waiting_q, "merge_gates": gates, "stops": stops}
     today_cost = 0.0
     today_flows = 0
     for flow in FlowDir.all(repo):
         events = flow.events()
-        row = flow_row(flow, events)
+        row, item = flow_entry(flow, events, lambda f, _s: is_running(f))
         flows.append(row)
+        if item is not None:
+            groups[item[0]].append(item[1])
         spent = 0.0
         for ev in events:
             if ev.get("kind") == "call" and str(ev.get("ts") or "").startswith(today):
@@ -95,34 +217,6 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
         today_cost += spent
         if spent > 0:
             today_flows += 1
-        base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
-                "stage": row["stage"]}
-        if row["status"] == "waiting_human":
-            batch = questions.open_batch(flow)
-            item: Dict[str, Any] = dict(base)
-            if batch is None:
-                item.update(since=_last_ts(events, "park") or row["last_activity"], cards=[], markdown="",
-                            note="parked, but no open question batch is recorded")
-            else:
-                cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
-                note = "" if cards else "every question is answered; the flow continues when the answer is sent"
-                item.update(since=str(batch.get("created") or "") or row["last_activity"], cards=cards,
-                            markdown=questions.render_md(batch), note=note)
-            waiting_q.append(item)
-        elif row["status"] == "merge_gate":
-            item = dict(base)
-            item.update(since=_last_ts(events, "merge_gate") or row["last_activity"],
-                        see="%s gate %d" % (DRIVER, row["issue"]))
-            gates.append(item)
-        elif row["status"] == "stopped":
-            stop = record.read_stop(flow) or {}
-            item = dict(base)
-            stopped_at = _last_ts(events, "stop") or row["last_activity"]
-            item.update(since=stopped_at, stale=record.head_moved_since(flow, record.parse_ts(stopped_at)),
-                        cls=str(stop.get("cls") or ""),
-                        reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
-                        resume_command=str(stop.get("resume_command") or ""))
-            stops.append(item)
     for group in (waiting_q, gates, stops):
         group.sort(key=lambda r: str(r.get("since") or ""))
     return {"generated": moment.isoformat(), "repo": repo, "flows": flows, "questions": waiting_q,

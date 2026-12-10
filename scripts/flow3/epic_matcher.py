@@ -281,8 +281,8 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
                     int(c.get("epic_checked") or 0) < version and not _given_up(c, version)
                     for c in _open_cards(flow)):
                 out.append(issue)
-        except (OSError, ValueError, KeyError):
-            continue  # an unreadable flow is skipped here; the other tickets still settle (D29)
+        except Exception:  # an unreadable flow (any shape) is shown as unreadable on the board; the others still settle (D29)
+            continue
     return out
 
 
