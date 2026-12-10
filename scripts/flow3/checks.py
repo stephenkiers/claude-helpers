@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from scripts.flow3 import gitops
+from scripts.flow3 import agents, gitops
 from scripts.flow3.paths import repo_dir
 from scripts.flow3.types import CheckRun
 from scripts.workflow import check_queue
@@ -45,11 +45,28 @@ def strip_ansi(text: str) -> str:
 UNQUEUED_MODES = ("install", "format")
 
 
+def _forget_child(agents_dir: Path, proc: "subprocess.Popen[bytes]") -> None:
+    """Called when the run ends or unwinds. A process still running has its group killed, and its record is
+    forgotten only once it is reaped, so a record of a live process is never dropped."""
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    if proc.poll() is not None:
+        agents.forget(agents_dir, proc.pid)
+
+
 def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
         env: Optional[Mapping[str, str]] = None,
         on_wait: Optional[check_queue.OnWait] = None,
         priority: int = check_queue.PRIORITY_NORMAL,
-        on_start: Optional[Callable[[], None]] = None) -> CheckRun:
+        on_start: Optional[Callable[[], None]] = None,
+        agents_dir: Optional[Path] = None) -> CheckRun:
     """
     Run `command` through the shell in cwd, streaming stdout and stderr to out_path. The process runs
     in its own session; on timeout the whole group is killed. When the repo limits concurrent checks
@@ -58,6 +75,8 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     on_wait may take (position, limit) or (position, limit, ahead); slot picks the form by arity.
     on_start, when given, is called once the turn is held and before the command starts, so a caller
     can sample the worktree at the moment the command begins rather than while it queued.
+    agents_dir, when given, records the command's process in that registry while it runs, so a --commit after
+    a dead driver can stop it (see agents.py).
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     queued = mode not in UNQUEUED_MODES
@@ -80,17 +99,23 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
             proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL,
                                     stdout=sink, stderr=subprocess.STDOUT, env=child_env,
                                     start_new_session=True)
-            if held:
-                check_queue.attach_child(held, proc.pid)
+            if agents_dir is not None:
+                agents.record(agents_dir, proc.pid, role=mode, label=command[:80])
             try:
-                proc.wait(timeout=timeout_secs)
-            except subprocess.TimeoutExpired:
-                timed_out = True
+                if held:
+                    check_queue.attach_child(held, proc.pid)
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-                proc.wait()
+                    proc.wait(timeout=timeout_secs)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    proc.wait()
+            finally:
+                if agents_dir is not None:
+                    _forget_child(agents_dir, proc)
         duration = time.monotonic() - start
     code = proc.returncode if proc.returncode is not None else -1
     output = out_path.read_text(encoding="utf-8", errors="replace")

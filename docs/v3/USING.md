@@ -394,9 +394,12 @@ the flow with the same question. Nothing that was dirty beforehand is reverted.
 `--commit` works on a stopped, merge_gate or running flow. Its rules:
 
 - At the merge or merge_gate stage it commits, re-ships the commit and asks the merge gate again.
-- On a running flow it first stops the agents left behind by a dead driver. Each agent is recorded under
-  `<flow dir>/agents/` (one `<pid>.json` per live agent process) while it runs, and a record is removed when the
-  agent exits. Each agent stopped this way is written to the journal. If an agent cannot be stopped, the resume is refused.
+- Whatever the flow's status, it first stops the agents and the check, format and install commands left behind by
+  a dead driver. Each agent and command is recorded under `<flow dir>/agents/` (one `<pid>.json` per live process)
+  while it runs, and a record is removed when the process exits. Each one stopped this way is written to the journal
+  and printed. If one cannot be stopped, the resume is refused. On a running flow, a dirty tree that holds protected
+  files (the spec tests or `protected_paths`) is refused too, and the files are listed: a dead driver's agent may have
+  written them without the check, so inspect or revert them by hand first.
 - It is refused during an unfinished git operation (a merge, cherry-pick, revert or rebase in progress, or unmerged
   files). If git cannot say whether one is in progress, it is refused too.
 - It is refused when the PR is already merged, and on a done or parked (waiting for a human) flow. Refusals

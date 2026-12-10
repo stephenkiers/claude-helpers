@@ -36,8 +36,13 @@ def git(args: List[str], cwd: Path, check: bool = True) -> str:
 
 
 def _git_rc(args: List[str], cwd: Path) -> Tuple[int, str, str]:
-    proc = subprocess.run(["git"] + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    """Run git and return (exit code, stdout, stderr). A directory that cannot be entered or a missing git
+    comes back as a non-zero code with the error as stderr, never as an exception."""
+    try:
+        proc = subprocess.run(["git"] + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    except OSError as exc:
+        return 1, "", str(exc)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -209,12 +214,6 @@ _OPERATION_STATE = (
     ("rebase-merge", "a rebase is in progress"),
     ("rebase-apply", "a rebase is in progress"),
 )
-
-
-def _absolute_git_dir(cwd: Path) -> Optional[Path]:
-    """The git dir of this worktree (per worktree for a linked one), or None when git cannot say."""
-    rc, out, _err = _git_rc(["rev-parse", "--absolute-git-dir"], cwd)
-    return Path(out.strip()) if rc == 0 and out.strip() else None
 
 
 def in_progress(cwd: Path, branch: str = "", strict: bool = False) -> str:

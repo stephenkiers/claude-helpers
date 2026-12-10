@@ -206,6 +206,8 @@ def git_in_progress_strict(flow: FlowDir) -> str:
     wt = str(flow.get("worktree") or "")
     if not wt:
         return "no worktree is recorded for this flow, so git cannot say whether an operation is in progress"
+    if not Path(wt).is_dir():
+        return ("git could not say whether an operation is in progress: the worktree %s does not exist" % wt)
     return gitops.in_progress(Path(wt), str(flow.get("branch") or ""), strict=True)
 
 
