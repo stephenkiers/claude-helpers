@@ -3,8 +3,11 @@
 
 A child without HOME falls back to the real home from the pwd database, so it escapes the temporary
 HOME that isolates a suite. The check reads every ``env=`` argument in tests/*.py. A dict literal,
-written inline or bound to a name, must set HOME or spread ``**os.environ``. Put ``# keeps-home`` on
-the call or on the binding when a dict is safe for a reason the check cannot see.
+written inline or bound to a name, must set HOME or spread ``**os.environ``. ``dict(KEY=...)`` with
+only keyword arguments counts as a dict literal. A name is resolved through the enclosing functions
+before the module. Put ``# keeps-home`` on the call or on the binding when a dict is safe for a reason
+the check cannot see. Not checked: an env returned by a helper call (``env=git_env()``) or any
+env built by code other than those forms.
 """
 import ast
 import json
@@ -39,12 +42,25 @@ def is_os_environ(node):
 
 
 def drops_home(node):
-    """Whether node is a dict literal with neither a HOME key nor a **os.environ spread."""
+    """Whether node is a dict literal, or dict(KEY=...), with neither a HOME key nor a **os.environ spread."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+        if node.args:
+            return False
+        keys = {k.arg for k in node.keywords if k.arg is not None}
+        spread = any(k.arg is None and is_os_environ(k.value) for k in node.keywords)
+        return not spread and "HOME" not in keys
     if not isinstance(node, ast.Dict):
         return False
     return not any(is_os_environ(value) if key is None
                    else isinstance(key, ast.Constant) and key.value == "HOME"
                    for key, value in zip(node.keys, node.values))
+
+
+def params_of(scope):
+    if not isinstance(scope, SCOPES):
+        return set()
+    args = scope.args
+    return {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
 
 
 def adds_home(name, nodes):
@@ -82,12 +98,24 @@ def violations(source):
 
     found = set()
     module_nodes = list(scope_nodes(tree))
-    for scope in [tree] + [n for n in ast.walk(tree) if isinstance(n, SCOPES)]:
+    scopes = [tree] + [n for n in ast.walk(tree) if isinstance(n, SCOPES)]
+    parent_of = {}
+    for scope in scopes:
+        for child in scope_nodes(scope):
+            if isinstance(child, SCOPES):
+                parent_of[child] = scope
+
+    def owner_nodes(scope, name):
+        """Nodes of the nearest enclosing scope that binds name, else the module's."""
+        while scope is not None:
+            nodes = list(scope_nodes(scope))
+            if name in params_of(scope) or list(bindings(name, nodes)):
+                return nodes
+            scope = parent_of.get(scope)
+        return module_nodes
+
+    for scope in scopes:
         nodes = list(scope_nodes(scope))
-        params = set()
-        if isinstance(scope, SCOPES):
-            args = scope.args
-            params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
         for call in nodes:
             if not isinstance(call, ast.Call) or marked(call):
                 continue
@@ -98,9 +126,7 @@ def violations(source):
                 if drops_home(value):
                     found.add(call.lineno)
                 elif isinstance(value, ast.Name):
-                    where = nodes
-                    if value.id not in params and not list(bindings(value.id, nodes)):
-                        where = module_nodes
+                    where = owner_nodes(scope, value.id)
                     if not adds_home(value.id, where) and any(
                             drops_home(b.value) and not marked(b) for b in bindings(value.id, where)):
                         found.add(call.lineno)
@@ -114,6 +140,9 @@ FAILING = {
     "env={}": "run(cmd, env={})\n",
     'env={"PATH": p}': 'run(cmd, env={"PATH": p})\n',
     "a name bound to {}": "def f():\n    empty = {}\n    run(cmd, env=empty)\n",
+    "a name bound in an enclosing function": ("def outer():\n    env = {}\n    def inner():\n"
+                                              "        run(cmd, env=env)\n    inner()\n"),
+    "dict(PATH=p)": "run(cmd, env=dict(PATH=p))\n",
 }
 PASSING = {
     "a dict with HOME": 'run(cmd, env={"PATH": p, "HOME": d})\n',
