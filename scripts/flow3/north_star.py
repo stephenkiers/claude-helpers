@@ -350,7 +350,8 @@ def current_snapshot(ctx: Ctx, state: Dict[str, Any], *, now: Optional[float] = 
     meta = state.get("snapshot") or {}
     made = meta.get("made_at")
     cached = _SNAPS.get(str(ctx.flow.path))
-    if cached is not None and made and cached.made_at == str(made):
+    # The in-process cache honours the age too: an expired list is taken again, not reused (r0-26).
+    if cached is not None and made and cached.made_at == str(made) and not _expired(made, now):
         return cached
     flow = ctx.flow.path
     if made and not meta.get("blind") and (flow / OUT_NAME).is_file() and (flow / BODIES_NAME).is_file() \
