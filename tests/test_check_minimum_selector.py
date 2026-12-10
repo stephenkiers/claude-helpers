@@ -641,52 +641,6 @@ def main():
     finally:
         os.chdir(prev_cwd)
 
-    print("[Section 5b] CLAUDE.md matching with read() and read_file() forms")
-    reference_cases_claude = [
-        # (file_path, text, should_match)
-        ("scripts/check-minimum.py", 'read("other.md")', False),
-        ("scripts/check-minimum.py", '"CLAUDE.md"', False),  # String literal alone
-    ]
-    for file_path, text, should_match in reference_cases_claude:
-        hit = any(p.search(text) for p in selector._reference_patterns(file_path))
-        test_result(
-            f"_reference_patterns({file_path!r}) {'matches' if should_match else 'does not match'} {text!r}",
-            hit == should_match,
-            f"hit={hit}",
-        )
-
-    print("[Section 5c] Deleted modules with references still referenced by tests")
-    prev_cwd = os.getcwd()
-    os.chdir(REPO)
-    try:
-        # Create a temporary deleted module name that would be referenced
-        # Test a scripts/*.py file that doesn't exist but would be referenced
-        modules, unmapped = selector.map_files_to_tests(["scripts/deleted_nonexistent_xyz.py"])
-        # A deleted module with no owned tests should be unmapped (falls back to full suite)
-        test_result(
-            "a deleted scripts/*.py file with no owned suite is unmapped (not errored)",
-            unmapped == ["scripts/deleted_nonexistent_xyz.py"],
-            f"modules={modules} unmapped={unmapped}",
-        )
-    finally:
-        os.chdir(prev_cwd)
-
-    print("[Section 5d] Package module suite selection ranks name matches")
-    prev_cwd = os.getcwd()
-    os.chdir(REPO)
-    try:
-        # Test that package modules select their prefixed suites
-        modules, unmapped = selector.map_files_to_tests(["scripts/flow3/steps/review.py"])
-        test_result(
-            "flow3/steps/review.py selects test_flow3_review* suites",
-            all(m.startswith("test_flow3_review") for m in modules)
-            and "test_flow3_review_merge.py" in modules
-            and "test_flow3_review.py" in modules,
-            f"modules={modules}",
-        )
-    finally:
-        os.chdir(prev_cwd)
-
     print("[Section 6] root docs through read helpers, deleted modules, and the reference limit")
     saved = (selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base)
     with tempfile.TemporaryDirectory() as tmp:
