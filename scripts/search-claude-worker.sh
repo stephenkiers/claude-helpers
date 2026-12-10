@@ -40,7 +40,8 @@ if [ $# -le "$nwords" ]; then
 fi
 
 query_words=("${@:1:$nwords}")
-filepath="${@:$((nwords + 1)):1}"
+shift "$nwords"
+filepath="$1"
 
 # The file may have vanished after find listed it.
 if [ ! -e "$filepath" ]; then
