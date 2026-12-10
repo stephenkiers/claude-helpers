@@ -13,7 +13,9 @@ list. ``related`` is a hint for the human and the planner and never affects orde
 ``requires`` may not. ``required_by`` (the reverse of ``requires``) is computed on read and never stored.
 ``requires_source`` (optional) maps an imported requirement to where it came from (``github-link`` or ``body``).
 Rows written before #783 carry ``depends_on``: reads treat it as ``requires`` and the next write converts the
-row.
+row. For one release, new rows also carry ``depends_on`` for backward compatibility with old Tower code.
+**Stop Tower before updating flow3** to avoid confusion from old Tower code that ignores the new ``kind``
+field.
 
 A row with ``kind: "epic"`` is a ticket that requires others and never runs a flow: ``next_to_launch`` skips
 it, and the orchestrator moves it between ``queued`` and ``ready_to_close``. ``epic_labels`` names, on read,
@@ -38,7 +40,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, Optional, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, Optional, TypedDict, get_args
 
 from scripts.workflow.fsutil import atomic_write_text
 
@@ -47,6 +49,15 @@ log = logging.getLogger("flow3")
 Priority = Literal["urgent", "high", "normal", "low"]
 State = Literal["queued", "launched", "launch_failed", "done", "removed", "ready_to_close"]
 Source = Literal["tower", "flow3", "backfill"]
+
+
+class RequirementStatus(TypedDict):
+    """One requirement entry as returned by requirement_status()."""
+
+    issue: int
+    met: bool
+    why: Literal["merged", "closed", "stopped", "open", "unknown"]
+
 
 PRIORITIES: tuple[str, ...] = get_args(Priority)
 STATES: tuple[str, ...] = get_args(State)
@@ -117,7 +128,7 @@ def home_dir() -> Path:
     return Path(raw) if raw else Path.home() / ".claude" / "flow3"
 
 
-def _repo_dir(repo: str) -> Path:
+def repo_dir(repo: str) -> Path:
     """``home_dir() / repo``, never created.
 
     Raises ValueError for an empty name, a name containing '/', a backslash, a NUL or '..', a dots-only
@@ -136,11 +147,11 @@ def _repo_dir(repo: str) -> Path:
 
 def registry_path(repo: str) -> Path:
     """The repo's ``tickets.json`` path. Never creates directories. ValueError for a bad repo name."""
-    return _repo_dir(repo) / "tickets.json"
+    return repo_dir(repo) / "tickets.json"
 
 
 def _lock_path(repo: str) -> Path:
-    return _repo_dir(repo) / "tickets.lock"
+    return repo_dir(repo) / "tickets.lock"
 
 
 def _now_iso() -> str:
@@ -347,6 +358,7 @@ def _new_row(issue: int, title: str, *, state: str, source: str, priority: Optio
         "title": title,
         "priority": priority or "normal",
         "requires": requires,
+        "depends_on": requires,  # D2: preserve for one release (backward compat with old Tower code)
         "related": related,
         "added": stamp,
         "state": state,
@@ -440,6 +452,8 @@ def _ensure_locked(
     if tower_add and existing_state != "removed" and kind == "epic":
         if existing_state == "done":
             raise ValueError(f"issue {issue} is already done")
+        if existing_state == "launched":
+            raise ValueError(f"issue {issue} is already launched")
         union = _int_list(existing.get("requires"))
         union += [n for n in deps if n not in union]
         if _has_cycle(rows, issue, union):
@@ -615,7 +629,7 @@ def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowI
     """
     from scripts.flow3.state import FlowDir  # lazy: state.py imports this module
 
-    base = _repo_dir(repo)
+    base = repo_dir(repo)
     try:
         children = sorted(base.iterdir())
     except (FileNotFoundError, NotADirectoryError):
@@ -737,7 +751,7 @@ def effective_priorities(rows: Iterable[Ticket]) -> dict[int, str]:
     rows = list(rows)
     rank = {p: i for i, p in enumerate(PRIORITIES)}
     best = {r["issue"]: rank.get(r.get("priority", "normal"), rank["normal"]) for r in rows}
-    live = {r["issue"]: _requires_of(r) for r in rows if r.get("state") not in ("done", "removed")}
+    live = {r["issue"]: requires_of(r) for r in rows if r.get("state") not in ("done", "removed")}
     todo = list(live)
     while todo:
         issue = todo.pop()
@@ -785,7 +799,7 @@ def next_to_launch(
         retry_at = _parse_iso(tk.get("next_attempt_at"))
         if now is not None and retry_at is not None and retry_at > now:
             continue
-        deps = [d for d in _requires_of(tk) if d not in done]
+        deps = [d for d in requires_of(tk) if d not in done]
         stopped = next((d for d in deps if status.get(d) == "stopped"), None)
         if stopped is not None:
             blocked.append({"issue": tk["issue"], "blocker": stopped})
@@ -796,7 +810,7 @@ def next_to_launch(
     return {"launch": [r[3] for r in ready[:slots]], "blocked": blocked}
 
 
-def _requires_of(row: Ticket) -> list[int]:
+def requires_of(row: Ticket) -> list[int]:
     """The row's requirements: ``requires``, else a pre-#783 ``depends_on`` (rows not read through load)."""
     if "requires" in row:
         return _int_list(row.get("requires"))
@@ -807,7 +821,7 @@ def requirement_status(
     requires: Iterable[int],
     flows: Iterable[dict[str, Any]],
     states: dict[int, str],
-) -> list[dict[str, Any]]:
+) -> list[RequirementStatus]:
     """Each requirement as ``{"issue", "met", "why"}``, in the given order. Pure.
 
     ``flows`` are flow rows (``issue``, ``status``); ``states`` maps issue numbers to ``"open"`` or
@@ -820,7 +834,7 @@ def requirement_status(
         issue, st = f.get("issue"), f.get("status")
         if isinstance(issue, int) and isinstance(st, str) and status.get(issue) != "done":
             status[issue] = st
-    out: list[dict[str, Any]] = []
+    out: list[RequirementStatus] = []
     for n in requires:
         if status.get(n) == "done":
             met, why = True, "merged"
@@ -832,7 +846,7 @@ def requirement_status(
             met, why = False, "open"
         else:
             met, why = False, "unknown"
-        out.append({"issue": n, "met": met, "why": why})
+        out.append({"issue": n, "met": met, "why": why})  # type: ignore[typeddict-item]
     return out
 
 
@@ -845,7 +859,7 @@ def required_by(rows: Iterable[Ticket]) -> dict[int, list[int]]:
     for row in rows:
         if row.get("state") == "removed":
             continue
-        for n in _requires_of(row):
+        for n in requires_of(row):
             if n != row.get("issue"):
                 out.setdefault(n, set()).add(row["issue"])
     return {n: sorted(v) for n, v in sorted(out.items())}

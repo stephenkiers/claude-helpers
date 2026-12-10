@@ -374,9 +374,9 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
                 if said:
                     lines.append("#%d %s %s" % (issue, cid, said))
                     record.journal(flow, "Question %s %s." % (cid, said))
-            if done["complete"] and done["answered"] and _parked_on_questions(flow):
-                launch(["drive", repo, str(issue), "answered"], flow.path / "driver.log")
-                lines.append("#%d every question is answered; sent on" % issue)
+            # D15: answered heal sends drivers within max_running; sweep only answers cards
+            if done["complete"] and done["answered"]:
+                lines.append("#%d every question is answered" % issue)
         except Exception as exc:  # one ticket's trouble is logged and the rest are still swept
             lines.append("#%d sweep failed: %s: %s" % (issue, type(exc).__name__, exc))
             try:

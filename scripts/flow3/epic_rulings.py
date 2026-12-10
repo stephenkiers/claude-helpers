@@ -102,7 +102,7 @@ def groups(repo: str) -> Dict[int, int]:
     finished = {int(r["issue"]) for r in rows if r.get("state") in ("done", "removed")}
     owner: Dict[int, int] = {}
     for epic in _live_epic_rows(repo):
-        for n in tickets._requires_of(epic):
+        for n in tickets.requires_of(epic):
             if isinstance(n, int) and not isinstance(n, bool) and n not in finished:
                 owner.setdefault(n, int(epic["issue"]))
     return owner
@@ -125,7 +125,7 @@ def group_of(repo: str, issue: int) -> Optional[Dict[str, Any]]:
 
 def epic_dir_path(repo: str, group_id: str) -> Path:
     """Where a group's epic files live, never created."""
-    return tickets._repo_dir(repo) / "epics" / group_id
+    return tickets.repo_dir(repo) / "epics" / group_id
 
 
 def epic_dir(repo: str, group_id: str) -> Path:
@@ -304,11 +304,22 @@ def reusers(doc: Dict[str, Any], ruling_id: str) -> List[Dict[str, Any]]:
     """
     The answers in the group's tickets that were taken from ruling `ruling_id` (source `epic`), each as
     {issue, question_id, options}. A ticket whose flow cannot be read is skipped: this only informs.
+    D35: Scan every ticket the epic requires, including finished ones.
     """
     out: List[Dict[str, Any]] = []
-    for t in doc.get("tickets") or []:
-        issue = int(t["issue"])
-        flow = FlowDir.find(str(doc["repo"]), issue)
+    repo = str(doc["repo"])
+    # Get all issues the epic requires, not just the open ones
+    rows = tickets.load(repo)
+    epic_number = int(doc.get("epic") or 0)
+    epic_row = next((r for r in rows if r.get("issue") == epic_number), None)
+    if epic_row is None:
+        # Fallback to doc["tickets"] if epic row not found
+        issues = [int(t["issue"]) for t in doc.get("tickets") or []]
+    else:
+        issues = tickets.requires_of(epic_row)
+
+    for issue in issues:
+        flow = FlowDir.find(repo, issue)
         if flow is None:
             continue
         try:
