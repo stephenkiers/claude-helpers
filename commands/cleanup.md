@@ -769,6 +769,7 @@ case "$ISSUE_NUM" in ''|*[!0-9]*) ISSUE_NUM='' ;; esac
 # Prints one command that closes the flow3 record later. ${1} is the verified PR number; when it is empty the
 # command omits --pr, and merged-elsewhere then uses the PR the flow recorded (or exits 3 if it has none).
 # It runs from anywhere: from the helpers directory when it is known, else via /flow3.
+# Keep in sync with the copy in step 2.5b (the two copies are duplicates; edit both together).
 flow3_close_cmd() {
   L_PR_OPT=""
   if [ -n "${1-}" ]; then L_PR_OPT=" --pr ${1}"; fi
@@ -1262,6 +1263,7 @@ PR_SIGNAL_PR="<the number after 'Verified merged PR:' from step 2.5, or empty wh
 case "$PR_SIGNAL_PR" in ''|*[!0-9]*) PR_SIGNAL_PR='' ;; esac
 
 # flow3_close_cmd prints one command that closes the flow later (same as in step 2.5). --pr is omitted when empty.
+# Keep in sync with the copy in step 2.5 (the two copies are duplicates; edit both together).
 flow3_close_cmd() {
   L_PR_OPT=""
   if [ -n "${1-}" ]; then L_PR_OPT=" --pr ${1}"; fi
@@ -1312,7 +1314,10 @@ fi
 
 source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo 'flow3 step skipped: helpers not found'; exit 0; }
 
-FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere "$ISSUE_NUM" --repo-root "$MAIN_WORKTREE" --branch "$CURRENT_BRANCH" ${PR_SIGNAL_PR:+--pr "$PR_SIGNAL_PR"} --quiet 2>&1); FLOW3_CODE=$?
+# Optional args go in "$@" (not an unquoted ${VAR:+...}): zsh does not word-split that, so --pr would arrive as one argument.
+set --
+if [ -n "$PR_SIGNAL_PR" ]; then set -- --pr "$PR_SIGNAL_PR"; fi
+FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere "$ISSUE_NUM" --repo-root "$MAIN_WORKTREE" --branch "$CURRENT_BRANCH" "$@" --quiet 2>&1); FLOW3_CODE=$?
 if [ "$FLOW3_CODE" -ne 0 ] && [ "$FLOW3_CODE" -ne 3 ]; then
   echo "flow3 step failed (exit $FLOW3_CODE); the flow was left as it was:"
   printf '%s\n' "$FLOW3_OUT"
