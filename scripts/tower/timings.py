@@ -119,11 +119,21 @@ def read_recent(repo: str, limit: int = RECENT) -> dict[str, list[dict[str, Any]
 
     Returns {} when there is no log, or when it cannot be read (a warning is logged). Never raises OSError.
     """
+    groups, err = read_recent_checked(repo, limit)
+    if err is not None:
+        log.warning("tower: could not read timings for %s: %s", repo, err)
+    return groups
+
+
+def read_recent_checked(repo: str, limit: int = RECENT) -> tuple[dict[str, list[dict[str, Any]]], Optional[str]]:
+    """Like read_recent, but reports a read failure instead of logging it.
+
+    Returns (groups, None) on success, and ({}, str(exc)) when the log cannot be read. Never raises OSError.
+    """
     try:
         rows, _bad = store.read_jsonl(log_path(repo))
     except OSError as exc:
-        log.warning("tower: could not read timings for %s: %s", repo, exc)
-        return {}
+        return {}, str(exc)
     groups: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -141,7 +151,7 @@ def read_recent(repo: str, limit: int = RECENT) -> dict[str, list[dict[str, Any]
             read_ms = row.get("read_ms")
             if _is_number(read_ms) and read_ms >= 0:
                 groups.setdefault(GROUP_READ, []).append({"ms": read_ms, "time": row.get("time")})
-    return {name: items[-limit:] for name, items in groups.items()}
+    return {name: items[-limit:] for name, items in groups.items()}, None
 
 
 def summarise(rows: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
