@@ -289,6 +289,16 @@ def _number(value: Any, where: str) -> float:
     return float(value)
 
 
+def _bool(d: Dict[str, Any], key: str, where: str, default: bool) -> bool:
+    """A boolean key of a mapping: `default` when absent, else the value, which must be true or false."""
+    if key not in d:
+        return default
+    value = d[key]
+    if not isinstance(value, bool):
+        raise ConfigError("%s: expected true or false" % where)
+    return value
+
+
 def check_epic_answers(value: Any) -> str:
     """The one validation of `questions.epic_answers` (apply, suggest or off); used by parse and by init."""
     if value not in _EPIC_ANSWERS:
@@ -361,19 +371,13 @@ def parse(text: str) -> RepoConfig:
     if trust not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
     epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
-    confirm_plan: Any = qst.get("confirm_plan", True)
-    if not isinstance(confirm_plan, bool):
-        raise ConfigError("questions.confirm_plan: expected true or false")
-    panel_stances: Any = qst.get("panel_stances", False)
-    if not isinstance(panel_stances, bool):
-        raise ConfigError("questions.panel_stances: expected true or false")
+    confirm_plan = _bool(qst, "confirm_plan", "questions.confirm_plan", True)
+    panel_stances = _bool(qst, "panel_stances", "questions.panel_stances", False)
     consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
 
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
-    comments_trust: Any = cmt.get("trust_org_members", False)
-    if not isinstance(comments_trust, bool):
-        raise ConfigError("comments.trust_org_members: expected true or false")
+    comments_trust = _bool(cmt, "trust_org_members", "comments.trust_org_members", False)
 
     mrg = _mapping(raw.get("merge"), "merge")
     _no_unknown(mrg, _MERGE_KEYS, "merge.")
@@ -654,6 +658,12 @@ def render(values: Dict[str, Any]) -> str:
     if trust_value not in _TRUST:
         raise ConfigError("questions.trust: must be low or normal, got %r" % trust_value)
     epic_value = check_epic_answers((values.get("questions") or {}).get("epic_answers") or "suggest")
+    qvals = values.get("questions") or {}
+    cvals = values.get("comments") or {}
+    confirm_plan_value = _bool(qvals, "confirm_plan", "questions.confirm_plan", True)
+    stances_value = _bool(qvals, "panel_stances", "questions.panel_stances", False)
+    consensus_value = check_consensus(qvals.get("consensus", "show"), stances_value)
+    comments_trust_value = _bool(cvals, "trust_org_members", "comments.trust_org_members", False)
     full = chk.get("full")
     fast = chk.get("fast") or full
     lines = [
@@ -731,15 +741,16 @@ def render(values: Dict[str, Any]) -> str:
               "  # suggest (show the earlier answer on the card; the default), apply (answer it, listed on the board and at the merge gate), off.",
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
-              "  confirm_plan: %s" % ("true" if (values.get("questions") or {}).get("confirm_plan", True) is True else "false"),
+              "  confirm_plan: %s" % ("true" if confirm_plan_value else "false"),
               "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch. Also feeds the plan rebuttal round (which runs either way) and turns on the review rebuttal round (one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's split questions, per review round).",
-              "  panel_stances: %s" % ("true" if (values.get("questions") or {}).get("panel_stances", False) is True else "false"),
+              "  panel_stances: %s" % ("true" if stances_value else "false"),
               "  # consensus: show (default) | apply: see USING. Trust-widening keys (questions.trust, epic_answers,",
               "  # confirm_plan, consensus, comments.trust_org_members, and budget above the defaults) work only from the",
-              "  # outside file; in this repo file they are capped and a doctor or run warns.",
-              "  consensus: show",
+              "  # outside file (<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped,",
+              "  # and doctor or run warns.",
+              "  consensus: %s" % consensus_value,
               "comments:",
-              "  trust_org_members: %s" % ("true" if values.get("comments", {}).get("trust_org_members") else "false"),
+              "  trust_org_members: %s" % ("true" if comments_trust_value else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",
               ]
     models = values.get("models") or {}
