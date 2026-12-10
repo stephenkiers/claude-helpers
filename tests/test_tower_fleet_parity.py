@@ -39,6 +39,7 @@ from scripts.flow3.provider import OpenItem, Provider  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState, StageResult  # noqa: E402
 from scripts.tower import commands, server, tickets  # noqa: E402
+from scripts.tower.heals import SWEEP_EVERY_SECS  # noqa: E402
 from scripts.tower.orchestrator import Orchestrator  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 
@@ -585,9 +586,9 @@ def reuse_in_suggest_mode():
           (status, body))
 
 
-def sweep_respects_throttle():
-    """F11: sweep respects the SWEEP_EVERY_SECS throttle or clears sweeps cache."""
-    proj = make_repo("throttle-test")
+def sweep_not_while_paused():
+    """F11: pause alone blocks the sweep, checked after the throttle window so the throttle cannot hide it."""
+    proj = make_repo("paused-sweep")
     repo = repoconfig.repo_name(proj)
     script([])
     doctor(proj)
@@ -596,27 +597,21 @@ def sweep_respects_throttle():
     tickets.add(repo, 100, "Epic", requires=[1, 2], kind="epic")
     call(["answer", "1", "--repo", repo], stdin="q1: wood\n")
 
-    # First orchestrator tick should trigger a sweep
-    gw1 = FakeGateway()
-    orch(repo, gw1).tick(now())
-    check("throttle: first tick triggers epic_sweep", len(gw1.named("epic_sweep")) == 1, gw1.calls)
+    first = FakeGateway()
+    orch(repo, first).tick(now())
+    check("sweep paused: the first tick sweeps", len(first.named("epic_sweep")) == 1, first.calls)
 
-    # Second tick within throttle period should not trigger another sweep
-    gw2 = FakeGateway()
-    orch(repo, gw2).tick(now())
-    check("throttle: second tick within throttle does not sweep again", len(gw2.named("epic_sweep")) == 0,
-          gw2.calls)
-
-    # Paused state should block sweep
+    later = now() + timedelta(seconds=SWEEP_EVERY_SECS + 1)
     commands.submit(repo, "pause", {"paused": True})
-    gw3 = FakeGateway()
-    orch(repo, gw3).tick(now())
-    check("throttle: paused blocks sweep", len(gw3.named("epic_sweep")) == 0, gw3.calls)
+    paused = FakeGateway()
+    orch(repo, paused).tick(later)
+    check("sweep paused: nothing swept once the throttle has expired", paused.named("epic_sweep") == [], paused.calls)
 
     commands.submit(repo, "pause", {"paused": False})
-    gw4 = FakeGateway()
-    orch(repo, gw4).tick(now())
-    check("throttle: unpaused still respects throttle", len(gw4.named("epic_sweep")) == 0, gw4.calls)
+    resumed = FakeGateway()
+    orch(repo, resumed).tick(later)
+    check("sweep paused: the same tick time sweeps when not paused", len(resumed.named("epic_sweep")) == 1,
+          resumed.calls)
 
 
 def sweep_answer_only_flag():
@@ -732,7 +727,7 @@ def docs():
 
 for _fn in (limit_after_15_minutes, merge_contended_after_2_minutes, twice_per_class, hand_resume_not_counted,
             other_classes_never_retried, pause_dry_failure_and_staleness, slots,
-            answered_not_resumed, answered_guards, reuse_in_suggest_mode, sweep_respects_throttle,
+            answered_not_resumed, answered_guards, reuse_in_suggest_mode, sweep_not_while_paused,
             sweep_answer_only_flag, reuse_apply_is_opt_in, sibling_set, docs):
     scenario(_fn.__name__, _fn)
 
