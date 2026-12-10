@@ -136,6 +136,7 @@ not a git tree id) and `released` (tuple of paths released for the attempt that 
 gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
 files load with these defaults. `Event.expect_head` (string, empty when none) is the commit approved by a `merge_decision`
 merge; `run_flow` writes it to the flow's `merge_expect` data under `.run.lock`, after checking the flow is at the merge gate.
+With no `expect_head`, `run_flow` writes `record.merge_reference` (the head the gate showed) instead.
 
 `resume_refusal` refuses, on a stopped flow, `--release` unless the stop is `other_file` at `implement` and the
 requested paths pass `work.release_refusal`. Without release, an `other_file` stop whose `head` and `tree` equal the

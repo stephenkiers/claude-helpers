@@ -303,10 +303,15 @@ def _merged_hand_commit_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], An
         log = gitops.git(["log", "--oneline", "%s..HEAD" % reference], Path(wt)).strip()
     except (GitError, OSError):
         log = "(could not list them)"
+    # The remedy must clear the refusal (#915): copying the commits to a new branch alone leaves HEAD where it was,
+    # so the flow's branch is also put back on the judged commit. Or the flow is closed with the worktree left as is.
     return ("resume refused: PR #%s is already merged, but the worktree %s has commits the merge gate never "
             "judged, and a resume would remove the worktree and delete its branch with them:\n%s\n"
-            "Move those commits to a new branch (git branch <name> HEAD), then resume or start again."
-            % (flow.get("pr") or (flow.data("ship") or {}).get("pr") or "?", wt, log or "  (none listed)"))
+            "To keep them and finish the flow, save them on a new branch, put the flow's branch back on the commit "
+            "the merge gate judged, then resume:\n  git -C %s branch <new-branch> HEAD\n  git -C %s reset --hard %s\n"
+            "Or close the flow and leave the worktree as it is: merged-elsewhere %s."
+            % (flow.get("pr") or (flow.data("ship") or {}).get("pr") or "?", wt, log or "  (none listed)",
+               wt, wt, reference, flow.get("issue")))
 
 
 def _stop_refusal(flow: FlowDir, event: Event,
@@ -395,15 +400,35 @@ def _merge_run_start(flow: FlowDir) -> Tuple[str, str]:
     stage does not compare HEAD with the reference. Never raises: an empty pair records nothing at the end of the
     run."""
     try:
+        _settle_killed_merge_run(flow)
         reference = record.merge_reference(flow)
         start = _head_or_empty(flow)
-        # merge_run.reference was never read; merge_run is overwritten at stage end (see _note_merge_head).
-        flow.set_data("merge_run", {})
+        # Kept until the run's end, so a run killed before then can still be settled (see _settle_killed_merge_run).
+        flow.set_data("merge_run", {"start": start, "reference": reference})
         return start, reference
     except Exception as exc:
         print("flow3: could not note the merge start (the merge head will not be recorded): %s" % exc,
               file=sys.stderr)
         return "", ""
+
+
+def _settle_killed_merge_run(flow: FlowDir) -> None:
+    """A merge-stage run killed before its end (laptop sleep, a closed terminal) never reached _note_merge_head, so
+    the commit it judged and pushed was not recorded, and its own base sync would look like a hand commit (#915).
+    Its saved start, reference and `judged` are settled now, by the same rule as at a run's end, before a resume
+    compares HEAD with the merge reference. The reference must still be the current one: a later ship supersedes
+    it. Never raises."""
+    try:
+        left = flow.data("merge_run") or {}
+        if not left.get("judged"):
+            return
+        reference = str(left.get("reference") or "")
+        if reference and reference == record.merge_reference(flow):
+            _note_merge_head(flow, str(left.get("start") or ""), reference)
+        else:
+            flow.set_data("merge_run", {})
+    except Exception as exc:
+        print("flow3: could not settle an interrupted merge run: %s" % exc, file=sys.stderr)
 
 
 def _note_merge_head(flow: FlowDir, start: str, reference: str) -> None:
@@ -515,10 +540,14 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         status = flow.flow_state().status
         if status != "merge_gate":
             raise ValueError("%s is %s, not at the merge gate" % (flow.name, status))
-        flow.set_data("merge_expect", {"head": event.expect_head} if event.expect_head else {})
+        # With no head from the caller, the approved head is the one the gate showed (#915): a hand commit made at the
+        # gate, or while the merge stage runs, is then shipped again and asked about instead of merged unseen.
+        expect = event.expect_head or record.merge_reference(flow)
+        flow.set_data("merge_expect", {"head": expect} if expect else {})
     if event.kind == "resume":
         # Decided under the run lock and before anything is cleared. A refusal records its message on the stop
         # (see _refuse) and nothing else: no stage runs and no release or stop state is cleared.
+        _settle_killed_merge_run(flow)  # before HEAD is compared with the merge reference (#915)
         refusal, notice = resume_refusal(flow, event, build_ctx)
         if refusal is not None:
             _refuse(flow, refusal)

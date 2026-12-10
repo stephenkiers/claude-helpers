@@ -354,7 +354,8 @@ merge <issue> --stop [NOTES]      stop the flow
 ```
 
 `merge --merge --expect-head SHA` merges only if the branch is still at that commit (Tower passes the head you
-approved). If it moved, nothing is merged: the flow ships the new head and returns to the merge gate.
+approved). Without `--expect-head`, the commit is the one the merge gate showed. If the branch moved, nothing is
+merged: the flow ships the new head and returns to the merge gate.
 
 ## Merging alongside the merge queue
 
