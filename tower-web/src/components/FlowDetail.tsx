@@ -2,8 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { getFlow } from "../api";
 import { formatAgo, formatDuration, formatExact } from "../time";
-import type { FlowDetail as Detail, FlowCall, FlowCheck } from "../types";
+import type {
+  FlowDetail as Detail,
+  FlowCall,
+  FlowCheck,
+  TicketLink,
+} from "../types";
 import { flowTestsLine, useCheckQueue } from "./CheckLineup";
+import { isReused, MakeRuleButton, ReusedAnswers } from "./EpicRules";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
 
 function Ago({ iso }: { iso: string | null | undefined }) {
@@ -74,6 +80,63 @@ function issueUrl(pr: string | null, issue: number): string | null {
     ? /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pull\//.exec(pr)
     : null;
   return m ? `${m[1]}/issues/${issue}` : null;
+}
+
+/** The linked ticket's flow page, else its GitHub issue when the repo key is <owner>.<name> or issue_url_base is known. */
+function linkHref(
+  repo: string,
+  link: TicketLink,
+  issueUrlBase: string | null = null,
+): string | null {
+  if (link.has_flow)
+    return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(link.flow ?? String(link.issue))}`;
+  if (issueUrlBase) return `${issueUrlBase}/issues/${link.issue}`;
+  const m = /^([^.]+)\.(.+)$/.exec(repo);
+  return m ? `https://github.com/${m[1]}/${m[2]}/issues/${link.issue}` : null;
+}
+
+function LinkList({
+  repo,
+  kind,
+  title,
+  links,
+  issueUrlBase,
+}: {
+  repo: string;
+  kind: "requires" | "required-by" | "related";
+  title: string;
+  links: (TicketLink & { met?: boolean })[];
+  issueUrlBase?: string | null;
+}) {
+  if (links.length === 0) return null;
+  return (
+    <Section title={title} testid={`links-${kind}`}>
+      <ul>
+        {links.map((l) => {
+          const href = linkHref(repo, l, issueUrlBase ?? null);
+          return (
+            <li
+              key={l.issue}
+              data-testid={`link-${kind}-${l.issue}`}
+              className={l.met ? "line-through" : undefined}
+            >
+              {href ? (
+                <a className="text-blue-700 underline" href={href}>
+                  #{l.issue}
+                </a>
+              ) : (
+                <span>#{l.issue}</span>
+              )}{" "}
+              {l.title}
+              {l.stage ? (
+                <span className="text-slate-500"> ({l.stage})</span>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
+  );
 }
 
 function Checks({
@@ -187,6 +250,7 @@ export function FlowDetail({
   flow,
   actions,
   hideTitle = false,
+  issueUrlBase,
 }: {
   repo: string;
   flow: string;
@@ -194,6 +258,8 @@ export function FlowDetail({
   hideTitle?: boolean;
   /** Extra controls under the header (the drawer's priority select). */
   actions?: ReactNode;
+  /** Base URL for GitHub issue links, e.g., https://github.com/owner/repo */
+  issueUrlBase?: string | null;
 }) {
   const q = useQuery({
     queryKey: ["flow", repo, flow],
@@ -258,6 +324,28 @@ export function FlowDetail({
         {actions}
       </header>
 
+      <LinkList
+        repo={d.repo || repo}
+        kind="requires"
+        title="Requires"
+        links={d.requires ?? []}
+        issueUrlBase={issueUrlBase}
+      />
+      <LinkList
+        repo={d.repo || repo}
+        kind="required-by"
+        title="Required by"
+        links={d.required_by_links ?? []}
+        issueUrlBase={issueUrlBase}
+      />
+      <LinkList
+        repo={d.repo || repo}
+        kind="related"
+        title="Related"
+        links={d.related_links ?? []}
+        issueUrlBase={issueUrlBase}
+      />
+
       {stop || (d.stops ?? []).length > 0 ? (
         <Section title="Stops" testid="section-stops">
           {(d.stops ?? []).map((s, i) => (
@@ -287,6 +375,8 @@ export function FlowDetail({
               dirty={stop.dirty}
               dirtyProtected={stop.dirty_protected}
               gitInProgress={stop.git_in_progress}
+              cls={stop.cls}
+              branch={d.branch}
             />
           ) : null}
           {stop?.resume_command ? (
@@ -361,10 +451,26 @@ export function FlowDetail({
           </p>
         ))}
         {(d.answered_questions ?? []).map((c, i) => (
-          <p key={`${c.id}-${i}`} data-testid="answered-question">
+          <p
+            key={`${repo}/${flow}/${c.id}-${i}`}
+            data-testid="answered-question"
+          >
             {c.question || c.id}: <em>{c.answer}</em> <Ago iso={c.ts} />
+            {typeof d.epic_group === "number" && !isReused(c) ? (
+              <MakeRuleButton
+                repo={d.repo || repo}
+                issue={d.issue}
+                epic={d.epic_group}
+                answered={c}
+              />
+            ) : null}
           </p>
         ))}
+        <ReusedAnswers
+          repo={d.repo || repo}
+          issue={d.issue}
+          answered={d.answered_questions ?? []}
+        />
         {(d.open_questions ?? []).length +
           (d.answered_questions ?? []).length ===
         0 ? (

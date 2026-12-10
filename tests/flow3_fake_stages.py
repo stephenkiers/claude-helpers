@@ -1,5 +1,5 @@
 """
-Fake stage functions for the CLI, inbox and fleet tests. Not a test file: select it with
+Fake stage functions for the CLI and inbox tests. Not a test file: select it with
 FLOW3_STAGES=tests.flow3_fake_stages (the registry's test seam).
 
 What each stage does comes from a JSON file named by FLOW3_FAKE_PLAN:

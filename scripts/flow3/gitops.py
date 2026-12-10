@@ -234,7 +234,10 @@ def in_progress(cwd: Path, branch: str = "") -> str:
     rc, out, _err = _git_rc(["symbolic-ref", "-q", "--short", "HEAD"], cwd)
     current = out.strip() if rc == 0 else ""
     if not current:
-        return "HEAD is detached"
+        # Only treat exit code 1 (HEAD is not a symbolic ref) as detached; other failures may indicate other problems.
+        if rc == 1:
+            return "HEAD is detached"
+        return ""
     if branch and current != branch:
         return "HEAD is on %s, not on %s" % (current, branch)
     return ""

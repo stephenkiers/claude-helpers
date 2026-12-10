@@ -10,9 +10,7 @@ Read-only notes: `flow_entry`, `build_row` and `item_for` only read a flow; they
 
 Who calls what: `collect` uses `flow_entry` (which runs `build_row` then `item_for`). Tower
 (`scripts/tower/reader.py`) uses `build_row` and `item_for` separately, and `unreadable_row` for a bad
-flow. Fleet status and the epic board use the row source (`flow_row`/`build_row`) and `unreadable_row`;
-the epic board still builds its own question, gate and stop items from `questions.open_batch`,
-`_open_cards` and `record.read_stop`, so a change to `item_for` does not reach it. Their inputs
+flow. Their inputs
 differ on purpose: `alive` is supplied by the caller (`collect` and `flow_row` probe every flow with
 `is_running`; Tower probes only running flows, F25), and Tower reads events tolerantly (`reader._events`
 skips a bad line) while `collect` uses the strict `FlowDir.events`. Tower keeps its own directory walk,

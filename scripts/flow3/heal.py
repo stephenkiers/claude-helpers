@@ -339,7 +339,25 @@ def _stop(ctx: Ctx, failure_cls: str, reason: str, evidence: Optional[str], trie
 # Budget
 # ---------------------------------------------------------------------------------------------
 
+def admit_stage(flow: Any, stage: str, hard_usd: float) -> None:
+    """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end
+    however much it spends, including across a park or a resume; the ceiling stops the next one."""
+    held = flow.data("budget_admitted") or {}
+    if held.get("stage") != stage:
+        if flow.total_cost() < hard_usd:
+            flow.set_data("budget_admitted", {"stage": stage})
+        else:
+            flow.set_data("budget_admitted", {})
+
+
+def end_stage(flow: Any) -> None:
+    """The stage finished: the next one, even the same stage again, must be under the ceiling to start."""
+    flow.set_data("budget_admitted", {})
+
+
 def _budget_hard(ctx: Ctx) -> None:
+    if ctx.flow.data("budget_admitted"):
+        return
     total = ctx.flow.total_cost()
     if total >= ctx.cfg.hard_usd:
         raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD"
@@ -827,31 +845,36 @@ def _save_discarded(ctx: Ctx, files: List[str]) -> str:
     """
     dest = ctx.flow.path / "driver-changes" / ("%d" % time.time_ns())
     dest.mkdir(parents=True, exist_ok=False)
-    # Tracked means in the index or in HEAD: a renamed or staged-only path is in one of them, and a deleted one in HEAD.
-    in_index = set(gitops.git(["ls-files", "--"] + files, ctx.worktree).splitlines())
-    in_head = set(gitops.git(["ls-tree", "-r", "--name-only", "HEAD", "--"] + files, ctx.worktree).splitlines())
-    tracked = [f for f in files if f in in_index or f in in_head]
-    if tracked:
-        # Prefixes and colour are fixed here, so a user's diff.noprefix or color.diff setting cannot make the patch
-        # unreadable by `git apply`.
-        proc = subprocess.run(["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color",
-                               "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--"] + tracked,
-                              cwd=str(ctx.worktree), stdin=subprocess.DEVNULL, capture_output=True)
-        if proc.returncode != 0:
-            raise gitops.GitError("git diff HEAD failed: %s" % proc.stderr.decode("utf-8", "replace").strip())
-        patch = dest / "tracked.patch"
-        patch.write_bytes(proc.stdout)
-        # Parses the saved patch without applying it: a copy that git cannot read is refused before any revert.
-        gitops.git(["apply", "--numstat", str(patch)], ctx.worktree)
-    for rel in files:
-        if rel in tracked:
-            continue
-        target = dest / "untracked" / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(str(ctx.worktree / rel), str(target), follow_symlinks=False)
-    for old in sorted(dest.parent.iterdir(), key=lambda p: (len(p.name), p.name))[:-_SAVED_COPIES]:
-        shutil.rmtree(str(old), ignore_errors=True)
-    return str(dest)
+    try:
+        # Tracked means in the index or in HEAD: a renamed or staged-only path is in one of them, and a deleted one in HEAD.
+        in_index = set(gitops.git(["ls-files", "-z", "--"] + files, ctx.worktree).split('\0'))
+        in_head = set(gitops.git(["ls-tree", "-r", "--name-only", "-z", "HEAD", "--"] + files, ctx.worktree).split('\0'))
+        tracked = [f for f in files if f in in_index or f in in_head]
+        if tracked:
+            # Prefixes and colour are fixed here, so a user's diff.noprefix or color.diff setting cannot make the patch
+            # unreadable by `git apply`.
+            proc = subprocess.run(["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color",
+                                   "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--"] + tracked,
+                                  cwd=str(ctx.worktree), stdin=subprocess.DEVNULL, capture_output=True)
+            if proc.returncode != 0:
+                raise gitops.GitError("git diff HEAD failed: %s" % proc.stderr.decode("utf-8", "replace").strip())
+            patch = dest / "tracked.patch"
+            patch.write_bytes(proc.stdout)
+            # Parses the saved patch without applying it: a copy that git cannot read is refused before any revert.
+            gitops.git(["apply", "--numstat", str(patch)], ctx.worktree)
+        for rel in files:
+            if rel in tracked:
+                continue
+            target = dest / "untracked" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(ctx.worktree / rel), str(target), follow_symlinks=False)
+        for old in sorted(dest.parent.iterdir(), key=lambda p: (len(p.name), p.name))[:-_SAVED_COPIES]:
+            shutil.rmtree(str(old), ignore_errors=True)
+        return str(dest)
+    except Exception:
+        # On failure, remove the partially-created directory so it doesn't count against retention
+        shutil.rmtree(str(dest), ignore_errors=True)
+        raise
 
 
 def _blob_at(wt: Path, rev: str, rel: str) -> str:
@@ -918,10 +941,10 @@ def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> Settled:
     """
     Called after a command the driver ran (the install, or a check), when the tree was clean before it. Whatever
     the command left changed is the driver's own, not the model's work, so it does not reach the fixer or the
-    stage as a dirty stop. An install keeps what it wrote: its tracked modifications that no protected path
-    covers are committed, so a rewritten lockfile is visible in history. Untracked files and protected paths stay
-    dirty for a person to judge. A check reverts what it wrote, after saving a copy: a check must not change the
-    tree. A revert keeps the copy under the flow directory. A revert happens only after its copy exists.
+    stage as a dirty stop. An install keeps what it wrote: only dependency manifests and lockfiles (tracked modifications that no protected path
+    covers) are committed, so a rewritten package.json or Cargo.lock is visible in history. Other changed files, untracked files,
+    and protected paths stay dirty for a person to judge. A check reverts what it wrote (including any hand edits made during the check),
+    after saving a copy: a check must not change the tree. A revert keeps the copy under the flow directory. A revert happens only after its copy exists.
 
     Precondition: nobody else writes to the worktree between the caller's clean sample and the end of this call.
     The caller samples it when the command starts, so a queue wait is not counted.
@@ -943,7 +966,8 @@ def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> Settled:
             from scripts.flow3.steps import work  # local: steps.work imports this module
             guarded = work.guarded_paths(ctx)
             tracked = set(gitops.git(["diff", "--name-only", "HEAD"], wt).splitlines())
-            keep_paths = [f for f in files if f in tracked and not gitops.match_any(f, guarded)]
+            # Only keep dependency manifests and lockfiles
+            keep_paths = [f for f in files if f in tracked and not gitops.match_any(f, guarded) and _is_manifest(f)]
             left = [f for f in files if f not in keep_paths]
             if keep_paths:
                 before = _manifest_state(ctx, keep_paths)
@@ -1383,11 +1407,11 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     return current
 
 
-def install(ctx: Ctx, tried: List[str]) -> CheckRun:
+def install(ctx: Ctx, tried: Optional[List[str]] = None) -> CheckRun:
     """
     The install command, run by the driver with its changes settled (see `_settle_driver_changes`). The worktree
     stage calls this for the routine setup install, so it is not a heal: no `heal` event is written and the flow's
-    recorded reds are kept. `tried` is accepted for the existing callers and is not used here.
+    recorded reds are kept. The `tried` parameter is accepted for existing callers but not used.
     """
     return _install(ctx)
 

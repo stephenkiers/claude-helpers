@@ -324,10 +324,13 @@ def _questions(flow_path: Path, flow_name: str, repo: str) -> Dict[str, List[Dic
             continue
         if isinstance(row, dict) and row.get("flow") == flow_name:
             answer = row.get("answer_text") or row.get("answer")
+            raw = row.get("options")
+            options: list[Any] = raw if isinstance(raw, list) else []
             answered.append({"id": str(row.get("id") or ""), "ts": row.get("ts"), "stage": row.get("stage"),
                              "question": str(row.get("question") or ""),
                              "answer": answer if isinstance(answer, str) else json.dumps(answer),
-                             "source": row.get("source")})
+                             "source": row.get("source"),
+                             "options": [str(o.get("id")) for o in options if isinstance(o, dict)]})
     return {"open_questions": open_cards, "answered_questions": answered[-100:]}
 
 

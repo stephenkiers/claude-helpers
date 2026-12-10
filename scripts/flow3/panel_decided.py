@@ -17,7 +17,7 @@ from scripts.flow3.state import FlowDir
 
 @dataclass(frozen=True)
 class PanelDecision:
-    """One standing panel answer, as the gate and the board list it."""
+    """One standing panel answer, as the gate lists it."""
     question_id: str
     decision: str
     option_id: str
