@@ -123,9 +123,15 @@ export function AddTicket({ repos }: { repos: string[] }) {
       </form>
       {pending ? (
         <div data-testid="add-plan" className="space-y-1 rounded border p-2">
-          <p>
-            Requirements found for #{pending.plan.issue} {pending.plan.title}:
-          </p>
+          {pending.plan.incomplete ? (
+            <p className="text-amber-800 font-semibold">
+              Plan is incomplete: requirements lookup may have failed. Confirm before queueing.
+            </p>
+          ) : (
+            <p>
+              Requirements found for #{pending.plan.issue} {pending.plan.title}:
+            </p>
+          )}
           <ul className="list-disc pl-5">
             {pending.plan.links
               .filter(
@@ -164,6 +170,14 @@ export function AddTicket({ repos }: { repos: string[] }) {
               className="rounded border px-2"
             >
               Add without them
+            </button>
+            <button
+              type="button"
+              disabled={working}
+              onClick={() => setPending(null)}
+              className="rounded border px-2"
+            >
+              Cancel
             </button>
           </div>
         </div>

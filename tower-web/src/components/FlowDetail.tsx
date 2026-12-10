@@ -82,10 +82,12 @@ function issueUrl(pr: string | null, issue: number): string | null {
   return m ? `${m[1]}/issues/${issue}` : null;
 }
 
-/** The linked ticket's flow page, else its GitHub issue when the repo key is <owner>.<name>. */
-function linkHref(repo: string, link: TicketLink): string | null {
+/** The linked ticket's flow page, else its GitHub issue when the repo key is <owner>.<name> or issue_url_base is known. */
+function linkHref(repo: string, link: TicketLink, issueUrlBase: string | null = null): string | null {
   if (link.has_flow)
     return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(link.flow ?? String(link.issue))}`;
+  if (issueUrlBase)
+    return `${issueUrlBase}/issues/${link.issue}`;
   const m = /^([^.]+)\.(.+)$/.exec(repo);
   return m ? `https://github.com/${m[1]}/${m[2]}/issues/${link.issue}` : null;
 }
@@ -95,18 +97,20 @@ function LinkList({
   kind,
   title,
   links,
+  issueUrlBase,
 }: {
   repo: string;
   kind: "requires" | "required-by" | "related";
   title: string;
   links: (TicketLink & { met?: boolean })[];
+  issueUrlBase?: string | null;
 }) {
   if (links.length === 0) return null;
   return (
     <Section title={title} testid={`links-${kind}`}>
       <ul>
         {links.map((l) => {
-          const href = linkHref(repo, l);
+          const href = linkHref(repo, l, issueUrlBase ?? null);
           return (
             <li
               key={l.issue}
@@ -243,6 +247,7 @@ export function FlowDetail({
   flow,
   actions,
   hideTitle = false,
+  issueUrlBase,
 }: {
   repo: string;
   flow: string;
@@ -250,6 +255,8 @@ export function FlowDetail({
   hideTitle?: boolean;
   /** Extra controls under the header (the drawer's priority select). */
   actions?: ReactNode;
+  /** Base URL for GitHub issue links, e.g., https://github.com/owner/repo */
+  issueUrlBase?: string | null;
 }) {
   const q = useQuery({
     queryKey: ["flow", repo, flow],
@@ -319,18 +326,21 @@ export function FlowDetail({
         kind="requires"
         title="Requires"
         links={d.requires ?? []}
+        issueUrlBase={issueUrlBase}
       />
       <LinkList
         repo={d.repo || repo}
         kind="required-by"
         title="Required by"
         links={d.required_by_links ?? []}
+        issueUrlBase={issueUrlBase}
       />
       <LinkList
         repo={d.repo || repo}
         kind="related"
         title="Related"
         links={d.related_links ?? []}
+        issueUrlBase={issueUrlBase}
       />
 
       {stop || (d.stops ?? []).length > 0 ? (
@@ -362,6 +372,8 @@ export function FlowDetail({
               dirty={stop.dirty}
               dirtyProtected={stop.dirty_protected}
               gitInProgress={stop.git_in_progress}
+              cls={stop.cls}
+              branch={d.branch}
             />
           ) : null}
           {stop?.resume_command ? (
@@ -436,7 +448,7 @@ export function FlowDetail({
           </p>
         ))}
         {(d.answered_questions ?? []).map((c, i) => (
-          <p key={`${c.id}-${i}`} data-testid="answered-question">
+          <p key={`${repo}/${flow}/${c.id}-${i}`} data-testid="answered-question">
             {c.question || c.id}: <em>{c.answer}</em> <Ago iso={c.ts} />
             {typeof d.epic_group === "number" && !isReused(c) ? (
               <MakeRuleButton

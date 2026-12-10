@@ -177,18 +177,16 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         </button>
       )}
       {byEpic
-        ? groupByEpic(shown, (d) => d.entry.epic).map((g) => (
-            <section
-              key={g.label}
-              data-testid="epic-group"
-              className="space-y-2"
+        ? groupByEpic(shown, (d) => d.entry.epic).flatMap((g, groupIdx) => [
+            <h2
+              key={`epic-heading-${groupIdx}`}
+              className="text-xs font-semibold uppercase text-slate-500 mt-2"
+              data-testid="epic-heading"
             >
-              <h2 className="text-xs font-semibold uppercase text-slate-500">
-                {g.label}
-              </h2>
-              {g.items.map(row)}
-            </section>
-          ))
+              {g.label}
+            </h2>,
+            ...g.items.map((item) => row(item)),
+          ])
         : shown.map(row)}
     </div>
   );

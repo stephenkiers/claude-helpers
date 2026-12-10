@@ -311,6 +311,9 @@ export interface RequirementLink extends TicketLink {
   label?: string | null;
 }
 
+/** Source of a requirement link. */
+export type RequireSource = "github-link" | "body";
+
 /** POST /api/add-plan: what adding an issue would bring along (scripts/tower/addplan.py `build`). */
 export interface AddPlan {
   issue: number;
@@ -330,6 +333,8 @@ export interface AddPlan {
   /** The ticket alone. */
   decline: CommandPayloads["add"][];
   warnings?: string[];
+  /** True when requirements may be missing (failed lookup); plan is marked incomplete. */
+  incomplete?: boolean;
 }
 
 export interface TicketRow {

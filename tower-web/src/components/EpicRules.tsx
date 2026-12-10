@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { FlowDetail } from "../types";
 import { PHASE_TEXT, useCommand } from "../useCommand";
+import { CopyFlowCommand } from "./CopyFlowCommand";
 
 type Answered = FlowDetail["answered_questions"][number];
 
@@ -19,7 +20,7 @@ export function overruleCommand(
   a: Answered,
 ): string {
   const options = (a.options ?? []).join("|") || "option";
-  return `${DRIVER} overrule ${issue} ${a.id} <${options}> --repo ${repo} --reason WHY`;
+  return `${DRIVER} overrule ${issue} ${a.id} '<${options}>' --repo ${repo} --reason 'WHY'`;
 }
 
 /** The text a rule made from an answered card states: the question and the answer chosen. */
@@ -35,23 +36,65 @@ export function MakeRuleButton(props: {
   epic: number;
   answered: Answered;
 }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(ruleText(props.answered));
   const cmd = useCommand(props.repo);
+
+  if (editing) {
+    return (
+      <span className="ml-1 inline-flex items-center gap-1">
+        <input
+          type="text"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          className="rounded border border-slate-300 px-1 text-xs"
+          disabled={cmd.busy}
+        />
+        <button
+          type="button"
+          className="rounded border border-slate-300 px-1 text-xs disabled:opacity-50"
+          disabled={cmd.busy || cmd.sent}
+          onClick={() => {
+            cmd.send({
+              kind: "make_rule",
+              payload: {
+                issue: props.issue,
+                epic: props.epic,
+                text: text,
+              },
+            });
+            setEditing(false);
+          }}
+        >
+          Save
+        </button>
+        <button
+          type="button"
+          className="rounded border border-slate-300 px-1 text-xs disabled:opacity-50"
+          disabled={cmd.busy}
+          onClick={() => {
+            setEditing(false);
+            setText(ruleText(props.answered));
+          }}
+        >
+          Cancel
+        </button>
+        {cmd.error ? (
+          <span role="alert" className="text-xs text-red-700">
+            {cmd.error}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
+
   return (
     <span className="ml-1">
       <button
         type="button"
         className="rounded border border-slate-300 px-1 text-xs disabled:opacity-50"
         disabled={cmd.busy || cmd.sent}
-        onClick={() =>
-          cmd.send({
-            kind: "make_rule",
-            payload: {
-              issue: props.issue,
-              epic: props.epic,
-              text: ruleText(props.answered),
-            },
-          })
-        }
+        onClick={() => setEditing(true)}
       >
         Make this a rule for epic #{props.epic}
       </button>
@@ -69,19 +112,28 @@ export function MakeRuleButton(props: {
   );
 }
 
-function CopyText(props: { text: string }) {
-  const [done, setDone] = useState(false);
+function CopyCommand(props: { text: string; label: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   return (
     <button
       type="button"
       className="rounded border border-slate-300 px-1 text-xs"
-      aria-label="Copy overrule command"
-      onClick={() => {
-        void navigator.clipboard?.writeText(props.text);
-        setDone(true);
+      aria-label={`Copy ${props.label}`}
+      onClick={async () => {
+        try {
+          if (!navigator.clipboard) throw new Error("no clipboard");
+          await navigator.clipboard.writeText(props.text);
+          setState("copied");
+        } catch {
+          setState("failed");
+        }
       }}
     >
-      {done ? "Copied" : "Copy"}
+      {state === "copied"
+        ? "Copied"
+        : state === "failed"
+          ? "Copy failed"
+          : "Copy"}
     </button>
   );
 }
@@ -107,7 +159,7 @@ export function ReusedAnswers(props: {
               {a.question || a.id}: <em>{a.answer}</em>
               <div className="flex items-center gap-1">
                 <code className="text-xs">{command}</code>
-                <CopyText text={command} />
+                <CopyCommand text={command} label="overrule command" />
               </div>
             </li>
           );

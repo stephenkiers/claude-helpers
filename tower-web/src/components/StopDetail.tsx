@@ -246,11 +246,16 @@ export function ReleaseResumeButton(props: {
 }
 
 /** An unfinished git operation: every resume is refused until it is finished or aborted, so no resume is offered. */
-function GitInProgressNote(props: { what: string }) {
+function GitInProgressNote(props: { what: string; branch?: string | null }) {
+  let fix = "Finish or abort it";
+  if (props.what === "HEAD is detached" || props.what?.startsWith("HEAD is on ")) {
+    fix = props.branch
+      ? `Check out ${props.branch}`
+      : "Check out the flow's branch";
+  }
   return (
     <p className="text-sm text-amber-800" data-testid="stop-git-in-progress">
-      Not offered: {props.what}. Finish or abort it in the worktree, then
-      resume.
+      {props.what}. {fix} in the worktree, then resume.
     </p>
   );
 }
@@ -345,6 +350,10 @@ export function StopActions(props: {
   dirtyProtected?: string[] | null;
   /** What is unfinished in the worktree, when anything is (see CommitResume). */
   gitInProgress?: string | null;
+  /** Stop class (e.g. "answered", "check", "limit"). */
+  cls?: string | null;
+  /** The flow's branch name, for git advice. */
+  branch?: string | null;
   disabled?: boolean;
 }) {
   const {
@@ -355,6 +364,8 @@ export function StopActions(props: {
     dirty,
     dirtyProtected,
     gitInProgress,
+    cls,
+    branch,
     disabled,
   } = props;
   // The server accepts a release only for the implement stage.
@@ -362,7 +373,7 @@ export function StopActions(props: {
     stage === "implement" &&
     blocked?.needs === "other_file" &&
     blocked.files.length > 0;
-  if (gitInProgress) return <GitInProgressNote what={gitInProgress} />;
+  if (gitInProgress) return <GitInProgressNote what={gitInProgress} branch={branch} />;
   if (dirty && dirty.length > 0)
     return (
       <CommitResume
@@ -375,6 +386,34 @@ export function StopActions(props: {
         gitInProgress={gitInProgress}
         disabled={disabled}
       />
+    );
+  if (cls === "answered")
+    return (
+      <div className="space-y-1">
+        <p className="text-sm text-amber-800">
+          Ticket was parked waiting for answers.
+        </p>
+        <div className="flex items-center gap-2">
+          <code className="text-xs">{`python3 -m scripts.flow3 drive ${repo} ${issue} answered`}</code>
+          <button
+            type="button"
+            className="rounded border border-slate-300 px-2 py-1 text-xs"
+            aria-label="Copy drive command"
+            onClick={async () => {
+              try {
+                if (!navigator.clipboard) throw new Error("no clipboard");
+                await navigator.clipboard.writeText(
+                  `python3 -m scripts.flow3 drive ${repo} ${issue} answered`
+                );
+              } catch {
+                // ignore clipboard errors
+              }
+            }}
+          >
+            Copy
+          </button>
+        </div>
+      </div>
     );
   if (!blocked)
     return <ResumeButton repo={repo} issue={issue} disabled={disabled} />;

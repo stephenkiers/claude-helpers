@@ -392,7 +392,7 @@ export function Board() {
               >
                 Open as a page
               </a>
-              <FlowDetail repo={open.repo} flow={open.flow} hideTitle />
+              <FlowDetail key={`${open.repo}/${open.flow}`} repo={open.repo} flow={open.flow} hideTitle issueUrlBase={snap.repo_meta?.[open.repo]?.issue_url_base ?? null} />
               <details>
                 <summary className="cursor-pointer text-xs font-semibold uppercase text-slate-500">
                   State changes

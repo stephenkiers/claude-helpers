@@ -151,13 +151,14 @@ function BlockedBadge({
         type="button"
         data-testid={`blocked-${id}`}
         aria-label="Blocked: show requirements"
+        aria-expanded={shown}
         onMouseEnter={() => setShown(true)}
         onMouseLeave={() => setShown(false)}
         onFocus={() => setShown(true)}
         onBlur={() => setShown(false)}
         className="rounded bg-red-600 px-1.5 text-xs font-bold text-white"
       >
-        B
+        blocked
       </button>
       {shown ? (
         <ul
@@ -191,7 +192,7 @@ function CloseEpic({ repo, issue }: { repo: string; issue: number }) {
         onClick={() => cmd.send({ kind: "close_epic", payload: { issue } })}
         className="rounded border px-2 disabled:opacity-50"
       >
-        Close
+        Close issue #{issue}
       </button>
       <CommandState phase={cmd.phase} error={cmd.error} />
     </div>
