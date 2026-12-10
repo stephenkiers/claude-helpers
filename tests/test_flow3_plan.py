@@ -946,6 +946,7 @@ def ns_make():
     (issues / ("%d.md" % n)).write_text("# NS ticket\n\nBody.\n")
     flow = FlowDir.create(repoconfig.repo_name(clone), n, "NS ticket", clone)
     flow.set("worktree", str(clone))
+    flow.set("base", "main")
     flow.set_data("plan", {"plan": {"goal": "Add the thing."}})
     ctx = context.build(flow)
     ctx.provider = NsGitHub()

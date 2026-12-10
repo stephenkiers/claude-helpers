@@ -28,7 +28,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import config, context, heal, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3 import config, context, heal, mergegate, questions, repoconfig, runner  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3 import retry  # noqa: E402
@@ -76,6 +76,7 @@ class Box:
         (issues / ("%d.md" % n)).write_text("# Review ticket\n\nBody.\n")
         self.flow = FlowDir.create(repoconfig.repo_name(self.clone), n, "Review ticket", self.clone)
         self.flow.set("worktree", str(self.clone))
+        self.flow.set("base", "main")
         self.flow.set_data("worktree", {"base_sha": self.base})
         self.flow.set_data("plan", {"plan": {"goal": "Add the a module.", "non_goals": ["Rewrite b"]}})
         self.ctx = context.build(self.flow)
@@ -1025,5 +1026,51 @@ h.test_result("NS T10: a failing review scout is attempted twice",
               len(docs_calls) == 4 and row["attempts"] == 2, "calls %d, attempts %r" % (len(docs_calls), row.get("attempts")))
 h.test_result("NS T10: a lens still blind after two attempts is raised to the human",
               ns.raised_lenses(st) == [("docs", "call-failed")] and row.get("raised") is True, str(ns.raised_lenses(st)))
+h.test_result("NS T10: the raised lens is in the journal",
+              "North Star lens docs could not be read after 2 attempts" in (ctx.flow.path / "journal.md").read_text())
+gate = mergegate.screen(ctx)
+h.test_result("NS T10: the merge gate screen lists the lens Nick could not read, with its reason",
+              "North Star lenses Nick could not read\n- docs: blind after two attempts in review (call-failed)." in gate,
+              gate[-900:])
+
+ctx, clone = ns_box()
+script(ns_review_scouts())
+ns.ensure(ctx, stage="review", subject="Add the a module.")
+gate = mergegate.screen(ctx)
+h.test_result("NS gate: no section when every lens was read",
+              "North Star lenses Nick could not read" not in gate, gate[-900:])
+
+
+# A whole review round after a plan-stage scout run: what reaches Nick's review prompt
+def ns_after_plan(change_plan: bool) -> Tuple[str, List[str]]:
+    """(Nick's review prompt, the lens labels called in review)."""
+    b = Box()
+    b.commit("src/a.py", "x = 1\n")
+    script([ns_scout("adrs", [], ["docs/adr"]),
+            ns_scout("docs", [{"id": "README", "where": "README.md:1", "says": "hi", "touches": "README.md"}],
+                     ["README.md"])])
+    ns.ensure(b.ctx, stage="plan", subject="Add the a module.")
+    ns.stamp_plan(b.ctx)
+    if change_plan:
+        b.flow.set_data("plan", {"plan": {"goal": "Add the a module, changed by an addendum."}})
+    script(scouts({}) + [triage()])
+    review.run(b.ctx)
+    prompt = "".join(r["prompt"] for r in invocations("reviewer") if r["label"] == NICK)
+    return prompt, sorted(r["label"] for r in invocations("north_star_scout"))
+
+
+prompt, labels = ns_after_plan(False)
+h.test_result("NS review run: an unchanged plan and base reuse the plan results, quotes and paths only",
+              labels == [] and '"says": "hi"' in prompt and "README.md:1" in prompt
+              and '"touches": "README.md"' not in prompt and "Changed since the earlier scout run" not in prompt,
+              str(labels) + prompt[-900:])
+prompt, labels = ns_after_plan(True)
+changed = prompt.split("### Changed since the earlier scout run (plan-changed)", 1)
+tail = changed[1] if len(changed) == 2 else ""
+new_part, _, gone_part = tail.partition("- gone entries for docs:")
+h.test_result("NS T7: the rerun's review prompt names the reason and lists new and gone entries per lens",
+              labels == sorted(NICK_LENSES) and "- new entries for adrs:" in new_part and "NICK-SAYS-ADR" in new_part
+              and '"says": "hi"' in gone_part and "Check the plan and the diff against these changes." in gone_part,
+              str(labels) + prompt[-1500:])
 
 h.summarize_and_exit()

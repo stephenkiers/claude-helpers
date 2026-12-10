@@ -458,6 +458,7 @@ def ns_flow(issue, github):
     clone, _origin, repo = make_sandbox("nsflow%d" % issue, issues=(issue,))
     flow = FlowDir.create(repo, issue, "North Star", clone)
     flow.set("worktree", str(clone))
+    flow.set("base", "main")
     ctx = ns_context.build(flow)
     if github:
         ctx.provider = NsGitHub()
