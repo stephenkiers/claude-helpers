@@ -1114,4 +1114,99 @@ finally:
 h.test_result("Test 34b: the board shows the read-error note under DECIDED BY THE PANEL",
               "#1 note: the decision log could not be read" in rendered_err, rendered_err)
 
+# ---- an unreadable ticket is listed as unreadable on the board (not as its state.json state) ----
+from scripts.flow3 import epic_board as eb  # noqa: E402
+
+
+def _edit_json(path, fn):
+    doc_e = json.loads(path.read_text())
+    fn(doc_e)
+    path.write_text(json.dumps(doc_e))
+
+
+# A parked ticket whose events.jsonl is corrupt: state.json is fine, so classify still says parked.
+repo_e, fid_e, _doc_e = _parked_pair("board-unreadable-events")
+(FlowDir.find(repo_e, 1).path / "events.jsonl").write_text(
+    '{"ts": "2026-01-01T00:00:00+00:00", "kind": "start"}\n{"ts": "2026-01-0')
+text_e = epic.render(epic.board(fleet.load_fleet(fid_e)))
+line_e = next((ln for ln in text_e.splitlines() if ln.startswith("  #1 ")), "")
+h.test_result("a parked ticket with a corrupt events.jsonl renders as 'unreadable: <error>'",
+              "unreadable: " in line_e and line_e.partition("unreadable: ")[2].strip() != ""
+              and "parked" not in line_e, text_e)
+h.test_result("the board header counts that ticket as '1 unreadable'", "1 unreadable" in text_e, text_e)
+
+# An epic whose only ticket has a corrupt state.json: the header must not read 'Tickets: none'.
+proj_o1, repo_o1, fid_o1 = _fresh_epic("corrupt-only-ticket", "1")
+call(["run", "1", "--repo-root", str(proj_o1), "--title", "Wall 1"])
+(FlowDir.find(repo_o1, 1).path / "state.json").write_text("{ not json")
+text_o1 = epic.render(epic.board(fleet.load_fleet(fid_o1)))
+h.test_result("an epic whose only ticket has a corrupt state.json does not read 'Tickets: none'",
+              "Tickets: none" not in text_o1 and "1 unreadable" in text_o1, text_o1)
+
+# Question cards with the wrong shape: themes 5, and a card with no id. Each ticket is listed unreadable.
+repo_b, fid_b, _doc_b = _parked_pair("board-bad-cards")
+
+
+def _damage_cards(repo, issue, fn):
+    path = FlowDir.find(repo, issue).path / "questions.json"
+    batch_b = json.loads(path.read_text())
+    fn(batch_b["cards"])
+    path.write_text(json.dumps(batch_b))
+
+
+_damage_cards(repo_b, 1, lambda cards: cards[0].__setitem__("themes", 5))
+_damage_cards(repo_b, 2, lambda cards: cards[0].pop("id"))
+err_b = None
+data_b = None
+text_b = ""
+try:
+    data_b = epic.board(fleet.load_fleet(fid_b))
+    text_b = epic.render(data_b)
+except Exception as exc:
+    err_b = repr(exc)
+rows_b = {int(r["issue"]): r for r in (data_b or {}).get("tickets") or []}
+h.test_result("bad question cards (themes 5, no id) do not stop the board or its render", err_b is None, str(err_b))
+h.test_result("the tickets with themes 5 and with no card id are listed as unreadable",
+              rows_b.get(1, {}).get("status") == "unreadable" and rows_b.get(2, {}).get("status") == "unreadable",
+              str(rows_b))
+h.test_result("the healthy ticket beside them still renders its row",
+              any(ln.startswith("  #3 ") and "Wall 3" in ln for ln in text_b.splitlines()), text_b)
+
+# A ticket that fails partway (corrupt questions.json after its rulings were read) adds nothing to the board.
+repo_p, fid_p, _doc_p = _parked_pair("partial-ticket")
+(FlowDir.find(repo_p, 1).path / "questions.json").write_text(json.dumps({"status": "open", "cards": 1}))
+_real_reused_p = eb._reused_from
+eb._reused_from = lambda flow, issue: ([{"issue": issue, "question_id": "q1", "decision": "d", "answer": "a",
+                                         "ruling_id": "R1", "reason": "", "options": []}] if issue == 1
+                                       else _real_reused_p(flow, issue))
+try:
+    data_p = eb.board(fleet.load_fleet(fid_p))
+finally:
+    eb._reused_from = _real_reused_p
+row_p = next((r for r in data_p["tickets"] if int(r["issue"]) == 1), {})
+h.test_result("a ticket that fails partway leaves no reused or panel-decided rows, and shows as unreadable",
+              all(int(r.get("issue") or 0) != 1 for r in data_p["reused"] + data_p["panel_decided"])
+              and row_p.get("status") == "unreadable", str(data_p["reused"]) + str(row_p))
+
+# r1-27: a ruling on file and a ticket whose state.json has "flow": null. The healthy parked ticket still settles.
+repo_y, fid_y, _doc_y = _parked_pair("settle-flow-null")
+_edit_json(FlowDir.find(repo_y, 1).path / "state.json", lambda d: d.__setitem__("flow", None))
+doc_y = fleet.load_fleet(fid_y)
+data_y = None
+err_y = None
+try:
+    data_y = epic.board(doc_y)
+except Exception as exc:
+    err_y = repr(exc)
+h.test_result("a wrong-typed flow does not stop the board", err_y is None, str(err_y))
+h.test_result("the healthy parked ticket is still in settling when another ticket's flow block is wrong-typed",
+              2 in (data_y or {}).get("settling", []), str((data_y or {}).get("settling")))
+script([match("q2", "low")])
+sweep_err_y = None
+try:
+    epic.sweep(doc_y, context.build, record_launch)
+except Exception as exc:
+    sweep_err_y = repr(exc)
+h.test_result("sweep does not raise when a ticket's flow block is wrong-typed", sweep_err_y is None, str(sweep_err_y))
+
 h.summarize_and_exit()

@@ -221,14 +221,29 @@ def _answered_stuck_item(doc: Dict[str, Any], issue: int, title: str, row: Dict[
             "resume_command": "%s drive %s %d answered" % (DRIVER, str(doc["repo"]), issue), "log": ""}
 
 
-def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str], shown: Set[str],
-                  out: Dict[str, List[Any]]) -> Dict[str, Any]:
-    """One ticket's share of the board: its items go into `out`, and its ticket row is returned."""
+def _checked_cards(flow: FlowDir) -> List[Dict[str, Any]]:
+    """The flow's open question cards, each checked to be readable here. A bad card raises, so the ticket is
+    shown as unreadable instead of failing the whole board when the cards are grouped and rendered."""
+    cards = _open_cards(flow)
+    for card in cards:
+        themes = card.get("themes")
+        if themes is not None and not isinstance(themes, list):
+            raise ValueError("question %r has themes that are not a list" % (card.get("id"),))
+        questions.render_card(card)  # raises when a field the card needs is missing or malformed
+    return cards
+
+
+def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str], shown: Set[str]
+                  ) -> Tuple[Dict[str, Any], Dict[str, List[Any]]]:
+    """One ticket's share of the board: its ticket row, and its items in a local dict. The caller adds the items
+    to the board only when this returns, so a ticket that fails partway adds nothing before it is shown unreadable."""
+    out: Dict[str, List[Any]] = {"q_items": [], "gates": [], "stops": [], "reused": [], "panel_decided": [],
+                                 "resuming": []}
     repo, fid = str(doc["repo"]), str(doc["id"])
     issue = int(t["issue"])
     state = states[issue]
     flow = FlowDir.find(repo, issue)
-    row = inbox.build_row(flow, flow.events(), lambda f, _s: inbox.is_running(f)) if flow is not None else None
+    row = inbox.flow_row(flow) if flow is not None else None
     title = str(row["title"]) if row else ""
     note = ""
     if flow is None:
@@ -246,7 +261,7 @@ def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str]
         status = str(row["status"])
         if status == "waiting_human":
             batch = questions.open_batch(flow) or {}
-            cards = _open_cards(flow)
+            cards = _checked_cards(flow)
             out["q_items"].extend(_question_items(issue, title, cards, batch.get("created"), shown))
             batch_cards = [c for c in batch.get("cards") or [] if isinstance(c, dict)]
             if cards:
@@ -269,10 +284,15 @@ def _board_ticket(doc: Dict[str, Any], t: Dict[str, Any], states: Dict[int, str]
             out["stops"].append(stop_item)
             note = "stopped (%s)%s" % (stop_item["cls"],
                                        "; the fleet will retry it" if stop_item["healing"] else "")
-    return {"issue": issue, "state": state, "title": title, "after": [int(a) for a in t.get("after") or []],
-            "stage": row["stage"] if row else "", "status": row["status"] if row else "not started",
-            "cost_usd": row["cost_usd"] if row else 0.0,
-            "elapsed_secs": row["elapsed_secs"] if row else 0.0, "note": note}
+    return ({"issue": issue, "state": state, "title": title, "after": [int(a) for a in t.get("after") or []],
+             "stage": row["stage"] if row else "", "status": row["status"] if row else "not started",
+             "cost_usd": row["cost_usd"] if row else 0.0,
+             "elapsed_secs": row["elapsed_secs"] if row else 0.0, "note": note}, out)
+
+
+def _is_unreadable(t: Dict[str, Any]) -> bool:
+    """True for a ticket the board could not read: from its row status, or from classify's state."""
+    return t.get("status") == "unreadable" or t.get("state") == "unreadable"
 
 
 def _unreadable_row(t: Dict[str, Any], state: str, exc: Exception, repo: str) -> Dict[str, Any]:
@@ -301,9 +321,14 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
     tickets: List[Dict[str, Any]] = []
     for t in doc.get("tickets") or []:
         try:
-            tickets.append(_board_ticket(doc, t, states, shown, out))
+            row, local = _board_ticket(doc, t, states, shown)
         except Exception as exc:  # one bad flow, whatever its shape, does not take down the board
+            # Nothing the failed ticket added is kept: only its unreadable row is shown.
             tickets.append(_unreadable_row(t, states.get(int(t["issue"]), ""), exc, repo))
+            continue
+        tickets.append(row)
+        for key, items in local.items():
+            out[key].extend(items)
     q_items, gates, stops = out["q_items"], out["gates"], out["stops"]
     reused, panel_rows, resuming = out["reused"], out["panel_decided"], out["resuming"]
     all_rulings = read_rulings(repo, fid)
@@ -332,7 +357,7 @@ def board(doc: Dict[str, Any]) -> Dict[str, Any]:
             "new": [k for k in keys if k not in shown], "supervisor_alive": alive, "settling": settling,
             "supervisor_dying": dying, "epic_error": epic_error,
             "moving": sorted(set(moving + settling)),
-            "finished": bool(tickets) and all(t["state"] == "done" for t in tickets),
+            "finished": bool(tickets) and all(t["state"] == "done" and not _is_unreadable(t) for t in tickets),
             "rulings": active_rulings(read_rulings(repo, fid))}
 
 
@@ -463,6 +488,10 @@ def _render_tickets(data: Dict[str, Any]) -> List[str]:
     out: List[str] = ["", "TICKETS"]
     for t in data["tickets"]:
         after = "  after %s" % ", ".join("#%d" % a for a in t["after"]) if t["after"] else ""
+        if _is_unreadable(t):
+            # Same wording as fleet status; no stage, cost or elapsed time for a flow that could not be read.
+            out.append("  #%-6d unreadable: %s%s" % (t["issue"], t.get("error") or t.get("note") or "no detail", after))
+            continue
         out.append("  #%-6d %-8s %-10s $%.2f  %-6s %s%s%s" % (
             t["issue"], t["state"], t["stage"] or "-", t["cost_usd"], inbox.fmt_secs(t["elapsed_secs"]),
             t["title"], after, "  [%s]" % t["note"] if t["note"] else ""))
@@ -473,13 +502,15 @@ def render(data: Dict[str, Any]) -> str:
     """The board as text: questions by theme, merge gates, stops, reused answers, one line per ticket."""
     n_q = sum(len(g["items"]) for g in data["themes"])
     stops, tickets = data["stops"], data["tickets"]
-    by_state = Counter(t["state"] for t in tickets)
+    # An unreadable ticket is counted once, as 'unreadable', and not under the state classify gave it.
+    by_state = Counter("unreadable" if _is_unreadable(t) else t["state"] for t in tickets)
     out: List[str] = [
         "EPIC BOARD  fleet %s  repo %s" % (data["fleet"], data["repo"]),
         "Needs you: %d question(s) in %d theme(s), %d merge gate(s), %d stop(s).  Tickets: %s."
         % (n_q, len(data["themes"]), len(data["merge_gates"]), len([s for s in stops if not s["healing"]]),
            ", ".join("%d %s" % (by_state[s], s) for s in
-                     ("active", "parked", "ready", "waiting", "stopped", "blocked", "done") if by_state[s]) or "none"),
+                     ("active", "parked", "ready", "waiting", "stopped", "blocked", "unreadable", "done")
+                     if by_state[s]) or "none"),
     ]
     top: List[str] = []  # right under the title line
     if data.get("supervisor_dying"):

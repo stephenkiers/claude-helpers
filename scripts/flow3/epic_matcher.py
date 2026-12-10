@@ -274,8 +274,8 @@ def unchecked(doc: Dict[str, Any]) -> List[int]:
                     int(c.get("epic_checked") or 0) < version and not _given_up(c, version)
                     for c in _open_cards(flow)):
                 out.append(issue)
-        except (OSError, ValueError, KeyError):
-            continue  # an unreadable flow is shown as unreadable on the board; the other tickets still settle (D29)
+        except Exception:  # an unreadable flow (any shape) is shown as unreadable on the board; the others still settle (D29)
+            continue
     return out
 
 
@@ -387,19 +387,22 @@ def stalled_answered(doc: Dict[str, Any], grace_secs: float, now: Optional[float
     moment = time.time() if now is None else now
     out: List[FlowDir] = []
     for t in doc.get("tickets") or []:
-        flow = FlowDir.find(str(doc["repo"]), int(t["issue"]))
-        if flow is None or not _parked_on_questions(flow):
-            continue
-        batch = questions.open_batch(flow)
-        if batch is None or not batch.get("cards") or _open_cards(flow):
-            continue
         try:
-            since = (flow.path / "questions.json").stat().st_mtime
-        except OSError:
+            flow = FlowDir.find(str(doc["repo"]), int(t["issue"]))
+            if flow is None or not _parked_on_questions(flow):
+                continue
+            batch = questions.open_batch(flow)
+            if batch is None or not batch.get("cards") or _open_cards(flow):
+                continue
+            try:
+                since = (flow.path / "questions.json").stat().st_mtime
+            except OSError:
+                continue
+            # The grace period runs from the later of the last card closing and the file's last change, so a
+            # resend (which touches the file) starts it again and an old answer does not block one.
+            since = max(since, _answered_epoch(batch))
+            if moment - since >= grace_secs:
+                out.append(flow)
+        except Exception:  # one wrong-typed flow is skipped; the other tickets are still checked
             continue
-        # The grace period runs from the later of the last card closing and the file's last change, so a
-        # resend (which touches the file) starts it again and an old answer does not block one.
-        since = max(since, _answered_epoch(batch))
-        if moment - since >= grace_secs:
-            out.append(flow)
     return out

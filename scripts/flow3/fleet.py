@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 
 from scripts.flow3 import context, inbox, questions, record
 from scripts.flow3.paths import flow_home, repo_dir
@@ -55,6 +55,8 @@ EPIC_BACKOFF_PASSES = 6
 SWEEP_CALLS_PER_PASS = 8
 # Epic-pass passes still to skip, per fleet id (this process only).
 _EPIC_SKIP: Dict[str, int] = {}
+# (fleet id, issue, error) of each unreadable-flow line already printed by _last_activity (this process only).
+_UNREADABLE_LOGGED: Set[Tuple[str, int, str]] = set()
 # A starting supervisor may find the fleet lock held for an instant by a probe (epic_board.supervisor_alive
 # takes it when no pid file is readable). It retries the lock this many times, this far apart, before it gives up.
 LOCK_RETRIES = 5
@@ -332,8 +334,12 @@ def _last_activity(doc: Dict[str, Any], issue: int) -> Optional[str]:
         return ""
     except Exception as exc:  # one bad flow must not end the supervisor
         name = flow.name if flow is not None else str(issue)
-        print("#%d unreadable: %s" % (issue, inbox.unreadable_row(name, str(doc["repo"]), exc)["error"]),
-              flush=True)
+        err = inbox.unreadable_row(name, str(doc["repo"]), exc)["error"]
+        # Printed once per fleet, ticket and error: the supervisor asks again every pass, and the log would fill.
+        key = (str(doc["id"]), issue, err)
+        if key not in _UNREADABLE_LOGGED:
+            _UNREADABLE_LOGGED.add(key)
+            print("#%d unreadable: %s" % (issue, err), flush=True)
         return None
 
 
@@ -567,7 +573,7 @@ def status_text(doc: Dict[str, Any]) -> str:
         try:
             flow = _flow_for(doc, issue)
             if flow is not None:
-                row = inbox.build_row(flow, flow.events(), lambda f, _s: inbox.is_running(f))
+                row = inbox.flow_row(flow)
                 extra = "  stage %s, flow %s, $%.2f" % (row["stage"], row["status"], row["cost_usd"])
         except Exception as exc:  # one unreadable flow is listed as such; the other tickets still show
             name = flow.name if flow is not None else str(issue)

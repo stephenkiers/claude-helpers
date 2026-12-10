@@ -382,18 +382,22 @@ def _damage_wrong_flow(flow):
     (flow.path / "state.json").write_text(json.dumps(dict(flow.load(), flow=None)))
 
 
-for label, bad_issue, good_issue, damage in (
-        ("corrupt state.json", 931, 930, _damage_state_json),
-        ("truncated events.jsonl", 941, 940, _damage_events),
-        ("wrong-typed state.json", 951, 950, _damage_wrong_flow)):
+for label, bad_issue, good_issue, damage, exc_name in (
+        ("corrupt state.json", 931, 930, _damage_state_json, "JSONDecodeError"),
+        ("truncated events.jsonl", 941, 940, _damage_events, "JSONDecodeError"),
+        ("wrong-typed state.json", 951, 950, _damage_wrong_flow, "AttributeError")):
     rep_u = "unread-%d" % bad_issue
     _healthy(rep_u, good_issue)
     damage(_healthy(rep_u, bad_issue))
     text_u = fleet.status_text(_fleet_doc("fx-status-%d" % bad_issue, rep_u, [good_issue, bad_issue]))
     bad_line = next((ln for ln in text_u.splitlines() if ln.startswith("  #%d" % bad_issue)), "")
     good_line = next((ln for ln in text_u.splitlines() if ln.startswith("  #%d" % good_issue)), "")
-    h.test_result("fleet status with a %s lists that ticket as unreadable, with the error" % label,
-                  "unreadable: " in bad_line and len(bad_line) > len("  #%d unreadable: " % bad_issue), text_u)
+    h.test_result("fleet status with a %s lists that ticket as unreadable" % label,
+                  "unreadable: " in bad_line, text_u)
+    h.test_result("fleet status with a %s shows a non-empty error" % label,
+                  bad_line.partition("unreadable: ")[2].strip() != "", text_u)
+    h.test_result("fleet status with a %s names the exception %s" % (label, exc_name),
+                  bad_line.partition("unreadable: ")[2].strip().startswith(exc_name + ":"), bad_line)
     h.test_result("fleet status with a %s still shows the healthy ticket beside it" % label,
                   "stage implement, flow running" in good_line, text_u)
 
@@ -455,5 +459,17 @@ _stopped(rep_b, 971, events_text=TRUNCATED_EVENTS)
 doc_b = _fleet_doc("fx-supervisor-only", rep_b, [971])
 h.test_result("heal_pending is False when the only stopped ticket's events.jsonl is unreadable",
               fleet.heal_pending(doc_b) is False and fleet.will_heal(doc_b, 971, "limit") is False)
+
+# r1-14: the supervisor asks about the same unreadable ticket every pass; the fleet log gets its line once.
+rep_once = "unread-once"
+_damage_events(_healthy(rep_once, 991))
+doc_once = _fleet_doc("fx-once", rep_once, [991])
+fleet._UNREADABLE_LOGGED.clear()
+out_once = io.StringIO()
+with contextlib.redirect_stdout(out_once):
+    fleet._last_activity(doc_once, 991)
+    fleet._last_activity(doc_once, 991)
+h.test_result("the unreadable-flow line for a supervisor pass is printed once, not on every call",
+              out_once.getvalue().count("#991 unreadable: ") == 1, out_once.getvalue())
 
 h.summarize_and_exit()
