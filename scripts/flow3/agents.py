@@ -60,6 +60,33 @@ def _alive(pgid: int) -> bool:
     return True
 
 
+def _members_live(pgid: int) -> bool:
+    """True when the group exists and has at least one member that is not a zombie.
+
+    A killed agent whose parent has not reaped it stays a zombie, and a zombie still holds its group id,
+    so _alive would report it running. Zombies have exited, so they do not count. When ps fails, the
+    group is treated as live.
+    """
+    if not _alive(pgid):
+        return False
+    env = {**os.environ, "LC_ALL": "C"}
+    try:
+        out = subprocess.run(
+            ["ps", "-A", "-o", "pgid=,stat="],
+            capture_output=True, text=True, timeout=10, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if out.returncode != 0:
+        return True
+    states = []
+    for line in out.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == str(pgid):
+            states.append(parts[1])
+    return any(not s.startswith("Z") for s in states)
+
+
 def _leader_gone(pid: int) -> bool:
     """True only when no process with this pid exists."""
     try:
@@ -187,9 +214,9 @@ def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], L
             continue
 
         end = time.time() + grace
-        while _alive(rec.pgid) and time.time() < end:
+        while _members_live(rec.pgid) and time.time() < end:
             time.sleep(0.05)
-        if _alive(rec.pgid):
+        if _members_live(rec.pgid):
             try:
                 os.killpg(rec.pgid, signal.SIGKILL)
             except ProcessLookupError:
@@ -199,9 +226,9 @@ def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], L
                 continue
 
         end = time.time() + 1.0
-        while _alive(rec.pgid) and time.time() < end:
+        while _members_live(rec.pgid) and time.time() < end:
             time.sleep(0.05)
-        if _alive(rec.pgid):
+        if _members_live(rec.pgid):
             failures.append("agent %d (%s) is still running after SIGKILL" % (rec.pid, rec.role))
             continue
         forget(agents_dir, rec.pid)
