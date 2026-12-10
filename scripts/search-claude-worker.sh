@@ -5,28 +5,56 @@ set -u
 # Worker script for search-claude.sh, invoked via xargs -P for parallel per-file processing.
 #
 # Positional arguments:
-#   1: filepath       - JSONL file to process
-#   2: workdir        - Temporary directory for output files
-#   3: limit          - Max results per search (used by grep -m)
-#   4: exclude_session - Session ID to skip (or empty)
-#   5: have_tac       - 1 if tac is available, 0 otherwise
-#   6+: query_words   - Search terms (all must match via AND)
+#   1: workdir         - Temporary directory for output files
+#   2: limit           - Max results per search (used by grep -m)
+#   3: exclude_session - Session ID to skip (or empty)
+#   4: have_tac        - 1 if tac is available, 0 otherwise
+#   5: nwords          - Number of query words that follow
+#   6..5+nwords: query_words - Search terms (all must match via AND)
+#   last: filepath     - JSONL file to process (always the final argument, appended by xargs)
 #
 # Creates a unique output file in $workdir and writes intermediate records to it.
-# Exits 0 regardless of whether any matches were found (empty output file is ok).
+#
+# Exit contract:
+#   0 - the file was fully scanned (match or no match), no path was given, or the file
+#       no longer exists (deleted between find and scan).
+#   1 - the file was not fully scanned (unreadable, reverse or grep error, mktemp failed,
+#       write failed). The caller must treat this as an incomplete search.
+# The worker must never exit 255: xargs stops the whole fan-out on 255.
 
-filepath="$1"
-workdir="$2"
-limit="$3"
-exclude_session="$4"
-have_tac="$5"
+workdir="$1"
+limit="$2"
+exclude_session="$3"
+have_tac="$4"
+nwords="$5"
 shift 5
-query_words=("$@")
+
+if ! [[ "$nwords" =~ ^[0-9]+$ ]]; then
+  echo "search-claude-worker: bad word count" >&2
+  exit 1
+fi
+
+# No path given: GNU xargs runs the command once on empty input.
+if [ $# -le "$nwords" ]; then
+  exit 0
+fi
+
+query_words=("${@:1:$nwords}")
+filepath="${@:$((nwords + 1)):1}"
+
+# The file may have vanished after find listed it.
+if [ ! -e "$filepath" ]; then
+  exit 0
+fi
+if [ ! -r "$filepath" ]; then
+  echo "search-claude: cannot read $filepath" >&2
+  exit 1
+fi
 
 # --- Create unique output file for this worker ---
 # Each worker needs a unique temp file. Use mktemp with appropriate pattern.
 # The pattern requires X's to be replaced with random characters (6+ X's works best on macOS).
-outfile=$(mktemp "$workdir/worker.XXXXXX")
+outfile=$(mktemp "$workdir/worker.XXXXXX") || { echo "search-claude: cannot create temp file in $workdir" >&2; exit 1; }
 
 # --- Helper: extract file mtime ---
 get_mtime() {
@@ -94,10 +122,34 @@ matched_lines=""
 is_first_word=1
 for pattern in "${query_words[@]}"; do
   if [ "$is_first_word" -eq 1 ]; then
-    matched_lines=$(reverse_stdin < "$filepath" 2>/dev/null | grep -m "$limit" -iF -- "$pattern" 2>/dev/null | reverse_stdin)
+    # The trailer line holds three statuses: reverse, grep, reverse.
+    scan=$(reverse_stdin < "$filepath" | grep -m "$limit" -iF -- "$pattern" | reverse_stdin; echo "${PIPESTATUS[*]}")
+    if [[ "$scan" == *$'\n'* ]]; then
+      statuses="${scan##*$'\n'}"
+      matched_lines="${scan%$'\n'*}"
+    else
+      statuses="$scan"
+      matched_lines=""
+    fi
+    read -r rev_rc grep_rc rev2_rc <<< "$statuses"
+    if [ "$grep_rc" -ge 2 ] || [ "$rev2_rc" -ne 0 ]; then
+      echo "search-claude: error scanning $filepath" >&2
+      exit 1
+    fi
+    # SIGPIPE on the upstream reverse is expected when grep -m stops reading early.
+    if [ "$rev_rc" -ne 0 ] && { [ "$rev_rc" -ne 141 ] || [ "$grep_rc" -ne 0 ]; }; then
+      echo "search-claude: error scanning $filepath" >&2
+      exit 1
+    fi
+    # grep_rc 1 means no match: matched_lines stays empty.
     is_first_word=0
   else
-    matched_lines=$(printf '%s' "$matched_lines" | grep -iF -- "$pattern" 2>/dev/null)
+    matched_lines=$(printf '%s' "$matched_lines" | grep -iF -- "$pattern")
+    rc=$?
+    if [ "$rc" -ge 2 ]; then
+      echo "search-claude: error scanning $filepath" >&2
+      exit 1
+    fi
   fi
   if [ -z "$matched_lines" ]; then
     break
@@ -143,7 +195,10 @@ while IFS= read -r line; do
   if [ -z "$line" ]; then
     continue
   fi
-  printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$file_mtime" "$cwd" "$PARENT_SESSION_ID" "$kind" "$first_prompt" "$line" >> "$outfile"
+  if ! printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$file_mtime" "$cwd" "$PARENT_SESSION_ID" "$kind" "$first_prompt" "$line" >> "$outfile"; then
+    echo "search-claude: cannot write results for $filepath" >&2
+    exit 1
+  fi
 done <<< "$matched_lines"
 
 exit 0
