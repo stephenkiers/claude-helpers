@@ -1089,11 +1089,16 @@ script([ns_scout("adrs", ADR_REL), {"role": "north_star_scout", "label": "docs",
 ctx = ns_make()
 stopped = None
 os.environ["FLOW3_LIMIT_CEILING_SECS"] = "0"  # a limit stops the flow now instead of waiting it out
+# The scouts run in parallel. When the docs scout's limit is recorded before a sibling scout starts, that
+# sibling would sleep out the shared back-off (about an hour) with the real sleep (#974). Skip the sleep.
+_t3_sleep = runner._sleep
+runner._sleep = lambda s: None  # type: ignore[assignment]
 try:
     ns.ensure(ctx, stage="plan", subject="Add the thing.")
 except FlowStop as exc:
     stopped = exc
 finally:
+    runner._sleep = _t3_sleep  # type: ignore[assignment]
     os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
     runner._limit_path().unlink(missing_ok=True)  # the resume below must not wait on the recorded back-off
 h.test_result("NS T3: a usage-limit stop during a scout still stops the flow", stopped is not None,
