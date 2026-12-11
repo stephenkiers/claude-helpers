@@ -49,6 +49,11 @@ and you must respect them).
   stands alone. Do not write "should be filed as a follow-up" in a reason: recommend `file_it` and the
   driver files it when the human agrees.
 
+A finding whose only fix is "add a test" or "more coverage" goes to deferred, kind `not_worth_it`,
+recommended `leave`, reason `names no fault the current tests miss`, unless it names an untested
+behaviour or a concrete code change (a mutant) that every current test would pass. Never apply this to
+a critical or security-flagged finding.
+
 ## Scope and widens
 
 Give every doing_it, needs_you and deferred item a `scope` and a `widens`. `scope` is `own_change`
