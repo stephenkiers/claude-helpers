@@ -271,14 +271,19 @@ def _also_line(m: Mapping[str, Any]) -> str:
 
 def _merge(members: List[Doc], from_carl: bool) -> Doc:
     """
-    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion, lens, severity and detail as
-    the reviewer wrote them. Absorbed copies appear in merged_from, once each, and the verifier reads them there. Each
-    member's challenge is prefixed with its id, so Carl's doubt stays attached to the report it disputed. finish_merged
-    sets the group severity and the 'also reported as' lines from the live reports after verification.
+    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion and lens as the reviewer wrote
+    them. Its severity is the group maximum, and each absorbed copy is listed in merged_from, once each, and appended to
+    the detail as an 'also reported as' line. Each member's challenge is prefixed with its id, so Carl's doubt stays
+    attached to the report it disputed. finish_merged rebuilds the severity and those lines from the live reports
+    after verification.
     """
     s = pick_survivor(members)
     surv = dict(members[s])
     others = [m for k, m in enumerate(members) if k != s]
+    sevs = [str(m.get('severity') or '') for m in members if str(m.get('severity') or '') in _SEV]
+    if sevs:
+        surv['severity'] = min(sevs, key=lambda x: _SEV[x])
+    surv['detail'] = '\n'.join(x for x in [str(surv.get('detail') or '')] + [_also_line(m) for m in others] if x)
     lens_surv = str(surv.get('lens') or '')
     merged_lenses: List[str] = []
     for m in others:
@@ -399,7 +404,8 @@ def finish_merged(f: Doc) -> None:
     if sevs:
         f['severity'] = min(sevs, key=lambda s: _SEV[s])
     if rebuild or not rebased:
-        cur = str(f.get('detail') or '')
+        stage1 = {_also_line(e) for e in entries.values()}
+        cur = '\n'.join(x for x in str(f.get('detail') or '').split('\n') if x not in stage1)
         base = str(src.get('detail') or '') if rebuild else cur
         also = [entries[i] for i in merged if i in live and i in entries and not (rebuild and i == pick)]
         f['detail'] = '\n'.join(x for x in [base] + [_also_line(m) for m in also] if x)
