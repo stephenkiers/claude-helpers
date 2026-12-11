@@ -5,22 +5,24 @@ The rule. A finding is fixed in this PR only when at least one fix guard holds:
 
 - it is a defect in the ticket's own change;
 - it is within the ticket's own requirements (the ticket would not be done without it);
-- it is high or critical severity.
+- it is high or critical severity;
+- it is a related low: low severity, and its fix stays inside files this PR already changes without widening
+  behaviour (so it can only hold when no file guard does).
 
 Otherwise it is filed as a follow-up issue. Filing is the default, so a finding with no guard at all is filed.
 Two file guards are named so the record can say why: the fix touches files this PR did not change, and the fix
 widens behaviour beyond what the ticket asked for. When a fix guard and a file guard both hold, fixing in this
 PR wins, and the route says it overrode a file guard.
 
-Nothing calls this yet (#981 part 1); review, deduping and the merge gate listing come later.
+The review step calls it through scripts/flow3/steps/review_route.py.
 """
 from dataclasses import dataclass
 from typing import Iterable, Optional, Tuple
 
 __all__ = [
     "FIX", "FILE",
-    "OWN_CHANGE", "REQUIRED", "SEVERITY", "OUTSIDE_FILES", "WIDENS",
-    "FIX_GUARDS", "FILE_GUARDS", "HIGH_SEVERITIES",
+    "OWN_CHANGE", "REQUIRED", "SEVERITY", "RELATED_LOW", "OUTSIDE_FILES", "WIDENS",
+    "FIX_GUARDS", "FILE_GUARDS", "HIGH_SEVERITIES", "LOW_SEVERITIES", "is_low",
     "Signals", "Route", "route", "outside_files", "reason_line",
 ]
 
@@ -30,21 +32,25 @@ FILE = "file"
 OWN_CHANGE = "own_change"
 REQUIRED = "required"
 SEVERITY = "severity"
+RELATED_LOW = "related_low"
 OUTSIDE_FILES = "outside_files"
 WIDENS = "widens"
 
 # Guard names, in the fixed order a Route lists them.
-FIX_GUARDS: Tuple[str, ...] = (OWN_CHANGE, REQUIRED, SEVERITY)
+FIX_GUARDS: Tuple[str, ...] = (OWN_CHANGE, REQUIRED, SEVERITY, RELATED_LOW)
 FILE_GUARDS: Tuple[str, ...] = (OUTSIDE_FILES, WIDENS)
 
 # Severities that count as the severity guard (compared lower-cased and stripped).
 HIGH_SEVERITIES = frozenset({"critical", "high", "urgent"})
+# Severities that count as low for the related-low guard (compared the same way).
+LOW_SEVERITIES = frozenset({"low", "nit", "minor"})
 
 # One plain phrase per guard, for reason_line.
 _PHRASES = {
     OWN_CHANGE: "a defect in the ticket's own change",
     REQUIRED: "within the ticket's own requirements",
     SEVERITY: "high severity",
+    RELATED_LOW: "a low-severity fix inside files this PR already changes",
     OUTSIDE_FILES: "the fix touches files this PR did not change",
     WIDENS: "the fix widens behaviour beyond what the ticket asked for",
 }
@@ -75,12 +81,19 @@ def _is_high(severity: Optional[str]) -> bool:
     return str(severity or "").strip().lower() in HIGH_SEVERITIES
 
 
+def is_low(severity: Optional[str]) -> bool:
+    """True when the severity is one of LOW_SEVERITIES (lower-cased and stripped)."""
+    return str(severity or "").strip().lower() in LOW_SEVERITIES
+
+
 def route(sig: Signals) -> Route:
-    """Fix when any fix guard holds, otherwise file."""
+    """Fix when any fix guard holds, otherwise file. The related-low guard never holds beside a file guard, so it
+    never makes `overrode` true."""
     held = {
         OWN_CHANGE: sig.own_change,
         REQUIRED: sig.required,
         SEVERITY: _is_high(sig.severity),
+        RELATED_LOW: is_low(sig.severity) and not sig.outside_files and not sig.widens,
         OUTSIDE_FILES: sig.outside_files,
         WIDENS: sig.widens,
     }

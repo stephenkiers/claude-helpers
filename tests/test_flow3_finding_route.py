@@ -15,19 +15,21 @@ sys.path.insert(0, str(ROOT / "tests"))
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3.finding_route import (  # noqa: E402
-    FILE, FIX, OUTSIDE_FILES, OWN_CHANGE, REQUIRED, SEVERITY, WIDENS, Route, Signals, outside_files, reason_line,
-    route,
+    FILE, FIX, OUTSIDE_FILES, OWN_CHANGE, RELATED_LOW, REQUIRED, SEVERITY, WIDENS, Route, Signals, outside_files,
+    reason_line, route,
 )
 
 h = Harness("flow3 finding route")
 
-# --- route: every combination of the four booleans, crossed with a high and a medium severity ---------------
-for sev, own, req, out, wid in itertools.product(("high", "medium"), (False, True), (False, True),
+# --- route: every combination of the four booleans, crossed with a high, a medium and a low severity --------
+for sev, own, req, out, wid in itertools.product(("high", "medium", "low"), (False, True), (False, True),
                                                  (False, True), (False, True)):
     r = route(Signals(severity=sev, own_change=own, required=req, outside_files=out, widens=wid))
-    want_fix = own or req or sev == "high"
+    related_low = sev == "low" and not out and not wid
+    want_fix = own or req or sev == "high" or related_low
     want_action = FIX if want_fix else FILE
-    want_fix_guards = tuple(g for g, on in ((OWN_CHANGE, own), (REQUIRED, req), (SEVERITY, sev == "high")) if on)
+    want_fix_guards = tuple(g for g, on in ((OWN_CHANGE, own), (REQUIRED, req), (SEVERITY, sev == "high"),
+                                            (RELATED_LOW, related_low)) if on)
     want_file_guards = tuple(g for g, on in ((OUTSIDE_FILES, out), (WIDENS, wid)) if on)
     want = Route(action=want_action, fix_guards=want_fix_guards, file_guards=want_file_guards,
                  overrode=want_fix and bool(want_file_guards))
@@ -42,6 +44,12 @@ def sig(severity: Optional[str] = "medium", own: bool = False, req: bool = False
 
 # (name, signals, action, overrode)
 NAMED: List[Tuple[str, Signals, str, bool]] = [
+    ("a low finding inside the PR's files that does not widen is fixed as a related low", sig("low"), FIX, False),
+    ("a low finding whose fix is outside the PR's files is filed", sig("low", out=True), FILE, False),
+    ("a low finding whose fix widens is filed", sig("low", wid=True), FILE, False),
+    ("a medium finding inside the PR's files with no other guard is filed", sig("medium"), FILE, False),
+    ("`nit` counts as low", sig("nit"), FIX, False),
+    ("` Minor ` counts as low", sig(" Minor "), FIX, False),
     ("a high-severity defect in a file the PR did not change is fixed, overriding the file guard",
      sig("high", out=True), FIX, True),
     ("a medium finding with no guard is filed", sig("medium"), FILE, False),
@@ -49,7 +57,7 @@ NAMED: List[Tuple[str, Signals, str, bool]] = [
     ("` HIGH ` counts as high", sig(" HIGH "), FIX, False),
     ("`urgent` counts as high", sig("urgent"), FIX, False),
     ("`medium` does not count", sig("medium"), FILE, False),
-    ("`low` does not count", sig("low"), FILE, False),
+    ("`low` does not count as high: outside files it is filed", sig("low", out=True), FILE, False),
     ("an empty severity does not count", sig(""), FILE, False),
     ("severity None does not count", sig(None), FILE, False),
     ("the text `None` does not count", sig("None"), FILE, False),
@@ -57,6 +65,14 @@ NAMED: List[Tuple[str, Signals, str, bool]] = [
     ("a widening fix with no fix guard is filed", sig("low", wid=True), FILE, False),
     ("a required finding that widens is fixed, overriding", sig("low", req=True, wid=True), FIX, True),
 ]
+# The related-low rows hold only the related-low guard.
+for name, s, want_guards in [("low inside files, not widening", sig("low"), (RELATED_LOW,)),
+                             ("low outside files", sig("low", out=True), ()),
+                             ("low widening", sig("low", wid=True), ()),
+                             ("medium inside files", sig("medium"), ())]:
+    got_guards = route(s).fix_guards
+    h.test_result("fix guards: " + name, got_guards == want_guards, "got %r, want %r" % (got_guards, want_guards))
+
 for name, s, action, overrode in NAMED:
     r = route(s)
     h.test_result(name, (r.action, r.overrode) == (action, overrode),
@@ -84,6 +100,7 @@ REASONS: List[Tuple[str, Signals, str]] = [
     ("own change", sig(own=True), "fixed in this PR: a defect in the ticket's own change"),
     ("required", sig(req=True), "fixed in this PR: within the ticket's own requirements"),
     ("severity", sig("high"), "fixed in this PR: high severity"),
+    ("related low", sig("low"), "fixed in this PR: a low-severity fix inside files this PR already changes"),
     ("several fix guards, in fixed order", sig("critical", own=True, req=True),
      "fixed in this PR: a defect in the ticket's own change; within the ticket's own requirements; high severity"),
     ("override by severity", sig("high", out=True),
@@ -103,7 +120,7 @@ for name, s, want_line in REASONS:
     h.test_result("reason_line: " + name, got_line == want_line, "\n got: %r\nwant: %r" % (got_line, want_line))
 
 # The override wording appears exactly when the route overrode a file guard, across every combination.
-for sev, own, req, out, wid in itertools.product(("high", "medium"), (False, True), (False, True),
+for sev, own, req, out, wid in itertools.product(("high", "medium", "low"), (False, True), (False, True),
                                                  (False, True), (False, True)):
     r = route(Signals(severity=sev, own_change=own, required=req, outside_files=out, widens=wid))
     line = reason_line(r)
