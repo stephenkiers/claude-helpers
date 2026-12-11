@@ -172,7 +172,8 @@ def same(label, got, want):
 
 
 same("T2 top-level keys", sorted(data),
-     sorted(["generated", "repo", "flows", "questions", "merge_gates", "stops", "today"]))
+     sorted(["generated", "repo", "flows", "questions", "merge_gates", "stops", "today",
+             "main_red"]))
 same("T2 generated", data["generated"], NOW.isoformat())
 same("T2 repo", data["repo"], REPO)
 same("T2 flow rows", data["flows"], EXPECTED_FLOWS)
