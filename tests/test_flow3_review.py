@@ -625,21 +625,12 @@ script(scouts({"Uncle Bob": [{"note": "n"}]})
                            {"finding_id": "r0-2", "fix": "fix the code", "files": ["src/a.py"]}],
               "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": "none"}}])
 res = review.run(box.ctx)
-cards = {c["id"]: c for c in (questions.open_batch(box.flow) or {}).get("cards", [])}
-card = cards.get("r0-1") or {}
-h.test_result("a doing_it finding that names only spec tests becomes a risk question for the human",
-              res.kind == "needs_human" and list(cards) == ["r0-1"] and card.get("kind") == "risk"
-              and {"fix", "leave"} <= {o["id"] for o in card.get("options", [])}
-              and "tests/test_spec_a.py" in json.dumps(card), str(res) + json.dumps(card)[:400])
-h.test_result("the driver-built spec-test card carries a fixed impact sentence",
-              "independent proof" in str(card.get("impact") or ""), repr(card.get("impact")))
-questions.apply_reply(box.ctx, "r0-1: fix")
-res = review.run(box.ctx)
 rnd = data(box)["rounds"][0]
 doing = {i["finding_id"]: i for i in rnd["triage"]["doing_it"]}
-h.test_result("a human `fix` on it sends it to fix with the spec test file named",
-              res.info == {"fix_needed": True, "last_round": True} and sorted(doing) == ["r0-1", "r0-2"]
-              and doing["r0-1"]["files"] == ["tests/test_spec_a.py"] and review.human_fix_ids(rnd) == ["r0-1"], str(doing))
+h.test_result("a doing_it finding that names only spec tests raises no card and goes to fix with its file (#1067)",
+              res.info == {"fix_needed": True, "last_round": True} and not (questions.open_batch(box.flow) or {}).get("cards")
+              and sorted(doing) == ["r0-1", "r0-2"] and doing["r0-1"]["files"] == ["tests/test_spec_a.py"]
+              and review.human_fix_ids(rnd) == [], str(res) + str(doing))
 
 # ---- Carl after the others: his findings and his disputes -----------------------------------------
 

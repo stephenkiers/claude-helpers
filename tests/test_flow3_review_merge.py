@@ -159,13 +159,30 @@ def triage_question(fid: str, option_ids: Optional[List[str]] = None, with_impac
         "options": options, "recommended": ids[0], "kind": "behaviour", "reversible": True}}
 
 
+def spec_question(fid: str, named: List[str], lens: str) -> Dict[str, Any]:
+    """A rich risk card on a spec-test finding, the shape review built for these before #1067 made them cardless."""
+    opt = lambda oid, label: {"id": oid, "label": label, "consequence": "c-" + oid, "impact": "i-" + oid}  # noqa: E731
+    return {"finding_id": fid, "question": {
+        "id": fid, "question": "Let a fixer edit the spec test to fix this review finding: %s?" % TITLES[fid],
+        "context": "A reviewer (%s) reported a problem in %s." % (lens, ", ".join(named)),
+        "options": [opt("fix", "Let a fixer edit the test"), opt("leave", "Leave as-is")],
+        "recommended": "fix", "kind": "risk", "reversible": True, "risk": "The test may prove less.",
+        "impact": "Fix now, or keep the proof and ship it open.",
+        "expert_views": [{"expert": lens, "favours": "fix", "why": TITLES[fid]}],
+        "recommendation_reason": {"why_this": "only an allowed fixer can change it",
+                                  "relied_on": [{"expert": lens, "part": "argument", "option": "fix"}],
+                                  "accepted_costs": ["less proof"], "dissent": "",
+                                  "would_change_if": "the fix loosened an assertion"},
+        "themes": ["review", "spec-tests"]}}
+
+
 def fixture(ids: Optional[List[str]] = None, *, severities: Optional[Dict[str, str]] = None,
             lenses: Optional[Dict[str, str]] = None, extra_protected: Optional[List[str]] = None,
             files: Optional[Dict[str, List[str]]] = None, needs_you: Optional[List[Dict[str, Any]]] = None,
             reply: Optional[Dict[str, Any]] = None, matcher_entry: Optional[Dict[str, Any]] = None) -> Box:
     """
-    The 636 fixture: five confirmed medium findings against the flow's own spec test, all `doing_it`, so
-    all of them become spec-test risk cards. The review round is seeded just before verification.
+    The 636 fixture: five confirmed medium findings against the flow's own spec test, each a rich risk card
+    (spec_question) unless `needs_you` gives its own. The review round is seeded just before verification.
     """
     ids = ids or list(IDS)
     severities = severities or {}
@@ -176,12 +193,14 @@ def fixture(ids: Optional[List[str]] = None, *, severities: Optional[Dict[str, s
     box.commit(SPEC_FILE, "def test_a():\n    assert True\n")
     head = box.commit(OTHER_SPEC_FILE, "def test_b():\n    assert True\n")
     box.flow.set("protected", [SPEC_FILE] + list(extra_protected or []))
-    found = [finding(i, severities.get(i, "medium"), lenses.get(i, "Uncle Bob")) for i in ids]
+    found = [dict(finding(i, severities.get(i, "medium"), lenses.get(i, "Uncle Bob")), file=files.get(i, [SPEC_FILE])[0])
+             for i in ids]
     box.flow.set_data("review", {"rounds": [], "phase": "promoted", "current": {
         "round": 0, "from": box.base, "to": head, "sweep": {}, "findings": found, "promoted": []}})
     asked = {q["finding_id"] for q in needs_you or []}
-    doing = {i: files.get(i, [SPEC_FILE]) for i in ids if i not in asked}
-    calls = [verdicts(ids), triage(doing, needs_you)]
+    cards = list(needs_you or []) + [spec_question(i, files.get(i, [SPEC_FILE]), lenses.get(i, "Uncle Bob"))
+                                     for i in ids if i not in asked]
+    calls = [verdicts(ids), triage({}, cards)]
     if matcher_entry is not None:
         calls.append(matcher_entry)
     elif reply is not None:
@@ -537,7 +556,7 @@ h.test_result("T17: a card rendered alone shows its risk text",
 differ = {"stage": "review", "cards": [risk_card("a", "R one"), risk_card("b", "R two")]}
 h.test_result("T17: differing risks make no Shared risk section", "## Shared risk" not in questions.render_md(differ))
 
-# ---- T18: new spec-test cards carry impact and reasoning --------------------------------------------------
+# ---- T18: rich risk cards carry impact and reasoning --------------------------------------------------
 
 box = fixture(reply={"groups": []})
 go(box)

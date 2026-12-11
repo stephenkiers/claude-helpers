@@ -280,10 +280,13 @@ beyond that are listed at the merge gate as deferred and not asked. The pull req
 written by the driver from its records, of every review finding the change does not fix. A pull request that
 already exists keeps its old body when the flow ships again.
 
-A review finding against one of the flow's own spec tests is a question for you, because a fixer may not
-edit a spec test on its own. The card offers "fix" (recommended) and "leave". On "fix", that one fix unit may
-edit the named spec test files, and they are protected again as soon as it ends. A path listed under
-`protected_paths` in `flow.yaml` is never released this way.
+A review finding that names some of the flow's own spec tests raises no card: its fix unit may edit those spec
+test files (with any source files it names), and they are protected again as soon as the unit ends. Once the
+fixer is done, each released spec file is compared with its content at the unit's start. If a test was removed
+or renamed, an assertion was dropped or a test is newly skipped, the file is put back (the unit's other edits are
+kept) and the finding reaches the merge gate open, with the reason "spec test edit reverted". The fix record
+and the merge gate name the spec files a fixer did edit this way. A path listed under `protected_paths` in
+`flow.yaml` is never released.
 
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make

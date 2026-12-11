@@ -89,6 +89,9 @@ def _findings(ctx: Ctx) -> List[str]:
     fixed: List[Any] = [i for r in rounds for i in r.get("fixed") or []]
     if fixed:
         lines.append("  Fixed: " + _named(fixed, titles))
+    auto = sorted({str(p) for r in rounds for p in r.get("spec_auto_edited") or []})
+    if auto:
+        lines.append("  Spec test files a fixer edited under an automatic release: " + ", ".join(auto))
     if not rounds and not review:
         return lines
     asked = {str(k) for r in review for k, a in _d(r.get("answers")).items()
@@ -120,8 +123,11 @@ def open_reason(fid: str, fix_round: Dict[str, Any]) -> str:
     Why a finding is still open, from what the latest fix round recorded (data.fix.rounds[-1]): the round
     lists every finding it was given and did not fix (a fixer declined or was blocked, the fix verify did
     not call it addressed, or its files are protected) under `open`, and the fix step record gives each
-    one's cause. "" when the round does not name it.
+    one's cause. A reason the round recorded for the finding (`reasons`, e.g. a reverted spec test edit) comes
+    first. "" when the round does not name it.
     """
+    if _d(_d(fix_round).get("reasons")).get(fid):
+        return str(_d(_d(fix_round).get("reasons"))[fid])
     if fid in {str(i) for i in _d(fix_round).get("open") or []}:
         return "the last fix round was given it and left it open (the fix step record says why)"
     return ""

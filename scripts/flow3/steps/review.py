@@ -506,57 +506,6 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool) -> Doc:
 _named_files = review_route.named_files
 
 
-def _spec_test_items(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> None:
-    """
-    Give a finding against the flow's own spec tests an owner. A fixer may not edit a spec test, so a
-    `doing_it` item that names only spec test files would be left open with nobody deciding. It moves
-    to `needs_you` as a risk question: the human either lets one fixer edit those test files for this
-    finding, or leaves it as it is.
-    """
-    spec = {str(x) for x in ctx.flow.get("protected") or []}
-    if not spec:
-        return
-    for item in list(triage["doing_it"]):
-        f = by_id.get(str(item.get("finding_id")))
-        if f is None:
-            continue
-        named = _named_files(item, f)
-        if not named or any(x not in spec for x in named):
-            continue
-        triage["doing_it"].remove(item)
-        where = ", ".join(named)
-        triage["needs_you"].append({"finding_id": str(f["id"]), "files": named, "question": {
-            "question": "Let a fixer edit the spec test to fix this review finding: %s?" % f.get("title"),
-            "context": ("A reviewer (%s) reported a problem in %s, a test written for this ticket before the "
-                        "code. Fixers may not edit those tests, so this needs your say. The finding: %s"
-                        % (f.get("lens"), where, f.get("detail"))),
-            "options": [
-                {"id": "fix", "label": "Let a fixer edit the test",
-                 "consequence": "One fixer may edit %s for this finding only: %s A checker then reads the "
-                                "change. It can be undone by reverting the commit." % (where, _fix_text(f)),
-                 "impact": ("You get this finding fixed in this ticket, but the test that proves the ticket "
-                            "works on its own may end up proving less.")},
-                {"id": "leave", "label": "Leave as-is",
-                 "consequence": "The test stays as written; the finding is deferred and listed at the merge gate.",
-                 "impact": ("You keep that independent proof as it is, and the ticket ships with this finding "
-                            "open.")},
-            ],
-            "recommended": "fix", "kind": "risk", "reversible": True,
-            "risk": ("The test was written before the code so that it proves the code independently. A fixer "
-                     "that edits it could also make it prove less."),
-            "impact": ("Yes gets the finding fixed now but loosens the independent proof that the ticket works; "
-                       "no keeps that proof and ships with the finding open."),
-            "expert_views": [{"expert": str(f.get("lens")), "favours": "fix", "why": str(f.get("title"))}],
-            "recommendation_reason": {
-                "why_this": ("The finding is about the spec test itself, and only a fixer you allow can change "
-                             "it; a checker reads the edit afterwards."),
-                "relied_on": [{"expert": str(f.get("lens")), "part": "argument", "option": "fix"}],
-                "accepted_costs": ["The spec test may prove less after the edit."],
-                "dissent": "",
-                "would_change_if": "The fix would remove or loosen an assertion instead of correcting it."},
-            "themes": ["review", "spec-tests"]}})
-
-
 # -- deferrals -------------------------------------------------------------------------------
 
 def _deferral_question(item: Doc, f: Doc) -> Doc:
@@ -1637,7 +1586,6 @@ def run(ctx: Ctx) -> StageResult:
         t = _triage(ctx, n, findings, last) if [f for f in findings if f.get("status") != "refuted"] else {
             "doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""}
         cur["answers"] = {}
-        _spec_test_items(ctx, t, by_id)
         done = review_route.settle(ctx, cur, t, by_id, files, lambda phase: _save(flow, cur, phase))
         _deferral_cards(t, {k: v for k, v in by_id.items() if k not in done},
                         [str(g) for g in (ctx.flow.data("plan").get("plan") or {}).get("non_goals") or []])
