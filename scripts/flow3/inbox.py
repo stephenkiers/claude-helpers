@@ -21,7 +21,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from scripts.flow3 import dead_driver, questions, record, reply_state, state
+from scripts.flow3 import dead_driver, mainsweep, questions, record, reply_state, state
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
@@ -276,7 +276,7 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
     for group in (waiting_q, gates, stops):
         group.sort(key=lambda r: str(r.get("since") or ""))
     return {"generated": moment.isoformat(), "repo": repo, "flows": flows, "questions": waiting_q,
-            "merge_gates": gates, "stops": stops,
+            "merge_gates": gates, "stops": stops, "main_red": mainsweep.red_lines(repo),
             "today": {"date": today, "cost_usd": round(today_cost, 4), "flows": today_flows}}
 
 
@@ -308,6 +308,9 @@ def status_table(data: Dict[str, Any]) -> str:
 def render(data: Dict[str, Any]) -> str:
     """The inbox as text."""
     out: List[str] = [status_table(data), ""]
+    red = data.get("main_red") or []
+    if red:  # a red regression sweep of the default branch (#792): loud, above everything else
+        out += ["DEFAULT BRANCH RED (%d)" % len(red)] + ["  " + line for line in red] + [""]
     qs, gates, stops = data["questions"], data["merge_gates"], data["stops"]
     if not (qs or gates or stops):
         out.append("Nothing is waiting for you.")

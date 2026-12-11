@@ -788,7 +788,7 @@ ISSUE_NUM="<ISSUE_NUM or empty>"
 case "$ISSUE_NUM" in ''|*[!0-9]*) ISSUE_NUM='' ;; esac
 
 # flow3_close_cmd prints one command that closes the flow3 record later (shared with step 2.5b).
-source "$HOME/.claude/scripts/flow3-close-cmd.sh" 2>/dev/null || flow3_close_cmd() { echo '/flow3 merged-elsewhere (run /setup-local to get the full command)'; }
+source "$HOME/.claude/scripts/flow3-close-cmd.sh" 2>/dev/null || flow3_close_cmd() { printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1:+ --pr ${1}}"; echo '(run /setup-local to install the full helper)' >&2; }
 
 # Prints the exact command to close the flow3 record later. Never fails.
 # Used only on exits where the run really ends without step 2.5b.
@@ -1272,7 +1272,7 @@ PR_SIGNAL_PR="<the number after 'Verified merged PR:' from step 2.5, or empty wh
 case "$PR_SIGNAL_PR" in ''|*[!0-9]*) PR_SIGNAL_PR='' ;; esac
 
 # flow3_close_cmd prints one command that closes the flow3 record later (shared with step 2.5).
-source "$HOME/.claude/scripts/flow3-close-cmd.sh" 2>/dev/null || flow3_close_cmd() { echo '/flow3 merged-elsewhere (run /setup-local to get the full command)'; }
+source "$HOME/.claude/scripts/flow3-close-cmd.sh" 2>/dev/null || flow3_close_cmd() { printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "${1:+ --pr ${1}}"; echo '(run /setup-local to install the full helper)' >&2; }
 
 if [ "$PR_SIGNAL_STATE" != "merged" ]; then
   # Not merged: the flow is left alone. The user is told when a flow exists and is not done, or when the

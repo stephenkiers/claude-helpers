@@ -425,6 +425,45 @@ then stops `merge-contended`. Restart any running flow3 process after upgrading:
 lock until it is restarted, so until then its merges are not serialized with the others. The line's tickets live
 in `<git-common-dir>/merge-queue/tickets/`, and the lock file is `merge.lock` beside them.
 
+## The default branch sweep
+
+Each merge is gated on its own full check, but nothing else checks the default branch after several merges have
+landed together. So every `check.sweep_every` merges (default 5; `0` turns it off), flow3 runs the full check on the
+default branch's tip in the background (#792):
+
+```yaml
+check:
+  sweep_every: 5
+```
+
+After a merge, the merge stage counts the merges since the last green sweep (`git rev-list --first-parent --count
+<last green>..origin/<base>`) and, when the count reaches `sweep_every`, starts `python3 -m scripts.flow3 main-check`
+as a detached process and writes one journal line. The merge never waits for it. The first merge records the tip as
+the starting point; nothing is checked then.
+
+```
+python3 -m scripts.flow3 main-check            run a sweep if one is due (exit 0 when not)
+python3 -m scripts.flow3 main-check --force    run one now
+python3 -m scripts.flow3 main-check --status   last green sweep, merges since, due, running, and any red report
+```
+
+The sweep is often free: if a full check already passed on the tip's tree (a flow3 merge gate checks the tree it
+merges), the sweep is green without running anything. Otherwise it checks the tip in a throwaway worktree (the
+install, then the full check), waiting in the check queue's main lane like any full check. Only one sweep of a repo
+runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
+
+A red sweep exits 1 and prints the tip, the merges since the last green sweep as suspects, and the log path. The
+flow3 inbox shows a `DEFAULT BRANCH RED` block with one line, `main is red since the sweep at <tip>: N suspect
+merge(s)`, until a later sweep is green. A red sweep only reports: merges are not stopped. If the last green commit
+is no longer in the history (main was rewritten), the next merge starts a sweep, and the suspects are the merges
+since the commit both histories share. A git or install fault exits 2 with one line and changes nothing.
+
+The state is one file per repo, `<config home>/<owner>.<name>.sweep.json`, beside the check queue's per-repo file. It
+holds `last_green`, `checked_at`, and `red` only while red. No merge count is stored; it is always read from git.
+A repo with no `origin` remote has no file and is never swept. Merges made outside flow3 (`/queued-merge`,
+`/merge-and-cleanup`) are counted by the next sweep but do not start one. `doctor` prints the setting and the last
+green sweep.
+
 ## When a flow stops
 
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
@@ -483,6 +522,31 @@ resume**). A dirty tree found before a stage or a writing call, for example afte
 the flow with the same question. Nothing that was dirty beforehand is reverted. When every dirty file is still
 exactly what a failed install left in a clean tree, the refusal and the stop screen say so and offer the git
 command that restores them first; `--commit` stays available.
+
+`--commit` works on a stopped, merge_gate or running flow. Its rules:
+
+- At the merge or merge_gate stage it commits, re-ships the commit and asks the merge gate again.
+- The agents, the check, format and install commands, and the merge-stage commands (`merge`, `pre_merge` and
+  `post_merge`) are each recorded under `<flow dir>/agents/` (one `<pid>.json` per live process) while they run, and
+  a record is removed when the process exits.
+- Whatever the flow's status, it first stops the agents and the check, format and install commands left behind by
+  a dead driver. Each one stopped this way is written to the journal and printed. If one cannot be stopped, or cannot
+  be verified as the recorded process, the resume is refused. The message for an unverified one names its process
+  group and record file, so you can check it and delete the record if it is not a flow3 agent.
+- Merge-stage commands are refused, not killed: while a dead driver's `merge`, `pre_merge` or `post_merge` command is
+  still running, `--commit` is refused, because it may be merging the PR. Let it finish or stop it by hand, check the
+  PR, then resume. If anything was stopped, the refusal checks (including "already merged") run again before the
+  commit.
+- After a dead driver, a dirty tree that holds protected files (the spec tests or `protected_paths`) is refused, and
+  the files are listed: the dead driver's agent may have written them without the check. This applies to a running
+  flow, when an agent had to be stopped, and while the flow's `dead_driver_edits` marker is set. Any resume that finds
+  the flow running sets the marker, so `--commit` keeps refusing protected files until the tree is clean, even once a
+  plain resume has stopped the flow. To keep the changes, commit them by hand in the worktree; to discard them, revert
+  them. Then resume without `--commit`.
+- It is refused during an unfinished git operation (a merge, cherry-pick, revert or rebase in progress, or unmerged
+  files). If git cannot say whether one is in progress, it is refused too.
+- It is refused when the PR is already merged, and on a done or parked (waiting for a human) flow. Refusals
+  print `resume refused: ...` to stderr and exit 1.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree

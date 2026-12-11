@@ -548,7 +548,7 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
         paths = None  # nothing else is dirty, so what the format command touches belongs to this commit too
     if cmd and not _is_clean(wt):
         out = record.check_output_path(ctx.flow, "format", _tree(wt))
-        run = checks.run(cmd, wt, "format", ctx.cfg.check_timeout_secs, out)
+        run = checks.run(cmd, wt, "format", ctx.cfg.check_timeout_secs, out, agents_dir=ctx.flow.path / "agents")
         ctx.flow.event("format", ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                        duration_secs=round(run.duration_secs, 1))
     return gitops.commit_all(wt, message, paths, hooks=ctx.cfg.commit_hooks)
@@ -1113,7 +1113,7 @@ def _run_check(ctx: Ctx, mode: str, command: str,
         clean[0] = _was_clean(wt)
 
     run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting, priority=priority,
-                     on_start=started)
+                     on_start=started, agents_dir=ctx.flow.path / "agents")
     if not clean[0]:
         _check_event(ctx, mode, run)
         return run
@@ -1479,7 +1479,7 @@ def _install(ctx: Ctx) -> CheckRun:
     install = ctx.cfg.install or ""
     ipath = record.check_output_path(ctx.flow, "install", _tree(wt))
     clean = _was_clean(wt)
-    irun = checks.run(install, wt, "install", ctx.cfg.check_timeout_secs, ipath)
+    irun = checks.run(install, wt, "install", ctx.cfg.check_timeout_secs, ipath, agents_dir=ctx.flow.path / "agents")
     # A failed or killed install may have left half-written files: they are not committed as the driver's
     # change. They stay dirty, so the failure stop or the dirty stop names them.
     if clean and irun.ok:

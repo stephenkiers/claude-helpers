@@ -4120,39 +4120,70 @@ def _file_column_index(header_cells: List[str]) -> Optional[int]:
     return None
 
 
+def _fenced_line_flags(lines: List[str]) -> Tuple[List[bool], bool]:
+    """Mark the lines that belong to a fenced code block (marker lines included).
+
+    A fence opens with 3+ backticks or tildes and closes only with the same character, at least as long
+    as the opening run, with no info string. A backtick run followed by another backtick on the same line
+    is inline code, not an opening fence. Returns (flags, closed); closed is False when a fence is still
+    open at the end of the text (every line after its opener is then flagged).
+    """
+    flags: List[bool] = []
+    fence = ""
+    indent = 0
+    for line in lines:
+        match = re.match(r"^([ \t]*)(`{3,}|~{3,})(.*)$", line.rstrip("\r"))
+        if not fence:
+            opens = match is not None and not (match.group(2)[0] == "`" and "`" in match.group(3))
+            if match is not None and opens:
+                indent, fence = len(match.group(1)), match.group(2)
+            flags.append(opens)
+            continue
+        flags.append(True)
+        if (match is not None and match.group(2)[0] == fence[0] and len(match.group(2)) >= len(fence)
+                and not match.group(3).strip() and len(match.group(1)) <= indent + 3):
+            fence = ""
+    return flags, not fence
+
+
+def _doing_it_section(lines: List[str], fenced: List[bool]) -> Optional[Tuple[int, int]]:
+    """(start, end) line range of the Doing-it section, or None when no unfenced heading exists.
+
+    It starts at the first `## Doing it:` heading outside fences and ends at the next unfenced `## `
+    heading that is not itself a Doing-it heading.
+    """
+    start: Optional[int] = None
+    for index, line in enumerate(lines):
+        if fenced[index]:
+            continue
+        if re.match(r"^##\s+Doing it:", line):
+            if start is None:
+                start = index
+        elif start is not None and re.match(r"^##\s+", line):
+            return (start, index)
+    return None if start is None else (start, len(lines))
+
+
 def _doing_it_declares_zero(action_plan_text: str) -> bool:
     """True when the first `## Doing it:` heading outside fenced code blocks declares `0` items.
 
-    Reads the same section _parse_doing_it_rows reads (its first Doing-it heading). A later round's
-    heading, or one inside a fenced example, cannot satisfy it.
+    Finds the heading with _doing_it_section, as _parse_doing_it_rows does. A later round's heading, or
+    one inside a fenced example, cannot satisfy it.
     """
-    in_fence = False
-    for line in action_plan_text.split("\n"):
-        if re.match(r"^\s*(```|~~~)", line):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        if re.match(r"^##\s+Doing it:", line):
-            return re.match(r"^##\s+Doing it:\s*0\b", line) is not None
-    return False
+    lines = action_plan_text.split("\n")
+    section = _doing_it_section(lines, _fenced_line_flags(lines)[0])
+    return section is not None and re.match(r"^##\s+Doing it:\s*0\b", lines[section[0]]) is not None
 
 
-def _parse_doing_it_rows(action_plan_text: str) -> List[DoingItRow]:
-    """Parse the data rows of the `## Doing it:` table in an action plan, in table order.
-
-    A table starts at the first `|` line after the Doing-it heading and ends at the next line that is not
-    a `|` line, or at the next `## ` heading. Its first `|` line is the header, separator rows are skipped,
-    and every other `|` line is a data row numbered D1, D2, ... The File column is found by header text.
-    Returns [] when the section has no table.
-    """
+def _doing_it_table_rows(lines: List[str]) -> List[DoingItRow]:
+    """Data rows of the table(s) under `## Doing it:` in `lines`, ignoring fences (see _parse_doing_it_rows)."""
     rows: List[DoingItRow] = []
     in_doing_it = False
     table_started = False
     file_index: Optional[int] = None
     doing_it_count = 0
 
-    for line in action_plan_text.split("\n"):
+    for line in lines:
         if re.match(r"^##\s+Doing it:", line):
             in_doing_it = True
             table_started = False
@@ -4184,6 +4215,38 @@ def _parse_doing_it_rows(action_plan_text: str) -> List[DoingItRow]:
             table_started = False
 
     return rows
+
+
+def _parse_doing_it_rows(action_plan_text: str, strict: bool = False) -> List[DoingItRow]:
+    """Parse the data rows of the `## Doing it:` table in an action plan, in table order.
+
+    A table starts at the first `|` line after the Doing-it heading and ends at the next line that is not
+    a `|` line, or at the next `## ` heading. Its first `|` line is the header, separator rows are skipped,
+    and every other `|` line is a data row numbered D1, D2, ... The File column is found by header text.
+    Returns [] when the section has no table.
+
+    The section is the one _doing_it_section finds, so fenced examples outside it are ignored, and so
+    are fenced lines inside it unless the section has no other rows and does not declare `0` (a table
+    wrapped in a fence). A text with an unclosed fence is read with fences ignored. When the section
+    yields nothing and does not declare `0`, strict=True returns [], while the default reads the whole
+    text with fences ignored, so a caller with no zero-unit check never loses rows that way.
+    """
+    lines = action_plan_text.split("\n")
+    fenced, closed = _fenced_line_flags(lines)
+    if not closed:
+        return _doing_it_table_rows(lines)
+    section = _doing_it_section(lines, fenced)
+    if section is not None:
+        start, end = section
+        # Blank (not drop) fenced lines, so a fence still ends a table
+        rows = _doing_it_table_rows(["" if fenced[i] else lines[i] for i in range(start, end)])
+        if rows or _doing_it_declares_zero(action_plan_text):
+            return rows
+        rows = _doing_it_table_rows(
+            ["" if re.match(r"^\s*(```|~~~)", line) else line for line in lines[start:end]])
+        if rows:
+            return rows
+    return [] if strict else _doing_it_table_rows(lines)
 
 
 def _enumerate_doing_it_items(action_plan_text: str) -> List[str]:
@@ -5838,7 +5901,7 @@ def coverage_mode(
                     _write_unavailable_coverage(coverage_out, evidence_out, step, f"Cannot read plan: {e}")
             else:
                 action_plan_text = read_file(action_plan_path)
-            doing_it_rows = _parse_doing_it_rows(action_plan_text)
+            doing_it_rows = _parse_doing_it_rows(action_plan_text, strict=hand_finished)
             units = [row.unit_id for row in doing_it_rows]
 
     # Hand-finished: zero parsed units must not read as a clean table (the parser may simply not

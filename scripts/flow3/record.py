@@ -193,6 +193,25 @@ def uncommitted(worktree: str) -> List[str]:
         return []
 
 
+def uncommitted_strict(worktree: str) -> List[str]:
+    """The uncommitted paths in a worktree; empty when there is no worktree. Unlike uncommitted, a failing
+    `git status` raises gitops.GitError, so a caller that must not act on an unknown state fails closed."""
+    if not worktree or not Path(worktree).is_dir():
+        return []
+    return gitops.changed_files(Path(worktree))
+
+
+def git_in_progress_strict(flow: FlowDir) -> str:
+    """The in-progress phrase for the flow's worktree ('' when clean). With no worktree recorded it says so
+    rather than reporting clean; a git failure comes back as a 'git could not say' phrase."""
+    wt = str(flow.get("worktree") or "")
+    if not wt:
+        return "no worktree is recorded for this flow, so git cannot say whether an operation is in progress"
+    if not Path(wt).is_dir():
+        return ("git could not say whether an operation is in progress: the worktree %s does not exist" % wt)
+    return gitops.in_progress(Path(wt), str(flow.get("branch") or ""), strict=True)
+
+
 def _blob(wt: Path, path: str) -> str:
     """The git blob id of a worktree file's current bytes, or "" when the file is gone."""
     return gitops.git(["hash-object", "--", path], wt) if (wt / path).is_file() else ""
@@ -274,20 +293,37 @@ def merge_reference(flow: FlowDir) -> str:
     return recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
 
 
+def commit_refused_protected(flow: FlowDir, files: Sequence[str]) -> bool:
+    """True when a --commit of `files` is certain to be refused for protected files: the dead_driver_edits marker is
+    set and some of `files` is protected (engine.protected_commit_refusal). Then no Commit action is offered, and the
+    protected files are to be committed or reverted by hand."""
+    return bool(protected_dirty(flow, files)) and bool(flow.data("dead_driver_edits"))
+
+
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
-    """The subset of `files` that is protected: the flow's spec tests, the repo's flow.yaml `protected_paths`, and
-    the always-protected paths (the driver config and the principles file; #922). Never raises: when flow.yaml
-    cannot be read, only the spec tests and the driver config are matched."""
+    """The subset of `files` that is protected: the flow's spec tests, the repo's flow.yaml `protected_paths`,
+    and the always-protected paths an agent may never edit (the driver's flow.yaml and the principles file,
+    matched ignoring case as repoconfig.is_always_protected does; #922). Never raises: when flow.yaml cannot be
+    read, the spec tests and the driver's own flow.yaml are still matched."""
     # Lazy import: repoconfig is not needed by the rest of this module.
     from scripts.flow3 import repoconfig
-    patterns: List[str] = [repoconfig.CONFIG_RELPATH]
+    patterns: List[str] = []
+    always: List[str] = [repoconfig.CONFIG_RELPATH]
     try:
-        patterns += [str(p) for p in flow.get("protected") or []]
-        cfg = repoconfig.load(Path(str(flow.get("repo_root"))))
-        patterns += list(cfg.protected_paths) + repoconfig.always_protected(cfg)
+        patterns = [str(p) for p in flow.get("protected") or []]
     except Exception:
         pass  # fall back to whatever could be determined
-    return [f for f in files if gitops.match_protected(str(f), patterns)]
+    try:
+        cfg = repoconfig.load(Path(str(flow.get("repo_root"))))
+        patterns += list(cfg.protected_paths)
+        always = repoconfig.always_protected(cfg)
+    except Exception:
+        pass  # fall back to whatever could be determined
+    folded = [p.casefold() for p in always]
+    return [
+        f for f in files
+        if gitops.match_protected(str(f), patterns) or gitops.match_any(str(f).casefold(), folded)
+    ]
 
 
 def stop_screen(flow: FlowDir) -> str:
@@ -330,14 +366,21 @@ def stop_screen(flow: FlowDir) -> str:
         else:
             fix = "Finish or abort it"
         extra += f"Git:       {busy}. {fix}, then run: {resume_cmd}\n"
+    # While the dead_driver_edits marker is set, --commit refuses the protected files, so no Commit line is offered for
+    # them: they are to be committed or reverted by hand (engine.protected_commit_refusal).
+    refused_protected = False
     if dirty:
         protected = set(protected_dirty(flow, dirty))
+        refused_protected = commit_refused_protected(flow, dirty)
         # The Commit line is left out under an unfinished git operation, so the header says only that the files are
         # uncommitted; "commit these?" is asked only when a Commit line follows.
         header = "Uncommitted:" if busy else "Uncommitted (commit these?):"
         extra += header + "\n" + "".join(
             f"  {f}{' (protected)' if f in protected else ''}\n" for f in dirty)
-        if not busy:
+        if refused_protected and not busy:
+            extra += ("By hand: a dead driver's agent may have written the protected files above, so --commit is "
+                      "refused for them. Commit or revert them in the worktree, then resume.\n")
+        if not busy and not refused_protected:
             # Under an unfinished git operation --commit is refused, so the Git line above replaces this one.
             merge_note = (" This pushes the commit and the merge gate will ask again."
                           if stop.get("stage") in ("merge", "merge_gate") else "")
@@ -349,7 +392,7 @@ def stop_screen(flow: FlowDir) -> str:
     if head_moved_since(flow, parse_ts(stopped_at)):
         extra += f"Note:      {STALE_NOTE}\n"
     # Under an unfinished git operation no resume is offered, so the Resume line is left out with the Git line.
-    resume_line = "" if busy else f"Resume:    {resume_cmd}{' --commit' if dirty else ''}\n"
+    resume_line = "" if busy else f"Resume:    {resume_cmd}{' --commit' if dirty and not refused_protected else ''}\n"
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"

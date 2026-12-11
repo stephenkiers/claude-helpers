@@ -1,0 +1,304 @@
+"""Registry of agent processes that a flow has running.
+
+Each agent starts its own session, so its process group id equals its pid. A record is one JSON file,
+<agents_dir>/<pid>.json. A record counts as live only while its process group exists and the process
+still has the start time that was recorded; this guards against a reused pid. Nothing here raises
+on I/O trouble, except where noted: problems are printed to stderr or reported in the return value.
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+# The `started` text written by this code: ps output under TZ=UTC and LC_ALL=C. A record without this marker
+# was written by an earlier version in local time, so its mismatch proves nothing about a reused pid.
+STARTED_FMT = "utc-c"
+
+
+@dataclass(frozen=True)
+class AgentRecord:
+    pid: int
+    pgid: int
+    role: str
+    label: str
+    started: str
+
+
+def _record_path(agents_dir: Path, pid: int) -> Path:
+    return agents_dir / ("%d.json" % pid)
+
+
+def _lstart(pid: int) -> str:
+    """The process start time as ps reports it, or '' when ps fails.
+
+    LC_ALL and TZ are pinned so the text is the same whichever environment records or checks it. Records written
+    before this pin hold local-time text and have no `started_fmt` marker. On a mismatch they are kept as
+    unverified, never dropped as a reused pid (see _scan), so an agent left over across the upgrade is not lost.
+    """
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=10, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if out.returncode != 0:
+        return ""
+    return out.stdout.strip()
+
+
+def _alive(pgid: int) -> bool:
+    """True when the group exists. EPERM means it exists but is not ours to signal, so it counts as alive."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _members_live(pgid: int) -> bool:
+    """True when the group exists and has at least one member that is not a zombie.
+
+    A killed agent whose parent has not reaped it stays a zombie, and a zombie still holds its group id,
+    so _alive would report it running. Zombies have exited, so they do not count. When ps fails, the
+    group is treated as live.
+    """
+    if not _alive(pgid):
+        return False
+    env = {**os.environ, "LC_ALL": "C"}
+    try:
+        out = subprocess.run(
+            ["ps", "-A", "-o", "pgid=,stat="],
+            capture_output=True, text=True, timeout=10, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if out.returncode != 0:
+        return True
+    states = []
+    for line in out.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == str(pgid):
+            states.append(parts[1])
+    return any(not s.startswith("Z") for s in states)
+
+
+def _leader_gone(pid: int) -> bool:
+    """True only when no process with this pid exists."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _boot() -> Tuple[str, str]:
+    """(boot id, format name) of the running boot, or ('', '') when unknown. A group cannot survive a reboot, so a
+    record from another boot is stale.
+
+    macOS: kern.bootsessionuuid, which is fixed for a boot and does not depend on the timezone or the wall clock.
+    If that is unavailable, the epoch `sec` field of kern.boottime (pinned to TZ=UTC; the trailing date is local
+    time and is never used). Linux: /proc boot_id. The format name is stored with each record (`boot_fmt`), so a
+    record is compared only with an id of the same format."""
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True,
+                                 timeout=10, env=env)
+            uuid = out.stdout.strip() if out.returncode == 0 else ""
+            if uuid:
+                return uuid, "darwin-bootsession"
+            out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True,
+                                 timeout=10, env=env)
+            if out.returncode != 0:
+                return "", ""
+            m = re.search(r"sec\s*=\s*(\d+)", out.stdout)
+            if m:
+                return "sec=" + m.group(1), "darwin-boottime-sec"
+            return "", ""
+        if sys.platform.startswith("linux"):
+            return Path("/proc/sys/kernel/random/boot_id").read_text().strip(), "linux-boot_id"
+    except (OSError, subprocess.SubprocessError):
+        return "", ""
+    return "", ""
+
+
+def record(agents_dir: Path, pid: int, role: str, label: str) -> AgentRecord:
+    """Record a newly started agent. Never raises; an OSError is printed to stderr. The JSON also carries
+    `started_fmt` (the UTC/C-locale start text), `boot` and `boot_fmt` (see _boot); AgentRecord does not."""
+    rec = AgentRecord(pid=pid, pgid=pid, role=role, label=label, started=_lstart(pid))
+    try:
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        target = _record_path(agents_dir, pid)
+        tmp = agents_dir / (".%d.json.tmp" % pid)
+        boot, boot_fmt = _boot()
+        tmp.write_text(json.dumps({
+            "pid": rec.pid, "pgid": rec.pgid, "role": rec.role,
+            "label": rec.label, "started": rec.started,
+            "started_fmt": STARTED_FMT, "boot": boot, "boot_fmt": boot_fmt,
+        }))
+        os.replace(tmp, target)
+    except OSError as e:
+        print("flow3: could not record agent %d (%s): %s" % (pid, role, e), file=sys.stderr)
+    return rec
+
+
+def forget(agents_dir: Path, pid: int) -> None:
+    """Remove an agent's record. A missing file is ignored; never raises."""
+    try:
+        _record_path(agents_dir, pid).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print("flow3: could not forget agent %d: %s" % (pid, e), file=sys.stderr)
+
+
+def _read(path: Path) -> Optional[AgentRecord]:
+    try:
+        data = json.loads(path.read_text())
+        return AgentRecord(
+            pid=int(data["pid"]), pgid=int(data["pgid"]), role=str(data["role"]),
+            label=str(data["label"]), started=str(data["started"]),
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _drop(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _raw(path: Path) -> Dict[str, Any]:
+    """The record's JSON object as written, for the fields AgentRecord does not carry; {} when unreadable."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
+    """Split the live records into (verified, unverified).
+
+    A record is dropped when its group is gone, when its boot differs from this boot (both ids known, and both
+    written in the same `boot_fmt`: the group cannot have survived a reboot), or when its pid was reused: ps gave
+    a different, non-empty start time AND the record carries the UTC/C-locale marker, so the text is comparable.
+    A record without the marker was written in local time by an earlier version; a mismatch there is kept as
+    unverified, not dropped. A boot mismatch on a record without `boot_fmt` (or with a different format) is also
+    kept as unverified: the ids cannot be compared, so the group is not proven gone.
+    A live group whose identity cannot be confirmed (ps failed, the record has no start time, or an old record
+    does not match) is unverified. A live group whose leader has exited is verified only when the record's boot
+    equals this boot (both non-empty): otherwise its pgid might have been reused, so it is unverified too.
+    """
+    if not agents_dir.is_dir():
+        return [], []
+    verified: List[AgentRecord] = []
+    unverified: List[AgentRecord] = []
+    current_boot, current_fmt = _boot()
+    for path in sorted(agents_dir.glob("*.json")):
+        rec = _read(path)
+        if rec is None:
+            _drop(path)
+            continue
+        if not _alive(rec.pgid):
+            _drop(path)
+            continue
+        raw = _raw(path)
+        stored_boot = str(raw.get("boot") or "")
+        stored_fmt = str(raw.get("boot_fmt") or "")
+        if stored_boot and current_boot and stored_boot != current_boot:
+            if stored_fmt and stored_fmt == current_fmt:
+                _drop(path)
+            else:
+                unverified.append(rec)
+            continue
+        if not rec.started:
+            unverified.append(rec)
+            continue
+        now = _lstart(rec.pid)
+        if now == rec.started:
+            verified.append(rec)
+        elif now == "":
+            if _leader_gone(rec.pid) and stored_boot and stored_boot == current_boot:
+                verified.append(rec)
+            else:
+                unverified.append(rec)
+        elif raw.get("started_fmt") == STARTED_FMT:
+            _drop(path)
+        else:
+            unverified.append(rec)
+    return verified, unverified
+
+
+def live(agents_dir: Path) -> List[AgentRecord]:
+    """Records whose process group still exists, verified or not. Records of reused pids are deleted."""
+    verified, unverified = _scan(agents_dir)
+    return verified + unverified
+
+
+def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], List[str]]:
+    """Stop every live agent: SIGTERM its group, SIGKILL after the grace period if still alive.
+
+    Returns (stopped, failures). A failure names the pid and role of an agent that could not be stopped;
+    its record is kept so the agent stays visible.
+    """
+    stopped: List[AgentRecord] = []
+    failures: List[str] = []
+    verified, unverified = _scan(agents_dir)
+    for rec in unverified:
+        failures.append(
+            "could not verify agent %s (pid %d, group %d); its group is still running, so it was not signalled. "
+            "Check it with `ps -g %d`; if it is not a flow3 agent, delete %s"
+            % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid))
+        )
+    for rec in verified:
+        try:
+            os.killpg(rec.pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            forget(agents_dir, rec.pid)
+            stopped.append(rec)
+            continue
+        except PermissionError:
+            failures.append("agent %d (%s) could not be signalled" % (rec.pid, rec.role))
+            continue
+        except OSError as e:
+            failures.append("agent %d (%s) could not be stopped: %s" % (rec.pid, rec.role, e))
+            continue
+
+        end = time.time() + grace
+        while _members_live(rec.pgid) and time.time() < end:
+            time.sleep(0.05)
+        if _members_live(rec.pgid):
+            try:
+                os.killpg(rec.pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as e:
+                failures.append("agent %d (%s) could not be killed: %s" % (rec.pid, rec.role, e))
+                continue
+
+        end = time.time() + 1.0
+        while _members_live(rec.pgid) and time.time() < end:
+            time.sleep(0.05)
+        if _members_live(rec.pgid):
+            failures.append("agent %d (%s) is still running after SIGKILL" % (rec.pid, rec.role))
+            continue
+        forget(agents_dir, rec.pid)
+        stopped.append(rec)
+    return stopped, failures

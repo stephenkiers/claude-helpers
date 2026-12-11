@@ -180,7 +180,7 @@ the flow stops and asks, and the release does not carry into that stop. `--relea
 accepted on that stop only where the stop is an implement-stage "other file" stop, the same rule as any release. A resume on a dirty worktree is refused until `--commit`. A `resume --commit`
 that creates a commit at the merge stage re-runs ship and returns to the merge gate, so the merge gate always
 judges the committed tree. A spec test whose author call stopped is re-authored on resume. Protected files
-are marked in the commit prompt, never blocked. Tower can commit and release together (`commit_release_resume`).
+are marked in the commit prompt, never blocked, with one exception: after a dead driver (a running flow, a stopped agent, or the `dead_driver_edits` marker, decision 74), `--commit` refuses a dirty tree that holds them and lists them, because a dead driver's agent may have written them without the check. Tower can commit and release together (`commit_release_resume`).
 
 Each automatic response is bounded as written and recorded in `events.jsonl` with what it did. A stop
 writes `stop.json` and prints one screen: what failed, the evidence file, what was already tried,

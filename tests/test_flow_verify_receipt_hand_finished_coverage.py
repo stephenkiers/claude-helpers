@@ -15,6 +15,7 @@ rebuilds the table from the plan and the branch diff, ignoring the receipt's OUT
 - T8 an unresolvable --base gives unknown rows only
 - T9 zero-unit hand-finished paths (no step headings, no Doing-it rows, '## Doing it: 0')
 - T10 STUB-on-failure paths (invalid ref, non-UTF-8 plan) and a non-UTF-8 receipt
+- T11 an --evidence-out outside <flow>/steps/ writes the coverage STUB and nothing at that path
 
 Run with: python3 tests/test_flow_verify_receipt_hand_finished_coverage.py
 """
@@ -396,6 +397,86 @@ def t9_fix_declares_zero():
         return ok, f"exit={code} text={text!r} outstanding={oout!r} err={err!r}"
 
 
+EXAMPLE = "## Doing it: 2\n\n| Item | File |\n|------|------|\n| a | x.py |\n| b | y.py |\n"
+ZERO = "## Doing it: 0\n\n## Deferred: 0\n"
+NO_ROWS_STUB = "action plan has no parsable Doing it rows"
+
+
+def fix_run(plan_text: str):
+    """Run fix --hand-finished over plan_text; return (exit code, coverage text, stderr)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, "fix")
+        plan.write_text(plan_text, encoding="utf-8")
+        flow = root / "flow"
+        receipt, cov, ev = make_flow(flow, "2026-10-30T12:05:00Z fix taken-over", "fix",
+                                     STUB_RECEIPT, STUB_IMPLEMENT, STUB_EVIDENCE)
+        code, _, err = run(hand_args("fix", plan, receipt, repo, base, flow, cov, ev))
+        return code, cov.read_text(), err
+
+
+def expect_no_rows_stub(plan_text: str):
+    code, text, err = fix_run(plan_text)
+    return code == 2 and stub_reason(text) == NO_ROWS_STUB, f"exit={code} text={text!r} err={err!r}"
+
+
+def expect_units(plan_text: str, count: int):
+    code, text, err = fix_run(plan_text)
+    return code == 0 and text.splitlines()[:1] == [f"UNITS: {count}"], f"exit={code} text={text!r} err={err!r}"
+
+
+def t9_fix_later_round_zero():
+    return expect_no_rows_stub("## Doing it: 2\n\nNo table.\n\n## Deferred: 0\n\n## Doing it: 0\n")
+
+
+def t9_fix_fenced_zero():
+    return expect_no_rows_stub("```\n## Doing it: 0\n```\n\n## Doing it: 2\n\nNo table.\n")
+
+
+def t9_fix_fenced_example_then_zero():
+    return expect_units("```\n" + EXAMPLE + "```\n\n" + ZERO, 0)
+
+
+def t9_fix_fenced_example_then_no_table():
+    return expect_no_rows_stub("```\n" + EXAMPLE + "```\n\n## Doing it: 2\n\nNo table.\n")
+
+
+def t9_fix_mixed_and_long_fences():
+    for text in ("```\n~~~\n```\n\n" + ZERO,
+                 "````markdown\n```\n" + EXAMPLE + "```\n````\n\n" + ZERO,
+                 "~~~\n```\n" + EXAMPLE + "~~~\n\n" + ZERO):
+        ok, detail = expect_units(text, 0)
+        if not ok:
+            return ok, f"plan={text!r} {detail}"
+    return expect_no_rows_stub("````\n```\n## Doing it: 0\n```\n````\n\n## Doing it: 2\n")
+
+
+def t9_fix_table_still_read():
+    real = "## Doing it: 2\n\n| Item | File |\n|------|------|\n| one | src/one.py |\n| two | src/two.py |\n"
+    wrapped = real.replace("\n\n|", "\n\n```\n|") + "```\n"
+    for text in (wrapped, "```\n" + real + "```\n", "```\nunclosed\n\n" + real):
+        # A whole plan inside a closed fence has no real heading: hand-finished reports it as unreadable
+        check = expect_no_rows_stub if text.startswith("```\n## ") else (lambda t: expect_units(t, 2))
+        ok, detail = check(text)
+        if not ok:
+            return ok, f"plan={text!r} {detail}"
+    return True, ""
+
+
+def t11_evidence_out_escape():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, "fix")
+        flow = root / "flow"
+        receipt, cov, _ = make_flow(flow, "2026-10-30T12:05:00Z fix taken-over", "fix",
+                                    STUB_RECEIPT, "UNITS: 9\n")
+        escaped = root / "escaped.evidence.json"
+        code, _, err = run(hand_args("fix", plan, receipt, repo, base, flow, cov, escaped))
+        lines = cov.read_text().splitlines()
+        ok = (code == 2 and len(lines) == 1
+              and lines[0].startswith("STUB: coverage unavailable: --evidence-out must be under ")
+              and not escaped.exists())
+        return ok, f"exit={code} lines={lines!r} escaped={escaped.exists()} err={err!r}"
+
+
 def t10_bad_ref_fix():
     # --base=-x is rejected by the ref check: the STUB records the reason, and evidence is available:false.
     with tempfile.TemporaryDirectory() as tmp:
@@ -462,6 +543,13 @@ CASES = [
     ("T9 implement hand-finished with no ### Step headings is a STUB, exit 2", t9_zero_implement_no_headings),
     ("T9 fix hand-finished with no parsable Doing-it rows is a STUB, exit 2", t9_fix_no_table),
     ("T9 fix hand-finished declaring '## Doing it: 0' writes UNITS: 0, exit 0", t9_fix_declares_zero),
+    ("T9 fix a later round's '## Doing it: 0' does not count", t9_fix_later_round_zero),
+    ("T9 fix a fenced '## Doing it: 0' does not count", t9_fix_fenced_zero),
+    ("T9 fix a fenced example table before a real zero yields no units", t9_fix_fenced_example_then_zero),
+    ("T9 fix a fenced example table is not read as the plan's units", t9_fix_fenced_example_then_no_table),
+    ("T9 fix a fence closes only on the same character, at least as long", t9_fix_mixed_and_long_fences),
+    ("T9 fix a fenced or unclosed-fence real table is not silently emptied", t9_fix_table_still_read),
+    ("T11 an escaping --evidence-out writes the coverage STUB only", t11_evidence_out_escape),
     ("T10 fix hand-finished with --base=-x writes an invalid-ref STUB and unavailable evidence", t10_bad_ref_fix),
     ("T10 implement hand-finished with a non-UTF-8 plan writes a Cannot read plan STUB", t10_non_utf8_plan),
     ("T10 implement hand-finished with a non-UTF-8 receipt still writes a table", t10_non_utf8_receipt),

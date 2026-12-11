@@ -35,7 +35,7 @@ from _test_harness import Harness  # noqa: E402
 
 from scripts.tower import commands, lineup  # noqa: E402
 from scripts.tower import server as tower_server  # noqa: E402
-from scripts.tower.orchestrator import Orchestrator  # noqa: E402
+from scripts.tower.orchestrator import Orchestrator, lane_of_repo_key  # noqa: E402
 from scripts.workflow import check_queue as cq  # noqa: E402
 
 h = Harness("Tower check queue editing")
@@ -79,6 +79,33 @@ put(3, "w3")
 put(4, "old")
 (STATE / ("%010d.json" % 4)).write_text(json.dumps(
     {"pid": ME, "started": STARTED, "cwd": str(alpha), "label": "old", "enqueued": BASE + 4, "limit": 1}))
+
+# The repo's short lane: its own queue key and state directory, with one running check, a legacy ticket (no
+# priority, no limit; the lane limit 2 counts it as running, the main limit 1 would not) and two waiters.
+SKEY = cq.lane_key(KEY, cq.LANE_SHORT)
+SSTATE = cq.queue_root() / SKEY
+SSTATE.mkdir(parents=True)
+
+
+def sput(n: int, label: str, **extra: Any) -> str:
+    body: Dict[str, Any] = {"pid": ME, "started": STARTED, "cwd": str(alpha), "label": label, "enqueued": BASE + n,
+                            "limit": 2, "limit_source": "default", "priority": 0}
+    body.update(extra)
+    (SSTATE / ("%010d.json" % n)).write_text(json.dumps(body))
+    return "%010d.json" % n
+
+
+sput(1, "s-run", granted=BASE + 1)
+(SSTATE / ("%010d.json" % 2)).write_text(json.dumps(
+    {"pid": ME, "started": STARTED, "cwd": str(alpha), "label": "s-legacy", "enqueued": BASE + 2}))
+sput(3, "s3")
+sput(4, "s4")
+(SSTATE / "events.jsonl").write_text("".join(json.dumps({"event": "done", "ran_secs": v}) + "\n" for v in (4, 5, 6)))
+
+
+def sorder() -> list:
+    return [t["label"] for t in cq.grant_order(cq._read_tickets(SSTATE), cq.DEFAULT_SHORT_LIMIT)]
+
 
 app = tower_server.TowerApp(PORT, dist_dir=TMP / "no-dist", home=TOWER)
 TOKEN = app.token
@@ -228,5 +255,53 @@ commands.submit("beta", "check_move", {"key": KEY, "ticket": "%010d.json" % 2, "
 before = order()
 other.tick(datetime.now(timezone.utc))
 h.test_result("O8: an orchestrator only moves tickets of its own repo's queue", order() == before, repr(order()))
+
+# ---- the short lane ---------------------------------------------------------------------------------
+fresh()
+s, rows = call("GET", "/api/check-queue")
+by_label = {r["label"]: r for r in rows} if isinstance(rows, list) else {}
+h.test_result("SL1: a short-lane key resolves to the same Tower repo as the main key",
+              app._repo_for_key(SKEY) == "alpha" and app._repo_for_key(KEY) == "alpha"
+              and app._repo_for_key(cq.lane_key("acme.nope", cq.LANE_SHORT)) is None)
+h.test_result("SL2: rows carry their lane", by_label.get("s3", {}).get("lane") == "short"
+              and by_label.get("w3", {}).get("lane") == "main", repr(by_label.get("s3")))
+h.test_result("SL3: a waiting short-lane check is movable and has a Tower repo",
+              by_label["s3"].get("movable") is True and by_label["s3"].get("tower_repo") == "alpha"
+              and by_label["s3"].get("key") == SKEY, repr(by_label["s3"]))
+h.test_result("SL4: a short-lane row's typical run time comes from that lane's own events",
+              by_label["s3"].get("typical_secs") == 5.0 and cq.typical_run_secs(SKEY) == 5.0, repr(by_label["s3"]))
+
+# which lane of a repo a queue key is: main key, short key, another repo's keys, no repo key
+OTHER = "acme.other"
+for label, repo_key, key, want in (
+        ("main key", KEY, KEY, "main"),
+        ("short key", KEY, SKEY, "short"),
+        ("another repo's key", KEY, OTHER, None),
+        ("another repo's short key", KEY, cq.lane_key(OTHER, cq.LANE_SHORT), None),
+        ("no repo key", None, SKEY, None),
+        ("a non-string key", KEY, None, None)):
+    h.test_result("SL5: lane_of_repo_key with %s is %r" % (label, want), lane_of_repo_key(repo_key, key) == want,
+                  repr(lane_of_repo_key(repo_key, key)))
+
+cq.write_repo_limit(alpha, 1)  # main limit 1, short limit 2 (default): only the short one counts s-legacy as running
+main_before = order()
+h.test_result("SL6: s3 is first of the short lane's waiters to start with", sorder() == ["s3", "s4"], repr(sorder()))
+s, data = call("POST", "/api/check-queue/move", {"key": SKEY, "ticket": "%010d.json" % 4, "enqueued": BASE + 4, "to": "up"})
+h.test_result("SL7: a short-lane move is accepted as a command for the repo", s == 200 and data.get("repo") == "alpha",
+              repr(data))
+live.tick(datetime.now(timezone.utc))
+st = commands.status("alpha", data["id"]) or {}
+h.test_result("SL8: the orchestrator moved s4 ahead of s3 in the short lane", st.get("status") == "ok"
+              and sorder() == ["s4", "s3"], "%r %r" % (st, sorder()))
+moved = [e for e in (json.loads(x) for x in (SSTATE / "events.jsonl").read_text().splitlines())
+         if e.get("event") == "moved"]
+h.test_result("SL9: the move used the short lane's limit (the legacy ticket counts as running, so s4 went 2nd to 1st)",
+              len(moved) == 1 and moved[0].get("from_position") == 2 and moved[0].get("position") == 1
+              and moved[0].get("lane") == "short", repr(moved))
+h.test_result("SL10: the main lane was not touched", order() == main_before, repr(order()))
+commands.submit("beta", "check_move", {"key": SKEY, "ticket": "%010d.json" % 3, "enqueued": BASE + 3, "to": "front"})
+other.tick(datetime.now(timezone.utc))
+h.test_result("SL11: another repo's orchestrator does not move this repo's short-lane checks",
+              sorder() == ["s4", "s3"], repr(sorder()))
 
 h.summarize_and_exit()

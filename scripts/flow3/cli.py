@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
-from scripts.flow3 import principles, questions, tickets, watch
+from scripts.flow3 import mainsweep, principles, questions, tickets, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -123,6 +123,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--checks", action="store_true",
                    help="also run the checks on the untouched base (slow; the base is assumed green otherwise)")
 
+    p = sub.add_parser("main-check", help="the full check on the default branch's tip, every check.sweep_every merges")
+    p.add_argument("--repo-root", default=".")
+    p.add_argument("--force", action="store_true", help="run it now even when it is not due")
+    p.add_argument("--status", action="store_true", help="show the last green sweep and whether one is due; run nothing")
+
     p = sub.add_parser("tests-command", help="save the command that runs one kind of spec test file")
     p.add_argument("pattern", help="which test files, e.g. '*.rs'")
     p.add_argument("test_command", metavar="command",
@@ -177,14 +182,19 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("resume", help="resume a stopped, parked or interrupted flow")
     p.add_argument("target", nargs="+", help="ISSUE, or REPO ISSUE")
     p.add_argument("--repo-root", default=".")
-    p.add_argument("--detach", action="store_true")
+    p.add_argument("--detach", action="store_true", help="drive it in the background")
     p.add_argument("--release", action="store_true",
                    help="let the implement fixer edit the spec files it is blocked on, for one attempt")
     p.add_argument("--path", dest="paths", action="append", default=[], metavar="P",
                    help="with --release: a spec file to release (repeatable; default: the blocked files)")
     p.add_argument("--commit", action="store_true",
-                   help="commit the uncommitted changes in the worktree, then resume. At the merge stage this "
-                        "re-ships the commit, and the merge gate asks again")
+                   help="commit the uncommitted changes in the worktree, then resume. Works on stopped, merge_gate "
+                        "and running flows. At merge or merge_gate it re-ships the commit and the merge gate asks "
+                        "again. It first stops agents left by a dead driver, whatever the flow's status; it is refused "
+                        "while a merge-stage command is still running, and for protected files a dead driver may have "
+                        "written (commit or revert those by hand). Refused during an unfinished git operation (merge, "
+                        "cherry-pick, revert, rebase, unmerged files), when the PR is already merged, and on done or "
+                        "parked flows")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
@@ -480,6 +490,19 @@ def _warn_ignored_config(root: Path) -> None:
         return
     for line in repoconfig.ignored_lines(cfg, root):
         print(line, file=sys.stderr)
+
+
+def cmd_main_check(args: Any) -> int:
+    """The regression sweep of the default branch (mainsweep). 0 green or nothing to do, 1 red, 2 a fault."""
+    root = _root(args)
+    try:
+        cfg = repoconfig.load(root)
+    except ConfigError as exc:
+        print("main-check: %s" % exc, file=sys.stderr)
+        return 2
+    if args.status:
+        return mainsweep.status(root, cfg)
+    return mainsweep.run(root, cfg, force=bool(args.force))
 
 
 def cmd_tests_command(args: Any) -> int:
@@ -834,6 +857,22 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
     return _drive(flow, Event("resume") if args.detach else Event("start"), args.detach, stages, build_ctx)
 
 
+def _commit_precheck_locked(flow: FlowDir, event: Event, build_ctx: BuildCtx) -> Tuple[Optional[str], Optional[str]]:
+    """engine.commit_precheck, run in the foreground for every --commit (with or without --detach) so the caller sees the
+    refusal here, not only in driver.log. It holds the run lock, the same lock engine._run_flow holds: stopping an
+    agent is safe only under it (a live driver's agent must never be signalled). A second driver gets FlowBusy at once,
+    before anything is stopped. The lock is released before this returns, so a detached child can take it.
+    Returns (refusal or None, notice or None)."""
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            return None, engine.commit_precheck(flow, event, build_ctx)
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+    except engine.ResumeRefused as exc:
+        # The engine has journaled the refusal and recorded it on the stop (see engine._refuse).
+        return str(exc), None
+
+
 def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     if len(args.target) == 2:
         repo, raw = args.target
@@ -852,15 +891,23 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     flow = _find(args, int(raw))
     event = Event("resume", release=release, release_paths=paths,
                   commit=bool(getattr(args, "commit", False)))
-    refusal, notice = engine.resume_refusal(flow, event, build_ctx)
-    if refusal is not None:
-        print(refusal, file=sys.stderr)
-        # D6: Journal the refusal so the caller sees it in the detached child
-        try:
-            record.journal(flow, f"Resume refused: {refusal}")
-        except (OSError, KeyError, AttributeError):
-            pass  # flow may not be accessible yet
-        return 1
+    if event.commit:
+        # Under the run lock, before any git state is read for a refusal or anything is journaled. A live driver holds
+        # the lock, so this refuses as busy and signals nothing (see _commit_precheck_locked).
+        refusal, notice = _commit_precheck_locked(flow, event, build_ctx)
+        if refusal is not None:
+            print(refusal, file=sys.stderr)
+            return 1
+    else:
+        refusal, notice = engine.resume_refusal(flow, event, build_ctx)
+        if refusal is not None:
+            print(refusal, file=sys.stderr)
+            # D6: Journal the refusal so the caller sees it in the detached child
+            try:
+                record.journal(flow, f"Resume refused: {refusal}")
+            except (OSError, KeyError, AttributeError):
+                pass  # flow may not be accessible yet
+            return 1
     # A foreground run prints the notice inside engine._run_flow. A detached run would
     # print it only to driver.log, so print it here, for the caller, before launching.
     if notice is not None and args.detach:
@@ -1407,6 +1454,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_init(args)
         if cmd == "doctor":
             return cmd_doctor(args)
+        if cmd == "main-check":
+            return cmd_main_check(args)
         if cmd == "tests-command":
             return cmd_tests_command(args)
         if cmd == "principles":
