@@ -341,6 +341,9 @@ def test_t9e_days_hint():
     t("T9e: 30-day hint shown without --all or --days",
       "Only the last 30 days were searched" in run_result.stdout, describe(run_result))
     run_result = run_command_block("exit 3\n", arguments="needle --days 7")
+    t("T9e: --days run finishes with exit 0", run_result.returncode == 0, describe(run_result))
+    t("T9e: --days run prints the did-not-finish text", "did not finish" in run_result.stdout,
+      describe(run_result))
     t("T9e: 30-day hint not shown with --days",
       "Only the last 30 days were searched" not in run_result.stdout, describe(run_result))
 
@@ -352,6 +355,18 @@ def test_t10_tac_failure():
     incomplete("T10 tac fails", search(["needle"], env))
     result, _ = run_worker(["needle"], path, env, have_tac="1")
     t("T10 worker: exit code is 1 when tac fails", result.returncode == 1, describe(result))
+
+
+def test_t10b_vanished_after_failure():
+    projects = new_dir("t10b")
+    _, path = transcript(projects, "needle")
+    tac_body = f"rm -f {shlex.quote(str(path))}\necho 'tac: broken' >&2\nexit 2\n"
+    env = base_env(projects, path_first=shim("tac", tac_body))
+    result, _ = run_worker(["needle"], path, env, have_tac="1")
+    t("T10b worker: exit code is 0 when the file vanished during the scan",
+      result.returncode == 0, describe(result))
+    t("T10b worker: no error scanning message", "error scanning" not in result.stderr,
+      describe(result))
 
 
 def test_t11_early_stop():
@@ -389,7 +404,8 @@ def test_t11_early_stop():
 for test in (test_t1_long_path, test_t2_xargs_failure, test_t3_worker_failure,
              test_t4_jq_failure, test_t5_nothing_in_window, test_t6_worker_contract,
              test_t7_braces, test_t8_unreadable, test_t9_command_display,
-             test_t9d_many_stderr_lines, test_t9e_days_hint, test_t10_tac_failure, test_t11_early_stop):
+             test_t9d_many_stderr_lines, test_t9e_days_hint, test_t10_tac_failure,
+             test_t10b_vanished_after_failure, test_t11_early_stop):
     try:
         test()
     except Exception as exc:  # one broken test must not hide the others
