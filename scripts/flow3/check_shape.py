@@ -90,3 +90,21 @@ def static_command(runner: str, targets: Iterable[str]) -> Optional[str]:
     present = set(targets)
     found = [runner + " " + name for name in STATIC_TARGETS if name in present]
     return " && ".join(found) if found else None
+
+
+# Modes whose runs are short by nature: the ticket's own spec tests (`tests`, and doctor's `tests-2`, ...).
+_SHORT_MODES = ("tests",)
+
+
+def lane_for(mode: str, command: str) -> str:
+    """
+    The check-queue lane a flow3 run of `command` in `mode` waits in: "short" for the ticket's own spec-test
+    runs and for a `fast` check that runs no test suite (lint, types; also the per-unit fast check), "main" for
+    `full`, a `fast` check that runs a suite, and every other or unknown mode. Modes that are never queued
+    (install, format) are the caller's concern. Pure.
+    """
+    if mode in _SHORT_MODES or any(mode.startswith(m + "-") for m in _SHORT_MODES):
+        return "short"
+    if mode == "fast" and not runs_test_suite(command):
+        return "short"
+    return "main"

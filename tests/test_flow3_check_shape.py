@@ -8,7 +8,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
-from scripts.flow3.check_shape import runs_test_suite, static_command  # noqa: E402
+from scripts.flow3.check_shape import lane_for, runs_test_suite, static_command  # noqa: E402
 
 h = Harness("Flow v3 check shape")
 
@@ -88,5 +88,26 @@ for runner, targets, want_cmd in STATIC_COMMAND:
     got_cmd = static_command(runner, targets)
     h.test_result("static_command(%r, %r) is %r" % (runner, targets, want_cmd), got_cmd == want_cmd,
                   "got %r" % got_cmd)
+
+LANE_FOR = [
+    # (mode, command, lane) -- #983: short checks never wait behind suite runs
+    ("full", "just check", "main"),
+    ("full", "ruff check .", "main"),
+    ("fast", "just lint && just typecheck", "short"),
+    ("fast", "ruff check .", "short"),
+    ("fast", "just check", "main"),
+    ("fast", "just lint && just test", "main"),
+    ("fast", "pytest -q", "main"),
+    ("tests", "python3 -m pytest tests/test_x.py", "short"),
+    ("tests-2", "pytest tests/test_unit.py", "short"),
+    ("merge", "just check", "main"),
+    ("pre_merge", "just lint", "main"),
+    ("unknown-mode", "true", "main"),
+    ("", "true", "main"),
+]
+
+for mode, command, want_lane in LANE_FOR:
+    got_lane = lane_for(mode, command)
+    h.test_result("lane_for(%r, %r) is %r" % (mode, command, want_lane), got_lane == want_lane, "got %r" % got_lane)
 
 h.summarize_and_exit()

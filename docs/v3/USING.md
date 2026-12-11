@@ -275,6 +275,14 @@ for the queue directory, `CLAUDE_CHECK_QUEUE_DIR`) gets a different queue direct
 location from a shell that does not. Waiters already in the old directory at upgrade are not seen
 by the new one and fail open.
 
+Short checks have their own lane (#983): a static fast check (one that runs no test suite) and a ticket's own
+spec-test runs wait in a separate queue of the same repo, with its own limit, so they never wait behind a suite run.
+The full check, a fast check that runs a test suite, and every check from outside flow3 stay in the main lane. The
+short lane's limit is `CLAUDE_CHECK_MAX_CONCURRENT_SHORT`, else `check.max_concurrent_short: <n>` in `flow.yaml`, else 2.
+When the main limit is 0, short checks are unqueued too, and `doctor` notes a `check.max_concurrent_short` that then has
+no effect. A check that already holds a turn of the repo in either lane runs a nested check at once in the other, so
+the two lanes cannot deadlock. `status` heads each queue with its lane; tickets and queue events record `lane`.
+
 If `flow.yaml` and the file both set a value and they disagree, `flow.yaml` wins, and `doctor` prints a note saying so.
 `doctor` also prints the effective limit and where it came from. An explicit `--max` or caller-supplied limit is recorded
 on the ticket as 'override'.
@@ -352,6 +360,10 @@ Comments are read when the plan is made, so a later comment does not reach a run
 checks, read from each flow's `check` events (each now records `duration_secs` and `queue_wait_secs`). For every repo
 it prints the number of flows and, per check mode, the median and total per flow of check minutes and of
 check-queue-wait minutes. Events written before those fields existed are counted as unmeasured, never as zero minutes.
+Below that, per mode and lane (`check` events also record `lane`; an older event counts as `main`), it prints the
+number of runs and the median, p90 and total seconds of run time and of queue wait, then how many results were reused
+from an earlier run on the same tree (not timed, never counted as runs), then one line with the share of all measured
+check time spent waiting. A high share in one lane means that lane's limit is too low for the work it gets.
 It writes nothing.
 
 ## Answering

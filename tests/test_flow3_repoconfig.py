@@ -151,6 +151,17 @@ h.test_result("the template explains max_concurrent and keeps it unset",
 h.test_result("render keeps max_concurrent when it is set",
               repoconfig.parse(repoconfig.render({"check": {"full": "just check", "max_concurrent": 1}}))
               .check_max_concurrent == 1)
+# check.max_concurrent_short (#983): the short lane's limit
+h.test_result("check.max_concurrent_short defaults to unset",
+              repoconfig.parse("check: {full: x}\n").check_max_concurrent_short is None)
+h.test_result("check.max_concurrent_short parses", repoconfig.parse("check: {full: x, max_concurrent_short: 3}\n")
+              .check_max_concurrent_short == 3)
+for bad in ("0", "-1", "true", "two", "1.5"):
+    h.test_result("bad check.max_concurrent_short: %s" % bad,
+                  raises("check: {full: x, max_concurrent_short: %s}\n" % bad, "check.max_concurrent_short"))
+h.test_result("render keeps max_concurrent_short when it is set",
+              repoconfig.parse(repoconfig.render({"check": {"full": "just check", "max_concurrent_short": 4}}))
+              .check_max_concurrent_short == 4)
 h.test_result("wrong type: protected_paths", raises("check: {full: x}\nprotected_paths: a\n", "protected_paths"))
 h.test_result("wrong type: check not a mapping", raises("check: just check\n", "check"))
 h.test_result("wrong type: budget", raises("check: {full: x}\nbudget: {soft_usd: lots}\n", "budget.soft_usd"))
@@ -787,6 +798,24 @@ h.test_result("doctor gives the opted-out note for env 0 and says the env overri
               rep.ok and "note check limit is 0 (from env): opted out, checks run without queueing" in rep.lines
               and "note CLAUDE_CHECK_MAX_CONCURRENT overrides flow.yaml and the per-repo file" in rep.lines,
               "\n".join(rep.lines))
+
+sz = limit_repo("shortzero")
+cfg_path = sz / ".claude" / "flow.yaml"
+cfg_path.write_text(cfg_path.read_text() + "  max_concurrent_short: 3\n")
+sh(["git", "commit", "-q", "-am", "short"], sz)
+sh(["git", "push", "-q", "origin", "main"], sz)
+rep_on = repoconfig.doctor(sz)
+os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
+try:
+    rep = repoconfig.doctor(sz)
+finally:
+    del os.environ["CLAUDE_CHECK_MAX_CONCURRENT"]
+short_note = ("note check.max_concurrent_short is 3 but the check limit is 0: short checks run without queueing "
+              "too, so the setting has no effect")
+h.test_result("doctor notes check.max_concurrent_short set while the check limit is 0",
+              rep.ok and short_note in rep.lines, "\n".join(rep.lines))
+h.test_result("no short-lane note while the check limit is above 0",
+              rep_on.ok and not any("max_concurrent_short" in x for x in rep_on.lines), "\n".join(rep_on.lines))
 
 fz = limit_repo("filezero")
 path0 = check_queue.write_repo_limit(fz, 0)
