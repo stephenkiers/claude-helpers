@@ -543,6 +543,23 @@ h.test_result("failing_text at the name cap names at most 10 tests and says 'and
               "and at least 6 more" in ft_many and "tests/x.py::t3" in ft_many
               and "tests/x.py::t4" not in ft_many, ft_many)
 
+# failure_text (#696): a red that names no test, such as a mypy or ruff error list, names its first errors;
+# failing_text keeps meaning "tests failed", and a red that names tests reads exactly as failing_text does.
+mypy_red = CheckRun(**{**fr.__dict__, "trimmed": "scripts/a.py:3: error: Name \"x\" is not defined  [name-defined]\n"
+                                                "Found 1 error in 1 file (checked 9 source files)\n"})
+ruff_red = CheckRun(**{**fr.__dict__, "trimmed": "scripts/a.py:1:8: F401 [*] `os` imported but unused\nFound 1 error.\n"})
+h.test_result("failure_text names a mypy red's first errors, and failing_text stays empty for it",
+              heal.failure_text(mypy_red) == "First errors: scripts/a.py:3: error: Name \"x\" is not defined  [name-defined]."
+              and heal.failing_text(mypy_red) == "", heal.failure_text(mypy_red))
+h.test_result("failure_text names a ruff red's first errors",
+              heal.failure_text(ruff_red) == "First errors: scripts/a.py:1:8: F401 [*] `os` imported but unused.",
+              heal.failure_text(ruff_red))
+both_red = CheckRun(**{**named.__dict__, "trimmed": named.trimmed + "scripts/a.py:3: error: bad\n"})
+h.test_result("failure_text with test names and error lines is the test-name text, unchanged",
+              heal.failure_text(both_red) == heal.failing_text(both_red) == ft, heal.failure_text(both_red))
+h.test_result("failure_text is empty for a green run or a red with no names and no error lines",
+              heal.failure_text(okr) == "" and heal.failure_text(CheckRun(**{**fr.__dict__, "trimmed": "boom\n"})) == "")
+
 
 def _mk_check_log(name: str, head: bytes, filler: bytes, filler_count: int, tail: bytes) -> Path:
     """A check log: head, then filler repeated filler_count times, then tail."""

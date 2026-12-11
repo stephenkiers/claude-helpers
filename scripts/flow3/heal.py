@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import checks, config, gitops, record, runner, schemas
+from scripts.flow3 import check_errors, checks, config, gitops, record, runner, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
@@ -177,16 +177,16 @@ def _failing_tests(output: str) -> List[str]:
 
 def failing_text(run: CheckRun, limit: int = 4) -> str:
     """A sentence naming the tests a red check failed, or "" when the output names none."""
-    if run.ok:
-        return ""
-    names = _failing_tests(_read_output(run))
+    names = [] if run.ok else _failing_tests(_read_output(run))
     if not names:
         return ""
-    if len(names) > limit and len(names) >= _MAX_NAMES:
-        more = " and at least %d more" % (len(names) - limit)
-    else:
-        more = " and %d more" % (len(names) - limit) if len(names) > limit else ""
+    more = "" if len(names) <= limit else " and %s%d more" % ("at least " * (len(names) >= _MAX_NAMES), len(names) - limit)
     return "Failing: %s%s." % ("; ".join(n if len(n) <= 100 else n[:100] + "…" for n in names[:limit]), more)
+
+
+def failure_text(run: CheckRun) -> str:
+    """failing_text, else the red output's first error lines: for a message to a human, never a sign that tests failed."""
+    return failing_text(run) or ("" if run.ok else check_errors.first_errors(_read_output(run)))
 
 
 def failing_tests(run: CheckRun) -> List[str]:
@@ -1203,11 +1203,11 @@ def _passed(ctx: Ctx, run: CheckRun) -> CheckRun:
 
 
 def _stop_check(ctx: Ctx, cls: str, run: CheckRun, reason: str, tried: List[str]) -> FlowStop:
-    named = failing_text(run)
-    if cls == "check-work" and not named:
+    text = failure_text(run)
+    if cls == "check-work" and not failing_text(run):
         # The output names no failing test, so the command is not evidence of which check failed: it is not named.
-        return _stop(ctx, cls, "%s; the output names no failing test" % reason, run.output_path, tried)
-    return _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + named if named else ""),
+        return _stop(ctx, cls, "%s; the output names no failing test%s" % (reason, ". " + text if text else ""), run.output_path, tried)
+    return _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + text if text else ""),
                  run.output_path, tried, resumable=cls == "environment")
 
 
