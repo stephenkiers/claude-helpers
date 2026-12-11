@@ -108,7 +108,8 @@ class Box:
 
     def __init__(self, name: str, files: Optional[Dict[str, str]] = None, install: bool = False,
                  timeout: int = 60, protected: Optional[List[str]] = None, soft: float = 15.0,
-                 hard: float = 40.0, fmt: Optional[str] = None, hooks: bool = True) -> None:
+                 hard: float = 40.0, fmt: Optional[str] = None, hooks: bool = True,
+                 confirm: Optional[str] = None) -> None:
         self.name = name
         self.ctl = TMP / (name + "-ctl")
         self.ctl.mkdir()
@@ -116,7 +117,8 @@ class Box:
         (self.ctl / "install.sh").write_text('echo ran >> "%s/install.log"\n' % self.ctl)
         check = "python3 %s/check.py %s" % (self.ctl, self.ctl)
         yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check,
-               "  timeout_secs: %d" % timeout, "budget:", "  soft_usd: %s" % soft, "  hard_usd: %s" % hard]
+               "  timeout_secs: %d" % timeout] + (["  confirm_red: %s" % confirm] if confirm is not None else []) + [
+            "budget:", "  soft_usd: %s" % soft, "  hard_usd: %s" % hard]
         if install:
             yml.append("install: 'sh %s/install.sh'" % self.ctl)
         if protected:
@@ -410,7 +412,7 @@ h.test_result("budget: soft threshold writes exactly one event and continues",
 b4 = Box("budstage", hard=2.0, soft=1.0)
 b4.script([], default={"output": GOOD_JUDGE})
 heal.admit_stage(b4.flow, "implement", 2.0)
-b4.flow.event("call", cost_usd=5.0)
+b4.flow.event("call", cost_usd=2.4)  # over the ceiling, under the ceiling plus 25% (#940)
 r = heal.call(b4.ctx, judge_spec(b4))
 heal.admit_stage(b4.flow, "implement", 2.0)  # a resume of the same stage keeps it
 heal.call(b4.ctx, judge_spec(b4))
@@ -420,6 +422,31 @@ heal.end_stage(b4.flow)
 heal.admit_stage(b4.flow, "review", 2.0)
 stop = expect_stop(lambda: heal.call(b4.ctx, judge_spec(b4)), "budget", tried=False)
 h.test_result("budget: the next stage stops", stop is not None and len(b4.launches()) == 2, str(stop))
+
+# #940: an admitted stage stops once its spend reaches the ceiling plus 25%.
+b5 = Box("budstagecap", hard=2.0, soft=1.0)
+b5.script([], default={"output": GOOD_JUDGE})
+heal.admit_stage(b5.flow, "implement", 2.0)
+b5.flow.event("call", cost_usd=2.49)
+r5 = heal.call(b5.ctx, judge_spec(b5))
+b5.flow.event("call", cost_usd=0.01)
+stop5 = expect_stop(lambda: heal.call(b5.ctx, judge_spec(b5)), "budget", tried=False)
+h.test_result("#940: an admitted stage under the ceiling plus 25% calls; at it, it stops before the call",
+              r5.ok and stop5 is not None and len(b5.launches()) == 1 and "2.50 USD" in stop5.reason
+              and "implement" in stop5.reason and "flow.yaml" in stop5.reason, "%s %s" % (b5.launches(), stop5))
+
+# #940: every budget check, admission and stop names the ceiling in force and where it was set.
+budget_checks = [e for e in b4.flow.events() if e["kind"] == "budget_check"]
+admits = [e for e in b4.flow.events() if e["kind"] == "budget_admit"]
+h.test_result("#940: each budget check logs the ceiling in force and its source",
+              len(budget_checks) == 3 and all(e.get("hard_usd") == 2.0 and "flow.yaml" in str(e.get("source"))
+                                              for e in budget_checks)
+              and [e.get("admitted_stage") for e in budget_checks] == ["implement", "implement", ""], str(budget_checks))
+h.test_result("#940: each stage admission logs the ceiling, its source and the decision",
+              [(e.get("stage"), e.get("admitted"), e.get("hard_usd")) for e in admits]
+              == [("implement", True, 2.0), ("review", False, 2.0)], str(admits))
+h.test_result("#940: the budget stop names where its ceiling was set",
+              stop is not None and "flow.yaml" in stop.reason and "2.00 USD" in stop.reason, str(stop))
 
 # =============================================================================================
 # environment
@@ -533,6 +560,17 @@ h.test_result("classify_check: a missing module far from the tail of a large log
 near_tail = _mk_check_log("near-tail", b"start\n", line_1k, 300, MISSING)
 h.test_result("classify_check: a missing module in the tail of a large log is an environment failure",
               heal.classify_check(_red_run_on(near_tail), None).cls == "environment")
+titles = _mk_check_log("titles", b"start\n", line_1k, 3,
+                        "\u2713 infra marker alone (command not found): class is 'infra'\n"
+                        "[Section 14] 'Cannot find module' pattern gives INCONCLUSIVE\n"
+                        "\u2717 a real failing test\n".encode("utf-8"))
+h.test_result("classify_check: a red whose passing tests only mention a missing tool is a work red (#625)",
+              heal.classify_check(_red_run_on(titles), None).cls == "check-work")
+
+# #939: a passing test whose name quotes a dependency error is not a missing dependency.
+passing_name = _mk_check_log("passing-name", b"start\n", "\u2713 Cannot find module pattern gives INCONCLUSIVE\n".encode(), 3, b"AGGREGATE SUMMARY\nSuites failed: 1\n  \xe2\x9c\x97 test_real.py\n")
+h.test_result("classify_check: a passing test named after a dependency error is a work failure (#939)",
+              heal.classify_check(_red_run_on(passing_name), None).cls == "check-work")
 
 # a check log over the 16 MB cap: only its last 16 MB is read, and invalid UTF-8 does not raise
 invalid_filler = b"\xff\xfe" * (512 * 1024)  # 1 MB of undecodable bytes per copy
@@ -553,7 +591,7 @@ h.test_result("classify_check: a huge log of invalid UTF-8 still finds a missing
 # check-flaky, check-work, reuse
 # =============================================================================================
 
-f1 = Box("flaky")
+f1 = Box("flaky", confirm="true")
 f1.results("fail", "pass")
 run = heal.check(f1.ctx, "fast")
 fl = f1.heals("check-flaky")
@@ -572,7 +610,7 @@ def edit(box: Box, text: str) -> None:
     sh(["git", "commit", "-q", "-m", "fix " + text.strip()], box.clone)
 
 
-w1 = Box("work1")
+w1 = Box("work1", confirm="true")
 w1.results("fail", "fail")
 rounds: List[int] = []
 
@@ -586,7 +624,7 @@ def fixer_round1(run: CheckRun, rnd: int) -> None:
 run = heal.check(w1.ctx, "fast", fixer=fixer_round1)
 h.test_result("check-work: fixer round 1 fixes", run.ok and rounds == [1] and w1.runs() == 3)
 
-w2 = Box("work2")
+w2 = Box("work2", confirm="true")
 w2.results("fail", "fail")
 rounds2: List[int] = []
 
@@ -600,7 +638,7 @@ def fixer_round2(run: CheckRun, rnd: int) -> None:
 run = heal.check(w2.ctx, "fast", fixer=fixer_round2)
 h.test_result("check-work: round 2 fixes", run.ok and rounds2 == [1, 2] and w2.runs() == 4)
 
-w3 = Box("work3")
+w3 = Box("work3", confirm="true")
 w3.results("fail", "fail", "fail", "fail")
 rounds3: List[int] = []
 stop = expect_stop(lambda: heal.check(w3.ctx, "fast", fixer=lambda r, n: (rounds3.append(n), edit(w3, "r%d\n" % n))),
@@ -609,12 +647,12 @@ h.test_result("check-work: neither round fixes it stops `check` (two rounds, fou
               stop is not None and rounds3 == [1, 2] and w3.runs() == 4 and stop.evidence is not None
               and any("fixer round 2" in t for t in stop.tried), str(stop))
 
-w4 = Box("work4")
+w4 = Box("work4", confirm="true")
 w4.results("fail", "fail", "fail", "fail")
 red = heal.check(w4.ctx, "fast", fixer=lambda r, n: edit(w4, "r%d\n" % n), raise_on_fail=False)
 h.test_result("check-work: raise_on_fail=False returns the red run", not red.ok and w4.runs() == 4)
 
-w5 = Box("work5")
+w5 = Box("work5", confirm="true")
 w5.results("fail", "fail")
 stop = expect_stop(lambda: heal.check(w5.ctx, "fast"), "check")
 h.test_result("check-work: no fixer stops `check`", stop is not None and w5.runs() == 2, str(stop))
@@ -633,7 +671,7 @@ def without_confirm(box: Box) -> Any:
     return dataclasses.replace(box.ctx, cfg=dataclasses.replace(box.ctx.cfg, check_confirm_red=False))
 
 
-r1 = Box("reuse1")
+r1 = Box("reuse1", confirm="true")
 r1.results("fail", "fail", "fail", "fail")
 idle: List[int] = []
 stop = expect_stop(lambda: heal.check(r1.ctx, "fast", fixer=lambda r, n: idle.append(n)), "check")
@@ -658,7 +696,7 @@ r2.results("fail", "pass")
 red = heal.check(without_confirm(r2), "fast", raise_on_fail=False)
 h.test_result("confirm_red off: a red is not re-run to look for a flake", not red.ok and r2.runs() == 1)
 
-r3 = Box("reuse3")
+r3 = Box("reuse3", confirm="true")
 r3.results("fail", "fail", "pass")
 heal.check(r3.ctx, "fast", raise_on_fail=False)
 checks.clear_reds(r3.flow.path)
@@ -687,7 +725,7 @@ def blocked(needs: str, what: str, reason: str) -> Dict[str, Any]:
     return {"status": "blocked", "summary": "could not", "blocked": {"reason": reason, "needs": needs, "what": what}}
 
 
-k1 = Box("blocked1")
+k1 = Box("blocked1", confirm="true")
 k1.results("fail", "fail")
 k1.script([{"role": "fixer", "output": blocked("shell", "git merge origin/main",
                                                  "The branch is behind the base and I have no shell.")}],
@@ -715,7 +753,7 @@ h.test_result("blocked: the shell need maps to an implement stop via a three-ele
               and heal.BLOCKED_NEEDS["environment"][0] == "environment" and heal.BLOCKED_NEEDS["human"][0] == "human",
               str(shell_row))
 
-k2 = Box("blocked2", install=True)
+k2 = Box("blocked2", install=True, confirm="true")
 k2.results("fail", "fail", "pass")
 k2.script([{"role": "fixer", "output": blocked("environment", "the pytest plugin", "A plugin is not installed.")}],
           default={"output": DONE})
@@ -750,8 +788,9 @@ h.test_result("blocked: with no detail it is a human need quoting the summary",
 # =============================================================================================
 
 
-def behind_box(name: str, own: Dict[str, str], upstream: Dict[str, str]) -> Box:
-    b = Box(name, files={"shared.txt": "base\n"})
+def behind_box(name: str, own: Dict[str, str], upstream: Dict[str, str], install: bool = False,
+               confirm: Optional[str] = None) -> Box:
+    b = Box(name, files={"shared.txt": "base\n"}, install=install, confirm=confirm)
     sh(["git", "checkout", "-q", "-b", "flow/x"], b.clone)
     for rel, text in own.items():
         (b.clone / rel).write_text(text)
@@ -786,6 +825,15 @@ h.test_result("base-stale: a red check on a branch behind the base merges the ba
               run.ok and (s1c.clone / "theirs.txt").exists() and s1c.runs() == 2
               and len(s1c.launches()) == 0 and len(s1c.heals("base-stale")) == 1)
 
+# #939: the base merge brings in a new dependency; the red after it is healed by the install, not a fixer.
+s1d = behind_box("sb1d", {"mine.txt": "m\n"}, {"theirs.txt": "t\n"}, install=True)
+s1d.script([])
+s1d.results("fail", "dep", "pass")
+run = heal.check(s1d.ctx, "fast", fixer=lambda r, n: (_ for _ in ()).throw(AssertionError("fixer called")))
+h.test_result("base-stale: a missing dependency after the base merge runs the install, with no fixer (#939)",
+              run.ok and s1d.installs() == 1 and s1d.runs() == 3 and len(s1d.launches()) == 0,
+              "%s installs=%d runs=%d" % (run.ok, s1d.installs(), s1d.runs()))
+
 s2 = behind_box("sb2", {"shared.txt": "mine\n"}, {"shared.txt": "theirs\n"})
 s2.script([{"role": "conflict_resolver", "write_files": {"shared.txt": "mine and theirs\n"}, "output": DONE}])
 ok = heal.sync_base(s2.ctx)
@@ -814,6 +862,29 @@ stop = expect_stop(lambda: heal.sync_base(s4.ctx), "conflict")
 h.test_result("base-stale: resolved but the check is red stops `conflict` and restores the old head",
               stop is not None and s4.head() == pre and gitops.changed_files(s4.clone) == []
               and stop.evidence is not None and "check" in stop.reason, str(stop))
+
+# #776: the branch's own red plus a conflicting base: the merge is kept and the fixer still runs.
+s5 = behind_box("sb5", {"shared.txt": "mine\n"}, {"shared.txt": "theirs\n"}, confirm="true")
+s5.results("fail", "fail", "fail", "fail", "pass")
+s5.script([{"role": "conflict_resolver", "write_files": {"shared.txt": "both\n"}, "output": DONE}])
+fixed: List[int] = []
+
+
+def _fix776(_run: CheckRun, rnd: int) -> None:
+    fixed.append(rnd)
+    (s5.clone / "fix.txt").write_text("fixed\n")
+    sh(["git", "add", "-A"], s5.clone)
+    sh(["git", "commit", "-q", "-m", "fix"], s5.clone)
+
+
+try:
+    run776: Optional[CheckRun] = heal.check(s5.ctx, "fast", fixer=_fix776)
+    err776 = ""
+except FlowStop as exc:
+    run776, err776 = None, "%s: %s" % (exc.cls, exc.reason)
+h.test_result("#776: a red that predates a conflicting base merge still reaches the fixer, with no conflict stop",
+              run776 is not None and run776.ok and fixed == [1] and (s5.clone / "shared.txt").read_text() == "both\n",
+              err776 or str(fixed))
 
 # =============================================================================================
 # unit-shortfall and protected (write_call)
@@ -1018,7 +1089,7 @@ h.test_result("cleanup: success first time is None with no retry",
 # F12: reused_red_base_moved - verify sync_base happens when base moves with tree unchanged
 # =============================================================================================
 
-rb1 = Box("reused_red_base_moved", files={"shared.txt": "base\n"})
+rb1 = Box("reused_red_base_moved", files={"shared.txt": "base\n"}, confirm="true")
 sh(["git", "checkout", "-q", "-b", "flow/x"], rb1.clone)
 (rb1.clone / "mine.txt").write_text("m\n")
 sh(["git", "add", "-A"], rb1.clone)
@@ -1092,11 +1163,44 @@ ro1.results("fail", "pass")
 ro_run = heal.run_once(without_confirm(ro1), "fast", ro1.ctx.cfg.check_fast)
 h.test_result("round 3: run_once with confirm_red off runs the command once and returns the red",
               not ro_run.ok and ro1.runs() == 1, "runs=%d" % ro1.runs())
-ro2 = Box("runonce-confirm-on")
+ro2 = Box("runonce-confirm-on", confirm="true")
 ro2.results("fail", "pass")
 ro_run2 = heal.run_once(ro2.ctx, "fast", ro2.ctx.cfg.check_fast)
 h.test_result("round 3: run_once with confirm_red on re-runs a red once", ro_run2.ok and ro2.runs() == 2,
               "runs=%d" % ro2.runs())
+
+# -- #983: check.confirm_red auto (the default) skips the re-run only for a red that names its failures
+an = Box("auto-named")
+an.results("fail", "pass")
+runs_at_fix: List[int] = []
+
+
+def _fix_named(_run: CheckRun, rnd: int) -> None:
+    runs_at_fix.append(an.runs())
+    edit(an, "named %d\n" % rnd)
+
+
+an_run = heal.check(an.ctx, "fast", fixer=_fix_named)
+skipped = [e for e in an.flow.events() if e.get("confirm") == "skipped-named"]
+h.test_result("confirm_red auto: a red naming a failing test goes to the fixer after one run, and the skip is recorded",
+              an.ctx.cfg.check_confirm_red == "auto" and an_run.ok and runs_at_fix == [1] and an.runs() == 2
+              and len(skipped) == 1 and skipped[0]["kind"] == "heal" and not an.heals("check-flaky")
+              and "no confirm re-run" in journal_of(an), "runs_at_fix=%s runs=%d skipped=%s" % (runs_at_fix, an.runs(), skipped))
+
+au = Box("auto-unnamed")
+au.results("crash", "pass")
+au_fixes: List[int] = []
+au_run = heal.check(au.ctx, "fast", fixer=lambda r, n: au_fixes.append(n))
+h.test_result("confirm_red auto: a red that names nothing is re-run once, and a pass there is a flake",
+              au_run.ok and au.runs() == 2 and not au_fixes and len(au.heals("check-flaky")) == 1
+              and not [e for e in au.flow.events() if e.get("confirm") == "skipped-named"],
+              "runs=%d fixes=%s" % (au.runs(), au_fixes))
+
+ra = Box("runonce-auto")
+ra.results("fail", "pass")
+ra_run = heal.run_once(ra.ctx, "fast", ra.ctx.cfg.check_fast)
+h.test_result("confirm_red auto: run_once returns a named red with no re-run", not ra_run.ok and ra.runs() == 1,
+              "runs=%d" % ra.runs())
 
 
 # -- driver-owned command changes: check reverts with a saved copy, install commits, F19 ----------
@@ -1130,6 +1234,16 @@ h.test_result("new files: a passing check that only adds un-ignored files stops 
               and "report.xml" in nf_stop.reason and ".gitignore" in nf_stop.reason
               and gitops.changed_files(nf.clone) == [], repr(nf_stop))
 
+# #915 (7): in a linked worktree `.git` is a file, so the stop must name the exclude file git really reads.
+linked = TMP / "new-files-linked"
+sh(["git", "worktree", "add", "-q", "-b", "linked-915", str(linked)], nf.clone)
+excl = Path(heal._exclude_file(linked))
+h.test_result("#915: the exclude file named for a linked worktree is in the common git directory, where it can be "
+              "written", excl.parent.is_dir() and excl.name == "exclude" and not str(excl).startswith(str(linked)),
+              str(excl))
+h.test_result("#915: the new-files stop names that exclude file", nf_stop is not None
+              and str(Path(heal._exclude_file(nf.clone))) in nf_stop.reason, repr(nf_stop))
+
 # Saved copies of reverted check changes are capped.
 for _ in range(heal._SAVED_COPIES + 2):
     heal._run_check(nf.ctx, "fast", "echo r > report.xml; exit 1")
@@ -1160,6 +1274,45 @@ fi_head = fi.head()
 fi_run = heal.install(fi.ctx, [])
 h.test_result("install: a failed install's half-written file is not committed",
               not fi_run.ok and fi.head() == fi_head and gitops.changed_files(fi.clone) == ["poetry.lock"])
+
+# #915 §5: the files a failed install left are marked as the driver's, so the resume refusal offers to restore
+# them first instead of only offering to commit them as the human's change.
+from scripts.flow3 import engine as _engine915, record as _record915  # noqa: E402
+from scripts.flow3.types import Event as _Event915  # noqa: E402
+fl = Box("install-fails-leftovers", install=True, files={"poetry.lock": "v1\n"})
+(fl.ctl / "install.sh").write_text('echo half > poetry.lock\necho x > half.tmp\nexit 3\n')
+heal.install(fl.ctx, [])
+fl_dirty = gitops.changed_files(fl.clone)
+fl_refusal = _engine915._dirty_refusal(fl.flow, _Event915(kind="resume")) or ""
+h.test_result("install (#915): the refusal names a failed install's leftovers as the driver's and offers restore first",
+              "left by the failed install" in fl_refusal and "checkout HEAD -- poetry.lock" in fl_refusal
+              and "clean -f -- half.tmp" in fl_refusal
+              and fl_refusal.index("Restore them") < fl_refusal.index("--commit"), fl_refusal)
+fl_restore = _record915.install_leftovers_restore(fl.flow, fl_dirty)
+subprocess.run(fl_restore, shell=True, check=True)
+h.test_result("install (#915): the offered restore leaves the tree clean", gitops.changed_files(fl.clone) == [])
+# A leftover the human has edited since is theirs: no restore is offered.
+fl2 = Box("install-fails-edited", install=True, files={"poetry.lock": "v1\n"})
+(fl2.ctl / "install.sh").write_text('echo half > poetry.lock\nexit 3\n')
+heal.install(fl2.ctx, [])
+(fl2.clone / "poetry.lock").write_text("the human's fix\n")
+fl2_refusal = _engine915._dirty_refusal(fl2.flow, _Event915(kind="resume")) or ""
+h.test_result("install (#915): a leftover edited since is not offered for restore",
+              "left by the failed install" not in fl2_refusal and "--commit" in fl2_refusal, fl2_refusal)
+# A passing install clears the mark.
+(fl2.ctl / "install.sh").write_text('exit 0\n')
+sh(["git", "checkout", "HEAD", "--", "poetry.lock"], fl2.clone)
+heal.install(fl2.ctx, [])
+h.test_result("install (#915): a passing install clears the leftover mark",
+              not (fl2.flow.data("install_leftovers") or {}).get("paths"))
+
+# #922: an install's rewrite of a manifest protected under another case is not committed as the driver's change.
+ip = Box("install-protected-case", install=True, files={"poetry.lock": "v1\n"}, protected=["POETRY.lock"])
+(ip.ctl / "install.sh").write_text('echo v2 > poetry.lock\n')
+ip_head = ip.head()
+heal.install(ip.ctx, [])
+h.test_result("install (#922): a manifest protected in another case is not committed",
+              ip.head() == ip_head, ip.log_subjects()[:2])
 
 # Salvage: when the revert fails, nothing is committed and the tree stays dirty.
 sv = Box("salvage-fails")
@@ -1335,6 +1488,9 @@ h.test_result("F10: tree-unreadable: a pass whose tree cannot be read afterwards
               not tu_run.ok and tu_run.tree == "" and "could not be read" in tu_run.trimmed
               and tu_events[-1].get("rejected") == "tree-unreadable" and _tu_calls["n"] == 2,
               "ok=%s tree=%r calls=%d events=%r" % (tu_run.ok, tu_run.tree, _tu_calls["n"], tu_events))
+h.test_result("check event: carries duration_secs and queue_wait_secs, rounded to 0.1 s (#983)",
+              all(isinstance(tu_events[-1].get(k), float) and round(tu_events[-1][k], 1) == tu_events[-1][k]
+                  for k in ("duration_secs", "queue_wait_secs")), repr(tu_events[-1]))
 
 # A routine setup install (the worktree stage's call) is not a heal: no heal event is written.
 ni = Box("install-no-heal", install=True)

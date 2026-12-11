@@ -144,7 +144,7 @@ and the panel's agreements are shown, not applied. Trust-widening keys take effe
 `budget.hard_usd`. An in-repo `.claude/flow.yaml` (on a branch you check out, or one a ticket merged) is
 reset to the safe value for each of them: trust goes to `low`, `epic_answers` `apply` becomes `suggest`
 (`off` stays), `confirm_plan` is forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
-the budgets are capped at the defaults. `doctor` and `run` print a `WARN` naming each key
+the budgets are capped at the defaults. `doctor`, `run` and `resume` print a `WARN` naming each key
 that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, then delete every key you do not want to grant: everything in the outside file takes effect, including the ignored keys listed here and the command keys. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection (with or without `--force`), so copying keeps your edits and `init` does not. Agents can never
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
 written; that gap is open (#729).
@@ -168,6 +168,7 @@ or red, is reused, and the journal says
 which tree it was keyed on. The one exception is a fresh red, which is run once more before a fixer is paid
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
+`check.confirm_red` defaults to `auto`: that re-run happens only when the red output names no failed test, lint finding or type error (a crash, an unexplained exit, a timeout); `true` always re-runs, `false` never does.
 
 **Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
 sizes both to the change:
@@ -316,7 +317,15 @@ Comments are read when the plan is made, so a later comment does not reach a run
 
 - `status [--repo R | --repo-root PATH] [--json]`: every flow, its stage, running or not, and today's cost.
 - `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
-  flows in progress.
+  flows in progress. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
+  corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
+  (`"unreadable"` in `--json`); every other flow is reported normally.
+
+`python3 scripts/flow3-check-minutes.py [--repo R] [--since YYYY-MM-DD] [--json]` reports the time tickets spend in
+checks, read from each flow's `check` events (each now records `duration_secs` and `queue_wait_secs`). For every repo
+it prints the number of flows and, per check mode, the median and total per flow of check minutes and of
+check-queue-wait minutes. Events written before those fields existed are counted as unmeasured, never as zero minutes.
+It writes nothing.
 
 ## Answering
 
@@ -337,6 +346,10 @@ EOF
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
 does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
+A reply is saved before it is read. If the reading call does not finish (a usage limit, for example), `answer` and
+`reply` say the reply was saved but not read, journal it, and leave the flow parked; send it again. While a flow is
+still parked after a reply, its inbox item says why: the reply has not been read (a reading call still running shows the same note), or which questions it left open and
+what it could not place.
 
 The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session; the front door watches it with `wait <issue>` while the chat session lasts; to run linked tickets, use Tower (`docs/tower/USING.md`).
 
@@ -354,7 +367,15 @@ merge <issue> --stop [NOTES]      stop the flow
 ```
 
 `merge --merge --expect-head SHA` merges only if the branch is still at that commit (Tower passes the head you
-approved). If it moved, nothing is merged: the flow ships the new head and returns to the merge gate.
+approved). Without `--expect-head`, the commit is the one the merge gate showed. If the branch moved, nothing is
+merged: the flow ships the new head and returns to the merge gate.
+
+Commits you add to the branch by hand after the gate are never merged unseen. On a resume before the merge they
+are shipped and the gate is shown again. If the PR was already merged with commits the gate never judged, the
+resume is refused and the refusal says how to save them on a new branch, or `merged-elsewhere` closes the flow as
+it is. After a merge, the worktree and branch are removed only when they hold no commit beyond the one merged;
+otherwise both are kept and the warning names the commits (when the worktree is already gone, only the branch is
+kept).
 
 ## Merging alongside the merge queue
 
@@ -389,7 +410,14 @@ release lasts that one stage attempt and is cleared when it ends. `--path` needs
 When the fixer's own block names only spec files (none in `protected_paths`, no source files), the driver does
 not stop: it parks a card `blocked-spec-files` with the options `release` (recommended: the fixer may edit
 those files for one attempt), `fixed` (you edited them; refused as a stop if nothing changed) and `stop`
-(raise the stop above). A protected file, a source file or a mix still stops as before.
+(raise the stop above).
+
+When a worker's block names only existing, tracked source files outside its list (not tests, not protected,
+and no later unit owns them), the driver adds them to that worker's list for one attempt without asking and
+runs it again (#923). The merge gate lists them under "Files added to a worker's list without asking you",
+with the worker's reason. A second block in that attempt is a stop. A block naming both spec files and such
+source files parks one card `blocked-other-files` with the same three options. A protected file, a test that
+is not a spec test, or a file that does not exist still stops as before.
 
 A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
 `note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.
@@ -397,7 +425,9 @@ A stop written before this check has no recorded worktree state. Its resume goes
 The worktree is never left dirty between steps. If it has uncommitted changes (a hand fix, say), `resume` is
 refused and lists the files; `resume <repo> <issue> --commit` commits them and resumes (Tower: **Commit and
 resume**). A dirty tree found before a stage or a writing call, for example after a card is answered, stops
-the flow with the same question. Nothing that was dirty beforehand is reverted.
+the flow with the same question. Nothing that was dirty beforehand is reverted. When every dirty file is still
+exactly what a failed install left in a clean tree, the refusal and the stop screen say so and offer the git
+command that restores them first; `--commit` stays available.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree

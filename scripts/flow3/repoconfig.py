@@ -131,8 +131,9 @@ class RepoConfig:
     # per_unit: true runs the fast check after every unit of a stage; per_unit: false (default) runs it once
     # after all units. A tree that already has a result for a command is reused and never re-measured.
     check_per_unit: bool = False
-    # Re-run a failing check once to rule out a flaky test before a fixer is called.
-    check_confirm_red: bool = True
+    # Re-run a failing check once to rule out a flaky test before a fixer is called: true always, false never,
+    # "auto" (default) only when the output names no failed test, lint finding or type error.
+    check_confirm_red: checks.ConfirmRed = checks.CONFIRM_RED_AUTO
     # At most this many checks of this repo run at once on this machine; the rest wait in order. None: no limit.
     check_max_concurrent: Optional[int] = None
     # The command that runs named test files, with {files} where the paths go (absolute, shell-quoted,
@@ -354,9 +355,9 @@ def parse(text: str) -> RepoConfig:
     per_unit: Any = chk.get("per_unit", False)
     if not isinstance(per_unit, bool):
         raise ConfigError("check.per_unit: expected true or false")
-    confirm_red: Any = chk.get("confirm_red", True)
-    if not isinstance(confirm_red, bool):
-        raise ConfigError("check.confirm_red: expected true or false")
+    confirm_red: Any = chk.get("confirm_red", checks.CONFIRM_RED_AUTO)
+    if not isinstance(confirm_red, bool) and confirm_red != checks.CONFIRM_RED_AUTO:
+        raise ConfigError("check.confirm_red: expected true, false or auto")
 
     max_concurrent: Any = chk.get("max_concurrent")
     if max_concurrent is not None and (isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int)
@@ -459,8 +460,7 @@ def is_always_protected(path: str, cfg: RepoConfig) -> bool:
     True when `path` matches an always-protected path, ignoring case. The user's platform (macOS) is
     case-insensitive by default, so `.Claude/flow.yaml` names the same file as `.claude/flow.yaml`.
     """
-    folded = [p.casefold() for p in always_protected(cfg)]
-    return gitops.match_any(path.casefold(), folded)
+    return gitops.match_protected(path, always_protected(cfg))
 
 
 def config_file(repo_root: Path) -> Path:
@@ -695,13 +695,14 @@ def render(values: Dict[str, Any]) -> str:
                   "  # per_unit: true runs the fast check after every unit; per_unit: false (default) runs it",
                   "  # once after all units. A tree that already has a result for a command is reused.",
                   "  # base: true also runs fast on the untouched base at the start of each ticket.",
-                  "  # confirm_red: false sends a failing check straight to a fixer, with no re-run first.",
+                  "  # confirm_red: auto (default) re-runs a failing check once before a fixer only when its",
+                  "  # output names no failed test, lint or type error; true always re-runs, false never does.",
                   "  fast: %s" % _q(str(fast)), "  full: %s" % _q(str(full))]
         for key in ("base", "per_unit"):
             if chk.get(key) is True:
                 lines += ["  %s: true" % key]
-        if chk.get("confirm_red") is False:
-            lines += ["  confirm_red: false"]
+        if isinstance(chk.get("confirm_red"), bool):
+            lines += ["  confirm_red: %s" % ("true" if chk["confirm_red"] else "false")]
         lines += ["  # max_concurrent: at most this many checks of this repo run at once on this machine; the",
                   "  # rest wait in order, and the wait does not count toward timeout_secs. Unset means the per-repo",
                   "  # `<owner>.<name>.repo.json` (set via `check-queue.py limit N`), else 1; CLAUDE_CHECK_MAX_CONCURRENT=0",
@@ -1016,9 +1017,13 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         if cfg.check_per_unit:
             lines.append("note check.per_unit is on with that one command: the check runs after every unit. "
                          "Turn check.per_unit off unless the check is quick.")
-        if cfg.check_confirm_red:
+        if cfg.check_confirm_red is True:
             lines.append("note a failing mid-flow check is re-run once before a fixer is called. Set "
                          "check.confirm_red: false to skip that re-run if the check is slow.")
+        elif cfg.check_confirm_red == checks.CONFIRM_RED_AUTO:
+            lines.append("note check.confirm_red is auto: a failing mid-flow check is re-run once before a fixer "
+                         "only when its output names no failed test, lint or type error. Set true to always "
+                         "re-run, false to never.")
     if ok:
         lines.extend(_limit_notes(cfg, repo_root))
         lines.extend(_merge_line_notes(repo_root))

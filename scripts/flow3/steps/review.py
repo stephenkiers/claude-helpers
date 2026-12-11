@@ -232,12 +232,46 @@ def _unhandled_sendback(flow: FlowDir) -> bool:
     return bool(sb) and bool(str(sb.get("notes") or "").strip()) and not sb.get("handled")
 
 
+def _file_blocks(diff: str) -> List[Tuple[str, str]]:
+    """The diff split per file: (path, the file's block). Text before the first header is its own block."""
+    out: List[Tuple[str, str]] = []
+    for block in re.split(r"(?m)^(?=diff --git )", diff):
+        if block:
+            m = re.match(r"diff --git a/\S+ b/(\S+)", block)
+            out.append((m.group(1) if m else "", block))
+    return out
+
+
+def _cut_diff(diff: str) -> Tuple[str, List[str]]:
+    """
+    (the diff text for a prompt, the files not shown in it). Whole files are kept in git's order while
+    they fit under DIFF_CAP; a file that does not fit is left out and named, so no file is cut in half
+    without saying so (#938). If not even the first file fits, its start is shown and it is named.
+    """
+    if len(diff) <= DIFF_CAP:
+        return diff, []
+    kept: List[str] = []
+    left_out: List[str] = []
+    size = 0
+    for path, block in _file_blocks(diff):
+        if size + len(block) <= DIFF_CAP:
+            kept.append(block)
+            size += len(block)
+        else:
+            left_out.append(path or "(diff header)")
+    if not kept:
+        return diff[:DIFF_CAP], left_out
+    return "".join(kept), left_out
+
+
 def _cap_diff(diff: str) -> Tuple[str, str]:
     """(diff text for a prompt, a note about the cut or "")."""
-    if len(diff) <= DIFF_CAP:
-        return diff, ""
-    return diff[:DIFF_CAP], ("NOTE: the diff is long and was cut at %d characters. The changed files are "
-                             "listed; read them (Read, Grep, Glob) to see the rest." % DIFF_CAP)
+    text, left_out = _cut_diff(diff)
+    if not left_out:
+        return text, ""
+    return text, ("NOTE: the diff is long (%d characters), so it holds only the files that fit in %d. These "
+                  "changed files are not shown in it; read their changes (Read, Grep, Glob) before you rule "
+                  "on them:\n%s" % (len(diff), DIFF_CAP, "\n".join("- " + f for f in left_out)))
 
 
 def _call_all(ctx: Ctx, specs: List[CallSpec]) -> List[Doc]:
@@ -1399,7 +1433,10 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
         how = ("no scout sweep. This follow-up diff is small (%d changed lines), so only the always-on "
                "reviewers read it." % size.get("lines", 0))
     out: List[Tuple[str, str]] = [
-        ("Round %d: what was reviewed" % rnd["round"], "Diff %s..%s; %s" % (rnd["from"][:10], rnd["to"][:10], how)),
+        ("Round %d: what was reviewed" % rnd["round"], "Diff %s..%s; %s%s" % (
+            rnd["from"][:10], rnd["to"][:10], how,
+            (" The diff was too long to show whole; these files were not in it, and reviewers were told to read "
+             "them: %s." % ", ".join(size["not_inline"])) if size.get("not_inline") else "")),
         ("Round %d: lenses with candidates" % rnd["round"], ", ".join(with_cands) or "none"),
         ("Round %d: promoted to a full reviewer" % rnd["round"], ", ".join(promoted) or "none"),
     ]
@@ -1566,6 +1603,21 @@ def _north_star_extra(ctx: Ctx, cur: Doc) -> str:
     return north_star.render(state, stage="review", snap=snap)
 
 
+def round_change(ctx: Ctx, cur: Doc) -> Tuple[str, List[str]]:
+    """
+    The diff and file list one review round reads: the ticket's own change, never what a merge from
+    the base branch brought in (gitops.own_change). Round 0 reads everything since the merge base;
+    a later round reads what the branch did after the previous round's head (`cur["from"]`).
+    A flow with no base branch on record keeps the plain three-dot diff of from...to.
+    """
+    frm, to = str(cur["from"]), str(cur["to"])
+    base = str(ctx.flow.get("base") or ctx.cfg.base or "").strip()
+    if not base:
+        return gitops.diff(ctx.worktree, frm, to), gitops.diff_names(ctx.worktree, frm, to)
+    since = frm if int(cur["round"]) > 0 else None
+    return gitops.own_change(ctx.worktree, "origin/" + base, since, to)
+
+
 def run(ctx: Ctx) -> StageResult:
     """
     Run one review round, or resume it. Returns done with info {"fix_needed": bool}, or needs_human when
@@ -1582,18 +1634,16 @@ def run(ctx: Ctx) -> StageResult:
         _save(flow, cur, "start")
     n = int(cur["round"])
     last = n >= config.MAX_REVIEW_ROUNDS - 1
-    wt = ctx.worktree
-    diff = gitops.diff(wt, str(cur["from"]), str(cur["to"]))
+    diff, files = round_change(ctx, cur)
     if not diff.strip():
         return _empty_round(ctx, cur)
-    files = gitops.diff_names(wt, str(cur["from"]), str(cur["to"]))
     lenses = [e for e in common.reviewers("review") if str(e.get("name")) != CARL]
 
     # A small diff gets a smaller panel. A small follow-up diff (a fix round) skips the scouts too:
     # the fix verifier has already ruled on each finding, so only the always-on reviewers read it.
     if "size" not in cur:
         lines = changed_lines(diff)
-        cur["size"] = {"lines": lines, "small": lines <= SMALL_DIFF_LINES}
+        cur["size"] = {"lines": lines, "small": lines <= SMALL_DIFF_LINES, "not_inline": _cut_diff(diff)[1]}
     small = bool(cur["size"].get("small"))
     if "sweep" not in cur:
         cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)

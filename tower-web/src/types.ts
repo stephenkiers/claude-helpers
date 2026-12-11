@@ -90,6 +90,8 @@ export interface StopBlocked {
   files: string[];
   log?: string | null;
   log_tail?: string | null;
+  /** True when every file was already released once; the release is not offered again. */
+  released?: boolean;
 }
 
 export interface NeedsEntry {

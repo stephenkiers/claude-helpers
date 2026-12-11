@@ -23,18 +23,42 @@ def macos_notify(title: str, body: str) -> None:
         pass  # an alert that cannot be shown must never take the Tower down
 
 
+GRACE_POLLS = 3  # polls in a row a repo may show no stops before its remembered stops are dropped
+
+
 class StopAlerter:
     def __init__(self, notify: Notify = macos_notify) -> None:
         self._notify = notify
-        self._seen: set[tuple[Any, ...]] = set()
+        # key -> consecutive polls its repo has shown no stops at all (0 while it is present)
+        self._seen: dict[tuple[Any, ...], int] = {}
         self._primed = False
 
-    def poll(self, entries: Iterable[dict[str, Any]]) -> int:
-        """Announce unseen stops; return how many stops were announced."""
+    def poll(self, entries: Iterable[dict[str, Any]], repo_errors: Iterable[str] = (),
+             unreadable: Iterable[tuple[str, str]] = ()) -> int:
+        """Announce unseen stops; return how many stops were announced.
+
+        A remembered stop is kept while its repo is in ``repo_errors`` or its ``(repo, flow)`` is in
+        ``unreadable``: a failed read says nothing about whether it cleared. A repo that shows no
+        stops at all may also be a failed read, so its stops are kept until that has happened
+        GRACE_POLLS polls in a row. A stop missing while its repo shows other stops has cleared.
+        """
+        failed_repos = set(repo_errors)
+        failed_flows = set(unreadable)
         stops = [e for e in entries if e.get("kind") == "stop"]
         keys = {(e.get("repo"), e.get("issue"), e.get("flow"), e.get("since")): e for e in stops}
         fresh = [e for k, e in keys.items() if k not in self._seen]
-        self._seen = set(keys)  # a stop that cleared is forgotten, so a repeat is announced again
+        remembered: dict[tuple[Any, ...], int] = {}
+        repos_with_stops = {k[0] for k in keys}
+        for k, missed in self._seen.items():
+            if k in keys:
+                continue
+            if k[0] in failed_repos or (k[0], k[2]) in failed_flows:
+                remembered[k] = missed
+            elif k[0] not in repos_with_stops and missed + 1 < GRACE_POLLS:
+                remembered[k] = missed + 1
+        for k in keys:
+            remembered[k] = 0
+        self._seen = remembered
         if not fresh:
             self._primed = True
             return 0

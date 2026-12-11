@@ -2,10 +2,12 @@
 """StopAlerter: first poll sends one summary, later polls announce each new stop once."""
 import sys
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _test_harness import Harness  # noqa: E402
+from scripts.tower import cli, stop_alert  # noqa: E402
 from scripts.tower.stop_alert import StopAlerter  # noqa: E402
 
 h = Harness("Tower stop alert")
@@ -29,4 +31,47 @@ h.test_result("a new stop is announced once", a.poll([stop(1), stop(2), stop(3)]
 a.poll([stop(1)])
 sent.clear()
 h.test_result("a stop that cleared and returned is announced again", a.poll([stop(1), stop(2)]) == 1, str(sent))
+
+class _Done(BaseException):
+    """Ends the otherwise endless alert loop once the snapshots run out."""
+
+
+def loop_titles(snaps):
+    """Run the real cli._alert_loop over ``snaps`` and return the notification titles it sent."""
+    titles = []
+    feed = iter(snaps)
+
+    class App:
+        def snapshot(self):
+            try:
+                return next(feed)
+            except StopIteration:
+                raise _Done from None
+
+    with mock.patch.object(stop_alert, "StopAlerter",
+                           lambda: StopAlerter(lambda t, b: titles.append(t))), \
+            mock.patch.object(cli.time, "sleep", lambda _secs: None):
+        try:
+            cli._alert_loop(App(), 5.0)
+        except _Done:
+            pass
+    return titles
+
+
+def board(*issues, errors=(), unreadable=()):
+    return {"needs": {"entries": [stop(i) for i in issues]},
+            "repo_errors": {r: "boom" for r in errors},
+            "flows": {"alpha": [{"name": "f%d" % i, "status": "unreadable"} for i in unreadable]}}
+
+
+# More failed passes than GRACE_POLLS, so only the failure report can keep the stops remembered.
+long_run = stop_alert.GRACE_POLLS + 1
+titles = loop_titles([board(1, 2)] + [board(errors=["alpha"])] * long_run + [board(1, 2)])
+h.test_result("the loop keeps a failed repo's stops, so they are not announced again", len(titles) == 1,
+              str(titles))
+titles = loop_titles([board(1, 2)] + [board(2, unreadable=[1])] * long_run + [board(1, 2)])
+h.test_result("the loop keeps an unreadable flow's stop, so it is not announced again", len(titles) == 1,
+              str(titles))
+titles = loop_titles([board(1, 2), board(2), board(1, 2)])
+h.test_result("the loop still forgets a stop that cleared on a good read", len(titles) == 2, str(titles))
 h.summarize_and_exit()

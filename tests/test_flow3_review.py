@@ -228,6 +228,30 @@ h.test_result("normalize: duplicate keeps needs_you first; unknown and refuted i
 norm2 = review._normalize({}, fs[2:3])
 h.test_result("normalize: not triaged reason", norm2["deferred"] == [{"finding_id": "c", "reason": "not triaged"}])
 
+# ---- #938: a long diff names every file it leaves out ------------------------------------------
+
+
+def _fdiff(path: str, size: int) -> str:
+    return "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n+%s\n" % (path, path, path, path, "x" * size)
+
+
+big = _fdiff("src/a.py", 20000) + _fdiff("src/huge.py", 50000) + _fdiff("src/c.py", 20000) + _fdiff("src/d.py", 30000)
+text938, note938 = review._cap_diff(big)
+h.test_result("#938: a long diff keeps whole files that fit and names each file it leaves out",
+              len(text938) <= review.DIFF_CAP and "+++ b/src/a.py" in text938 and "+++ b/src/c.py" in text938
+              and "src/huge.py" not in text938 and "- src/huge.py" in note938 and "- src/d.py" in note938
+              and "- src/a.py" not in note938, note938)
+h.test_result("#938: a short diff is shown whole with no note", review._cap_diff(_fdiff("a.py", 10)) == (_fdiff("a.py", 10), ""))
+one = _fdiff("src/one.py", review.DIFF_CAP + 10)
+t1, n1 = review._cap_diff(one)
+h.test_result("#938: a single file too long to fit shows its start and is named",
+              len(t1) == review.DIFF_CAP and "- src/one.py" in n1, n1)
+sec938 = review._sections({"round": 0, "from": "a" * 40, "to": "b" * 40, "findings": [], "triage": {}, "measurements": [], "answers": {},
+                           "size": {"lines": 900, "small": False, "not_inline": ["src/huge.py", "src/d.py"]}},
+                          3, [], True)
+h.test_result("#938: the review record says which files were not shown inline",
+              "not in it" in sec938[0][1] and "src/huge.py, src/d.py" in sec938[0][1], sec938[0][1])
+
 # ---- a full round, no questions ---------------------------------------------------------------
 
 box = Box()
@@ -357,7 +381,7 @@ h.test_result("round 1 reviews rounds[0].to..HEAD only",
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
 c1 = box.commit("src/a.py", "a = 2\n")
-stub = {"findings": [], "triage": {}, "measurements": [], "gut_check": "", "answers": {}}
+stub = {"findings": [], "triage": {}, "measurements": [], "answers": {}, "gut_check": ""}
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
                                         dict(stub, round=1, **{"from": c0, "to": c1})]})
 box.commit("src/a.py", "a = 3\n" + BIG)
@@ -1158,5 +1182,26 @@ _v_abs = dict(_v_good, where="%s/docs/adr/0001.md:1" % _vb.ctx.worktree)
 _kept, _dropped = ns.verify(_vb.ctx, "adrs", {"related": [_v_good, _v_word, _v_off, _v_abs]}, _vbase, ["docs/adr"])
 h.test_result("NS verify: a one-word quote and a path off the source list are dropped; an absolute path to a source is kept",
               len(_kept) == 2 and _dropped == 2, str(_kept) + " dropped=%d" % _dropped)
+
+# A merge from the base branch between rounds is not part of the round's diff (#779).
+_mb = Box()
+_mb_first = _mb.commit("src/a.py", "def a():\n    return 1\n", "ticket work")
+_side = TMP / "side-779"
+sh(["git", "clone", "-q", sh(["git", "remote", "get-url", "origin"], _mb.clone), str(_side)], TMP)
+sh(["git", "config", "user.name", "t"], _side)
+sh(["git", "config", "user.email", "t@example.invalid"], _side)
+(_side / "elsewhere.py").write_text("SOMEONE_ELSE = 1\n")
+sh(["git", "add", "-A"], _side)
+sh(["git", "commit", "-q", "-m", "another ticket"], _side)
+sh(["git", "push", "-q", "origin", "main"], _side)
+sh(["git", "fetch", "-q", "origin"], _mb.clone)
+sh(["git", "merge", "-q", "--no-edit", "origin/main"], _mb.clone)
+_mb_fix = _mb.commit("src/a.py", "def a():\n    return 2\n", "fix")
+_d0, _f0 = review.round_change(_mb.ctx, {"round": 0, "from": _mb.base, "to": _mb_fix})
+h.test_result("round diff: round 0 after a merge from main reads only the ticket's files",
+              _f0 == ["src/a.py"] and "SOMEONE_ELSE" not in _d0, repr(_f0))
+_d1, _f1 = review.round_change(_mb.ctx, {"round": 1, "from": _mb_first, "to": _mb_fix})
+h.test_result("round diff: a later round after a merge from main reads only the ticket's new work",
+              _f1 == ["src/a.py"] and "return 2" in _d1 and "SOMEONE_ELSE" not in _d1, repr(_f1))
 
 h.summarize_and_exit()

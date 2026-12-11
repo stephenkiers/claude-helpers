@@ -136,6 +136,26 @@ test("Release spec files and resume shows only for other_file with files, and po
   ).toBeNull();
 });
 
+test("Release spec files and resume is not offered once the release was applied (#915)", () => {
+  wrap(
+    <StopActions
+      repo="alpha"
+      issue={7}
+      stage="implement"
+      blocked={{
+        needs: "other_file",
+        what: "x",
+        files: ["tests/test_a.py"],
+        released: true,
+      }}
+      disabled={false}
+    />,
+  );
+  expect(
+    screen.queryByRole("button", { name: "Release spec files and resume" }),
+  ).toBeNull();
+});
+
 test("the check log is fetched only when Check log (tail) is opened; log_tail shows with no request", async () => {
   wrap(
     <StopSummary

@@ -13,6 +13,8 @@ card is open and picks up from the saved phase when the answers arrive.
 """
 
 import json
+import re
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
@@ -261,9 +263,7 @@ class _Stage:
             if dropped_human and not unit["files"]:
                 self.hand_units[uid] = dropped_human
         edits = []
-        for e in self.plan.get("existing_test_edits") or []:
-            if not isinstance(e, dict):
-                continue
+        for e in split_edit_entries(self.wt, self.plan.get("existing_test_edits") or []):
             name = str(e.get("file"))
             if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_protected(name, guarded):
                 key = "edit|%s" % name
@@ -412,8 +412,10 @@ class _Stage:
                 else:
                     gitops.git(["rm", "-q", "-f", "--", path], wt, check=False)
                 heal.commit(ctx, "flow3 #%d: apply approved edit to %s" % (ctx.issue, path), [path])
-            d["test_edits"].append({"file": p["file"], "verdict": "weakens", "reason": p["reason"],
-                                    "applied": apply})
+            entry = {"file": p["file"], "verdict": "weakens", "reason": p["reason"], "applied": apply}
+            if not apply:
+                entry["kept"] = True  # the human kept the test: work.protected_paths guards it from now on (#812)
+            d["test_edits"].append(entry)
             record.journal(ctx.flow, "Edit to %s %s." % (p["file"], "applied after approval" if apply
                                                            else "not applied; the test is unchanged"))
         d["pending_edits"] = []
@@ -531,7 +533,7 @@ class _Stage:
                 # before any park, so it is never empty here.
                 done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
-                return self._blocked(unit, blocked)
+                return self._blocked(unit, blocked, final)
             result = cast(CallResult, result)
             d["pending"] = {}
         else:
@@ -542,7 +544,7 @@ class _Stage:
             try:
                 result = work.run_unit_checked(ctx, unit, "implementer", prompt, message, check=False)[0]
             except heal.Blocked as stop:
-                return self._blocked(unit, stop)
+                return self._blocked(unit, stop, final)
         while work.needs_answers(result):
             u["asked"] += 1
             if u["asked"] > MAX_QUESTION_ROUNDS:
@@ -562,7 +564,7 @@ class _Stage:
                 questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
                 done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
-                return self._blocked(unit, blocked)
+                return self._blocked(unit, blocked, final)
             result = cast(CallResult, result_new)
         u["summary"] = str((result.output or {}).get("summary") or "")
         self._note_handoffs(uid, result.output)
@@ -657,13 +659,22 @@ class _Stage:
         return {"unit": uid, "files": [str(f) for f in unit["files"]],
                 "unit_ids": [str(x["id"]) for x in ordered_units(self.plan)]}
 
-    def _blocked(self, unit: Dict[str, Any], stop: "heal.Blocked") -> bool:
+    def _blocked(self, unit: Dict[str, Any], stop: "heal.Blocked", final: bool = False) -> bool:
         """
         Route a blocked unit. A file another unit still has to work on is a handoff: that unit sees
-        the need in its prompt and this one is finished. Anything else is the stop the worker described.
+        the need in its prompt and this one is finished. A unit blocked only because it cannot run the
+        project's check is finished too: its edits are committed and the driver runs the check (#778).
+        Anything else is the stop the worker described.
         """
         import os
         uid = str(unit["id"])
+        if _check_only_need(self.ctx, stop):
+            self.d["units"][uid]["summary"] = "finished; it could not run the check, which the driver runs"
+            record.journal(self.ctx.flow, "Unit %s reported it is blocked only because it cannot run the check (%s). "
+                                          "Its edits are kept and the driver runs the check." % (uid, stop.what))
+            self.ctx.flow.event("heal", cls="blocked", action="check-only block: the driver runs the check",
+                                unit=uid, what=stop.what)
+            return self._check_after(unit, final)
         if stop.needs != "other_file" or not stop.what:
             raise stop
         later: List[str] = []
@@ -691,9 +702,24 @@ class _Stage:
         for text in rows:
             if {"from": uid, "text": text} not in kept:
                 kept.append({"from": uid, "text": text})
+        # #923: a change no later unit owns would be silently dropped, leaving code nothing calls. It is
+        # owed by hand and listed at the merge gate.
+        later: List[str] = []
+        seen = False
+        for other in ordered_units(self.plan):
+            if seen and str(other["id"]) not in self.d["done_units"]:
+                later += [str(f) for f in other["files"]]
+            seen = seen or str(other["id"]) == uid
+        orphans = [t for t in rows if not any(f and re.search(r"(?<![\w./-])%s(?![\w/-])" % re.escape(f), t)
+                                              for f in later)]
+        for text in orphans:
+            self._owe("unit %s needs a change no later unit owns: %s" % (uid, text))
         self.save()
         record.journal(self.ctx.flow, "Unit %s left %d change(s) for the unit that owns the file: %s"
                        % (uid, len(rows), "; ".join(rows)))
+        if orphans:
+            record.journal(self.ctx.flow, "No later unit owns the file for %d of them; they are owed by hand and "
+                                          "listed at the merge gate: %s" % (len(orphans), "; ".join(orphans)))
 
     def _judge(self, unit: Dict[str, Any], run: CheckRun) -> bool:
         """
@@ -999,7 +1025,58 @@ class _Stage:
                        % (len(d["done_units"]) - len(handed_done), len(handed_done)))
 
 
+_CHECK_WORD = re.compile(r"\bchecks?\b", re.IGNORECASE)
+
+
+def _check_only_need(ctx: Ctx, stop: "heal.Blocked") -> bool:
+    """A `needs: shell` block whose command is the project's check, which the driver runs anyway (#778)."""
+    if stop.needs != "shell" or not stop.what:
+        return False
+    what = " ".join(stop.what.split())
+    commands = [" ".join(str(c).split()) for c in (ctx.cfg.check_fast, ctx.cfg.check_full) if c]
+    return any(c and c in what for c in commands) or bool(_CHECK_WORD.search(what))
+
+
+_GLOB = re.compile(r"[*?\[]")
+
+
+def split_edit_entries(wt: Path, entries: List[Any]) -> List[Dict[str, Any]]:
+    """
+    #937: a plan's existing_test_edits entry may name several files in one string, with notes and short
+    names ("pkg/a.rs, b.rs (test mod)"). Each becomes one entry per repo-relative path or glob, so the path
+    guard and the protected filter see real paths. A short name is resolved to the one tracked file it ends.
+    A clean single entry is kept as written; a combined one naming a file that cannot be resolved is a stop
+    naming the entry. Pure but for one `git ls-files`.
+    """
+    out: List[Dict[str, Any]] = []
+    tracked: Optional[List[str]] = None
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        raw = str(e.get("file") or "")
+        parts = [re.sub(r"\s*\([^)]*\)\s*$", "", p).strip().strip("`") for p in raw.split(",")]
+        parts = [p for p in parts if p]
+        if len(parts) <= 1 and (not parts or parts[0] == raw.strip()):
+            out.append(e)
+            continue
+        for part in parts:
+            path = part[2:] if part.startswith("./") else part
+            if not _GLOB.search(path) and not (wt / path).exists():
+                if tracked is None:
+                    tracked = gitops.git(["ls-files"], wt, check=False).splitlines()
+                hits = [t for t in tracked if t.endswith("/" + path)]
+                if len(hits) != 1:
+                    raise FlowStop("implement", "the plan's existing-test edit entry %r names %r, which %s"
+                                   % (raw, part, "matches several files" if hits else "matches no file"),
+                                   tried=["split the entry on commas and resolved short names against the repo"],
+                                   evidence="Each existing_test_edits entry should be one repo-relative path or glob.")
+                path = hits[0]
+            out.append(dict(e, file=path))
+    return out
+
+
 BLOCKED_QID = "blocked-spec-files"
+BLOCKED_SOURCE_QID = "blocked-other-files"
 
 
 def _rebuilt_stop(pend: Dict[str, Any], prefix: str = "") -> "heal.Blocked":
@@ -1020,34 +1097,84 @@ def _fingerprint(ctx: Ctx) -> List[str]:
         return []
 
 
+def _source_files_named(ctx: Ctx, what: str, spec: List[str]) -> Optional[List[str]]:
+    """
+    #923: the existing, unprotected, non-test source files a blocked worker names in `what`, other than the
+    spec files. None when `what` also names a path a release cannot answer: one that does not exist (a new
+    file), a test file, or a protected path. Each of those stays the stop it was.
+    """
+    known = set(spec) | {PurePosixPath(f).name for f in spec}
+    protected = work.protected_paths(ctx)
+    out: List[str] = []
+    for token in re.findall(r"[\w.\-]+(?:/[\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,5}\b", what or ""):
+        token = token[2:] if token.startswith("./") else token
+        token = token.rstrip(".")
+        if token in known or token in out:
+            continue
+        if (work.is_test_path(token) or gitops.match_protected(token, protected)
+                or repoconfig.is_always_protected(token, ctx.cfg) or not (ctx.worktree / token).is_file()
+                or not gitops.git(["ls-files", "--", token], ctx.worktree, check=False).strip()):
+            return None
+        out.append(token)
+    return out
+
+
 def _blocked_card(ctx: Ctx, stage: "_Stage", stop: "heal.Blocked") -> Tuple[Optional[StageResult], bool]:
     """
     #716 item 4: a worker blocked on `other_file` whose block names spec test files becomes a card, not a
-    dead stop. Any other block, and a block naming no spec file, stays the stop it was. A path from
-    flow.yaml `protected_paths` is never in the card's files, so it is never offered for release.
+    dead stop. #923: one that names only existing source files outside its list gets them for one attempt,
+    through the same release, without a card; they are listed at the merge gate. A block naming both kinds
+    is one card. Any other block stays the stop it was. A path from flow.yaml `protected_paths`, an always-protected path, a test that is not a spec test,
+    and a file that does not exist are never offered for release.
     """
     if getattr(stop, "needs", "") != "other_file":
         raise stop
     rec = work.blocked_record(ctx, stop)
     spec = [str(f) for f in ctx.flow.get("protected") or []]
     # Only what the worker itself named counts: a red check that merely mentions a spec file is not a request
-    # to edit it. And if it named anything else too (a source file, a protected path), a release cannot answer it.
-    named = work.blocked_files(str(rec.get("what") or ""), "", spec, ctx.cfg.protected_paths)
-    files = [f for f in rec.get("files") or [] if f in named]
-    if not files or work.names_other_paths(str(rec.get("what") or ""), spec):
+    # to edit it. And if it named anything a release cannot answer (a protected path, a new file), it stays a stop.
+    what = str(rec.get("what") or "")
+    named = work.blocked_files(what, "", spec, ctx.cfg.protected_paths)
+    spec_files = [f for f in rec.get("files") or [] if f in named]
+    source = _source_files_named(ctx, what, spec)
+    if source is None:
         raise stop
+    files = spec_files + source
+    if not files:
+        raise stop
+    if not spec_files:
+        # #923: existing source files alone are added for one attempt without asking, and listed at the merge
+        # gate. A second block in that attempt is the stop it was.
+        role = str(rec.get("role") or "")
+        work.set_released(ctx.flow, source, owner="resume", role=role or None)
+        stage.d.setdefault("widened", []).append({"role": role or "worker", "files": source,
+                                                  "reason": str(rec.get("said") or "")})
+        stage.save()
+        ctx.flow.event("release", paths=source, stage=STAGE, via="widened")
+        record.journal(ctx.flow, "The %s needed file(s) outside its list; added for one attempt: %s."
+                       % (role or "worker", ", ".join(source)))
+        return None, True
     said = str(rec.get("said") or "")
     tail = str(rec.get("log_tail") or "")[-1500:]
     listed = ", ".join(files)
-    text = "The %s cannot finish without editing protected spec test file(s): %s. What should happen?" % (
-        rec.get("role") or "worker", listed)
+    qid = BLOCKED_SOURCE_QID if source else BLOCKED_QID
+    if source:
+        text = "The %s cannot finish without editing file(s) outside its list: %s. What should happen?" % (
+            rec.get("role") or "worker", listed)
+        risk = ("The worker would change file(s) the plan did not give it%s." % (
+            "; a released spec test can be edited so that it passes" if spec_files else ""))
+    else:
+        text = "The %s cannot finish without editing protected spec test file(s): %s. What should happen?" % (
+            rec.get("role") or "worker", listed)
+        risk = "A released spec test can be edited so that it passes; what it checked before may no longer be checked."
     q = _question(
-        BLOCKED_QID, text,
+        qid, text,
         "The %s reported it is blocked: %s%s" % (rec.get("role") or "worker", said,
                                                   ("\n\nLast red check output:\n" + tail) if tail else ""),
-        "A released spec test can be edited so that it passes; what it checked before may no longer be checked.",
+        risk,
         [("release", "Let the worker edit them for one attempt",
-          "%s become editable for this attempt only, then protected again; a weaker test is possible." % listed),
+          "%s become editable for this attempt only, then %s." % (
+              listed, "outside its list again" if source else "protected again; a weaker test is possible")),
          ("fixed", "I fixed it, continue",
           "Make the edit AND commit it in the worktree first; the stage runs again on your change. If nothing "
           "changed it stops, and an uncommitted edit stops to ask about committing."),
@@ -1056,8 +1183,9 @@ def _blocked_card(ctx: Ctx, stage: "_Stage", stop: "heal.Blocked") -> Tuple[Opti
     auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
     stage.d["blocked_card"] = {"cls": stop.cls, "reason": stop.reason, "evidence": stop.evidence,
                                "tried": list(stop.tried), "record": rec, "files": files,
-                               "fingerprint": _fingerprint(ctx), "qid": BLOCKED_QID}
-    ctx.flow.event("heal", cls="blocked", action="blocked spec files put to the human as a card", files=files)
+                               "fingerprint": _fingerprint(ctx), "qid": qid}
+    ctx.flow.event("heal", cls="blocked", action="blocked %s put to the human as a card"
+                   % ("files outside the list" if source else "spec files"), files=files)
     if cards:
         return stage.park("waiting_blocked"), False
     stage.save()
