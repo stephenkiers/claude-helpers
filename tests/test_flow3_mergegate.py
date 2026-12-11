@@ -172,6 +172,17 @@ h.test_result("gate: unfixed findings are listed open, a human `fix` answer is m
               "Open (2), not fixed" in late and "Fixed: F1" in late and "L3 (Put off)" not in late.split("Deferred")[0]
               and "L2 (Asked one): YOU ANSWERED `fix`" in late and "last review round" not in late
               and "no fix was run" not in late and "- F1" not in late, late)
+b = Box("g1d")  # #1053: a keeper carries the duplicates merged into it; they are never listed on their own
+b.flow.set_data("review", {"rounds": [{"findings": [
+    {"id": "r0-1", "title": "Null deref", "bucket": "doing_it", "merged": ["r0-3", "r0-5"]},
+    {"id": "r0-2", "title": "Slow loop", "bucket": "doing_it"},
+    {"id": "r0-4", "title": "Bad name", "bucket": "doing_it", "merged": ["r0-6"]}]}]})
+b.flow.set_data("fix", {"rounds": [{"fixed": ["r0-4"], "open": ["r0-1", "r0-3"]}]})
+dd = mergegate.screen(b.ctx)
+h.test_result("gate: open count is distinct items and a keeper shows its merged ids once",
+              "Open (2), not fixed" in dd and dd.count("(also r0-3, r0-5)") == 1
+              and "Fixed: r0-4 (Bad name) (also r0-6)" in dd
+              and "- r0-3" not in dd and "- r0-5" not in dd and "- r0-6" not in dd, dd)
 h.test_result("gate: an open finding the last fix round recorded says why",
               "L1 (Late one): " + mergegate.open_reason("L1", {"open": ["L1"]}) in late, late)
 for fid, rnd, want in [("L1", {"open": ["L1"]}, True), ("L1", {"open": ["L2"]}, False), ("L1", {}, False),

@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import (checks, config, gate_checks, gitops, heal, mainsweep, north_star, panel_decided, record,
-                           repoconfig)
+from scripts.flow3 import (checks, config, finding_dedupe, gate_checks, gitops, heal, mainsweep, north_star,
+                           panel_decided, record, repoconfig)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -72,8 +72,15 @@ def _finding_titles(ctx: Ctx) -> Dict[str, str]:
     return titles
 
 
-def _named(ids: List[Any], titles: Dict[str, str]) -> str:
-    return ", ".join(("%s (%s)" % (i, titles[str(i)])) if titles.get(str(i)) else str(i) for i in ids)
+def _merged(ctx: Ctx) -> Dict[str, List[str]]:
+    """Keeper id -> the duplicate ids a review round merged into it (finding_dedupe, #1053)."""
+    return {str(f.get("id")): [str(i) for i in f["merged"]] for rnd in ctx.flow.data("review").get("rounds") or []
+            for f in (_d(rnd).get("findings") or []) if isinstance(f, dict) and f.get("merged")}
+
+
+def _named(ids: List[Any], titles: Dict[str, str], also: Optional[Dict[str, str]] = None) -> str:
+    return ", ".join(((("%s (%s)" % (i, titles[str(i)])) if titles.get(str(i)) else str(i))
+                      + (also or {}).get(str(i), "")) for i in ids)
 
 
 def _findings(ctx: Ctx) -> List[str]:
@@ -82,13 +89,15 @@ def _findings(ctx: Ctx) -> List[str]:
     Each open line says why when the fix record knows (open_reason). A finding the human answered `fix`
     that is still open is marked, because the human was told it was recorded.
     """
-    titles = _finding_titles(ctx)
+    titles, merged = _finding_titles(ctx), _merged(ctx)
+    also = {k: finding_dedupe.also_text({"merged": v}) for k, v in merged.items()}
     rounds = [r for r in ctx.flow.data("fix").get("rounds") or [] if isinstance(r, dict)]
     review = [r for r in ctx.flow.data("review").get("rounds") or [] if isinstance(r, dict)]
     lines: List[str] = []
-    fixed: List[Any] = [i for r in rounds for i in r.get("fixed") or []]
+    gone = {i for v in merged.values() for i in v}  # a merged id is shown only beside its keeper
+    fixed: List[Any] = [i for r in rounds for i in r.get("fixed") or [] if str(i) not in gone]
     if fixed:
-        lines.append("  Fixed: " + _named(fixed, titles))
+        lines.append("  Fixed: " + _named(fixed, titles, also))
     auto = sorted({str(p) for r in rounds for p in r.get("spec_auto_edited") or []})
     if auto:
         lines.append("  Spec test files a fixer edited under an automatic release: " + ", ".join(auto))
@@ -104,7 +113,7 @@ def _findings(ctx: Ctx) -> List[str]:
             if _d(f).get("bucket") == "doing_it" and fid not in done and fid not in still:
                 still.append(fid)
     for i in (rounds[-1].get("open") or []) if rounds else []:
-        if str(i) not in still and str(i) not in done:
+        if str(i) not in still and str(i) not in done and str(i) not in gone:
             still.append(str(i))
     if not still:
         lines.append("  Open: none")
@@ -113,7 +122,7 @@ def _findings(ctx: Ctx) -> List[str]:
     last = rounds[-1] if rounds else {}
     for fid in still:
         why = open_reason(fid, last)
-        lines.append("  - %s (%s)%s%s" % (fid, titles.get(fid, ""), (": " + why) if why else "",
+        lines.append("  - %s (%s)%s%s%s" % (fid, titles.get(fid, ""), also.get(fid, ""), (": " + why) if why else "",
                                           ": YOU ANSWERED `fix`, and it was not done" if fid in asked else ""))
     return lines
 

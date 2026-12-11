@@ -229,6 +229,11 @@ sizes both to the change:
   recorded on that round, so a resume never recomputes it. The review record says the ticket took the light
   path and what was skipped. A send-back from the merge gate works as on any other ticket. The 300-line limit
   is `LIGHT_DIFF_LINES` in `scripts/flow3/config.py`; it is not a repo setting.
+- Within one review round, findings that name the same file and the same defect are merged into one before
+  the verifier runs (`scripts/flow3/finding_dedupe.py`, #1053): the first keeps its id, lists the others in
+  `merged` and takes the worst severity, and the merge gate shows it once as `(also r1-7, r1-9)`. A critical or
+  security finding merges only with an exact copy. The round record keeps `dedupe` with the `raw` and
+  `distinct` counts.
 - Any other ticket gets at most three review rounds. The last review round is followed by a fix round that
   is not reviewed again (its check still runs), so every doing-it finding gets a fixer before the merge gate.
 - A follow-up review round on a small diff (the fixes from the round before) runs Security Sage and North
