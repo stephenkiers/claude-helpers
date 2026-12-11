@@ -30,6 +30,25 @@ the starter principles the experts read.
 The principles files can also be links into a private profile repo (`profile setup`, `profile check`).
 `profile add` writes a principle only after the human has accepted it, and nothing is added without that.
 
+**Recommended check shape.** Keep `check.fast` (run mid-flow, at implement, fix and ship) to static checks
+(lint, types), let `check.tests` run the ticket's own test files, and let `check.full` run the whole suite once,
+at the merge gate:
+
+```yaml
+check:
+  fast: "just lint && just typecheck"   # static only
+  tests: "pytest -q {files}"            # the ticket's own tests
+  full: "just check"                    # the whole suite, at merge
+```
+
+`init` proposes this shape when it can: a `justfile` with `lint` and `typecheck` recipes gives
+`just lint && just typecheck` (a `check-minimum` recipe still wins), `package.json` scripts `lint` and `typecheck`
+give `npm run lint && npm run typecheck`, and a `Makefile` `lint` target gives `make lint`. With nothing static
+to find, `fast` equals `full` and the file's comments state the shape. `doctor` prints `note check.fast ... looks
+like it runs a test suite` when `check.fast` differs from `check.full` but names a test runner or a target that
+conventionally runs tests (`pytest`, `npm test`, `go test`, `make test`, `just check`, `tests/run_all.py`, ...);
+when the two are the same command it prints only the existing same-command note.
+
 Two keys shape how the implement stage and the cards behave:
 
 ```yaml
