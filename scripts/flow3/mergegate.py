@@ -78,9 +78,9 @@ def _named(ids: List[Any], titles: Dict[str, str]) -> str:
 
 def _findings(ctx: Ctx) -> List[str]:
     """
-    Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round:
-    that includes the last allowed round, where only the fixes the human asked for are run. A finding
-    the human answered `fix` that is still open is marked, because the human was told it was recorded.
+    Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round.
+    Each open line says why when the fix record knows (open_reason). A finding the human answered `fix`
+    that is still open is marked, because the human was told it was recorded.
     """
     titles = _finding_titles(ctx)
     rounds = [r for r in ctx.flow.data("fix").get("rounds") or [] if isinstance(r, dict)]
@@ -95,13 +95,11 @@ def _findings(ctx: Ctx) -> List[str]:
              if _d(a).get("source") == "human" and _d(a).get("option_id") == "fix"}
     done = {str(i) for i in fixed}
     still: List[str] = []
-    capped = 0
     for rnd in review:
         for f in rnd.get("findings") or []:
             fid = str(_d(f).get("id"))
             if _d(f).get("bucket") == "doing_it" and fid not in done and fid not in still:
                 still.append(fid)
-                capped += 1 if rnd.get("last_round") else 0
     for i in (rounds[-1].get("open") or []) if rounds else []:
         if str(i) not in still and str(i) not in done:
             still.append(str(i))
@@ -109,13 +107,24 @@ def _findings(ctx: Ctx) -> List[str]:
         lines.append("  Open: none")
         return lines
     lines.append("  Open (%d), not fixed:" % len(still))
+    last = rounds[-1] if rounds else {}
     for fid in still:
-        lines.append("  - %s (%s)%s" % (fid, titles.get(fid, ""),
-                                        ": YOU ANSWERED `fix`, and it was not done" if fid in asked else ""))
-    if capped:
-        lines.append("  %d of these came from the last review round the flow allows, so no fix was run for them. "
-                     "Send back with notes to have them fixed." % capped)
+        why = open_reason(fid, last)
+        lines.append("  - %s (%s)%s%s" % (fid, titles.get(fid, ""), (": " + why) if why else "",
+                                          ": YOU ANSWERED `fix`, and it was not done" if fid in asked else ""))
     return lines
+
+
+def open_reason(fid: str, fix_round: Dict[str, Any]) -> str:
+    """
+    Why a finding is still open, from what the latest fix round recorded (data.fix.rounds[-1]): the round
+    lists every finding it was given and did not fix (a fixer declined or was blocked, the fix verify did
+    not call it addressed, or its files are protected) under `open`, and the fix step record gives each
+    one's cause. "" when the round does not name it.
+    """
+    if fid in {str(i) for i in _d(fix_round).get("open") or []}:
+        return "the last fix round was given it and left it open (the fix step record says why)"
+    return ""
 
 
 def _deferred(ctx: Ctx) -> List[str]:

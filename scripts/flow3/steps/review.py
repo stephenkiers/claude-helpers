@@ -481,9 +481,8 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc]) -> Doc:
     live = [f for f in findings if f.get("status") != "refuted"]
     plan = dict(ctx.flow.data("plan").get("plan") or {})
     goal, plist = principles.load_for(ctx)
-    last = n >= config.MAX_REVIEW_ROUNDS - 1
-    last_text = ("This is the last review round allowed: findings you put in doing_it will not be fixed "
-                 "automatically; they will be listed as open at the merge gate. Triage as usual.") if last else ""
+    last_text = ("This is the last review round: its doing_it fixes are made but not reviewed again, so keep "
+                 "doing_it to what is worth fixing unreviewed.") if n >= config.MAX_REVIEW_ROUNDS - 1 else ""
     views = []
     for f in live:
         v = _finding_view(f)
@@ -1469,9 +1468,8 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
                          for i in items) or "none"
         out.append(("Round %d: %s" % (rnd["round"], b.replace("_", " ")), text))
     if last and triage.get("doing_it"):
-        out.append(("Round %d: left open" % rnd["round"],
-                    "This was the last review round allowed; of the doing-it items above only those you "
-                    "answered `fix` are fixed. The rest are listed as open."))
+        out.append(("Round %d: last round" % rnd["round"], "This was the last review round; these fixes are made "
+                    "and then go to the merge gate without another review."))
     out.append(("Round %d: gut check" % rnd["round"], str(rnd.get("gut_check") or "none")))
     ms = rnd["measurements"]
     out.append(("Round %d: measurements" % rnd["round"], "\n".join(
@@ -1529,13 +1527,10 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                              rnd["round"], len(findings), len([f for f in findings if f.get("status") != "refuted"]),
                              doing, len(triage.get("needs_you") or []), len(triage.get("needs_measurement") or []),
                              len(triage.get("deferred") or []),
-                             "; last round allowed, so only the fixes you asked for are run" if last and doing else "")
+                             "; last round, so the fixes are not reviewed again" if last and doing else "")
                    + ((" You were asked %d cards for %d findings." % (rnd["cards_after_merge"], rnd["cards_before_merge"]))
                       if rnd["cards_before_merge"] > 0 else ""))
-    info: Doc = {"fix_needed": bool((doing and not last) or _unhandled_sendback(flow))}
-    if last and human_fix_ids(rnd):
-        info["human_fix"] = True
-    return StageResult("done", info)
+    return StageResult("done", {"fix_needed": bool(doing or _unhandled_sendback(flow))})
 
 
 def _empty_round(ctx: Ctx, cur: Doc) -> StageResult:
@@ -1754,9 +1749,8 @@ def open_findings(flow: FlowDir) -> List[Doc]:
     Findings still unresolved across all finished review rounds. Each is the finding dict (id, lens, file,
     line, severity, title, detail, suggestion, status, evidence, bucket) plus:
       "round": the review round that found it,
-      "reason": why it is open: "not fixed" (a doing_it item no fix round fixed, including one left open
-        because it came in the last allowed review round) or "measurement not run" (a needs_measurement
-        item the driver could not or did not run, with "command" and "confirms_if" set).
+      "reason": why it is open: "not fixed" (a doing_it item no fix round fixed) or "measurement not run"
+        (a needs_measurement item the driver could not or did not run, with "command" and "confirms_if" set).
     Deferred findings, refuted findings, fixed findings and measurements that ran are not open.
     """
     fixed = _fixed_ids(flow)

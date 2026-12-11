@@ -611,7 +611,8 @@ release never covers a path in `protected_paths`, which stays protected (decisio
 
 Then the review runs again on the fix diff only (sweep, promote, verify, triage; on a fix diff of 60
 changed lines or fewer there is no sweep, decision 53), because fixes introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at
-two review rounds after the first; anything still open is listed at the merge gate.
+two review rounds after the first. The last review round is followed by a fix round that is not reviewed
+again (the check gate still runs); anything still open is listed at the merge gate.
 
 ### 7.7 Ship
 

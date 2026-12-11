@@ -62,16 +62,16 @@ check("review done, fix needed -> fix", S("review"), done("review", fix_needed=T
 check("review done, clean -> ship", S("review"), done("review", fix_needed=False), "ship", "running", "run_stage", review_round=1)
 check("review done, no info -> ship", S("review"), done("review"), "ship", "running", "run_stage")
 check("review 2 -> fix", S("review", review_round=1), done("review", fix_needed=True), "fix", "running", "run_stage", review_round=2)
-check("review cap: third review ships", S("review", review_round=MAX_REVIEW_ROUNDS - 1), done("review", fix_needed=True),
-      "ship", "running", "run_stage", review_round=MAX_REVIEW_ROUNDS)
-check("review cap with a human fix answer -> one more fix", S("review", review_round=MAX_REVIEW_ROUNDS - 1),
-      done("review", fix_needed=False, human_fix=True), "fix", "running", "run_stage", review_round=MAX_REVIEW_ROUNDS)
+check("review cap with fixes to make -> one more fix", S("review", review_round=MAX_REVIEW_ROUNDS - 1),
+      done("review", fix_needed=True), "fix", "running", "run_stage", review_round=MAX_REVIEW_ROUNDS)
+check("review cap with nothing to fix ships", S("review", review_round=MAX_REVIEW_ROUNDS - 1),
+      done("review", fix_needed=False), "ship", "running", "run_stage", review_round=MAX_REVIEW_ROUNDS)
 check("the fix after the cap ships without another review", S("fix", review_round=MAX_REVIEW_ROUNDS), done("fix"),
       "ship", "running", "run_stage", review_round=MAX_REVIEW_ROUNDS)
 check("a send-back fix after the cap is still reviewed", S("fix", review_round=MAX_REVIEW_ROUNDS, sendbacks=1), done("fix"),
       "review", "running", "run_stage")
-check("human_fix is ignored after a send-back", S("review", review_round=MAX_REVIEW_ROUNDS, sendbacks=1),
-      done("review", fix_needed=False, human_fix=True), "ship", "running", "run_stage")
+check("a review after a send-back ships even with fixes to make", S("review", review_round=MAX_REVIEW_ROUNDS, sendbacks=1),
+      done("review", fix_needed=True), "ship", "running", "run_stage")
 check("sendbacks>0 review ships", S("review", sendbacks=1), done("review", fix_needed=True), "ship", "running", "run_stage")
 check("ship done -> merge_gate", S("ship"), done("ship"), "merge_gate", "merge_gate", "merge_gate")
 gate = S("merge_gate", "merge_gate", review_round=2)
@@ -127,7 +127,7 @@ raises("unknown merge decision", gate, Event("merge_decision", decision="maybe")
 raises("failed with unknown class", S("plan"), Event("stage_failed", stage="plan", stop_cls="nope", reason="x"))
 raises("failed with empty reason", S("plan"), Event("stage_failed", stage="plan", stop_cls="check", reason="  "))
 
-# Walk the loop: three reviews with fixes needed still ends at ship.
+# Walk the loop: three reviews with fixes needed end on a fix round, then ship without another review.
 st = S("review")
 seq = []
 for _ in range(6):
@@ -137,6 +137,8 @@ for _ in range(6):
         break
     st, act = driver.step(st, done("fix"), RC)
     seq.append(act.stage)
-h.test_result("review/fix order with cap", seq == ["fix", "review", "fix", "review", "ship"], str(seq))
+    if act.stage == "ship":
+        break
+h.test_result("review/fix order with cap", seq == ["fix", "review", "fix", "review", "fix", "ship"], str(seq))
 
 h.summarize_and_exit()
