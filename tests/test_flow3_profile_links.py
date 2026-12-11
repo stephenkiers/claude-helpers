@@ -183,6 +183,34 @@ def t8_excluded():
                   and not (root / "projects" / (KEY + ".md")).exists())
 
 
+def t8_adopt_same_content():
+    root, _, project = sandbox("t8-same")
+    stored = root / "projects" / (KEY + ".md")
+    project.write_text(TEXT)
+    profile.apply_links(root, adopt=True)
+    h.test_result("T8 same content: link is created", links_to(project, stored))
+    h.test_result("T8 same content: target is unchanged",
+                  stored.is_file() and not stored.is_symlink() and stored.read_text() == TEXT)
+
+
+def t8_adopt_differing_content():
+    root, _, project = sandbox("t8-differ")
+    stored = root / "projects" / (KEY + ".md")
+    local = "mine\n"
+    project.write_text(local)
+    stored_before = stored.read_bytes()
+    raised = False
+    try:
+        profile.apply_links(root, adopt=True)
+    except profile.ProfileError:
+        raised = True
+    h.test_result("T8 differing content raises ProfileError", raised)
+    h.test_result("T8 differing content: local file is byte-identical",
+                  not project.is_symlink() and project.read_bytes() == local.encode("utf-8"))
+    h.test_result("T8 differing content: target is byte-identical",
+                  not stored.is_symlink() and stored.read_bytes() == stored_before)
+
+
 CASES = [
     ("T4", t4),
     ("T5", t5),
@@ -195,6 +223,8 @@ CASES = [
     ("T7", t7),
     ("T8 adopt", t8_adopt),
     ("T8 excluded", t8_excluded),
+    ("T8 adopt same content", t8_adopt_same_content),
+    ("T8 adopt differing content", t8_adopt_differing_content),
 ]
 
 for case_name, case in CASES:
