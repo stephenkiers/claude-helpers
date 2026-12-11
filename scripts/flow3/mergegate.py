@@ -18,6 +18,7 @@ from scripts.flow3 import (checks, config, gate_checks, gitops, heal, mainsweep,
                            repoconfig)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
+from scripts.flow3.steps import review_dedupe
 from scripts.flow3.types import FlowStop, StageResult
 from scripts.workflow import check_queue, merge_line
 
@@ -68,7 +69,8 @@ def _finding_titles(ctx: Ctx) -> Dict[str, str]:
     for rnd in ctx.flow.data("review").get("rounds") or []:
         for f in (rnd.get("findings") or []) if isinstance(rnd, dict) else []:
             if isinstance(f, dict):
-                titles[str(f.get("id"))] = str(f.get("title") or "")
+                titles[str(f.get("id"))] = review_dedupe.label(
+                    str(f.get("title") or ""), [str(m) for m in f.get("merged") or []])
     return titles
 
 
@@ -86,7 +88,9 @@ def _findings(ctx: Ctx) -> List[str]:
     rounds = [r for r in ctx.flow.data("fix").get("rounds") or [] if isinstance(r, dict)]
     review = [r for r in ctx.flow.data("review").get("rounds") or [] if isinstance(r, dict)]
     lines: List[str] = []
-    fixed: List[Any] = [i for r in rounds for i in r.get("fixed") or []]
+    # Ids a kept finding absorbed: each is named once, on the kept finding's line, never as its own item.
+    absorbed = {str(m) for rnd in review for f in rnd.get("findings") or [] for m in _d(f).get("merged") or []}
+    fixed: List[Any] = [i for r in rounds for i in r.get("fixed") or [] if str(i) not in absorbed]
     if fixed:
         lines.append("  Fixed: " + _named(fixed, titles))
     if not rounds and not review:
@@ -98,10 +102,10 @@ def _findings(ctx: Ctx) -> List[str]:
     for rnd in review:
         for f in rnd.get("findings") or []:
             fid = str(_d(f).get("id"))
-            if _d(f).get("bucket") == "doing_it" and fid not in done and fid not in still:
+            if _d(f).get("bucket") == "doing_it" and fid not in done and fid not in still and fid not in absorbed:
                 still.append(fid)
     for i in (rounds[-1].get("open") or []) if rounds else []:
-        if str(i) not in still and str(i) not in done:
+        if str(i) not in still and str(i) not in done and str(i) not in absorbed:
             still.append(str(i))
     if not still:
         lines.append("  Open: none")
@@ -172,10 +176,17 @@ def _north_star_unread(ctx: Ctx) -> List[str]:
 
 def _measurements(ctx: Ctx) -> List[str]:
     lines: List[str] = []
-    for rnd in ctx.flow.data("review").get("rounds") or []:
+    rounds = [r for r in ctx.flow.data("review").get("rounds") or [] if isinstance(r, dict)]
+    merged_by_id: Dict[str, List[str]] = {}
+    for rnd in rounds:
+        for f in rnd.get("findings") or []:
+            if isinstance(f, dict) and f.get("merged"):
+                merged_by_id[str(f.get("id"))] = [str(m) for m in f.get("merged") or []]
+    for rnd in rounds:
         for m in (rnd.get("measurements") or []) if isinstance(rnd, dict) else []:
             if isinstance(m, dict) and not m.get("ran"):
-                lines.append("  - %s: `%s`" % (m.get("finding_id"), m.get("command")))
+                lines.append("  - %s: `%s`%s" % (m.get("finding_id"), m.get("command"),
+                                                 review_dedupe.also(merged_by_id.get(str(m.get("finding_id")), []))))
     return lines
 
 
