@@ -16,7 +16,8 @@ CALLER_PWD="$PWD"
 #   --profile PATH           Use the existing profile repo at PATH (recorded in preferences.yaml).
 #   --create-profile PATH    Create a new profile repo at PATH, then record it.
 #   --skip-profile           Do not set up a profile repo (no prompt, nothing recorded).
-#   With no profile flag, an interactive run with no profile_repo: set asks for one (blank skips).
+#   With no profile flag, a recorded profile is only relinked (offline; blocked links are warnings),
+#   and an interactive run with no profile_repo: set asks for one (blank skips).
 WITH_ZSH_KEYBINDINGS=0
 FROM_WORKTREE=0
 WITH_TELEMETRY=0
@@ -344,8 +345,9 @@ if [ "$SKIP_PROFILE" -eq 0 ]; then
         run_profile_setup --path "$(abs_profile_path "$CREATE_PROFILE_PATH")" --create
     elif grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
         # A profile is already recorded: re-apply its links (new projects/<key>.md files pulled from
-        # another machine, or repaired links) without asking again.
-        run_profile_setup
+        # another machine, or repaired links) without asking again. Offline: no visibility check,
+        # and a link blocked by a real file is a warning, not an install failure.
+        run_profile_setup --relink
     elif [ -t 0 ]; then
         echo 'Profile repo path (blank to skip, "new:<path>" to create):'
         read -r PROFILE_ANSWER || PROFILE_ANSWER=""

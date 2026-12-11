@@ -92,7 +92,7 @@ def files(root):
 
 
 def evidence_files(root):
-    return sorted(p.name for p in (root / "evidence").glob("*.md"))
+    return sorted(p.relative_to(root / "evidence").as_posix() for p in (root / "evidence").rglob("*.md"))
 
 
 def sources(root):
@@ -150,14 +150,14 @@ def t14_project():
     root, _ = sandbox("t14", "include")
     count = int(git(root, "rev-list", "--count", "HEAD"))
     add(root)
-    path = root / "evidence" / "P-keep-it-small.md"
+    path = root / "evidence" / KEY / "P-keep-it-small.md"
     text = path.read_text() if path.is_file() else ""
     h.test_result("T14 evidence has quote, session and date",
                   all(x in text for x in (QUOTE, SESSION, DATE)), repr(text))
     h.test_result("T14 exactly one new commit", int(git(root, "rev-list", "--count", "HEAD")) == count + 1)
     names = git(root, "show", "--name-only", "--format=", "HEAD").split()
     h.test_result("T14 both files are in that commit",
-                  "projects/%s.md" % KEY in names and "evidence/P-keep-it-small.md" in names, repr(names))
+                  "projects/%s.md" % KEY in names and "evidence/%s/P-keep-it-small.md" % KEY in names, repr(names))
     message = error_of(lambda: add(root))
     h.test_result("T14 duplicate id raises ProfileError", message is not None)
 
@@ -198,7 +198,7 @@ def t16_default():
     add(root, interactive=True, ask=ask)
     h.test_result("T16 asked once", len(asked) == 1, repr(asked))
     h.test_result("T16 include is recorded", "%s: include" % KEY in (sources(root) or b"").decode())
-    h.test_result("T16 evidence is written", evidence_files(root) == ["P-keep-it-small.md"])
+    h.test_result("T16 evidence is written", evidence_files(root) == ["%s/P-keep-it-small.md" % KEY])
     result = add(root, principle("P-second-one"), interactive=True, ask=never_ask)
     h.test_result("T16 second add does not ask again",
                   result.mode == "include" and "P-second-one" in ids_in(project_file(root)), repr(result))

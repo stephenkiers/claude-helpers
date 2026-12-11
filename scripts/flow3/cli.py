@@ -148,10 +148,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--create", action="store_true", help="create the layout when the path is absent or empty")
     p.add_argument("--adopt", action="store_true", help="move real principles files into the profile repo")
     p.add_argument("--skip", action="store_true", help="use no profile repo")
+    p.add_argument("--relink", action="store_true",
+                   help="only repair the recorded profile's links: offline, and blocked links are warnings")
     pfsub.add_parser("check", help="report profile links that have drifted")
     p = pfsub.add_parser("mode", help="how a source repo's principles are shared")
     p.add_argument("mode", choices=("include", "principles-only", "exclude"))
-    p.add_argument("--key", default=None, help="the source repo key (default: the current repo's)")
+    p.add_argument("--key", default=None, help="the source repo key (default: the current repo's; required when it has no origin remote)")
     p = pfsub.add_parser("add", help="accept a principle: commit it locally")
     p.add_argument("--id", required=True)
     p.add_argument("--title", required=True)
@@ -159,7 +161,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--spirit", required=True)
     p.add_argument("--revisit-if", dest="revisit_if", required=True)
     p.add_argument("--scope", choices=("personal", "project"), default="project")
-    p.add_argument("--key", default=None, help="the source repo key (default: the current repo's)")
+    p.add_argument("--key", default=None, help="the source repo key (default: the current repo's; required when it has no origin remote)")
     p.add_argument("--quote", default=None, help="the quote behind the principle (needs --session)")
     p.add_argument("--session", default=None)
     p.add_argument("--date", default=None, help="default: today, UTC")
@@ -631,6 +633,14 @@ def _profile_setup(args: Any) -> int:
     if args.skip:
         print("profile: skipped; ~/.claude/principles.md stays a plain local file")
         return 0
+    if getattr(args, "relink", False):
+        if args.path or getattr(args, "create", False):
+            raise CliError("profile setup --relink uses the recorded profile; drop --path and --create")
+        # No visibility check: relinking sends nothing anywhere, and push checks for itself.
+        for st in profile_mod.apply_links(_require_profile(), adopt=args.adopt, strict=False):
+            if st.state == "ok":
+                print("linked: %s -> %s" % (st.link, st.target))
+        return 0
     path_arg = args.path
     create = bool(getattr(args, "create", False))
     if not path_arg:
@@ -654,6 +664,8 @@ def _profile_setup(args: Any) -> int:
         if not path_arg:
             raise CliError("new: needs a path after it")
     root = Path(path_arg).expanduser().resolve()
+    # Before anything moves or links: a path that cannot be recorded must change nothing.
+    profile_mod.check_recordable(root)
     # A fresh clone of an empty repo holds only .git; that still counts as empty.
     if create and (not root.exists() or (root.is_dir() and all(p.name == ".git" for p in root.iterdir()))):
         profile_mod.init_layout(root)
@@ -680,7 +692,8 @@ def _profile_check() -> int:
     for line in lines:
         print(line)
     if drift:
-        print("run `flow3 profile setup` (or ./install.sh) to relink", file=sys.stderr)
+        for hint in profile_mod.check_hints():
+            print(hint, file=sys.stderr)
     return 1 if drift else 0
 
 
@@ -693,13 +706,22 @@ def _profile_mode(args: Any) -> int:
         leftovers = profile_mod.leftovers_for(root, key, args.mode)
         if not leftovers:
             print("profile: nothing already in the profile is tagged %s" % key)
+        in_profile = False
         for path, what in leftovers:
+            # The project link lives outside the profile repo: it is neither committed nor pushed.
+            if path.is_symlink() and path.parent == profile_mod.config_home():
+                print("local link (not pushed): %s (remove it together with projects/%s, or setup recreates it)"
+                      % (path, path.name.replace(".principles.md", ".md")))
+                continue
+            in_profile = True
             print("still in the profile: %s (%s)" % (path, what))
-        if leftovers:
-            print("warning: the items above are still committed and will be included in the next "
-                  "`flow3 profile push`. Git history keeps them even after you remove the files, and any "
-                  "remote already pushed to keeps them too. Nothing was deleted; remove them yourself "
+        if in_profile:
+            print("warning: the items above that are still in the profile are committed and will be included "
+                  "in the next `flow3 profile push`. Git history keeps them even after you remove the files, "
+                  "and any remote already pushed to keeps them too. Nothing was deleted; remove them yourself "
                   "if you want them gone.", file=sys.stderr)
+        print("note: personal principles in principles.md are not tagged by source, so any added from %s "
+              "are not listed here; check that file by hand. Git history keeps what was committed." % key)
     return 0
 
 
@@ -735,7 +757,6 @@ def _profile_add(args: Any) -> int:
     elif args.session or args.date:
         raise CliError("profile add --session/--date needs --quote; without a quote nothing about the "
                        "source session would be stored")
-    stored_before = profile_mod.source_mode(root, key)
     principle = principles.Principle(id=args.id, title=args.title, statement=args.statement,
                                      spirit=args.spirit, revisit_if=args.revisit_if, scope=args.scope)
     if args.scope == "project":
@@ -749,10 +770,13 @@ def _profile_add(args: Any) -> int:
         print("profile: %s (exclude) excluded: contributes nothing" % key)
         return 0
     if evidence is not None and result.mode == "principles-only":
-        why = "is principles-only" if stored_before is not None else "has no mode set"
-        print("quote not stored: %s %s" % (key, why), file=sys.stderr)
-        print("to keep quotes, run `flow3 profile mode include --key %s` before adding; to attach this "
-              "quote now, remove the principle and add it again" % key, file=sys.stderr)
+        # Read after the add: answering the mode prompt records a mode during it.
+        if profile_mod.source_mode(root, key) is not None:
+            print("quote not stored: %s is principles-only" % key, file=sys.stderr)
+        else:
+            print("quote not stored: %s has no mode set (the principle itself is added)" % key, file=sys.stderr)
+            print("the mode is the human's decision: ask them, and do not change it without their approval",
+                  file=sys.stderr)
     if result.committed:
         print("profile: %s (%s) committed locally: %s (run `flow3 profile push` to publish)"
               % (key, result.mode, ", ".join(str(p) for p in result.written)))

@@ -22,7 +22,7 @@ The profile repo is a plain git repository with this layout:
 ```
 principles.md              # personal principles (shared across all projects)
 projects/<owner>.<name>.md # one principles file per project, keyed by repo
-evidence/                  # the quotes behind each principle (a file never mixes repos, see below)
+evidence/<key>/<id>.md     # the quotes behind each principle, one folder per source repo
 sources.yaml               # per-project source modes, one `key: mode` per line
 VERSION                    # layout version, content "1\n"
 ```
@@ -51,6 +51,12 @@ Rules:
   moves an existing real file into the profile repo and replaces it with a link. Without `--adopt`, a
   real file is an error that names `setup --adopt`. A foreign link is an error that names the link and
   its target and says to remove or repoint it by hand, since `--adopt` only moves real files.
+- **Check first, then change.** Every planned link is checked before any is made, and `setup` reports all
+  blockers at once. A profile path that cannot be recorded is refused before anything moves.
+- **Relink only.** `profile setup --relink` repairs the links of the recorded profile. It makes no network
+  call, skips blocked links with a warning, and succeeds. A plain `./install.sh` uses it, so an unadopted
+  file never fails an install. Explicit setup (`--profile`, `--create-profile`) stays strict and checks
+  the remote's visibility, as does every push.
 - Links are created atomically and non-destructively; a link that points elsewhere is reported, not
   overwritten.
 
@@ -80,6 +86,8 @@ Rules for mode resolution:
 
 - **Unset key.** When a key has no entry in `sources.yaml`, an interactive add asks once (`ask`); an empty
   answer means `include`. The answer is recorded in `sources.yaml`, so it is never asked again.
+- **The human decides.** The human approves each principle and each repo's mode. No hint or doc tells an
+  agent to set a mode to `include`; an agent asks.
 - **Unset key, no terminal or failed prompt.** If there is no terminal (`interactive=False`), or the
   prompt raises or returns an invalid value, the add falls back to `principles-only` and records nothing.
 - **Invalid or unreadable key entry.** `source_mode` returns `exclude` for an entry that is invalid or
@@ -90,7 +98,8 @@ Rules for mode resolution:
   its fallback key is its directory name, which differs between a checkout and its linked worktrees.
 - **Malformed rows.** `sources.yaml` rows are read and written by one classifier (`_source_row_key`). A
   colon-less line such as `owner.repo include` counts as a row for `owner.repo`, and a mode change replaces
-  it. Keys may be quoted. A row whose key is not valid makes every source `exclude` until it is fixed.
+  it. Keys may be quoted. A row whose key is not valid makes every source `exclude` until it is fixed,
+  and `profile mode` then exits 1 naming the row instead of reporting success.
 
 Scope is `personal` or `project`. A project add checks the project link first and raises before writing
 if a real file is in the way. A personal add checks `~/.claude/principles.md` the same way, creates the
@@ -106,12 +115,16 @@ already contributed. `leftovers_for` lists it: each quote block tagged `source: 
 holds another source's blocks is marked, so it is never deleted whole. The command prints the list and
 warns that these items are still committed, the next `profile push` publishes them, and git history keeps
 them even after the files are removed (and so does any remote already pushed to). Nothing is deleted
-automatically.
+automatically. An evidence file that cannot be read is listed too, to be checked by hand. The project
+link is outside the profile repo, so it is listed separately as not pushed.
 
-**One repo per evidence file.** Principle ids are not unique across repos. Quotes go to
-`evidence/<id>.md`; when that file already holds another repo's quotes (or text with no `source:`),
-they go to `evidence/<key>/<id>.md` instead. The block-level listing above still marks a file that was
-mixed by hand.
+**Limit: personal principles are not tracked by source.** A `--scope personal` add writes to
+`principles.md` with no source, so `leftovers_for` cannot list it. The command says so, and `principles.md`
+has to be checked by hand.
+
+**One folder per repo for evidence.** Principle ids are not unique across repos, so quotes always go to
+`evidence/<key>/<id>.md`. Flat `evidence/<id>.md` files written by an earlier version are left where they
+are and are still listed. The block-level listing above marks a file that was mixed by hand.
 
 ### 4. Commit and push are separate steps
 
