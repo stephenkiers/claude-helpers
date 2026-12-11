@@ -107,6 +107,8 @@ SOFT_BUDGET_USD = 15.0
 HARD_BUDGET_USD = 40.0
 # Review rounds: the first, plus at most two more after fixes (PLAN.md section 7.6).
 MAX_REVIEW_ROUNDS = 3
+# A first review round reading this many changed lines or fewer takes the light path (#945).
+LIGHT_DIFF_LINES = 300
 # Attempts at the merge when base keeps moving (PLAN.md section 7.8).
 MAX_MERGE_ATTEMPTS = 3
 

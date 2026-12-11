@@ -64,8 +64,10 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
         if state.status != "running":
             raise _bad(state, event)
         stage = state.stage
-        if stage == "fix" and state.sendbacks == 0 and state.review_round >= MAX_REVIEW_ROUNDS:
-            # The fix round after the last review round is not reviewed again.
+        if stage == "fix" and state.sendbacks == 0 and (
+                state.review_round >= MAX_REVIEW_ROUNDS or bool(event.info.get("after_last_review"))):
+            # The fix round after the last review round (the round cap, or the light path's one round, #945)
+            # is not reviewed again.
             return _run(state, "ship")
         if stage in _NEXT:
             return _run(state, _NEXT[stage])

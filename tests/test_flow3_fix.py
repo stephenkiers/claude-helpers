@@ -610,6 +610,41 @@ h.test_result("an auto-answered resume with a turn cap after the unit's files ar
               and any("every file present" in str(e.get("action")) for e in b.flow.events() if e.get("kind") == "heal"),
               "%s %s runs=%d" % (res.kind, b.labels(), b.runs()))
 
+# -- the light path (#945): done says whether the round fixed was the last review round ---------
+
+
+def _mark_last(box: Box, last: bool) -> None:
+    d = box.flow.data("review")
+    d["rounds"][-1]["last_round"] = last
+    box.flow.set_data("review", d)
+
+
+for label, last, want in (("after a last round", True, True), ("after an earlier round", False, False)):
+    b = Box("after-last-%s" % str(last).lower(), [finding("r0-1", "src/a.py")])
+    _mark_last(b, last)
+    b.script([w("unit-a1-1", "src/a.py"), verdicts(("r0-1", True))])
+    res = fix.run(b.ctx)
+    h.test_result("after_last_review is %s %s" % (want, label),
+                  res.kind == "done" and res.info == {"after_last_review": want}, str(res))
+
+b = Box("after-last-nothing", [finding("r0-1", "src/a.py", "deferred")])
+_mark_last(b, True)
+res = fix.run(b.ctx)
+h.test_result("after_last_review is true when the last round left nothing to fix",
+              res.kind == "done" and res.info == {"after_last_review": True}, str(res))
+
+b = Box("after-last-old", [finding("r0-1", "src/a.py", "deferred")])
+res = fix.run(b.ctx)
+h.test_result("after_last_review is false for a review round with no last_round recorded",
+              res.kind == "done" and res.info == {"after_last_review": False}, str(res))
+
+b = Box("after-last-sendback", [], notes="Rename the helper in src/a.py.")
+_mark_last(b, True)
+b.script([w("unit-sendback", "src/a.py")])
+res = fix.run(b.ctx)
+h.test_result("after_last_review is false when a send-back drove the fix, even after a last round",
+              res.kind == "done" and res.info == {"after_last_review": False}, str(res))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
