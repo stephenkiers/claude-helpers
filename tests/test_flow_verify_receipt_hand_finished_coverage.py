@@ -13,6 +13,8 @@ rebuilds the table from the plan and the branch diff, ignoring the receipt's OUT
 - T6 --coverage-out for implement without --hand-finished
 - T7 an unmodified planned file is uncovered and reaches the outstanding set
 - T8 an unresolvable --base gives unknown rows only
+- T9 zero-unit hand-finished paths (no step headings, no Doing-it rows, '## Doing it: 0')
+- T10 STUB-on-failure paths (invalid ref, non-UTF-8 plan) and a non-UTF-8 receipt
 
 Run with: python3 tests/test_flow_verify_receipt_hand_finished_coverage.py
 """
@@ -327,6 +329,120 @@ def t8_bad_base(step: str):
         return ok, f"exit={code} text={text!r} err={err!r}"
 
 
+COV_PREFIX = "STUB: coverage unavailable: "
+
+
+def stub_reason(text: str) -> Optional[str]:
+    lines = text.splitlines()
+    if len(lines) == 1 and lines[0].startswith(COV_PREFIX):
+        return lines[0][len(COV_PREFIX):]
+    return None
+
+
+def evidence_unavailable(ev: Path) -> bool:
+    try:
+        return json.loads(ev.read_text()).get("available") is False
+    except (OSError, ValueError):
+        return False
+
+
+def t9_zero_implement_no_headings():
+    # An implement plan with no ### Step N headings parses zero units: it must not read as a clean table.
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, "implement")
+        plan.write_text("# Plan\n\nNo step headings here.\n", encoding="utf-8")
+        flow = root / "flow"
+        receipt, cov, _ = make_flow(flow, "2026-10-30T12:05:00Z implement taken-over", "implement",
+                                    STUB_RECEIPT, STUB_IMPLEMENT)
+        code, out, err = run(hand_args("implement", plan, receipt, repo, base, flow, cov))
+        text = cov.read_text()
+        reason = stub_reason(text)
+        ocode, oout = outstanding(flow)
+        got = unavailable_reason(oout, "implement")
+        ok = (code == 2 and reason == "plan has no ### Step N headings" and out == ""
+              and ocode == 0 and got == reason)
+        return ok, f"exit={code} text={text!r} outstanding reason={got!r} err={err!r}"
+
+
+def t9_fix_no_table():
+    # A fix plan that declares '## Doing it: 2' but has no parsable table: STUB, and evidence available:false.
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, "fix")
+        plan.write_text("# Action plan\n\n## Doing it: 2\n\nNo table here.\n\n## Deferred: 0\n", encoding="utf-8")
+        flow = root / "flow"
+        receipt, cov, ev = make_flow(flow, "2026-10-30T12:05:00Z fix taken-over", "fix",
+                                     STUB_RECEIPT, STUB_IMPLEMENT, STUB_EVIDENCE)
+        code, out, err = run(hand_args("fix", plan, receipt, repo, base, flow, cov, ev))
+        text = cov.read_text()
+        reason = stub_reason(text)
+        ev_ok = evidence_unavailable(ev)
+        ok = code == 2 and reason == "action plan has no parsable Doing it rows" and ev_ok
+        return ok, f"exit={code} text={text!r} evidence_unavailable={ev_ok} err={err!r}"
+
+
+def t9_fix_declares_zero():
+    # A fix plan that declares '## Doing it: 0' is a legitimate empty plan: UNITS: 0, exit 0, no STUB.
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, "fix")
+        plan.write_text("# Action plan\n\n## Doing it: 0\n\n## Deferred: 0\n", encoding="utf-8")
+        flow = root / "flow"
+        receipt, cov, ev = make_flow(flow, "2026-10-30T12:05:00Z fix taken-over", "fix",
+                                     STUB_RECEIPT, STUB_IMPLEMENT, STUB_EVIDENCE)
+        code, out, err = run(hand_args("fix", plan, receipt, repo, base, flow, cov, ev))
+        text = cov.read_text()
+        ocode, oout = outstanding(flow)
+        ok = (code == 0 and text.splitlines()[:1] == ["UNITS: 0"] and stub_reason(text) is None
+              and ocode == 0 and "fix:coverage-unavailable" not in oout)
+        return ok, f"exit={code} text={text!r} outstanding={oout!r} err={err!r}"
+
+
+def t10_bad_ref_fix():
+    # --base=-x is rejected by the ref check: the STUB records the reason, and evidence is available:false.
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, "fix")
+        flow = root / "flow"
+        receipt, cov, ev = make_flow(flow, "2026-10-30T12:05:00Z fix taken-over", "fix",
+                                     STUB_RECEIPT, STUB_IMPLEMENT, STUB_EVIDENCE)
+        args = hand_args("fix", plan, receipt, repo, base, flow, cov, ev)
+        i = args.index("--base")
+        args[i:i + 2] = ["--base=-x"]
+        code, out, err = run(args)
+        text = cov.read_text()
+        reason = stub_reason(text)
+        ev_ok = evidence_unavailable(ev)
+        ok = (code == 2 and reason is not None and reason.startswith("invalid ref ") and ev_ok)
+        return ok, f"exit={code} text={text!r} evidence_unavailable={ev_ok} err={err!r}"
+
+
+def t10_non_utf8_plan():
+    # A non-UTF-8 plan cannot be read: exit 2 with a 'Cannot read plan' STUB.
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, "implement")
+        plan.write_bytes(b"# Plan\n\n### Step 1\n\n\xff\xfe bad bytes\n")
+        flow = root / "flow"
+        receipt, cov, _ = make_flow(flow, "2026-10-30T12:05:00Z implement taken-over", "implement",
+                                    STUB_RECEIPT, STUB_IMPLEMENT)
+        code, out, err = run(hand_args("implement", plan, receipt, repo, base, flow, cov))
+        text = cov.read_text()
+        reason = stub_reason(text)
+        ok = code == 2 and reason is not None and reason.startswith("Cannot read plan")
+        return ok, f"exit={code} text={text!r} err={err!r}"
+
+
+def t10_non_utf8_receipt():
+    # Hand-finished never reads the receipt, so a non-UTF-8 receipt cannot block the table.
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, "implement")
+        flow = root / "flow"
+        receipt, cov, _ = make_flow(flow, "2026-10-30T12:05:00Z implement taken-over", "implement",
+                                    STUB_RECEIPT, STUB_IMPLEMENT)
+        receipt.write_bytes(b"Decision: OK\n\xff\xfe OUTSTANDING: \xff\n")
+        code, out, err = run(hand_args("implement", plan, receipt, repo, base, flow, cov))
+        text = cov.read_text()
+        ok = code == 0 and out.startswith("UNITS:") and text.startswith("UNITS:")
+        return ok, f"exit={code} out={out!r} err={err!r}"
+
+
 CASES = [
     ("T1 implement hand-finished (taken-over log) writes a table", t1a),
     ("T1 implement hand-finished (accepted log) writes a table", t1b),
@@ -343,6 +459,12 @@ CASES = [
     ("T7 fix unmodified Doing-it row is uncovered and reaches the outstanding set", t7_uncovered_fix),
     ("T8 implement bad --base yields unknown rows only", lambda: t8_bad_base("implement")),
     ("T8 fix bad --base yields unknown rows only", lambda: t8_bad_base("fix")),
+    ("T9 implement hand-finished with no ### Step headings is a STUB, exit 2", t9_zero_implement_no_headings),
+    ("T9 fix hand-finished with no parsable Doing-it rows is a STUB, exit 2", t9_fix_no_table),
+    ("T9 fix hand-finished declaring '## Doing it: 0' writes UNITS: 0, exit 0", t9_fix_declares_zero),
+    ("T10 fix hand-finished with --base=-x writes an invalid-ref STUB and unavailable evidence", t10_bad_ref_fix),
+    ("T10 implement hand-finished with a non-UTF-8 plan writes a Cannot read plan STUB", t10_non_utf8_plan),
+    ("T10 implement hand-finished with a non-UTF-8 receipt still writes a table", t10_non_utf8_receipt),
 ]
 
 
