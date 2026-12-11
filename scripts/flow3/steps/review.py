@@ -25,7 +25,7 @@ from scripts.flow3 import (config, gitops, heal, light_path, north_star, plan_in
                            questions, record, schemas, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
-from scripts.flow3.steps import common, review_merge, review_route
+from scripts.flow3.steps import common, review_dedupe, review_merge, review_route
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT, ABSENT_ROSTER,
                                  ABSENT_SKIPS, ABSENT_WITHDRAWN, AbsentCode, Answer, CallSpec, FlowStop, StageResult,
@@ -376,20 +376,21 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
     return findings, names
 
 
-def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) -> int:
+def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) -> Tuple[int, List[List[str]]]:
     """
     Contrarian Carl, after the others, with every finding so far in front of him. His own findings are
     appended (numbered on from the others); a finding he disputes carries his reason in `challenge`, which
-    the verifier and the Triage Chief both read. Returns how many findings he disputed.
+    the verifier and the Triage Chief both read. Returns (how many he disputed, the duplicate groups he proposed).
     """
     entry = next((e for e in common.reviewers("review") if str(e.get("name")) == CARL), None)
     if entry is None:
         record.journal(ctx.flow, "Contrarian Carl is not in the roster; skipping his pass.")
-        return 0
+        return 0, []
     text, note = _cap_diff(diff)
     prompt = prompts.render(
         "review_carl", persona=common.persona_text(entry),
-        findings=json.dumps([_finding_view(f) for f in findings], indent=2) if findings else "(the others found nothing)",
+        findings=json.dumps([review_dedupe.finding_view(f) for f in findings], indent=2)
+        if findings else "(the others found nothing)",
         files="\n".join(files), diff=text, note=note, directions=voice.directions_text(ctx.flow))
     out = _call_all(ctx, [_spec(ctx, "review_carl", prompt, schemas.REVIEW_CARL, "carl-%d" % n)])[0]
     by_id = {str(f["id"]): f for f in findings}
@@ -408,12 +409,7 @@ def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) ->
         if f.get("severity") not in ("critical", "high", "medium", "low"):
             f["severity"] = "medium"
         findings.append(f)
-    return disputed
-
-
-def _finding_view(f: Doc) -> Doc:
-    keys = ("id", "lens", "file", "line", "severity", "title", "detail", "suggestion", "challenge")
-    return {k: f[k] for k in keys if k in f}
+    return disputed, review_dedupe.parse_groups(out.get("duplicates"), by_id)
 
 
 def _verify(ctx: Ctx, findings: List[Doc], diff: str, files: List[str]) -> None:
@@ -423,7 +419,7 @@ def _verify(ctx: Ctx, findings: List[Doc], diff: str, files: List[str]) -> None:
     batches = [findings[:half], findings[half:]] if len(findings) > VERIFY_BATCH_LIMIT else [findings]
     specs = [
         _spec(ctx, "verifier",
-              prompts.render("verifier", findings=json.dumps([_finding_view(f) for f in b], indent=2),
+              prompts.render("verifier", findings=json.dumps([review_dedupe.finding_view(f) for f in b], indent=2),
                              files="\n".join(files), diff=text, note=note),
               schemas.VERIFIER, "verify-%d" % i)
         for i, b in enumerate(batches)
@@ -434,12 +430,12 @@ def _verify(ctx: Ctx, findings: List[Doc], diff: str, files: List[str]) -> None:
             if isinstance(v, dict):
                 ruled.setdefault(str(v.get("finding_id")), v)
     for f in findings:
-        v = ruled.get(str(f["id"]))
+        v = review_dedupe.group_verdict(f, ruled)
         if v is None:
             f["status"], f["evidence"] = "confirmed", "the verifier did not rule on this finding; counted as confirmed"
             continue
         f["status"] = str(v.get("verdict"))
-        f["evidence"] = str(v.get("evidence") or "")
+        f["evidence"], f["member_verdicts"] = str(v.get("evidence") or ""), v.get("member_verdicts") or {}
         if v.get("command"):
             f["command"] = str(v["command"])
 
@@ -484,7 +480,7 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool) -> Doc:
                  "doing_it to what is worth fixing unreviewed.") if last else ""
     views = []
     for f in live:
-        v = _finding_view(f)
+        v = review_dedupe.finding_view(f)
         v["status"] = f.get("status")
         v["evidence"] = f.get("evidence", "")
         if f.get("command"):
@@ -638,8 +634,6 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
         triage["deferred"].remove(item)
         triage["needs_you"].append({"finding_id": str(f["id"]), "deferral": dict(item),
                                     "question": _deferral_question(item, f)})
-
-
 
 
 def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
@@ -971,24 +965,19 @@ def _stance_seats(cur: Doc) -> List[str]:
     return seats
 
 
-def _found_view(f: Doc) -> Doc:
-    """A finding as a stance prompt shows it: what it says, the suggested fix, and the verifier's ruling."""
-    keys = ("id", "lens", "file", "line", "severity", "title", "detail", "suggestion", "status", "evidence")
-    return {k: f[k] for k in keys if k in f}
-
-
 def _stance_prompt(ctx: Ctx, entry: Doc, name: str, qs: List[Doc], by_id: Dict[str, Doc]) -> str:
     """
     One expert's stance prompt: the open questions and the findings behind them (detail, suggestion and the
     verifier's status and evidence), with no other expert's view and no recommendation. The expert's own advice is
     the findings its own lens reported this round.
     """
-    found = json.dumps([_found_view(by_id[str(q["id"])]) for q in qs], indent=2)
+    found = json.dumps([review_dedupe.found_view(by_id[str(q["id"])]) for q in qs], indent=2)
     context = "Ticket: %s\n\nThe findings behind the questions:\n%s" % (ctx.flow.get("title") or "", found)
     shown = [{"id": str(q["id"]), "question": q.get("question"), "context": q.get("context"),
               "options": q.get("options") or []} for q in qs]
     me = questions.normalise_name(name)
-    mine = [_found_view(f) for f in by_id.values() if questions.normalise_name(str(f.get("lens") or "")) == me]
+    mine = [review_dedupe.found_view(f) for f in by_id.values()
+            if me in {questions.normalise_name(x) for x in review_dedupe.lenses_of(f)}]
     own = json.dumps(mine, indent=2) if mine else "(you reported no findings this round)"
     return prompts.render("panel_stances", expert=name, persona=common.persona_text(entry), stage_context=context,
                           own_advice=own, directions=voice.directions_text(ctx.flow), questions=json.dumps(shown, indent=2))
@@ -1208,7 +1197,7 @@ def _rebuttal_prompt(ctx: Ctx, entry: Doc, name: str, fids: List[str], qs: Mappi
         others.append({"id": fid, "views": [{"expert": v.get("expert"), "favours": v.get("favours"),
                                               "why": v.get("why"), "criticisms": v.get("criticisms") or []}
                                              for v in theirs]})
-    found = [_found_view(by_id[fid]) for fid in fids]
+    found = [review_dedupe.found_view(by_id[fid]) for fid in fids]
     return prompts.render(
         "review_rebuttal", expert=name, persona=common.persona_text(entry), directions=voice.directions_text(ctx.flow),
         title=str(ctx.flow.get("title") or ""),
@@ -1447,10 +1436,12 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
                         % ns["snapshot"])
     if ns_lines:
         out.append(("Round %d: North Star" % rnd["round"], "\n".join(ns_lines)))
-    lines = ["- %s [%s, %s] %s:%s %s (%s)%s" % (
+    lines = ["- %s [%s, %s] %s:%s %s (%s)%s%s" % (
         f["id"], f.get("severity"), f.get("status"), f.get("file"), f.get("line", ""), f.get("title"),
-        f.get("lens"), (". %s" % f["challenge"]) if f.get("challenge") else "") for f in rnd["findings"]]
-    out.append(("Round %d: findings" % rnd["round"], "\n".join(lines) or "none"))
+        f.get("lens"), (". %s" % f["challenge"]) if f.get("challenge") else "",
+        (" (%s%s)" % (review_dedupe.SUFFIX, ", ".join(f["merged"]))) if f.get("merged") else "") for f in rnd["findings"]]
+    head = review_dedupe.count_text(rnd)
+    out.append(("Round %d: findings" % rnd["round"], (head + "\n" if head else "") + ("\n".join(lines) or "none")))
     st = rnd.get("stances")
     if isinstance(st, dict):
         out.append(("Round %d: stance pass" % rnd["round"],
@@ -1501,7 +1492,7 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
             g["bucket"] = buckets[str(f["id"])]
         findings.append(g)
     rnd: Doc = {"round": cur["round"], "from": cur["from"], "to": cur["to"], "findings": findings,
-                "triage": triage, "measurements": cur.get("measurements", []),
+                "triage": triage, "measurements": cur.get("measurements", []), **review_dedupe.record_fields(cur),
                 "gut_check": triage.get("gut_check", ""), "answers": cur.get("answers", {}),
                 "sweep": cur.get("sweep", {}), "promoted": list(cur.get("promoted") or []), "last_round": last,
                 "size": dict(cur.get("size") or {}), "groups": dict(cur.get("groups") or {}),
@@ -1527,7 +1518,8 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                              len(triage.get("deferred") or []),
                              "; last round, so the fixes are not reviewed again" if last and doing else "")
                    + ((" You were asked %d cards for %d findings." % (rnd["cards_after_merge"], rnd["cards_before_merge"]))
-                      if rnd["cards_before_merge"] > 0 else ""))
+                      if rnd["cards_before_merge"] > 0 else "")
+                   + ((" " + review_dedupe.count_text(rnd) + ".") if review_dedupe.count_text(rnd) else ""))
     return StageResult("done", {"fix_needed": bool(doing or _unhandled_sendback(flow)), "last_round": last})
 
 
@@ -1647,9 +1639,15 @@ def run(ctx: Ctx) -> StageResult:
         _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
     if "carl" not in cur and cur.get("phase") not in ("verified", "triaged", "waiting_answers", "answered", "measured"):
-        cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
+        d, dupes = _carl(ctx, n, findings, diff, files)
+        cur["carl"] = {"disputed": d, "ran": True, "duplicates": dupes}
         cur["promoted"] = list(cur.get("promoted") or []) + [CARL + CARL_AFTER_SUFFIX]
         _save(flow, cur, "carl")
+    if "raw_count" not in cur and "verified" not in cur:
+        cur["raw_count"], cur["findings"] = len(findings), review_dedupe.collapse(
+            findings, (cur.get("carl") or {}).get("duplicates"))
+        findings = cur["findings"]
+        _save(flow, cur, "merged")
     if "verified" not in cur:
         if findings:
             _verify(ctx, findings, diff, files)
