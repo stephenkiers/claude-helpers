@@ -409,7 +409,9 @@ def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) ->
         if f.get("severity") not in ("critical", "high", "medium", "low"):
             f["severity"] = "medium"
         findings.append(f)
-    return disputed, review_dedupe.parse_groups(out.get("duplicates"), by_id)
+    groups = review_dedupe.parse_groups(out.get("duplicates"), by_id)
+    if out.get("duplicates") and not (groups and review_dedupe.check_groups(groups, findings)): record.journal(ctx.flow, "Contrarian Carl proposed duplicate groups but they were refused (%s); only the text rule merged." % ("malformed" if not groups else "failed the check"))
+    return disputed, groups
 
 
 def _verify(ctx: Ctx, findings: List[Doc], diff: str, files: List[str]) -> None:
@@ -430,14 +432,13 @@ def _verify(ctx: Ctx, findings: List[Doc], diff: str, files: List[str]) -> None:
             if isinstance(v, dict):
                 ruled.setdefault(str(v.get("finding_id")), v)
     for f in findings:
-        v = review_dedupe.group_verdict(f, ruled)
-        if v is None:
+        if (v := review_dedupe.group_verdict(f, ruled)) is None:
             f["status"], f["evidence"] = "confirmed", "the verifier did not rule on this finding; counted as confirmed"
-            continue
-        f["status"] = str(v.get("verdict"))
-        f["evidence"], f["member_verdicts"] = str(v.get("evidence") or ""), v.get("member_verdicts") or {}
-        if v.get("command"):
-            f["command"] = str(v["command"])
+        else:
+            f["status"] = str(v.get("verdict"))
+            f["evidence"], f["member_verdicts"] = str(v.get("evidence") or ""), v.get("member_verdicts") or {}
+            if v.get("command"): f["command"] = str(v["command"])
+        review_dedupe.finish_merged(f)
 
 
 _fix_text = review_route.fix_text
@@ -1504,7 +1505,7 @@ def _empty_round(ctx: Ctx, cur: Doc) -> StageResult:
     flow = ctx.flow
     rnd: Doc = {"round": cur["round"], "from": cur["from"], "to": cur["to"], "findings": [],
                 "triage": {"doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""},
-                "measurements": [], "gut_check": "", "answers": {}, "sweep": {}, "last_round": False}
+                "measurements": [], "gut_check": "", "answers": {}, "sweep": {}, "last_round": False, **review_dedupe.record_fields({})}
     data = dict(flow.data(STAGE))
     data["rounds"] = list(data.get("rounds") or []) + [rnd]
     data.pop("current", None)

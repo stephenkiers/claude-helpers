@@ -562,16 +562,27 @@ relies on the judge's own `edit_weakens` self-report.
    record. Carl is not one of the swept lenses.
 
    *Finding merge (#1053).* Before verification, copies of one defect are merged into one finding. Text
-   rules group first: two findings are one defect when they share a file, their lines are within
-   `LINE_WINDOW` (10), and either their title words match exactly (a scout finding compares its detail
-   instead) or their suggestions match exactly with at least `MIN_FIX_WORDS` (6) words. Carl may also propose
-   `duplicates` groups, but these can only join rule groups, never create new ones. Code checks every
-   Carl group; if any check fails, all of Carl's joins are dropped and only the rule groups stand. The
-   survivor is the member from a security lens first, then the highest severity, then the earliest id.
-   The survivor keeps `merged` (the absorbed ids), `merged_by` (`carl` or `rule`), `merged_from` (the
-   absorbed copies' id, lens, severity, title, file, line, detail and suggestion) and `merged_lenses`.
-   The verifier rules on each absorbed report separately (`member_verdicts`), and the merged finding is
-   refuted only if every one of them is. The round records `raw_count` (findings before merge),
+   rules group first: two findings are one defect when they share a non-empty file, their lines are both
+   present and within `LINE_WINDOW` (10) or both missing (one present and one missing is not a match), and
+   either their title words are the same set of normalised words (order and repeats ignored, on purpose;
+   a scout finding compares its detail instead, so a scout note and a reviewer finding with the same title
+   rarely merge by rule and rely on Carl's groups) or their suggestions share the same set of at least
+   `MIN_FIX_WORDS` (6) distinct normalised words. Carl may also propose `duplicates` groups, but these can
+   only join rule groups, never create new ones. Code checks every Carl group; if any check fails, all of
+   Carl's joins are dropped and only the rule groups stand. A dropped or malformed proposal is journalled.
+   The survivor is the member from a security lens first, then the highest severity, then the first in the
+   round's finding order. Before verification the survivor keeps its own title, line, suggestion, severity and
+   detail, so the verifier judges each report on its own wording; each absorbed copy appears once, in
+   `merged_from` (id, lens, severity, title, file, line, detail and suggestion). Carl's challenges are kept
+   with their report id. The survivor also gets `merged` (the absorbed ids), `merged_by` (`carl` or `rule`) and
+   `merged_lenses`. The verifier rules on each report separately (`member_verdicts`: confirmed, refuted,
+   needs_measurement, or unruled). A report the verifier does not rule on is left out of the decision, and
+   the merged finding is refuted only if every decided report is refuted. After verification the merged
+   finding is rebuilt from the live reports (those not refuted or unruled): if the kept report is refused, its
+   title, line, suggestion, lens and detail come from the first live absorbed copy (confirmed first, then
+   needs measurement). Severity is the highest among live reports, and the other live copies are listed as
+   "Also reported as" text. A measurement command comes only from a report whose own verdict is
+   needs_measurement. The round records `raw_count` (findings before merge),
    `distinct_count` (after) and `carl_merges` (kept ids whose group Carl joined). "CRITICAL and security
    findings are never merged" still governs card merging; finding merge allows them only on an exact
    duplicate.
