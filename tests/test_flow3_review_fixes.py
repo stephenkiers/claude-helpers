@@ -7,6 +7,8 @@ settled, a budget stop from the proposer propagates, and a revisit stop holds on
 No real model is called: the fake claude binary answers.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import sys

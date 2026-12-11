@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/driver.py: every row of the transition table, caps, errors, purity."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import os
 import sys
 from pathlib import Path

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tower ticket requires/related (#783): met rule, required_by, old depends_on rows, the orchestrator's
 batched issue-state lookup, the snapshot fields and the add payload. Temp homes only; no network."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

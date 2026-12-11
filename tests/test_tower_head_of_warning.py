@@ -3,6 +3,8 @@
 Tower server _head_of: a recorded worktree whose head cannot be read logs one warning on the
 'tower' logger; no recorded worktree, or a readable one, logs none.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import logging
 import os
 import subprocess

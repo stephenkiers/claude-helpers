@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """`flow3 abandon`: the cleanup hint names only what is still there to remove."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import os

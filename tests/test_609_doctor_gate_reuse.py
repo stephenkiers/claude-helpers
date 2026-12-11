@@ -3,6 +3,8 @@
 
 Also: `deps ensure` refuses an empty --main-worktree (it would otherwise resolve to the PR worktree).
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

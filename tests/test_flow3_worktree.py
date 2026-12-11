@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/steps/worktree.py. No real model is called: the fake claude binary is the only one."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

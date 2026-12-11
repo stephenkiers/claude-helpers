@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for FlowDir.create under concurrency: two starts of one issue must not make two flows."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import fcntl
 import os
 import sys

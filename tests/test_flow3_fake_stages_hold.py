@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The `hold` key of the fake stages: a stage blocks until a file exists (or gives up)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

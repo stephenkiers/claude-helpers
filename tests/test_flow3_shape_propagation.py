@@ -4,6 +4,8 @@ Tests that an interface added to the plan by an answered proposal (an addendum) 
 worker: the check fixer, the fix stage's units, the review stage's reviewers and triage, and the
 implement stage's implementers. No real model is called: the fake claude binary answers.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

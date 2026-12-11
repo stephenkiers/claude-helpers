@@ -35,6 +35,8 @@ store.py
       that is not valid JSON is skipped and its 1-based line number is put in bad_line_numbers.
       A missing file gives ([], []).
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

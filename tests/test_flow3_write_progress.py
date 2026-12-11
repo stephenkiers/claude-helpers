@@ -4,6 +4,8 @@ Tests for heal.write_call when a writing call runs out of turns but made progres
 same model (bounded by config.SHORTFALL_CONTINUATIONS), escalates only when a launch made no progress,
 and stops with a reason that says how far the unit got. Fake claude binary only.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import re

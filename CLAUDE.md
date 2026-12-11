@@ -41,7 +41,7 @@ This repo has no GitHub Actions CI (the only configured workflow is "Copilot Cod
 own PR bot — not a lint/test gate). The `justfile` at the repo root is the actual CI:
 
 - `just check` — the full gate: `lint` + `typecheck` + `test`. Run this before shipping.
-  - When sending check output to a file, use `mktemp` or a name that includes the worktree, never a fixed name like `check.log` in a scratch directory shared by parallel agents. The `Checkout:` line is printed by `tests/run_all.py`, so it appears whenever tests ran, in a full or a targeted run. A log has none only when the run stopped before the tests (a lint or typecheck failure) or when a `just check-minimum` run selected no test suites. If a log has no `Checkout:` line, or it names another worktree, do not trust the log: re-run into a fresh `mktemp` file and read that.
+  - When sending check output to a file, use `mktemp` or a name that includes the worktree, never a fixed name like `check.log` in a scratch directory shared by parallel agents. The `Checkout:` line is printed by `tests/run_all.py`, so it appears whenever tests ran, in a full or a targeted run. A log has none only when the run stopped before the tests (a lint or typecheck failure) or when a `just check-minimum` run selected no test suites. If a log shows tests ran but has no `Checkout:` line, or it names another worktree, do not trust the log: re-run into a fresh `mktemp` file and read that. A lint or typecheck failure, or a "skipping tests" message from check-minimum, is expected to have no `Checkout:` line.
 - `just check-minimum` — the minimum gate for PR-level steps and force-push gates: `lint` + `typecheck` +
   changed-file tests. The selector (`scripts/check-minimum.py`) maps each changed file to the suites it owns
   (`test_<name>*.py`), not every suite that mentions it; its docstring has the rules. The merge gate runs the full check and is the authoritative gate; a minimum pass never satisfies it.
@@ -62,6 +62,14 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   only `test_run_all_worktree_isolation.py`, kept serial by human decision (#759): it starts overlapping check runs
   of its own and asserts on how they overlap, with fixed deadlines. Add a suite only if it cannot run in the pool
   (shared fixed paths, or asserts that cannot tolerate load).
+- Direct runs (`python3 tests/test_x.py`) are safe and isolated: the harness (`tests/_test_harness.py`) re-runs the
+  file as a child under `run_all.suite_env(tmp)`, so `HOME` points at a temp dir and nothing leaks into
+  `~/.claude`. The re-run sets `CLAUDE_TESTS_ISOLATED=1`, which marks the child as already isolated (no second
+  re-run). Every new `tests/test_*.py` must `import _test_harness` at module top, before anything that touches HOME,
+  the environment or the filesystem. `tests/test_suites_import_harness.py` enforces that only imports, a docstring, sys.path setup and path constants precede it; it does not check what those imports do, so keep project imports with import-time side effects below the harness import. Any child env a test builds
+  must keep `HOME` (do not drop it), or the isolation breaks. `tests/test_child_env_keeps_home.py` checks only
+  dict-literal and keyword-only `dict(...)` `env=` arguments, including names bound to them in enclosing scopes;
+  envs built by helpers, comprehensions, `pop` or positional passing are not checked and remain the author's responsibility.
 - `scripts/check-pseudonyms.py` (run by `just lint`) — fails with `file:line` only if a tracked file contains a term from the local, uncommitted `~/.claude/pseudonyms.txt` (override: `CLAUDE_PSEUDONYMS_FILE`); skips silently when the file is absent, so forks are unaffected.
 - `just fix` — `ruff check . --fix` for what's auto-fixable.
 

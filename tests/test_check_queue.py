@@ -11,7 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
+
 TMP = Path(temp_dir(prefix="check-queue-test-")).resolve()
 QUEUE = TMP / "queue"
 os.environ["CLAUDE_CHECK_QUEUE_DIR"] = str(QUEUE)
@@ -20,8 +22,6 @@ os.environ.pop("CLAUDE_CHECK_QUEUE_HELD", None)
 os.environ.pop("CLAUDE_CHECK_MAX_CONCURRENT", None)
 # Keep the per-repo limit files out of the developer's real config home.
 os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "config")
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.workflow import check_queue as cq  # noqa: E402
 

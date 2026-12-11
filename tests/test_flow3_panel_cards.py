@@ -2,6 +2,8 @@
 """Tests for the rebuttal-round card helpers: split_question, favoured_option, panel_views (plan.py),
 and card_missing / render_md on panel cards (questions.py). No model is called."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import copy
 import os
 import sys

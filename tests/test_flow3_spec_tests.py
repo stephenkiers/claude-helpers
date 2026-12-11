@@ -3,6 +3,8 @@
 Tests for scripts/flow3/steps/spec_tests.py: the spec-blind test author (PLAN.md section 7.3).
 No real model is called: FLOW3_CLAUDE_BIN is tests/flow3_fake_claude.py, scripted per scenario.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import copy
 import dataclasses
 import json

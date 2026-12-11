@@ -5,6 +5,8 @@ Covers the acceptance lines (no token 401, Host evil.example 403, foreign Origin
 including encoded variants, unknown-repo command 400 writing nothing) and the snapshot, view, command,
 receipt, precedents, timeline, disk and static-file behaviours, without binding a port.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import io
 import json
 import os

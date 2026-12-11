@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 TMP = Path(temp_dir("tower-timings-hardening-")).resolve()
@@ -23,8 +24,6 @@ os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["HOME"] = str(TMP / "userhome")
 for sub in ("userhome", "flow3", "tower"):
     (TMP / sub).mkdir()
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState  # noqa: E402

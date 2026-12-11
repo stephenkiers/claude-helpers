@@ -38,6 +38,8 @@ Assumed interface for scripts/tower/tickets.py (the implementer must conform; th
       `added` (earliest first), then by position in `tickets`; its length is at most
       max(0, max_running - number of flow rows with status "running"). Inputs are not mutated.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

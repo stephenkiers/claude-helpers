@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
@@ -20,8 +21,6 @@ for who in ("AUTHOR", "COMMITTER"):
     os.environ["GIT_%s_NAME" % who] = "t"
     os.environ["GIT_%s_EMAIL" % who] = "t@example.invalid"
 (TMP / "userhome").mkdir()
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import principles, profile  # noqa: E402
 

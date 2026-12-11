@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """A flow.yaml inside the repo may not widen trust (#709)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import dataclasses
 import io

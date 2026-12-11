@@ -4,6 +4,8 @@ The flow3 merge stage's full check takes its check-queue turn with the gate prio
 flow3 check (fast mode) takes a normal one. The real heal.check, checks.run and check_queue.slot run;
 each is wrapped only to record how it was called.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import inspect
 import os
 import subprocess

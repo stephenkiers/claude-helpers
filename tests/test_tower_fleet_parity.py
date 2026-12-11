@@ -6,6 +6,8 @@ ticks, answers reused across the tickets of one epic, stated epic rules, and the
 Temporary TOWER_HOME, FLOW3_HOME and HOME; a fake gateway; the fake claude binary as the matcher.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import contextlib
 import io
 import json

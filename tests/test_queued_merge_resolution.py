@@ -7,11 +7,16 @@ Verifies:
 - Absolute --git-common-dir paths
 """
 
+import os
 import re
 import shlex
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _test_harness  # noqa: E402,F401  (isolates direct runs)
 
 CANNED_PORCELAIN = """worktree /main
 detached
@@ -180,7 +185,8 @@ branch refs/heads/bugfix/5678
             ["python3", str(script_path)],
             env={
                 "PR_HEAD": pr_head,
-                "WORKTREE_LIST": porcelain_output
+                "WORKTREE_LIST": porcelain_output,
+                "HOME": os.environ["HOME"],
             },
             capture_output=True,
             text=True,

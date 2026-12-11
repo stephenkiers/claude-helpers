@@ -3,6 +3,8 @@
 Tower server snapshot: a merge gate past the enriched top 3 still carries "head" (its state.json
 data.ship.head), and _head_of is not called to get it. Drives TowerApp.handle directly (no socket).
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

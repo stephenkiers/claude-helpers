@@ -6,6 +6,8 @@ Tests for scripts/flow3/steps/review.py (PLAN.md 7.5). No real model is called: 
 Labels the stage uses: sweep-<i>, <reviewer name>, verify-<i>, triage-<round>.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

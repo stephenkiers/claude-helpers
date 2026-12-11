@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The shared watch file: every flow event touches watch.json, and a broken file never stops a flow."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import fcntl
 import io

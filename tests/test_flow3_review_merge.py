@@ -8,6 +8,8 @@ line, collapsed prior decisions and the shared-risk section. No real model is ca
 Test names carry the plan's test number as "T<n>".
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

@@ -4,6 +4,8 @@ Tower: a merge decision carries the head it was made on, and the orchestrator re
 
 Fake flow3 state, real throwaway git worktrees, and a fake gateway that only records merge calls.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import shutil
 import subprocess

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tower supervisor: start and stop one repo's orchestrator from the API, and what counts as a repo."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

@@ -61,6 +61,8 @@ Static files
   No path is ever joined from the URL. When dist_dir does not exist, GET / returns a one-line page
   (status 200 or 503) that says to run `npm run build` in tower-web.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import http.client
 import json
 import os

@@ -6,6 +6,8 @@ Prefixes: A1-A4 are the issue's Acceptance lines in order; C is the interface co
 """
 from __future__ import annotations
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import builtins
 import contextlib
 import datetime

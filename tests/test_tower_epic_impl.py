@@ -2,6 +2,8 @@
 """Tower epic tickets (#637): task lists, marking a held ticket, provider calls, close_epic edges. No gh, no network."""
 from __future__ import annotations
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import io
 import json
 import os

@@ -4,6 +4,8 @@ The worktree is never dirty between steps: a dirty tree stops and asks "should t
 and nothing dirty before a model call is ever reverted. The implement stage here is the real one,
 driven by the fake claude binary.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import json

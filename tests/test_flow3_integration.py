@@ -3,6 +3,8 @@
 Flow v3 end to end: the real CLI, the real stage modules, the real merge gate and the local provider, with
 only the model replaced by tests/flow3_fake_claude.py. No FLOW3_STAGES override is used anywhere.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import atexit
 import contextlib
 import io

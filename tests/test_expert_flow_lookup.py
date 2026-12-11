@@ -47,7 +47,7 @@ def make_flow(root, dirname, state):
 
 def run_lookup(snippet, flows_root):
     """Run the snippet under bash against flows_root. Returns (returncode, stdout, stderr)."""
-    env = {"PATH": os.environ.get("PATH", ""), "FLOWS_ROOT": str(flows_root)}
+    env = {"PATH": os.environ.get("PATH", ""), "FLOWS_ROOT": str(flows_root), "HOME": os.environ["HOME"]}
     result = subprocess.run(
         ["bash", "-c", snippet],
         capture_output=True,

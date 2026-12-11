@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Resuming after a crash inside review._apply_answers must not add a finding, or file its issue, twice."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import os
 import sys
 from pathlib import Path

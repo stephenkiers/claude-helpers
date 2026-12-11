@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """repo_identity strips URL userinfo up to the last '@' in the authority, so a password with '@' leaves no part behind (#605, r3-8)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import subprocess
 import sys

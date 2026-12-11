@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/record.py plus the "no stop without a reason" rule."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import os
 import sys
 from pathlib import Path

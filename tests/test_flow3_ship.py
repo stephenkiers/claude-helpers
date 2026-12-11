@@ -3,6 +3,8 @@
 Tests for scripts/flow3/steps/ship.py (PLAN.md section 7.7). The local provider and a scripted fake
 `claude` are used; nothing touches a network.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

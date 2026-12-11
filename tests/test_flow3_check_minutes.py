@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 TMP = Path(temp_dir(prefix="flow3-minutes-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
@@ -18,7 +19,6 @@ for _key in [k for k in os.environ if k.startswith("CLAUDE_CHECK_")]:
     del os.environ[_key]
 os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
 
-from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import checks  # noqa: E402
 from scripts.workflow import check_queue  # noqa: E402
 

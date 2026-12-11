@@ -31,6 +31,8 @@ Payload requirements (extra keys are allowed; a missing required key raises Valu
   retire_precedent decision_key, retired
 Priorities (in add and set_priority) are exactly urgent|high|normal|low; anything else is a ValueError.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

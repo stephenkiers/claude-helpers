@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """`flow3 merged-elsewhere` review fixes: hints, --pr validation, the flow moving mid-close, the fresh re-check."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import os

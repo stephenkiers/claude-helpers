@@ -3,6 +3,8 @@
 Tower: a merge_gates item from reader.snapshot() carries "head", the sha in state.json data.ship.head
 when it matches ^[0-9a-f]{7,64}$, else None (fake flow state only).
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import sys
 from pathlib import Path

@@ -3,6 +3,8 @@
 Tests for scripts/flow3/steps/fix.py: grouping, the verify and second-round loop, send-back notes,
 re-entry, healing a red check, and the protected-path rule (PLAN.md section 7.6). Fake claude binary only.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

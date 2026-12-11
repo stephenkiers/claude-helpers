@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Trust-boundary follow-ups to #709: the principles path is normalised for protection, the in-repo
 budget cannot be NaN or infinite, and the doctor's summary and warnings are checked through the CLI."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import os

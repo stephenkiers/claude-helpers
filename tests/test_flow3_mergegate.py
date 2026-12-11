@@ -3,6 +3,8 @@
 Tests for scripts/flow3/mergegate.py (PLAN.md section 7.8): the screen and the merge stage, on the
 local provider with a temp bare origin. No network.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import json
 import os

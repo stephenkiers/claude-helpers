@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Review r2 fixes: a non-UTF-8 or non-object watch.json is moved aside and recovered (r2-1, r2-8), and a
 skipped tests-command check says it was not run and what to do next (r2-5)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import os

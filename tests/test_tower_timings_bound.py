@@ -5,6 +5,8 @@ append_jsonl_bounded(path, row, keep, high_water) appends one line under flock; 
 holds more than high_water lines it is rewritten in place with only the newest `keep` lines, in
 order. ValueError if keep < 1 or high_water < keep.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import multiprocessing
 import os

@@ -378,8 +378,9 @@ def test_agents_field_format():
 def test_session_id_env_fallback():
     """Session ID defaults to CLAUDE_CODE_SESSION_ID env var."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        # Without env var, should use 'unknown' or handle gracefully
-        env_without_sid = {}
+        # Without env var, should use 'unknown' or handle gracefully. HOME stays set (the suite's
+        # temp HOME, so a child never falls back to the real home); only the session id is left out.
+        env_without_sid = {"HOME": os.environ.get("HOME", tmpdir)}
         code, stdout, stderr = run_usage_check(
             ["--seam", "round1-join"],
             state_dir=tmpdir,

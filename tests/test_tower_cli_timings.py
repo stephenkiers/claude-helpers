@@ -6,6 +6,8 @@ Empty TOWER_HOME: prints 'no timings recorded yet', exit 0.
 With records (<TOWER_HOME>/<repo>/timings.jsonl): first line 'recent = last 100 records per repo and kind',
 then one row per (repo, kind) with columns repo, kind, n, median_ms, max_ms.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import io
 import json
 import os

@@ -92,6 +92,8 @@ Assumed interface (the scope leaves these open; the implementation must conform 
 
   liveness(repo) -> {"alive", "last_tick", "last_error"}
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

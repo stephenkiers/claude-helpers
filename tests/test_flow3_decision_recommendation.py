@@ -23,6 +23,8 @@ tests/test_flow3_questions.py, tests/test_flow3_record.py, tests/test_flow3_epic
 tests/test_flow3_cli.py, tests/test_tower_precedents.py.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

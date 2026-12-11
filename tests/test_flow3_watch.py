@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The watcher: a detached driver that has not yet taken the run lock, pruning, corrupt and dropped touches."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import json

@@ -6,6 +6,8 @@ questions), tolerance (partial last events line, missing files), path refusal fo
 (traversal, absolute, symlink escape, non-log names), the unreadable and missing flow errors, auth, and
 that reading creates nothing under FLOW3_HOME.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

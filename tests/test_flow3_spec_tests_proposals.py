@@ -4,6 +4,8 @@ Tests for a proposal card at the spec_tests stage, end to end: the test author a
 find, the driver drafts a proposal, the human accepts it or leaves the behaviour untested, and the author
 resumes. No real model is called: FLOW3_CLAUDE_BIN is tests/flow3_fake_claude.py, scripted per scenario.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import re

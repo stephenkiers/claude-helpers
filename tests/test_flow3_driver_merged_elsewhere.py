@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/driver.py: the merged_elsewhere event closes a flow merged outside flow3."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import os
 import sys
 from pathlib import Path

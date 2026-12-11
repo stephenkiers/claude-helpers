@@ -53,6 +53,8 @@ Assumed interface (the scope leaves these open; the implementation must conform 
   token
       Prints the token (creating <TOWER_HOME>/token with mode 0600 on first use) as the only stdout line. Exit 0.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import errno
 import io
 import os

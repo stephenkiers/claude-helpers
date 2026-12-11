@@ -45,6 +45,9 @@ def sh(script, shell="bash"):
     return done.stdout + done.stderr
 
 
+ZSH = next((p for p in ("/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh") if Path(p).exists()), None)
+
+
 step25 = next(b for b in BLOCKS if "flow3_later()" in b)
 head = step25.split('source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh"')[0]
 head = "\n".join(ln for ln in head.splitlines() if "run-metrics.py" not in ln)
@@ -64,6 +67,16 @@ h.test_result("step 2.5b without a merge never runs merged-elsewhere and says ho
               "ARGS" not in out and "could not check the flow3 record" in out and "add: --pr" in out, out)
 out = sh(fill(step25b, issue=""))
 h.test_result("step 2.5b with no issue number does nothing", out == "", out)
+# The same call under zsh; the argument boundaries are checked with repr(sys.argv) further down.
+if ZSH:
+    out = sh(fill(step25b), shell=ZSH)
+    h.test_result("step 2.5b merged passes the PR flag under zsh",
+                  "ARGS merged-elsewhere 12 --repo-root /tmp/main --branch my-branch --pr 7 --quiet" in out, out)
+    out = sh(fill(step25b, state="unknown", pr=""), shell=ZSH)
+    h.test_result("step 2.5b without a PR number passes no PR flag under zsh",
+                  "ARGS" not in out and "could not check the flow3 record" in out, out)
+else:
+    print("skip: zsh not installed; step 2.5b zsh checks not run")
 
 ZSH = shutil.which("zsh")
 if ZSH:

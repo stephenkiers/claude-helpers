@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/engine.py with fake stage functions (no model calls)."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import os
 import subprocess
 import sys

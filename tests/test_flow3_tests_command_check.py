@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """`tests-command` checks the one command it saved (never the full check) and keeps the entry either way."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import fcntl  # noqa: F401
 import io

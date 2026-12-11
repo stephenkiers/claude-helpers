@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
@@ -21,8 +22,6 @@ os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 for _who in ("AUTHOR", "COMMITTER"):
     os.environ["GIT_%s_NAME" % _who] = "Test"
     os.environ["GIT_%s_EMAIL" % _who] = "test@example.com"
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import principles, profile  # noqa: E402
 

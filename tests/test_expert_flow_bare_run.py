@@ -319,7 +319,7 @@ if __name__ == "__main__":
                 r = subprocess.run(
                     ["bash", "-c", parse_src + '\nprintf "BAD=%s\\nNO_ARG=%s\\n" "$BAD" "$NO_ARG"\n',
                      "expert-flow", *args],
-                    capture_output=True, text=True, env={"PATH": os.environ.get("PATH", "")}, cwd=d)
+                    capture_output=True, text=True, env={"PATH": os.environ.get("PATH", ""), "HOME": d}, cwd=d)
             p = parse_output(r.stdout)
             t(f"parser: argv {args!r} is refused (non-empty BAD), not silently routed",
               r.returncode == 0 and p.get("BAD", "") != "" and p.get("NO_ARG") == "no",

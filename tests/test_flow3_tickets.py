@@ -5,6 +5,8 @@ Covers registry creation, flow3/Tower/backfill sourcing, priority handling, lock
 and legacy migration. All tests set FLOW3_HOME and TOWER_HOME to temp directories and restore env.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import fcntl
 import io
 import json

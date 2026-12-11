@@ -7,6 +7,8 @@ UI reads (`epic_group`, answered `options`).
 Temporary TOWER_HOME, FLOW3_HOME and HOME; a fake gateway; no network and no model call.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import contextlib
 import io
 import json

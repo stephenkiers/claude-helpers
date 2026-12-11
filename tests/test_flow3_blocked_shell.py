@@ -4,6 +4,8 @@ Tests for a worker that is blocked because it has no shell (scripts/flow3/heal.p
 A `needs: shell` stop is the plan's fault, not the environment's: it is classed `implement` and its
 text says to re-plan. Also checks the plan_synthesis prompt tells the planner not to put run steps in units.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import re
 import sys

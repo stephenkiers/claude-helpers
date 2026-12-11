@@ -7,7 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
+
 TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 # Drop any ambient check-queue setting (a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn a
@@ -16,8 +18,6 @@ for _key in [k for k in os.environ if k.startswith("CLAUDE_CHECK_")]:
     del os.environ[_key]
 # An unset limit now means 1 (#605); this suite wants no queueing, so say so.
 os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
-
-from _test_harness import Harness  # noqa: E402
 
 
 def sh(args, cwd):
@@ -77,7 +77,7 @@ nogit.mkdir()
 res = checks.run("true", nogit, "install", 30, TMP / "logs" / "plain.log")
 h.test_result("tree is empty outside a git repo", res.ok and res.tree == "")
 
-res = checks.run("echo $FLOW3_X", clone, "fast", 30, TMP / "logs" / "env.log", env={"FLOW3_X": "seen"})
+res = checks.run("echo $FLOW3_X", clone, "fast", 30, TMP / "logs" / "env.log", env={"FLOW3_X": "seen"})  # keeps-home: checks.run merges this over os.environ
 h.test_result("env is passed through", "seen" in res.trimmed)
 
 marker = TMP / "child.pid"

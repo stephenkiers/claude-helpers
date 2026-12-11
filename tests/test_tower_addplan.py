@@ -2,6 +2,8 @@
 """Tower's add plan: open requirements, GitHub links, effective priority (issue #784). No gh, no network."""
 from __future__ import annotations
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import builtins
 import io
 import json

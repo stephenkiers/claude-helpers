@@ -4,6 +4,8 @@ The Flow v3 epic layer (docs/tower/USING.md "Epics"): the rulings ledger, the ma
 group one epic ticket defines. Stages are fakes defined here; the matcher's model call is the fake claude
 binary. Nothing is launched for real: every detached launch is recorded instead.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import json

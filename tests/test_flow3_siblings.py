@@ -5,6 +5,8 @@ Spec-blind tests for the sibling set (#679): Provider.list_open (P1, P2), siblin
 Test names carry the plan's test number.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import stat

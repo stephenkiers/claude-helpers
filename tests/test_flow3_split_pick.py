@@ -2,6 +2,8 @@
 """Tests for a unanimous panel that picks a non-recommended option: the pick is logged, never shown or applied.
 No real model is called."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

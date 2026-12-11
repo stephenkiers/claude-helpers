@@ -1,6 +1,17 @@
-"""Shared harness for this repo's invariant test scripts (no pytest dependency)."""
+"""Shared harness for this repo's invariant test scripts (no pytest dependency).
 
+Ordering rule: a suite must import _test_harness before any side effect. Code above the import
+runs in the un-isolated parent (real HOME, ambient env) and runs again in the child, so temp dirs
+made there leak. Put the import first and any env setup after it.
+"""
+
+from __future__ import annotations
+
+import contextlib
 import os
+import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -8,6 +19,93 @@ from pathlib import Path
 from typing import NoReturn, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def needs_isolation() -> bool:
+    """True when a tests/test_*.py file is started directly and is not already isolated."""
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not main_file:
+        return False
+    path = Path(main_file).resolve()
+    is_suite = path.parent.name == "tests" and re.fullmatch(r"test_.*\.py", path.name) is not None
+    return is_suite and os.environ.get("CLAUDE_TESTS_ISOLATED") != "1"
+
+
+_FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+
+def run_isolated(argv: list[str]) -> int:
+    """Re-run the test file in argv[0] as a child under run_all.suite_env(tmp); return its exit code.
+
+    Signal behaviour: handlers are installed before the child starts, so no signal can kill the
+    parent with its default action and orphan the child. Signals that arrive before Popen returns
+    are kept and delivered once the child exists. A SIGINT while stdin is a TTY is not forwarded,
+    because the terminal already sent it to the child's process group; forwarding it again would
+    give the child two interrupts. Other forwarded signals (SIGINT without a TTY, SIGTERM, SIGHUP,
+    SIGQUIT) go to the child once. If the child dies by a signal, the parent restores handlers,
+    removes the temp dir, then dies by that same signal, so callers see it was signalled.
+    If the parent is interrupted while the child is alive, the child is killed and reaped
+    before the temp HOME is removed.
+    Signals the parent inherited as ignored (nohup, background jobs) stay ignored: no handler is
+    installed for them, so the exec'd child inherits the ignore and the parent never forwards it.
+    """
+    from _tempdirs import temp_dir  # tests/ is on sys.path when a suite is run directly
+    from run_all import suite_env
+
+    main_file = str(Path(argv[0]).resolve())
+    tmp = Path(temp_dir(prefix="claude-test-iso-"))
+    child = None
+    pending: list = []
+
+    def handler(signum, _frame):
+        if child is None:
+            pending.append(signum)
+            return
+        stdin = sys.stdin
+        if signum == signal.SIGINT and stdin is not None and stdin.isatty():
+            return
+        try:
+            child.send_signal(signum)
+        except OSError:
+            pass
+
+    previous: dict = {}
+    try:
+        try:
+            for sig in _FORWARDED_SIGNALS:
+                if signal.getsignal(sig) is signal.SIG_IGN:
+                    continue
+                previous[sig] = signal.signal(sig, handler)
+            env = suite_env(tmp)
+            child = subprocess.Popen([sys.executable, main_file, *argv[1:]], env=env)
+            for signum in pending:
+                try:
+                    child.send_signal(signum)
+                except OSError:
+                    pass
+            pending.clear()
+            code = child.wait()
+        finally:
+            if child is not None and child.poll() is None:
+                child.kill()
+                child.wait()
+            for sig, old in previous.items():
+                signal.signal(sig, old)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if code < 0:
+        # Die by the child's signal so callers and shells see it was signalled.
+        # SIGKILL and SIGSTOP cannot have their disposition changed; skip those and still re-raise.
+        with contextlib.suppress(OSError, ValueError):
+            signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+        return 128 - code
+    return code
+
+
+if needs_isolation():
+    sys.exit(run_isolated(sys.argv))
 
 SCRIPT = REPO_ROOT / "scripts" / "run-metrics.py"
 

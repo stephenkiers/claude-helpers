@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests for GithubProvider in scripts/flow3/provider.py, against a fake `gh` executable. No network."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import stat

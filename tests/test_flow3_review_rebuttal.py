@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
@@ -27,8 +28,6 @@ SCRIPT = TMP / "fake-script.json"
 LOG = TMP / "fake-log.jsonl"
 os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import consensus, context, heal, questions, repoconfig, retry, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402

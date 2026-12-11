@@ -4,6 +4,8 @@
 Log line: {"v": 1, "time": ISO, "kind": "tick"|"snapshot", "repo", "ms", "flows", "read_ms" (tick)}
 in $TOWER_HOME/<repo>/timings.jsonl. TOWER_HOME is always a temporary directory.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import logging
 import os

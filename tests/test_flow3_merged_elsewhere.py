@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """`flow3 merged-elsewhere`: close a flow whose PR was merged outside flow3 (fake provider, no network)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import os

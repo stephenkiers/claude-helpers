@@ -5,6 +5,8 @@ No network: `gh` is a fake script on PATH that adds a github.com remote the way 
 --source --remote` does, and SSH pushes go through a fake ssh that serves a local bare repo.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import argparse
 import builtins
 import contextlib

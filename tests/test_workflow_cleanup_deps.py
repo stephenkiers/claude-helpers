@@ -55,7 +55,7 @@ def run(check_commands, deps_side_effect):
             stack.enter_context(mock.patch("workflow.git.pull_ff_only", return_value=(True, None)))
             stack.enter_context(mock.patch(
                 "workflow.validation.build_validation_env",
-                return_value=EnvDerivation(env={}, dropped_names=[], inconclusive_reason=None, notes=[]),
+                return_value=EnvDerivation(env={}, dropped_names=[], inconclusive_reason=None, notes=[]),  # keeps-home (mocked record, starts no child)
             ))
             stack.enter_context(mock.patch("workflow.deps.ensure_deps", side_effect=fake_deps))
             stack.enter_context(mock.patch("workflow.validation.run_validation", side_effect=fake_validation))

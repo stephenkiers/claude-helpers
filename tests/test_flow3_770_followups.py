@@ -3,6 +3,8 @@
 Follow-ups from #716 (#770): the one-attempt spec-file release, the resume notes, the card release and
 the stop screen. Fake claude binary and fake stages only.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import dataclasses
 import io

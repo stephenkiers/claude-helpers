@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tower #664: append_jsonl_bounded still trims to the newest `keep` lines when the per-path
 line-count cache is cleared between calls (a fresh process has no cache)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

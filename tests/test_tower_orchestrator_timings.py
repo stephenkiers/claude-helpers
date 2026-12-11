@@ -4,6 +4,8 @@ Tower timings in the orchestrator loop: run_forever records one tick record per 
 failing ticks) and writes the timing fields into orchestrator.json; a direct tick() records nothing;
 an unwritable timing log never stops the loop. Fake gateway, temporary TOWER_HOME and FLOW3_HOME.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

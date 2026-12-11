@@ -3,6 +3,8 @@
 Tests for the spec-test release in scripts/flow3/steps/fix.py: a crashing fixer still clears the release,
 a fixer that parks for the human keeps it. Fake claude binary only.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

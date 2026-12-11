@@ -3,6 +3,8 @@
 Tests for the pre-check freshen step (scripts/workflow/freshen.py and `checks freshen`), #610.
 Real git repos with a temp bare origin. Run with: python3 tests/test_workflow_freshen.py
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import re

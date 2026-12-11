@@ -21,6 +21,12 @@ commit) is always this repo. What is measured is the command installed into
 other side's checkout, and checks that `commands/implement-with-haiku.md`
 resolves into this side's checkout.
 
+Restore: before the first install the supervisor records every link under
+`~/.claude/{LINK_DIRS}` (to `<out>/claude-home-links.json`). When the batch ends
+for any reason (done, stop, refusal, or a signal) `~/.claude` is put back to that
+set, and the exit log says which checkout `~/.claude` now points at. The snapshot
+file is removed once the restore completes; if it survives, a rerun restores from it.
+
 Measurement hygiene:
 - `environment.json` records the claude, python, git and just versions and the
   fixture at the start. A claude version change mid-batch stops the batch.
@@ -171,6 +177,54 @@ def links_into(claude_home: Path, target: Path) -> List[Path]:
             if dest.startswith(prefix) or dest.startswith(raw_prefix):
                 found.append(path)
     return found
+
+
+def link_snapshot(claude_home: Path) -> Dict[str, str]:
+    """Return {link path: link text} for every symlink under claude_home/LINK_DIRS.
+
+    Directory links (commands -> checkout/commands) are recorded as links, not followed.
+    Real files are not recorded: install moves them to .bak and links over them.
+    """
+    found: Dict[str, str] = {}
+    for name in LINK_DIRS:
+        base = claude_home / name
+        if base.is_symlink():
+            found[str(base)] = os.readlink(base)
+        elif base.is_dir():
+            for root, dirs, files in os.walk(base):
+                for entry in dirs + files:
+                    path = os.path.join(root, entry)
+                    if os.path.islink(path):
+                        found[path] = os.readlink(path)
+    return found
+
+
+def restore_links(claude_home: Path, snapshot: Dict[str, str]) -> List[str]:
+    """Make the LINK_DIRS links under claude_home match snapshot; return problems.
+
+    Links not in the snapshot, or now pointing somewhere else, are removed. Missing
+    snapshot links are recreated. Anything else in the way (a real directory that
+    install put where a directory link was) is renamed aside, never deleted.
+    """
+    problems: List[str] = []
+    for path, target in link_snapshot(claude_home).items():
+        if snapshot.get(path) != target:
+            try:
+                os.unlink(path)
+            except OSError as e:
+                problems.append(f"{path}: {e}")
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    for path, target in snapshot.items():
+        if os.path.islink(path) and os.readlink(path) == target:
+            continue
+        try:
+            if os.path.lexists(path):
+                os.rename(path, f"{path}.supervisor-{stamp}")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.symlink(target, path)
+        except OSError as e:
+            problems.append(f"{path}: {e}")
+    return problems
 
 
 def resolves_into(link: Path, checkout: Path) -> bool:
@@ -352,6 +406,8 @@ class Supervisor:
         self.sleep_fn = sleep_fn
         self.harness_sha = ""
         self.claude_version: Optional[str] = None
+        self.snapshot: Optional[Dict[str, str]] = None
+        self.touched_claude_home = False
         self.status: Dict[str, Any] = {
             "state": "starting",
             "schedule": [f"{b}-{s}" for b, s in schedule],
@@ -449,10 +505,51 @@ class Supervisor:
             self.sleep_fn(QUIET_POLL_SECS)
             waited += QUIET_POLL_SECS
 
+    def claude_home_snapshot(self) -> Dict[str, str]:
+        """Return the pre-batch link snapshot, from <out>/claude-home-links.json if a run left one."""
+        path = self.out_dir / "claude-home-links.json"
+        if path.exists():
+            loaded = json.loads(path.read_text())
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{path} is not a mapping")
+            return {str(k): str(v) for k, v in loaded.items()}
+        snap = link_snapshot(self.claude_home)
+        path.write_text(json.dumps(snap, indent=2, sort_keys=True) + "\n")
+        return snap
+
+    def claude_home_points_at(self) -> str:
+        probe = self.claude_home / PROBE_LINK
+        for side in self.sides.values():
+            if resolves_into(probe, side.checkout):
+                return f"{side.checkout} ({side.batch} side)"
+        return str(probe.resolve()) if os.path.lexists(probe) else f"{probe} (missing)"
+
+    def restore_claude_home(self) -> None:
+        """Put ~/.claude back as it was before the first install; logs where it points now."""
+        if not self.touched_claude_home or self.snapshot is None:
+            return
+        problems = restore_links(self.claude_home, self.snapshot)
+        where = self.claude_home_points_at()
+        if problems:
+            for problem in problems:
+                self.log(f"warning: could not restore {problem}")
+            self.log(f"~/.claude is only partly restored; {self.claude_home / PROBE_LINK} resolves to {where}. "
+                     f"Run /setup-local from your normal checkout to fix it.")
+            return
+        (self.out_dir / "claude-home-links.json").unlink(missing_ok=True)
+        self.log(f"~/.claude restored to its links from before the batch; "
+                 f"{self.claude_home / PROBE_LINK} resolves to {where}")
+
     def install_side(self, side: Side) -> Optional[str]:
         """Install side's checkout into claude_home; return a problem or None."""
         if not self.install:
             return None
+        if self.snapshot is None:
+            try:
+                self.snapshot = self.claude_home_snapshot()
+            except (OSError, ValueError) as e:
+                return f"cannot snapshot {self.claude_home} before install: {e}"
+        self.touched_claude_home = True
         cmd = [str(side.checkout / "install.sh"), "--from-worktree"]
         try:
             r = self.runner(cmd, cwd=str(side.checkout), capture_output=True, text=True,
@@ -592,6 +689,12 @@ class Supervisor:
         return None
 
     def run(self) -> int:
+        try:
+            return self.run_batches()
+        finally:
+            self.restore_claude_home()
+
+    def run_batches(self) -> int:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         problem = self.preflight()
         if problem:

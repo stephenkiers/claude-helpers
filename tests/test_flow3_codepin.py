@@ -7,11 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 _TMP = Path(temp_dir(prefix="flow3-codepin-"))
 os.environ["FLOW3_HOME"] = str(_TMP / "home")
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import codepin, prompts  # noqa: E402
 from scripts.flow3.steps import common  # noqa: E402

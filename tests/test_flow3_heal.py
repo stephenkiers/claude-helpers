@@ -29,6 +29,8 @@ test names printed by this file):
       tried is non-empty wherever a heal was attempted
   Also: limit, denied, check-flaky, budget (hard and soft), pure classification
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import dataclasses
 import json
 import os

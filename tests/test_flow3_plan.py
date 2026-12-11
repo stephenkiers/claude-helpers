@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for scripts/flow3/steps/plan.py. No real model is called: the fake claude binary answers."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import copy
 import json
 import os

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """`flow3 init --set` can set questions.consensus, questions.panel_stances and comments.trust_org_members (#707)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import os

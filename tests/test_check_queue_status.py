@@ -10,7 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
+
 TMP = Path(temp_dir(prefix="check-queue-status-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "config")
@@ -18,7 +20,6 @@ os.environ["CLAUDE_CHECK_QUEUE_DIR"] = str(TMP / "queue")
 for _name in ("CLAUDE_CHECK_QUEUE_HELD", "CLAUDE_CHECK_MAX_CONCURRENT", "CLAUDE_CHECK_QUEUE_MAX_WAIT"):
     os.environ.pop(_name, None)
 
-from _test_harness import Harness  # noqa: E402
 from scripts.workflow import check_queue  # noqa: E402
 
 h = Harness("Check queue status")

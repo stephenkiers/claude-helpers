@@ -85,7 +85,7 @@ if __name__ == "__main__":
             result = run_validation(
                 ["echo test"],
                 main_wt,
-                env={"TEST": "value"},
+                env={"TEST": "value"},  # keeps-home: execute is a mock, no child process starts
                 timeout=30,
                 log_dir=None,
                 dropped_names=[],

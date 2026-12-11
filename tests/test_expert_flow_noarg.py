@@ -351,7 +351,7 @@ def main():
                         "issue": {"number": 302, "url": "https://github.com/owner/repo/issues/302"}})
         flows = tmp / "flows"
         flows.mkdir()
-        env = {"PATH": os.environ.get("PATH", ""), "REPO": "owner/repo",
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": tmpdir, "REPO": "owner/repo",
                "FLOWS_ROOT": str(flows), "MAIN_WORKTREE": str(repo)}
         rc, out, err = run_block(block, env, wt)
         p = parse_output(out)
@@ -392,7 +392,7 @@ def main():
     def run_parse(args):
         with tempfile.TemporaryDirectory() as tmpdir:
             r = subprocess.run(["bash", "-c", parse_script, "expert-flow", *args], capture_output=True,
-                               text=True, env={"PATH": os.environ.get("PATH", "")}, cwd=tmpdir)
+                               text=True, env={"PATH": os.environ.get("PATH", ""), "HOME": tmpdir}, cwd=tmpdir)
             return r.returncode, parse_output(r.stdout)
 
     rc, p = run_parse([])

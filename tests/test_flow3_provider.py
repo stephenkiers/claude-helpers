@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

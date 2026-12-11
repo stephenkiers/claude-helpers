@@ -30,6 +30,8 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       string recorded in that flow's state.json, or None when it is empty, absent, or the state cannot
       be read. It does not require the path to exist on disk.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

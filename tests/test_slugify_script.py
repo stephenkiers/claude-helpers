@@ -215,7 +215,7 @@ def main():
     )
 
     # Test 8: Invalid UTF-8 with UTF-8 locale set (should still work due to script's LC_ALL=C)
-    returncode, stdout, stderr = run_slugify(invalid_utf8, env={"LC_ALL": "en_US.UTF-8"})
+    returncode, stdout, stderr = run_slugify(invalid_utf8, env={"LC_ALL": "en_US.UTF-8"})  # keeps-home: run_slugify merges this over os.environ
     slug = stdout.decode().strip()
     h.test_result(
         "invalid UTF-8 even with LC_ALL=en_US.UTF-8 gives fix-it (script sets LC_ALL=C)",

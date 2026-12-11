@@ -4,6 +4,8 @@
 Run with: python3 tests/test_run_all_checkout_line.py
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import importlib.util
 import os
 import shutil

@@ -10,6 +10,8 @@ Contract under test:
   It needs the token like every /api route, never returns a pid or start time, and an empty or missing
   queue directory is an empty list, not an error. Results are cached for a couple of seconds.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

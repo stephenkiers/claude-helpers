@@ -3,6 +3,8 @@
 Tests for scripts/flow3/steps/implement.py: units in order, the judge on a red spec test, and the
 existing-test edit rule (PLAN.md sections 7.4 and 12). Fake claude binary only.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import dataclasses
 import json
 import os

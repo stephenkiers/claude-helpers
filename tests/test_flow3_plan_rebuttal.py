@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for the plan stage's rebuttal round. No real model is called: the fake claude binary answers."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

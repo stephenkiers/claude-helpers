@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """`wait`: block on a flow until it needs the human, using the run lock and the watch file (fake stages)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import fcntl
 import io

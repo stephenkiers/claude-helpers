@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """#787: flow3's fleet layer is gone, and /expert-fleet and scripts/fleet.py are deprecated for Tower."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import re
 import subprocess

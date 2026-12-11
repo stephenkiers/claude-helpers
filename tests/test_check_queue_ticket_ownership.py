@@ -4,6 +4,8 @@
 Ticket file names are reused once a queue drains, so a slot must only change or remove the ticket it
 wrote itself, never another process's ticket that now has the same name.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

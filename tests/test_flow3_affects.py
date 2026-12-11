@@ -5,6 +5,8 @@ cards and rendering (C), resolve journaling (R) and the plan_synthesis prompt (B
 the fake claude binary answers. Test names carry the plan's test number.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

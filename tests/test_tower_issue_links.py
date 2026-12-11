@@ -12,6 +12,8 @@ Assumed interface (the implementer must conform):
     It is memoised by (home, repo), keyed on the matched file's name, mtime and size.
     Never forks git.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import pathlib
 import sys

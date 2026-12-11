@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """A check run in one worktree reports only that worktree's suites, and says which checkout it ran in."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import os
 import re
 import shlex

@@ -3,6 +3,8 @@
 Review-fix tests for scripts/workflow/freshen.py (#610). Real temp git repos with a temp bare origin.
 Run with: python3 tests/test_workflow_freshen_review.py
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

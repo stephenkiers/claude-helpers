@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for approving the panel's agreed cards as one group (`approve-panel`). No real model is called."""
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

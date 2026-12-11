@@ -4,6 +4,8 @@
 No port is bound, no flow3 command is run, no model is called. The gateway is a fake that records its
 calls (reply edits the fake questions.json the way flow3 would). All state lives in temporary directories.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys

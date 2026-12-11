@@ -6,6 +6,8 @@ Both actions go through Tower's command log; the orchestrator calls scripts/work
 owner of ticket files). A dry-run orchestrator records the command and acts on nothing. No pid leaves the server.
 Everything runs against temporary CLAUDE_CHECK_QUEUE_DIR, TOWER_HOME, FLOW3_HOME and FLOW3_CONFIG_HOME.
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import subprocess

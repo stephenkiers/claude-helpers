@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The Flow v3 inbox: grouping, ordering, full cards, stops, totals (fake stages, no model calls)."""
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
 import io
 import json

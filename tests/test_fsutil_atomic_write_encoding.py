@@ -3,6 +3,7 @@
 Tests for scripts/workflow/fsutil.atomic_write_text: the text is written as utf-8 bytes whatever the locale
 (encoding test), and the file is opened with newline='' so no newline translation happens (newline test).
 """
+import os
 import subprocess
 import sys
 import tempfile
@@ -46,7 +47,7 @@ NEWLINE_CHILD = (
 
 with tempfile.TemporaryDirectory(prefix="fsutil-enc-") as d:
     target = Path(d) / "out.txt"
-    env = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C", "LANG": "C"}
+    env = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C", "LANG": "C", "HOME": os.environ["HOME"]}
     proc = subprocess.run([sys.executable, "-I", "-c", CHILD, str(ROOT), str(target)], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     got = target.read_bytes() if target.exists() else b""

@@ -6,6 +6,8 @@ or duplicate one. Also the addendum key, drop_plan_addendum and the one-line sig
 called: the fake claude binary answers.
 """
 
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import json
 import os
 import subprocess

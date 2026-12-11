@@ -32,6 +32,8 @@ Assumed interface for scripts/tower/needs.py (the implementer must conform; this
   "rest" counts the entries not in "top" as {repo: {kind: count}}; repos and kinds with a zero count are
   absent. Entries are counted per ticket (not per card).
 """
+
+import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import sys
 from datetime import datetime, timedelta, timezone

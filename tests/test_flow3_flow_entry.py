@@ -8,14 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+from _test_harness import Harness  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 TMP = Path(temp_dir(prefix="flow3-entry-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 (TMP / "userhome").mkdir()
-
-from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import inbox, record, state  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
