@@ -369,6 +369,80 @@ def test_t10b_vanished_after_failure():
       describe(result))
 
 
+def test_t10c_later_word_grep_failure():
+    words = ["alphaword", "betaword"]
+    projects = new_dir("t10c")
+    _, path = transcript(projects, "alphaword betaword")
+    grep = shutil.which("grep")
+    env = base_env(projects, path_first=shim(
+        "grep", 'for a in "$@"; do\n'
+                '  if [ "$a" = betaword ]; then echo "grep: broken" >&2; exit 2; fi\n'
+                'done\n'
+                f'exec {shlex.quote(grep)} "$@"\n'))
+    result, _ = run_worker(words, path, env, have_tac="1")
+    t("T10c worker: exit code is 1 when a later word's grep fails", result.returncode == 1,
+      describe(result))
+    t("T10c worker: reports error scanning", "error scanning" in result.stderr, describe(result))
+
+    _, gone = transcript(projects, "alphaword betaword")
+    env = base_env(projects, path_first=shim(
+        "grep", 'for a in "$@"; do\n'
+                f'  if [ "$a" = betaword ]; then rm -f {shlex.quote(str(gone))}; exit 2; fi\n'
+                'done\n'
+                f'exec {shlex.quote(grep)} "$@"\n'))
+    result, _ = run_worker(words, gone, env, have_tac="1")
+    t("T10c vanished: exit code is 0 when the file vanished during a later grep",
+      result.returncode == 0, describe(result))
+    t("T10c vanished: no error scanning message", "error scanning" not in result.stderr,
+      describe(result))
+
+
+def test_t10d_first_stage_reverser_failure():
+    projects = new_dir("t10d")
+    tac = shutil.which("tac")
+
+    def first_tac_fails(marker, extra=""):
+        # The first tac call fails; later calls run the real tac.
+        return shim("tac", f'if [ ! -e {shlex.quote(str(marker))} ]; then\n'
+                           f'  touch {shlex.quote(str(marker))}\n'
+                           f'{extra}'
+                           '  echo "tac: broken" >&2\n'
+                           '  exit 2\n'
+                           'fi\n'
+                           f'exec {shlex.quote(tac)} "$@"\n')
+
+    _, path = transcript(projects, "needle")
+    marker = new_dir("tac-fail") / "used"
+    env = base_env(projects, path_first=first_tac_fails(marker))
+    result, _ = run_worker(["needle"], path, env, have_tac="1")
+    t("T10d worker: exit code is 1 when the first reverser fails", result.returncode == 1,
+      describe(result))
+    t("T10d worker: reports error scanning", "error scanning" in result.stderr, describe(result))
+
+    _, gone = transcript(projects, "needle")
+    marker = new_dir("tac-gone") / "used"
+    env = base_env(projects, path_first=first_tac_fails(
+        marker, extra=f'  rm -f {shlex.quote(str(gone))}\n'))
+    result, _ = run_worker(["needle"], gone, env, have_tac="1")
+    t("T10d vanished: exit code is 0 when the file vanished during the first reverser",
+      result.returncode == 0, describe(result))
+    t("T10d vanished: no error scanning message", "error scanning" not in result.stderr,
+      describe(result))
+
+
+def test_t10e_unreadable_worker():
+    if os.geteuid() == 0:
+        print("SKIP T10e: running as root, chmod 000 does not make files unreadable")
+        return
+    projects = new_dir("t10e")
+    _, path = transcript(projects, "needle")
+    path.chmod(0)
+    result, _ = run_worker(["needle"], path, base_env(projects), have_tac="1")
+    t("T10e worker: exit code is 1 for an unreadable file", result.returncode == 1,
+      describe(result))
+    t("T10e worker: reports cannot read", "cannot read" in result.stderr, describe(result))
+
+
 def test_t11_early_stop():
     projects = new_dir("t11")
     session_id = str(uuid.uuid4())
@@ -405,7 +479,9 @@ for test in (test_t1_long_path, test_t2_xargs_failure, test_t3_worker_failure,
              test_t4_jq_failure, test_t5_nothing_in_window, test_t6_worker_contract,
              test_t7_braces, test_t8_unreadable, test_t9_command_display,
              test_t9d_many_stderr_lines, test_t9e_days_hint, test_t10_tac_failure,
-             test_t10b_vanished_after_failure, test_t11_early_stop):
+             test_t10b_vanished_after_failure, test_t10c_later_word_grep_failure,
+             test_t10d_first_stage_reverser_failure, test_t10e_unreadable_worker,
+             test_t11_early_stop):
     try:
         test()
     except Exception as exc:  # one broken test must not hide the others
