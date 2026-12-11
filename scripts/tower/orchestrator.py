@@ -91,6 +91,13 @@ def _free_name(path: Path) -> Path:
     return path.with_name("%s.%d" % (path.name, n))
 
 
+def lane_of_repo_key(repo_key: Optional[str], key: Any) -> Optional[str]:
+    """The lane whose queue key is ``key`` for the repo key ``repo_key``, or None when ``key`` is not one of them."""
+    if repo_key is None or not isinstance(key, str):
+        return None
+    return next((lane for lane in check_queue.LANES if check_queue.lane_key(repo_key, lane) == key), None)
+
+
 def _gateway_error(res: Any) -> Optional[str]:
     """A one-line error for a gateway result with a non-zero, non-None exit, else None."""
     if not isinstance(res, dict):
@@ -483,11 +490,12 @@ class Orchestrator:
         if self._dry():
             return {"ok": True, "error": None, "gateway": {"dry_run": True}}
         root = Path(self.repo_root)
-        if check_queue.queue_key(root) != p["key"]:
+        lane = lane_of_repo_key(check_queue.queue_key(root), p["key"])
+        if lane is None:
             return {"ok": False, "error": "that check is not in this repo's queue"}
         try:
             res = check_queue.move(p["key"], p["ticket"], p["enqueued"], p["to"],
-                                   fallback_limit=check_queue.resolve_limit(root).value)
+                                   fallback_limit=check_queue.resolve_lane_limit(root, lane).value)
         except ValueError as exc:
             return {"ok": False, "error": _one_line(exc)}
         if not res.ok:

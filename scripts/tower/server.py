@@ -579,8 +579,9 @@ class TowerApp:
                 keys: Dict[str, str] = {}
                 for repo, root in self._repo_roots().items():
                     k = check_queue.queue_key(Path(root))
-                    if k is not None:
-                        keys.setdefault(k, repo)
+                    if k is not None:  # every lane of the repo is its own queue key
+                        for lane in check_queue.LANES:
+                            keys.setdefault(check_queue.lane_key(k, lane), repo)
                 self._keys, self._keys_at = keys, now
             return self._keys.get(key)
 

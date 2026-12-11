@@ -74,7 +74,7 @@ def build(repos: List[str], now: Optional[float] = None,
           repo_for_key: Optional[Callable[[str], Optional[str]]] = None) -> List[Dict[str, Any]]:
     """Every live ticket, per queue running first and then waiting in grant order; never raises.
 
-    Each row also carries what an edit needs: the queue ``key``, the ticket file name (``ticket``), its
+    Each row also carries what an edit needs: the queue ``key`` and its ``lane`` (main or short), the ticket file name (``ticket``), its
     ``enqueued`` time, its effective ``band``, whether it was ``moved``, whether it is ``movable``, the Tower
     repo a command for it goes to (``tower_repo``, from ``repo_for_key``) and the queue's typical run time and
     wait ceiling. Still no pid or start time.
@@ -118,6 +118,7 @@ def build(repos: List[str], now: Optional[float] = None,
                 "flow": _match(_real(cwd), flows),
                 "behind": None,
                 "key": key,
+                "lane": check_queue.lane_of_key(key),
                 "ticket": str(t.get("_file") or ""),
                 "enqueued": enq,
                 "band": check_queue.band_of(t),
