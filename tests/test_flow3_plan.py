@@ -24,6 +24,7 @@ os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 from scripts.flow3 import comments as issue_comments  # noqa: E402
 from scripts.flow3 import voice, context, heal, questions, repoconfig, runner, schemas  # noqa: E402
@@ -52,27 +53,17 @@ def make_ctx(trust="normal", confirm=False, stances=False):
     issue = _COUNTER[0]
     origin = TMP / ("o%d.git" % issue)
     clone = TMP / ("c%d" % issue)
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / ".claude").mkdir()
     text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s%s}\n"
             % (trust, "true" if confirm else "false", ", panel_stances: true" if stances else ""))
-    (clone / ".claude" / "flow.yaml").write_text(text)
+    seeded_repo(TMP, origin, clone, {
+        ".claude/flow.yaml": text, "README.md": "hi\n",
+        "docs/principles.md":
+            "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
+            "Revisit if: The helper does not fit.\n",
+        "docs/adr/0001.md": "NICK-SAYS-ADR keep one helper\n"})
     # trust and confirm_plan only count from the outside file
     repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
     repoconfig.external_config_file(clone).write_text(text)
-    (clone / "README.md").write_text("hi\n")
-    (clone / "docs").mkdir()
-    (clone / "docs" / "principles.md").write_text(
-        "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
-        "Revisit if: The helper does not fit.\n")
-    (clone / "docs" / "adr").mkdir()
-    (clone / "docs" / "adr" / "0001.md").write_text("NICK-SAYS-ADR keep one helper\n")
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     (issues / ("%d.md" % issue)).write_text("# Plan ticket\n\n\nAdd a thing to src/mod.py.\n")
@@ -1041,18 +1032,9 @@ def ns_make():
     n = _NS_N[0]
     origin = TMP / ("ns-o%d.git" % n)
     clone = TMP / ("ns-c%d" % n)
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\n")
-    (clone / "README.md").write_text("A small calculator for the team.\n")
-    (clone / "docs" / "adr").mkdir(parents=True)
-    (clone / "docs" / "adr" / "0001.md").write_text(ADR_TEXT)
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
+    seeded_repo(TMP, origin, clone, {".claude/flow.yaml": "provider: local\ncheck: {full: 'true'}\n",
+                                     "README.md": "A small calculator for the team.\n",
+                                     "docs/adr/0001.md": ADR_TEXT})
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     (issues / ("%d.md" % n)).write_text("# NS ticket\n\nBody.\n")
