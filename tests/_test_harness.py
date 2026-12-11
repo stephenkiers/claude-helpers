@@ -7,6 +7,7 @@ made there leak. Put the import first and any env setup after it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -45,6 +46,8 @@ def run_isolated(argv: list[str]) -> int:
     removes the temp dir, then dies by that same signal, so callers see it was signalled.
     If the parent is interrupted while the child is alive, the child is killed and reaped
     before the temp HOME is removed.
+    Signals the parent inherited as ignored (nohup, background jobs) stay ignored: no handler is
+    installed for them, so the exec'd child inherits the ignore and the parent never forwards it.
     """
     from run_all import suite_env  # tests/ is on sys.path when a suite is run directly
 
@@ -54,11 +57,11 @@ def run_isolated(argv: list[str]) -> int:
     pending: list = []
 
     def handler(signum, _frame):
-        stdin = sys.stdin
-        if signum == signal.SIGINT and stdin is not None and stdin.isatty():
-            return
         if child is None:
             pending.append(signum)
+            return
+        stdin = sys.stdin
+        if signum == signal.SIGINT and stdin is not None and stdin.isatty():
             return
         try:
             child.send_signal(signum)
@@ -69,6 +72,8 @@ def run_isolated(argv: list[str]) -> int:
     try:
         try:
             for sig in _FORWARDED_SIGNALS:
+                if signal.getsignal(sig) is signal.SIG_IGN:
+                    continue
                 previous[sig] = signal.signal(sig, handler)
             env = suite_env(tmp)
             child = subprocess.Popen([sys.executable, main_file, *argv[1:]], env=env)
@@ -90,7 +95,9 @@ def run_isolated(argv: list[str]) -> int:
 
     if code < 0:
         # Die by the child's signal so callers and shells see it was signalled.
-        signal.signal(-code, signal.SIG_DFL)
+        # SIGKILL and SIGSTOP cannot have their disposition changed; skip those and still re-raise.
+        with contextlib.suppress(OSError, ValueError):
+            signal.signal(-code, signal.SIG_DFL)
         os.kill(os.getpid(), -code)
         return 128 - code
     return code
