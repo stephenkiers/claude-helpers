@@ -126,7 +126,8 @@ def merge_hold(state: Dict[str, Any], every: int = DEFAULT_EVERY) -> Optional[st
     red = state.get("red")
     if every <= 0 or not isinstance(red, dict):
         return None
-    suspects = red.get("suspects") if isinstance(red.get("suspects"), list) else []
+    raw_suspects = red.get("suspects")
+    suspects: List[Any] = raw_suspects if isinstance(raw_suspects, list) else []
     raw = red.get("merges")
     try:
         merges = int(raw) if raw is not None else len(suspects)
