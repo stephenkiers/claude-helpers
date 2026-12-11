@@ -54,6 +54,14 @@ from scripts.flow3 import provider, repoconfig  # noqa: E402
 from scripts.flow3.provider import BaseMoved, ProviderError  # noqa: E402
 
 h = Harness("Flow v3 provider")
+
+
+def _raises_nie():
+    try:
+        provider.Provider().list_followups(1)
+    except NotImplementedError as exc:
+        return exc
+    return None
 CFG = repoconfig.parse("provider: local\ncheck: {full: 'true'}\n")
 
 
@@ -328,5 +336,22 @@ h.test_result("non-dict items in comments array are skipped (D17)",
 c22 = prov.get_issue(22).comments
 h.test_result("missing comments.json file returns empty tuple (D16)",
               c22 == (), f"got {c22}")
+
+# list_followups: open issue files whose body carries a follow-up marker, newest first
+from scripts.flow3.followup_match import Marker, render_marker  # noqa: E402
+MARK = render_marker(Marker(key="abc123abc123", flow="f", pr=None, severity="medium", files=("a.py",)))
+issues_dir = origin / "flow3" / "issues"
+(issues_dir / "31.md").write_text("# Marked one\n\nBody\n\n" + MARK + "\n")
+(issues_dir / "32.md").write_text("# Marked but closed\n\n" + MARK + "\n")
+(issues_dir / "32.closed").write_text("")
+(issues_dir / "33.md").write_text("# Marked two\n\n" + MARK + "\n")
+fu = prov.list_followups(10)
+h.test_result("local list_followups lists open marked issues only, newest first",
+              [(c.number, c.title) for c in fu] == [(33, "Marked two"), (31, "Marked one")], repr(fu))
+h.test_result("local list_followups keeps the body with its marker", MARK in fu[-1].body, repr(fu[-1].body))
+h.test_result("local list_followups honours the limit", [c.number for c in prov.list_followups(1)] == [33])
+h.test_result("local list_followups with limit 0 is empty", prov.list_followups(0) == [])
+h.test_result("the base provider raises NotImplementedError",
+              isinstance(_raises_nie(), NotImplementedError))
 
 h.summarize_and_exit()

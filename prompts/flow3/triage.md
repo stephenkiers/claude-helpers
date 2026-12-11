@@ -32,8 +32,10 @@ and you must respect them).
   changes nothing; never a test run or a build), and what result would confirm the finding
   (`confirms_if`).
 - **deferred** is for what you would not fix in this change. You never decide that alone: the driver
-  puts every deferred finding to the human as its own card (fix it here, file it as its own issue, or
-  leave it), so nothing is deferred silently and nothing is promised and then forgotten. Give a
+  routes it by the `scope` and `widens` fields below. A finding outside the ticket (`beyond`) of medium
+  or higher severity is filed as its own follow-up issue without asking; a low one, and any deferred
+  finding without `scope`, is put to the human as its own card (fix it here, file it as its own issue,
+  or leave it). Nothing is deferred silently and nothing is promised and then forgotten. Give a
   `reason` that survives being read aloud, and a `kind`:
   - `non_goal`: it asks for something the plan lists under its non-goals. The human already agreed to
     those, so this one is listed, not asked again. Give its number in `non_goal` (for example `N2`,
@@ -46,6 +48,17 @@ and you must respect them).
   broken or exposed, and who would notice), and `issue_title` and `issue_body` written so the issue
   stands alone. Do not write "should be filed as a follow-up" in a reason: recommend `file_it` and the
   driver files it when the human agrees.
+
+## Scope and widens
+
+Give every doing_it, needs_you and deferred item a `scope` and a `widens`. `scope` is `own_change`
+when the finding is a defect in code this ticket wrote, `required` when the ticket or plan asks for
+it, and `beyond` when neither. `widens` is true when the fix adds behaviour the ticket did not ask
+for. The driver, not you, decides fix versus file from these: a finding is fixed in this change when
+it is `own_change` or `required`, high severity, or a low whose fix stays inside files this change
+already touches and does not widen; anything else is filed as a follow-up issue by default, and a
+deferred `beyond` finding is filed without asking the human unless it is low severity. Put each item
+in the bucket you think right; the driver may move it and records why.
 
 The same bug in a sibling place (the same mistake in a neighbouring file, component or code path) is
 not beyond the ticket: put it in doing_it. Check the principles: they are a lens, not law. Never drop a
