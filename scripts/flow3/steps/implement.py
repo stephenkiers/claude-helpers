@@ -731,7 +731,7 @@ class _Stage:
         uid = str(unit["id"])
         if d["rounds"] >= MAX_JUDGE_ROUNDS:
             last = d["judgements"][-1] if d["judgements"] else {"verdict": "none", "reason": ""}
-            named = heal.failing_text(run)
+            named = heal.failure_text(run)
             d["cap_reached"] = True
             self.save()
             raise FlowStop("check", "after %d judge rounds, each fix the judge called for was applied and re-measured, "
