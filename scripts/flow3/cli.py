@@ -236,6 +236,8 @@ def _parser() -> argparse.ArgumentParser:
     group.add_argument("--stop", dest="stop", nargs="?", const="", default=None, metavar="NOTES")
     p.add_argument("--expect-head", dest="expect_head", metavar="SHA", default=None,
                    help="with --merge: merge only if the branch is still at this commit, else ship it again")
+    p.add_argument("--while-red", dest="while_red", action="store_true",
+                   help="with --merge: merge this one even though the newest default-branch sweep is red")
     p.add_argument("--wait", action="store_true")
     p = sub.add_parser("overrule", help="record that you overrule an earlier answer")
     p.add_argument("issue", type=int)
@@ -1150,6 +1152,20 @@ def _refuse_if_busy(flow: FlowDir) -> None:
         raise FlowBusy("another process is already running %s" % flow.name) from None
 
 
+def _merge_hold(flow: FlowDir) -> Optional[str]:
+    """The red-sweep hold for the flow's repo (mainsweep.merge_hold), or None. Fails open with one stderr line."""
+    if not flow.get("repo_root"):
+        return None
+    try:
+        root = Path(str(flow.get("repo_root")))
+        every = repoconfig.load(root).check_sweep_every
+    except Exception as exc:
+        print("flow3: could not read the repo's flow.yaml, so the merge is not held for a red sweep: %s" % exc,
+              file=sys.stderr)
+        return None
+    return mainsweep.current_hold(root, every, sys.stderr)
+
+
 def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = _find(args, args.issue)
     status = flow.flow_state().status
@@ -1158,9 +1174,18 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     expect = (args.expect_head or "").lower()
     if args.expect_head is not None and not (args.do_merge and re.fullmatch(r"[0-9a-f]{7,64}", expect)):
         raise CliError("--expect-head goes with --merge and needs a hex commit sha")
+    if args.while_red and not args.do_merge:
+        raise CliError("--while-red goes with --merge")
     if args.do_merge:
+        hold = _merge_hold(flow)
+        if hold and not args.while_red:
+            raise CliError("%s Merges are held. Fix the default branch and run `%s main-check --force --repo-root %s` "
+                           "(a green sweep lifts the hold), or merge this one anyway with `--merge --while-red`."
+                           % (hold, DRIVER, shlex.quote(str(flow.get("repo_root")))))
         # The head is carried on the event and written by the driver under its run lock (see engine._run_flow).
         _refuse_if_busy(flow)
+        if hold:
+            record.journal(flow, "The human merged while the default branch was red (--while-red): %s" % hold)
         event = Event("merge_decision", decision="merge", expect_head=expect)
     elif args.send_back is not None:
         notes = args.send_back.strip()

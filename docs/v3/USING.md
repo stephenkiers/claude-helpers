@@ -400,7 +400,8 @@ Nothing merges without you. At the gate:
 
 ```
 gate <issue>                      show the screen: the diff summary, checks, open risks
-merge <issue> --merge             merge it
+merge <issue> --merge             merge it (held while the default branch sweep is red)
+merge <issue> --merge --while-red merge it even though the default branch sweep is red
 merge <issue> --send-back NOTES   run fix again with your notes
 merge <issue> --stop [NOTES]      stop the flow
 ```
@@ -410,6 +411,12 @@ newest recorded result (`passed` or `FAILED`, marked when a recorded result was 
 for an earlier tree than the one shown is marked as such. When the full check has no result for the shown tree,
 the section says so: it runs when you choose merge, and a red stops the merge. It also says when the ticket has
 no spec tests, or when they were not run on their own because `check.tests` is not set.
+
+While the newest default branch sweep is red (see "The default branch sweep" below), `merge --merge` is held: it
+records nothing, changes nothing and exits 1 with the red tip, the merges since the last green sweep, and how to lift
+the hold. The screen shows the same in a `Default branch` section just under the pull request line. A green sweep
+(`main-check --force` once the default branch is fixed) lifts the hold. `merge --merge --while-red` merges this one
+anyway and journals that you merged while the default branch was red. `--send-back` and `--stop` are never held.
 
 `merge --merge --expect-head SHA` merges only if the branch is still at that commit (Tower passes the head you
 approved). Without `--expect-head`, the commit is the one the merge gate showed. If the branch moved, nothing is
@@ -461,7 +468,11 @@ runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
 
 A red sweep exits 1 and prints the tip, the merges since the last green sweep as suspects, and the log path. The
 flow3 inbox shows a `DEFAULT BRANCH RED` block with one line, `main is red since the sweep at <tip>: N suspect
-merge(s)`, until a later sweep is green. A red sweep only reports: merges are not stopped. If the last green commit
+merge(s)`, until a later sweep is green. A red sweep stops no running flow and no check, but it holds flow3's merge
+decision: `merge <issue> --merge` is refused until a sweep is green, unless you pass `--while-red` for that one merge
+(see "The merge gate"). With `check.sweep_every: 0` nothing is held, even if an old red is still in the state file. A
+state file that cannot be read never holds a merge (one stderr line). Merges made outside flow3 (`gh pr merge`,
+`/merge-and-cleanup`, `/queued-merge`) are not held. If the last green commit
 is no longer in the history (main was rewritten), the next merge starts a sweep, and the suspects are the merges
 since the commit both histories share. A git or install fault exits 2 with one line and changes nothing.
 

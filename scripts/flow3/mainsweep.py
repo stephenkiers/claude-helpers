@@ -9,7 +9,10 @@ No counter is stored. The only state is one small JSON file per repo in the conf
 `checked_at`, and `red` while the newest sweep is red. "Merges since" is the first-parent count from `last_green`
 to the tip, and the suspects are that same range. A repo with no origin has no file and no sweep.
 
-The rules (`decide`, `sweep_due`, `next_state`, `red_report`) are pure. `run` is what `main-check` runs;
+While the newest sweep is red, flow3's merge decision is held (`merge_hold`, read through `current_hold`) until a
+sweep is green or the human passes `merge --merge --while-red` for one merge; `check.sweep_every: 0` never holds.
+
+The rules (`decide`, `sweep_due`, `next_state`, `red_report`, `merge_hold`) are pure. `run` is what `main-check` runs;
 `start_if_due` is the one call the merge stage makes after a merge; `start_if_due_at` is the same
 trigger for a caller with only a repo root and a config (`main-check --start-if-due`, run by `/cleanup`).
 """
@@ -115,6 +118,25 @@ def inbox_line(state: Dict[str, Any]) -> Optional[str]:
                            str(red.get("tip") or "")[:12], merges))
 
 
+def merge_hold(state: Dict[str, Any], every: int = DEFAULT_EVERY) -> Optional[str]:
+    """
+    The sentence that holds flow3's merge decision while the newest sweep is red, else None. None when the
+    state has no `red`, or when `every` is 0 or less (sweeps are off, so an old red in the file is ignored). Pure.
+    """
+    red = state.get("red")
+    if every <= 0 or not isinstance(red, dict):
+        return None
+    raw_suspects = red.get("suspects")
+    suspects: List[Any] = raw_suspects if isinstance(raw_suspects, list) else []
+    raw = red.get("merges")
+    try:
+        merges = int(raw) if raw is not None else len(suspects)
+    except (TypeError, ValueError):
+        merges = len(suspects)
+    return ("The default branch is red: the full check failed on %s (%d merges since the last green sweep)."
+            % (str(red.get("tip") or "")[:12] or "(unknown)", merges))
+
+
 # ---------------------------------------------------------------------------------------------
 # State
 # ---------------------------------------------------------------------------------------------
@@ -142,6 +164,28 @@ def write_state(path: Path, state: Dict[str, Any]) -> None:
     """Atomic: a temp file in the same directory, then os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(state, indent=1, sort_keys=True) + "\n")
+
+
+def current_hold(repo_root: Path, every: int, err: Any = None) -> Optional[str]:
+    """
+    `merge_hold` for this repo's sweep state file. Fails open: a state that cannot be read never holds a merge,
+    and the fault is one line on `err` when one is given. No file (no sweep yet, or no origin) never holds.
+    """
+    try:
+        if every <= 0:
+            return None
+        path = state_path(Path(repo_root))
+        if path is None or not path.exists():
+            return None
+        state = read_json_object(path)
+        if state is None:
+            raise ValueError("%s is not a readable JSON object" % path)
+        return merge_hold(state, every)
+    except Exception as exc:
+        if err is not None:
+            print("flow3: the default branch sweep state could not be read, so the merge is not held: %s" % exc,
+                  file=err)
+        return None
 
 
 def is_running(repo_root: Path) -> bool:
@@ -481,6 +525,6 @@ def doctor_line(repo_root: Path, every: int) -> str:
             "(`main-check`); last green sweep: %s" % (every, every, last[:12] or "none recorded yet"))
 
 
-__all__ = ["sweep_due", "decide", "next_state", "red_report", "inbox_line", "start_if_due", "start_if_due_at",
-           "start_line", "StartResult", "spawn_log", "run", "status",
+__all__ = ["sweep_due", "decide", "next_state", "red_report", "inbox_line", "merge_hold", "current_hold",
+           "start_if_due", "start_if_due_at", "start_line", "StartResult", "spawn_log", "run", "status",
            "doctor_line", "red_lines", "state_path", "is_running", "DEFAULT_EVERY", "MODE"]

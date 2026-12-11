@@ -225,6 +225,28 @@ try:
 finally:
     mainsweep._spawn = _real_spawn  # type: ignore[assignment]
 
+# -- 2b. the screen shows the red-sweep hold only while it applies (#792 part 3)
+b = Box("g1hold")
+h.test_result("screen has no Default branch section with no sweep state",
+              "Default branch" not in mergegate.screen(b.ctx))
+_hold_path = mainsweep.state_path(b.clone)
+assert _hold_path is not None
+mainsweep.write_state(_hold_path, {"last_green": "a" * 40, "red": {"tip": "b" * 40, "suspects": ["x 1", "y 2"],
+                                                                  "merges": 2}})
+held = mergegate.screen(b.ctx)
+h.test_result("screen shows the hold after the pull request line while the newest sweep is red",
+              "\nDefault branch\n  The default branch is red: the full check failed on bbbbbbbbbbbb (2 merges since "
+              "the last green sweep).\n  Merges are held until a sweep is green, or use --while-red." in held
+              and held.index("Pull request:") < held.index("Default branch") < held.index("What changed"), held)
+_cfg_before = b.ctx.cfg
+b.ctx.cfg = dataclasses.replace(b.ctx.cfg, check_sweep_every=0)
+h.test_result("screen shows no hold when check.sweep_every is 0 (an old red is ignored)",
+              "Default branch" not in mergegate.screen(b.ctx))
+b.ctx.cfg = _cfg_before
+_hold_path.write_text("{not json")
+h.test_result("screen shows no hold when the sweep state cannot be read",
+              "Default branch" not in mergegate.screen(b.ctx))
+
 # -- 3. the exact tree already passed the full check: it is reused
 b = Box("g3")
 heal.check(b.ctx, "full")
