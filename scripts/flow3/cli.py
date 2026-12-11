@@ -177,7 +177,7 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("resume", help="resume a stopped, parked or interrupted flow")
     p.add_argument("target", nargs="+", help="ISSUE, or REPO ISSUE")
     p.add_argument("--repo-root", default=".")
-    p.add_argument("--detach", action="store_true")
+    p.add_argument("--detach", action="store_true", help="drive it in the background")
     p.add_argument("--release", action="store_true",
                    help="let the implement fixer edit the spec files it is blocked on, for one attempt")
     p.add_argument("--path", dest="paths", action="append", default=[], metavar="P",

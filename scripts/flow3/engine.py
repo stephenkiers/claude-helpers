@@ -154,6 +154,13 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
             merged_dirty = _merged_dirty_refusal(flow, build_ctx)
             if merged_dirty is not None:
                 return merged_dirty, None
+    if not event.commit and flow.data(DEAD_DRIVER_MARKER) and flow.get("worktree"):
+        # A dead driver may have left protected edits that no one has checked. A plain resume reads the tree strictly
+        # too, or the stage would run over them when git cannot say what is dirty (the step boundary reads non-strictly).
+        try:
+            _dirty_files_strict(flow)
+        except GitError as exc:
+            return ("resume refused: git could not say what is uncommitted: %s" % _bounded(str(exc))), None
     if stopped and not event.release and not event.commit:
         # Before the unchanged-tree refusal: a dirty stop's real question is whether to commit those files.
         refusal = _dirty_refusal(flow, event)
@@ -715,14 +722,15 @@ class FlowBusy(Exception):
 
 
 def _record_dead_driver(flow: FlowDir) -> None:
-    """On a resume of a flow whose state is still `running`, record that the earlier driver exited without a stop.
+    """On a resume of a flow whose state is still `running` and whose earlier driver really ran, record that the
+    earlier driver exited without a stop. A brand-new flow from `run --detach` is not one (see _dead_driver_possible).
 
     Called under the run lock, so the driver that wrote `running` is gone. Writes one `driver_died` event (its
     last event and the tail of driver.log) and a journal line; the stage is then re-run as before.
     """
-    st = flow.flow_state()
-    if st.status != "running":
+    if not _dead_driver_possible(flow):
         return
+    st = flow.flow_state()
     try:
         events = flow.events()
     except ValueError:  # a killed driver can leave a torn last line; the death is still recorded
