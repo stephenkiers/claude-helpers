@@ -434,7 +434,7 @@ def _verify(ctx: Ctx, findings: List[Doc], diff: str, files: List[str]) -> None:
                 ruled.setdefault(str(v.get("finding_id")), v)
     for f in findings:
         if (v := review_dedupe.group_verdict(f, ruled)) is None:
-            f["status"], f["evidence"] = "confirmed", "the verifier did not rule on this finding; counted as confirmed"
+            f["status"], f["evidence"] = "confirmed", "the verifier gave no usable verdict on this finding; counted as confirmed"
         else:
             f["status"] = str(v.get("verdict"))
             f["evidence"], f["member_verdicts"] = str(v.get("evidence") or ""), v.get("member_verdicts") or {}
