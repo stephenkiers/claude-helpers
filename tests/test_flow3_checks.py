@@ -232,6 +232,84 @@ finally:
 nres = checks.run('echo "held=${%s:-none}"' % check_queue.HELD_ENV, clone, "fast", 30, TMP / "logs" / "n.log")
 h.test_result("with no limit the environment is unchanged", "held=none" in nres.trimmed, nres.trimmed)
 
+# agents_dir: a running check is recorded while it runs and forgotten when it ends
+import json  # noqa: E402
+import threading  # noqa: E402
+
+agents_a = TMP / "agents-a"
+agents_a.mkdir()
+release = TMP / "release.flag"
+box = {}
+
+
+def _run_waiting():
+    box["res"] = checks.run("while [ ! -f %s ]; do sleep 0.1; done" % release, clone, "tests", 30,
+                            TMP / "logs" / "rec.log", agents_dir=agents_a)
+
+
+worker = threading.Thread(target=_run_waiting)
+worker.start()
+seen = None
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline:
+    files = sorted(agents_a.glob("*.json"))
+    if files:
+        seen = files
+        break
+    time.sleep(0.05)
+rec_ok = False
+if seen and len(seen) == 1:
+    rec_data = json.loads(seen[0].read_text())
+    rec_ok = rec_data.get("role") == "tests" and seen[0].name == "%d.json" % rec_data.get("pid")
+h.test_result("while the check runs, agents_dir holds one record for its pid with the mode as role",
+              rec_ok, str(seen))
+release.write_text("go")
+worker.join(30)
+h.test_result("check finishes ok once released", not worker.is_alive() and box.get("res") is not None
+              and box["res"].ok, str(box.get("res")))
+h.test_result("after the check ends, agents_dir is empty", list(agents_a.glob("*.json")) == [],
+              str(list(agents_a.glob("*.json"))))
+
+# agents_dir: when the wait raises, the still-running group is killed and its record removed
+agents_b = TMP / "agents-b"
+agents_b.mkdir()
+captured = {}
+
+
+@contextmanager
+def fake_slot_held(cwd, label="", limit=None, on_wait=None, priority=check_queue.PRIORITY_NORMAL, **kwargs):
+    yield {check_queue.HELD_ENV: "k2"}
+
+
+def raising_attach_child(held, pid):
+    captured["pid"] = pid
+    captured["records"] = sorted(agents_b.glob("*.json"))
+    raise RuntimeError("wait failed")
+
+
+real_attach = check_queue.attach_child
+check_queue.slot = fake_slot_held
+check_queue.attach_child = raising_attach_child
+raised = False
+try:
+    checks.run("sleep 30", clone, "fast", 30, TMP / "logs" / "raise.log", agents_dir=agents_b)
+except RuntimeError:
+    raised = True
+finally:
+    check_queue.slot = real_slot
+    check_queue.attach_child = real_attach
+h.test_result("the wait's error reaches the caller", raised)
+h.test_result("while the wait ran, the record existed", len(captured.get("records", [])) == 1,
+              str(captured.get("records")))
+time.sleep(0.3)
+try:
+    os.kill(captured.get("pid", 0), 0)
+    still = True
+except (ProcessLookupError, ValueError):
+    still = False
+h.test_result("when the wait raises, the running group is killed", not still)
+h.test_result("when the wait raises, the record is removed", list(agents_b.glob("*.json")) == [])
+
 # missing_dependency: a tool's own "cannot find it" line counts; the same words in a test title do not (#625)
 MISSING_DEP_CASES = [
     ("python traceback", "ModuleNotFoundError: No module named 'yaml'", True),

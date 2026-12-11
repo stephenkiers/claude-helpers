@@ -88,7 +88,7 @@ def main():
 
         modules, unmapped = selector.map_files_to_tests(["scripts/no-such-module-462.py"])
         test_result(
-            "a scripts/*.py file with no matching test is unmapped (falls back to the full suite)",
+            "a scripts/*.py file with no matching test is reported as unmapped and left to the merge gate",
             modules == [] and unmapped == ["scripts/no-such-module-462.py"],
             f"modules={modules} unmapped={unmapped}",
         )
@@ -158,7 +158,7 @@ def main():
     try:
         modules, unmapped = selector.map_files_to_tests(["tests/test_deleted_462_renamed.py"])
         test_result(
-            "a tests/test_*.py path that no longer exists is unmapped (full suite), not selected",
+            "a tests/test_*.py path that no longer exists is unmapped (left to the merge gate), not selected",
             modules == [] and unmapped == ["tests/test_deleted_462_renamed.py"],
             f"modules={modules} unmapped={unmapped}",
         )
@@ -412,6 +412,13 @@ def main():
     test_result(
         "a package module selects its prefixed suites",
         "test_flow3_review_merge.py" in modules and all(m.startswith("test_flow3_review") for m in modules),
+        f"modules={modules}",
+    )
+
+    modules, _ = selector.map_files_to_tests(["scripts/flow3/steps/plan.py"])
+    test_result(
+        "a deeper module (scripts/flow3/steps/plan.py) selects test_flow3_plan*.py",
+        "test_flow3_plan.py" in modules and all(m.startswith("test_flow3_plan") for m in modules),
         f"modules={modules}",
     )
 
@@ -690,6 +697,49 @@ def main():
                     and ("left to the merge gate" in err.getvalue()) is over,
                     f"modules={modules} err={err.getvalue()!r}",
                 )
+        finally:
+            selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base = saved
+
+    print("[Section 6b] reference cap keeps the smallest referencing suites and reports the rest")
+    saved = (selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tests").mkdir()
+        (root / "scripts").mkdir()
+        selector.TESTS_DIR, selector.REPO_ROOT = root / "tests", root
+        try:
+            (root / "scripts" / "lonely6b.py").write_text("")
+            sizes = {"test_big.py": 300, "test_small.py": 10, "test_mid.py": 100, "test_tiny.py": 0, "test_huge.py": 900}
+            for name, size in sizes.items():
+                (root / "tests" / name).write_text('"scripts/lonely6b.py"\n' + "#" * size + "\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                modules, unmapped = selector.map_files_to_tests(["scripts/lonely6b.py"])
+            test_result(
+                "more than REFERENCE_LIMIT referencing suites select the smallest REFERENCE_LIMIT, and report the rest",
+                modules == ["test_mid.py", "test_small.py", "test_tiny.py"] and unmapped == []
+                and "2 referencing suites left to the merge gate" in err.getvalue(),
+                f"modules={modules} unmapped={unmapped} err={err.getvalue()!r}",
+            )
+        finally:
+            selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base = saved
+
+    print("[Section 6c] README.md: only a suite that reads the repo's copy is selected, not one that writes its own")
+    saved = (selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tests").mkdir()
+        selector.TESTS_DIR, selector.REPO_ROOT = root / "tests", root
+        try:
+            (root / "tests" / "test_reads_readme.py").write_text('text = read_file("README.md")\n')
+            (root / "tests" / "test_root_readme.py").write_text('text = (REPO_ROOT / "README.md").read_text()\n')
+            (root / "tests" / "test_writes_readme.py").write_text('(work / "README.md").write_text("base\\n")\n')
+            modules, unmapped = selector.map_files_to_tests(["README.md"])
+            test_result(
+                "a README.md change selects the suites that read the repo README, not the one that writes its own",
+                modules == ["test_reads_readme.py", "test_root_readme.py"] and unmapped == [],
+                f"modules={modules} unmapped={unmapped}",
+            )
         finally:
             selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base = saved
 

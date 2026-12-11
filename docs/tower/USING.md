@@ -345,8 +345,11 @@ to that repo's card. Hide is the only way to remove a repo for now.
   the stop shows **Commit and resume** (flow3 `resume --commit`). When the stop also qualifies for release,
   the same prompt offers **Commit, release and resume**, which commits the changes and releases the named
   spec files for one attempt; the button text names those files. A release ends at the next dirty stop, so
-  it must be asked for again there. Protected files in the dirty list are marked "(protected)"; they are
-  shown, never blocked.
+  it must be asked for again there. Protected files in the dirty list are marked "(protected)" and are
+  shown. The one exception: after a dead driver (the stop follows a driver that died while running, or an
+  agent was stopped by the commit), **Commit and resume** refuses protected files and lists them; commit or
+  revert them by hand in the worktree, then resume. Tower's Commit and resume shows that refusal in the
+  receipt; it does not hide the button.
 - **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,

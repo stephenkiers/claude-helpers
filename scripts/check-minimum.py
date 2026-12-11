@@ -3,8 +3,8 @@
 Minimum check selector for this repo: lint + typecheck + tests for changed files.
 
 Maps changed file paths to test files (matching tests/ names by module/path).
-Falls back to the full test suite only when the base is unresolved or a changed non-suite file under tests/
-is given. An unmappable path does not run the full suite.
+Falls back to the full test suite only when the base is unresolved or shared test support under tests/ changed.
+Any other unmapped path is left to the merge gate.
 
 Selection is deliberately narrow: what a change owns, not everything that mentions it. The merge gate runs the
 full suite and is the authority, so a break this selection misses is found there.
@@ -258,14 +258,15 @@ def _existed_at_base(file_path: str, check_base: Optional[str]) -> bool:
 
 def map_files_to_tests(files: list, check_base: Optional[str] = None) -> tuple:
     """
-    Map changed file paths to test files. Return (test_modules, unmapped_files).
+    Map changed file paths to test files. Return (suites, paths that selected nothing).
 
     A changed scripts/*.py file selects the suites it owns (_owned_tests, including _EXTRA_OWNERS). A module
     that owns none selects at most REFERENCE_LIMIT suites that reference it (by path, file name or import),
     and only when the file exists here or existed at check_base (a deleted or renamed module). A changed
-    tests/test_*.py file selects itself. Markdown files select tests that name them and (for root-level
-    README.md/CLAUDE.md only) also tests that read them via read() or read_file() helpers. Anything else,
-    including a non-test file under tests/, is unmapped.
+    tests/test_*.py file selects itself. Markdown files select the tests that name them; root-level
+    README.md/CLAUDE.md select only the tests that read the repo's copy. Paths that select nothing are returned
+    in the second list. build_plan runs the full suite only for shared tests/ support or an unresolved base;
+    other unmapped paths are left to the merge gate.
     """
     tests_dir = TESTS_DIR
     test_files: Set[str] = set()

@@ -586,7 +586,7 @@ If this session restarts: read this file first, then continue from the first uni
     merged-card stance test is added here, because merged cards do not exist on this branch.
     *Amended by 63: a unanimous panel may answer a plan question under a separate rule and opt-in (consensus
     is an independent rule that runs before the human, using the stance views as its input).*
-    *Amended by 65: review now has a rebuttal round, behind the same flag, for split needs-you questions only.*
+    *Amended by 73: review now has a rebuttal round, behind the same flag, for split needs-you questions only.*
 
 63. **Panel consensus answers a plan question (2026-12-06, from the human; the driver's rule and listing #693).**
     When a panel unanimously favours one option, with Contrarian Carl included, and the mechanically checked conditions below all hold, the
@@ -746,7 +746,26 @@ If this session restarts: read this file first, then continue from the first uni
     repo. Required before merge: spec-blind tests and an adversary pass (not yet done as of this entry). ADR-0021's 2026-12-03
     amendment has the details (re-entry env, D4 refusal, mixed-version window).
 
-65. **Review gets a rebuttal round for split questions (2026-12-09, #691).** The review stage's counterpart to
+72. **North Star scouts are back in the plan and the review, with a reuse key and fail-open handling (2026-12-09, #782; closes the scouts line of decision 65).**
+    - Three Haiku scouts (`north_star_scout`, one per lens: `adrs`, `docs`, `in-flight`) run before Nick in the plan,
+      and again in the review when needed. Each returns the sources it read, related entries with quotes, and what it
+      could not read. The driver verifies each quote against its source and drops any that do not match.
+    - Blind is not empty. A lens whose scout could not be used is blind, with its reason. A scout that ran and found
+      nothing is empty. Blind lenses go under Worth a look in the plan.
+    - Reuse key. Review reuses the scouts while the merge-base (`git merge-base origin/<base> HEAD`) and the plan
+      fingerprint are unchanged. The fingerprint is of the stored final plan (`flow data('plan')['plan']`, never the
+      synthesis), so answered plan-interface addenda count as a change. A rerun saves the new base sha and plan hash
+      before the scouts are called, and shows Nick what changed per lens. This is a reuse rule, not a freshness guarantee
+      against main: before review the merge-base moves mainly through `heal.sync_base` after a red check.
+    - The open issues and pull requests list is timestamped (`Open issues and pull requests as of <made_at> UTC`) and
+      refreshed when it is more than an hour old.
+    - Fail open. A scout failure does not stop the plan or the review; its lens is blind and the flow goes on. A
+      resumable stop is re-raised, so the stage can be resumed rather than silently swallowed. In review a blind lens is
+      retried, and after two failed attempts (`NORTH_STAR_REVIEW_ATTEMPTS`) it is raised at the merge gate under
+      "North Star lenses Nick could not read".
+    - Review gets the scouts' quotes only, without the `touches` commentary.
+
+73. **Review gets a rebuttal round for split questions (2026-12-09, #691).** The review stage's counterpart to
     decision 61's plan round, and the rule that decision 62 left for a follow-up. (a) It runs only when
     `questions.panel_stances` is on (decision 62), and only after the stance pass. (b) It covers only
     `needs_you` questions whose live stance views are split: `questions.stance_split` is true when
@@ -768,24 +787,15 @@ If this session restarts: read this file first, then continue from the first uni
     `dissent` and `open_point` when `hold`/`moved` views favour two or more options. The journal and report
     ("Round N: rebuttal") record the counts, moves and withdrawals.
 
-72. **North Star scouts are back in the plan and the review, with a reuse key and fail-open handling (2026-12-09, #782; closes the scouts line of decision 65).**
-    - Three Haiku scouts (`north_star_scout`, one per lens: `adrs`, `docs`, `in-flight`) run before Nick in the plan,
-      and again in the review when needed. Each returns the sources it read, related entries with quotes, and what it
-      could not read. The driver verifies each quote against its source and drops any that do not match.
-    - Blind is not empty. A lens whose scout could not be used is blind, with its reason. A scout that ran and found
-      nothing is empty. Blind lenses go under Worth a look in the plan.
-    - Reuse key. Review reuses the scouts while the merge-base (`git merge-base origin/<base> HEAD`) and the plan
-      fingerprint are unchanged. The fingerprint is of the stored final plan (`flow data('plan')['plan']`, never the
-      synthesis), so answered plan-interface addenda count as a change. A rerun saves the new base sha and plan hash
-      before the scouts are called, and shows Nick what changed per lens. This is a reuse rule, not a freshness guarantee
-      against main: before review the merge-base moves mainly through `heal.sync_base` after a red check.
-    - The open issues and pull requests list is timestamped (`Open issues and pull requests as of <made_at> UTC`) and
-      refreshed when it is more than an hour old.
-    - Fail open. A scout failure does not stop the plan or the review; its lens is blind and the flow goes on. A
-      resumable stop is re-raised, so the stage can be resumed rather than silently swallowed. In review a blind lens is
-      retried, and after two failed attempts (`NORTH_STAR_REVIEW_ATTEMPTS`) it is raised at the merge gate under
-      "North Star lenses Nick could not read".
-    - Review gets the scouts' quotes only, without the `touches` commentary.
+74. **A dead driver's protected edits are refused by --commit, whatever the status (2026-12-10, from the human; direction r0-10).**
+    Protected files (the spec tests and `protected_paths`) are normally marked in the commit prompt, never blocked. The
+    exception: a dead driver's agent may have written them without the check, so a `--commit` that would commit them is
+    refused, and the files are listed. The refusal applies when the flow was running, when `--commit` stopped an agent
+    of a dead driver, or while the `dead_driver_edits` marker is set. The marker is set by any resume that finds the flow
+    running (the run lock is held, so the driver is dead). A plain resume stops no agents, so the marker is what keeps
+    the refusal in force after that resume has moved the flow to stopped. It is cleared once the tree is clean. The
+    refusal says how to keep the files (commit them by hand) or discard them (revert them). A merge-stage command of a
+    dead driver is refused, not killed (it may be merging the PR), and the PR state is read again after any stop.
 
 ## Spend (notional USD, real model calls)
 

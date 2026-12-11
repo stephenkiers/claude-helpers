@@ -41,8 +41,14 @@ def git(args: List[str], cwd: Path, check: bool = True) -> str:
 
 
 def _git_rc(args: List[str], cwd: Path) -> Tuple[int, str, str]:
-    proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    """Run git and return (exit code, stdout, stderr). A directory that cannot be entered or a missing git
+    comes back as exit code 127 with the error as stderr, never as an exception. 127 is not 1, so a caller
+    that reads exit code 1 as a real git answer (symbolic-ref: detached HEAD) is not misled."""
+    try:
+        proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    except OSError as exc:
+        return 127, "", str(exc)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -216,32 +222,36 @@ _OPERATION_STATE = (
 )
 
 
-def _absolute_git_dir(cwd: Path) -> Optional[Path]:
-    """The git dir of this worktree (per worktree for a linked one), or None when git cannot say."""
-    rc, out, _err = _git_rc(["rev-parse", "--absolute-git-dir"], cwd)
-    return Path(out.strip()) if rc == 0 and out.strip() else None
-
-
-def in_progress(cwd: Path, branch: str = "") -> str:
+def in_progress(cwd: Path, branch: str = "", strict: bool = False) -> str:
     """
     What is unfinished in a worktree, as a phrase ("a merge is in progress", "HEAD is detached"), or "" when
     nothing is. Covers a merge, cherry-pick, revert or rebase in progress, unmerged paths (a conflict from
     any source, such as `git stash apply`), a detached HEAD, and HEAD on a branch other than `branch` when one
     is given. Read-only: it takes no optional lock.
+
+    With strict, a git command that fails (so the state cannot be read) returns a phrase starting
+    "git could not say" instead of skipping that check. Without it, a failed check is skipped as before.
     """
-    git_dir = _absolute_git_dir(cwd)
+    rc, out, err = _git_rc(["rev-parse", "--absolute-git-dir"], cwd)
+    git_dir: Optional[Path] = Path(out.strip()) if rc == 0 and out.strip() else None
+    if git_dir is None and strict:
+        return "git could not say whether an operation is in progress: %s" % err.strip()
     for name, phrase in _OPERATION_STATE:
         if git_dir is not None and (git_dir / name).exists():
             return phrase
-    rc, out, _err = _git_rc(["--no-optional-locks", "diff", "--name-only", "--diff-filter=U"], cwd)
+    rc, out, err = _git_rc(["--no-optional-locks", "diff", "--name-only", "--diff-filter=U"], cwd)
+    if rc != 0 and strict:
+        return "git could not say whether an operation is in progress: %s" % err.strip()
     if rc == 0 and out.strip():
         return "unmerged files (a conflict) are present"
-    rc, out, _err = _git_rc(["symbolic-ref", "-q", "--short", "HEAD"], cwd)
+    rc, out, err = _git_rc(["symbolic-ref", "-q", "--short", "HEAD"], cwd)
     current = out.strip() if rc == 0 else ""
     if not current:
         # Only treat exit code 1 (HEAD is not a symbolic ref) as detached; other failures may indicate other problems.
         if rc == 1:
             return "HEAD is detached"
+        if strict:
+            return "git could not say whether an operation is in progress: %s" % err.strip()
         return ""
     if branch and current != branch:
         return "HEAD is on %s, not on %s" % (current, branch)

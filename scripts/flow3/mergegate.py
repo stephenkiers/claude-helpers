@@ -343,7 +343,8 @@ def _run_command(ctx: Ctx, command: str, cwd: Path, mode: str, env: Optional[Dic
     def on_wait_callback(position: int, limit: int) -> None:
         ctx.flow.event("check-wait", mode=mode, position=position, limit=limit)
 
-    run = checks.run(command, cwd, mode, ctx.cfg.check_timeout_secs, out, env=env, on_wait=on_wait_callback)
+    run = checks.run(command, cwd, mode, ctx.cfg.check_timeout_secs, out, env=env, on_wait=on_wait_callback,
+                     agents_dir=ctx.flow.path / "agents")
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                    tree=run.tree, output=run.output_path, command=command)
     return run
