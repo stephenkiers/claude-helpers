@@ -410,7 +410,8 @@ def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) ->
             f["severity"] = "medium"
         findings.append(f)
     groups = review_dedupe.parse_groups(out.get("duplicates"), by_id)
-    if out.get("duplicates") and not (groups and review_dedupe.check_groups(groups, findings)): record.journal(ctx.flow, "Contrarian Carl proposed duplicate groups but they were refused (%s); only the text rule merged." % ("malformed" if not groups else "failed the check"))
+    if out.get("duplicates") and not (groups and review_dedupe.check_groups(groups, findings)):
+        record.journal(ctx.flow, "Contrarian Carl proposed duplicate groups but they were refused (%s); only the text rule merged." % ("malformed" if not groups else "failed the check"))
     return disputed, groups
 
 
@@ -437,7 +438,8 @@ def _verify(ctx: Ctx, findings: List[Doc], diff: str, files: List[str]) -> None:
         else:
             f["status"] = str(v.get("verdict"))
             f["evidence"], f["member_verdicts"] = str(v.get("evidence") or ""), v.get("member_verdicts") or {}
-            if v.get("command"): f["command"] = str(v["command"])
+            if v.get("command"):
+                f["command"] = str(v["command"])
         review_dedupe.finish_merged(f)
 
 
