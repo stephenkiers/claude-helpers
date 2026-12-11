@@ -86,10 +86,31 @@ Rules for mode resolution:
   unreadable. Failing closed means no quotes leak from a damaged file.
 - **The `--key` default.** `profile mode` and `profile add` take `--key`; when it is omitted, the key is
   `repoconfig.repo_key(<git toplevel of cwd>)`. Outside a git repo without `--key`, the command exits 1
-  with `needs --key outside a git repo`.
+  with `needs --key outside a git repo`. A repo with no `origin` remote must also pass `--key`, because
+  its fallback key is its directory name, which differs between a checkout and its linked worktrees.
+- **Malformed rows.** `sources.yaml` rows are read and written by one classifier (`_source_row_key`). A
+  colon-less line such as `owner.repo include` counts as a row for `owner.repo`, and a mode change replaces
+  it. Keys may be quoted. A row whose key is not valid makes every source `exclude` until it is fixed.
 
 Scope is `personal` or `project`. A project add checks the project link first and raises before writing
-if a real file is in the way.
+if a real file is in the way. A personal add checks `~/.claude/principles.md` the same way, creates the
+link when it is missing, and raises before writing if a real file or a foreign link is in the way, so a
+personal principle is never recorded without taking effect.
+
+Evidence headers are checked before any write: the date must be `YYYY-MM-DD` and the session may contain
+only `A-Z a-z 0-9 . _ : -`, so a header can never forge a `source:` line.
+
+**Leftovers when a mode tightens.** `profile mode principles-only|exclude` does not remove what the repo
+already contributed. `leftovers_for` lists it: each quote block tagged `source: <key>` under `evidence/`
+(by its `## <date> <session>` header), and for `exclude`, `projects/<key>.md` and its link. A file that also
+holds another source's blocks is marked, so it is never deleted whole. The command prints the list and
+warns that these items are still committed, the next `profile push` publishes them, and git history keeps
+them even after the files are removed (and so does any remote already pushed to). Nothing is deleted
+automatically.
+
+**Open:** `evidence/<id>.md` is keyed by principle id only, so two repos that share a principle id write
+to one file. The block-level listing above covers this for now. A per-source layout (for example
+`evidence/<key>/<id>.md`) is the proposed fix, and it needs the protected evidence tests updated first.
 
 ### 4. Commit and push are separate steps
 

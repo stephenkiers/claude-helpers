@@ -613,6 +613,14 @@ def _default_key(args: Any) -> str:
     top = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
     if not top:
         raise CliError("profile %s needs --key outside a git repo" % sub)
+    # Without an origin URL the key falls back to the checkout's directory name, which differs
+    # between a checkout and its linked worktrees. Ask for --key instead of guessing.
+    origin = subprocess.run(["git", "-C", top, "config", "--get", "remote.origin.url"],
+                            capture_output=True, text=True, check=False)
+    if origin.returncode != 0 or not origin.stdout.strip():
+        raise CliError("profile %s needs --key: this repo has no origin remote, so its key would be its "
+                       "directory name, which differs between a checkout and its linked worktrees"
+                       % sub)
     try:
         return repoconfig.repo_key(Path(top))
     except ConfigError as exc:
@@ -636,10 +644,15 @@ def _profile_setup(args: Any) -> int:
     if not path_arg:
         if not sys.stdin.isatty():
             raise CliError("profile setup needs --path or --skip")
-        path_arg = input("Profile repo path (a private git repo; created if empty): ").strip()
+        path_arg = input("Profile repo path (a private git repo; created if empty, or new:<path>): ").strip()
         if not path_arg:
             raise CliError("profile setup needs --path or --skip")
         create = True  # the prompt promises the path is created when empty
+    if path_arg.startswith("new:"):
+        path_arg = path_arg[len("new:"):].strip()
+        create = True
+        if not path_arg:
+            raise CliError("new: needs a path after it")
     root = Path(path_arg).expanduser().resolve()
     # A fresh clone of an empty repo holds only .git; that still counts as empty.
     if create and (not root.exists() or (root.is_dir() and all(p.name == ".git" for p in root.iterdir()))):
@@ -654,9 +667,11 @@ def _profile_setup(args: Any) -> int:
               % (profile_mod._redact(url or ""), reason))
     elif state == "none":
         print("local-only profile (no remote)")
-    profile_mod.set_profile_path(root)
+    # Link first, then record: a profile that is recorded but not linked would report success
+    # for principles that never apply.
     for st in profile_mod.apply_links(root, adopt=args.adopt):
         print("linked: %s -> %s" % (st.link, st.target))
+    profile_mod.set_profile_path(root)
     return 0
 
 
@@ -664,6 +679,8 @@ def _profile_check() -> int:
     lines, drift = profile_mod.check_report()
     for line in lines:
         print(line)
+    if drift:
+        print("run `flow3 profile setup` (or ./install.sh) to relink", file=sys.stderr)
     return 1 if drift else 0
 
 
@@ -672,6 +689,17 @@ def _profile_mode(args: Any) -> int:
     key = _default_key(args)
     profile_mod.set_source_mode(root, key, args.mode)
     print("profile: %s is now %s" % (key, args.mode))
+    if args.mode in ("principles-only", "exclude"):
+        leftovers = profile_mod.leftovers_for(root, key, args.mode)
+        if not leftovers:
+            print("profile: nothing already in the profile is tagged %s" % key)
+        for path, what in leftovers:
+            print("still in the profile: %s (%s)" % (path, what))
+        if leftovers:
+            print("warning: the items above are still committed and will be included in the next "
+                  "`flow3 profile push`. Git history keeps them even after you remove the files, and any "
+                  "remote already pushed to keeps them too. Nothing was deleted; remove them yourself "
+                  "if you want them gone.", file=sys.stderr)
     return 0
 
 
@@ -704,6 +732,10 @@ def _profile_add(args: Any) -> int:
         if not args.session:
             raise CliError("profile add --quote needs --session")
         evidence = profile_mod.Evidence(quote=args.quote, session=args.session, date=args.date or _today())
+    elif args.session or args.date:
+        raise CliError("profile add --session/--date needs --quote; without a quote nothing about the "
+                       "source session would be stored")
+    stored_before = profile_mod.source_mode(root, key)
     principle = principles.Principle(id=args.id, title=args.title, statement=args.statement,
                                      spirit=args.spirit, revisit_if=args.revisit_if, scope=args.scope)
     if args.scope == "project":
@@ -714,10 +746,18 @@ def _profile_add(args: Any) -> int:
     result = profile_mod.add_principle(root, principle, args.scope, key, evidence=evidence,
                                        interactive=sys.stdin.isatty())
     if result.mode == "exclude":
-        print("excluded: %s contributes nothing" % key)
+        print("profile: %s (exclude) excluded: contributes nothing" % key)
+        return 0
+    if evidence is not None and result.mode == "principles-only":
+        why = "is principles-only" if stored_before is not None else "has no mode set"
+        print("quote not stored: %s %s" % (key, why), file=sys.stderr)
+        print("to keep quotes, run `flow3 profile mode include --key %s` before adding; to attach this "
+              "quote now, remove the principle and add it again" % key, file=sys.stderr)
+    if result.committed:
+        print("profile: %s (%s) committed locally: %s (run `flow3 profile push` to publish)"
+              % (key, result.mode, ", ".join(str(p) for p in result.written)))
     else:
-        print("committed locally: %s (run `flow3 profile push` to publish)"
-              % ", ".join(str(p) for p in result.written))
+        print("profile: %s (%s) nothing new to commit" % (key, result.mode))
     return 0
 
 

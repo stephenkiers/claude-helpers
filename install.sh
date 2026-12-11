@@ -330,11 +330,10 @@ abs_profile_path() {
     esac
 }
 run_profile_setup() {
+    # The failure's own message says what to do (a missing directory, a public remote, or a
+    # real file that needs --adopt), so no generic hint is printed here.
     if ! (cd "$REPO_DIR" && python3 -m scripts.flow3 profile setup "$@"); then
         echo "Error: profile setup failed (see above)." >&2
-        echo "If this profile repo already has your principles files, link it with:" >&2
-        echo "  cd $REPO_DIR && python3 -m scripts.flow3 profile setup --adopt" >&2
-        echo "(add --path <path> to name the profile repo explicitly)" >&2
         PROFILE_FAILED=1
     fi
 }
@@ -343,7 +342,11 @@ if [ "$SKIP_PROFILE" -eq 0 ]; then
         run_profile_setup --path "$(abs_profile_path "$PROFILE_PATH")"
     elif [ -n "$CREATE_PROFILE_PATH" ]; then
         run_profile_setup --path "$(abs_profile_path "$CREATE_PROFILE_PATH")" --create
-    elif [ -t 0 ] && ! grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
+    elif grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
+        # A profile is already recorded: re-apply its links (new projects/<key>.md files pulled from
+        # another machine, or repaired links) without asking again.
+        run_profile_setup
+    elif [ -t 0 ]; then
         echo 'Profile repo path (blank to skip, "new:<path>" to create):'
         read -r PROFILE_ANSWER || PROFILE_ANSWER=""
         case "$PROFILE_ANSWER" in

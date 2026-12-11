@@ -13,6 +13,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -99,6 +100,14 @@ def set_profile_path(path: Optional[Path], prefs: Optional[Path] = None) -> None
     prefs = Path(os.path.realpath(prefs))
     if path is not None and not Path(path).is_absolute():
         raise ProfileError(f'profile path must be absolute, got {path}')
+    if path is not None:
+        text_path = str(path)
+        # profile_path reads the value back with _strip_value, which cuts at ' #' and strips quotes.
+        if ' #' in text_path or '\n' in text_path or '\r' in text_path or text_path[:1] in ('"', "'"):
+            raise ProfileError(
+                f'profile path {text_path!r} cannot be recorded: use a path without " #", '
+                'line breaks, or a leading quote character'
+            )
     new_line = f'profile_repo: {path}\n' if path is not None else 'profile_repo:\n'
 
     try:
@@ -249,7 +258,10 @@ def init_layout(root: Path) -> None:
 def validate_root(root: Path) -> Path:
     resolved = Path(root).expanduser().resolve()
     if not resolved.is_dir():
-        raise ProfileError(f'profile repo {resolved} is not an existing directory')
+        raise ProfileError(
+            f'profile repo {resolved} is not an existing directory. To create it, use '
+            f'--create-profile {resolved} (install.sh), or enter new:{resolved} at the prompt'
+        )
     probe = _git(resolved, ['rev-parse', '--is-inside-work-tree'])
     if probe.returncode != 0 or probe.stdout.strip() != 'true':
         raise ProfileError(f'profile repo {resolved} is not a git work tree')
@@ -265,31 +277,59 @@ def validate_root(root: Path) -> Path:
 _MODE_RESTRICTIVENESS = {'exclude': 0, 'principles-only': 1, 'include': 2}
 
 
-def _parse_sources(text: str, path: Path) -> list[tuple[str, str]]:
-    """Return (key, value) rows. A non-comment line with no ':' is a malformed row whose
-    value is 'exclude', so a hand-edited entry fails closed, and a warning names it."""
-    pairs: list[tuple[str, str]] = []
+def _unquote(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        value = value[1:-1]
+    return value.strip()
+
+
+def _source_row_key(line: str) -> Optional[str]:
+    """The key a sources.yaml line is about, or None for a blank or comment line.
+
+    One classifier for the reader and the writer. A line with ':' is 'key: mode'. A colon-less
+    line is a malformed row whose key is its head before whitespace or '='. Keys are unquoted
+    the same way values are, so "owner.repo": exclude counts as owner.repo.
+    """
+    stripped = line.strip()
+    if not stripped or stripped.startswith('#'):
+        return None
+    if ':' in stripped:
+        return _unquote(stripped.partition(':')[0])
+    return _unquote(re.split(r'[\s=]', stripped, maxsplit=1)[0])
+
+
+def _parse_sources(text: str, path: Path) -> list[tuple[Optional[str], str]]:
+    """Return (key, value) rows. A key of None marks a row whose key is not a valid key.
+
+    A non-comment line with no ':' is a malformed row whose value is 'exclude', so a
+    hand-edited entry fails closed, and a warning names it.
+    """
+    pairs: list[tuple[Optional[str], str]] = []
     for raw in text.splitlines():
+        key = _source_row_key(raw)
+        if key is None:
+            continue
         line = raw.strip()
-        if not line or line.startswith('#'):
-            continue
         if ':' not in line:
-            head = re.split(r'[\s=]', line, maxsplit=1)[0]
             _warn(f'malformed line {line!r} in {path} (expected key: include|principles-only|exclude); '
-                  f'treating {head or line!r} as excluded')
-            if head:
-                pairs.append((head, 'exclude'))
-            continue
-        key, _, value = line.partition(':')
-        value = _strip_value(value)
-        pairs.append((key.strip(), value))
+                  f'treating {key or line!r} as excluded')
+            value = 'exclude'
+        else:
+            value = _strip_value(line.partition(':')[2])
+        try:
+            pairs.append((validate_key(key), value))
+        except ProfileError:
+            _warn(f'invalid key row {line!r} in {path}; every source is treated as excluded until it is fixed')
+            pairs.append((None, value))
     return pairs
 
 
 def source_mode(root: Path, key: str) -> Optional[str]:
     """Return the stored mode for key; None when unset, 'exclude' when invalid or unreadable.
 
-    Keys match case-insensitively; when several rows match, the most restrictive wins.
+    Keys match case-insensitively; when several rows match, the most restrictive wins. A row
+    whose key is not valid makes every key 'exclude' (fail closed).
     """
     path = Path(root) / 'sources.yaml'
     try:
@@ -302,6 +342,8 @@ def source_mode(root: Path, key: str) -> Optional[str]:
     wanted = key.casefold()
     modes: list[str] = []
     for found_key, value in _parse_sources(text, path):
+        if found_key is None:
+            return 'exclude'
         if found_key.casefold() != wanted:
             continue
         if value not in MODES:
@@ -314,40 +356,48 @@ def source_mode(root: Path, key: str) -> Optional[str]:
 
 
 def _write_source_mode(root: Path, key: str, mode: str) -> None:
-    """Caller must hold the lock."""
+    """Caller must hold the lock. On a failed commit the previous sources.yaml is restored."""
     validate_key(key)
     if mode not in MODES:
         raise ProfileError(f'invalid mode {mode!r}; expected one of {", ".join(MODES)}')
     root = Path(root)
     path = root / 'sources.yaml'
+    previous: Optional[str] = None
     try:
-        text = path.read_text(encoding='utf-8')
-    except FileNotFoundError:
-        text = _SOURCES_HEADER
+        if path.exists():
+            previous = path.read_text(encoding='utf-8')
+            text = previous
+        else:
+            text = _SOURCES_HEADER
     except (OSError, UnicodeDecodeError) as exc:
         raise ProfileError(f'cannot read {path}: {exc}') from exc
 
+    # Drop every row for this key (the same classifier the reader uses, so a malformed row
+    # is dropped too), then write the single new row.
     new_line = f'{key}: {mode}\n'
-    lines = text.splitlines(keepends=True)
-    replaced = False
     out: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if (stripped and not stripped.startswith('#')
-                and ':' in stripped and stripped.partition(':')[0].strip().casefold() == key.casefold()):
-            # Rewrite the first matching row and drop any duplicates, so the new mode is the only one.
-            if not replaced:
-                out.append(new_line)
-                replaced = True
-        else:
-            out.append(line)
-    if not replaced:
-        if out and not out[-1].endswith('\n'):
-            out[-1] = out[-1] + '\n'
-        out.append(new_line)
+    for line in text.splitlines(keepends=True):
+        row_key = _source_row_key(line)
+        if row_key is not None and row_key.casefold() == key.casefold():
+            continue
+        out.append(line)
+    if out and not out[-1].endswith('\n'):
+        out[-1] = out[-1] + '\n'
+    out.append(new_line)
 
     _atomic_write(path, ''.join(out))
-    _commit(root, ['sources.yaml'], f'profile: {key} -> {mode}')
+    try:
+        _commit(root, ['sources.yaml'], f'profile: {key} -> {mode}')
+    except BaseException:
+        # Put the previous answer back, so a 'could not be recorded' note is true.
+        with contextlib.suppress(OSError, ProfileError):
+            _git(root, ['reset', '-q', '--', 'sources.yaml'])
+            if previous is None:
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+            else:
+                _atomic_write(path, previous)
+        raise
 
 
 def set_source_mode(root: Path, key: str, mode: str) -> None:
@@ -513,16 +563,27 @@ def _make_link(link: Path, target: Path) -> None:
 
 
 def _adopt(root: Path, link: Path, target: Path) -> None:
-    """Move the real file at link into the profile at target, committing only that path."""
+    """Move the real file at link into the profile at target, committing only that path.
+
+    Re-checks the link under the lock, so a concurrent adopt that already linked it is a no-op.
+    """
     with lock(root):
+        if _status(link, target).state != 'not-a-link':
+            return
         if target.exists() and target.stat().st_size > 0:
-            raise ProfileError(
-                f'{link} and {target} both have content; merge by hand, then rerun '
-                '`flow3 profile setup --adopt`'
-            )
+            if link.read_bytes() != target.read_bytes():
+                raise ProfileError(
+                    f'{link} and {target} both have content and differ. Merge them into {target}, '
+                    f'move {link} aside (e.g. to {link}.bak), then rerun `flow3 profile setup --adopt`'
+                )
+            # Same bytes: the profile already has this content, so only the local copy goes.
+            link.unlink()
+            _make_link(link, target)
+            return
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            os.replace(link, target)
+            # shutil.move falls back to copy-and-delete across filesystems (os.replace raises EXDEV).
+            shutil.move(str(link), str(target))
         except OSError as exc:
             raise ProfileError(f'cannot move {link} to {target}: {exc}') from exc
         # Link first, so a failed commit cannot leave the flows without their principles.
@@ -557,9 +618,8 @@ def apply_links(root: Path, adopt: bool = False) -> List[LinkStatus]:
                     f'{link} is a real file, not a profile link; rerun with --adopt to move '
                     'it into the profile, or merge by hand'
                 )
+            # _adopt links under the lock, and does nothing if the state changed meanwhile.
             _adopt(root, link, target)
-            # _adopt already linked; _make_link is idempotent, so this only re-checks.
-            _make_link(link, target)
     return [_status(link, target) for link, target in plan_links(root)]
 
 
@@ -711,18 +771,35 @@ def push(root: Path, remote: str = 'origin') -> str:
             f'refusing to push: cannot confirm {_redact(url or remote)} is private ({reason})'
         )
 
-    ahead = _git(root, ['rev-list', '--count', f'{remote}/{branch}..HEAD'])
+    # git applies url.*.insteadOf / pushInsteadOf to a URL given on the command line again, so a
+    # matching rule could send the push somewhere gh never checked. Refuse rather than guess.
+    rules = _git(root, ['config', '--get-regexp', r'^url\..*\.(pushinsteadof|insteadof)$'])
+    if rules.returncode == 0:
+        for rule in rules.stdout.splitlines():
+            _name, _, value = rule.partition(' ')
+            if value and url.startswith(value):
+                raise ProfileRefused(
+                    f'refusing to push: a git url rewrite rule matches {_redact(url)}; push by hand'
+                )
+
+    # Resolve the commit once: what is pushed and what is recorded as pushed must be the same.
+    head_sha_result = _git(root, ['rev-parse', '--verify', 'HEAD^{commit}'])
+    if head_sha_result.returncode != 0 or not head_sha_result.stdout.strip():
+        raise ProfileError(f'cannot read HEAD in {root}')
+    sha = head_sha_result.stdout.strip()
+
+    ahead = _git(root, ['rev-list', '--count', f'{remote}/{branch}..{sha}'])
     ahead_text = ahead.stdout.strip() if ahead.returncode == 0 and ahead.stdout.strip() else 'all'
     print(f'pushing to {_redact(url)} (private): {ahead_text} commit(s) ahead')
 
     result = _git(
-        root, ['push', url, f'HEAD:refs/heads/{branch}'],
+        root, ['push', url, f'{sha}:refs/heads/{branch}'],
         timeout=_PUSH_TIMEOUT_S, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'},
     )
     if result.returncode != 0:
         raise ProfileError(f'git push failed in {root}: {_redact(result.stderr.strip())}')
-    # A push to a bare URL does not move the tracking ref; record what was just pushed.
-    tracking = _git(root, ['update-ref', f'refs/remotes/{remote}/{branch}', 'HEAD'])
+    # A push to a bare URL does not move the tracking ref; record the commit that was just pushed.
+    tracking = _git(root, ['update-ref', f'refs/remotes/{remote}/{branch}', sha])
     if tracking.returncode != 0:
         _warn(f'pushed, but could not update refs/remotes/{remote}/{branch}: '
               f'{_redact(tracking.stderr.strip())}')
@@ -780,14 +857,17 @@ def resolve_mode(root: Path, key: str, interactive: bool,
     if stored is not None:
         return stored
     if not interactive or answer is None:
-        print(f'note: {key} has no mode set; treating as principles-only', file=sys.stderr)
+        print(f'note: {key} has no mode set; treating as principles-only. Set one with '
+              f'`flow3 profile mode <mode> --key {key}`', file=sys.stderr)
         return 'principles-only'
     try:
         _write_source_mode(root, key, answer)
-    except (Exception, KeyboardInterrupt):
-        print(f'note: could not record a mode for {key}; treating this write as principles-only',
+    except Exception as exc:
+        # Fail toward the human's answer: an 'exclude' answer must never become a write.
+        fallback = 'exclude' if answer == 'exclude' else 'principles-only'
+        print(f'note: could not record the mode for {key} ({exc}); treating this write as {fallback}',
               file=sys.stderr)
-        return 'principles-only'
+        return fallback
     return answer
 
 
@@ -814,6 +894,22 @@ def _check_principle(principle: principles.Principle) -> None:
         value = getattr(principle, name)
         if len(value.splitlines()) > 1 or '\n' in value or '\r' in value:
             raise ProfileError(f'{name} must be a single line')
+
+
+_DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
+_SESSION_RE = re.compile(r'[A-Za-z0-9._:-]+')
+
+
+def _check_evidence(evidence: Evidence) -> None:
+    """The header lines are parsed back (source: <key>), so they must be single, well-formed tokens."""
+    if not _DATE_RE.fullmatch(evidence.date or ''):
+        raise ProfileError(f'evidence date {evidence.date!r} must look like YYYY-MM-DD')
+    if not _SESSION_RE.fullmatch(evidence.session or ''):
+        raise ProfileError(
+            f'evidence session {evidence.session!r} may only contain A-Z a-z 0-9 . _ : -'
+        )
+    if not (evidence.quote or '').strip():
+        raise ProfileError('evidence quote must not be empty')
 
 
 def _norm_text(text: str) -> str:
@@ -845,6 +941,8 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
     if scope not in ('personal', 'project'):
         raise ProfileError(f'invalid scope {scope!r}; expected personal or project')
     _check_principle(principle)
+    if evidence is not None:
+        _check_evidence(evidence)
 
     # Ask for an unset mode before taking the lock, so an unanswered prompt cannot block
     # other sessions. resolve_mode re-reads the stored mode under the lock.
@@ -862,8 +960,19 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
             if blocker is not None:
                 raise ProfileError(blocker)
             target = root / 'projects' / (source_key + '.md')
+            link_path = project_link_path(source_key)
         else:
             target = root / 'principles.md'
+            link_path = _personal_link()
+            # A principle in the profile only applies if ~/.claude/principles.md links to it.
+            link_state = _status(link_path, target)
+            if link_state.state == 'not-a-link':
+                raise ProfileError(
+                    f'{link_path} is a real file, not a profile link, so a personal principle would never '
+                    'apply; run `flow3 profile setup --adopt` to move it into the profile first'
+                )
+            if link_state.state == 'wrong-link':
+                raise ProfileError(_foreign_link_message(link_path, target))
 
         text = target.read_text(encoding='utf-8') if target.exists() else ''
         _goal, existing = principles.parse(text, scope)
@@ -888,7 +997,13 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
 
         touched = [target] + ([evid_path] if evid_path is not None else [])
         before = {path: _snapshot(path) for path in touched}
+        # The link is the last thing that can change outside the profile; remember it so a
+        # rollback can undo it. Linking happens before the commit, so a failed link is never committed.
+        link_state_before = _status(link_path, target).state
+        link_before = os.readlink(link_path) if link_path.is_symlink() else None
+        link_changed = False
         written: List[Path] = []
+        committed = False
         try:
             _append_text(target, principles.as_text('', [principle]))
             written.append(target)
@@ -901,18 +1016,96 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
                 _append_text(evid_path, block)
                 written.append(evid_path)
 
+            if link_state_before != 'ok':
+                link_changed = True
+                if scope == 'project':
+                    link_project(root, source_key)
+                else:
+                    _make_link(link_path, target)
+
             rel = [str(p.relative_to(root)) for p in written]
             committed = _commit(root, rel, f'profile: add {principle.id} ({scope})')
-
-            if scope == 'project':
-                link_project(root, source_key)
         except BaseException:
             for path in touched:
                 with contextlib.suppress(OSError):
                     _restore(path, before[path])
+            if link_changed:
+                _restore_link(link_path, link_before)
             rel_all = [str(p.relative_to(root)) for p in touched]
             with contextlib.suppress(ProfileError):
                 _git(root, ['reset', '-q', '--', *rel_all])
             raise
 
         return AddResult(mode, written, committed)
+
+
+def _restore_link(link: Path, before: Optional[str]) -> None:
+    """Undo a link change made by a failed add: remove a link it created, or point it back."""
+    with contextlib.suppress(OSError, ProfileError):
+        if before is None:
+            if link.is_symlink():
+                link.unlink()
+        elif not link.is_symlink() or os.readlink(link) != before:
+            _make_link(link, Path(before))
+
+
+# ---------------------------------------------------------------- leftovers
+
+def _evidence_blocks(path: Path) -> List[Tuple[str, str]]:
+    """(header, source) for each '## ' block in an evidence file; source is '' when it has none."""
+    try:
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError):
+        return []
+    blocks: List[Tuple[str, str]] = []
+    header: Optional[str] = None
+    source = ''
+    for line in text.splitlines():
+        if line.startswith('## '):
+            if header is not None:
+                blocks.append((header, source))
+            header, source = line, ''
+        elif header is not None and not source and line.startswith('source:'):
+            source = line[len('source:'):].strip()
+    if header is not None:
+        blocks.append((header, source))
+    return blocks
+
+
+def leftovers_for(root: Path, key: str, mode: str) -> List[Tuple[Path, str]]:
+    """What a source's content already in the profile would keep sharing after a tighter mode.
+
+    Read-only; deletes nothing. For principles-only that is the quote blocks tagged
+    'source: <key>' under evidence/. For exclude, also projects/<key>.md and its link. Each entry
+    is (path, description): for a quote block the description is its '## <date> <session>'
+    header, plus a note when the file also holds another source's blocks.
+    """
+    validate_key(key)
+    if mode not in MODES:
+        raise ProfileError(f'invalid mode {mode!r}; expected one of {", ".join(MODES)}')
+    if mode == 'include':
+        return []
+    root = Path(root)
+    wanted = key.casefold()
+    found: List[Tuple[Path, str]] = []
+    evid_dir = root / 'evidence'
+    if evid_dir.is_dir():
+        for path in sorted(evid_dir.rglob('*.md')):
+            if not path.is_file():
+                continue
+            blocks = _evidence_blocks(path)
+            mine = [header for header, source in blocks if source.casefold() == wanted]
+            if not mine:
+                continue
+            shared = any(source.casefold() != wanted for _, source in blocks)
+            note = ' (file also holds evidence from other repos; remove only these blocks)' if shared else ''
+            for header in mine:
+                found.append((path, header + note))
+    if mode == 'exclude':
+        project_file = root / 'projects' / (key + '.md')
+        if project_file.is_file():
+            found.append((project_file, 'project principles file'))
+        link = project_link_path(key)
+        if link.is_symlink():
+            found.append((link, 'project link (points into the profile)'))
+    return found
