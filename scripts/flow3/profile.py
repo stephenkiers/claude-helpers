@@ -993,7 +993,7 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
 
         evid_path: Optional[Path] = None
         if evidence is not None and mode == 'include':
-            evid_path = root / 'evidence' / (principle.id + '.md')
+            evid_path = _evidence_path(root, principle.id, source_key)
 
         touched = [target] + ([evid_path] if evid_path is not None else [])
         before = {path: _snapshot(path) for path in touched}
@@ -1070,6 +1070,21 @@ def _evidence_blocks(path: Path) -> List[Tuple[str, str]]:
     if header is not None:
         blocks.append((header, source))
     return blocks
+
+
+def _evidence_path(root: Path, pid: str, key: str) -> Path:
+    """Where key's quotes for principle pid go, never into a file holding another source's quotes.
+
+    That is evidence/<pid>.md, unless the file already holds something that is not a block tagged
+    'source: <key>' (principle ids are not unique across repos); then evidence/<key>/<pid>.md.
+    """
+    flat = Path(root) / 'evidence' / (pid + '.md')
+    if not flat.exists() or (flat.is_file() and flat.stat().st_size == 0):
+        return flat
+    blocks = _evidence_blocks(flat)
+    if blocks and all(source.casefold() == key.casefold() for _, source in blocks):
+        return flat
+    return Path(root) / 'evidence' / key / (pid + '.md')
 
 
 def leftovers_for(root: Path, key: str, mode: str) -> List[Tuple[Path, str]]:

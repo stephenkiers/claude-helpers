@@ -198,6 +198,25 @@ def t_leftovers_listed():
                   any("also holds evidence from other repos" in what for _, what in found), repr(found))
 
 
+# -- r1-50: evidence from different repos is kept in separate files ----------------------------
+
+def t_evidence_per_source():
+    root, home = sandbox("per-source", "include")
+    (root / "sources.yaml").write_text("%s: include\nother.repo: include\n" % KEY)
+    git(root, "commit", "-q", "-am", "two sources")
+    profile.add_principle(root, principle(), "project", KEY, evidence=evidence())
+    profile.add_principle(root, principle(), "project", "other.repo", evidence=evidence(session="sess-2"))
+    first = (root / "evidence" / "P-keep-it-small.md").read_text()
+    second = root / "evidence" / "other.repo" / "P-keep-it-small.md"
+    h.test_result("the first repo's file holds only its quotes", "other.repo" not in first, repr(first))
+    h.test_result("the second repo gets its own file",
+                  second.is_file() and "source: other.repo" in second.read_text())
+    found = profile.leftovers_for(root, "other.repo", "principles-only")
+    h.test_result("the listing names the second repo's own file, unflagged",
+                  found == [(second, "## 2026-01-02 sess-2")], repr(found))
+    h.test_result("both adds are committed", status(root) == "", repr(status(root)))
+
+
 # -- r1-19, r1-39: a personal add must be in force --------------------------------------------
 
 def t_personal_real_file_refused():
@@ -250,6 +269,7 @@ def main():
     t_profile_path_round_trip()
     t_evidence_header_checked()
     t_leftovers_listed()
+    t_evidence_per_source()
     t_personal_real_file_refused()
     t_personal_missing_link_created()
     t_exclude_answer_not_downgraded()

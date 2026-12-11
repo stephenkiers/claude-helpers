@@ -22,7 +22,7 @@ The profile repo is a plain git repository with this layout:
 ```
 principles.md              # personal principles (shared across all projects)
 projects/<owner>.<name>.md # one principles file per project, keyed by repo
-evidence/                  # the quotes behind each principle (one file per principle id)
+evidence/                  # the quotes behind each principle (a file never mixes repos, see below)
 sources.yaml               # per-project source modes, one `key: mode` per line
 VERSION                    # layout version, content "1\n"
 ```
@@ -108,9 +108,10 @@ warns that these items are still committed, the next `profile push` publishes th
 them even after the files are removed (and so does any remote already pushed to). Nothing is deleted
 automatically.
 
-**Open:** `evidence/<id>.md` is keyed by principle id only, so two repos that share a principle id write
-to one file. The block-level listing above covers this for now. A per-source layout (for example
-`evidence/<key>/<id>.md`) is the proposed fix, and it needs the protected evidence tests updated first.
+**One repo per evidence file.** Principle ids are not unique across repos. Quotes go to
+`evidence/<id>.md`; when that file already holds another repo's quotes (or text with no `source:`),
+they go to `evidence/<key>/<id>.md` instead. The block-level listing above still marks a file that was
+mixed by hand.
 
 ### 4. Commit and push are separate steps
 
