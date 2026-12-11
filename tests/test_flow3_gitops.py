@@ -132,6 +132,35 @@ h.test_result("merge_in reports conflict", (not clean) and files == ["f.txt"], s
 gitops.abort_merge(other)
 h.test_result("abort_merge restores a clean tree", gitops.changed_files(other) == [])
 
+# merge_in: a conflict git settles from a remembered resolution is a clean merge (#984)
+rr, _ = make_repo("g-rerere", {"f.txt": "1\n"})
+sh(["git", "config", "rerere.enabled", "true"], rr)
+sh(["git", "config", "rerere.autoupdate", "true"], rr)
+commit_push(rr, "f.txt", "main side\n", "main edits f")
+sh(["git", "checkout", "-q", "-b", "side", "HEAD~1"], rr)
+(rr / "f.txt").write_text("side edit\n")
+gitops.commit_all(rr, "side edits f")
+clean, files = gitops.merge_in(rr, "origin/main")
+h.test_result("rerere: the first meeting is a conflict", (not clean) and files == ["f.txt"], str((clean, files)))
+(rr / "f.txt").write_text("both sides\n")
+sh(["git", "add", "f.txt"], rr)
+sh(["git", "commit", "-q", "--no-edit"], rr)  # records the resolution
+sh(["git", "reset", "-q", "--hard", "HEAD~1"], rr)
+clean, files = gitops.merge_in(rr, "origin/main")
+h.test_result("rerere: the replayed resolution is a clean, committed merge",
+              clean and files == [] and (rr / "f.txt").read_text() == "both sides\n"
+              and gitops.changed_files(rr) == [] and not gitops.is_behind(rr, "origin/main")
+              and gitops._git_rc(["rev-parse", "-q", "--verify", "MERGE_HEAD"], rr)[0] != 0,
+              str((clean, files)))
+# a remembered resolution that still holds a marker is not replayed as success
+sh(["git", "reset", "-q", "--hard", "HEAD~1"], rr)
+h.test_result("no merge in progress is not a replayed resolution", not gitops._replayed_resolution(rr))
+subprocess.run(["git", "merge", "--no-edit", "origin/main"], cwd=str(rr), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+(rr / "f.txt").write_text("<<<<<<< HEAD\nside edit\n=======\nmain side\n>>>>>>> origin/main\n")
+sh(["git", "add", "f.txt"], rr)
+h.test_result("a staged conflict marker is not a replayed resolution", not gitops._replayed_resolution(rr))
+gitops.abort_merge(rr)
+
 # diff helpers
 h.test_result("diff_names lists the branch's change", gitops.diff_names(other, "origin/main") == ["f.txt"])
 h.test_result("diff has the edit", "side edit" in gitops.diff(other, "origin/main"))
