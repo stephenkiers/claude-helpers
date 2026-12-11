@@ -319,6 +319,15 @@ h.test_result("limit: exceeding the ceiling stops `limit` after bounded waits",
               stop is not None and SLEEPS == [60] and len(box.launches()) == 2 and stop.evidence is not None,
               "%s %s" % (SLEEPS, stop))
 h.test_result("limit: note_limit wrote the shared back-off", runner.limit_wait_remaining() > 0)
+h.test_result("limit: a stop past the ceiling carries the shared back-off's end as resets_at (#984)",
+              stop is not None and stop.resets_at is not None and abs(stop.resets_at - runner.limit_until()) < 1e-6,
+              repr(getattr(stop, "resets_at", None)))
+far = int(time.time()) + 3 * 3600
+box.script([], default={"mode": "limit", "resets_at": far})
+stop = expect_stop(lambda: heal.call(box.ctx, judge_spec(box)), "limit", tried=False)
+h.test_result("limit: a stop past the ceiling carries the call's resetsAt (#984)",
+              stop is not None and stop.resets_at == float(far) and SLEEPS == [],
+              "%s %s" % (SLEEPS, getattr(stop, "resets_at", None)))
 os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 
 # =============================================================================================
