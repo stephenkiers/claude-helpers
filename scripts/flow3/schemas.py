@@ -221,7 +221,7 @@ PLAN_SYNTHESIS: Schema = _obj(
     required=["status"],
 )
 
-# A proposed split of an oversized plan into linked tickets (#944; returned by a model call in part 2).
+# A proposed split of an oversized plan into linked tickets (#944; returned by the plan_split call).
 # `units` holds plan unit ids (the plan's `_UNIT.id`); `after` holds indexes of earlier tickets in this list.
 # scripts/flow3/plan_split.validate_split checks what the schema cannot (coverage, order, size).
 PLAN_SPLIT: Schema = _obj(
@@ -576,6 +576,7 @@ BY_ROLE: Dict[str, Schema] = {
     "plan_expert": PLAN_EXPERT,
     "plan_carl": PLAN_EXPERT,
     "plan_synthesis": PLAN_SYNTHESIS,
+    "plan_split": PLAN_SPLIT,
     "plan_auditor": PLAN_AUDIT,
     "plan_rebuttal": PLAN_REBUTTAL,
     "plan_stances": PANEL_STANCES,
