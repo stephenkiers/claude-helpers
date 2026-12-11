@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml  # type: ignore[import-untyped]
 
-from scripts.flow3 import gitops, record
+from scripts.flow3 import codepin, gitops, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
 
@@ -56,14 +56,14 @@ def file_map(root: Path, limit: int = 400) -> str:
 
 def reviewers(context: str) -> List[Dict[str, Any]]:
     """Entries of reviewers/index.yaml that take part in `context` ("plan" or "review")."""
-    data = yaml.safe_load((REVIEWERS_DIR / "index.yaml").read_text(encoding="utf-8")) or {}
+    data = yaml.safe_load(codepin.read_text(REVIEWERS_DIR / "index.yaml")) or {}
     return [r for r in data.get("reviewers", [])
             if isinstance(r, dict) and context in (r.get("contexts") or {})]
 
 
 def persona_text(entry: Dict[str, Any]) -> str:
     """The reviewer's persona file, as text."""
-    return (REVIEWERS_DIR / str(entry.get("file"))).read_text(encoding="utf-8")
+    return codepin.read_text(REVIEWERS_DIR / str(entry.get("file")))
 
 
 def file_issue(ctx: Ctx, key: str, title: str, body: str, what: str) -> Dict[str, Any]:
