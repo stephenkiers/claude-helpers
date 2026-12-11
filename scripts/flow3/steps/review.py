@@ -9,7 +9,7 @@ a stop or a crash) never redoes a finished phase:
     data.review = {"rounds": [<finished round>...], "phase": <last saved phase>, "current": {...} or absent}
 
 `current` is the round in progress: {"round", "from", "to", then, as phases finish, "sweep", "findings",
-"verified", "triage", "answers_in" (answers taken), "measurements"}. When cards were asked, `current` also holds
+"dedupe", "verified", "triage", "answers_in" (answers taken), "measurements"}. When cards were asked, `current` also holds
 "groups" (card id -> the finding ids its answer covers; a missing map means one card per finding),
 "cards_before_merge" and "cards_after_merge" (counts of cards), and "split" (merged card ids the human split).
 """
@@ -21,8 +21,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (config, gitops, heal, light_path, north_star, plan_interfaces, principles, prompts,
-                           questions, record, schemas, voice)
+from scripts.flow3 import (config, finding_dedupe, gitops, heal, light_path, north_star, plan_interfaces,
+                           principles, prompts, questions, record, schemas, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge, review_route
@@ -1433,7 +1433,7 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "size": dict(cur.get("size") or {}), "groups": dict(cur.get("groups") or {}),
                 "cards_before_merge": int(cur.get("cards_before_merge") or 0),
                 "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or []),
-                "split_groups": dict(cur.get("split_groups") or {}),
+                "split_groups": dict(cur.get("split_groups") or {}), "dedupe": dict(cur.get("dedupe") or {}),
                 "north_star_blind": dict(cur.get("north_star_blind") or {}), "filed": dict(cur.get("filed") or {})}
     if "stances" in cur:
         rnd["stances"] = cur["stances"]
@@ -1576,8 +1576,8 @@ def run(ctx: Ctx) -> StageResult:
         cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
         cur["promoted"] = list(cur.get("promoted") or []) + [CARL + CARL_AFTER_SUFFIX]
         _save(flow, cur, "carl")
-    if "verified" not in cur:
-        if findings:
+    if "verified" not in cur:  # duplicates in the round collapse once, before the verifier (finding_dedupe, #1053)
+        if (findings := finding_dedupe.into(cur)):
             _verify(ctx, findings, diff, files)
         cur["verified"] = True
         _save(flow, cur, "verified")

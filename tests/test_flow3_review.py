@@ -464,6 +464,32 @@ h.test_result("re-entry mid-round does not redo the sweep or promote",
               counts() == {"review_carl": 1, "verifier": 1, "triage": 1} and res.info == {"fix_needed": True, "last_round": True}
               and data(box)["rounds"][0]["findings"][0]["title"] == "saved finding", str(counts()))
 
+# ---- #1053: duplicate findings in a round collapse before the verifier ---------------------------
+
+box = Box()
+head = box.commit("src/a.py", "x = 1\n")
+dupes = [{"id": "r0-%d" % i, "lens": lens, "file": "src/a.py", "line": 1, "severity": sev,
+          "title": title, "detail": "d", "suggestion": "s%d" % i}
+         for i, (lens, sev, title) in enumerate([("Uncle Bob", "medium", "Unchecked None return from load()"),
+                                                 ("Rachel", "high", "Unchecked None return from load"),
+                                                 ("Tara TypeSafe", "low", "unchecked none return from load()."),
+                                                 ("Uncle Bob", "low", "Helper name is misleading")], 1)]
+box.flow.set_data("review", {"rounds": [], "phase": "carl", "current": {
+    "round": 0, "from": box.base, "to": head, "sweep": {}, "findings": dupes, "promoted": ["Uncle Bob"],
+    "carl": {"disputed": 0, "ran": True}}})
+script([verdicts({"r0-1": "confirmed", "r0-4": "confirmed"}), triage(doing=["r0-1"], deferred=["r0-4"])])
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+seen = invocations("verifier")[0]["prompt"] + invocations("triage")[0]["prompt"]
+h.test_result("#1053: duplicates collapse once; the round keeps dedupe with raw and distinct counts",
+              rnd.get("dedupe") == {"raw": 4, "distinct": 2, "merged": {"r0-1": ["r0-2", "r0-3"]}}
+              and [f["id"] for f in rnd["findings"]] == ["r0-1", "r0-4"]
+              and rnd["findings"][0]["severity"] == "high" and rnd["findings"][0]["merged"] == ["r0-2", "r0-3"],
+              json.dumps(rnd.get("dedupe")))
+h.test_result("#1053: the verifier and the Triage Chief see only distinct ids",
+              counts() == {"verifier": 1, "triage": 1} and "r0-1" in seen and "r0-4" in seen
+              and "r0-2" not in seen and "r0-3" not in seen, str(counts()))
+
 # ---- measurements -----------------------------------------------------------------------------
 
 box = Box()
