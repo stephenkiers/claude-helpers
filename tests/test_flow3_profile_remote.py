@@ -7,6 +7,8 @@ No network: `gh` is a fake script on PATH that adds a github.com remote the way 
 
 import argparse
 import builtins
+import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -322,6 +324,229 @@ def t9_install_sh():
                   all(s in text for s in ("Profile repo (optional)", "new:<path>", "(blank)", "<path>       use")))
 
 
+LATE_BIN = TMP / "late-bin"
+# A gh whose repo create fails after the repo exists on GitHub (no local remote is added). `repo view`
+# answers the visibility in LATE_VIS, or exits 1 when LATE_VIS is unset (no such repo).
+LATE_GH = r'''#!/bin/sh
+echo "host=$GH_HOST $*" >> "%(log)s"
+if [ "$1" = "api" ]; then
+    echo "octo"
+    exit 0
+fi
+if [ "$1 $2" = "repo create" ]; then
+    echo "boom: connection reset" >&2
+    exit 1
+fi
+if [ "$1 $2" = "repo view" ]; then
+    [ -n "$LATE_VIS" ] || { echo "Could not resolve to a Repository" >&2; exit 1; }
+    echo "{\"visibility\":\"$LATE_VIS\"}"
+    exit 0
+fi
+exit 0
+''' % {"log": GH_LOG}
+script(LATE_BIN / "gh", LATE_GH)
+
+
+@contextlib.contextmanager
+def late_gh(visibility=None):
+    """Put the failing gh first on PATH; LATE_VIS (if any) is what its repo view reports."""
+    saved = os.environ["PATH"]
+    os.environ["PATH"] = str(LATE_BIN) + os.pathsep + saved
+    if visibility is None:
+        os.environ.pop("LATE_VIS", None)
+    else:
+        os.environ["LATE_VIS"] = visibility
+    GH_LOG.write_text("")
+    try:
+        yield
+    finally:
+        os.environ["PATH"] = saved
+        os.environ.pop("LATE_VIS", None)
+
+
+def t10_late_failure_private_recipe():
+    root, bare = new_profile("t10-late-private"), bare_for("t10")
+    with late_gh(visibility="PRIVATE"):
+        message = error_of(lambda: profile.create_remote(root))
+    h.test_result("T10 a gh failure after the create starts 'gh repo create failed: '",
+                  message is not None and message.startswith("gh repo create failed: "), repr(message))
+    h.test_result("T10 a private repo that exists is named and given the recipe",
+                  message is not None and "octo/t10-late-private" in message and "exists" in message.lower()
+                  and "remote add origin https://github.com/octo/t10-late-private.git" in message
+                  and "profile push" in message, repr(message))
+    h.test_result("T10 the failed create adds no remote and pushes nothing",
+                  profile.push_url(root) is None and commits(bare) == set() and SSH_LOG.read_text() == "",
+                  repr(message))
+
+
+def t11_late_failure_public_or_no_probe():
+    public = new_profile("t11-late-public")
+    with late_gh(visibility="PUBLIC"):
+        message = error_of(lambda: profile.create_remote(public))
+    h.test_result("T11 a late failure whose repo reads back public says it is not private",
+                  message is not None and message.startswith("gh repo create failed: ")
+                  and "not private" in message.lower(), repr(message))
+    h.test_result("T11 a public repo is given no private-repo recipe",
+                  message is not None and "remote add origin" not in message, repr(message))
+
+    missing = new_profile("t11-late-missing")
+    with late_gh(visibility=None):
+        message = error_of(lambda: profile.create_remote(missing))
+    lowered = (message or "").lower()
+    h.test_result("T11 a probe that finds no repo adds no extra text",
+                  message is not None and message.startswith("gh repo create failed: ")
+                  and "not private" not in lowered and "exists" not in lowered
+                  and "remote add origin" not in message, repr(message))
+    h.test_result("T11 no remote is added in either case",
+                  profile.push_url(public) is None and profile.push_url(missing) is None)
+
+
+def t12_setup_late_failure_is_a_warning():
+    reset_prefs()
+    target = TMP / "t12-profile"
+    with late_gh(visibility="PRIVATE"):
+        done = setup("--path", str(target), "--create", "--create-remote")
+    out = done.stdout + done.stderr
+    h.test_result("T12 a late gh failure in setup is a warning and exits 0",
+                  done.returncode == 0 and "warning:" in out and "gh repo create failed" in out, out)
+    h.test_result("T12 the profile stays local-only", profile.push_url(target) is None, out)
+
+
+def t13_dash_names_never_reach_gh():
+    for name in ("--public", "-x"):
+        root = new_profile(name)
+        fake_gh()
+        message = error_of(lambda: profile.create_remote(root))
+        h.test_result("T13 a profile directory named %r is refused as a repo name" % name,
+                      message is not None and "not a usable GitHub repo name" in message, repr(message))
+        h.test_result("T13 gh is never asked to create a repo named %r" % name,
+                      not created(), GH_LOG.read_text())
+
+
+def t14_skip_with_create_remote_is_usage_error():
+    reset_prefs()
+    fake_gh()
+    done = setup("--skip", "--create-remote")
+    out = done.stdout + done.stderr
+    h.test_result("T14 --skip with --create-remote is a usage error that names the flag",
+                  done.returncode != 0 and "--create-remote" in out, out)
+    h.test_result("T14 nothing is created", not created(), GH_LOG.read_text())
+
+
+def t15_setup_flag_with_existing_origin():
+    reset_prefs()
+    root = new_profile("t15-has-origin")
+    git(root, "remote", "add", "origin", "git@github.com:octo/elsewhere.git")
+    fake_gh()
+    done = setup("--path", str(root), "--create", "--create-remote")
+    out = done.stdout + done.stderr
+    h.test_result("T15 --create-remote on a profile with an origin says so and that nothing was created",
+                  "already has a remote" in out and "nothing created" in out, out)
+    h.test_result("T15 no repo is created for it", not created(), GH_LOG.read_text())
+
+
+def t16_public_readback_is_a_hard_stop():
+    reset_prefs()
+    target, bare = TMP / "t16-profile", bare_for("t16")
+    fake_gh(visibility="PUBLIC")
+    done = setup("--path", str(target), "--create", "--create-remote")
+    out = done.stdout + done.stderr
+    h.test_result("T16 a public read-back makes setup exit non-zero and names the public remote",
+                  done.returncode != 0 and "public" in out.lower(), out)
+    h.test_result("T16 nothing is pushed", commits(bare) == set() and SSH_LOG.read_text() == "", out)
+
+
+def t17_flag_non_terminal_prints_then_creates():
+    reset_prefs()
+    target, bare = TMP / "t17-profile", bare_for("t17")
+    fake_gh()
+    done = setup("--path", str(target), "--create", "--create-remote")
+    out = done.stdout + done.stderr
+    h.test_result("T17 the flag path prints 'would create <login>/<name> (private)'",
+                  "would create octo/t17-profile (private)" in out, out)
+    h.test_result("T17 without a terminal the flag creates without asking", "[y/N]" not in out and created(), out)
+    h.test_result("T17 the layout commit is pushed", git(target, "rev-parse", "HEAD") in commits(bare), out)
+
+
+def ask_capture(target, answer="", eof=False, create_remote=False):
+    """Run setup in-process on a terminal; returns (return code, questions asked, whether gh created, output)."""
+    reset_prefs()
+    fake_gh()
+    asked = []
+
+    def fake_input(prompt=""):
+        asked.append(prompt)
+        if eof:
+            raise EOFError
+        return answer
+
+    real_stdin, real_input = cli.sys.stdin, builtins.input
+    cli.sys.stdin, builtins.input = _Terminal(), fake_input
+    out = io.StringIO()
+    try:
+        args = argparse.Namespace(skip=False, path=str(target), create=True, adopt=False,
+                                  create_remote=create_remote)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = cli._profile_setup(args)
+    finally:
+        cli.sys.stdin, builtins.input = real_stdin, real_input
+    return rc, asked, created(), out.getvalue()
+
+
+def t18_terminal_flag_confirms():
+    bare_for("t18")
+    rc, asked, made, out = ask_capture(TMP / "t18-yes", answer="yes", create_remote=True)
+    h.test_result("T18 on a terminal the flag still asks, naming the account and repo",
+                  len(asked) == 1 and "[y/N]" in asked[0] and "octo/t18-yes" in asked[0], repr(asked))
+    h.test_result("T18 yes with the flag creates the repo", made, out)
+
+    rc, asked, made, out = ask_capture(TMP / "t18-no", answer="n", create_remote=True)
+    h.test_result("T18 no with the flag creates nothing, says so, and exits 0",
+                  len(asked) == 1 and not made and "nothing created" in out and rc == 0, repr((rc, out)))
+
+
+def t19_offer_path_prints_would_create():
+    bare_for("t19")
+    rc, asked, made, out = ask_capture(TMP / "t19-offer", answer="n")
+    h.test_result("T19 the offer path prints 'would create octo/<name> (private)' before asking",
+                  "would create octo/t19-offer (private)" in out and len(asked) == 1, out)
+
+
+def t20_eof_at_question_is_no():
+    bare_for("t20")
+    for create_remote in (False, True):
+        label = "flag" if create_remote else "offer"
+        rc, asked, made, out = ask_capture(TMP / ("t20-eof-" + label), eof=True, create_remote=create_remote)
+        h.test_result("T20 EOF at the question (%s path) creates nothing and exits 0" % label,
+                      rc == 0 and len(asked) == 1 and not made and "Traceback" not in out, repr((rc, out)))
+
+
+def t21_gh_login_rules():
+    for login in ("bad.name", "-lead", "trail-"):
+        fake_gh(login=login)
+        result = profile.gh_login()
+        h.test_result("T21 the login %r is rejected" % login,
+                      isinstance(result, tuple) and result[0] is None, repr(result))
+    fake_gh(login="octo-cat1")
+    result = profile.gh_login()
+    h.test_result("T21 the login octo-cat1 is accepted",
+                  isinstance(result, tuple) and result[0] == "octo-cat1", repr(result))
+
+
+def t22_readme_lists_itself():
+    root = new_profile("t22-readme")
+    text = (root / "README.md").read_text()
+    rows = [line for line in text.splitlines() if line.lstrip().startswith("|") and "README.md" in line]
+    h.test_result("T22 the generated README has a row for README.md in its What-is-in-here table",
+                  "What is in here" in text and len(rows) >= 1, text[:400])
+
+
+def t23_create_remote_docstring_has_raises():
+    doc = profile.create_remote.__doc__ or ""
+    h.test_result("T23 create_remote's docstring has a Raises section naming ProfileError",
+                  "Raises" in doc and "ProfileError" in doc, doc[:300])
+
+
 CASES = [
     ("T1 README", t1_readme),
     ("T2 create remote", t2_create_remote),
@@ -332,6 +557,20 @@ CASES = [
     ("T7 cli gh not ready", t7_cli_flag_gh_not_ready),
     ("T8 offer", t8_offer),
     ("T9 install.sh", t9_install_sh),
+    ("T10 late failure private", t10_late_failure_private_recipe),
+    ("T11 late failure public or no probe", t11_late_failure_public_or_no_probe),
+    ("T12 setup late failure", t12_setup_late_failure_is_a_warning),
+    ("T13 dash names", t13_dash_names_never_reach_gh),
+    ("T14 skip with create-remote", t14_skip_with_create_remote_is_usage_error),
+    ("T15 flag with existing origin", t15_setup_flag_with_existing_origin),
+    ("T16 public read-back", t16_public_readback_is_a_hard_stop),
+    ("T17 flag non-terminal", t17_flag_non_terminal_prints_then_creates),
+    ("T18 terminal flag", t18_terminal_flag_confirms),
+    ("T19 offer prints would-create", t19_offer_path_prints_would_create),
+    ("T20 EOF is no", t20_eof_at_question_is_no),
+    ("T21 gh_login rules", t21_gh_login_rules),
+    ("T22 README lists itself", t22_readme_lists_itself),
+    ("T23 create_remote docstring", t23_create_remote_docstring_has_raises),
 ]
 
 for case_name, case in CASES:

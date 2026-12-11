@@ -253,6 +253,20 @@ def test_plain_install_is_offline_and_survives_an_unadopted_file():
     return True, ""
 
 
+def test_profile_remote_with_skip_profile_is_an_error():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        home, caller, env = sandbox(tmpdir)
+
+        result = install(env, "--from-worktree", "--profile-remote", "--skip-profile", cwd=str(caller))
+        if result.returncode != 1:
+            return False, f"expected exit 1, got {result.returncode}: {result.stdout}{result.stderr}"
+        if "Error: --profile-remote cannot be used with --skip-profile" not in result.stderr:
+            return False, f"the conflict was not named on stderr: {result.stderr!r}"
+        if (home / ".claude").exists() or recorded_profile(home) is not None:
+            return False, "the conflicting run changed the install before refusing"
+        return True, ""
+
+
 if __name__ == "__main__":
     h = Harness("INSTALL.SH PROFILE CHECK TEST SUITE")
 
@@ -279,5 +293,8 @@ if __name__ == "__main__":
 
     passed, msg = test_plain_install_is_offline_and_survives_an_unadopted_file()
     h.test_result("plain install is offline and does not fail on an unadopted file", passed, msg)
+
+    passed, msg = test_profile_remote_with_skip_profile_is_an_error()
+    h.test_result("--profile-remote with --skip-profile exits 1 before changing anything", passed, msg)
 
     h.summarize_and_exit()
