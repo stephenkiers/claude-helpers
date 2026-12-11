@@ -27,6 +27,9 @@ and `check.base: true` in `flow.yaml` runs the fast check on the base at the sta
 check runs at the merge gate. `principles init` asks for a goal and themes and writes
 the starter principles the experts read.
 
+The principles files can also be links into a private profile repo (`profile setup`, `profile check`).
+`profile add` writes a principle only after the human has accepted it, and nothing is added without that.
+
 Two keys shape how the implement stage and the cards behave:
 
 ```yaml

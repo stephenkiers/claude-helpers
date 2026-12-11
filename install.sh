@@ -1,23 +1,50 @@
 #!/bin/bash
 set -e
 
+# The caller's directory, captured before anything changes it: relative profile paths are
+# resolved against it, not against the claude-helpers checkout that run_profile_setup enters.
+CALLER_PWD="$PWD"
+
 # Usage: ./install.sh [--with-zsh-keybindings] [--with-telemetry] [--check] [--from-worktree]
+#                     [--profile PATH] [--create-profile PATH] [--skip-profile]
 #   --check                  Read-only drift report: repo files not linked into ~/.claude, wrong or
-#                            stale links. Exit 0 = no drift, 1 = drift. Changes nothing.
+#                            stale links, and profile-* drift (flow3 profile check). Exit 0 = no
+#                            drift, 1 = drift. Changes nothing and makes no network calls.
 #   --with-zsh-keybindings   Also add Option+Arrow word jumping to ~/.zshrc (opt-in).
 #   --with-telemetry         Register telemetry hooks in ~/.claude/settings.json (opt-in).
 #   --from-worktree          Allow installing from a linked git worktree (refused by default).
+#   --profile PATH           Use the existing profile repo at PATH (recorded in preferences.yaml).
+#   --create-profile PATH    Create a new profile repo at PATH, then record it.
+#   --skip-profile           Do not set up a profile repo (no prompt, nothing recorded).
+#   With no profile flag, an interactive run with no profile_repo: set asks for one (blank skips).
 WITH_ZSH_KEYBINDINGS=0
 FROM_WORKTREE=0
 WITH_TELEMETRY=0
 CHECK_ONLY=0
-for arg in "$@"; do
-    case "$arg" in
+PROFILE_PATH=""
+CREATE_PROFILE_PATH=""
+SKIP_PROFILE=0
+while [ $# -gt 0 ]; do
+    case "$1" in
         --with-zsh-keybindings) WITH_ZSH_KEYBINDINGS=1 ;;
         --with-telemetry) WITH_TELEMETRY=1 ;;
         --check) CHECK_ONLY=1 ;;
         --from-worktree) FROM_WORKTREE=1 ;;
+        --skip-profile) SKIP_PROFILE=1 ;;
+        --profile|--create-profile)
+            if [ $# -lt 2 ]; then
+                echo "Error: $1 needs a PATH" >&2
+                exit 1
+            fi
+            if [ "$1" = "--profile" ]; then
+                PROFILE_PATH="$2"
+            else
+                CREATE_PROFILE_PATH="$2"
+            fi
+            shift
+            ;;
     esac
+    shift
 done
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -156,6 +183,23 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
             done < <(find "$target_dir" -type l)
         fi
     done
+    # Profile repo drift (flow3 #700): read-only, no network. Lines start profile-*.
+    # With no profile_repo: recorded in preferences.yaml there is nothing to check, so add no lines
+    # and do not run python at all (the module may not be present in every checkout).
+    if command -v python3 >/dev/null 2>&1 \
+        && grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
+        if PROFILE_OUT=$(cd "$REPO_DIR" && python3 -m scripts.flow3 profile check 2>&1); then
+            PROFILE_RC=0
+        else
+            PROFILE_RC=$?
+        fi
+        if [ -n "$PROFILE_OUT" ]; then
+            printf '%s\n' "$PROFILE_OUT"
+        fi
+        if [ "$PROFILE_RC" -ne 0 ]; then
+            drift=1
+        fi
+    fi
     if [ "$drift" -eq 0 ]; then
         echo "No drift: every repo file is linked into $CLAUDE_DIR"
     else
@@ -268,6 +312,49 @@ done
 if [ ! -e "$CLAUDE_DIR/preferences.yaml" ]; then
     cp "$REPO_DIR/prompts/preferences.yaml.template" "$CLAUDE_DIR/preferences.yaml"
     echo "Created $CLAUDE_DIR/preferences.yaml from template"
+fi
+
+# Profile repo (flow3 #700). Runs after the preferences bootstrap so profile_repo: can be recorded.
+# A failure is reported and install continues, but the script exits 1 at the end.
+PROFILE_FAILED=0
+# Make a profile path absolute against the caller's directory (CALLER_PWD), expanding a leading ~.
+abs_profile_path() {
+    local p="$1"
+    case "$p" in
+        "~") p="$HOME" ;;
+        \~/*) p="$HOME/${p#\~/}" ;;
+    esac
+    case "$p" in
+        /*) printf '%s\n' "$p" ;;
+        *) printf '%s/%s\n' "$CALLER_PWD" "$p" ;;
+    esac
+}
+run_profile_setup() {
+    # The failure's own message says what to do (a missing directory, a public remote, or a
+    # real file that needs --adopt), so no generic hint is printed here.
+    if ! (cd "$REPO_DIR" && python3 -m scripts.flow3 profile setup "$@"); then
+        echo "Error: profile setup failed (see above)." >&2
+        PROFILE_FAILED=1
+    fi
+}
+if [ "$SKIP_PROFILE" -eq 0 ]; then
+    if [ -n "$PROFILE_PATH" ]; then
+        run_profile_setup --path "$(abs_profile_path "$PROFILE_PATH")"
+    elif [ -n "$CREATE_PROFILE_PATH" ]; then
+        run_profile_setup --path "$(abs_profile_path "$CREATE_PROFILE_PATH")" --create
+    elif grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
+        # A profile is already recorded: re-apply its links (new projects/<key>.md files pulled from
+        # another machine, or repaired links) without asking again.
+        run_profile_setup
+    elif [ -t 0 ]; then
+        echo 'Profile repo path (blank to skip, "new:<path>" to create):'
+        read -r PROFILE_ANSWER || PROFILE_ANSWER=""
+        case "$PROFILE_ANSWER" in
+            "") ;;
+            new:*) run_profile_setup --path "$(abs_profile_path "${PROFILE_ANSWER#new:}")" --create ;;
+            *) run_profile_setup --path "$(abs_profile_path "$PROFILE_ANSWER")" ;;
+        esac
+    fi
 fi
 
 # Opt-in only: add Option+Arrow word jumping to ~/.zshrc (pass --with-zsh-keybindings)
@@ -407,3 +494,8 @@ echo ""
 echo "Claude helpers installed!"
 echo ""
 echo "Verify with: ls -la ~/.claude/commands/ ~/.claude/reviewers/ ~/.claude/prompts/ ~/.claude/agents/ ~/.claude/scripts/"
+
+if [ "$PROFILE_FAILED" -eq 1 ]; then
+    echo "Install finished, but the profile repo step failed (see the error above)." >&2
+    exit 1
+fi

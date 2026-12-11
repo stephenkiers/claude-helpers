@@ -11,6 +11,13 @@ tests/.forbidden-terms
 .claude/check-receipt.json
 .ruff_cache/
 .cleanup-removal.lock
+# profile repo content must never be tracked here (flow3 #700): a profile created inside this
+# checkout by mistake stays uncommitted
+/principles.md
+/VERSION
+/sources.yaml
+/evidence/
+/projects/
 
 # Tower web app
 tower-web/node_modules/

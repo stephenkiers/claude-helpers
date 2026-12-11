@@ -29,6 +29,9 @@ Runs `./install.sh` from the repo root, which:
 - Registers telemetry hooks in `~/.claude/settings.json` (opt-in via `--with-telemetry`; see below).
 - Registers the `check-route` PreToolUse Bash hook in `~/.claude/settings.json` for all sessions (see
   "Check routing hook" below).
+- Sets up the private profile repo (see "Profile repo" below): asks for a path, or creates one, and
+  records it as `profile_repo:` in `~/.claude/preferences.yaml`. Skipped when you pass `--skip-profile`,
+  or when there is no terminal and no `--profile` / `--create-profile` flag.
 
 Because these are file-level symlinks (not directory symlinks), you can drop your own personal or
 project-specific commands/reviewers into `~/.claude/{dir}/` and they will coexist with the repo's
@@ -72,15 +75,76 @@ hook for all sessions. It is **not** a guardrail, and it is outside the control 
 4. Report a concise summary: how many files were linked, how many were pruned, how many were backed
    up, and whether `preferences.yaml` was created.
 
+## Profile repo
+
+Your principles can live in a private profile repo instead of a plain file. Layout: `principles.md`,
+`projects/<owner>.<name>.md`, `evidence/`, `VERSION`, and `sources.yaml` (one `<repo-key>: include |
+principles-only | exclude` line per repo). `~/.claude/principles.md` is then a link into the profile.
+
+**Setup step (in `install.sh` and this command):**
+
+1. If `profile_repo:` is already set in `~/.claude/preferences.yaml`, nothing is asked.
+2. Otherwise ask the user for the path, or offer to create a new one. Blank means skip.
+   - Existing repo: run `./install.sh --profile <path>`.
+   - New repo: run `./install.sh --create-profile <path>`. This creates a local git repo with the fixed
+     layout and records the path.
+3. **Skip:** `./install.sh --skip-profile` records nothing and leaves `~/.claude/principles.md` as a
+   plain local file. With no terminal and no profile flag, the step does nothing.
+4. **Adopt existing files:** if `~/.claude/principles.md` or `<config_home>/*.principles.md` already
+   exist as real files, run `python3 -m scripts.flow3 profile setup --adopt` (add `--path <path>` if
+   no profile is recorded yet). Adopt brings those existing principle files under the profile.
+
+If the profile step fails, install prints the error, finishes the rest, and exits 1. Fix the path
+and re-run with `--profile` or `--create-profile`.
+
+**Everyday commands** (`flow3` is `python3 -m scripts.flow3`):
+
+- **Run them from the repo whose principles you mean, not from claude-helpers.** `profile add` and
+  `profile mode` take the source key from the git repo of the working directory (its `origin` remote).
+  Running `flow3` from the claude-helpers checkout would key the write to claude-helpers. So keep the
+  work repo as the working directory and point `PYTHONPATH` at claude-helpers:
+  `PYTHONPATH=<claude-helpers> python3 -m scripts.flow3 profile add ...`. Or pass `--key` explicitly.
+  A repo with no `origin` remote must pass `--key`, because its key would otherwise depend on its
+  directory name.
+- `PYTHONPATH=<claude-helpers> python3 -m scripts.flow3 profile add --id ID --title T --statement S --spirit S
+  --revisit-if R [--scope personal|project] [--key KEY] [--quote Q --session SID] [--date D]` adds a
+  principle. `--scope project` writes a per-project file; `--quote`, `--session` and `--date` store the
+  evidence behind it. `--session` or `--date` need `--quote`. The success line names the key and its mode.
+- `profile mode {include,principles-only,exclude} [--key KEY]` sets how one repo's principles are
+  shared. The default is `include`. `principles-only` keeps the principles and drops the quotes;
+  `exclude` keeps the repo out of the profile. Tightening a mode does not remove anything already
+  committed. The command lists what is still in the profile for that key and warns about it. Remove
+  those items yourself if you want them gone.
+- **Quotes need a mode of `include`.** With `--quote` from a non-terminal (an agent or a script), set the
+  mode before adding: `profile mode include --key KEY`. If the mode is unset or `principles-only`, the
+  quote is not stored, and the command says so on stderr.
+- `flow3 profile push` pushes the profile repo. It **refuses** unless GitHub confirms the remote is
+  PRIVATE (it refuses on public or unknown visibility; there is no override). Non-GitHub remotes
+  (GitLab, self-hosted) are **not** supported yet: push those by hand.
+- Outside a git repo, pass `--key` or the command exits 1 with `needs --key outside a git repo`.
+- **Pull before you add.** Pull the profile repo first so you do not write over a newer copy.
+- **After pulling the profile repo on another machine, run `flow3 profile setup` (or `./install.sh`)**
+  to link new `projects/<key>.md` files. Until then, their principles are not applied here.
+- The first write from a repo with no mode set asks once which mode to use. With no terminal, that
+  write is principles-only and nothing is recorded. Set a mode with `flow3 profile mode <mode> --key <key>`.
+- **Git history keeps everything once it is committed.** Removing a file, or a mode change, does not
+  remove it from history, and a remote that was already pushed to keeps it too.
+
 ## `/setup-local --check` (read-only drift report)
 
 When the argument is `--check`, run `./install.sh --check` from the repo root instead of installing
-and report its output verbatim. It creates, removes and moves nothing, and it runs from a linked
-worktree too (the linked-worktree refusal in step 2 does not apply to `--check`). Lines: `unlinked:` (repo file
+and report its output verbatim. It creates, removes and moves nothing, makes no network calls, and it
+runs from a linked worktree too (the linked-worktree refusal in step 2 does not apply to `--check`). Lines: `unlinked:` (repo file
 with no link in `~/.claude`), `wrong-link:` (link points elsewhere), `stale:` (link into this repo
-whose target is gone), `not-ours:` (a real user file in the way; informational). Exit 0 means no
-drift, 1 means drift: tell the user to re-run `/setup-local`. Missing links are the usual reason
-North Star Nick's inputs are absent.
+whose target is gone), `not-ours:` (a real user file in the way; informational). Profile lines:
+`profile-missing:` (the configured profile is unusable: unparseable preferences, a missing path, not a git
+work tree, or a missing, unreadable or newer VERSION; or a planned link is absent),
+`profile-wrong-link:` (a profile link points somewhere else), `profile-dangling:` (a profile link whose
+target is gone), `profile-not-a-link:` (a real file sits where a profile link should be; run
+`flow3 profile setup --adopt` to move it). With no profile configured there are no profile lines.
+Exit 0 means no drift, 1 means drift: tell the user to re-run `/setup-local` (or `./install.sh`, or
+`flow3 profile setup`), which relinks the profile repo once one is recorded. A plain `./install.sh`
+now does this too. Missing links are the usual reason North Star Nick's inputs are absent.
 
 ## Optional: Option+Arrow word jumping (opt-in)
 
