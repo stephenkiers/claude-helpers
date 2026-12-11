@@ -256,6 +256,10 @@ ticket), and says whether fixing it would widen the pull request. The driver the
   any round, or an open issue with the same marker key. On a match nothing new is filed. The merge gate's
   deferred list shows "filed as #N" or "already tracked as #N". A filing that fails keeps a draft in the
   flow's `followups/` folder and says it is not filed; the flow does not stop.
+  When you answer "file it" on a deferral card, the same exact match runs first, and a card that says it
+  duplicates another ("Duplicate of r0-1", "File it together with r0-5") is recorded against that card's
+  issue when it is filed, so no second issue is filed. A filed body has each finding id replaced by its issue
+  number (`#N`), or marked "(not filed)", and carries the same follow-up marker.
 - A deferred low finding outside the pull request's files, or one that would widen it, and any deferred
   finding the triage gave no scope, become a card as before. A plan non-goal stays deferred as before.
 
