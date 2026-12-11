@@ -351,6 +351,102 @@ h.test_result("trigger: a bad context does not raise", True)
 
 
 # ---------------------------------------------------------------------------------------------
+# The root-based trigger (`start_if_due_at`), run by `main-check --start-if-due` from /cleanup
+# ---------------------------------------------------------------------------------------------
+
+at = Repo("at", every=2)
+at_calls: List[Any] = []
+
+
+def at_spawner(args: List[str], log: Path) -> int:
+    at_calls.append((args, log))
+    return 1
+
+
+def at_fetch() -> None:
+    sh(["git", "fetch", "-q", "origin"], at.clone)
+
+
+def at_run(spawn: Any = at_spawner) -> Any:
+    at_fetch()
+    return mainsweep.start_if_due_at(at.clone, at.cfg, spawner=spawn)
+
+
+def at_off() -> Any:
+    at.cfg.check_sweep_every = 0
+    try:
+        return at_run()
+    finally:
+        at.cfg.check_sweep_every = 2
+
+
+def at_running() -> Any:
+    with nonblocking_flock(mainsweep._lock_path(mainsweep.state_path(at.clone))):  # type: ignore[arg-type]
+        return at_run()
+
+
+def at_broken() -> Any:
+    def boom(args: List[str], log: Path) -> int:
+        raise OSError("spawn exploded")
+    return at_run(boom)
+
+
+def anchor_below_tip(n: int) -> None:
+    """Record the last green sweep `n` first-parent commits below origin/main's tip."""
+    at_fetch()
+    st_at = mainsweep.read_state(at.clone)
+    st_at["last_green"] = sh(["git", "rev-parse", "origin/main~%d" % n], at.clone)
+    mainsweep.write_state(mainsweep.state_path(at.clone), st_at)  # type: ignore[arg-type]
+
+
+# (name, setup, call, expected outcome, merges or None for any, spawns so far after the call)
+for name, setup, call, want, merges, spawns in [
+    ("no anchor: records the starting point, not-due", lambda: None, at_run, "not-due", 0, 0),
+    ("off", lambda: at.land(5), at_off, "off", None, 0),
+    ("not due", lambda: anchor_below_tip(1), at_run, "not-due", 1, 0),
+    ("due: spawns once", lambda: anchor_below_tip(5), at_run, "started", 5, 1),
+    ("already running: no spawn", lambda: None, at_running, "running", 5, 1),
+    ("spawner raises: fault, no exception", lambda: None, at_broken, "fault", None, 1),
+]:
+    setup()
+    try:
+        res, raised = call(), ""
+    except Exception as exc:  # the rule under test: it never raises
+        res, raised = None, repr(exc)
+    ok = (res is not None and res.outcome == want and len(at_calls) == spawns
+          and (merges is None or res.merges == merges))
+    h.test_result("start_if_due_at: %s" % name, ok, raised or repr(res))
+h.test_result("start_if_due_at: no anchor records the tip as last_green",
+              bool(mainsweep.read_state(at.clone).get("last_green")))
+h.test_result("start_if_due_at: due spawns main-check for the repo root, logging to spawn.log",
+              at_calls[0][0] == ["main-check", "--repo-root", str(at.clone)]
+              and at_calls[0][1] == mainsweep.spawn_log(at.clone, "main")
+              and at_calls[0][1].name == "spawn.log", repr(at_calls))
+h.test_result("start_if_due_at: a fault carries the error text",
+              "spawn exploded" in at_broken().detail)
+nobody = TMP / "at-no-origin"
+nobody.mkdir()
+sh(["git", "init", "-q", "-b", "main", str(nobody)], TMP)
+h.test_result("start_if_due_at: no origin is no-origin, nothing spawned",
+              mainsweep.start_if_due_at(nobody, at.cfg, spawner=at_spawner).outcome == "no-origin"
+              and len(at_calls) == 1)
+
+R = mainsweep.StartResult
+for res, want in [
+    (R("started", 5, 5, log=Path("/l/spawn.log")),
+     "Default-branch sweep: started in the background (log: /l/spawn.log)."),
+    (R("not-due", 5, 2), "Default-branch sweep: not due (2 of 5 merges since the last green sweep)."),
+    (R("not-due", 5, 0, first_tip="abc"), "Default-branch sweep: not due (0 of 5 merges since the last green sweep)."),
+    (R("off", 0), "Default-branch sweep: off (check.sweep_every is 0)."),
+    (R("running", 5, 7), "Default-branch sweep: already running."),
+    (R("fault", 5, detail="x"), None),
+    (R("no-origin", 5), None),
+]:
+    h.test_result("start_line(%s) wording" % res.outcome, mainsweep.start_line(res) == want,
+                  repr(mainsweep.start_line(res)))
+
+
+# ---------------------------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------------------------
 
