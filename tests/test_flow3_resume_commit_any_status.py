@@ -3,6 +3,8 @@
 `resume --commit` on a flow that is not stopped: it commits and goes back through ship where that is
 safe, and refuses (changing nothing) where it is not.
 """
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import dataclasses
 import os
 import subprocess

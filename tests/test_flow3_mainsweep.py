@@ -4,6 +4,8 @@ Tests for scripts/flow3/mainsweep.py (#792): the regression sweep that runs the 
 branch's tip every `check.sweep_every` merges. Table tests for the pure rules, runner tests on a temp bare
 origin with a fake check command, and the merge-stage trigger with an injected spawner. No network.
 """
+import _test_harness  # noqa: F401  (isolates direct runs)
+
 import io
 import os
 import subprocess
