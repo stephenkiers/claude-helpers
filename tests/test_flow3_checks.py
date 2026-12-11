@@ -211,6 +211,22 @@ try:
     for m in ("fast", "full", "tests"):
         checks.run("true", clone, m, 30, TMP / "logs" / ("q%s.log" % m))
     h.test_result("fast, full and tests are queued", calls == ["fast", "full", "tests"], str(calls))
+    lanes = []
+
+    @contextmanager
+    def lane_slot(cwd, label="", limit=None, on_wait=None, priority=check_queue.PRIORITY_NORMAL,
+                  lane=check_queue.LANE_MAIN, **kwargs):
+        lanes.append((label, lane))
+        yield {}
+
+    check_queue.slot = lane_slot
+    for m, cmd in (("fast", "true"), ("fast", "true || pytest -q"), ("full", "true"), ("tests", "true")):
+        r = checks.run(cmd, clone, m, 30, TMP / "logs" / "lane.log")
+        h.test_result("checks.run %s `%s` records the lane it queued in" % (m, cmd), r.lane == lanes[-1][1],
+                      "%s vs %s" % (r.lane, lanes))
+    h.test_result("a static fast check and a spec-test run queue in the short lane, a fast check that runs a "
+                  "test suite and the full check in the main lane",
+                  lanes == [("fast", "short"), ("fast", "main"), ("full", "main"), ("tests", "short")], str(lanes))
 finally:
     check_queue.slot = real_slot
 nres = checks.run('echo "held=${%s:-none}"' % check_queue.HELD_ENV, clone, "fast", 30, TMP / "logs" / "n.log")

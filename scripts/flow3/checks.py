@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Union
 
 from scripts.flow3 import gitops, record
+from scripts.flow3.check_shape import lane_for
 from scripts.flow3.paths import repo_dir
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import CheckRun
@@ -138,13 +139,16 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     in its own session; on timeout the whole group is killed. When the repo limits concurrent checks
     (check.max_concurrent) this waits for a turn first, and that wait counts toward neither the timeout
     nor the duration; it is returned as queue_wait_secs (0.0 when unqueued). install and format are not queued. The tree id is read once the turn is taken.
+    The lane (check_shape.lane_for) is "short" for a static fast check and the ticket's spec-test runs, which wait
+    in their own lane and never behind suite runs; it is returned as `lane`.
     on_wait may take (position, limit) or (position, limit, ahead); slot picks the form by arity.
     on_start, when given, is called once the turn is held and before the command starts, so a caller
     can sample the worktree at the moment the command begins rather than while it queued.
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     queued = mode not in UNQUEUED_MODES
-    turn = (check_queue.slot(cwd, label=mode, on_wait=on_wait, priority=priority) if queued
+    lane = lane_for(mode, command) if queued else check_queue.LANE_MAIN
+    turn = (check_queue.slot(cwd, label=mode, on_wait=on_wait, priority=priority, lane=lane) if queued
             else contextlib.nullcontext({}))
     asked = time.monotonic()
     with turn as held:
@@ -181,12 +185,16 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     output = out_path.read_text(encoding="utf-8", errors="replace")
     return CheckRun(ok=(code == 0 and not timed_out), command=command, mode=mode, exit_code=code,
                     timed_out=timed_out, duration_secs=duration, tree=tree, output_path=str(out_path),
-                    trimmed=trim(output), reused=False, queue_wait_secs=queue_wait)
+                    trimmed=trim(output), reused=False, queue_wait_secs=queue_wait, lane=lane)
 
 
-def timing_fields(run: CheckRun) -> Dict[str, float]:
-    """The run's command time and queue wait, in seconds rounded to 0.1, as fields for the `check` event."""
-    return {"duration_secs": round(run.duration_secs, 1), "queue_wait_secs": round(run.queue_wait_secs, 1)}
+def timing_fields(run: CheckRun) -> Dict[str, Union[float, str]]:
+    """
+    The run's command time and queue wait, in seconds rounded to 0.1, and the queue lane it waited in, as
+    fields for the `check` event.
+    """
+    return {"duration_secs": round(run.duration_secs, 1), "queue_wait_secs": round(run.queue_wait_secs, 1),
+            "lane": run.lane}
 
 
 def _windows(lines: List[str], pattern: "re.Pattern[str]", upto: int, taken: List[bool], budget: int) -> int:

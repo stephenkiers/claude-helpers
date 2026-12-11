@@ -142,6 +142,67 @@ h.test_result("checks.run: an unqueued mode reports exactly 0.0", unqueued.queue
 h.test_result("timing_fields: rounded to 0.1 s",
               checks.timing_fields(waited.__class__(**{**waited.__dict__, "duration_secs": 12.345,
                                                        "queue_wait_secs": 0.06})) ==
-              {"duration_secs": 12.3, "queue_wait_secs": 0.1})
+              {"duration_secs": 12.3, "queue_wait_secs": 0.1, "lane": waited.lane})
+h.test_result("checks.run: `true` as the fast check runs in the short lane", waited.lane == "short", waited.lane)
+
+
+# lane_breakdown (#983): run time and queue wait by mode and lane; reused results counted apart
+def lev(repo, mode, dur, wait, lane=None, ts="2026-12-05T10:00:00Z", **extra):
+    row = ev(repo, "f", mode, dur, wait, ts=ts)
+    if lane is not None:
+        row["lane"] = lane
+    row.update(extra)
+    return row
+
+
+def secs(median, p90, total):
+    return {"median": median, "p90": p90, "total": total}
+
+
+TEN_FAST = [lev("a", "fast", float(n), 0.0, lane="short") for n in range(1, 11)]
+LANE_CASES = [
+    ("empty input", [], {}, {}),
+    ("an event with no lane is main (an old event)", [lev("a", "full", 100.0, 20.0)], {},
+     {"a": {"lanes": {"full": {"main": {"runs": 1, "run_secs": secs(100.0, 100.0, 100.0),
+                                        "queue_wait_secs": secs(20.0, 20.0, 20.0)}}},
+            "reused": {}, "wait_share": round(20.0 / 120.0, 3)}}),
+    ("p90 is the nearest rank: the 9th of 10", TEN_FAST, {},
+     {"a": {"lanes": {"fast": {"short": {"runs": 10, "run_secs": secs(5.5, 9.0, 55.0),
+                                         "queue_wait_secs": secs(0.0, 0.0, 0.0)}}},
+            "reused": {}, "wait_share": 0.0}}),
+    ("one mode in both lanes, and reused results apart",
+     [lev("a", "fast", 10.0, 0.0, lane="short"), lev("a", "fast", 30.0, 30.0, lane="main"),
+      {"ts": "2026-12-05T10:00:00Z", "kind": "check_reused", "mode": "full", "ok": True, "repo": "a"},
+      lev("a", "fast", 5.0, 5.0, lane="short", reused=True)], {},
+     {"a": {"lanes": {"fast": {"main": {"runs": 1, "run_secs": secs(30.0, 30.0, 30.0),
+                                        "queue_wait_secs": secs(30.0, 30.0, 30.0)},
+                               "short": {"runs": 1, "run_secs": secs(10.0, 10.0, 10.0),
+                                         "queue_wait_secs": secs(0.0, 0.0, 0.0)}}},
+            "reused": {"fast": 1, "full": 1}, "wait_share": 0.429}}),
+    ("only reused results: no runs, no share",
+     [{"ts": "2026-12-05T10:00:00Z", "kind": "check_reused", "mode": "full", "ok": True, "repo": "b"}], {},
+     {"b": {"lanes": {}, "reused": {"full": 1}, "wait_share": None}}),
+    ("unmeasured events and other kinds are not runs",
+     [ev("a", "f", "fast"), ev("a", "f", "fast", 9.0, 9.0, kind="check-wait")], {}, {}),
+    ("--repo and --since filter like aggregate",
+     [lev("a", "fast", 1.0, 0.0), lev("b", "fast", 2.0, 0.0), lev("b", "fast", 3.0, 0.0, ts="2026-11-01T00:00:00Z")],
+     {"repo": "b", "since": "2026-12-01"},
+     {"b": {"lanes": {"fast": {"main": {"runs": 1, "run_secs": secs(2.0, 2.0, 2.0),
+                                        "queue_wait_secs": secs(0.0, 0.0, 0.0)}}},
+            "reused": {}, "wait_share": 0.0}}),
+]
+for name, events, kwargs, want in LANE_CASES:
+    got = minutes.lane_breakdown(events, **kwargs)
+    h.test_result("lane_breakdown: %s" % name, got == want, "got %r" % (got,))
+
+both = [lev("a", "fast", 10.0, 0.0, lane="short"), lev("a", "fast", 30.0, 30.0, lane="main"),
+        {"ts": "2026-12-05T10:00:00Z", "kind": "check_reused", "mode": "full", "ok": True, "repo": "a"}]
+text = minutes.render({"repos": minutes.aggregate(both)["repos"], "lanes": minutes.lane_breakdown(both)})
+h.test_result("render: one line per mode and lane, the reused count and the waiting share",
+              "fast         short    1 run(s)" in text and "fast         main     1 run(s)" in text
+              and "full         reused 1 result(s)" in text and "waiting: 43% of all measured check time" in text,
+              text)
+h.test_result("render: a report without lanes keeps the per-ticket lines only",
+              "by mode and lane" not in minutes.render(minutes.aggregate(both)))
 
 h.summarize_and_exit()

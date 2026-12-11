@@ -192,6 +192,7 @@ class CheckRun:
     trimmed: str  # the part worth showing a fixer or a human
     reused: bool = False  # True when a recorded result for this tree was reused (which may be a failure); readers wanting a passed result should check `reused and ok`
     queue_wait_secs: float = 0.0  # time spent waiting in the check queue before the command started; not in duration_secs
+    lane: str = "main"  # the check-queue lane it waited in: "main" or "short" (check_shape.lane_for)
 
 
 @dataclass(frozen=True)
