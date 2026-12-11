@@ -725,6 +725,52 @@ h.test_result("reuse: a red belongs to its flow, never to another flow on the sa
               and checks.red_before(other.path, sh(["git", "rev-parse", "HEAD^{tree}"], r4.clone),
                                     r4.ctx.cfg.check_fast) is None)
 
+# A full pass on a tree also satisfies the fast check on that tree; nothing else is widened (#983).
+
+
+def split_checks(box: Box) -> Any:
+    """The box's context with a full check command distinct from the fast one (both run the scripted check)."""
+    return dataclasses.replace(box.ctx, cfg=dataclasses.replace(
+        box.ctx.cfg, check_full=box.ctx.cfg.check_fast + " full", check_confirm_red=False))
+
+
+s1 = Box("strength1")
+s1_ctx = split_checks(s1)
+s1.results("pass")
+heal.check(s1_ctx, "full")
+run = heal.check(s1_ctx, "fast")
+s1_reuse = [e for e in s1.flow.events() if e["kind"] == "check_reused"]
+h.test_result("reuse by strength: a full pass on a clean tree satisfies the fast check without running it",
+              run.ok and run.reused and s1.runs() == 1 and run.command == s1_ctx.cfg.check_fast
+              and [e.get("command") for e in s1_reuse] == [s1_ctx.cfg.check_full]
+              and "already passed `%s`" % s1_ctx.cfg.check_full in journal_of(s1),
+              "runs=%d reuse=%r" % (s1.runs(), s1_reuse))
+
+s2 = Box("strength2")
+s2_ctx = split_checks(s2)
+s2.results("pass", "pass")
+heal.check(s2_ctx, "fast")
+run = heal.check(s2_ctx, "full")
+h.test_result("reuse by strength: a fast pass never satisfies the full check",
+              run.ok and not run.reused and s2.runs() == 2, "runs=%d" % s2.runs())
+
+s3 = Box("strength3")
+s3_ctx = split_checks(s3)
+s3.results("pass", "pass")
+heal.check(s3_ctx, "full")
+(s3.clone / "README.md").write_text("edited, not committed\n")
+run = heal.check(s3_ctx, "fast")
+h.test_result("reuse by strength: a dirty worktree runs the fast check even after a full pass",
+              run.ok and not run.reused and s3.runs() == 2, "runs=%d" % s3.runs())
+
+s4 = Box("strength4")
+s4_ctx = split_checks(s4)
+s4.results("fail", "pass")
+heal.check(s4_ctx, "full", raise_on_fail=False)
+run = heal.check(s4_ctx, "fast")
+h.test_result("reuse by strength: a recorded full red does not make the fast check red",
+              run.ok and not run.reused and s4.runs() == 2, "runs=%d ok=%s" % (s4.runs(), run.ok))
+
 # =============================================================================================
 # A fixer that says it cannot fix from here (#572)
 # =============================================================================================

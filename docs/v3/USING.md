@@ -187,7 +187,9 @@ The fast check runs once after the last unit of implement and once after the fix
 is cheap. When the flow has spec tests, `check.per_unit` does nothing before the last unit, because a red there
 could be a spec test waiting for a later unit. A check is never run twice on the same tree: a result, green
 or red, is reused, and the journal says
-which tree it was keyed on. The one exception is a fresh red, which is run once more before a fixer is paid
+which tree it was keyed on. A pass of the full check (`check.full`) on a tree also counts as a pass of the fast check
+on that tree, and the journal names the full command; a fast pass never counts for the full check, and a full red
+says nothing about fast. The one exception is a fresh red, which is run once more before a fixer is paid
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
 `check.confirm_red` defaults to `auto`: that re-run happens only when the red output names no failed test, lint finding or type error (a crash, an unexplained exit, a timeout); `true` always re-runs, `false` never does.
