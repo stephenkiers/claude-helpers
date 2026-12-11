@@ -172,6 +172,20 @@ _back716 = _state716._stop_from_dict(_json716.loads((_flow716b.path / "stop.json
 h.test_result("716-2 a stop with blocked round-trips through write_stop and _stop_from_dict unchanged",
               _back716 == _rt716, repr(_back716))
 
+h.test_result("984 an old stop.json loads with resets_at None", _legacy_stop716.resets_at is None,
+              repr(_legacy_stop716))
+_limit984 = make_stop("limit", "usage limit", "implement", "rc984", resets_at=1_900_000_000.5)
+_flow984 = _FlowDir716.create("proj984", 4, "Limit stop", _Path716(temp_dir()))
+record.write_stop(_flow984, _limit984)
+_raw984 = _json716.loads((_flow984.path / "stop.json").read_text())
+_back984 = _state716._stop_from_dict(_raw984)
+h.test_result("984 a limit stop's resets_at is written to stop.json and reads back",
+              _raw984.get("resets_at") == 1_900_000_000.5 and _back984 == _limit984, repr(_raw984))
+for _bad984 in ("soon", True, -5, None, float("nan")):
+    _read984 = _state716._stop_from_dict(dict(_LEGACY716, resets_at=_bad984))
+    h.test_result("984 a stop.json resets_at of %r reads as None" % (_bad984,), _read984.resets_at is None,
+                  repr(_read984))
+
 _flow716c = _FlowDir716.create("proj716c", 3, "Two files", _Path716(temp_dir()))
 record.write_stop(_flow716c, make_stop(
     "human", "needs a test decision", "implement", "python3 -m scripts.flow3 resume proj716c 3",

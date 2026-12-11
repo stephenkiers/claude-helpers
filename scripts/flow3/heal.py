@@ -417,11 +417,9 @@ def _limit_ceiling() -> float:
 
 
 def _limit_wait(result: CallResult, attempt: int) -> float:
-    resets = (result.rate_limit or {}).get("resetsAt")
-    if isinstance(resets, (int, float)) and not isinstance(resets, bool):
-        remaining = float(resets) - time.time()
-        if remaining > 0:
-            return remaining
+    resets = runner.limit_resets_at(result.rate_limit, None, time.time())
+    if resets is not None:
+        return max(0.0, resets - time.time())
     return min(_BACKOFF_FIRST_SECS * (2 ** attempt), _BACKOFF_CAP_SECS)
 
 
@@ -467,8 +465,10 @@ def _call(ctx: Ctx, spec: CallSpec, spent: Dict[str, Any]) -> CallResult:
             wait = _limit_wait(result, limit_retries)
             if waited + wait > _limit_ceiling():
                 tried = ["waited %d s over %d retries" % (waited, limit_retries)] if limit_retries else []
-                raise _stop(ctx, "limit", "%s; the wait would pass the %d s ceiling"
-                            % (failure.reason, _limit_ceiling()), evidence, tried, resumable=True)
+                stop = _stop(ctx, "limit", "%s; the wait would pass the %d s ceiling"
+                             % (failure.reason, _limit_ceiling()), evidence, tried, resumable=True)
+                stop.resets_at = runner.limit_resets_at(result.rate_limit, runner.limit_until(), time.time())
+                raise stop
             runner.note_limit(time.time() + wait)
             _heal(ctx, "limit", "waiting then retrying the same call", wait_secs=wait, role=current.role)
             _sleep(wait)
