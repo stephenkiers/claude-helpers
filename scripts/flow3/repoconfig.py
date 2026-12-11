@@ -36,7 +36,7 @@ _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
-               "max_concurrent_short")
+               "max_concurrent_short", "sweep_every")
 _QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _CONSENSUS = ("show", "apply")
@@ -58,7 +58,7 @@ NOT_WIDENING: Tuple[str, ...] = (
     "base", "provider", "install", "check_fast", "check_full", "check_timeout_secs", "check_base",
     "merge_method", "merge_command", "pre_merge", "post_merge", "protected_paths", "principles", "models",
     "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent",
-    "check_max_concurrent_short", "check_tests",
+    "check_max_concurrent_short", "check_tests", "check_sweep_every",
     "check_tests_by_pattern", "questions_panel_stances",
 )
 _TRUST = ("low", "normal")
@@ -141,6 +141,9 @@ class RepoConfig:
     # At most this many short checks (a static fast check, the ticket's own spec tests) run at once, in their own
     # lane beside the suite runs. None: CLAUDE_CHECK_MAX_CONCURRENT_SHORT, else 2. Unqueued when the main limit is 0.
     check_max_concurrent_short: Optional[int] = None
+    # After this many merges since the last green sweep, the full check runs on the default branch's tip in the
+    # background (mainsweep, `main-check`). 0 turns the sweep off.
+    check_sweep_every: int = 5
     # The command that runs named test files, with {files} where the paths go (absolute, shell-quoted,
     # space-separated). With it the driver measures this flow's spec tests on their own, by exit code.
     check_tests: Optional[str] = None
@@ -372,6 +375,10 @@ def parse(text: str) -> RepoConfig:
     if max_short is not None and (isinstance(max_short, bool) or not isinstance(max_short, int) or max_short < 1):
         raise ConfigError("check.max_concurrent_short: expected a positive integer")
 
+    sweep_every: Any = chk.get("sweep_every", 5)
+    if isinstance(sweep_every, bool) or not isinstance(sweep_every, int) or sweep_every < 0:
+        raise ConfigError("check.sweep_every: expected a non-negative integer (0 turns the sweep off)")
+
     tests, tests_by_pattern = _tests_rules(chk.get("tests"))
 
     qst = _mapping(raw.get("questions"), "questions")
@@ -424,7 +431,7 @@ def parse(text: str) -> RepoConfig:
                       principles=principles, soft_usd=soft, hard_usd=hard, models=models,
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
-                      check_max_concurrent_short=max_short,
+                      check_max_concurrent_short=max_short, check_sweep_every=sweep_every,
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern,
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
@@ -722,6 +729,10 @@ def render(values: Dict[str, Any]) -> str:
             lines += ["  max_concurrent: %d" % int(chk["max_concurrent"])]
         if chk.get("max_concurrent_short"):
             lines += ["  max_concurrent_short: %d" % int(chk["max_concurrent_short"])]
+        if isinstance(chk.get("sweep_every"), int) and not isinstance(chk.get("sweep_every"), bool):
+            lines += ["  # sweep_every: after this many merges, the full check runs on the default branch's tip",
+                      "  # (default 5; 0 turns it off).",
+                      "  sweep_every: %d" % int(chk["sweep_every"])]
         if chk.get("tests"):
             lines += ["  # The command that runs named test files; {files} is replaced by their paths. Lets the",
                       "  # driver measure a flow's own spec tests by exit code. It may also be a mapping from a",
@@ -1048,6 +1059,8 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
         lines.extend(_limit_notes(cfg, repo_root))
         lines.extend(_merge_line_notes(repo_root))
         lines.extend(_gate_reuse_notes(repo_root))
+        from scripts.flow3 import mainsweep  # imported here: mainsweep is not needed to load a config
+        lines.append(mainsweep.doctor_line(repo_root, cfg.check_sweep_every))
     kinds = _test_kinds(repo_root, ref) if ok and not cfg.check_tests_by_pattern else []
     if len(kinds) > 1:
         lines.append("WARN tests: this repo has %s test files, but check.tests %s. One command cannot run both; make "

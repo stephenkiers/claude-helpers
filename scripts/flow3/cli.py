@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
-from scripts.flow3 import principles, questions, tickets, watch
+from scripts.flow3 import mainsweep, principles, questions, tickets, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -122,6 +122,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--repo-root", default=".")
     p.add_argument("--checks", action="store_true",
                    help="also run the checks on the untouched base (slow; the base is assumed green otherwise)")
+
+    p = sub.add_parser("main-check", help="the full check on the default branch's tip, every check.sweep_every merges")
+    p.add_argument("--repo-root", default=".")
+    p.add_argument("--force", action="store_true", help="run it now even when it is not due")
+    p.add_argument("--status", action="store_true", help="show the last green sweep and whether one is due; run nothing")
 
     p = sub.add_parser("tests-command", help="save the command that runs one kind of spec test file")
     p.add_argument("pattern", help="which test files, e.g. '*.rs'")
@@ -485,6 +490,19 @@ def _warn_ignored_config(root: Path) -> None:
         return
     for line in repoconfig.ignored_lines(cfg, root):
         print(line, file=sys.stderr)
+
+
+def cmd_main_check(args: Any) -> int:
+    """The regression sweep of the default branch (mainsweep). 0 green or nothing to do, 1 red, 2 a fault."""
+    root = _root(args)
+    try:
+        cfg = repoconfig.load(root)
+    except ConfigError as exc:
+        print("main-check: %s" % exc, file=sys.stderr)
+        return 2
+    if args.status:
+        return mainsweep.status(root, cfg)
+    return mainsweep.run(root, cfg, force=bool(args.force))
 
 
 def cmd_tests_command(args: Any) -> int:
@@ -1436,6 +1454,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_init(args)
         if cmd == "doctor":
             return cmd_doctor(args)
+        if cmd == "main-check":
+            return cmd_main_check(args)
         if cmd == "tests-command":
             return cmd_tests_command(args)
         if cmd == "principles":

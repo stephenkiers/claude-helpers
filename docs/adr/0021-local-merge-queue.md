@@ -807,3 +807,35 @@ that is behind its base.
 - F5: /queued-merge: allow only one queued merge per PR. Not filed yet; related: #764 (state files collide when two sessions run on the same PR).
 - F6: merge-queue status counts dead tickets as queued (#765).
 - F7: Merge line: report wait and phase events from the waiting process. Not filed yet.
+
+## Amendment (#792, 2026-12-10): a regression sweep of the default branch
+
+**Problem.** Each merge is gated on its own full check, but no full check ever runs on the default branch's tip after
+several merges have landed. Two PRs that each pass alone can fail together, and nothing would notice until a later
+gate fails on a base it did not break.
+
+**Decision.** flow3 runs the full check on the default branch's tip every `check.sweep_every` merges (default 5, `0`
+turns it off; set in `flow.yaml`). The human decisions:
+
+- **No counter is stored.** Only the last green sweep's commit (`last_green`) is recorded, in
+  `<config home>/<owner>.<name>.sweep.json` beside the check queue's per-repo file. "Merges since" is
+  `git rev-list --first-parent --count <last_green>..origin/<base>`, and the suspects of a red sweep are that same range.
+- **Trigger.** After a confirmed flow3 merge, the merge stage calls `mainsweep.start_if_due` once. When a sweep is due it
+  starts `python3 -m scripts.flow3 main-check` as a detached process and journals one line. It never waits and never
+  fails the merge stage. With no sweep recorded, the merged tip is recorded as the starting point (main is assumed green).
+- **Runner.** `main-check` takes a non-blocking per-repo lock (a second sweep exits 0), fetches the base, and counts.
+  If a full-check pass is already on record for the tip's tree, the sweep is green and nothing runs. Otherwise it
+  checks the tip in a throwaway detached worktree: the install, then the full check in mode `sweep` through the
+  check queue's main lane at normal priority. A green sweep records the pass and moves `last_green`. A red sweep
+  (or a timeout) records `red` with the tip, the suspects and the log, prints the report to stderr and exits 1.
+- **Lost anchor.** If `last_green` is no longer in the base's history (history was rewritten), the sweep is due at once,
+  and the suspects are the merges since the newest commit both histories share.
+- **Reporting only.** A red sweep is shown loudly (`main-check --status`, a `DEFAULT BRANCH RED` block in the flow3
+  inbox) and changes nothing else. It does not stop merges, does not write `base-verified/<sha>`, and does not change
+  the queue's unverified-main detection or the meaning of `base-verified` in the 2026-12-03 amendment.
+
+**Scope and residuals.** The trigger is flow3's merge stage only: merges through `/queued-merge` or
+`/merge-and-cleanup` are counted by the next sweep, since the count comes from git, but they do not start one.
+`main-check --force` runs a sweep by hand. Tower does not yet show the red line; it would need to read
+`mainsweep.red_lines()` (or the inbox's `main_red`). A rule that stops merges while main is red is not part of this
+change.

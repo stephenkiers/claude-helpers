@@ -425,6 +425,45 @@ then stops `merge-contended`. Restart any running flow3 process after upgrading:
 lock until it is restarted, so until then its merges are not serialized with the others. The line's tickets live
 in `<git-common-dir>/merge-queue/tickets/`, and the lock file is `merge.lock` beside them.
 
+## The default branch sweep
+
+Each merge is gated on its own full check, but nothing else checks the default branch after several merges have
+landed together. So every `check.sweep_every` merges (default 5; `0` turns it off), flow3 runs the full check on the
+default branch's tip in the background (#792):
+
+```yaml
+check:
+  sweep_every: 5
+```
+
+After a merge, the merge stage counts the merges since the last green sweep (`git rev-list --first-parent --count
+<last green>..origin/<base>`) and, when the count reaches `sweep_every`, starts `python3 -m scripts.flow3 main-check`
+as a detached process and writes one journal line. The merge never waits for it. The first merge records the tip as
+the starting point; nothing is checked then.
+
+```
+python3 -m scripts.flow3 main-check            run a sweep if one is due (exit 0 when not)
+python3 -m scripts.flow3 main-check --force    run one now
+python3 -m scripts.flow3 main-check --status   last green sweep, merges since, due, running, and any red report
+```
+
+The sweep is often free: if a full check already passed on the tip's tree (a flow3 merge gate checks the tree it
+merges), the sweep is green without running anything. Otherwise it checks the tip in a throwaway worktree (the
+install, then the full check), waiting in the check queue's main lane like any full check. Only one sweep of a repo
+runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
+
+A red sweep exits 1 and prints the tip, the merges since the last green sweep as suspects, and the log path. The
+flow3 inbox shows a `DEFAULT BRANCH RED` block with one line, `main is red since the sweep at <tip>: N suspect
+merge(s)`, until a later sweep is green. A red sweep only reports: merges are not stopped. If the last green commit
+is no longer in the history (main was rewritten), the next merge starts a sweep, and the suspects are the merges
+since the commit both histories share. A git or install fault exits 2 with one line and changes nothing.
+
+The state is one file per repo, `<config home>/<owner>.<name>.sweep.json`, beside the check queue's per-repo file. It
+holds `last_green`, `checked_at`, and `red` only while red. No merge count is stored; it is always read from git.
+A repo with no `origin` remote has no file and is never swept. Merges made outside flow3 (`/queued-merge`,
+`/merge-and-cleanup`) are counted by the next sweep but do not start one. `doctor` prints the setting and the last
+green sweep.
+
 ## When a flow stops
 
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>

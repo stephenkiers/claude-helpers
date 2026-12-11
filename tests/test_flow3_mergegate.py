@@ -198,6 +198,33 @@ h.test_result("no ticket file remains in merge_line.state_dir_for(b.ctx.repo_roo
               not ticket_files(b.clone))
 h.test_result("one full check ran", b.runs("full") == 1, str(b.runs("full")))
 
+# -- 2a. the merge stage starts the regression sweep through mainsweep.start_if_due (#792)
+from scripts.flow3 import mainsweep  # noqa: E402
+_real_start = mainsweep.start_if_due
+_sweep_calls: List[Any] = []
+mainsweep.start_if_due = lambda ctx, spawner=None: _sweep_calls.append(ctx)  # type: ignore[assignment]
+try:
+    b = Box("g2sweep")
+    res = mergegate.run(b.ctx)
+    h.test_result("merge stage calls the sweep trigger once, after the merge landed",
+                  res.kind == "done" and len(_sweep_calls) == 1 and "x.txt" in b.main_files(), str(_sweep_calls))
+finally:
+    mainsweep.start_if_due = _real_start  # type: ignore[assignment]
+b = Box("g2sweep2")
+_real_spawn = mainsweep._spawn
+mainsweep._spawn = lambda args, log: (_ for _ in ()).throw(OSError("no spawn"))  # type: ignore[assignment]
+try:
+    import dataclasses  # noqa: E402
+    b.ctx.cfg = dataclasses.replace(b.ctx.cfg, check_sweep_every=1)
+    mainsweep.write_state(mainsweep.state_path(b.clone),  # type: ignore[arg-type]
+                          {"last_green": sh(["git", "rev-parse", "main"], b.origin)})
+    res = mergegate.run(b.ctx)
+    jtext = (b.flow.path / "journal.md").read_text()
+    h.test_result("a sweep spawner fault does not fail the merge stage",
+                  res.kind == "done" and "was not started: no spawn" in jtext, jtext[-400:])
+finally:
+    mainsweep._spawn = _real_spawn  # type: ignore[assignment]
+
 # -- 3. the exact tree already passed the full check: it is reused
 b = Box("g3")
 heal.check(b.ctx, "full")
