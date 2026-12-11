@@ -21,7 +21,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from scripts.flow3 import questions, record, reply_state, state
+from scripts.flow3 import dead_driver, questions, record, reply_state, state
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
@@ -131,11 +131,12 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
     }
 
 
-def item_for(flow: FlowDir, row: Dict[str, Any],
-             events: List[Dict[str, Any]]) -> Optional[Tuple[str, Dict[str, Any]]]:
+def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
+             now: Optional[datetime] = None) -> Optional[Tuple[str, Dict[str, Any]]]:
     """The inbox item for a flow waiting on the human, as (kind, dict); None for any other status.
 
-    kind is 'questions' (waiting_human), 'merge_gates' (merge_gate) or 'stops' (stopped).
+    kind is 'questions' (waiting_human), 'merge_gates' (merge_gate) or 'stops' (stopped, or a `running` flow
+    whose driver died: see `dead_driver`; `now`, default the current time, dates that rule's grace period).
     A merge gate carries the shipped head (None unless it looks like a commit sha). A stop carries
     its blocked record and the worktree's uncommitted files, read with git.
     Read-only: never writes under the flow home.
@@ -184,11 +185,35 @@ def item_for(flow: FlowDir, row: Dict[str, Any],
                     resume_command=str(stop.get("resume_command") or ""))
         item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
         return ("stops", item)
+    if row["status"] == "running":
+        return _dead_driver_item(flow, row, events, base, now or datetime.now(timezone.utc))
     return None
 
 
-def flow_entry(flow: FlowDir, events: List[Dict[str, Any]],
-               alive: Callable[[FlowDir, str], bool]) -> Tuple[Dict[str, Any], Optional[Tuple[str, Dict[str, Any]]]]:
+def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]], base: Dict[str, Any],
+                      now: datetime) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """A `running` flow with no live driver, past the grace period, as a stop item (cls 'driver-died'); else None.
+    A flow with no events is dated by its creation time, so a new flow whose driver is still starting is not shown."""
+    last = events[-1] if events else {}
+    if not dead_driver.died(row["status"], bool(row["alive"]), row["last_activity"] or row["created"], now):
+        return None
+    from scripts.flow3.engine import resume_command  # here, so importing the inbox does not load the engine
+
+    tail = dead_driver.log_tail(flow.path)
+    log = flow.path / dead_driver.LOG_NAME
+    wt = flow.get("worktree")
+    wt = wt if isinstance(wt, str) and wt else None
+    item = dict(base)
+    item.update(since=row["last_activity"] or row["created"], stale=False, blocked=None, worktree=wt,
+                dirty=record.uncommitted(wt or ""), git_in_progress=record.git_in_progress(flow),
+                last_refusal=None, cls="driver-died", reason=dead_driver.describe(last, tail),
+                evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail)
+    item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
+    return ("stops", item)
+
+
+def flow_entry(flow: FlowDir, events: List[Dict[str, Any]], alive: Callable[[FlowDir, str], bool],
+               now: Optional[datetime] = None) -> Tuple[Dict[str, Any], Optional[Tuple[str, Dict[str, Any]]]]:
     """One flow's row and its inbox item, as (row, item). item is None or (kind, dict).
 
     flow_entry itself writes nothing. Whether the whole call is read-only depends on the `alive` probe
@@ -197,7 +222,7 @@ def flow_entry(flow: FlowDir, events: List[Dict[str, Any]],
     decides what to do with a bad flow. Tower probes only running flows on purpose (F25).
     """
     row = build_row(flow, events, alive)
-    return row, item_for(flow, row, events)
+    return row, item_for(flow, row, events, now)
 
 
 def flow_row(flow: FlowDir, events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
@@ -230,7 +255,7 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
         events: Optional[List[Dict[str, Any]]] = None
         try:
             events = flow.events()
-            row, item = flow_entry(flow, events, lambda f, _s: is_running(f))
+            row, item = flow_entry(flow, events, lambda f, _s: is_running(f), moment)
         except Exception as exc:  # one torn or corrupt flow must not hide the others
             source = "events.jsonl" if events is None else _failed_read(flow, events)
             flows.append(unreadable_row(flow.name, flow.path.parent.name, exc, source))
@@ -312,6 +337,10 @@ def render(data: Dict[str, Any]) -> str:
         out.append("    class: %s" % s["cls"])
         out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
+        tail = s.get("log_tail") or []
+        if tail:
+            out.append("    driver.log (last %d line(s)):" % min(len(tail), 8))
+            out += ["      %s" % line for line in tail[-8:]]
         if s.get("stale"):
             out.append("    note: %s" % record.STALE_NOTE)
         out.append("    resume: %s" % s["resume_command"])

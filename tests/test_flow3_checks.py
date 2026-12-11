@@ -258,4 +258,18 @@ bad = [c for c in CONFIRM_CASES if checks.should_confirm_red(c[0], c[1], c[2]) i
 h.test_result("should_confirm_red: true always, false never, auto only for an unnamed or timed-out red",
               not bad, str(bad))
 
+# rerun_after_idle_fixer: a fresh run only for a clean, unchanged, known tree, once per check call
+T1, T2 = "a" * 40, "b" * 40
+IDLE_CASES = [
+    ("unchanged, clean, first time", T1, T1, True, False, True),
+    ("unchanged, clean, already re-run", T1, T1, True, True, False),
+    ("unchanged, dirty worktree", T1, T1, False, False, False),
+    ("fixer moved the tree", T1, T2, True, False, False),
+    ("tree now unknown", T1, "", True, False, False),
+    ("both trees empty", "", "", True, False, False),
+    ("red tree unknown", "", T1, True, False, False),
+]
+bad = [c[0] for c in IDLE_CASES if checks.rerun_after_idle_fixer(c[1], c[2], c[3], c[4]) is not c[5]]
+h.test_result("rerun_after_idle_fixer: true only for a clean, known, unchanged tree not yet re-run", not bad, str(bad))
+
 h.summarize_and_exit()

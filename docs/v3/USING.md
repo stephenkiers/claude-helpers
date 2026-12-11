@@ -27,6 +27,28 @@ and `check.base: true` in `flow.yaml` runs the fast check on the base at the sta
 check runs at the merge gate. `principles init` asks for a goal and themes and writes
 the starter principles the experts read.
 
+The principles files can also be links into a private profile repo (`profile setup`, `profile check`).
+`profile add` writes a principle only after the human has accepted it, and nothing is added without that.
+
+**Recommended check shape.** Keep `check.fast` (run mid-flow, at implement, fix and ship) to static checks
+(lint, types), let `check.tests` run the ticket's own test files, and let `check.full` run the whole suite once,
+at the merge gate:
+
+```yaml
+check:
+  fast: "just lint && just typecheck"   # static only
+  tests: "pytest -q {files}"            # the ticket's own tests
+  full: "just check"                    # the whole suite, at merge
+```
+
+`init` proposes this shape when it can: a `justfile` with `lint` and `typecheck` recipes gives
+`just lint && just typecheck` (a `check-minimum` recipe still wins), `package.json` scripts `lint` and `typecheck`
+give `npm run lint && npm run typecheck`, and a `Makefile` `lint` target gives `make lint`. With nothing static
+to find, `fast` equals `full` and the file's comments state the shape. `doctor` prints `note check.fast ... looks
+like it runs a test suite` when `check.fast` differs from `check.full` but names a test runner or a target that
+conventionally runs tests (`pytest`, `npm test`, `go test`, `make test`, `just check`, `tests/run_all.py`, ...);
+when the two are the same command it prints only the existing same-command note.
+
 Two keys shape how the implement stage and the cards behave:
 
 ```yaml
@@ -169,6 +191,9 @@ which tree it was keyed on. The one exception is a fresh red, which is run once 
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
 `check.confirm_red` defaults to `auto`: that re-run happens only when the red output names no failed test, lint finding or type error (a crash, an unexplained exit, a timeout); `true` always re-runs, `false` never does.
+When the red was not re-run (skipped, or reused from an earlier run) and a fixer round then commits nothing, the tree is unchanged, so the check is run
+fresh once instead of reusing the red: a pass there is recorded as a flaky test (`check-flaky`) and the flow goes on,
+and a second failure is reused by any later round on the same tree.
 
 **Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
 sizes both to the change:
@@ -418,6 +443,14 @@ runs it again (#923). The merge gate lists them under "Files added to a worker's
 with the worker's reason. A second block in that attempt is a stop. A block naming both spec files and such
 source files parks one card `blocked-other-files` with the same three options. A protected file, a test that
 is not a spec test, or a file that does not exist still stops as before.
+
+A driver that dies without recording a stop (killed, crashed, the machine slept) leaves its flow `running`, and
+`status` prints `running (no live process: resume it)`. Once no process holds the run lock and the flow's last
+event (or, with none, its creation) is more than 300 seconds old, the inbox lists it under stops with class
+`driver-died`: the last event, up to eight lines of `driver.log`, and the resume command (`--json` carries the
+whole tail, up to 15 lines, in `log_tail`). The grace period covers a detached driver that has not yet taken the
+lock. Listing it writes nothing. `resume` records the death once, as a `driver_died` event with the last event and
+the log tail and a journal line, then runs the stage again.
 
 A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
 `note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.

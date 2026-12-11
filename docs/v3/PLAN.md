@@ -340,6 +340,9 @@ Two files, both plain markdown, read whole by the models that need them:
   none, `~/.claude/claude-helpers/<owner>.<name>.principles.md`.
 - Personal: `~/.claude/principles.md`.
 
+Either file can be a link into a private profile repo, which holds the personal principles, the
+project principles and the per-source modes. The link layout and the profile commands are in ADR-0028.
+
 Project wins on conflict. Format:
 
 ```markdown
@@ -354,7 +357,7 @@ Revisit if: The type would cost more ceremony than the mistake it prevents.
 
 Principles are a lens the work is done through, not law: every use is cited, listed at the merge
 gate, and can be overruled there. `Revisit if` says when a principle should be reconsidered; it never
-switches the principle off by itself, and only the human edits the file. `flow3 principles init` writes a starter file from a short
+switches the principle off by itself. Only the human edits the file, and nothing is written to it unless the human has approved that principle. An agent that notices a possible principle raises it with the human; `flow3 profile add` (ADR-0028) runs only for a principle the human has accepted, and it writes that one principle to the personal or project file and commits it. `flow3 principles init` writes a starter file from a short
 interview (goal first), seeded with the themes in section 12.
 
 ### Learning

@@ -100,6 +100,10 @@ to North Star Nick).
   and five-exception contracts; a closed verb set with a disk-only boundary, single-writer state under a non-blocking flock, and
   driver-side ship and merge checks; v2 flows under `flows-v2` and v1 never adopted; lands with the #477 Layer 0 under parent #456
 - [ADR-0027: Shared ticket registry](0027-shared-ticket-registry.md) — Status Proposed; one `tickets.json` per repo owned by `scripts/flow3/tickets.py`, written under flock with a bounded wait (`RegistryBusy` when it runs out); Tower writes only through it.
+- [ADR-0028: Profile repo — a private, per-user principles store](0028-profile-repo.md) — a private
+  git repo holding personal and per-project principles, linked into `~/.claude` and the config home;
+  one write gate with `include` / `principles-only` / `exclude` modes; commit and push are separate, and
+  push fails closed unless the GitHub remote is private; GitHub only for now; `--check` reports drift
 
 ## Format
 

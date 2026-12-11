@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions, tickets, watch
+from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
 from scripts.flow3.gitops import GitError
@@ -139,6 +140,32 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="do not ask which seed themes to keep")
     p = psub.add_parser("suggest", help="candidate principles from the decision log")
     _common(p)
+
+    pf = sub.add_parser("profile", help="your private profile repo of principles")
+    pfsub = pf.add_subparsers(dest="profcommand", parser_class=_Parser)
+    p = pfsub.add_parser("setup", help="record and link the profile repo")
+    p.add_argument("--path", default=None, help="the profile repo (a git checkout)")
+    p.add_argument("--create", action="store_true", help="create the layout when the path is absent or empty")
+    p.add_argument("--adopt", action="store_true", help="move real principles files into the profile repo")
+    p.add_argument("--skip", action="store_true", help="use no profile repo")
+    p.add_argument("--relink", action="store_true",
+                   help="only repair the recorded profile's links: offline, and blocked links are warnings")
+    pfsub.add_parser("check", help="report profile links that have drifted")
+    p = pfsub.add_parser("mode", help="how a source repo's principles are shared")
+    p.add_argument("mode", choices=("include", "principles-only", "exclude"))
+    p.add_argument("--key", default=None, help="the source repo key (default: the current repo's; required when it has no origin remote)")
+    p = pfsub.add_parser("add", help="accept a principle: commit it locally")
+    p.add_argument("--id", required=True)
+    p.add_argument("--title", required=True)
+    p.add_argument("--statement", required=True)
+    p.add_argument("--spirit", required=True)
+    p.add_argument("--revisit-if", dest="revisit_if", required=True)
+    p.add_argument("--scope", choices=("personal", "project"), default="project")
+    p.add_argument("--key", default=None, help="the source repo key (default: the current repo's; required when it has no origin remote)")
+    p.add_argument("--quote", default=None, help="the quote behind the principle (needs --session)")
+    p.add_argument("--session", default=None)
+    p.add_argument("--date", default=None, help="default: today, UTC")
+    pfsub.add_parser("push", help="push the profile repo, only when its remote is private")
 
     for name in ("run", "start"):
         p = sub.add_parser(name, help="start a flow for an issue" if name == "run" else argparse.SUPPRESS)
@@ -557,6 +584,236 @@ def cmd_principles(args: Any) -> int:
     target.write_text(principles.starter(goal, chosen), encoding="utf-8")
     print("Wrote %s with %d principle(s).%s" % (target, len(chosen), note))
     return 0
+
+
+# -- profile ---------------------------------------------------------------------------------
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def _require_profile() -> Path:
+    try:
+        configured = profile_mod.profile_path()
+    except profile_mod.ProfileError as exc:
+        raise CliError(str(exc))
+    if configured is None:
+        raise CliError("no profile repo configured; run `flow3 profile setup`")
+    return profile_mod.validate_root(configured)
+
+
+def _default_key(args: Any) -> str:
+    """--key when given; else the current git repo's key. Never falls back to any other key."""
+    sub = getattr(args, "profcommand", None) or "profile"
+    if getattr(args, "key", None):
+        return str(args.key)
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              check=False)
+    except OSError:
+        proc = None
+    top = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+    if not top:
+        raise CliError("profile %s needs --key outside a git repo" % sub)
+    # Without an origin URL the key falls back to the checkout's directory name, which differs
+    # between a checkout and its linked worktrees. Ask for --key instead of guessing.
+    origin = subprocess.run(["git", "-C", top, "config", "--get", "remote.origin.url"],
+                            capture_output=True, text=True, check=False)
+    if origin.returncode != 0 or not origin.stdout.strip():
+        raise CliError("profile %s needs --key: this repo has no origin remote, so its key would be its "
+                       "directory name, which differs between a checkout and its linked worktrees"
+                       % sub)
+    try:
+        return repoconfig.repo_key(Path(top))
+    except ConfigError as exc:
+        raise CliError(str(exc))
+
+
+def _profile_setup(args: Any) -> int:
+    if args.skip:
+        print("profile: skipped; ~/.claude/principles.md stays a plain local file")
+        return 0
+    if getattr(args, "relink", False):
+        if args.path or getattr(args, "create", False):
+            raise CliError("profile setup --relink uses the recorded profile; drop --path and --create")
+        # No visibility check: relinking sends nothing anywhere, and push checks for itself.
+        for st in profile_mod.apply_links(_require_profile(), adopt=args.adopt, strict=False):
+            if st.state == "ok":
+                print("linked: %s -> %s" % (st.link, st.target))
+        return 0
+    path_arg = args.path
+    create = bool(getattr(args, "create", False))
+    if not path_arg:
+        # A profile already recorded in preferences is the answer; never re-ask for it.
+        try:
+            configured = profile_mod.profile_path()
+        except profile_mod.ProfileError as exc:
+            raise CliError(str(exc))
+        if configured is not None:
+            path_arg = str(configured)
+    if not path_arg:
+        if not sys.stdin.isatty():
+            raise CliError("profile setup needs --path or --skip")
+        path_arg = input("Profile repo path (a private git repo; created if empty, or new:<path>): ").strip()
+        if not path_arg:
+            raise CliError("profile setup needs --path or --skip")
+        create = True  # the prompt promises the path is created when empty
+    if path_arg.startswith("new:"):
+        path_arg = path_arg[len("new:"):].strip()
+        create = True
+        if not path_arg:
+            raise CliError("new: needs a path after it")
+    root = Path(path_arg).expanduser().resolve()
+    # Before anything moves or links: a path that cannot be recorded must change nothing.
+    profile_mod.check_recordable(root)
+    # A fresh clone of an empty repo holds only .git; that still counts as empty.
+    if create and (not root.exists() or (root.is_dir() and all(p.name == ".git" for p in root.iterdir()))):
+        profile_mod.init_layout(root)
+    root = profile_mod.validate_root(root)
+    state, url, reason = profile_mod.remote_visibility(root)
+    if state == "public":
+        raise CliError("profile repo remote %s is public; make it private before using it"
+                       % profile_mod._redact(url or ""))
+    if state == "unknown":
+        print("warning: cannot confirm profile remote %s is private (%s); `flow3 profile push` will refuse"
+              % (profile_mod._redact(url or ""), reason))
+    elif state == "none":
+        print("local-only profile (no remote)")
+    # Link first, then record: a profile that is recorded but not linked would report success
+    # for principles that never apply.
+    for st in profile_mod.apply_links(root, adopt=args.adopt):
+        print("linked: %s -> %s" % (st.link, st.target))
+    profile_mod.set_profile_path(root)
+    return 0
+
+
+def _profile_check() -> int:
+    lines, drift = profile_mod.check_report()
+    for line in lines:
+        print(line)
+    if drift:
+        for hint in profile_mod.check_hints():
+            print(hint, file=sys.stderr)
+    return 1 if drift else 0
+
+
+def _profile_mode(args: Any) -> int:
+    root = _require_profile()
+    key = _default_key(args)
+    profile_mod.set_source_mode(root, key, args.mode)
+    print("profile: %s is now %s" % (key, args.mode))
+    if args.mode in ("principles-only", "exclude"):
+        leftovers = profile_mod.leftovers_for(root, key, args.mode)
+        if not leftovers:
+            print("profile: nothing already in the profile is tagged %s" % key)
+        in_profile = False
+        for path, what in leftovers:
+            # The project link lives outside the profile repo: it is neither committed nor pushed.
+            if path.is_symlink() and path.parent == profile_mod.config_home():
+                print("local link (not pushed): %s (remove it together with projects/%s, or setup recreates it)"
+                      % (path, path.name.replace(".principles.md", ".md")))
+                continue
+            in_profile = True
+            print("still in the profile: %s (%s)" % (path, what))
+        if in_profile:
+            print("warning: the items above that are still in the profile are committed and will be included "
+                  "in the next `flow3 profile push`. Git history keeps them even after you remove the files, "
+                  "and any remote already pushed to keeps them too. Nothing was deleted; remove them yourself "
+                  "if you want them gone.", file=sys.stderr)
+        print("note: personal principles in principles.md are not tagged by source, so any added from %s "
+              "are not listed here; check that file by hand. Git history keeps what was committed." % key)
+    return 0
+
+
+def _in_repo_principles_file() -> Optional[str]:
+    """The configured in-repo principles path when cwd's repo has that file, else None.
+
+    principles.load_for reads the in-repo file first, so a profile principle would be ignored.
+    """
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              check=False)
+    except OSError:
+        return None
+    top = proc.stdout.strip() if proc.returncode == 0 else ""
+    if not top:
+        return None
+    top_path = Path(top)
+    try:
+        rel = repoconfig.load(top_path).principles
+    except ConfigError:
+        rel = repoconfig.DEFAULT_PRINCIPLES
+    return rel if (top_path / rel).is_file() else None
+
+
+def _profile_add(args: Any) -> int:
+    root = _require_profile()
+    key = _default_key(args)
+    evidence = None
+    if args.quote is not None:
+        if not args.session:
+            raise CliError("profile add --quote needs --session")
+        evidence = profile_mod.Evidence(quote=args.quote, session=args.session, date=args.date or _today())
+    elif args.session or args.date:
+        raise CliError("profile add --session/--date needs --quote; without a quote nothing about the "
+                       "source session would be stored")
+    principle = principles.Principle(id=args.id, title=args.title, statement=args.statement,
+                                     spirit=args.spirit, revisit_if=args.revisit_if, scope=args.scope)
+    if args.scope == "project":
+        shadow = _in_repo_principles_file()
+        if shadow is not None:
+            print("warning: the in-repo %s wins over the profile, so this principle will not apply in this repo"
+                  % shadow, file=sys.stderr)
+    result = profile_mod.add_principle(root, principle, args.scope, key, evidence=evidence,
+                                       interactive=sys.stdin.isatty())
+    if result.mode == "exclude":
+        print("profile: %s (exclude) excluded: contributes nothing" % key)
+        return 0
+    if evidence is not None and result.mode == "principles-only":
+        # Read after the add: answering the mode prompt records a mode during it.
+        if profile_mod.source_mode(root, key) is not None:
+            print("quote not stored: %s is principles-only" % key, file=sys.stderr)
+        else:
+            print("quote not stored: %s has no mode set (the principle itself is added)" % key, file=sys.stderr)
+            print("the mode is the human's decision: ask them, and do not change it without their approval",
+                  file=sys.stderr)
+    if result.committed:
+        print("profile: %s (%s) committed locally: %s (run `flow3 profile push` to publish)"
+              % (key, result.mode, ", ".join(str(p) for p in result.written)))
+    else:
+        print("profile: %s (%s) nothing new to commit" % (key, result.mode))
+    return 0
+
+
+def _profile_push() -> int:
+    root = _require_profile()
+    try:
+        profile_mod.push(root)
+    except profile_mod.ProfileRefused as exc:
+        raise CliError(str(exc))
+    return 0
+
+
+def cmd_profile(args: Any) -> int:
+    sub = getattr(args, "profcommand", None)
+    try:
+        if sub == "setup":
+            return _profile_setup(args)
+        if sub == "check":
+            return _profile_check()
+        if sub == "mode":
+            return _profile_mode(args)
+        if sub == "add":
+            return _profile_add(args)
+        if sub == "push":
+            return _profile_push()
+    except profile_mod.ProfileError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    raise CliError("profile needs a subcommand: setup, check, mode, add or push")
 
 
 def _title_for(args: Any, root: Path) -> str:
@@ -1154,6 +1411,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_tests_command(args)
         if cmd == "principles":
             return cmd_principles(args)
+        if cmd == "profile":
+            return cmd_profile(args)
         if cmd in ("run", "start"):
             return cmd_run(args, stage_map, ctx_fn)
         if cmd == "resume":

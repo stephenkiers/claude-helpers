@@ -1203,6 +1203,41 @@ h.test_result("confirm_red auto: run_once returns a named red with no re-run", n
               "runs=%d" % ra.runs())
 
 
+# -- #1004: a fixer round that changes nothing re-runs the check once, so a flaky named red is tried again
+ia = Box("idle-pass", confirm="false")
+ia.results("fail", "pass")
+ia_rounds: List[int] = []
+ia_run = heal.check(ia.ctx, "fast", fixer=lambda r, n: ia_rounds.append(n))
+ia_fl = ia.heals("check-flaky")
+h.test_result("idle fixer: the tree is unchanged, the re-run passes, the flow continues with one check-flaky heal",
+              ia_run.ok and not ia_run.reused and ia_rounds == [1] and ia.runs() == 2 and len(ia_fl) == 1
+              and "changed nothing" in ia_fl[0]["action"] and "tests/test_a.py::test_one" in ia_fl[0]["tests"][0],
+              "runs=%d rounds=%s heals=%s" % (ia.runs(), ia_rounds, ia_fl))
+
+ib = Box("idle-fail")
+ib.results("fail", "fail", "pass")
+ib_rounds: List[int] = []
+ib_red = heal.check(ib.ctx, "fast", fixer=lambda r, n: ib_rounds.append(n), raise_on_fail=False)
+h.test_result("idle fixer: the re-run fails, round 2 runs, and the same tree is not run a third time",
+              not ib_red.ok and ib_red.reused and ib_rounds == [1, 2] and ib.runs() == 2
+              and not ib.heals("check-flaky"), "runs=%d rounds=%s" % (ib.runs(), ib_rounds))
+
+ic = Box("idle-moved", confirm="false")
+ic.results("fail", "fail", "pass")
+ic_rounds: List[int] = []
+
+
+def _fix_moved(_run: CheckRun, rnd: int) -> None:
+    ic_rounds.append(rnd)
+    edit(ic, "moved %d\n" % rnd)
+
+
+ic_run = heal.check(ic.ctx, "fast", fixer=_fix_moved)
+h.test_result("idle fixer: a fixer that commits a change is measured as before, with no flaky re-run",
+              ic_run.ok and ic_rounds == [1, 2] and ic.runs() == 3 and not ic.heals("check-flaky")
+              and len([e for e in ic.heals("check-work") if "check green after fixer round 2" in e.get("action", "")]) == 1,
+              "runs=%d rounds=%s" % (ic.runs(), ic_rounds))
+
 # -- driver-owned command changes: check reverts with a saved copy, install commits, F19 ----------
 # A check that writes a tracked and an untracked file: both are reverted and a copy of each is saved.
 cw = Box("check-writes")
