@@ -156,7 +156,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--relink", action="store_true",
                    help="only repair the recorded profile's links: offline, and blocked links are warnings")
     p.add_argument("--create-remote", dest="create_remote", action="store_true",
-                   help="when the profile has no remote: create a private GitHub repo for it and push")
+                   help="when the profile has no remote: create a private GitHub repo for it and push "
+                        "(asks first on a terminal; says so and creates nothing when a remote exists; "
+                        "not valid with --skip or --relink)")
     pfsub.add_parser("check", help="report profile links that have drifted")
     p = pfsub.add_parser("mode", help="how a source repo's principles are shared")
     p.add_argument("mode", choices=("include", "principles-only", "exclude"))
@@ -662,12 +664,16 @@ across projects), so they follow you between machines. Answer with:
 
 
 def _profile_remote_step(args: Any, root: Path, created: bool) -> Tuple[str, Optional[str], str]:
-    """For a profile with no remote: create a private GitHub repo when asked to, or offer one.
+    """For a profile with no remote: create a private GitHub repo for it, or offer to.
 
-    --create-remote creates it without asking. Otherwise the offer is made only for a profile created
-    in this run, on a terminal, with gh signed in, and the default answer is no. A failure leaves the
-    profile local-only and is a warning: the links and the recorded path do not depend on a remote.
-    Returns the (state, url, reason) that remote_visibility reports afterwards.
+    Runs only for a profile with no remote. Without --create-remote the offer is made only for a
+    profile created in this run. When gh is signed in, the line "would create <login>/<name> (private)"
+    is always printed first. On a terminal it always asks, with or without --create-remote; the default
+    is no, and EOF counts as no. Without a terminal it creates only when --create-remote was given.
+    A missing or signed-out gh, a declined question or a failed create leaves the profile local-only
+    and is a warning, not an error. Returns the (state, url, reason) that remote_visibility reports
+    afterwards, which can be "public" or "unknown" if the new repo does not read back as private;
+    the caller treats "public" as a hard failure.
     """
     none = ("none", None, "no remote 'origin'")
     wanted = bool(getattr(args, "create_remote", False))
@@ -679,10 +685,17 @@ def _profile_remote_step(args: Any, root: Path, created: bool) -> Tuple[str, Opt
         if wanted:
             print("warning: no GitHub repo was created: %s" % why)
         return none
-    if not wanted:
-        answer = input('Create a private GitHub repo %s/%s for this profile and push it, so your other '
-                       'machines can clone it? [y/N]: ' % (login, root.name)).strip().lower()
+    print("would create %s/%s (private)" % (login, root.name))
+    if sys.stdin.isatty():
+        try:
+            answer = input('Create a private GitHub repo %s/%s for this profile and push it, so your other '
+                           'machines can clone it? [y/N]: ' % (login, root.name)).strip().lower()
+        except EOFError:
+            print()
+            answer = ""
         if answer not in ("y", "yes"):
+            if wanted:
+                print("nothing created")
             return none
     try:
         made = profile_mod.create_remote(root)
@@ -695,6 +708,8 @@ def _profile_remote_step(args: Any, root: Path, created: bool) -> Tuple[str, Opt
 
 
 def _profile_setup(args: Any) -> int:
+    if args.skip and getattr(args, "create_remote", False):
+        raise CliError("profile setup --skip sets up no profile, so --create-remote cannot apply; drop one of them")
     if args.skip:
         print("profile: skipped; ~/.claude/principles.md stays a plain local file")
         return 0
@@ -742,6 +757,8 @@ def _profile_setup(args: Any) -> int:
     state, url, reason = profile_mod.remote_visibility(root)
     if state == "none":
         state, url, reason = _profile_remote_step(args, root, created)
+    elif getattr(args, "create_remote", False):
+        print("the profile already has a remote 'origin' (%s); nothing created" % profile_mod._redact(url or ""))
     if state == "public":
         raise CliError("profile repo remote %s is public; make it private before using it"
                        % profile_mod._redact(url or ""))
