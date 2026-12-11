@@ -394,4 +394,34 @@ def _t25b() -> None:
     assert remote_sha(repo) == original
 
 
+@case("T26 a fetch that moves origin/<base> after capture cannot strand the rebase (#921)")
+def _t26() -> None:
+    from scripts.workflow import freshen as freshen_mod
+    repo = make_repo()
+    commit(repo, "README.md", "ours\n")
+    advance_base(repo, "README.md", "theirs\n")
+    (repo / "f.txt").write_text("dirty\n")  # uncommitted work, so the rebase autostashes
+    before, stash_before = head(repo), stashes(repo)
+    real_run = freshen_mod.git.run_git_command
+    moved: List[str] = []
+
+    def racing_run(args: List[str], *a: Any, **kw: Any) -> str:
+        out = real_run(args, *a, **kw)
+        if args == ["rev-parse", "origin/main"] and not moved:
+            # A concurrent session's fetch moves the shared remote-tracking ref right after capture.
+            moved.append(advance_base(repo, "later.txt", "later\n"))
+            sh(["git", "fetch", "-q", "origin", "main"], repo)
+        return out
+
+    with mock.patch.object(freshen_mod.git, "run_git_command", racing_run):
+        result = freshen(repo)
+    assert moved and sh(["git", "rev-parse", "origin/main"], repo) == moved[0], "the ref did not move"
+    assert result.action == "skipped" and result.exit_code == 0, result
+    assert result.reason.startswith("rebase failed and was aborted"), result.reason
+    assert not rebase_in_progress(repo), "the worktree was left mid-rebase"
+    assert head(repo) == before
+    assert stashes(repo) == stash_before, "an autostash entry was left behind"
+    assert (repo / "f.txt").read_text() == "dirty\n"
+
+
 h.summarize_and_exit()

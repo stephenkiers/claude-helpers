@@ -553,8 +553,11 @@ def _freshen(
         state["lease_branch"] = branch
         state["lease_sha"] = remote_sha
     try:
+        # Rebase onto the captured sha, not the ref: remote-tracking refs are shared across
+        # worktrees, so a concurrent fetch could move origin/<base> after capture, and then
+        # _marker_is_ours would not recognise (or abort) a failed rebase (#921).
         git.run_git_command(
-            ["rebase", "--autostash", f"origin/{base}"], cwd=worktree, timeout=REBASE_TIMEOUT
+            ["rebase", "--autostash", onto_sha], cwd=worktree, timeout=REBASE_TIMEOUT
         )
     except Exception as e:
         return _rebase_failed(
