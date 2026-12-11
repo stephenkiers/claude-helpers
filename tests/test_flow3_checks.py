@@ -219,4 +219,43 @@ h.test_result("missing_dependency: tool errors count, test titles and prose do n
 h.test_result("missing_dependency: one real line among passing-test lines still counts",
               checks.missing_dependency("✓ handles command not found\nsh: just: command not found\n"))
 
+
+# names_its_failures: a red that names a failed test, lint finding or type error skips the confirm re-run (#983)
+NAMED_CASES = [
+    ("pytest FAILED", "FAILED tests/test_x.py::test_one - assert 1 == 2", True),
+    ("repo runner cross mark", "  \u2717 test_flow3_heal.py", True),
+    ("harness failed test", "\u2717 check-work: fixer round 1 fixes", True),
+    ("unittest", "test_a (tests.T.test_a) ... FAILED", True),
+    ("ruff concise", "scripts/x.py:3:8: F401 [*] `os` imported but unused", True),
+    ("ruff full location", " --> scripts/x.py:1:8", True),
+    ("eslint unix", "/src/a.js:1:10: 'x' is defined but never used. [Error/no-unused-vars]", True),
+    ("mypy", "scripts/flow3/x.py:12: error: Incompatible types in assignment", True),
+    ("mypy with column", "scripts/flow3/x.py:12:5: error: Name \"y\" is not defined  [name-defined]", True),
+    ("tsc", "src/a.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.", True),
+    ("shellcheck", "     ^-- SC2086 (info): Double quote to prevent globbing and word splitting.", True),
+    ("shellcheck gcc", "b.sh:2:6: note: Double quote to prevent globbing. [SC2086]", True),
+    ("coloured FAILED", "\x1b[31mFAILED tests/test_x.py::t\x1b[0m", True),
+    ("passing test quoting an error", "\u2713 reports error TS2322 and FAILED lines verbatim", False),
+    ("PASS line quoting mypy", "PASS a.py:1: error: shown in the fixture", False),
+    ("bare traceback", "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n"
+                       "ValueError: boom", False),
+    ("exit with prose", "make: *** [check] Error 2", False),
+    ("timestamped log line", "2026-12-10:12:30: started [ok]", False),
+    ("empty", "", False),
+]
+bad = [name for name, text, want in NAMED_CASES if checks.names_its_failures("start\n%s\nend\n" % text) is not want]
+h.test_result("names_its_failures: failed tests, lint and type errors count; passes, crashes and prose do not",
+              not bad, str(bad))
+
+# should_confirm_red: every setting against a named red, an unnamed red and a timed-out run
+NAMED, UNNAMED = "FAILED tests/test_x.py::t\n", "Traceback (most recent call last):\nValueError\n"
+CONFIRM_CASES = [
+    (True, NAMED, False, True), (True, UNNAMED, False, True), (True, NAMED, True, True),
+    (False, NAMED, False, False), (False, UNNAMED, False, False), (False, NAMED, True, False),
+    ("auto", NAMED, False, False), ("auto", UNNAMED, False, True), ("auto", NAMED, True, True),
+]
+bad = [c for c in CONFIRM_CASES if checks.should_confirm_red(c[0], c[1], c[2]) is not c[3]]
+h.test_result("should_confirm_red: true always, false never, auto only for an unnamed or timed-out red",
+              not bad, str(bad))
+
 h.summarize_and_exit()

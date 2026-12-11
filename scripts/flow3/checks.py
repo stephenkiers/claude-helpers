@@ -13,10 +13,11 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Union
 
-from scripts.flow3 import gitops
+from scripts.flow3 import gitops, record
 from scripts.flow3.paths import repo_dir
+from scripts.flow3.state import FlowDir
 from scripts.flow3.types import CheckRun
 from scripts.workflow import check_queue
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -47,6 +48,17 @@ _MISSING_DEP_LINE = re.compile(
 _PASSED_TEST = re.compile(r"^\s*(?:✓|✔|√|\(pass\)|PASS(?:ED)?\b|ok\b)")
 
 
+# A line that names one lint or type finding: ruff's concise or full location (`path:line:col: CODE msg`,
+# ` --> path:line:col`), an eslint unix-format line, shellcheck's `SCnnnn`, mypy's `path:line: error:` and
+# TypeScript's `error TSnnnn`. A failed-test line (FAILED_TEST) names a failure too.
+_NAMED_FINDING = re.compile(
+    r"^\S+:\d+:\d+: (?:[A-Z]+\d+\b|.*\[(?:Error|Warning)/[\w/@-]+\]\s*$)|^\s*--> \S+:\d+:\d+|\bSC\d{4}\b"
+    r"|^\S+:\d+(?::\d+)?: error:|\berror TS\d+")
+# The values check.confirm_red takes: always re-run a red, never, or only a red whose output names nothing.
+ConfirmRed = Union[bool, Literal["auto"]]
+CONFIRM_RED_AUTO: Literal["auto"] = "auto"
+
+
 def strip_ansi(text: str) -> str:
     """Text without terminal colour and cursor codes, which hide line starts from every pattern here."""
     return _ANSI.sub("", text)
@@ -59,6 +71,46 @@ def missing_dependency(output: str) -> bool:
     """
     return any(_MISSING_DEP_LINE.search(ln) and not _PASSED_TEST.search(ln)
                for ln in strip_ansi(output).splitlines())
+
+
+def names_its_failures(output: str) -> bool:
+    """
+    True when a line of `output` names a failure: a failed test, a lint finding or a type error. A red
+    that names nothing (a crash, a bare traceback, an unexplained exit) is False. Lines that report a
+    passed test never count, whatever they quote. Pure: reads only the text given.
+    """
+    return any((FAILED_TEST.search(ln) or _NAMED_FINDING.search(ln)) and not _PASSED_TEST.search(ln)
+               for ln in strip_ansi(output).splitlines())
+
+
+def should_confirm_red(setting: ConfirmRed, run_output: str, timed_out: bool) -> bool:
+    """
+    Whether a red check is re-run once before a fixer is called. `true` always and `false` never, as
+    before; `auto` re-runs only a red whose output names no failure, since a named one is the fixer's
+    work either way. A timed-out run is always re-run under `auto`: its partial output proves nothing.
+    Pure.
+    """
+    if setting == CONFIRM_RED_AUTO:
+        return timed_out or not names_its_failures(run_output)
+    return setting is True
+
+
+def confirm_red(flow: FlowDir, setting: ConfirmRed, run: CheckRun, mode: str) -> bool:
+    """
+    `should_confirm_red` for a finished run, reading its whole output file. When `auto` skips the re-run,
+    one journal line and a `heal` event with `confirm="skipped-named"` record it so skips can be counted.
+    """
+    try:
+        output = Path(run.output_path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        output = run.trimmed
+    if should_confirm_red(setting, output, run.timed_out):
+        return True
+    if setting == CONFIRM_RED_AUTO:
+        flow.event("heal", cls="check-work", action="no confirm re-run: the output names its failures",
+                   mode=mode, confirm="skipped-named")
+        record.journal(flow, "Heal (check-work): no confirm re-run, the %s check's output names its failures" % mode)
+    return False
 
 
 # Modes that set up or tidy the tree and do not run the repo's check or tests. They are never queued.

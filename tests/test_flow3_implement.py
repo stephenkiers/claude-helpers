@@ -81,8 +81,9 @@ class Box:
         check = "python3 %s/check.py %s " % (self.ctl, self.ctl)
         # `check.py <ctl> <which>`: `which` names the result queue ("" for the fast check, "spec" for spec tests).
         fast = check + "''"
+        # The scripted results count check runs, including the confirm re-run, so it is pinned on (#983).
         yml = ["provider: local", "check:", "  fast: \"%s\"" % fast, "  full: \"%s\"" % fast,
-               "  timeout_secs: 60"] + (["  per_unit: true"] if per_unit else []) + [
+               "  timeout_secs: 60", "  confirm_red: true"] + (["  per_unit: true"] if per_unit else []) + [
                "  tests: \"%sspec {files}\"" % check] * spec_cmd + [
                "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
         if protected:

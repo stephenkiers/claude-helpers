@@ -67,8 +67,9 @@ class Box:
         self.ctl.mkdir()
         (self.ctl / "check.py").write_text(CHECK_PY)
         check = "python3 %s/check.py %s" % (self.ctl, self.ctl)
+        # The scripted results count check runs, including the confirm re-run, so it is pinned on (#983).
         yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check,
-               "  timeout_secs: 60", "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
+               "  timeout_secs: 60", "  confirm_red: true", "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
         if protected:
             yml.append("protected_paths: [%s]" % ", ".join(protected))
         base = {".claude/flow.yaml": "\n".join(yml) + "\n", "README.md": "hi\n"}

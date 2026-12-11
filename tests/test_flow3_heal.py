@@ -108,7 +108,8 @@ class Box:
 
     def __init__(self, name: str, files: Optional[Dict[str, str]] = None, install: bool = False,
                  timeout: int = 60, protected: Optional[List[str]] = None, soft: float = 15.0,
-                 hard: float = 40.0, fmt: Optional[str] = None, hooks: bool = True) -> None:
+                 hard: float = 40.0, fmt: Optional[str] = None, hooks: bool = True,
+                 confirm: Optional[str] = None) -> None:
         self.name = name
         self.ctl = TMP / (name + "-ctl")
         self.ctl.mkdir()
@@ -116,7 +117,8 @@ class Box:
         (self.ctl / "install.sh").write_text('echo ran >> "%s/install.log"\n' % self.ctl)
         check = "python3 %s/check.py %s" % (self.ctl, self.ctl)
         yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check,
-               "  timeout_secs: %d" % timeout, "budget:", "  soft_usd: %s" % soft, "  hard_usd: %s" % hard]
+               "  timeout_secs: %d" % timeout] + (["  confirm_red: %s" % confirm] if confirm is not None else []) + [
+            "budget:", "  soft_usd: %s" % soft, "  hard_usd: %s" % hard]
         if install:
             yml.append("install: 'sh %s/install.sh'" % self.ctl)
         if protected:
@@ -589,7 +591,7 @@ h.test_result("classify_check: a huge log of invalid UTF-8 still finds a missing
 # check-flaky, check-work, reuse
 # =============================================================================================
 
-f1 = Box("flaky")
+f1 = Box("flaky", confirm="true")
 f1.results("fail", "pass")
 run = heal.check(f1.ctx, "fast")
 fl = f1.heals("check-flaky")
@@ -608,7 +610,7 @@ def edit(box: Box, text: str) -> None:
     sh(["git", "commit", "-q", "-m", "fix " + text.strip()], box.clone)
 
 
-w1 = Box("work1")
+w1 = Box("work1", confirm="true")
 w1.results("fail", "fail")
 rounds: List[int] = []
 
@@ -622,7 +624,7 @@ def fixer_round1(run: CheckRun, rnd: int) -> None:
 run = heal.check(w1.ctx, "fast", fixer=fixer_round1)
 h.test_result("check-work: fixer round 1 fixes", run.ok and rounds == [1] and w1.runs() == 3)
 
-w2 = Box("work2")
+w2 = Box("work2", confirm="true")
 w2.results("fail", "fail")
 rounds2: List[int] = []
 
@@ -636,7 +638,7 @@ def fixer_round2(run: CheckRun, rnd: int) -> None:
 run = heal.check(w2.ctx, "fast", fixer=fixer_round2)
 h.test_result("check-work: round 2 fixes", run.ok and rounds2 == [1, 2] and w2.runs() == 4)
 
-w3 = Box("work3")
+w3 = Box("work3", confirm="true")
 w3.results("fail", "fail", "fail", "fail")
 rounds3: List[int] = []
 stop = expect_stop(lambda: heal.check(w3.ctx, "fast", fixer=lambda r, n: (rounds3.append(n), edit(w3, "r%d\n" % n))),
@@ -645,12 +647,12 @@ h.test_result("check-work: neither round fixes it stops `check` (two rounds, fou
               stop is not None and rounds3 == [1, 2] and w3.runs() == 4 and stop.evidence is not None
               and any("fixer round 2" in t for t in stop.tried), str(stop))
 
-w4 = Box("work4")
+w4 = Box("work4", confirm="true")
 w4.results("fail", "fail", "fail", "fail")
 red = heal.check(w4.ctx, "fast", fixer=lambda r, n: edit(w4, "r%d\n" % n), raise_on_fail=False)
 h.test_result("check-work: raise_on_fail=False returns the red run", not red.ok and w4.runs() == 4)
 
-w5 = Box("work5")
+w5 = Box("work5", confirm="true")
 w5.results("fail", "fail")
 stop = expect_stop(lambda: heal.check(w5.ctx, "fast"), "check")
 h.test_result("check-work: no fixer stops `check`", stop is not None and w5.runs() == 2, str(stop))
@@ -669,7 +671,7 @@ def without_confirm(box: Box) -> Any:
     return dataclasses.replace(box.ctx, cfg=dataclasses.replace(box.ctx.cfg, check_confirm_red=False))
 
 
-r1 = Box("reuse1")
+r1 = Box("reuse1", confirm="true")
 r1.results("fail", "fail", "fail", "fail")
 idle: List[int] = []
 stop = expect_stop(lambda: heal.check(r1.ctx, "fast", fixer=lambda r, n: idle.append(n)), "check")
@@ -694,7 +696,7 @@ r2.results("fail", "pass")
 red = heal.check(without_confirm(r2), "fast", raise_on_fail=False)
 h.test_result("confirm_red off: a red is not re-run to look for a flake", not red.ok and r2.runs() == 1)
 
-r3 = Box("reuse3")
+r3 = Box("reuse3", confirm="true")
 r3.results("fail", "fail", "pass")
 heal.check(r3.ctx, "fast", raise_on_fail=False)
 checks.clear_reds(r3.flow.path)
@@ -723,7 +725,7 @@ def blocked(needs: str, what: str, reason: str) -> Dict[str, Any]:
     return {"status": "blocked", "summary": "could not", "blocked": {"reason": reason, "needs": needs, "what": what}}
 
 
-k1 = Box("blocked1")
+k1 = Box("blocked1", confirm="true")
 k1.results("fail", "fail")
 k1.script([{"role": "fixer", "output": blocked("shell", "git merge origin/main",
                                                  "The branch is behind the base and I have no shell.")}],
@@ -751,7 +753,7 @@ h.test_result("blocked: the shell need maps to an implement stop via a three-ele
               and heal.BLOCKED_NEEDS["environment"][0] == "environment" and heal.BLOCKED_NEEDS["human"][0] == "human",
               str(shell_row))
 
-k2 = Box("blocked2", install=True)
+k2 = Box("blocked2", install=True, confirm="true")
 k2.results("fail", "fail", "pass")
 k2.script([{"role": "fixer", "output": blocked("environment", "the pytest plugin", "A plugin is not installed.")}],
           default={"output": DONE})
@@ -786,8 +788,9 @@ h.test_result("blocked: with no detail it is a human need quoting the summary",
 # =============================================================================================
 
 
-def behind_box(name: str, own: Dict[str, str], upstream: Dict[str, str], install: bool = False) -> Box:
-    b = Box(name, files={"shared.txt": "base\n"}, install=install)
+def behind_box(name: str, own: Dict[str, str], upstream: Dict[str, str], install: bool = False,
+               confirm: Optional[str] = None) -> Box:
+    b = Box(name, files={"shared.txt": "base\n"}, install=install, confirm=confirm)
     sh(["git", "checkout", "-q", "-b", "flow/x"], b.clone)
     for rel, text in own.items():
         (b.clone / rel).write_text(text)
@@ -861,7 +864,7 @@ h.test_result("base-stale: resolved but the check is red stops `conflict` and re
               and stop.evidence is not None and "check" in stop.reason, str(stop))
 
 # #776: the branch's own red plus a conflicting base: the merge is kept and the fixer still runs.
-s5 = behind_box("sb5", {"shared.txt": "mine\n"}, {"shared.txt": "theirs\n"})
+s5 = behind_box("sb5", {"shared.txt": "mine\n"}, {"shared.txt": "theirs\n"}, confirm="true")
 s5.results("fail", "fail", "fail", "fail", "pass")
 s5.script([{"role": "conflict_resolver", "write_files": {"shared.txt": "both\n"}, "output": DONE}])
 fixed: List[int] = []
@@ -1086,7 +1089,7 @@ h.test_result("cleanup: success first time is None with no retry",
 # F12: reused_red_base_moved - verify sync_base happens when base moves with tree unchanged
 # =============================================================================================
 
-rb1 = Box("reused_red_base_moved", files={"shared.txt": "base\n"})
+rb1 = Box("reused_red_base_moved", files={"shared.txt": "base\n"}, confirm="true")
 sh(["git", "checkout", "-q", "-b", "flow/x"], rb1.clone)
 (rb1.clone / "mine.txt").write_text("m\n")
 sh(["git", "add", "-A"], rb1.clone)
@@ -1160,11 +1163,44 @@ ro1.results("fail", "pass")
 ro_run = heal.run_once(without_confirm(ro1), "fast", ro1.ctx.cfg.check_fast)
 h.test_result("round 3: run_once with confirm_red off runs the command once and returns the red",
               not ro_run.ok and ro1.runs() == 1, "runs=%d" % ro1.runs())
-ro2 = Box("runonce-confirm-on")
+ro2 = Box("runonce-confirm-on", confirm="true")
 ro2.results("fail", "pass")
 ro_run2 = heal.run_once(ro2.ctx, "fast", ro2.ctx.cfg.check_fast)
 h.test_result("round 3: run_once with confirm_red on re-runs a red once", ro_run2.ok and ro2.runs() == 2,
               "runs=%d" % ro2.runs())
+
+# -- #983: check.confirm_red auto (the default) skips the re-run only for a red that names its failures
+an = Box("auto-named")
+an.results("fail", "pass")
+runs_at_fix: List[int] = []
+
+
+def _fix_named(_run: CheckRun, rnd: int) -> None:
+    runs_at_fix.append(an.runs())
+    edit(an, "named %d\n" % rnd)
+
+
+an_run = heal.check(an.ctx, "fast", fixer=_fix_named)
+skipped = [e for e in an.flow.events() if e.get("confirm") == "skipped-named"]
+h.test_result("confirm_red auto: a red naming a failing test goes to the fixer after one run, and the skip is recorded",
+              an.ctx.cfg.check_confirm_red == "auto" and an_run.ok and runs_at_fix == [1] and an.runs() == 2
+              and len(skipped) == 1 and skipped[0]["kind"] == "heal" and not an.heals("check-flaky")
+              and "no confirm re-run" in journal_of(an), "runs_at_fix=%s runs=%d skipped=%s" % (runs_at_fix, an.runs(), skipped))
+
+au = Box("auto-unnamed")
+au.results("crash", "pass")
+au_fixes: List[int] = []
+au_run = heal.check(au.ctx, "fast", fixer=lambda r, n: au_fixes.append(n))
+h.test_result("confirm_red auto: a red that names nothing is re-run once, and a pass there is a flake",
+              au_run.ok and au.runs() == 2 and not au_fixes and len(au.heals("check-flaky")) == 1
+              and not [e for e in au.flow.events() if e.get("confirm") == "skipped-named"],
+              "runs=%d fixes=%s" % (au.runs(), au_fixes))
+
+ra = Box("runonce-auto")
+ra.results("fail", "pass")
+ra_run = heal.run_once(ra.ctx, "fast", ra.ctx.cfg.check_fast)
+h.test_result("confirm_red auto: run_once returns a named red with no re-run", not ra_run.ok and ra.runs() == 1,
+              "runs=%d" % ra.runs())
 
 
 # -- driver-owned command changes: check reverts with a saved copy, install commits, F19 ----------

@@ -116,19 +116,28 @@ h.test_result("budget.soft_usd .nan is rejected", raises("check: {full: x}\nbudg
 h.test_result("budget.hard_usd .inf is rejected", raises("check: {full: x}\nbudget: {hard_usd: .inf}\n", "budget.hard_usd"))
 
 # check.per_unit and check.confirm_red (#571)
-h.test_result("check.per_unit defaults off and check.confirm_red defaults on",
-              cfg.check_per_unit is False and cfg.check_confirm_red is True)
+h.test_result("check.per_unit defaults off and check.confirm_red defaults to auto (#983)",
+              cfg.check_per_unit is False and cfg.check_confirm_red == "auto")
+CONFIRM_VALUES = [("true", True), ("false", False), ("auto", "auto")]
+h.test_result("check.confirm_red accepts true, false and auto",
+              all(repoconfig.parse("check: {full: x, confirm_red: %s}\n" % text).check_confirm_red == want
+                  and type(repoconfig.parse("check: {full: x, confirm_red: %s}\n" % text).check_confirm_red) is type(want)
+                  for text, want in CONFIRM_VALUES))
+h.test_result("check.confirm_red rejects other words", all(raises("check: {full: x, confirm_red: %s}\n" % v, "check.confirm_red")
+                                                             for v in ("always", "Auto", "'yes-ish'")))
 knobs = repoconfig.parse("check: {full: x, per_unit: true, confirm_red: false}\n")
 h.test_result("check.per_unit and check.confirm_red parse", knobs.check_per_unit is True and knobs.check_confirm_red is False)
 h.test_result("wrong type: check.per_unit", raises("check: {full: x, per_unit: often}\n", "check.per_unit"))
 h.test_result("wrong type: check.confirm_red", raises("check: {full: x, confirm_red: 1}\n", "check.confirm_red"))
 plain = repoconfig.render({"check": {"full": "just check"}})
 h.test_result("the template explains both keys and sets neither by default",
-              "# per_unit: true" in plain and "# confirm_red: false" in plain
-              and repoconfig.parse(plain).check_per_unit is False and repoconfig.parse(plain).check_confirm_red is True, plain)
+              "# per_unit: true" in plain and "# confirm_red: auto (default)" in plain
+              and repoconfig.parse(plain).check_per_unit is False and repoconfig.parse(plain).check_confirm_red == "auto", plain)
 set_ = repoconfig.parse(repoconfig.render({"check": {"full": "just check", "per_unit": True, "confirm_red": False}}))
 h.test_result("render keeps per_unit and confirm_red when they are set",
               set_.check_per_unit is True and set_.check_confirm_red is False)
+h.test_result("render keeps confirm_red: true, no longer the default",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x", "confirm_red": True}})).check_confirm_red is True)
 # check.max_concurrent
 h.test_result("check.max_concurrent defaults to no limit",
               repoconfig.parse("check: {full: x}\n").check_max_concurrent is None)
@@ -244,9 +253,16 @@ h.test_result("doctor reports each step", any("install" in x for x in rep.lines)
               and any("skip checks" in x for x in rep.lines) and any("base" in x for x in rep.lines), str(rep.lines))
 h.test_result("doctor warns when fast and full are the same command",
               any(x.startswith("note check.fast") for x in rep.lines), str(rep.lines))
-h.test_result("doctor says a red mid-flow check is re-run once when the one command is also the full check",
-              any("check.confirm_red: false" in x for x in rep.lines)
+h.test_result("doctor says what check.confirm_red auto does when the one command is also the full check",
+              any("check.confirm_red is auto" in x and "names no failed test" in x for x in rep.lines)
+              and not any("check.confirm_red: false" in x for x in rep.lines)
               and not any("check.per_unit is on" in x for x in rep.lines), str(rep.lines))
+always, _ = make_repo("always-confirm", {"ok.txt": "yes\n"})
+write_cfg(always, "test -f ok.txt && echo green", "  confirm_red: true\n")
+arep = repoconfig.doctor(always)
+h.test_result("doctor keeps its advice for check.confirm_red: true",
+              any("check.confirm_red: false" in x for x in arep.lines)
+              and not any("check.confirm_red is auto" in x for x in arep.lines), str(arep.lines))
 h.test_result("check.base defaults to false and parses true",
               repoconfig.load(green).check_base is False)
 h.test_result("doctor notes the default limit 1 when check.max_concurrent is unset",
