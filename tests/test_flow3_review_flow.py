@@ -72,6 +72,13 @@ review_dedupe.finish_merged(sev)
 h.test_result("stage 2: a refuted high copy does not raise the severity; the highest live report is medium",
               sev['severity'] == 'medium', str(sev))
 
+crit = merged_of([fd('r1-1', lens='security', severity='medium', detail='mine'),
+                  fd('r1-2', lens='security', severity='critical', detail='mine')])
+crit['member_verdicts'] = {'r1-1': 'confirmed', 'r1-2': 'refuted'}
+review_dedupe.finish_merged(crit)
+h.test_result("stage 2: collapse then finish_merged keeps a confirmed medium report medium past a refuted critical copy",
+              crit['severity'] == 'medium', str(crit))
+
 # A low, non-security survivor (the highest severity in the group) with a refuted absorbed copy whose detail is
 # multi-line. The survivor's own line that starts with the phrase must survive, and no absorbed text must remain.
 det = merged_of([fd('r1-1', severity='high', detail='Also reported as r9 is my own note'),
