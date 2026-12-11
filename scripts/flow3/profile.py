@@ -37,6 +37,47 @@ _KEY_RE = re.compile(r'[A-Za-z0-9._-]+')
 _PROFILE_LINE_RE = re.compile(r'^profile_repo:\s*(.*)$')
 _SOURCES_HEADER = '# key: include|principles-only|exclude\n'
 _CHECKOUT = Path(__file__).resolve().parents[2]
+_GH_CREATE_TIMEOUT_S = 60
+_REPO_NAME_RE = re.compile(r'[A-Za-z0-9._-]+')
+_README = """\
+# Claude profile
+
+This is a private **profile repo** for claude-helpers. It holds your principles: the rules you want
+Claude to apply across your projects. Keeping them in their own private git repo lets them follow you
+from machine to machine without ending up in a code repository.
+
+**Keep this repo private.** It records how you work and can quote your own words as evidence. The
+claude-helpers tooling refuses to push it unless GitHub confirms the remote is private.
+
+## What is in here
+
+| Path | What it holds |
+| --- | --- |
+| `principles.md` | Your personal principles, applied in every project. |
+| `projects/<owner>.<name>.md` | The principles for one project, one file per repo. |
+| `evidence/<owner>.<name>/<id>.md` | The quotes behind each principle, one folder per source repo. |
+| `sources.yaml` | How much each source repo may contribute: `include`, `principles-only` or `exclude`. |
+| `VERSION` | The layout version. Leave it alone. |
+
+## Use it on another machine
+
+1. Clone this repo.
+2. In your claude-helpers checkout, run `./install.sh --profile <path to the clone>`.
+
+That records the path as `profile_repo:` in `~/.claude/preferences.yaml` and links
+`~/.claude/principles.md`, and one file per project, into this repo. Nothing here is copied; Claude
+reads the files through those links.
+
+## Day to day
+
+Run these from your claude-helpers checkout.
+
+- Pull this repo before adding to it, so two machines do not write over each other.
+- `python3 -m scripts.flow3 profile add ...` records a principle you have accepted, as a local commit.
+- `python3 -m scripts.flow3 profile push` pushes the commits. It refuses unless the remote is private.
+- `./install.sh --check` reports links that have drifted. A plain `./install.sh` repairs them.
+- After pulling new `projects/*.md` files from another machine, run `./install.sh` to link them.
+"""
 
 
 class ProfileError(Exception):
@@ -250,6 +291,7 @@ def init_layout(root: Path) -> None:
         'evidence/.gitkeep': '',
         'VERSION': '1\n',
         'sources.yaml': _SOURCES_HEADER,
+        'README.md': _README,
     }
     for rel, content in files.items():
         target = root / rel
@@ -839,6 +881,83 @@ def remote_visibility(root: Path, remote: str = 'origin') -> Tuple[str, Optional
     if visibility == 'PUBLIC':
         return 'public', url, 'public on GitHub'
     return 'unknown', url, f'visibility is {visibility!r}, not PRIVATE'
+
+
+def _gh(args: List[str], timeout: float, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
+    """Run gh against github.com only, so GH_HOST cannot send the call to another server."""
+    try:
+        return subprocess.run(
+            ['gh', *args], capture_output=True, text=True, timeout=timeout, check=False,
+            cwd=str(cwd) if cwd is not None else None,
+            env={**os.environ, 'GH_HOST': 'github.com', 'GH_PROMPT_DISABLED': '1'},
+        )
+    except FileNotFoundError as exc:
+        raise ProfileError('gh is not installed') from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ProfileError(f'gh timed out after {timeout:g}s') from exc
+    except OSError as exc:
+        raise ProfileError(f'cannot run gh: {_redact(str(exc))}') from exc
+
+
+def _gh_detail(result: subprocess.CompletedProcess) -> str:
+    first = (result.stderr or '').strip().splitlines()
+    return _redact(first[0]) if first else f'exit {result.returncode}'
+
+
+def gh_login() -> Tuple[Optional[str], str]:
+    """Return (login, reason): the GitHub account gh is signed in as, or None and why not."""
+    try:
+        result = _gh(['api', 'user', '--jq', '.login'], GH_TIMEOUT_S)
+    except ProfileError as exc:
+        return None, str(exc)
+    if result.returncode != 0:
+        return None, f'gh is not signed in to github.com ({_gh_detail(result)})'
+    login = result.stdout.strip()
+    if not _REPO_NAME_RE.fullmatch(login):
+        return None, 'gh returned no account name'
+    return login, 'signed in'
+
+
+def create_remote(root: Path, name: Optional[str] = None, remote: str = 'origin') -> str:
+    """Create a private GitHub repo for a local-only profile, add it as remote, and push.
+
+    The repo is always created private, under the account gh is signed in as. The push goes through
+    push(), so it happens only after GitHub confirms the new repo is private. Returns the remote URL.
+    """
+    root = validate_root(root)
+    if push_url(root, remote) is not None:
+        raise ProfileError(f"the profile repo already has a remote '{remote}'; nothing was created")
+    repo_name = root.name if name is None else name
+    if not _REPO_NAME_RE.fullmatch(repo_name) or repo_name in ('.', '..'):
+        raise ProfileError(
+            f'{repo_name!r} is not a usable GitHub repo name (letters, digits, ".", "_" and "-" only)'
+        )
+    result = _gh(
+        ['repo', 'create', repo_name, '--private', '--source', str(root), '--remote', remote,
+         '--description', 'Private claude-helpers profile: my principles'],
+        _GH_CREATE_TIMEOUT_S, cwd=root,
+    )
+    if result.returncode != 0:
+        raise ProfileError(f'gh repo create failed: {_gh_detail(result)}')
+    url = push_url(root, remote)
+    if url is None:
+        raise ProfileError(
+            f"gh created the repo but did not add the remote '{remote}'; add it by hand, then run "
+            '`flow3 profile push`'
+        )
+    try:
+        push(root, remote)
+    except ProfileError as exc:
+        raise ProfileError(
+            f'created {_redact(url)}, but nothing was pushed: {exc}. Run `flow3 profile push` to retry.'
+        ) from exc
+    head = _git(root, ['symbolic-ref', '--short', 'HEAD'])
+    branch = head.stdout.strip()
+    if head.returncode == 0 and branch:
+        tracking = _git(root, ['branch', f'--set-upstream-to={remote}/{branch}', branch])
+        if tracking.returncode != 0:
+            _warn(f'pushed, but could not set the upstream of {branch}: {_redact(tracking.stderr.strip())}')
+    return url
 
 
 def push(root: Path, remote: str = 'origin') -> str:

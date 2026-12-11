@@ -78,18 +78,27 @@ hook for all sessions. It is **not** a guardrail, and it is outside the control 
 ## Profile repo
 
 Your principles can live in a private profile repo instead of a plain file. Layout: `principles.md`,
-`projects/<owner>.<name>.md`, `evidence/`, `VERSION`, and `sources.yaml` (one `<repo-key>: include |
-principles-only | exclude` line per repo). `~/.claude/principles.md` is then a link into the profile.
+`projects/<owner>.<name>.md`, `evidence/`, `VERSION`, `sources.yaml` (one `<repo-key>: include |
+principles-only | exclude` line per repo), and a `README.md` that explains the repo and how to use it
+on another machine. `~/.claude/principles.md` is then a link into the profile.
 
 **Setup step (in `install.sh` and this command):**
 
 1. If `profile_repo:` is already set in `~/.claude/preferences.yaml`, nothing is asked. A plain
    `./install.sh` only repairs the profile links (`profile setup --relink`). It works offline, and a
    file that has not been adopted is a warning, not a failure.
-2. Otherwise ask the user for the path, or offer to create a new one. Blank means skip.
+2. Otherwise ask the user for the path, or offer to create a new one. Blank means skip. Say what a
+   profile repo is when you ask (the `install.sh` prompt does).
    - Existing repo: run `./install.sh --profile <path>`.
    - New repo: run `./install.sh --create-profile <path>`. This creates a local git repo with the fixed
      layout and records the path.
+   - **Private GitHub repo for it (optional).** A profile with no remote stays on one machine. Ask the
+     user whether to create a private GitHub repo for it, and only on a yes add `--profile-remote`
+     (with `--profile` or `--create-profile`, or alone for the profile already recorded). It runs
+     `gh repo create <directory name> --private` under the account `gh` is signed in as, confirms the
+     repo reads back as private, and pushes. Never pass the flag unasked. Run from a terminal,
+     `install.sh` asks this itself (default no) after it creates a profile. If `gh` is missing or
+     signed out, or the create fails, it is a warning and the profile stays local-only.
 3. **Skip:** `./install.sh --skip-profile` records nothing and leaves `~/.claude/principles.md` as a
    plain local file. With no terminal and no profile flag, the step does nothing.
 4. **Adopt existing files:** if `~/.claude/principles.md` or `<config_home>/*.principles.md` already

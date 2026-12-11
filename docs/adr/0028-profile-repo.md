@@ -25,6 +25,7 @@ projects/<owner>.<name>.md # one principles file per project, keyed by repo
 evidence/<key>/<id>.md     # the quotes behind each principle, one folder per source repo
 sources.yaml               # per-project source modes, one `key: mode` per line
 VERSION                    # layout version, content "1\n"
+README.md                  # what the repo is and how to use it on another machine (2026-12-10 amendment)
 ```
 
 - `LAYOUT_VERSION` is `1`. `read_version` reads `VERSION`; a repo with an unknown version is refused.
@@ -176,3 +177,37 @@ push, so a repo made public after setup still cannot be pushed. Tests in
 - **Limits:** modes are per project key, not per principle. The one-time mode prompt is recorded in
   `sources.yaml`; changing a mode later goes through `profile mode`, not by editing the file by hand.
 - **Revisit:** GitLab and self-hosted remotes, once the manual push becomes a pain point.
+
+## Amendment 2026-12-10: a README in the layout, and an opt-in private remote at setup
+
+**Context.** The first real setup showed two gaps. The install prompt did not say what a profile repo
+is. And `--create` left a local-only repo with nothing in it to explain itself, so getting it to a
+second machine meant creating a GitHub repo by hand, which is the step where a repo is most easily
+made public by mistake.
+
+**Decision.**
+
+1. **README.** `init_layout` writes `README.md` with the rest of the layout, in the same commit. It
+   says what each path holds, that the repo must stay private, and how to use it on another machine.
+   It is not read by any tool and has no link. The layout version stays `1`: a profile without a
+   README is valid, an existing README is never overwritten, and setup never adds one to an existing
+   profile (a commit made on a second machine would diverge from the first).
+2. **Clearer prompts.** `install.sh` and `profile setup` explain the profile repo and the answers they
+   accept before asking for a path.
+3. **Opt-in private remote.** `profile setup --create-remote` (`./install.sh --profile-remote`), for a
+   profile with no `origin`, runs `gh repo create <directory name> --private --source <root> --remote
+   origin` under the account `gh` is signed in as, then pushes through the §4 push gate. So the first
+   push, like every later one, happens only after GitHub reports the repo as `PRIVATE`. `gh` runs with
+   `GH_HOST=github.com`.
+   - **When it is offered without the flag:** only for a profile created in that run, on a terminal,
+     with `gh` signed in. The question names `<account>/<name>` and the default answer is no.
+   - **Never:** on `--relink` (which stays offline and refuses the flag), without a terminal unless the
+     flag is given, or for a profile that already has a remote.
+   - **Failure is a warning.** A missing or signed-out `gh`, a failed create, or a repo that does not
+     read back as private leaves the profile local-only (or created but unpushed, with the message
+     naming `flow3 profile push`). Setup still links and records the profile, and exits 0.
+
+**Consequences.** Setup can now make one outward-facing call, which §2 did not have. It is bounded by
+the explicit yes or flag, the forced `--private`, and the unchanged push gate. The repo name is the
+directory name and the owner is always the signed-in account; an organisation or another name is still
+done by hand. §5 is unchanged: GitHub only.
