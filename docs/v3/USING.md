@@ -187,7 +187,9 @@ The fast check runs once after the last unit of implement and once after the fix
 is cheap. When the flow has spec tests, `check.per_unit` does nothing before the last unit, because a red there
 could be a spec test waiting for a later unit. A check is never run twice on the same tree: a result, green
 or red, is reused, and the journal says
-which tree it was keyed on. The one exception is a fresh red, which is run once more before a fixer is paid
+which tree it was keyed on. A pass of the full check (`check.full`) on a tree also counts as a pass of the fast check
+on that tree, and the journal names the full command; a fast pass never counts for the full check, and a full red
+says nothing about fast. The one exception is a fresh red, which is run once more before a fixer is paid
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
 `check.confirm_red` defaults to `auto`: that re-run happens only when the red output names no failed test, lint finding or type error (a crash, an unexplained exit, a timeout); `true` always re-runs, `false` never does.
@@ -451,6 +453,14 @@ event (or, with none, its creation) is more than 300 seconds old, the inbox list
 whole tail, up to 15 lines, in `log_tail`). The grace period covers a detached driver that has not yet taken the
 lock. Listing it writes nothing. `resume` records the death once, as a `driver_died` event with the last event and
 the log tail and a journal line, then runs the stage again.
+
+Updating the helpers checkout (a pull after a merge) while flows run is safe for a running driver. A driving
+command loads all of `scripts.flow3`, the `scripts.workflow` modules it uses, the prompt templates and the reviewer
+files before its first stage, and records the checkout's commit as a `driver_start` event (`code_head`, and
+`failed_imports` for any module that could not be loaded). A resumed or new driver uses the new code. When a stage
+ends in an unexpected error and the checkout's commit is no longer the one recorded at start, the stop's reason
+says the driver's code was updated during the run; resuming runs the stage again on the new code. Scripts the
+driver starts as their own process (a detached driver, the in-flight snapshot) always run the code on disk.
 
 A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
 `note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.

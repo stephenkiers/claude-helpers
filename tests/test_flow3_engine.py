@@ -16,7 +16,7 @@ from _test_harness import Harness  # noqa: E402
 
 from typing import Any, Dict, List, Tuple  # noqa: E402
 
-from scripts.flow3 import cli, engine, record, repoconfig  # noqa: E402
+from scripts.flow3 import cli, codepin, engine, record, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import Event, FlowStop, StageResult  # noqa: E402
 
@@ -428,5 +428,43 @@ h.test_result("#984: the event comes before the stage is re-run, and the stage t
 h.test_result("#984: the death is journaled", "after a dead driver" in (dead.path / "journal.md").read_text())
 h.test_result("#984: a resume of a stopped flow records no driver_died",
               not any(e["kind"] == "driver_died" for e in FlowDir.find("proj", 3).events()))  # type: ignore[union-attr]
+
+# 9. A stop from an unexpected error says so when the driver's code was updated during the run (#984 item 4).
+# The head read is faked: the first read is the start, the second the one taken at the stop.
+real_head = codepin.checkout_head
+for number, heads, moved in ((9841, ["aaaaaaaaaaaa1", "bbbbbbbbbbbb2"], True),
+                             (9842, ["aaaaaaaaaaaa1", "aaaaaaaaaaaa1"], False)):
+    reads = list(heads)
+    codepin.checkout_head = lambda: reads.pop(0) if reads else ""
+    try:
+        pinned = FlowDir.create("proj", number, "Updated checkout", ROOT)
+        act = engine.run_flow(pinned, Event("start"), make_stages({"plan": boom}), ctx, pin=True)
+    finally:
+        codepin.checkout_head = real_head
+    stop = record.read_stop(pinned)
+    starts = [e for e in pinned.events() if e["kind"] == "driver_start"]
+    h.test_result("#984: a pinned run records one driver_start with the start commit (%s)" % number,
+                  len(starts) == 1 and starts[0]["code_head"] == heads[0], str(starts))
+    note = "driver's code was updated during the run"
+    h.test_result("#984: an unexpected error %s the code-update note when the head %s"
+                  % (("carries", "moved") if moved else ("has no", "did not move")),
+                  act.kind == "stop" and stop is not None and stop["cls"] == "runner" and stop["reason"].startswith("KeyError")
+                  and (note in stop["reason"]) == moved and stop["resume_command"].endswith("resume proj %d" % number),
+                  str(stop))
+reads = ["aaaaaaaaaaaa1", "bbbbbbbbbbbb2"]
+codepin.checkout_head = lambda: reads.pop(0) if reads else ""
+try:
+    pinned = FlowDir.create("proj", 9843, "Updated checkout, FlowStop", ROOT)
+    engine.run_flow(pinned, Event("start"), make_stages({"implement": lambda c: (_ for _ in ()).throw(
+        FlowStop("check", "lint is red"))}), ctx, pin=True)
+finally:
+    codepin.checkout_head = real_head
+stop = record.read_stop(pinned)
+h.test_result("#984: a FlowStop raised on purpose never carries the note",
+              stop is not None and stop["reason"] == "lint is red", str(stop))
+unpinned = FlowDir.create("proj", 9844, "Not pinned", ROOT)
+engine.run_flow(unpinned, Event("start"), make_stages({}), ctx)
+h.test_result("#984: an engine run without pin records no driver_start",
+              not any(e["kind"] == "driver_start" for e in unpinned.events()))
 
 h.summarize_and_exit()

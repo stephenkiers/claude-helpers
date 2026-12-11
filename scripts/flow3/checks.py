@@ -308,6 +308,28 @@ def passed_before(repo: str, tree: str, command: str) -> bool:
     return _key(tree, command) in data
 
 
+def satisfying_commands(mode: str, command: str, fast: str, full: str) -> List[str]:
+    """
+    The commands whose recorded pass on a tree satisfies a `mode` check running `command`, `command` first
+    and without duplicates. A full pass proves more than a fast one, so a fast check running the configured
+    fast command is also satisfied by the configured full command; nothing else is widened (a full check
+    is only ever satisfied by itself, and a command other than the configured one for its mode by itself
+    alone). Only passes are widened: a full red says nothing certain about fast. Pure.
+    """
+    wanted = [command]
+    if mode == "fast" and command == fast and full and full not in wanted:
+        wanted.append(full)
+    return wanted
+
+
+def pass_on_record(repo: str, tree: str, commands: List[str]) -> Optional[str]:
+    """The first of `commands` with a recorded pass on this exact tree, else None. One read of the record."""
+    if not tree:
+        return None
+    data = read_json_object(_record_path(repo)) or {}
+    return next((c for c in commands if _key(tree, c) in data), None)
+
+
 def record_pass(repo: str, tree: str, command: str) -> None:
     """Record a pass keyed by tree and command. Written atomically under a lock."""
     if not tree:

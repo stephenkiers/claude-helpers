@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from scripts.flow3 import tickets
 from scripts.flow3.paths import flow_home, repo_dir
-from scripts.flow3.types import FlowState, StopInfo
+from scripts.flow3.types import FlowState, StopInfo, epoch_or_none
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
 
 __all__ = ["flow_home", "repo_dir", "slugify", "FlowDir"]
@@ -125,6 +125,7 @@ def _stop_from_dict(raw: Dict[str, Any]) -> StopInfo:
         head=str(raw.get("head") or ""),
         tree=str(raw.get("tree") or ""),
         released=tuple(str(p) for p in released) if isinstance(released, list) else (),
+        resets_at=epoch_or_none(raw.get("resets_at")),
     )
 
 

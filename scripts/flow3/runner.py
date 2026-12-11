@@ -18,7 +18,7 @@ from typing import IO, Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from scripts.flow3 import agents, config, schemas
 from scripts.flow3.paths import flow_home
-from scripts.flow3.types import CallResult, CallSpec
+from scripts.flow3.types import CallResult, CallSpec, epoch_or_none
 
 # Replaced in tests so waits do not take real time.
 _sleep = time.sleep
@@ -112,9 +112,24 @@ def _read_limit(path: Path) -> float:
         return 0.0
 
 
+def limit_until() -> float:
+    """When the shared back-off ends (epoch seconds); 0.0 when none was ever recorded."""
+    return _read_limit(_limit_path())
+
+
 def limit_wait_remaining() -> float:
     """Seconds until the shared back-off ends; 0.0 when there is none."""
-    return max(0.0, _read_limit(_limit_path()) - time.time())
+    return max(0.0, limit_until() - time.time())
+
+
+def limit_resets_at(rate_limit: Optional[Mapping[str, Any]], shared_until: Any, now: float) -> Optional[float]:
+    """When a limit resets (epoch seconds), or None when unknown: the call's own `resetsAt` when it is a number
+    after `now`, else the shared back-off's end (`shared_until`) when that is after `now`, else None."""
+    for value in ((rate_limit or {}).get("resetsAt"), shared_until):
+        at = epoch_or_none(value)
+        if at is not None and at > now:
+            return at
+    return None
 
 
 # ---------------------------------------------------------------------------------------------
