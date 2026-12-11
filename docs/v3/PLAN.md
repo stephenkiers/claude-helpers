@@ -560,6 +560,21 @@ relies on the judge's own `edit_weakens` self-report.
    the others returned. He adds what they walked past and names the findings he thinks are wrong,
    with his reason. A disputed finding carries that reason to the verifier, the Triage Chief and the
    record. Carl is not one of the swept lenses.
+
+   *Finding merge (#1053).* Before verification, copies of one defect are merged into one finding. Text
+   rules group first: two findings are one defect when they share a file, their lines are within
+   `LINE_WINDOW` (10), and either their title words match exactly (a scout finding compares its detail
+   instead) or their suggestions match exactly with at least `MIN_FIX_WORDS` (6) words. Carl may also propose
+   `duplicates` groups, but these can only join rule groups, never create new ones. Code checks every
+   Carl group; if any check fails, all of Carl's joins are dropped and only the rule groups stand. The
+   survivor is the member from a security lens first, then the highest severity, then the earliest id.
+   The survivor keeps `merged` (the absorbed ids), `merged_by` (`carl` or `rule`), `merged_from` (the
+   absorbed copies' id, lens, severity, title, file, line, detail and suggestion) and `merged_lenses`.
+   The verifier rules on each absorbed report separately (`member_verdicts`), and the merged finding is
+   refuted only if every one of them is. The round records `raw_count` (findings before merge),
+   `distinct_count` (after) and `carl_merges` (kept ids whose group Carl joined). "CRITICAL and security
+   findings are never merged" still governs card merging; finding merge allows them only on an exact
+   duplicate.
 3. **Verify (the second pass).** One or two skeptic calls check every finding against the code,
    Carl's included: confirmed, refuted, or needs measurement.
 4. **Triage.** One call sorts confirmed findings into *doing it*, *needs you*, *needs measurement*,
