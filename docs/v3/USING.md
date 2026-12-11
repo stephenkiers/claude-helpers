@@ -405,6 +405,12 @@ merge <issue> --send-back NOTES   run fix again with your notes
 merge <issue> --stop [NOTES]      stop the flow
 ```
 
+The screen's `Check` section lists, for the ticket's own spec tests, the fast check and the full check, the
+newest recorded result (`passed` or `FAILED`, marked when a recorded result was reused) and its tree. A result
+for an earlier tree than the one shown is marked as such. When the full check has no result for the shown tree,
+the section says so: it runs when you choose merge, and a red stops the merge. It also says when the ticket has
+no spec tests, or when they were not run on their own because `check.tests` is not set.
+
 `merge --merge --expect-head SHA` merges only if the branch is still at that commit (Tower passes the head you
 approved). Without `--expect-head`, the commit is the one the merge gate showed. If the branch moved, nothing is
 merged: the flow ships the new head and returns to the merge gate.
