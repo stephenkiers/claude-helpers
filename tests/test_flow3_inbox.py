@@ -214,6 +214,55 @@ h.test_result("--repo-root narrows status the same way", rc == 0 and len(json.lo
 rc, out, err = call(["inbox"])
 h.test_result("all-repos inbox sees both", "MERGE GATES (4)" in out, out)
 
+# a reply on file that did not release a parked flow says why (#984)
+from scripts.flow3 import voice  # noqa: E402
+from scripts.flow3.types import FlowStop  # noqa: E402
+
+f1 = FlowDir.find(REPO, 1)
+
+
+def _q1():
+    return [q for q in inbox.collect(REPO)["questions"] if q["issue"] == 1][0]
+
+
+h.test_result("a parked flow with no reply has an empty note", _q1()["note"] == "", _q1()["note"])
+
+_real_interpret = voice.interpret
+
+
+def _limit_stop(*_a, **_k):
+    raise FlowStop("runner", "usage limit reached while reading the reply", resumable=True)
+
+
+voice.interpret = _limit_stop
+try:
+    rc, out, err = call(["answer", "1", "--repo", REPO, "--wait"], "I am not sure yet, tell me more about the risk\n")
+finally:
+    voice.interpret = _real_interpret
+journal_text = (f1.path / "journal.md").read_text() if (f1.path / "journal.md").exists() else ""
+h.test_result("a FlowStop while reading a reply exits cleanly and says the reply was not read",
+              rc == 0 and "saved but not read" in out and "usage limit reached while reading the reply" in out
+              and "answer 1" in out and "Traceback" not in err, out + err)
+h.test_result("the unread reply is journalled",
+              "Reply saved but not read: usage limit reached while reading the reply" in journal_text, journal_text)
+h.test_result("an unread reply releases nothing", status_of(REPO, 1) == "waiting_human"
+              and not any(e.get("kind") == "answered" for e in f1.events()), status_of(REPO, 1))
+h.test_result("the inbox says the reply was saved but never read",
+              "saved but never read" in _q1()["note"], _q1()["note"])
+rc, out, err = call(["inbox", "--repo", REPO])
+h.test_result("`inbox` prints the never-read note on a flow that still has open cards",
+              rc == 0 and "saved but never read" in out and "q-1-plan" in out, out)
+
+replies = sorted((f1.path / "human").glob("*-reply.md"))
+(replies[-1].with_name(replies[-1].stem + ".interpretation.json")).write_text(
+    json.dumps({"answers": [], "directions": [], "unplaced": ["tell me more about the risk"]}))
+note = _q1()["note"]
+h.test_result("a read reply that left a card open names it and quotes what was not placed",
+              "left 1 question(s) open: q-1-plan" in note and '"tell me more about the risk"' in note, note)
+for p in (f1.path / "human").glob("*-reply*"):
+    p.unlink()
+h.test_result("with the replies gone the note is empty again", _q1()["note"] == "", _q1()["note"])
+
 # one unreadable flow must not hide the others
 bad = FlowDir.find(REPO, 1)
 good_before = {r["issue"]: r for r in inbox.collect(REPO)["flows"] if r["issue"] != 1}
