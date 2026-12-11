@@ -188,6 +188,32 @@ def test_profile_flag_without_value_is_an_error():
     return True, ""
 
 
+def test_plain_install_relinks_a_recorded_profile():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        home, caller, env = sandbox(tmpdir)
+        profile = caller / "profile"
+        env["FLOW3_CONFIG_HOME"] = str(home / ".claude" / "claude-helpers")
+
+        result = install(env, "--from-worktree", "--create-profile", str(profile), cwd=str(caller))
+        if result.returncode != 0:
+            return False, f"setup install failed: {result.stdout}{result.stderr}"
+        if recorded_profile(home) != str(profile):
+            return False, f"profile not recorded: {recorded_profile(home)!r}"
+
+        # A project file pulled in from another machine, after the profile was set up.
+        (profile / "projects").mkdir(exist_ok=True)
+        (profile / "projects" / "o.n.md").write_text("# o/n\n")
+
+        # Plain install: no profile flag, non-TTY stdin (install() uses DEVNULL).
+        plain = install(env, "--from-worktree", cwd=str(caller))
+        link = home / ".claude" / "claude-helpers" / "o.n.principles.md"
+        if not link.is_symlink():
+            return False, f"plain install did not link projects/o.n.md: rc={plain.returncode} {plain.stdout}{plain.stderr}"
+        if link.resolve() != (profile / "projects" / "o.n.md").resolve():
+            return False, f"link points at {os.readlink(link)}, expected the profile's projects/o.n.md"
+        return True, ""
+
+
 if __name__ == "__main__":
     h = Harness("INSTALL.SH PROFILE CHECK TEST SUITE")
 
@@ -208,5 +234,8 @@ if __name__ == "__main__":
 
     passed, msg = test_profile_flag_without_value_is_an_error()
     h.test_result("a profile flag with no PATH exits 1", passed, msg)
+
+    passed, msg = test_plain_install_relinks_a_recorded_profile()
+    h.test_result("plain install re-links a recorded profile's projects/<key>.md", passed, msg)
 
     h.summarize_and_exit()
