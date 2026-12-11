@@ -61,7 +61,8 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   suites listed in `SERIAL_ONLY` in `tests/run_all.py` run alone after the pool. That set holds
   only `test_run_all_worktree_isolation.py`, kept serial by human decision (#759): it starts overlapping check runs
   of its own and asserts on how they overlap, with fixed deadlines. Add a suite only if it cannot run in the pool
-  (shared fixed paths, or asserts that cannot tolerate load).
+  (shared fixed paths, or asserts that cannot tolerate load). Every run ends with a `Runtime` block (inform only): per-suite CPU next to wall, the change from the newest baseline
+  recorded by a full passing run at the tip of main (kept in `<git common dir>/claude-helpers-test-timings.json`, at most 5), the largest movers, new suites, and the critical path (`wall floor`).
 - Direct runs (`python3 tests/test_x.py`) are safe and isolated: the harness (`tests/_test_harness.py`) re-runs the
   file as a child under `run_all.suite_env(tmp)`, so `HOME` points at a temp dir and nothing leaks into
   `~/.claude`. The re-run sets `CLAUDE_TESTS_ISOLATED=1`, which marks the child as already isolated (no second
