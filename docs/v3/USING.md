@@ -422,6 +422,14 @@ with the worker's reason. A second block in that attempt is a stop. A block nami
 source files parks one card `blocked-other-files` with the same three options. A protected file, a test that
 is not a spec test, or a file that does not exist still stops as before.
 
+A driver that dies without recording a stop (killed, crashed, the machine slept) leaves its flow `running`, and
+`status` prints `running (no live process: resume it)`. Once no process holds the run lock and the flow's last
+event (or, with none, its creation) is more than 300 seconds old, the inbox lists it under stops with class
+`driver-died`: the last event, up to eight lines of `driver.log`, and the resume command (`--json` carries the
+whole tail, up to 15 lines, in `log_tail`). The grace period covers a detached driver that has not yet taken the
+lock. Listing it writes nothing. `resume` records the death once, as a `driver_died` event with the last event and
+the log tail and a journal line, then runs the stage again.
+
 A stop written before this check has no recorded worktree state. Its resume goes ahead with the note
 `note: this stop has no recorded worktree state, so resume cannot tell whether anything changed`.
 
