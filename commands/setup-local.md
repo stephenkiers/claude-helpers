@@ -105,7 +105,7 @@ on another machine. `~/.claude/principles.md` is then a link into the profile.
      has a remote, it says so and creates nothing. If `gh` is missing or signed out, or the user declines
      or the create fails, it is a warning and the profile stays local-only. If the create failed but a
      repo of that name now exists on GitHub, the warning says so and gives the manual `git remote add`
-     recipe; nothing is adopted automatically. If the new repo reads back as public, setup stops with an
+     recipe only when that repo is private (a non-private repo of that name is named and must not be used); nothing is adopted automatically. If the new repo reads back as public, setup stops with an
      error before linking or recording anything, and nothing is pushed. If its visibility cannot be
      confirmed, it is a warning and `flow3 profile push` refuses until it can be.
 3. **Skip:** `./install.sh --skip-profile` records nothing and leaves `~/.claude/principles.md` as a

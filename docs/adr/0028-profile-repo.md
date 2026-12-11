@@ -211,7 +211,7 @@ made public by mistake.
    - **Failure is a warning, with one hard stop.** A missing or signed-out `gh`, a declined question, or a
      failed create is a warning: the profile stays local-only, setup still links and records it, and it
      exits 0. If the create failed but a repo of that name now exists on GitHub, the warning says so and
-     gives the manual `git remote add` recipe; nothing is adopted automatically. A new repo that reads
+     gives the manual `git remote add` recipe only when a private repo of that name exists (a non-private repo of that name is named and must not be used); nothing is adopted automatically. A new repo that reads
      back as public is a hard stop: setup exits with an error before linking or recording anything, and
      nothing has been pushed. A repo whose visibility cannot be confirmed is a warning, and
      `flow3 profile push` refuses until it can be confirmed.

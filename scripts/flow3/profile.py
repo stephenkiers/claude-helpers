@@ -951,6 +951,14 @@ def _existing_repo_hint(root: Path, repo_name: str, remote: str) -> str:
         return ''
 
 
+def repo_name_problem(name: str) -> Optional[str]:
+    """Return why `name` cannot be a GitHub repo name for a profile, or None when it can."""
+    if _REPO_NAME_RE.fullmatch(name) and name not in ('.', '..'):
+        return None
+    return (f'{name!r} is not a usable GitHub repo name (letters, digits, ".", "_" and "-" only, '
+            'starting with a letter or digit)')
+
+
 def create_remote(root: Path, name: Optional[str] = None, remote: str = 'origin') -> str:
     """Create a private GitHub repo for a local-only profile, add it as remote, and push.
 
@@ -976,11 +984,9 @@ def create_remote(root: Path, name: Optional[str] = None, remote: str = 'origin'
     if push_url(root, remote) is not None:
         raise ProfileError(f"the profile repo already has a remote '{remote}'; nothing was created")
     repo_name = root.name if name is None else name
-    if not _REPO_NAME_RE.fullmatch(repo_name) or repo_name in ('.', '..'):
-        raise ProfileError(
-            f'{repo_name!r} is not a usable GitHub repo name (letters, digits, ".", "_" and "-" only, '
-            'starting with a letter or digit)'
-        )
+    name_problem = repo_name_problem(repo_name)
+    if name_problem is not None:
+        raise ProfileError(name_problem)
     try:
         result = _gh(
             ['repo', 'create', repo_name, '--private', '--source', str(root), '--remote', remote,

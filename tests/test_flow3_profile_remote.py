@@ -547,6 +547,19 @@ def t23_create_remote_docstring_has_raises():
                   "Raises" in doc and "ProfileError" in doc, doc[:300])
 
 
+def t24_dash_name_cli_warns_before_any_would_create():
+    reset_prefs()
+    target = TMP / "--public"
+    fake_gh()
+    done = setup("--path", str(target), "--create", "--create-remote")
+    out = done.stdout + done.stderr
+    h.test_result("T24 a dash-named profile prints no 'would create' line", "would create" not in out, out)
+    h.test_result("T24 the warning names the unusable repo name",
+                  "warning:" in out and "not a usable GitHub repo name" in out, out)
+    h.test_result("T24 gh is never asked to create a repo", not created(), GH_LOG.read_text())
+    h.test_result("T24 setup exits 0 and the profile stays local-only", done.returncode == 0, out)
+
+
 CASES = [
     ("T1 README", t1_readme),
     ("T2 create remote", t2_create_remote),
@@ -571,6 +584,7 @@ CASES = [
     ("T21 gh_login rules", t21_gh_login_rules),
     ("T22 README lists itself", t22_readme_lists_itself),
     ("T23 create_remote docstring", t23_create_remote_docstring_has_raises),
+    ("T24 dash name CLI warns first", t24_dash_name_cli_warns_before_any_would_create),
 ]
 
 for case_name, case in CASES:

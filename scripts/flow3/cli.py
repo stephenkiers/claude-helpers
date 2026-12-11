@@ -685,6 +685,11 @@ def _profile_remote_step(args: Any, root: Path, created: bool) -> Tuple[str, Opt
         if wanted:
             print("warning: no GitHub repo was created: %s" % why)
         return none
+    name_problem = profile_mod.repo_name_problem(root.name)
+    if name_problem is not None:
+        if wanted:
+            print("warning: %s" % name_problem)
+        return none
     print("would create %s/%s (private)" % (login, root.name))
     if sys.stdin.isatty():
         try:
