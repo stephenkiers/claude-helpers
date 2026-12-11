@@ -7,7 +7,6 @@ No network: `gh` is a fake script on PATH, and SSH pushes would go to a local ba
 import os
 import subprocess
 import sys
-import tempfile
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +14,9 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "config")
