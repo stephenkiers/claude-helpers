@@ -1340,6 +1340,24 @@ has extra work. The later command includes `--pr <N>` only when a merged PR numb
 omits `--pr`, so `merged-elsewhere` uses the PR the flow recorded (or exits 3 if it has none, and then the user
 runs it again with `--pr N`).
 
+### 2.5c. Start the default-branch sweep if one is due
+
+Run this step whenever 2.5b runs, after it. Step 2.5 has already pulled the default branch, so the count
+of merges since the last green sweep includes this merge. The step starts a due sweep (`main-check`) in
+the background and returns at once: it never waits for the sweep and never fails `/cleanup`. It prints at
+most one line; repeat it in the final summary. A repo with no flow3 config prints nothing. Substitute
+the literal `MAIN_WORKTREE` from Step 1:
+
+```bash
+IFS= read -r MAIN_WORKTREE <<'SWEEP_EOF'
+<MAIN_WORKTREE printed by Step 1>
+SWEEP_EOF
+if source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" >/dev/null 2>&1; then
+  (cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 main-check --start-if-due --repo-root "$MAIN_WORKTREE") || true
+fi
+exit 0
+```
+
 ### 2.6. Detect Stacked Children & Sync/Restack
 
 **Only when `PR_STATE = "MERGED"`.** If the merged PR was the base of a stacked chain, detect

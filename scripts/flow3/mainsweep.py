@@ -10,7 +10,8 @@ No counter is stored. The only state is one small JSON file per repo in the conf
 to the tip, and the suspects are that same range. A repo with no origin has no file and no sweep.
 
 The rules (`decide`, `sweep_due`, `next_state`, `red_report`) are pure. `run` is what `main-check` runs;
-`start_if_due` is the one call the merge stage makes after a merge.
+`start_if_due` is the one call the merge stage makes after a merge; `start_if_due_at` is the same
+trigger for a caller with only a repo root and a config (`main-check --start-if-due`, run by `/cleanup`).
 """
 
 import json
@@ -20,7 +21,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from scripts.flow3 import checks, detach, gitops, record
 from scripts.flow3.paths import repo_dir
@@ -227,47 +228,106 @@ def _identity(repo_root: Path, base: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------------------------
-# The trigger, called once by the merge stage
+# The trigger: the merge stage after a merge, and `/cleanup` through `main-check --start-if-due`
 # ---------------------------------------------------------------------------------------------
 
 def _spawn(args: List[str], log: Path) -> int:
     return detach.launch_detached(args, log)
 
 
-def start_if_due(ctx: Any, spawner: Optional[Spawner] = None) -> None:
+# What `start_if_due_at` returns as `outcome`.
+STARTED, RUNNING, FAULT, NO_ORIGIN = "started", "running", "fault", "no-origin"
+
+
+class StartResult(NamedTuple):
     """
-    After a merge: decide from a local count (the merge stage has just fetched) and, when a sweep is due, start
-    `main-check` as a detached process and journal one line. With no last green sweep recorded, the merged tip is
-    recorded as the starting point. Never waits, never raises: any fault is one journal line.
+    What `start_if_due_at` did. `outcome` is `started`, `not-due`, `off`, `running`, `fault` or `no-origin`.
+    `merges` is the count since the last green sweep when known; `log` the spawn log when started; `why` says why
+    it started; `first_tip` the tip recorded as the starting point (outcome `not-due`); `detail` the fault text.
     """
+    outcome: str
+    every: int = DEFAULT_EVERY
+    merges: Optional[int] = None
+    log: Optional[Path] = None
+    why: str = ""
+    first_tip: str = ""
+    detail: str = ""
+
+
+def spawn_log(repo_root: Path, base: str) -> Path:
+    """Where a started sweep's own output goes."""
+    return repo_dir(_identity(repo_root, base)["repo"]) / "main-check" / "spawn.log"
+
+
+def start_if_due_at(repo_root: Path, cfg: Any, spawner: Optional[Spawner] = None) -> StartResult:
+    """
+    Decide from a local count (the caller has just fetched) and, when a sweep is due and none is running, start
+    `main-check` as a detached process. With no last green sweep recorded, the tip is recorded as the starting
+    point (`not-due`, `first_tip` set). Never waits, never raises: any fault is outcome `fault` with `detail`.
+    """
+    every = DEFAULT_EVERY
     try:
-        cfg, root = ctx.cfg, Path(ctx.repo_root)
+        root = Path(repo_root)
         every = int(getattr(cfg, "check_sweep_every", DEFAULT_EVERY))
         if every <= 0:
-            return
+            return StartResult(OFF, every)
         path = state_path(root)
         if path is None:
-            return
+            return StartResult(NO_ORIGIN, every)
         state = read_state(root)
         tip = _tip(root, cfg.base)
         decision, merges, _suspects = _position(root, state, tip, every, False)
         if decision == FIRST:
             write_state(path, next_state({**state, **_identity(root, cfg.base)}, tip, "first", [], _now()))
-            record.journal(ctx.flow, "Recorded %s at %s as the starting point for full checks of %s."
-                           % (cfg.base, tip[:12], cfg.base))
-            return
+            return StartResult(NOT_DUE, every, 0, first_tip=tip)
         if decision not in (DUE, LOST):
-            return
-        log = repo_dir(_identity(root, cfg.base)["repo"]) / "main-check" / "spawn.log"
+            return StartResult(NOT_DUE, every, merges)
+        if is_running(root):
+            return StartResult(RUNNING, every, merges)
+        log = spawn_log(root, cfg.base)
         (spawner or _spawn)(["main-check", "--repo-root", str(root)], log)
         why = ("the last green sweep %s is no longer in its history" % str(state.get("last_green"))[:12]
                if decision == LOST else "%d merges since the last green sweep" % (merges or 0))
-        record.journal(ctx.flow, "Started a full check of %s: %s." % (cfg.base, why))
+        return StartResult(STARTED, every, merges, log=log, why=why)
+    except Exception as exc:  # the caller's merge already happened; a sweep fault must never fail it
+        return StartResult(FAULT, every, detail=str(exc) or type(exc).__name__)
+
+
+def start_if_due(ctx: Any, spawner: Optional[Spawner] = None) -> None:
+    """
+    After a merge: `start_if_due_at` for the merge stage's repo, then one journal line for what it did (the
+    starting point recorded, a sweep started, or a fault). Never waits, never raises.
+    """
+    try:
+        cfg = ctx.cfg
+        res = start_if_due_at(Path(ctx.repo_root), cfg, spawner)
+        if res.first_tip:
+            record.journal(ctx.flow, "Recorded %s at %s as the starting point for full checks of %s."
+                           % (cfg.base, res.first_tip[:12], cfg.base))
+        elif res.outcome == STARTED:
+            record.journal(ctx.flow, "Started a full check of %s: %s." % (cfg.base, res.why))
+        elif res.outcome == FAULT:
+            record.journal(ctx.flow, "The full check of the default branch was not started: %s." % res.detail)
     except Exception as exc:  # the merge already happened; a sweep fault must never fail the stage
         try:
             record.journal(ctx.flow, "The full check of the default branch was not started: %s." % exc)
         except Exception:
             pass
+
+
+def start_line(res: StartResult) -> Optional[str]:
+    """The one line `main-check --start-if-due` prints for `res`; None for no origin and for a fault. Pure."""
+    head = "Default-branch sweep: "
+    if res.outcome == STARTED:
+        return head + "started in the background (log: %s)." % res.log
+    if res.outcome == NOT_DUE:
+        return head + "not due (%s of %d merges since the last green sweep)." % (
+            0 if res.merges is None else res.merges, res.every)
+    if res.outcome == OFF:
+        return head + "off (check.sweep_every is 0)."
+    if res.outcome == RUNNING:
+        return head + "already running."
+    return None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -421,5 +481,6 @@ def doctor_line(repo_root: Path, every: int) -> str:
             "(`main-check`); last green sweep: %s" % (every, every, last[:12] or "none recorded yet"))
 
 
-__all__ = ["sweep_due", "decide", "next_state", "red_report", "inbox_line", "start_if_due", "run", "status",
+__all__ = ["sweep_due", "decide", "next_state", "red_report", "inbox_line", "start_if_due", "start_if_due_at",
+           "start_line", "StartResult", "spawn_log", "run", "status",
            "doctor_line", "red_lines", "state_path", "is_running", "DEFAULT_EVERY", "MODE"]

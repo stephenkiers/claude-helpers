@@ -1396,4 +1396,76 @@ try:
 finally:
     detach.launch_detached = real_launch
 
+
+# main-check --start-if-due (/cleanup's trigger): one line, exit 0 in every case; nothing without a flow3 config.
+sweep_repo = make_repo("swp")
+sweep_cfg = sweep_repo / ".claude" / "flow.yaml"
+sweep_launched = []
+real_launch = detach.launch_detached
+
+
+def sweep_set(every):
+    sweep_cfg.write_text('provider: "local"\ncheck:\n  full: "true"\n  sweep_every: %d\n' % every)
+
+
+def sweep_land(count):
+    for _ in range(count):
+        n = len(list(sweep_repo.glob("s*.txt")))
+        (sweep_repo / ("s%d.txt" % n)).write_text("s\n")
+        sh(["git", "add", "s%d.txt" % n], sweep_repo)
+        sh(["git", "commit", "-q", "-m", "s%d" % n], sweep_repo)
+    sh(["git", "push", "-q", "origin", "main"], sweep_repo)
+
+
+def sweep_launch(args, log):
+    sweep_launched.append((args, log))
+    return 1
+
+
+def sweep_boom(args, log):
+    raise OSError("spawn exploded")
+
+
+detach.launch_detached = sweep_launch
+try:
+    start = ["main-check", "--start-if-due", "--repo-root", str(sweep_repo)]
+    # (name, setup, expected stdout line or "" for none, stderr must contain, launches so far)
+    for name, setup, want_out, want_err, launches in [
+        ("first run records the starting point", lambda: sweep_set(2),
+         "Default-branch sweep: not due (0 of 2 merges since the last green sweep).", "", 0),
+        ("not due", lambda: sweep_land(1),
+         "Default-branch sweep: not due (1 of 2 merges since the last green sweep).", "", 0),
+        ("off", lambda: sweep_set(0), "Default-branch sweep: off (check.sweep_every is 0).", "", 0),
+        ("due", lambda: (sweep_set(2), sweep_land(1)), "Default-branch sweep: started in the background (log: ", "",
+         1),
+        ("a fault", lambda: setattr(detach, "launch_detached", sweep_boom), "",
+         "main-check: the default-branch sweep was not started: spawn exploded", 1),
+    ]:
+        setup()
+        rc, out, err = call(start)
+        out_ok = out.strip().startswith(want_out) if want_out else out == ""
+        h.test_result("main-check --start-if-due, %s: one line, exit 0" % name,
+                      rc == 0 and out_ok and len(out.splitlines()) <= 1 and want_err in err
+                      and len(sweep_launched) == launches, str((rc, out, err, sweep_launched)))
+    detach.launch_detached = sweep_launch
+    h.test_result("main-check --start-if-due starts main-check for the repo root, logging to spawn.log",
+                  sweep_launched[0][0] == ["main-check", "--repo-root", str(sweep_repo.resolve())]
+                  and str(sweep_launched[0][1]).endswith("main-check/spawn.log"), repr(sweep_launched))
+    from scripts.flow3 import mainsweep as _mainsweep792  # noqa: E402
+    with nonblocking_flock(_mainsweep792._lock_path(_mainsweep792.state_path(sweep_repo))):
+        rc, out, err = call(start)
+    h.test_result("main-check --start-if-due while a sweep runs: already running, exit 0, nothing started",
+                  rc == 0 and out.strip() == "Default-branch sweep: already running." and len(sweep_launched) == 1,
+                  str((rc, out, err)))
+    no_cfg = make_repo("swp-nocfg", with_config=False)
+    rc, out, err = call(["main-check", "--start-if-due", "--repo-root", str(no_cfg)])
+    h.test_result("main-check --start-if-due with no flow3 config prints nothing and exits 0",
+                  rc == 0 and out == "" and err == "" and len(sweep_launched) == 1, str((rc, out, err)))
+    for other in ("--force", "--status"):
+        rc, out, err = call(start + [other])
+        h.test_result("main-check --start-if-due cannot be combined with %s" % other,
+                      rc != 0 and "not allowed with" in err and len(sweep_launched) == 1, str((rc, out, err)))
+finally:
+    detach.launch_detached = real_launch
+
 h.summarize_and_exit()

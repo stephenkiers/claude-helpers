@@ -451,6 +451,7 @@ the starting point; nothing is checked then.
 python3 -m scripts.flow3 main-check            run a sweep if one is due (exit 0 when not)
 python3 -m scripts.flow3 main-check --force    run one now
 python3 -m scripts.flow3 main-check --status   last green sweep, merges since, due, running, and any red report
+python3 -m scripts.flow3 main-check --start-if-due   start a due sweep in the background; one line, exit 0
 ```
 
 The sweep is often free: if a full check already passed on the tip's tree (a flow3 merge gate checks the tree it
@@ -466,9 +467,15 @@ since the commit both histories share. A git or install fault exits 2 with one l
 
 The state is one file per repo, `<config home>/<owner>.<name>.sweep.json`, beside the check queue's per-repo file. It
 holds `last_green`, `checked_at`, and `red` only while red. No merge count is stored; it is always read from git.
-A repo with no `origin` remote has no file and is never swept. Merges made outside flow3 (`/queued-merge`,
-`/merge-and-cleanup`) are counted by the next sweep but do not start one. `doctor` prints the setting and the last
-green sweep.
+A repo with no `origin` remote has no file and is never swept. `doctor` prints the setting and the last green sweep.
+
+Merges made outside flow3 (by hand, `/merge-and-cleanup` or `/queued-merge`) all end in `/cleanup`, which runs
+`python3 -m scripts.flow3 main-check --start-if-due --repo-root <main worktree>` after it has pulled the default
+branch. That starts a due sweep in the background and returns at once with one line (`started in the background
+(log: <path>)`, `not due (N of M merges since the last green sweep)`, `off (check.sweep_every is 0)` or `already
+running`). It always exits 0, prints nothing for a repo with no flow3 config, and prints a fault as one line on
+stderr; `/cleanup` never waits for the sweep and never fails because of it. `--start-if-due` cannot be combined with
+`--force` or `--status`.
 
 ## When a flow stops
 
