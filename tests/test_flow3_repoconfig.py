@@ -164,6 +164,19 @@ for bad in ("0", "-1", "true", "two", "1.5"):
 h.test_result("render keeps max_concurrent_short when it is set",
               repoconfig.parse(repoconfig.render({"check": {"full": "just check", "max_concurrent_short": 4}}))
               .check_max_concurrent_short == 4)
+# plan.split_over_units (#944): the plan size above which a split is offered; 0 is off
+h.test_result("plan.split_over_units defaults to 5",
+              repoconfig.parse("check: {full: x}\n").plan_split_over_units == 5)
+for text, want in (("7", 7), ("0", 0), ("1", 1)):
+    h.test_result("plan.split_over_units parses %s" % text,
+                  repoconfig.parse("check: {full: x}\nplan: {split_over_units: %s}\n" % text)
+                  .plan_split_over_units == want)
+for bad in ("-1", "true", "five", "2.5", "[3]"):
+    h.test_result("bad plan.split_over_units: %s" % bad,
+                  raises("check: {full: x}\nplan: {split_over_units: %s}\n" % bad, "plan.split_over_units"))
+h.test_result("unknown key under plan is refused",
+              raises("check: {full: x}\nplan: {split_over: 3}\n", "unknown key plan.split_over"))
+h.test_result("plan not a mapping is refused", raises("check: {full: x}\nplan: 5\n", "plan: expected a mapping"))
 h.test_result("wrong type: protected_paths", raises("check: {full: x}\nprotected_paths: a\n", "protected_paths"))
 h.test_result("wrong type: check not a mapping", raises("check: just check\n", "check"))
 h.test_result("wrong type: budget", raises("check: {full: x}\nbudget: {soft_usd: lots}\n", "budget.soft_usd"))

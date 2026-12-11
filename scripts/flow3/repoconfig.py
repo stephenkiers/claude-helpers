@@ -34,13 +34,14 @@ DRIVER = "python3 -m scripts.flow3"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
-             "budget", "models", "questions", "comments")
+             "budget", "models", "questions", "comments", "plan")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
                "max_concurrent_short", "sweep_every")
 _QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _CONSENSUS = ("show", "apply")
 _COMMENT_KEYS = ("trust_org_members",)
+_PLAN_KEYS = ("split_over_units",)
 # RepoConfig field -> dotted key, for every setting that widens trust. A flow.yaml in the repo cannot set these;
 # clamp_in_repo caps them, so only the file outside the repo can.
 TRUST_WIDENING: Dict[str, str] = {
@@ -59,7 +60,7 @@ NOT_WIDENING: Tuple[str, ...] = (
     "merge_method", "merge_command", "pre_merge", "post_merge", "protected_paths", "principles", "models",
     "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent",
     "check_max_concurrent_short", "check_tests", "check_sweep_every",
-    "check_tests_by_pattern", "questions_panel_stances",
+    "check_tests_by_pattern", "questions_panel_stances", "plan_split_over_units",
 )
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
@@ -167,6 +168,9 @@ class RepoConfig:
     questions_consensus: Consensus = "show"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
+    # A plan with more units than this is offered a split into linked tickets (scripts/flow3/plan_split.py).
+    # 0 turns it off. Parsed and validated only: the plan stage does not act on it yet (#944).
+    plan_split_over_units: int = 5
     # Where this config was read from. parse() always leaves these at their defaults; only load() sets them.
     source: ConfigSource = "external"
     # (dotted key, requested value) for each trust-widening key the in-repo clamp lowered, in TRUST_WIDENING order.
@@ -391,6 +395,12 @@ def parse(text: str) -> RepoConfig:
     panel_stances = _bool(qst, "panel_stances", "questions.panel_stances", False)
     consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
 
+    pln = _mapping(raw.get("plan"), "plan")
+    _no_unknown(pln, _PLAN_KEYS, "plan.")
+    split_over: Any = pln.get("split_over_units", 5)
+    if isinstance(split_over, bool) or not isinstance(split_over, int) or split_over < 0:
+        raise ConfigError("plan.split_over_units: expected a non-negative integer (0 turns the split offer off)")
+
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
     comments_trust = _bool(cmt, "trust_org_members", "comments.trust_org_members", False)
@@ -438,7 +448,8 @@ def parse(text: str) -> RepoConfig:
                       questions_confirm_plan=confirm_plan,
                       questions_panel_stances=panel_stances,
                       questions_consensus=cast(Consensus, consensus),
-                      comments_trust_org_members=comments_trust)
+                      comments_trust_org_members=comments_trust,
+                      plan_split_over_units=split_over)
 
 
 def external_config_file(repo_root: Path) -> Path:
@@ -1032,6 +1043,8 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                                                        else "low (default)"))
         if cfg.questions_epic_answers != "suggest":
             lines.append("note questions.epic_answers is %s" % cfg.questions_epic_answers)
+        lines.append("note plan.split_over_units is %s; the plan stage does not act on it yet (#944)"
+                     % (cfg.plan_split_over_units or "0 (off)"))
     if ok and cfg.questions_consensus == "apply":
         lines.append("note questions.consensus is apply: plan questions may be answered by a unanimous panel "
                      "that includes Carl, listed at the merge gate with an overrule command. Config at %s" % config_file(repo_root))
