@@ -35,7 +35,8 @@ _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments")
-_CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent")
+_CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
+               "max_concurrent_short")
 _QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _CONSENSUS = ("show", "apply")
@@ -56,7 +57,8 @@ TRUST_WIDENING: Dict[str, str] = {
 NOT_WIDENING: Tuple[str, ...] = (
     "base", "provider", "install", "check_fast", "check_full", "check_timeout_secs", "check_base",
     "merge_method", "merge_command", "pre_merge", "post_merge", "protected_paths", "principles", "models",
-    "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent", "check_tests",
+    "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent",
+    "check_max_concurrent_short", "check_tests",
     "check_tests_by_pattern", "questions_panel_stances",
 )
 _TRUST = ("low", "normal")
@@ -136,6 +138,9 @@ class RepoConfig:
     check_confirm_red: checks.ConfirmRed = checks.CONFIRM_RED_AUTO
     # At most this many checks of this repo run at once on this machine; the rest wait in order. None: no limit.
     check_max_concurrent: Optional[int] = None
+    # At most this many short checks (a static fast check, the ticket's own spec tests) run at once, in their own
+    # lane beside the suite runs. None: CLAUDE_CHECK_MAX_CONCURRENT_SHORT, else 2. Unqueued when the main limit is 0.
+    check_max_concurrent_short: Optional[int] = None
     # The command that runs named test files, with {files} where the paths go (absolute, shell-quoted,
     # space-separated). With it the driver measures this flow's spec tests on their own, by exit code.
     check_tests: Optional[str] = None
@@ -363,6 +368,9 @@ def parse(text: str) -> RepoConfig:
     if max_concurrent is not None and (isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int)
                                        or max_concurrent < 1):
         raise ConfigError("check.max_concurrent: expected a positive integer")
+    max_short: Any = chk.get("max_concurrent_short")
+    if max_short is not None and (isinstance(max_short, bool) or not isinstance(max_short, int) or max_short < 1):
+        raise ConfigError("check.max_concurrent_short: expected a positive integer")
 
     tests, tests_by_pattern = _tests_rules(chk.get("tests"))
 
@@ -416,6 +424,7 @@ def parse(text: str) -> RepoConfig:
                       principles=principles, soft_usd=soft, hard_usd=hard, models=models,
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
+                      check_max_concurrent_short=max_short,
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern,
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
@@ -711,6 +720,8 @@ def render(values: Dict[str, Any]) -> str:
                   "  # opts out."]
         if chk.get("max_concurrent"):
             lines += ["  max_concurrent: %d" % int(chk["max_concurrent"])]
+        if chk.get("max_concurrent_short"):
+            lines += ["  max_concurrent_short: %d" % int(chk["max_concurrent_short"])]
         if chk.get("tests"):
             lines += ["  # The command that runs named test files; {files} is replaced by their paths. Lets the",
                       "  # driver measure a flow's own spec tests by exit code. It may also be a mapping from a",
@@ -845,6 +856,9 @@ def _limit_notes(cfg: RepoConfig, repo_root: Path) -> List[str]:
             elif repo_limit != cfg_limit:
                 notes.append("note check.max_concurrent is %d in flow.yaml but %d in %s; flow.yaml wins"
                              % (cfg_limit, repo_limit, repo_path))
+    if cfg.check_max_concurrent_short is not None and limit.value == 0:
+        notes.append("note check.max_concurrent_short is %d but the check limit is 0: short checks run without "
+                     "queueing too, so the setting has no effect" % cfg.check_max_concurrent_short)
     return notes
 
 
