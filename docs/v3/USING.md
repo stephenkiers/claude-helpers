@@ -125,13 +125,17 @@ the step's recommendation answers a judgment question, as PLAN.md section 6 desc
 still stops once and asks whether the work should start; answer `plan-confirm: continue`, or say what to change
 in your own words and the plan is revised and shown again. Set it with `init --set questions.confirm_plan=false`.
 
-`plan.split_over_units` takes a whole number, 5 by default; `0` turns it off. A plan with more units than this is
-meant to be offered a split into linked tickets, with a card asking split or continue. Not used yet (#944): the setting
-is parsed and checked, and `doctor` prints `note plan.split_over_units is <n>`, but the plan stage does not act on it.
+`plan.split_over_units` takes a whole number, 5 by default; `0` turns it off. When a valid plan has more units than
+this, the synthesis proposes a split into smaller tickets and a card asks `split` or `continue`, before the
+`plan-confirm` card. At `split` the flow files each part as a new ticket, links it as a sub-issue of the original, and
+writes a `Depends on:` line for each part it must follow; then the flow stops, and you run the parts from Tower.
+At `continue` the flow goes on as one ticket and does not offer the split again. If the synthesis cannot propose a
+split that passes the check (every unit in one part, no part over the limit, dependencies in order), no card is
+shown: the journal says why and the flow goes on as one ticket.
 
 ```yaml
 plan:
-  split_over_units: 5       # 5 (default) | 0 (off): not used yet (#944)
+  split_over_units: 5       # 5 (default) | 0 (off)
 ```
 
 `questions.panel_stances` takes `false` (the default) or `true`. At `true`, after the plan is written and after the

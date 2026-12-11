@@ -16,6 +16,8 @@ MODELS: Dict[str, str] = {
     # One rule for Carl in both stages: opus, since he makes one judgment call per stage (plan and review).
     "plan_carl": "opus",
     "plan_synthesis": "opus",
+    # Resumes the synthesis session to split an oversized plan, so it runs on the synthesis model (#944).
+    "plan_split": "opus",
     "plan_auditor": "sonnet",
     "plan_rebuttal": "sonnet",
     "plan_stances": "sonnet",
@@ -54,6 +56,7 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "plan_expert": (30, 900),
     "plan_carl": (30, 900),
     "plan_synthesis": (30, 1200),
+    "plan_split": (10, 600),
     "plan_auditor": (25, 900),
     # one expert, all of that expert's split questions, per call; a judgement call with no tool use expected.
     "plan_rebuttal": (8, 600),

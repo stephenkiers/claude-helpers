@@ -30,7 +30,7 @@ from scripts.flow3 import (comments as issue_comments, config, consensus, heal, 
                            questions, record, schemas, siblings, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
-from scripts.flow3.steps import common
+from scripts.flow3.steps import common, plan_split_step
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
                                  ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode, Answer, CallResult, CallSpec, FlowStop,
                                  StageResult, absent_code, absent_text)
@@ -168,8 +168,6 @@ def _spec(ctx: Ctx, role: str, prompt: str, label: str, resume: Optional[str] = 
 
 # -- inputs and experts -----------------------------------------------------------------------
 # the caps live in scripts/flow3/comments.py (decision 51)
-
-
 
 
 def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
@@ -1672,14 +1670,8 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
 # -- the stage --------------------------------------------------------------------------------
 
 def run(ctx: Ctx) -> StageResult:
-    """
-    Plan the ticket. Safe to re-enter at any point.
-
-    A synthesis batch's split questions go through one rebuttal round, at most once per question id and
-    never for auditor questions. Its calls are bounded by MAX_REBUTTAL_CALLS and the plan_rebuttal limits,
-    and its results are saved by question id and reused on re-entry. The round never changes who answers a
-    question: questions.resolve still decides that (decision 61).
-    """
+    """Plan the ticket. Safe to re-enter at any point. The rebuttal round's bounds are in the module docstring;
+    an oversized plan's split offer is in steps/plan_split_step.py."""
     d = dict(ctx.flow.data("plan"))
     if d.get("phase") == "done":
         return StageResult("done", {})
@@ -1739,6 +1731,8 @@ def run(ctx: Ctx) -> StageResult:
                     record.journal(ctx.flow, "Plan: you chose to change something but said nothing to change. %s The "
                                              "confirm question is asked again: %s" % (hint, hint))
                     _save(ctx, d)
+            elif waiting == "split":
+                plan_split_step.take_answer(ctx, d, answers, lambda dd: _save(ctx, dd))
             else:
                 _note_answers(d, answers)
                 _apply_beyond(ctx, d, answers)
@@ -1818,7 +1812,9 @@ def run(ctx: Ctx) -> StageResult:
                          + "\n".join("- " + e for e in errors),
                     answers="(no new answers)")
             continue
-
+        stop = plan_split_step.check(ctx, d, _settle, lambda dd: _save(ctx, dd))
+        if stop is not None:
+            return stop
         if (ctx.cfg.questions_confirm_plan and not d.get("confirmed")
                 and (not d.get("human_cards") or d.get("confirm_revisions"))):
             d["phase"] = "confirm"

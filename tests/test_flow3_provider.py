@@ -124,6 +124,14 @@ except ProviderError:
     ok = True
 h.test_result("missing issue raises ProviderError", ok)
 
+# add_sub_issue (#944): appends to <parent>.subissues.json, creating it, and never adds a child twice
+h.test_result("no sub-issues file reads as none", prov.sub_issues(n1) == [])
+prov.add_sub_issue(n1, n2)
+prov.add_sub_issue(n1, 9)
+prov.add_sub_issue(n1, n2)
+h.test_result("add_sub_issue writes the file, in order, without duplicates", prov.sub_issues(n1) == [n2, 9],
+              repr(prov.sub_issues(n1)))
+
 # PRs
 try:
     prov.open_pr("nope", "main", "t", "b")
