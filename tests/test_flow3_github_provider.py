@@ -209,6 +209,26 @@ fixture(api_graphql={"code": 1, "stderr": "HTTP 401: Bad credentials", "stdout":
 err = raises(lambda: prov.issue_states([1]), ProviderError)
 h.test_result("issue_states with no usable data raises ProviderError", err is not None and "401" in str(err), repr(err))
 
+# -- add_sub_issue (#944): the child's id, then a POST to the parent's sub_issues
+FIXTURE.write_text(json.dumps({"api repos/%s/issues/7" % SLUG: {"code": 0, "stdout": "123456\n"},
+                               "api -X": {"code": 0, "stdout": "{}"}}))
+LOG.write_text("")
+prov.add_sub_issue(3, 7)
+got = [c["argv"] for c in calls()]
+h.test_result("add_sub_issue looks up the child's id, then posts it to the parent's sub_issues",
+              got == [["api", "repos/%s/issues/7" % SLUG, "--jq", ".id"],
+                      ["api", "-X", "POST", "repos/%s/issues/3/sub_issues" % SLUG, "-F", "sub_issue_id=123456"]],
+              repr(got))
+FIXTURE.write_text(json.dumps({"api repos/%s/issues/7" % SLUG: {"code": 0, "stdout": "123456\n"},
+                               "api -X": {"code": 1, "stderr": "HTTP 422: already a sub-issue"}}))
+err = raises(lambda: prov.add_sub_issue(3, 7), ProviderError)
+h.test_result("add_sub_issue: a failed POST is ProviderError", err is not None and "422" in str(err), repr(err))
+FIXTURE.write_text(json.dumps({"api repos/%s/issues/7" % SLUG: {"code": 0, "stdout": "null\n"}}))
+LOG.write_text("")
+err = raises(lambda: prov.add_sub_issue(3, 7), ProviderError)
+h.test_result("add_sub_issue: no numeric id is ProviderError and nothing is posted",
+              err is not None and len(calls()) == 1, repr(err))
+
 # -- a missing binary
 missing = GithubProvider(SLUG, gh_bin=str(TMP / "does-not-exist"))
 h.test_result("missing gh is ProviderError", raises(lambda: missing.pr_state(1), ProviderError) is not None)

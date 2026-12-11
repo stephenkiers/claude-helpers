@@ -124,6 +124,10 @@ class Provider:
         """Close the issue."""
         raise NotImplementedError
 
+    def add_sub_issue(self, parent: int, child: int) -> None:
+        """Link `child` as a sub-issue of `parent` (same repository). Raises ProviderError when it fails."""
+        raise NotImplementedError
+
     def blocked_by(self, number: int) -> List[int]:
         """The issue's native blocked-by links (same repo only). Raises ProviderError when the lookup fails."""
         raise NotImplementedError
@@ -256,6 +260,14 @@ class LocalProvider(Provider):
         if not isinstance(rows, list) or not all(type(n) is int for n in rows):
             raise ProviderError("issue #%d: its sub-issues file is not a list of numbers" % number)
         return list(rows)
+
+    def add_sub_issue(self, parent: int, child: int) -> None:
+        """Append `child` to `<parent>.subissues.json` (created when missing; a child already there is not added twice)."""
+        with self._lock("issues"):
+            rows = self.sub_issues(parent)
+            if child not in rows:
+                path = self.data / "issues" / ("%d.subissues.json" % parent)
+                atomic_write_text(path, json.dumps(rows + [int(child)]) + "\n")
 
     def close_issue(self, number: int) -> None:
         """Write `<number>.closed`."""
@@ -484,6 +496,26 @@ class GithubProvider(Provider):
         if proc.returncode != 0:
             raise ProviderError("gh issue close failed (exit %d): %s" % (
                 proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+
+    def _api(self, args: List[str], what: str) -> str:
+        """Run `gh api <args>` (no `-R`: `gh api` takes none) the way close_issue runs gh; stdout, or ProviderError."""
+        try:
+            proc = subprocess.run([self.gh_bin, "api"] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=_GH_STATES_TIMEOUT_SECS)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProviderError("gh api %s could not run: %s" % (what, exc))
+        if proc.returncode != 0:
+            raise ProviderError("gh api %s failed (exit %d): %s" % (
+                what, proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+        return proc.stdout.decode("utf-8", "replace")
+
+    def add_sub_issue(self, parent: int, child: int) -> None:
+        """Look up the child's id, then POST it to the parent's sub_issues list."""
+        raw = self._api(["repos/%s/issues/%d" % (self.slug, child), "--jq", ".id"], "issue id").strip()
+        if not raw.isdigit():
+            raise ProviderError("gh api issue id: issue #%d returned no numeric id" % child)
+        self._api(["-X", "POST", "repos/%s/issues/%d/sub_issues" % (self.slug, parent),
+                   "-F", "sub_issue_id=%s" % raw], "sub_issues")
 
     def _linked_issues(self, number: int, endpoint: str, what: str) -> List[int]:
         """The same-repo issue numbers an issue's list endpoint returns. `gh api` takes no `-R`."""
