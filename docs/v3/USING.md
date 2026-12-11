@@ -316,7 +316,9 @@ Comments are read when the plan is made, so a later comment does not reach a run
 
 - `status [--repo R | --repo-root PATH] [--json]`: every flow, its stage, running or not, and today's cost.
 - `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
-  flows in progress.
+  flows in progress. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
+  corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
+  (`"unreadable"` in `--json`); every other flow is reported normally.
 
 `python3 scripts/flow3-check-minutes.py [--repo R] [--since YYYY-MM-DD] [--json]` reports the time tickets spend in
 checks, read from each flow's `check` events (each now records `duration_secs` and `queue_wait_secs`). For every repo

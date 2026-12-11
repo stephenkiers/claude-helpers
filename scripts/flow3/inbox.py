@@ -9,8 +9,8 @@ Read-only notes: `flow_entry`, `build_row` and `item_for` only read a flow; they
 `collect` walks the flows through `FlowDir.all`, which creates directories under the flow home.
 
 Who calls what: `collect` uses `flow_entry` (which runs `build_row` then `item_for`). Tower
-(`scripts/tower/reader.py`) uses `build_row` and `item_for` separately, and `unreadable_row` for a bad
-flow. Their inputs
+(`scripts/tower/reader.py`) uses `build_row` and `item_for` separately. Both use `unreadable_row` for a
+bad flow. Their inputs
 differ on purpose: `alive` is supplied by the caller (`collect` and `flow_row` probe every flow with
 `is_running`; Tower probes only running flows, F25), and Tower reads events tolerantly (`reader._events`
 skips a bad line) while `collect` uses the strict `FlowDir.events`. Tower keeps its own directory walk,
@@ -43,13 +43,20 @@ def is_running(flow: FlowDir) -> bool:
 parse_ts = record.parse_ts
 
 
-# The single unreadable-row shape: {name, repo, status: 'unreadable', error}, the Tower shape. Open PR
-# #749 (fix/flow3-inbox-isolate-unreadable-flow) must rebase onto this branch and reuse this helper
-# (extend it here if needed), not add a second helper with a different shape.
-def unreadable_row(name: str, repo: str, exc: BaseException) -> Dict[str, Any]:
-    """The row for a flow that could not be read: the error on one line, at most 300 characters."""
+def unreadable_row(name: str, repo: str, exc: BaseException, source: Optional[str] = None) -> Dict[str, Any]:
+    """The row for a flow that could not be read: the error on one line, at most 300 characters.
+
+    This is the only unreadable-row shape: {name, repo, status: 'unreadable', error}. A caller that knows
+    what failed to read passes `source`; the row then also has `unreadable` (exception class and source)
+    and `issue` (from the flow's name, 0 when it has none).
+    """
     msg = " ".join(("%s: %s" % (type(exc).__name__, exc)).split()) or type(exc).__name__
-    return {"name": name, "repo": repo, "status": "unreadable", "error": msg[:300]}
+    row: Dict[str, Any] = {"name": name, "repo": repo, "status": "unreadable", "error": msg[:300]}
+    if source is not None:
+        match = re.match(r"^(\d+)-", name)
+        row.update(issue=int(match.group(1)) if match else 0,
+                   unreadable="%s reading %s" % (type(exc).__name__, source))
+    return row
 
 
 def fmt_secs(secs: float) -> str:
@@ -194,6 +201,15 @@ def flow_row(flow: FlowDir, events: Optional[List[Dict[str, Any]]] = None) -> Di
     return build_row(flow, rows, lambda f, _status: is_running(f))
 
 
+def _failed_read(flow: FlowDir, events: List[Dict[str, Any]]) -> str:
+    """What `flow_entry` could not read, for a flow it just raised on: state.json or the item's records."""
+    try:
+        build_row(flow, events, lambda _f, _status: False)
+    except Exception:
+        return "state.json"
+    return "its question, stop or ship records"
+
+
 def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, Any]:
     """Everything the inbox shows, as plain data. `repo` None means every repo."""
     moment = now or datetime.now(timezone.utc)
@@ -206,8 +222,14 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
     today_cost = 0.0
     today_flows = 0
     for flow in FlowDir.all(repo):
-        events = flow.events()
-        row, item = flow_entry(flow, events, lambda f, _s: is_running(f))
+        events: Optional[List[Dict[str, Any]]] = None
+        try:
+            events = flow.events()
+            row, item = flow_entry(flow, events, lambda f, _s: is_running(f))
+        except Exception as exc:  # one torn or corrupt flow must not hide the others
+            source = "events.jsonl" if events is None else _failed_read(flow, events)
+            flows.append(unreadable_row(flow.name, flow.path.parent.name, exc, source))
+            continue
         flows.append(row)
         if item is not None:
             groups[item[0]].append(item[1])
@@ -229,6 +251,9 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
 
 
 def _flow_line(row: Dict[str, Any]) -> str:
+    if row["status"] == "unreadable":
+        return "  %-40s UNREADABLE: %s (skipped; the other flows are shown normally)" % (
+            "%s/%s" % (row["repo"], row["name"]), row["unreadable"])
     status = row["status"]
     if status == "running" and not row["alive"]:
         status = "running (no live process: resume it)"
