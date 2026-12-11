@@ -443,6 +443,7 @@ def t15_setup_flag_with_existing_origin():
     h.test_result("T15 --create-remote on a profile with an origin says so and that nothing was created",
                   "already has a remote" in out and "nothing created" in out, out)
     h.test_result("T15 no repo is created for it", not created(), GH_LOG.read_text())
+    h.test_result("T15 setup still exits 0", done.returncode == 0, out)
 
 
 def t16_public_readback_is_a_hard_stop():
@@ -452,7 +453,7 @@ def t16_public_readback_is_a_hard_stop():
     done = setup("--path", str(target), "--create", "--create-remote")
     out = done.stdout + done.stderr
     h.test_result("T16 a public read-back makes setup exit non-zero and names the public remote",
-                  done.returncode != 0 and "public" in out.lower(), out)
+                  done.returncode != 0 and "is public; make it private" in out and "Traceback" not in out, out)
     h.test_result("T16 nothing is pushed", commits(bare) == set() and SSH_LOG.read_text() == "", out)
 
 
