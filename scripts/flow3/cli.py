@@ -125,8 +125,11 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("main-check", help="the full check on the default branch's tip, every check.sweep_every merges")
     p.add_argument("--repo-root", default=".")
-    p.add_argument("--force", action="store_true", help="run it now even when it is not due")
-    p.add_argument("--status", action="store_true", help="show the last green sweep and whether one is due; run nothing")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--force", action="store_true", help="run it now even when it is not due")
+    g.add_argument("--status", action="store_true", help="show the last green sweep and whether one is due; run nothing")
+    g.add_argument("--start-if-due", action="store_true",
+                   help="start a due sweep in the background and return at once; always exits 0 (run by /cleanup)")
 
     p = sub.add_parser("tests-command", help="save the command that runs one kind of spec test file")
     p.add_argument("pattern", help="which test files, e.g. '*.rs'")
@@ -495,6 +498,8 @@ def _warn_ignored_config(root: Path) -> None:
 def cmd_main_check(args: Any) -> int:
     """The regression sweep of the default branch (mainsweep). 0 green or nothing to do, 1 red, 2 a fault."""
     root = _root(args)
+    if getattr(args, "start_if_due", False):
+        return _main_check_start_if_due(root)
     try:
         cfg = repoconfig.load(root)
     except ConfigError as exc:
@@ -503,6 +508,24 @@ def cmd_main_check(args: Any) -> int:
     if args.status:
         return mainsweep.status(root, cfg)
     return mainsweep.run(root, cfg, force=bool(args.force))
+
+
+def _main_check_start_if_due(root: Path) -> int:
+    """`main-check --start-if-due`: one line, exit 0 always. No flow3 config: nothing. A fault: one stderr line."""
+    try:
+        if not repoconfig.config_file(root).is_file():
+            return 0
+        cfg = repoconfig.load(root)
+    except Exception as exc:
+        print("main-check: the default-branch sweep was not started: %s" % exc, file=sys.stderr)
+        return 0
+    res = mainsweep.start_if_due_at(root, cfg)
+    line = mainsweep.start_line(res)
+    if line:
+        print(line)
+    elif res.outcome == mainsweep.FAULT:
+        print("main-check: the default-branch sweep was not started: %s" % res.detail, file=sys.stderr)
+    return 0
 
 
 def cmd_tests_command(args: Any) -> int:
