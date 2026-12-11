@@ -125,6 +125,15 @@ the step's recommendation answers a judgment question, as PLAN.md section 6 desc
 still stops once and asks whether the work should start; answer `plan-confirm: continue`, or say what to change
 in your own words and the plan is revised and shown again. Set it with `init --set questions.confirm_plan=false`.
 
+`plan.split_over_units` takes a whole number, 5 by default; `0` turns it off. A plan with more units than this is
+meant to be offered a split into linked tickets, with a card asking split or continue. Not used yet (#944): the setting
+is parsed and checked, and `doctor` prints `note plan.split_over_units is <n>`, but the plan stage does not act on it.
+
+```yaml
+plan:
+  split_over_units: 5       # 5 (default) | 0 (off): not used yet (#944)
+```
+
 `questions.panel_stances` takes `false` (the default) or `true`. At `true`, after the plan is written and after the
 review is triaged, each seated expert and Contrarian Carl gives its own stance on every open question, so a card
 shows one view per expert (an expert that gave none is shown as giving no stance, with the reason). The experts

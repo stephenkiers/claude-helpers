@@ -221,6 +221,16 @@ PLAN_SYNTHESIS: Schema = _obj(
     required=["status"],
 )
 
+# A proposed split of an oversized plan into linked tickets (#944; returned by a model call in part 2).
+# `units` holds plan unit ids (the plan's `_UNIT.id`); `after` holds indexes of earlier tickets in this list.
+# scripts/flow3/plan_split.validate_split checks what the schema cannot (coverage, order, size).
+PLAN_SPLIT: Schema = _obj(
+    {
+        "tickets": _arr(_obj({"title": _TEXT, "summary": _STR, "units": _arr(_TEXT, 1), "after": _arr(_INT)}), 2),
+        "why": _STR,
+    },
+)
+
 # The rebuttal round: each expert's position after reading the others' views on one question.
 # The model's `stance` is advisory. The driver derives the stored hold/moved from the favoured option
 # (plan.panel_views), so the model's word is not read for the card.
