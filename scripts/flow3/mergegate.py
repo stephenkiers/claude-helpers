@@ -72,9 +72,9 @@ def _finding_titles(ctx: Ctx) -> Dict[str, str]:
     return titles
 
 
-def _merged(ctx: Ctx) -> Dict[str, List[str]]:
-    """Keeper id -> the duplicate ids a review round merged into it (finding_dedupe, #1053)."""
-    return {str(f.get("id")): [str(i) for i in f["merged"]] for rnd in ctx.flow.data("review").get("rounds") or []
+def _merged(ctx: Ctx) -> Dict[str, Dict[str, Any]]:
+    """Keeper id -> the keeper finding a review round merged duplicates into (finding_dedupe, #1053)."""
+    return {str(f.get("id")): f for rnd in ctx.flow.data("review").get("rounds") or []
             for f in (_d(rnd).get("findings") or []) if isinstance(f, dict) and f.get("merged")}
 
 
@@ -90,11 +90,11 @@ def _findings(ctx: Ctx) -> List[str]:
     that is still open is marked, because the human was told it was recorded.
     """
     titles, merged = _finding_titles(ctx), _merged(ctx)
-    also = {k: finding_dedupe.also_text({"merged": v}) for k, v in merged.items()}
+    also = {k: finding_dedupe.also_text(v) for k, v in merged.items()}
     rounds = [r for r in ctx.flow.data("fix").get("rounds") or [] if isinstance(r, dict)]
     review = [r for r in ctx.flow.data("review").get("rounds") or [] if isinstance(r, dict)]
     lines: List[str] = []
-    gone = {i for v in merged.values() for i in v}  # a merged id is shown only beside its keeper
+    gone = {str(i) for v in merged.values() for i in v["merged"]}  # a merged id is shown only beside its keeper
     fixed: List[Any] = [i for r in rounds for i in r.get("fixed") or [] if str(i) not in gone]
     if fixed:
         lines.append("  Fixed: " + _named(fixed, titles, also))

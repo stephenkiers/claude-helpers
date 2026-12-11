@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3.finding_dedupe import also_text, collapse, groups, into, normalize, same_defect  # noqa: E402
+from scripts.flow3.finding_dedupe import LINE_WINDOW, also_text, collapse, groups, into, normalize, same_defect  # noqa: E402
 
 h = Harness("flow3 finding dedupe")
 
@@ -70,6 +70,29 @@ cases = [
      f("b", "Token logged in plain text now"), False),
     ("security flag is strict", f("a", "Token logged in plain text", security=True),
      f("b", "Token logged in plain text now"), False),
+    ("same title, lines 10 and 200: two sites", f("a", "Same title", line=10), f("b", "Same title", line=200), False),
+    ("same title, lines 10 and 14: one defect", f("a", "Same title", line=10), f("b", "Same title", line="14"), True),
+    ("lines exactly LINE_WINDOW apart still merge", f("a", "Same title", line=10),
+     f("b", "Same title", line=10 + LINE_WINDOW), True),
+    ("one finding with a line, one without", f("a", "Same title", line=12), f("b", "Same title"), False),
+    ("a non-numeric line counts as no line", f("a", "Same title", line="n/a"), f("b", "Same title"), True),
+    ("same long fix, lines 5 and 150", f("a", "Loader may return None", fix=LONG_FIX, line=5),
+     f("b", "Missing guard on result", fix=LONG_FIX, line=150), False),
+    ("a negation word keeps titles apart", f("a", "Lock is released before write"),
+     f("b", "Lock is not released before write"), False),
+    ("a contracted negation keeps titles apart", f("a", "Caller can retry the write safely"),
+     f("b", "Caller can't retry the write safely"), False),
+    ("critical, same title/detail/fix, lines 10 and 300", f("a", "SQL built from user input", severity="critical",
+                                                             fix=LONG_FIX, line=10),
+     f("b", "SQL built from user input", severity="critical", fix=LONG_FIX, line=300), False),
+    ("critical, same title/detail/fix and equal lines", f("a", "SQL built from user input", severity="critical",
+                                                           fix=LONG_FIX, line=10),
+     f("b", "SQL built from user input", severity="critical", fix=LONG_FIX, line=10), True),
+    ("critical, lines 10 and 12 (inside the window): still two", f("a", "SQL built from user input",
+                                                                    severity="critical", line=10),
+     f("b", "SQL built from user input", severity="critical", line=12), False),
+    ("critical, different detail: stays two", f("a", "SQL built from user input", severity="critical"),
+     f("b", "SQL built from user input", severity="critical", detail="another query"), False),
 ]
 for name, a, b, want in cases:
     h.test_result("same_defect: " + name, same_defect(a, b) is want and same_defect(b, a) is want,
@@ -109,8 +132,15 @@ crit_kept, _ = collapse([f("a", "SQL built from user input", severity="critical"
 h.test_result("collapse: a critical exact duplicate merges, a near one stays",
               [(k["id"], k.get("merged")) for k in crit_kept] == [("a", ["b"]), ("c", None)], repr(crit_kept))
 ch_kept, _ = collapse([f("a", "Same title"), f("b", "Same title", challenge="Contrarian Carl disputes this: no")])
-h.test_result("collapse: a challenge on a merged finding moves to a keeper with none",
-              ch_kept[0].get("challenge") == "Contrarian Carl disputes this: no", repr(ch_kept))
+h.test_result("collapse: a challenge on a merged copy is not moved to the keeper",
+              ch_kept[0]["merged"] == ["b"] and "challenge" not in ch_kept[0], repr(ch_kept))
+ln_kept, _ = collapse([f("a", "Same title", line=10), f("b", "Same title", line=14, detail="second site"),
+                       f("c", "Same title", line=200)])
+h.test_result("collapse: lines 10 and 14 merge, merged_from keeps the copy's line and detail; line 200 stays",
+              [k["id"] for k in ln_kept] == ["a", "c"] and ln_kept[0]["line"] == 10 and ln_kept[0]["detail"] == "d"
+              and ln_kept[0]["merged_from"] == [{"id": "b", "line": 14, "detail": "second site"}], repr(ln_kept))
+h.test_result("also_text: names a merged copy's line when it differs from the keeper's",
+              also_text(ln_kept[0]) == " (also b at line 14)", also_text(ln_kept[0]))
 ref_in = [f("a", "Same title", status="refuted"), f("b", "Same title")]
 h.test_result("collapse: refuted findings pass through untouched", collapse(ref_in)[0] == ref_in)
 
@@ -124,5 +154,9 @@ h.test_result("into: collapses once and records dedupe; a second call changes no
 
 # --- also_text ----------------------------------------------------------------------------------------
 h.test_result("also_text", also_text({"merged": ["r1-7", "r1-9"]}) == " (also r1-7, r1-9)" and also_text({}) == "")
+h.test_result("also_text: a line equal to the keeper's is not repeated",
+              also_text({"line": 7, "merged": ["r1-7", "r1-9"], "merged_from": [{"id": "r1-7", "line": 7},
+                                                                                 {"id": "r1-9", "line": 9}]})
+              == " (also r1-7, r1-9 at line 9)")
 
 h.summarize_and_exit()
