@@ -1361,27 +1361,22 @@ def _manifests_changed(ctx: Ctx) -> bool:
 def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int], None]] = None,
           raise_on_fail: bool = True, priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     """
-    Run the repo's check and heal what the table allows: reuse a recorded result for this tree (pass
-    or fail), install a missing dependency once, re-run a timeout once, re-run a failure once (flaky; see
-    `checks.should_confirm_red` for when `check.confirm_red` skips it), then two fixer rounds. A fixer that reports it is blocked
-    ends the rounds: see `Blocked`.
+    Run the repo's check and heal what the table allows: reuse a recorded result for this tree (pass or fail), install
+    a missing dependency once, re-run a timeout once, re-run a failure once (flaky; see `checks.should_confirm_red` for
+    when `check.confirm_red` skips it), then two fixer rounds. A round that leaves the tree unchanged gets one fresh run
+    per call (`checks.rerun_after_idle_fixer`). A fixer that reports it is blocked ends the rounds: see `Blocked`.
 
     Raises:
-        Blocked: When a fixer's worker reports it cannot finish from where it is. Recorded check
-            failure results (reds) for this tree are cleared if an environment install was run;
-            otherwise they remain valid for reuse. No further fixer rounds are attempted when
-            Blocked is raised.
-        FlowStop: When an unrecoverable check failure occurs (timeout, missing dependency with no
-            install command, unresolved conflicts in a base merge, or check still failing after
-            all healing attempts).
+        Blocked: When a fixer's worker reports it cannot finish. Recorded reds are cleared if an install was run.
+        FlowStop: When an unrecoverable check failure occurs (timeout, missing dependency with no install command,
+            unresolved base-merge conflicts, or the check still failing after all healing attempts).
 
-    Precondition: The worktree must be in a clean or committable state; Git operations and check
-        execution require a valid repository and tree. The base branch reference must be fetchable.
+    Precondition: the worktree is clean or committable, a valid repository, and the base reference is fetchable.
     """
     command = ctx.cfg.check_fast if mode == "fast" else ctx.cfg.check_full
     wt = ctx.worktree
     tried: List[str] = []
-    installed = False
+    installed = confirmed = False  # confirmed: a red on the current tree has been re-run fresh in this call
     run = _measure(ctx, mode, command, priority)
     if run.ok:
         return run if run.reused else _passed(ctx, run)
@@ -1420,7 +1415,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                 found = classify_check(run, rerun)
                 _heal(ctx, "check-flaky", "re-ran once and it passed", mode=mode, tests=found.detail.get("tests", []))
                 return _passed(ctx, rerun)
-            current = rerun
+            current, confirmed = rerun, not synced
             tried.append("re-ran the check once; it failed again")
             if synced and not installed:
                 # The merge can bring in new dependencies, so the red after it gets the environment heal (#939).
@@ -1441,7 +1436,12 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                     return _passed(ctx, healed)
                 raise
             tried.append("fixer round %d" % rnd)
-            current = _measure(ctx, mode, command, priority)
+            idle = checks.rerun_after_idle_fixer(current.tree, _tree(wt), _is_clean(wt), confirmed)
+            red, confirmed = current, confirmed or idle
+            current = _run_check(ctx, mode, command, priority) if idle else _measure(ctx, mode, command, priority)
+            if current.ok and idle:
+                _heal(ctx, "check-flaky", "the fixer changed nothing and the re-run passed", mode=mode, tests=_failing_tests(_read_output(red)))
+                return _passed(ctx, current)
             if current.ok:
                 _heal(ctx, "check-work", "check green after fixer round %d" % rnd, mode=mode, round=rnd)
                 return current if current.reused else _passed(ctx, current)

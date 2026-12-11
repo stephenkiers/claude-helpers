@@ -172,6 +172,9 @@ which tree it was keyed on. The one exception is a fresh red, which is run once 
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
 `check.confirm_red` defaults to `auto`: that re-run happens only when the red output names no failed test, lint finding or type error (a crash, an unexplained exit, a timeout); `true` always re-runs, `false` never does.
+When the red was not re-run (skipped, or reused from an earlier run) and a fixer round then commits nothing, the tree is unchanged, so the check is run
+fresh once instead of reusing the red: a pass there is recorded as a flaky test (`check-flaky`) and the flow goes on,
+and a second failure is reused by any later round on the same tree.
 
 **Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
 sizes both to the change:
