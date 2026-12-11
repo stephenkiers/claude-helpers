@@ -208,6 +208,8 @@ sizes both to the change:
   lenses the scouts found most for. What the scouts found for the lenses left out still becomes findings, and
   the verifier still checks every finding, so nothing a scout saw is dropped. The review record says what was
   skipped and why.
+- Review runs at most three rounds. The last review round is followed by a fix round that is not reviewed
+  again (its check still runs), so every doing-it finding gets a fixer before the merge gate.
 - A follow-up review round on a small diff (the fixes from the round before) runs Security Sage and North
   Star Nick, then Contrarian Carl, with no new scout sweep. Nick is briefed by three North Star scouts, one per
   lens (`adrs`, `docs`, `in-flight`). Before the plan, a scout that could not be used is shown as

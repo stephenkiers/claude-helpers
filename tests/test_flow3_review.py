@@ -378,7 +378,7 @@ h.test_result("round 1 reviews rounds[0].to..HEAD only",
               len(sweeps) == 6 and all("ROUND1_CONTENT" in r["prompt"] and "ROUND0_CONTENT" not in r["prompt"] for r in sweeps)
               and len(rr) == 2 and rr[1]["round"] == 1 and rr[1]["from"] == c0, str(counts()))
 
-# ---- last allowed round: doing_it is listed open, not sent to fix -------------------------------
+# ---- last allowed round: doing_it is sent to one more fix round --------------------------------
 
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
@@ -393,8 +393,8 @@ script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding(
 res = review.run(box.ctx)
 last = data(box)["rounds"][2]
 op = review.open_findings(box.flow)
-h.test_result("last allowed round: fix_needed false, doing_it stays open",
-              res.info == {"fix_needed": False} and last["last_round"] is True
+h.test_result("last allowed round: fix_needed true, no human_fix, doing_it open until fixed",
+              res.info == {"fix_needed": True} and last["last_round"] is True
               and [i["finding_id"] for i in last["triage"]["doing_it"]] == ["r2-1"]
               and [f["id"] for f in op] == ["r2-1"] and op[0]["reason"] == "not fixed", str(res) + str(op))
 box = Box()
@@ -408,8 +408,8 @@ script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding(
 res = review.run(box.ctx)
 questions.apply_reply(box.ctx, "r2-1: fix")
 res = review.run(box.ctx)
-h.test_result("last allowed round: a human `fix` answer asks for one more fix run",
-              res.kind == "done" and res.info == {"fix_needed": False, "human_fix": True}, str(res))
+h.test_result("last allowed round: a human `fix` answer is fixed like any doing-it item, with no human_fix",
+              res.kind == "done" and res.info == {"fix_needed": True}, str(res))
 
 h.test_result("human_fix_ids reads only human `fix` answers",
               review.human_fix_ids({"answers": {"a": {"option_id": "fix", "source": "human"},

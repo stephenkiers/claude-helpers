@@ -166,12 +166,18 @@ b.flow.set_data("review", {"rounds": [
      "findings": [{"id": "L1", "title": "Late one", "bucket": "doing_it"},
                   {"id": "L2", "title": "Asked one", "bucket": "doing_it"},
                   {"id": "L3", "title": "Put off", "bucket": "deferred"}]}]})
-b.flow.set_data("fix", {"rounds": [{"fixed": ["F1"], "open": []}]})
+b.flow.set_data("fix", {"rounds": [{"fixed": ["F1"], "open": ["L1"]}]})
 late = mergegate.screen(b.ctx)
-h.test_result("gate: findings of the last review round are listed open, a human `fix` answer is marked",
-              "Open (2), not fixed" in late and "Fixed: F1" in late and "L1 (Late one)" in late and "L3 (Put off)" not in late.split("Deferred")[0]
-              and "L2 (Asked one): YOU ANSWERED `fix`" in late and "Send back with notes" in late
-              and "- F1" not in late, late)
+h.test_result("gate: unfixed findings are listed open, a human `fix` answer is marked, no round-cap sentence",
+              "Open (2), not fixed" in late and "Fixed: F1" in late and "L3 (Put off)" not in late.split("Deferred")[0]
+              and "L2 (Asked one): YOU ANSWERED `fix`" in late and "last review round" not in late
+              and "no fix was run" not in late and "- F1" not in late, late)
+h.test_result("gate: an open finding the last fix round recorded says why",
+              "L1 (Late one): " + mergegate.open_reason("L1", {"open": ["L1"]}) in late, late)
+for fid, rnd, want in [("L1", {"open": ["L1"]}, True), ("L1", {"open": ["L2"]}, False), ("L1", {}, False),
+                       ("L1", {"open": None}, False), ("7", {"open": [7]}, True)]:
+    h.test_result("open_reason(%r, %r) %s" % (fid, rnd, "gives a reason" if want else "is empty"),
+                  bool(mergegate.open_reason(fid, rnd)) == want, mergegate.open_reason(fid, rnd))
 
 bare = mergegate.screen(b.ctx)
 h.test_result("screen renders with no records", "MERGE GATE" in bare and "(nothing recorded)" in bare)

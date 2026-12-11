@@ -1,7 +1,8 @@
 """
 The fix stage (PLAN.md section 7.6).
 
-Input: the latest review round's `doing_it` findings that no earlier fix round fixed, plus unhandled
+Input: the latest review round's `doing_it` findings that no earlier fix round fixed (the last review
+round's too: its fix round is not reviewed again, the flow goes on to ship), plus unhandled
 send-back notes from the merge gate. Findings that share a file are fixed together as one unit; a finding
 with no file is a unit of its own with no file limit (protected paths still hold). Send-back notes become
 one more unit with no file limit, because a human's free-text note rarely names files reliably.
@@ -101,16 +102,11 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
                     if isinstance(i, dict)}
     items: List[Doc] = []
     blocked: List[str] = []
-    # After the last review round only the fixes the human asked for are run (a send-back takes all).
-    sb = ctx.flow.data("sendback")
-    sent_back = bool(sb) and not sb.get("handled")
+    # Every round, the last review round included, takes all its doing-it findings.
     human_fix = set(review_stage.human_fix_ids(rnd))
-    only = human_fix if rnd.get("last_round") and not sent_back else None
     for f in rnd.get("findings") or []:
         fid = str(f.get("id"))
         if f.get("bucket") != "doing_it" or fid in done:
-            continue
-        if only is not None and fid not in only:
             continue
         t = triage_items.get(fid, {})
         named = _clean_files(t.get("files")) or _clean_files([f.get("file")])
