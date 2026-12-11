@@ -4121,8 +4121,21 @@ def _file_column_index(header_cells: List[str]) -> Optional[int]:
 
 
 def _doing_it_declares_zero(action_plan_text: str) -> bool:
-    """True when a `## Doing it: 0` heading explicitly declares zero items in an action plan."""
-    return any(re.match(r"^##\s+Doing it:\s*0\b", line) for line in action_plan_text.split("\n"))
+    """True when the first `## Doing it:` heading outside fenced code blocks declares `0` items.
+
+    Reads the same section _parse_doing_it_rows reads (its first Doing-it heading). A later round's
+    heading, or one inside a fenced example, cannot satisfy it.
+    """
+    in_fence = False
+    for line in action_plan_text.split("\n"):
+        if re.match(r"^\s*(```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if re.match(r"^##\s+Doing it:", line):
+            return re.match(r"^##\s+Doing it:\s*0\b", line) is not None
+    return False
 
 
 def _parse_doing_it_rows(action_plan_text: str) -> List[DoingItRow]:
@@ -5775,8 +5788,15 @@ def coverage_mode(
     unit is 'declared' and no 'unknown-declared:' line is produced; a missing receipt is allowed. Any
     failure that would otherwise exit 2 first writes a reasoned 'STUB: coverage unavailable: <reason>'
     to --coverage-out (and an available:false evidence artifact for fix) via _write_unavailable_coverage.
+    A hand-finished run also exits 2 with that STUB when no units parse: an implement plan with no
+    '### Step N' headings, or a fix action plan with no parsable Doing-it rows. The exception is a fix
+    plan whose first Doing-it heading declares '## Doing it: 0', which keeps 'UNITS: 0' and exits 0.
 
-    Exits with 0 unless plan is unreadable (exit 2).
+    Exit codes:
+      0: table written (including UNITS: 0 for a fix plan that declares '## Doing it: 0').
+      2: unreadable or non-UTF-8 plan; invalid OUTSTANDING section (not hand-finished; the receipt is
+         not read in hand-finished mode); failed artifact write; and, when hand_finished is set, zero
+         parsed units (see above).
     """
     # Read plan file
     plan_file = Path(plan_path)
@@ -6714,7 +6734,12 @@ def main() -> None:
             try:
                 out_path.resolve().relative_to(flow_steps_dir)
             except ValueError:
-                error(f"{flag} must be under {flow_steps_dir} when --flow-dir is given: {out_path}")
+                msg = f"{flag} must be under {flow_steps_dir} when --flow-dir is given: {out_path}"
+                # --coverage-out is validated first, so by now it is a safe target for the STUB. The invalid
+                # evidence path itself is never written.
+                if args.hand_finished and flag == "--evidence-out":
+                    _write_unavailable_coverage(coverage_out, None, args.step or "", msg)
+                error(msg)
         # Hand-finished: once the --coverage-out containment check has passed, every exit 2 writes the reasoned STUB
         def _coverage_fail(msg: str) -> NoReturn:
             if args.hand_finished:
