@@ -25,7 +25,7 @@ from scripts.flow3 import (config, gitops, heal, light_path, north_star, plan_in
                            questions, record, schemas, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
-from scripts.flow3.steps import common, review_merge
+from scripts.flow3.steps import common, review_merge, review_route
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT, ABSENT_ROSTER,
                                  ABSENT_SKIPS, ABSENT_WITHDRAWN, AbsentCode, Answer, CallSpec, FlowStop, StageResult,
@@ -444,8 +444,7 @@ def _verify(ctx: Ctx, findings: List[Doc], diff: str, files: List[str]) -> None:
             f["command"] = str(v["command"])
 
 
-def _fix_text(f: Doc) -> str:
-    return str(f.get("suggestion") or "").strip() or "%s: %s" % (f.get("title"), f.get("detail"))
+_fix_text = review_route.fix_text
 
 
 def _normalize(triage: Doc, findings: List[Doc]) -> Doc:
@@ -504,9 +503,7 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool) -> Doc:
     return _normalize(out, findings)
 
 
-def _named_files(item: Doc, f: Doc) -> List[str]:
-    out = [str(x).strip() for x in item.get("files") or [] if str(x).strip()]
-    return out or [x for x in [str(f.get("file") or "").strip()] if x]
+_named_files = review_route.named_files
 
 
 def _spec_test_items(ctx: Ctx, triage: Doc, by_id: Dict[str, Doc]) -> None:
@@ -1511,7 +1508,7 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "cards_before_merge": int(cur.get("cards_before_merge") or 0),
                 "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or []),
                 "split_groups": dict(cur.get("split_groups") or {}),
-                "north_star_blind": dict(cur.get("north_star_blind") or {})}
+                "north_star_blind": dict(cur.get("north_star_blind") or {}), "filed": dict(cur.get("filed") or {})}
     if "stances" in cur:
         rnd["stances"] = cur["stances"]
     if "rebuttal" in cur:
@@ -1658,16 +1655,18 @@ def run(ctx: Ctx) -> StageResult:
             _verify(ctx, findings, diff, files)
         cur["verified"] = True
         _save(flow, cur, "verified")
-    if "triage" not in cur:
-        cur["triage"] = _triage(ctx, n, findings, last) if [f for f in findings if f.get("status") != "refuted"] else {
+    by_id = {str(f["id"]): f for f in findings}
+    if "triage" not in cur:  # kept out of cur until carded, so a stop while filing re-triages; filed records dedupe
+        t = _triage(ctx, n, findings, last) if [f for f in findings if f.get("status") != "refuted"] else {
             "doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""}
         cur["answers"] = {}
-        _spec_test_items(ctx, cur["triage"], {str(f["id"]): f for f in findings})
-        _deferral_cards(cur["triage"], {str(f["id"]): f for f in findings},
+        _spec_test_items(ctx, t, by_id)
+        done = review_route.settle(ctx, cur, t, by_id, files, lambda phase: _save(flow, cur, phase))
+        _deferral_cards(t, {k: v for k, v in by_id.items() if k not in done},
                         [str(g) for g in (ctx.flow.data("plan").get("plan") or {}).get("non_goals") or []])
+        cur["triage"] = t
         _save(flow, cur, "triaged")
     triage: Doc = cur["triage"]
-    by_id = {str(f["id"]): f for f in findings}
 
     if triage["needs_you"] and not cur.get("asked"):
         views: Optional[Dict[str, List[Doc]]] = None

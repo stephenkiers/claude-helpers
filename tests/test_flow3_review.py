@@ -763,6 +763,119 @@ q0 = review._build_question({"question": dict(question("x")["question"], must_as
                             {"id": "x", "lens": "L", "file": "f", "title": "t", "detail": "d"})
 h.test_result("a model-written review question cannot mark itself must-ask", "must_ask" not in q0, str(q0))
 
+# ---- #981: findings the triage scopes are routed; medium beyond is filed without a card ----------------------
+from scripts.flow3.followup_match import Marker, finding_key, parse_marker, render_marker  # noqa: E402
+from scripts.flow3.steps import review_route  # noqa: E402
+
+
+def route_round(fnds: List[Dict[str, Any]], doing: Optional[List[Dict[str, Any]]] = None,
+                deferred: Optional[List[Dict[str, Any]]] = None) -> Box:
+    b = Box()
+    b.commit("src/a.py", "x = 1\n")
+    script(scouts({"Uncle Bob": [{"note": "n"}]})
+           + [reviewer("Uncle Bob", fnds), verdicts({"r0-%d" % (i + 1): "confirmed" for i in range(len(fnds))}),
+              {"role": "triage", "output": {"doing_it": doing or [], "needs_you": [], "needs_measurement": [],
+                                            "deferred": deferred or [], "gut_check": ""}}])
+    return b
+
+
+def issue_files(b: Box) -> List[Path]:
+    origin = Path(sh(["git", "remote", "get-url", "origin"], b.clone))
+    return sorted((origin / "flow3" / "issues").glob("*.md"))
+
+
+BEYOND = {"finding_id": "r0-1", "reason": "another module's problem", "kind": "beyond_ticket", "scope": "beyond",
+          "issue_title": "Tidy the b module"}
+box = route_round([finding("b is untidy", "medium", file="src/b.py")], deferred=[dict(BEYOND)])
+before = issue_files(box)
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+d0 = rnd["triage"]["deferred"][0]
+new = [p for p in issue_files(box) if p not in before]
+body = new[0].read_text() if new else ""
+mk = parse_marker(body)
+h.test_result("#981: a medium `beyond` finding is filed with a marker, and no card is asked",
+              res.kind == "done" and res.info == {"fix_needed": False} and questions.open_batch(box.flow) is None
+              and len(new) == 1 and "# Tidy the b module" in body and mk is not None
+              and mk.key == finding_key("src/b.py", "b is untidy") and d0.get("auto_filed") is True
+              and ("filed as #%s" % new[0].stem) in d0["reason"]
+              and rnd["filed"]["r0-1"]["issue"] == int(new[0].stem), str(d0) + body[-300:])
+h.test_result("#981: the merge gate's deferred list shows the issue number",
+              any(("filed as #%s" % new[0].stem) in line for line in mergegate._deferred(box.ctx)),
+              str(mergegate._deferred(box.ctx)))
+
+cur: Dict[str, Any] = {}
+f1 = {"id": "r1-1", "file": "src/b.py", "title": "b is untidy", "severity": "medium", "lens": "Uncle Bob", "detail": "d"}
+calls: List[str] = []
+box.ctx.provider.create_issue = lambda title, body: (calls.append(title) or 999)  # type: ignore[method-assign]
+why = review_route.file_followup(box.ctx, cur, {"route": {"reason": "R"}}, f1, [], lambda phase: None)
+h.test_result("#981: a later round raising the same file and title files nothing and names the existing number",
+              calls == [] and why == "R; already tracked as #%s" % new[0].stem and cur["filed"]["r1-1"]["matched"],
+              why + str(cur))
+
+for state, want in (({"intent": "file", "title": "t", "key": "k"}, "may or may not be filed"),
+                    ({"issue": 41, "title": "t", "key": "k"}, "filed as #41")):
+    cur = {"filed": {"r1-2": dict(state)}}
+    why = review_route.file_followup(box.ctx, cur, {"route": {"reason": "R"}}, dict(f1, id="r1-2", title="other"), [],
+                                     lambda phase: None)
+    h.test_result("#981: a resume with a filing already recorded (%s) files nothing again" % sorted(state)[0],
+                  calls == [] and want in why, why)
+
+box = route_round([finding("c is odd", "medium", file="src/c.py")], deferred=[dict(BEYOND)])
+key = finding_key("src/c.py", "c is odd")
+box.ctx.provider.create_issue("Reworded elsewhere", "Body.\n\n" + render_marker(Marker(key, "another-flow", 7, "medium",
+                                                                                         ("src/c.py",))))
+before = issue_files(box)
+res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#981: an open marker issue from another flow is matched: nothing filed, its number shown",
+              res.kind == "done" and issue_files(box) == before and questions.open_batch(box.flow) is None
+              and "already tracked as #" in d0["reason"], str(d0))
+
+box = route_round([finding("d is odd", "medium", file="src/d.py")], deferred=[dict(BEYOND)])
+box.ctx.provider.create_issue = cannot_file  # type: ignore[method-assign]
+res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#981: a follow-up that cannot be filed keeps its draft, says so, and still asks no card",
+              res.kind == "done" and questions.open_batch(box.flow) is None and "could NOT be filed" in d0["reason"],
+              str(d0))
+
+box = route_round([finding("a nit in a", "low")], deferred=[{"finding_id": "r0-1", "reason": "small",
+                                                             "kind": "not_worth_it", "scope": "beyond"}])
+res = review.run(box.ctx)
+t = data(box)["rounds"][0]["triage"]
+h.test_result("#981: a low inside the PR's files that does not widen it is fixed here, with the related-low reason",
+              res.info == {"fix_needed": True} and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
+              and "low-severity fix inside files this PR already changes" in t["doing_it"][0]["route"]["reason"]
+              and t["deferred"] == [], str(t))
+
+box = route_round([finding("a nit in z", "low", file="src/z.py")],
+                  deferred=[{"finding_id": "r0-1", "reason": "small", "kind": "not_worth_it", "scope": "beyond"}])
+before = issue_files(box)
+res = review.run(box.ctx)
+cards = (questions.open_batch(box.flow) or {}).get("cards") or []
+h.test_result("#981: an unrelated low keeps its deferral card and is not filed",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"] and issue_files(box) == before,
+              str(res))
+
+box = route_round([finding("e is odd", "medium", file="src/e.py")],
+                  deferred=[{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
+before = issue_files(box)
+res = review.run(box.ctx)
+cards = (questions.open_batch(box.flow) or {}).get("cards") or []
+cur = data(box)["current"]
+h.test_result("#981: a deferred item without `scope` is carded exactly as before, nothing filed or routed",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"] and issue_files(box) == before
+              and "filed" not in cur and '"route"' not in json.dumps(cur["triage"]), str(cur.get("triage")))
+
+box = route_round([finding("f is odd", "medium", file="src/f.py")],
+                  doing=[{"finding_id": "r0-1", "fix": "tidy f", "files": ["src/f.py"], "scope": "beyond"}])
+res = review.run(box.ctx)
+t = data(box)["rounds"][0]["triage"]
+h.test_result("#981: a medium `beyond` the triage put in doing_it is moved out and filed, not fixed here",
+              res.info == {"fix_needed": False} and t["doing_it"] == [] and questions.open_batch(box.flow) is None
+              and "filed as #" in t["deferred"][0]["reason"], str(t))
+
 # ---- F35: Severity-order deferral with out-of-order input -----------
 # Test that deferrals are ordered by severity regardless of input order
 # Create deferrals in mixed severity order and verify triage handles them in severity order

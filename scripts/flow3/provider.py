@@ -102,7 +102,8 @@ class Provider:
         raise NotImplementedError
 
     def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
-        """File a new issue and return its number. Called only for a follow-up a human chose to file."""
+        """File a new issue and return its number. Called for a follow-up a human chose to file, or one the review
+        routing files on its own (scripts/flow3/steps/review_route.py)."""
         raise NotImplementedError
 
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:

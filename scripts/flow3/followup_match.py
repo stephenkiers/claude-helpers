@@ -10,7 +10,7 @@ An exact match is a candidate issue (open, or already filed by this flow) whose 
 failing that, an unmarked candidate whose normalised title equals the finding's. A finding whose title
 normalises to nothing has no key and never matches.
 
-Nothing calls this module yet; a later change wires it into filing.
+The review step's filing (scripts/flow3/steps/review_route.py) calls it.
 """
 import hashlib
 import json
