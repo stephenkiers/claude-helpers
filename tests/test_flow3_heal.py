@@ -1452,6 +1452,9 @@ h.test_result("F10: tree-unreadable: a pass whose tree cannot be read afterwards
               not tu_run.ok and tu_run.tree == "" and "could not be read" in tu_run.trimmed
               and tu_events[-1].get("rejected") == "tree-unreadable" and _tu_calls["n"] == 2,
               "ok=%s tree=%r calls=%d events=%r" % (tu_run.ok, tu_run.tree, _tu_calls["n"], tu_events))
+h.test_result("check event: carries duration_secs and queue_wait_secs, rounded to 0.1 s (#983)",
+              all(isinstance(tu_events[-1].get(k), float) and round(tu_events[-1][k], 1) == tu_events[-1][k]
+                  for k in ("duration_secs", "queue_wait_secs")), repr(tu_events[-1]))
 
 # A routine setup install (the worktree stage's call) is not a heal: no heal event is written.
 ni = Box("install-no-heal", install=True)

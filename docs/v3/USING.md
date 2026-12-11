@@ -318,6 +318,12 @@ Comments are read when the plan is made, so a later comment does not reach a run
 - `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
   flows in progress.
 
+`python3 scripts/flow3-check-minutes.py [--repo R] [--since YYYY-MM-DD] [--json]` reports the time tickets spend in
+checks, read from each flow's `check` events (each now records `duration_secs` and `queue_wait_secs`). For every repo
+it prints the number of flows and, per check mode, the median and total per flow of check minutes and of
+check-queue-wait minutes. Events written before those fields existed are counted as unmeasured, never as zero minutes.
+It writes nothing.
+
 ## Answering
 
 Questions arrive as cards with options. Only a question a person alone can answer becomes a card: one about

@@ -1145,7 +1145,7 @@ def _check_event(ctx: Ctx, mode: str, run: CheckRun, rejected: str = "") -> None
     """The `check` event, written from the run's final verdict (after any driver-change settlement)."""
     extra: Dict[str, Any] = {"rejected": rejected} if rejected else {}
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
-                   tree=run.tree, output=run.output_path, **extra)
+                   tree=run.tree, output=run.output_path, **checks.timing_fields(run), **extra)
 
 
 def _changed_note(settled: Settled) -> str:
