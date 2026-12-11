@@ -3,11 +3,11 @@
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-_TMP = tempfile.mkdtemp(prefix="flow3-test-")
+from _tempdirs import temp_dir  # noqa: E402
+_TMP = temp_dir(prefix="flow3-test-")
 os.environ["FLOW3_HOME"] = _TMP
 
 from _test_harness import Harness  # noqa: E402

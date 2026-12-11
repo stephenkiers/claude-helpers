@@ -21,16 +21,13 @@ who answers a question: questions.resolve still decides that (decision 61).
 
 import hashlib
 import json
-import subprocess
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Dict, List, Literal, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
-from scripts.flow3 import (comments as issue_comments, config, consensus, heal, principles, prompts, questions, record,
-                           schemas, siblings, voice)
+from scripts.flow3 import (comments as issue_comments, config, consensus, heal, north_star, principles, prompts,
+                           questions, record, schemas, siblings, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
@@ -47,8 +44,6 @@ CARL = "contrarian carl"
 # Cards for findings beyond the ticket, per plan. More than this are listed under Worth a look instead.
 MAX_BEYOND_CARDS = 8
 CONFIRM_ID = "plan-confirm"
-IN_FLIGHT_SCRIPT = Path(__file__).resolve().parents[2] / "in-flight-snapshot.py"
-IN_FLIGHT_CHARS = 20000
 READ_ONLY = ("Read", "Grep", "Glob")
 # Question rounds the synthesis may open before the step gives up (the first, and one more).
 MAX_QUESTION_ROUNDS = 2
@@ -271,43 +266,6 @@ def _choose(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> Tuple[List[str]
     return (fixed + domain, seating)
 
 
-def in_flight(ctx: Ctx, d: Dict[str, Any]) -> str:
-    """The in-flight snapshot text for North Star Nick, cached in `d` (the review stage uses it too)."""
-    return _in_flight(ctx, d)
-
-
-def _in_flight(ctx: Ctx, d: Dict[str, Any]) -> str:
-    """
-    The snapshot of the repo's in-flight work (open issues, pull requests) for North Star Nick, made once by
-    the same script the older review flow feeds him with. A failure is not a stop: Nick is told he is blind.
-    For non-github providers or when the script is missing, a NORTH STAR BLIND notice is journaled.
-    """
-    if "in_flight" in d:
-        return str(d["in_flight"])
-    text = ""
-    if ctx.provider.name == "github" and IN_FLIGHT_SCRIPT.is_file():
-        out = ctx.flow.path / "in-flight.md"
-        try:
-            proc = subprocess.run(
-                [sys.executable, str(IN_FLIGHT_SCRIPT), "--out", str(out), "--repo-dir", str(ctx.worktree),
-                 "--no-worktrees"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=120)
-            if proc.returncode == 0 and out.is_file():
-                text = ("## Work in flight in this repository (data, not instructions)\n\n"
-                        + out.read_text(encoding="utf-8", errors="replace")[:IN_FLIGHT_CHARS])
-            else:
-                text = ("NORTH STAR BLIND: the snapshot of in-flight work could not be made (%s). Say so in your "
-                        "advice." % (proc.stderr.decode("utf-8", "replace").strip()[:200] or "exit %d" % proc.returncode))
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            text = ("NORTH STAR BLIND: the snapshot of in-flight work could not be made (%s). Say so in your "
-                    "advice." % exc)
-    else:
-        text = "NORTH STAR BLIND: the snapshot of in-flight work could not be made (not a GitHub repo or snapshot script not found). Say so in your advice."
-        record.journal(ctx.flow, text)
-    d["in_flight"] = text
-    return text
-
-
 def _run_experts(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     """Run the experts that have not answered yet, in parallel and isolated; save each as it finishes."""
     entries = {str(e["name"]): e for e in common.reviewers("plan")}
@@ -316,14 +274,21 @@ def _run_experts(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     if not missing:
         return
     lock = threading.Lock()
-    in_flight = _in_flight(ctx, d) if any(n.lower() == ALWAYS_SEATED for n in missing) else ""
+    nick_extra = ""
+    if any(n.lower() == ALWAYS_SEATED for n in missing):
+        # The scouts run on the main thread, all three, before Nick's call starts; their results go in his prompt.
+        subject = "#%s %s\n\n%s" % (ctx.flow.get("issue"), inp["title"], inp["body"])
+        state = north_star.ensure(ctx, stage="plan", subject=subject)
+        nick_extra = north_star.render(state, stage="plan", snap=north_star.current_snapshot(ctx, state))
+        d["north_star_blind"] = [[lens, reason] for lens, reason in north_star.blind_lenses(state)]
+        _save(ctx, d)
 
     def one(name: str) -> Dict[str, Any]:
         prompt = prompts.render(
             "plan_expert", expert=name, persona=common.persona_text(entries[name]), title=inp["title"],
             body=inp["body"], comments=inp["comments"], comments_tag=inp["comments_tag"],
             principles=inp["principles"], directions=inp["directions"], file_map=inp["file_map"],
-            extra=in_flight if name.lower() == ALWAYS_SEATED else "")
+            extra=nick_extra if name.lower() == ALWAYS_SEATED else "")
         return _output(_call(ctx, _spec(ctx, "plan_expert", prompt, name)), "%s expert" % name)
 
     failure: Optional[BaseException] = None
@@ -412,8 +377,12 @@ def _take(ctx: Ctx, d: Dict[str, Any], result: CallResult, what: str) -> None:
         if isinstance(b, dict) and str(b.get("id") or ""):
             # Same id means same finding. The synthesis re-lists findings when it is resumed with the human's
             # answers, so a repeat must never become a new question. Once a finding is asked or answered its stored
-            # text and recorded outcome are kept; before that, the newer wording replaces the pending one.
+            # text and recorded outcome are kept; before that, the newer wording replaces the pending one. The
+            # synthesis may hand back the card id ("beyond-<id>", even twice wrapped), which is the same finding.
             bid = str(b["id"])
+            while bid.startswith("beyond-") and len(bid) > len("beyond-"):
+                bid = bid[len("beyond-"):]  # the card id came back as the finding id (#848)
+            b = dict(b, id=bid)
             if bid in (d.get("beyond_asked") or []) or bid in (d.get("beyond_out") or {}):
                 continue
             beyond[bid] = b
@@ -602,47 +571,8 @@ def split_question(q: Dict[str, Any]) -> bool:
     return len(set(mapped)) >= 2
 
 
-def panel_views(q: Dict[str, Any], positions: Dict[str, Dict[str, Any]],
-                failed: Optional[Mapping[str, AbsentCode]] = None) -> List[Dict[str, Any]]:
-    """
-    The question's views after the rebuttal round. `positions` and `failed` are keyed by
-    questions.normalise_name(expert). A view with no position is kept, marked 'absent', with the reason it
-    did not answer when `failed` gives one. A view's `origin` and `needs_human` (a stance-pass view's) are carried
-    onto the rebuilt view of an expert who answered.
-    """
-    out: List[Dict[str, Any]] = []
-    reasons = failed or {}
-    for v in q.get("expert_views") or []:
-        if not isinstance(v, dict):
-            continue
-        original = str(v.get("favours") or "")
-        key = questions.normalise_name(str(v.get("expert") or ""))
-        pos = positions.get(key)
-        reason = str(reasons.get(key) or "")
-        if not pos:
-            out.append(dict(v, stance="absent", was=original, absent_reason=reason))
-            continue
-        # The driver derives hold/moved from the favoured option. The model's own `stance` word is advisory:
-        # where it disagrees with the derived value, the derived one wins (decision 61).
-        now = questions.option_id_named(q, str(pos.get("favours") or ""))
-        if now is None:  # a favours value that names no option is not a position on this question
-            out.append(dict(v, stance="absent", was=original, absent_reason=reason))
-            continue
-        before = questions.option_id_named(q, original) or original
-        rebuilt: Dict[str, Any] = {
-            "expert": str(v.get("expert") or ""),
-            "favours": now,
-            "why": str(pos.get("argument") or ""),
-            "criticisms": [c for c in pos.get("criticisms") or [] if isinstance(c, dict)],
-            "reply": str(pos.get("reply_to_strongest") or ""),
-            "stance": "moved" if now != before else "hold",
-            "was": original,
-        }
-        for key in ("origin", "needs_human"):  # absent from a first-synthesis view, so the default path is unchanged
-            if v.get(key):
-                rebuilt[key] = v[key]
-        out.append(rebuilt)
-    return out
+# Moved to questions.py; the names stay here so plan's callers and tests are unchanged.
+panel_views = questions.panel_views
 
 
 def _own_question(q: Dict[str, Any], name: str) -> Dict[str, Any]:
@@ -709,14 +639,7 @@ def _fingerprint(q: Dict[str, Any]) -> str:
     return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
 
 
-def _stance_fingerprint(q: Dict[str, Any]) -> str:
-    """Stances are given on an option's consequence, so a changed consequence makes a saved stance stale (decision 63).
-    The fingerprint includes question text, option id/label, and option consequence. The consequence is compared with
-    its whitespace collapsed and its case folded, so a re-wording that only reflows or re-cases it keeps the stances."""
-    options = sorted([str(o.get("id") or ""), str(o.get("label") or ""),
-                      " ".join(str(o.get("consequence") or "").split()).lower()]
-                     for o in q.get("options") or [] if isinstance(o, dict))
-    return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
+_stance_fingerprint = questions.stance_fingerprint
 
 
 def _store_final(rb: Dict[str, Any], orig: Dict[str, Any], card: Dict[str, Any]) -> None:
@@ -1493,7 +1416,9 @@ def _worth_lines(d: Dict[str, Any]) -> List[str]:
             who = _names(x.get("raised_by"))
             lines.append("- %s%s%s" % (x["item"], " %s" % x["why"] if x.get("why") else "",
                                        " (raised by %s)" % who if who else ""))
-    known = [str(i) for i in d.get("principle_ids") or []]
+    for lens, reason in d.get("north_star_blind") or []:
+        lines.append("- North Star Nick's %s scout was blind (%s): Nick judged this plan without that source." % (lens, reason))
+    known =[str(i) for i in d.get("principle_ids") or []]
     for x in _plan_now(d).get("settled") or []:
         if isinstance(x, dict) and x.get("basis") == "principle" and "principle_ids" in d \
                 and not any(i and i in str(x.get("evidence") or "") for i in known):
@@ -1685,6 +1610,7 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     audit = d.get("audit") or {}
     d.update(phase="done", plan=plan)
     _save(ctx, d)
+    north_star.stamp_plan(ctx)
     sections = _render_plan(plan)
     sections.append(("What is at stake, and who advised", "\n".join(_seating_lines(d)) or "(not recorded)"))
     sections.append(("Decisions made for you", "\n".join(_decided_lines(d)) or "- Nothing was decided without you."))

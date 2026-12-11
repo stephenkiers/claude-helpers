@@ -7,14 +7,14 @@ text says to re-plan. Also checks the plan_synthesis prompt tells the planner no
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-blocked-shell-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-blocked-shell-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 
 from _test_harness import Harness  # noqa: E402

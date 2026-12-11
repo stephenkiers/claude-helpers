@@ -6,13 +6,13 @@ import os
 import subprocess
 import sys
 import types
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
@@ -606,7 +606,10 @@ if True:
            + [panel(panel_q("o1")), verdict("o1")])
     res, exc = run_catching(ctx)
     seq = sorted((r["role"], r["label"]) for r in invocations())
+    # Nick's scouts run before the experts; a local-provider repo has no in-flight lens, and this repo has no
+    # decision folder, so the adrs lens makes no call either.
     want = sorted([("plan_selector", "selector")] + [("plan_expert", n) for n in SEATED]
+                  + [("north_star_scout", "docs")]
                   + [("plan_synthesis", "synthesis")] + [("plan_rebuttal", "rebuttal:" + n) for n in SEATED]
                   + [("plan_synthesis", "synthesis-panel"), ("resolver", "o1")])
     h.test_result("flag off: the call list is today's, with no plan_stances call",

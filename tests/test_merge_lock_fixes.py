@@ -28,10 +28,11 @@ from workflow.safety import Unknown
 import workflow.cleanup as _cleanup
 from workflow.merge import QueueDetection, QueueGuardDecision
 from _test_harness import Harness
+from _tempdirs import temp_dir
 
 
 if __name__ == "__main__":
-    fake_home = tempfile.mkdtemp()
+    fake_home = temp_dir()
     os.environ["HOME"] = fake_home
 
     # These suites predate the merge-queue guard and use non-git fake worktrees, which the

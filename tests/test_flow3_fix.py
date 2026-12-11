@@ -7,14 +7,14 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 HOME = TMP / "home"
 os.environ["FLOW3_HOME"] = str(HOME)
 os.environ["HOME"] = str(TMP / "userhome")
@@ -70,8 +70,9 @@ class Box:
         (self.ctl / "spec").mkdir()
         (self.ctl / "check.py").write_text(CHECK_PY)
         check = "python3 %s/check.py %s" % (self.ctl, self.ctl)
+        # The scripted results count check runs, including the confirm re-run, so it is pinned on (#983).
         yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check, "  timeout_secs: 60",
-               "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0", "protected_paths: [docs/]"]
+               "  confirm_red: true", "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0", "protected_paths: [docs/]"]
         if spec:  # check.tests runs the same script against its own results file, ctl/spec/results
             yml.insert(4, "  tests: 'python3 %s/check.py %s/spec {files}'" % (self.ctl, self.ctl))
         origin = TMP / (name + "-origin.git")
@@ -364,6 +365,21 @@ h.test_result("last round: only the human-answered fix is a candidate",
 b.flow.set_data("sendback", {"notes": "do them all", "handled": False})
 h.test_result("last round with a send-back: every doing_it finding is a candidate",
               [i["id"] for i in fix.candidates(b.ctx)[1]] == ["r0-1", "r0-2"], str(fix.candidates(b.ctx)))
+
+# #767: a finding filed against one file whose fix lies in another file its text names may edit that file too.
+named = finding("r0-1", "src/a.py")
+named["detail"] = "The numbering in src/a.py comes from README.md; docs/spec.md and .claude/flow.yaml repeat it."
+b = Box("text-named", [named])
+h.test_result("#767: a repo file named in the finding's text joins the fixer's files; protected ones do not",
+              fix.candidates(b.ctx)[1][0]["files"] == ["src/a.py", "README.md"], str(fix.candidates(b.ctx)))
+b.script([w("unit-a1-1", "README.md", "renumbered\n"), verdicts(("r0-1", True))])
+try:
+    res = fix.run(b.ctx)
+    got = (res.kind, b.rounds()[0]["fixed"], b.clone.joinpath("README.md").read_text())
+except FlowStop as stop:
+    got = ("stop", stop.cls, stop.reason)
+h.test_result("#767: the fixer's edit to that file is kept and the finding is fixed",
+              got == ("done", ["r0-1"], "renumbered\n"), str(got))
 
 mixed = finding("r0-1", "src/a.py")
 b = Box("prot-mixed", [mixed])

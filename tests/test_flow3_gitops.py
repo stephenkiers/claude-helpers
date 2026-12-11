@@ -2,13 +2,13 @@
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 
 from _test_harness import Harness  # noqa: E402
@@ -132,6 +132,35 @@ h.test_result("merge_in reports conflict", (not clean) and files == ["f.txt"], s
 gitops.abort_merge(other)
 h.test_result("abort_merge restores a clean tree", gitops.changed_files(other) == [])
 
+# merge_in: a conflict git settles from a remembered resolution is a clean merge (#984)
+rr, _ = make_repo("g-rerere", {"f.txt": "1\n"})
+sh(["git", "config", "rerere.enabled", "true"], rr)
+sh(["git", "config", "rerere.autoupdate", "true"], rr)
+commit_push(rr, "f.txt", "main side\n", "main edits f")
+sh(["git", "checkout", "-q", "-b", "side", "HEAD~1"], rr)
+(rr / "f.txt").write_text("side edit\n")
+gitops.commit_all(rr, "side edits f")
+clean, files = gitops.merge_in(rr, "origin/main")
+h.test_result("rerere: the first meeting is a conflict", (not clean) and files == ["f.txt"], str((clean, files)))
+(rr / "f.txt").write_text("both sides\n")
+sh(["git", "add", "f.txt"], rr)
+sh(["git", "commit", "-q", "--no-edit"], rr)  # records the resolution
+sh(["git", "reset", "-q", "--hard", "HEAD~1"], rr)
+clean, files = gitops.merge_in(rr, "origin/main")
+h.test_result("rerere: the replayed resolution is a clean, committed merge",
+              clean and files == [] and (rr / "f.txt").read_text() == "both sides\n"
+              and gitops.changed_files(rr) == [] and not gitops.is_behind(rr, "origin/main")
+              and gitops._git_rc(["rev-parse", "-q", "--verify", "MERGE_HEAD"], rr)[0] != 0,
+              str((clean, files)))
+# a remembered resolution that still holds a marker is not replayed as success
+sh(["git", "reset", "-q", "--hard", "HEAD~1"], rr)
+h.test_result("no merge in progress is not a replayed resolution", not gitops._replayed_resolution(rr))
+subprocess.run(["git", "merge", "--no-edit", "origin/main"], cwd=str(rr), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+(rr / "f.txt").write_text("<<<<<<< HEAD\nside edit\n=======\nmain side\n>>>>>>> origin/main\n")
+sh(["git", "add", "f.txt"], rr)
+h.test_result("a staged conflict marker is not a replayed resolution", not gitops._replayed_resolution(rr))
+gitops.abort_merge(rr)
+
 # diff helpers
 h.test_result("diff_names lists the branch's change", gitops.diff_names(other, "origin/main") == ["f.txt"])
 h.test_result("diff has the edit", "side edit" in gitops.diff(other, "origin/main"))
@@ -242,5 +271,97 @@ ip_wrong, _ = make_repo("ip-wrong-branch")
 sh(["git", "checkout", "-q", "-b", "other"], ip_wrong)
 h.test_result("in_progress: HEAD on another branch is named",
               gitops.in_progress(ip_wrong, "main") == "HEAD is on other, not on main")
+
+# own_change: the branch's own change, never what a merge from the base brought in (#779).
+def own_repo(name):
+    """A ticket branch with one commit of its own (t.txt), reviewed at `first`."""
+    repo, _ = make_repo(name, {"t.txt": "one\n", "shared.txt": "a\nb\nc\n", "other.txt": "x\n"})
+    sh(["git", "checkout", "-q", "-b", "ticket"], repo)
+    first = commit_local(repo, "t.txt", "one\nticket\n", "ticket work")
+    return repo, first
+
+
+def commit_local(repo, rel, text, msg):
+    (repo / rel).write_text(text)
+    sh(["git", "add", "-A"], repo)
+    sh(["git", "commit", "-q", "-m", msg], repo)
+    return sh(["git", "rev-parse", "HEAD"], repo)
+
+
+def main_moves(repo, rel, text):
+    """Another ticket lands on main and is pushed; the ticket branch is checked out again."""
+    sh(["git", "checkout", "-q", "main"], repo)
+    commit_push(repo, rel, text, "someone else's work")
+    sh(["git", "checkout", "-q", "ticket"], repo)
+
+
+oc, oc_first = own_repo("own-plain")
+d, names = gitops.own_change(oc, "origin/main")
+h.test_result("own_change: with no merge, round 0 is the branch's diff against the merge base",
+              names == ["t.txt"] and "+ticket" in d, repr(names))
+commit_local(oc, "t.txt", "one\nticket\nfix\n", "fix")
+d, names = gitops.own_change(oc, "origin/main", oc_first)
+h.test_result("own_change: with no merge, a later round is the plain diff since the reviewed head",
+              names == ["t.txt"] and "+fix" in d and "+ticket" not in d, d)
+
+om, om_first = own_repo("own-merged")
+main_moves(om, "other.txt", "x\nfrom main\n")
+sh(["git", "merge", "-q", "--no-edit", "origin/main"], om)
+d, names = gitops.own_change(om, "origin/main")
+h.test_result("own_change: round 0 after a merge from main leaves main's files out",
+              names == ["t.txt"] and "from main" not in d, repr(names))
+d, names = gitops.own_change(om, "origin/main", om_first)
+h.test_result("own_change: a later round with only a merge from main since the last one is empty",
+              names == [] and d == "", repr((names, d)))
+commit_local(om, "t.txt", "one\nticket\nfix\n", "fix after merge")
+d, names = gitops.own_change(om, "origin/main", om_first)
+h.test_result("own_change: a later round after a merge from main shows only the ticket's new work",
+              names == ["t.txt"] and "+fix" in d and "from main" not in d, d)
+old_d = gitops.diff(om, om_first)
+h.test_result("own_change: the plain three-dot diff this replaces does include main's work",
+              "from main" in old_d)
+# main moved again but was not merged: origin's newer tip changes nothing.
+main_moves(om, "other.txt", "x\nfrom main\nagain\n")
+h.test_result("own_change: a newer unmerged main changes nothing",
+              gitops.own_change(om, "origin/main", om_first) == (d, names))
+
+# Main and the ticket edit the same file at different lines: main's line is not the ticket's change.
+os_, os_first = own_repo("own-same-file")
+commit_local(os_, "shared.txt", "a\nb\nc\nticket line\n", "ticket edits shared")
+os_second = sh(["git", "rev-parse", "HEAD"], os_)
+main_moves(os_, "shared.txt", "main line\na\nb\nc\n")
+sh(["git", "merge", "-q", "--no-edit", "origin/main"], os_)
+commit_local(os_, "shared.txt", "main line\na\nb\nc\nticket line\nfix line\n", "fix")
+d, names = gitops.own_change(os_, "origin/main", os_second)
+h.test_result("own_change: in a file both sides edited, only the ticket's new lines show",
+              names == ["shared.txt"] and "+fix line" in d and "+main line" not in d, d)
+
+# The in-memory merge conflicts: fall back to the ticket's own files only.
+ocf, ocf_first = own_repo("own-conflict")
+main_moves(ocf, "t.txt", "one\nmain says\n")
+main_moves(ocf, "other.txt", "x\nmain other\n")
+merged = subprocess.run(["git", "merge", "--no-edit", "origin/main"], cwd=str(ocf), stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+commit_local(ocf, "t.txt", "one\nmain says\nticket\n", "resolve")
+d, names = gitops.own_change(ocf, "origin/main", ocf_first)
+h.test_result("own_change: when the in-memory merge conflicts, only the ticket's own files are shown",
+              merged.returncode != 0 and names == ["t.txt"] and "main other" not in d, repr((merged.returncode, names)))
+
+# #915 (8): a non-ASCII file name read from `diff --name-only` matches the raw name `changed_files` (-z) reports
+# and a plan writes, instead of coming back C-quoted ("caf\303\251.py").
+from scripts.flow3 import heal  # noqa: E402
+
+repo, _ = make_repo("quoted-names")
+since = gitops.head_sha(repo)
+(repo / "café.py").write_text("x = 1\n")
+h.test_result("#915: changed_files reports the raw non-ASCII name", gitops.changed_files(repo) == ["café.py"],
+              str(gitops.changed_files(repo)))
+sh(["git", "add", "-A"], repo)
+sh(["git", "commit", "-q", "-m", "add"], repo)
+h.test_result("#915: diff_names reports the raw non-ASCII name, not a quoted one",
+              gitops.diff_names(repo, since) == ["café.py"], str(gitops.diff_names(repo, since)))
+present, missing, _concrete = heal.allowed_status(repo, ["café.py"], since)
+h.test_result("#915: a unit that wrote its non-ASCII file counts it as present",
+              present == ["café.py"] and missing == [], str((present, missing)))
 
 h.summarize_and_exit()

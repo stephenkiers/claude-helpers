@@ -6,13 +6,13 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
@@ -249,6 +249,40 @@ auto, human = questions.resolve(ctx, "plan", [q("cf1", "detail", question="Shoul
 h.test_result("a detail whose option edits .claude/flow.yaml becomes a risk for the human, with no resolver call",
               [c["id"] for c in human] == ["cf1"] and human[0]["kind"] == "risk" and ".claude/flow.yaml" in human[0]["risk"]
               and "cf1" not in auto and invocations("resolver") == [], repr((auto, human)))
+
+# #922: the protected check on questions ignores case, like every other protected check.
+ctx = make_ctx()
+ctx.flow.set("protected", ["tests/test_spec_thing.py"])
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+auto, human = questions.resolve(ctx, "fix", [
+    q("pc922", "detail", question="The test has to live in Tests/Test_Spec_Thing.py, which is protected. How?")])
+h.test_result("#922: a detail naming a protected path in another case is a risk for the human",
+              [c["id"] for c in human] == ["pc922"] and human[0]["kind"] == "risk" and "pc922" not in auto,
+              repr((auto, human)))
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+case_opts = [{"id": "a", "label": "Edit .Claude/Flow.yaml", "consequence": "Sets the retry limit there."},
+             {"id": "b", "label": "Leave it", "consequence": "Keeps the current limit."}]
+auto, human = questions.resolve(ctx, "plan", [q("cf922", "detail", question="Should the retry limit change?",
+                                                options=case_opts)])
+h.test_result("#922: an option that edits the driver config named in another case is a risk for the human",
+              [c["id"] for c in human] == ["cf922"] and human[0]["kind"] == "risk", repr((auto, human)))
+
+# #816: an option that only cites the principles file, without changing it, is not forced onto a risk card.
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+cite_opts = [{"id": "a", "label": "Name it fetch_all", "consequence": "Option a follows P-x in docs/principles.md."},
+             {"id": "b", "label": "Name it load_all", "consequence": "Matches the older helper."}]
+auto, human = questions.resolve(ctx, "plan", [q("pc1", "detail", question="Which name for the helper?", options=cite_opts)])
+h.test_result("#816: a detail whose option only cites docs/principles.md reaches the resolver, not a risk card",
+              "pc1" in auto and human == [] and invocations("resolver") != [], repr((auto, human)))
+ctx = make_ctx()
+script([], default={"output": verdict("whatever", "decides", "P-x", "a")})
+edit_opts = [{"id": "a", "label": "Add a principle", "consequence": "Adds P-y to docs/principles.md."},
+             {"id": "b", "label": "Leave it", "consequence": "No new principle."}]
+auto, human = questions.resolve(ctx, "plan", [q("pc2", "detail", question="Record the naming rule?", options=edit_opts)])
+h.test_result("#816: an option that changes docs/principles.md still goes to the human as a risk",
+              [c["id"] for c in human] == ["pc2"] and human[0]["kind"] == "risk" and "pc2" not in auto, repr((auto, human)))
 
 # With no principles at all, no resolver call is made.
 ctx = make_ctx(with_principles=False)
@@ -1047,6 +1081,40 @@ h.test_result("reattach_stance_views: criticisms are re-filtered against the car
               "KEEP" in json.dumps(ra_by["N"]) and "OWN" not in json.dumps(ra_by["N"]), repr(ra_by["N"]))
 h.test_result("reattach_stance_views: a no_stance view is carried as is",
               ra_by["T"].get("stance") == "no_stance" and ra_by["T"].get("absent_reason") == "call", repr(ra_by["T"]))
+
+# r1-4: a repaired card with only fix and leave. A hold view whose only criticism names a removed option must come
+# back absent, not as a hold with no criticisms (which card_missing would reject).
+rp_card = {"id": "rp", "panel": True, "options": [{"id": "fix", "label": "Fix", "consequence": "x"},
+                                                  {"id": "leave", "label": "Leave", "consequence": "y"}],
+           "expert_views": [{"expert": "Ann", "favours": "fix", "why": "w", "stance": "hold",
+                             "criticisms": [{"option": "old", "problem": "GONE"}], "origin": "stance"}]}
+rp_stance = [{"expert": "Ann", "favours": "fix", "why": "w", "origin": "stance"}]
+rp_drop: list = []
+rp_out = questions.reattach_stance_views(rp_card, rp_stance, rp_drop)
+rp_view = rp_out["expert_views"][0]
+h.test_result("reattach_stance_views: a hold view left with no criticism on the card comes back absent",
+              rp_view.get("stance") == "absent" and rp_view.get("absent_reason") == questions.ABSENT_NO_POSITIONS
+              and rp_view.get("favours") == "fix" and rp_view.get("why") == "w" and rp_view.get("criticisms") == []
+              and rp_view.get("origin") == "stance", repr(rp_view))
+h.test_result("reattach_stance_views: the rebuilt card no longer reports missing criticisms",
+              "criticisms" not in questions.card_missing(rp_out), repr(questions.card_missing(rp_out)))
+h.test_result("reattach_stance_views: the dropped criticism and the lost criticisms are journaled",
+              any("none left on the card's options" in d for d in rp_drop), repr(rp_drop))
+
+# r1-21: a review card where every expert withdrew has no live view. It must not say "No expert disagreed".
+wd_card = {"id": "wd", "kind": "architecture", "ticket": TICKET, "decision": "D?", "why": "W", "stage": "review",
+           "options": [{"id": "a", "label": "A", "consequence": "x"}, {"id": "b", "label": "B", "consequence": "y"}],
+           "reversible": True, "panel": True, "before": {}, "recommended": "a", "while_waiting": "ww",
+           "outcome": "Go with A",
+           "reasoning": {"why_this": "because", "relied_on": [], "would_change_if": "never"},
+           "expert_views": [{"expert": "Ada", "favours": "", "why": "w", "stance": "no_stance",
+                             "absent_reason": "withdrawn", "was": "a", "origin": "stance"}],
+           "experts": [{"who": "Ada", "favours": "", "why": "w", "stance": "no_stance"}]}
+wd_text = "\n".join(questions._render_card(wd_card))
+h.test_result("review card with every expert withdrawn: 'No expert disagreed' is absent",
+              "No expert disagreed" not in wd_text, wd_text)
+h.test_result("review card with every expert withdrawn: the no-backer dissent line is present",
+              "- Remaining dissent: none recorded; no expert backs any option after the round." in wd_text, wd_text)
 
 # ---- Consensus tests (#693) ----
 

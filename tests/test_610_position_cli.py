@@ -13,7 +13,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -24,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 from scripts.workflow import merge_line, merge_queue  # noqa: E402
 
@@ -42,7 +42,7 @@ def clean_env() -> dict:
 
 
 def new_dir() -> Path:
-    d = Path(tempfile.mkdtemp(prefix="mqpos-")).resolve()
+    d = Path(temp_dir(prefix="mqpos-")).resolve()
     _dirs.append(d)
     return d
 

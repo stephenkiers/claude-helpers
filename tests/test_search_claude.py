@@ -28,11 +28,11 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
 from _test_harness import REPO_ROOT, Harness
+from _tempdirs import temp_dir
 
 SCRIPT = REPO_ROOT / "scripts" / "search-claude.sh"
 
@@ -110,7 +110,7 @@ h = Harness("SEARCH-CLAUDE SCRIPT TEST SUITE")
 t = h.test_result
 
 # --- Build fixture tree ---
-fixture_root = tempfile.mkdtemp(prefix="search-claude-test-")
+fixture_root = temp_dir(prefix="search-claude-test-")
 atexit.register(shutil.rmtree, fixture_root, ignore_errors=True)
 
 # Helper: generate ISO timestamp from seconds since epoch

@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 from _test_harness import REPO_ROOT, Harness
+from _tempdirs import temp_dir  # noqa: E402
 
 DOC = (REPO_ROOT / "commands" / "merge-and-cleanup.md").read_text()
 BLOCKS = re.findall(r"```bash\n(.*?)```", DOC, re.DOTALL)
@@ -206,6 +207,18 @@ def slug_checks(t):
         t("a-b/c and a/b-c give different slugs",
           None not in splits and splits[0] != splits[1], str(splits))
 
+        # a.b/c and a/b.c have the same readable part ("a.b.c"), so only the hash separates them:
+        # this case fails if the hash is dropped from the slug (#922 r2-1).
+        dotted = []
+        for name, origin in (("dot-first", "https://github.com/acme/a.b/c.git"),
+                             ("dot-last", "https://github.com/acme/a/b.c.git")):
+            rc, state_dir, out = run_phase1(home, make_repo(root / name, origin))
+            t(f"{name} remote gives a valid slug", rc == 0 and slug_of(state_dir) is not None,
+              f"rc={rc} state_dir={state_dir} {out}")
+            dotted.append(slug_of(state_dir))
+        t("a.b/c and a/b.c give different slugs (the hash separates them)",
+          None not in dotted and dotted[0] != dotted[1], str(dotted))
+
         main = make_repo(root / "noorigin" / "main")
         linked = root / "noorigin" / "linked"
         git(main, "worktree", "add", "-q", str(linked), "-b", "side")
@@ -233,7 +246,7 @@ def final_rm_checks(t):
         state_dir = Path(f"/tmp/merge-and-cleanup.acme-alpha.pr-{PR_NUM}")
         state_dir.mkdir(mode=0o700, exist_ok=True)
         (state_dir / "pr_num").write_text(f"{PR_NUM}\n")
-        gone = tempfile.mkdtemp()
+        gone = temp_dir()
         script = 'cd "$1" && rmdir "$1" || exit 99\n' + block.replace(PLACEHOLDER, str(state_dir))
         r = subprocess.run(["bash", "-c", script, "bash", gone], env=clean_env(),
                            capture_output=True, text=True, timeout=60)

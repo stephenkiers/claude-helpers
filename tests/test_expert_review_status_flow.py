@@ -6,12 +6,12 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _test_harness import Harness, REPO_ROOT  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 SCRIPT = REPO_ROOT / "scripts" / "expert-review-status.py"
 REVIEW_DOC = REPO_ROOT / "docs" / "v3" / "e2e" / "cmd-1-add-char-count" / "steps" / "05-review.md"
@@ -30,7 +30,7 @@ def git(cwd, *args):
 
 
 def tmpdir():
-    return Path(tempfile.mkdtemp(prefix="ersf-")).resolve()
+    return Path(temp_dir(prefix="ersf-")).resolve()
 
 
 def make_repo():

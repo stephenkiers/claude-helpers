@@ -8,14 +8,14 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 HOME = TMP / "home"
 os.environ["FLOW3_HOME"] = str(HOME)
 os.environ["HOME"] = str(TMP / "userhome")
@@ -67,8 +67,9 @@ class Box:
         self.ctl.mkdir()
         (self.ctl / "check.py").write_text(CHECK_PY)
         check = "python3 %s/check.py %s" % (self.ctl, self.ctl)
+        # The scripted results count check runs, including the confirm re-run, so it is pinned on (#983).
         yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check,
-               "  timeout_secs: 60", "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
+               "  timeout_secs: 60", "  confirm_red: true", "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
         if protected:
             yml.append("protected_paths: [%s]" % ", ".join(protected))
         base = {".claude/flow.yaml": "\n".join(yml) + "\n", "README.md": "hi\n"}

@@ -3,11 +3,11 @@
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-_TMP = tempfile.mkdtemp(prefix="flow3-test-")
+from _tempdirs import temp_dir  # noqa: E402
+_TMP = temp_dir(prefix="flow3-test-")
 os.environ["FLOW3_HOME"] = _TMP
 
 from _test_harness import Harness  # noqa: E402
@@ -92,6 +92,12 @@ h.test_result("failed stops with details", new.status == "stopped" and act.kind 
               and act.stop.cls == "check" and act.stop.reason == "boom" and act.stop.stage == "implement"
               and act.stop.evidence == "e.txt" and act.stop.tried == ("x", "y") and act.stop.resume_command == RC
               and new.stop == act.stop)
+h.test_result("failed with no reset time records resets_at None (#984)", act.stop is not None
+              and act.stop.resets_at is None)
+_, act = driver.step(S("implement"), Event("stage_failed", stage="implement", stop_cls="limit", reason="usage limit",
+                                            resets_at=1_900_000_000.0), RC)
+h.test_result("a limit stop carries the event's reset time (#984)", act.stop is not None and act.stop.cls == "limit"
+              and act.stop.resets_at == 1_900_000_000.0, repr(act.stop))
 stopped = replace(S("implement", "stopped"), stop=make_stop("check", "boom", "implement", RC))
 check("resume stopped reruns, clears stop", stopped, Event("resume"), "implement", "running", "run_stage", stop=None)
 gstop = replace(S("merge_gate", "stopped"), stop=make_stop("human", "no", "merge_gate", RC))

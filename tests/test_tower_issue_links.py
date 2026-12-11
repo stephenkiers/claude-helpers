@@ -15,14 +15,14 @@ Assumed interface (the implementer must conform):
 import os
 import pathlib
 import sys
-import tempfile
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-issue-links-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="tower-issue-links-")).resolve()
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["HOME"] = str(TMP / "userhome")

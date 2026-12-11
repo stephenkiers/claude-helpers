@@ -831,6 +831,8 @@ if [[ $CHECK_EXIT -eq 0 ]]; then
     RECORD_DIR="<SCRATCH_PATH>/units/implement"
     [[ -n "${FLOW_DIR}" ]] && RECORD_DIR="${FLOW_DIR}/units/implement"
     SPLIT_BASIS=$(jq -r '.split_basis // "unknown"' "${RECORD_DIR}/units.json" 2>/dev/null || echo "unknown")
+    # init does not run on this path either (the record exists), so close plan-sizing here too.
+    python3 "$HOME/.claude/scripts/run-metrics.py" stage-end --stage plan-sizing --outcome success --stage-id "$(cat '<SCRATCH_PATH>/stage-plan-sizing.id' 2>/dev/null)" 2>/dev/null || true
     # Continue to Steps 4a–4d with the persisted basis and PENDING_UNITS
   fi
 elif [[ $CHECK_EXIT -eq 3 ]]; then

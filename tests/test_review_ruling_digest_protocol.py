@@ -15,12 +15,12 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 from _test_harness import Harness, REPO_ROOT
+from _tempdirs import temp_dir  # noqa: E402
 
 RULING = REPO_ROOT / "scripts" / "review-ruling.py"
 PRECEDENT_DIGEST = REPO_ROOT / "scripts" / "precedent-digest.py"
@@ -81,7 +81,7 @@ class Sandbox:
     """A temp HOME with a reviews root and one review dir holding claude-action-plan.md."""
 
     def __init__(self, plan_text=PLAN_TEXT):
-        self.tmp = Path(tempfile.mkdtemp(prefix="digest-protocol-test-"))
+        self.tmp = Path(temp_dir(prefix="digest-protocol-test-"))
         self.home = self.tmp / "home"
         self.root = self.home / ".claude" / "reviews"
         self.review = self.root / "acme" / "feature-1-abc"

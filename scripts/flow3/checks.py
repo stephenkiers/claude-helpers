@@ -13,10 +13,11 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Union
 
-from scripts.flow3 import gitops
+from scripts.flow3 import gitops, record
 from scripts.flow3.paths import repo_dir
+from scripts.flow3.state import FlowDir
 from scripts.flow3.types import CheckRun
 from scripts.workflow import check_queue
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -34,11 +35,93 @@ _FAILURE_DETAIL = re.compile(
     r"^\s*(?:error(?:\[\w+\])?:|Expected:|Received:|AssertionError|Traceback \(most recent|E  \s|\d+:\d+\s+error\b)"
     r"|\berror TS\d+|panicked at")
 _BEFORE, _AFTER = 14, 2
+# What a tool prints when it cannot find a dependency. Each form needs the punctuation the tool puts around
+# the words, because the words alone also appear in test titles: a suite that tests failure handling prints
+# "command not found" and "Cannot find module" on the lines of its passing tests (#625).
+_MISSING_DEP_LINE = re.compile(
+    r"(?:ModuleNotFoundError|ImportError|python[\d.]*): No module named "
+    r"|: command not found\s*$|^\s*zsh: command not found: \S"
+    r"|Cannot find (?:module|package) ['\"]|ERR_MODULE_NOT_FOUND"
+    r"|node_modules.*(?:not found|missing|no such)|(?:missing|no such).*node_modules",
+    re.IGNORECASE)
+# A line a runner prints for a test that passed. Whatever its title says, it reports no missing tool.
+_PASSED_TEST = re.compile(r"^\s*(?:✓|✔|√|\(pass\)|PASS(?:ED)?\b|ok\b)")
+
+
+# A line that names one lint or type finding: ruff's concise or full location (`path:line:col: CODE msg`,
+# ` --> path:line:col`), an eslint unix-format line, shellcheck's `SCnnnn`, mypy's `path:line: error:` and
+# TypeScript's `error TSnnnn`. A failed-test line (FAILED_TEST) names a failure too.
+_NAMED_FINDING = re.compile(
+    r"^\S+:\d+:\d+: (?:[A-Z]+\d+\b|.*\[(?:Error|Warning)/[\w/@-]+\]\s*$)|^\s*--> \S+:\d+:\d+|\bSC\d{4}\b"
+    r"|^\S+:\d+(?::\d+)?: error:|\berror TS\d+")
+# The values check.confirm_red takes: always re-run a red, never, or only a red whose output names nothing.
+ConfirmRed = Union[bool, Literal["auto"]]
+CONFIRM_RED_AUTO: Literal["auto"] = "auto"
 
 
 def strip_ansi(text: str) -> str:
     """Text without terminal colour and cursor codes, which hide line starts from every pattern here."""
     return _ANSI.sub("", text)
+
+
+def missing_dependency(output: str) -> bool:
+    """
+    True when a line of `output` is a tool saying it could not find a module, package or command.
+    Lines that report a passed test never count. Pure: reads only the text given.
+    """
+    return any(_MISSING_DEP_LINE.search(ln) and not _PASSED_TEST.search(ln)
+               for ln in strip_ansi(output).splitlines())
+
+
+def names_its_failures(output: str) -> bool:
+    """
+    True when a line of `output` names a failure: a failed test, a lint finding or a type error. A red
+    that names nothing (a crash, a bare traceback, an unexplained exit) is False. Lines that report a
+    passed test never count, whatever they quote. Pure: reads only the text given.
+    """
+    return any((FAILED_TEST.search(ln) or _NAMED_FINDING.search(ln)) and not _PASSED_TEST.search(ln)
+               for ln in strip_ansi(output).splitlines())
+
+
+def should_confirm_red(setting: ConfirmRed, run_output: str, timed_out: bool) -> bool:
+    """
+    Whether a red check is re-run once before a fixer is called. `true` always and `false` never, as
+    before; `auto` re-runs only a red whose output names no failure, since a named one is the fixer's
+    work either way. A timed-out run is always re-run under `auto`: its partial output proves nothing.
+    Pure.
+    """
+    if setting == CONFIRM_RED_AUTO:
+        return timed_out or not names_its_failures(run_output)
+    return setting is True
+
+
+def rerun_after_idle_fixer(red_tree: str, tree_now: str, clean: bool, already_rerun: bool) -> bool:
+    """
+    Whether the check is run fresh after a fixer round instead of reusing the red recorded for the tree.
+    True only when the worktree is clean, `tree_now` is known and is the very tree the red was measured on,
+    and no fresh re-run of a red has been made yet in this check call. A fixer that read the failure and
+    changed nothing is evidence the red may be flaky, and reusing the recorded red would never test that.
+    Once per call, so a red that fails again is reused by later rounds. Pure.
+    """
+    return clean and bool(tree_now) and tree_now == red_tree and not already_rerun
+
+
+def confirm_red(flow: FlowDir, setting: ConfirmRed, run: CheckRun, mode: str) -> bool:
+    """
+    `should_confirm_red` for a finished run, reading its whole output file. When `auto` skips the re-run,
+    one journal line and a `heal` event with `confirm="skipped-named"` record it so skips can be counted.
+    """
+    try:
+        output = Path(run.output_path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        output = run.trimmed
+    if should_confirm_red(setting, output, run.timed_out):
+        return True
+    if setting == CONFIRM_RED_AUTO:
+        flow.event("heal", cls="check-work", action="no confirm re-run: the output names its failures",
+                   mode=mode, confirm="skipped-named")
+        record.journal(flow, "Heal (check-work): no confirm re-run, the %s check's output names its failures" % mode)
+    return False
 
 
 # Modes that set up or tidy the tree and do not run the repo's check or tests. They are never queued.
@@ -54,7 +137,7 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     Run `command` through the shell in cwd, streaming stdout and stderr to out_path. The process runs
     in its own session; on timeout the whole group is killed. When the repo limits concurrent checks
     (check.max_concurrent) this waits for a turn first, and that wait counts toward neither the timeout
-    nor the duration. install and format are not queued. The tree id is read once the turn is taken.
+    nor the duration; it is returned as queue_wait_secs (0.0 when unqueued). install and format are not queued. The tree id is read once the turn is taken.
     on_wait may take (position, limit) or (position, limit, ahead); slot picks the form by arity.
     on_start, when given, is called once the turn is held and before the command starts, so a caller
     can sample the worktree at the moment the command begins rather than while it queued.
@@ -63,7 +146,9 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     queued = mode not in UNQUEUED_MODES
     turn = (check_queue.slot(cwd, label=mode, on_wait=on_wait, priority=priority) if queued
             else contextlib.nullcontext({}))
+    asked = time.monotonic()
     with turn as held:
+        queue_wait = time.monotonic() - asked if queued else 0.0
         try:
             tree = gitops.tree_id(cwd)
         except (gitops.GitError, OSError):
@@ -96,7 +181,12 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     output = out_path.read_text(encoding="utf-8", errors="replace")
     return CheckRun(ok=(code == 0 and not timed_out), command=command, mode=mode, exit_code=code,
                     timed_out=timed_out, duration_secs=duration, tree=tree, output_path=str(out_path),
-                    trimmed=trim(output), reused=False)
+                    trimmed=trim(output), reused=False, queue_wait_secs=queue_wait)
+
+
+def timing_fields(run: CheckRun) -> Dict[str, float]:
+    """The run's command time and queue wait, in seconds rounded to 0.1, as fields for the `check` event."""
+    return {"duration_secs": round(run.duration_secs, 1), "queue_wait_secs": round(run.queue_wait_secs, 1)}
 
 
 def _windows(lines: List[str], pattern: "re.Pattern[str]", upto: int, taken: List[bool], budget: int) -> int:
@@ -191,6 +281,28 @@ def passed_before(repo: str, tree: str, command: str) -> bool:
         return False
     data = read_json_object(_record_path(repo)) or {}
     return _key(tree, command) in data
+
+
+def satisfying_commands(mode: str, command: str, fast: str, full: str) -> List[str]:
+    """
+    The commands whose recorded pass on a tree satisfies a `mode` check running `command`, `command` first
+    and without duplicates. A full pass proves more than a fast one, so a fast check running the configured
+    fast command is also satisfied by the configured full command; nothing else is widened (a full check
+    is only ever satisfied by itself, and a command other than the configured one for its mode by itself
+    alone). Only passes are widened: a full red says nothing certain about fast. Pure.
+    """
+    wanted = [command]
+    if mode == "fast" and command == fast and full and full not in wanted:
+        wanted.append(full)
+    return wanted
+
+
+def pass_on_record(repo: str, tree: str, commands: List[str]) -> Optional[str]:
+    """The first of `commands` with a recorded pass on this exact tree, else None. One read of the record."""
+    if not tree:
+        return None
+    data = read_json_object(_record_path(repo)) or {}
+    return next((c for c in commands if _key(tree, c) in data), None)
 
 
 def record_pass(repo: str, tree: str, command: str) -> None:

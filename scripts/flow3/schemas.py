@@ -245,6 +245,28 @@ PLAN_REBUTTAL: Schema = _obj(
     required=["positions"],
 )
 
+# The review rebuttal round: one expert's position on each split review question after reading the others.
+# `favours` may be '' to withdraw (then `why` says why). `criticisms` may be empty only when withdrawing;
+# the driver checks that and the options (questions.py), so the schema only sets the shape.
+REVIEW_REBUTTAL: Schema = _obj(
+    {
+        "positions": _arr(
+            _obj(
+                {
+                    "question_id": _TEXT,
+                    "favours": _STR,
+                    "why": _TEXT,
+                    "criticisms": _arr(_CRITICISM),
+                    "reply": _STR,
+                },
+                required=["question_id", "favours", "why", "criticisms"],
+            ),
+            1,
+        )
+    },
+    required=["positions"],
+)
+
 # The stance pass: one expert's stance on every open question, given in isolation. No `stance`,
 # `reply_to_strongest` or `panel`: the driver derives those. `needs_human` is optional and, when present,
 # carries a non-empty reason.
@@ -414,6 +436,22 @@ FACT_SCOUT: Schema = _obj(
 )
 
 # A draft for a fact question nobody has answered: one entry per part the question asks for (PLAN.md section 6).
+# One North Star lens scout's sweep (north_star.py). The lens is not a model field: the driver assigns it.
+# `says` is a verbatim quote for adrs and docs and a paraphrase for in-flight; `where` is a path:line or '#<number>'.
+NORTH_STAR_SCOUT: Schema = _obj(
+    {
+        "sources_read": _arr(_STR),
+        "unreadable": _arr(_STR),
+        "related": _arr(
+            _obj(
+                {"id": _TEXT, "where": _STR, "says": _STR, "touches": _STR},
+                required=["id"],
+            )
+        ),
+    },
+    required=["sources_read", "unreadable", "related"],
+)
+
 PROPOSER: Schema = _obj(
     {
         "question_id": _TEXT,
@@ -532,6 +570,7 @@ BY_ROLE: Dict[str, Schema] = {
     "plan_rebuttal": PLAN_REBUTTAL,
     "plan_stances": PANEL_STANCES,
     "review_stances": PANEL_STANCES,
+    "review_rebuttal": REVIEW_REBUTTAL,
     "test_author": TEST_AUTHOR,
     "implementer": IMPLEMENTER,
     "fixer": FIXER,
@@ -546,6 +585,7 @@ BY_ROLE: Dict[str, Schema] = {
     "triage": TRIAGE,
     "fix_verify": FIX_VERIFY,
     "fact_scout": FACT_SCOUT,
+    "north_star_scout": NORTH_STAR_SCOUT,
     "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
