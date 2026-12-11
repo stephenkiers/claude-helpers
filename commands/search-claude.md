@@ -95,7 +95,7 @@ SCRIPT_OUTPUT=$(cat "$tmpd/results")
 SCRIPT_ERRORS=$(cat "$tmpd/errors")
 
 if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
-  # Script failed (e.g., bad --days value)
+  # Script failed (e.g., bad --days value or bad SEARCH_CLAUDE_LIMIT)
   echo "$SCRIPT_OUTPUT"
   echo "$SCRIPT_ERRORS"
   exit 1

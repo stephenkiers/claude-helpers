@@ -8,7 +8,7 @@ set -u
 # Environment variables (all optional, with sensible defaults):
 #   CLAUDE_PROJECTS_DIR   Root directory for session transcripts (default: ~/.claude/projects)
 #   CLAUDE_CODE_SESSION_ID Session to exclude from results (default: empty, no exclusion)
-#   SEARCH_CLAUDE_LIMIT   Max results to return (default: 10)
+#   SEARCH_CLAUDE_LIMIT   Max results to return, a positive integer up to 999999999 (default: 10; empty means default; any other value exits 1)
 
 # Exit codes:
 #   0 = complete results
@@ -19,6 +19,13 @@ set -u
 PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}"
 EXCLUDE_SESSION="${CLAUDE_CODE_SESSION_ID:-}"
 LIMIT="${SEARCH_CLAUDE_LIMIT:-10}"
+
+# Validate LIMIT: positive integer, no leading zeros, at most 9 digits.
+# Regex only (no [ -eq ]), so an oversized value cannot slip past a failed numeric test.
+if ! [[ "$LIMIT" =~ ^[1-9][0-9]{0,8}$ ]]; then
+  echo "error: SEARCH_CLAUDE_LIMIT must be a positive integer (got '$LIMIT')" >&2
+  exit 1
+fi
 
 # --- Parse arguments ---
 QUERY_WORDS=()
