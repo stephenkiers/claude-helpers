@@ -347,7 +347,7 @@ does the same for one flow, and is the safe way to answer one flow (`reply` is g
 gives a direction without answering a card. Directions are binding for the stages after them.
 A reply is saved before it is read. If the reading call does not finish (a usage limit, for example), `answer` and
 `reply` say the reply was saved but not read, journal it, and leave the flow parked; send it again. While a flow is
-still parked after a reply, its inbox item says why: the reply was never read, or which questions it left open and
+still parked after a reply, its inbox item says why: the reply has not been read (a reading call still running shows the same note), or which questions it left open and
 what it could not place.
 
 The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in the foreground inside a background call, so it can tell you when the flow parks, reaches the merge gate, stops or finishes. Such a run ends if the chat session ends; `resume <issue>` continues it. A `--detach` run survives the session; the front door watches it with `wait <issue>` while the chat session lasts; to run linked tickets, use Tower (`docs/tower/USING.md`).

@@ -21,8 +21,8 @@ NEWER = "20261210T121000000000Z"  # 12:10
 READ_PARTIAL = {"answers": [], "directions": [], "unplaced": []}
 READ_UNPLACED = {"answers": [], "directions": [], "unplaced": ["ship it on friday maybe", "and the other thing"]}
 
-NEVER_READ = ("your reply of 12:05 UTC was saved but never read (the reading call did not finish, "
-              "for example a usage limit); send it again")
+NEVER_READ = ("your reply of 12:05 UTC was saved but has not been read (the reading call is still running, or did "
+              "not finish, for example a usage limit); if this note stays, send it again")
 
 CASES = [
     ("no replies", BATCH, ["q1"], [], None),
@@ -71,7 +71,7 @@ h.test_result("replies_on_file lists replies oldest first with their interpretat
               got_files == [(OLD, READ_PARTIAL), (NEW, None), (NEWER, None)], repr(got_files))
 h.test_result("replies_on_file feeds unreleased_reason",
               unreleased_reason(BATCH, ["q1"], got_files)
-              == "your reply of 12:10 UTC was saved but never read (the reading call did not finish, "
-                 "for example a usage limit); send it again")
+              == "your reply of 12:10 UTC was saved but has not been read (the reading call is still running, or did "
+                 "not finish, for example a usage limit); if this note stays, send it again")
 
 h.summarize_and_exit()

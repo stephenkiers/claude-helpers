@@ -70,8 +70,8 @@ def unreleased_reason(batch_created: str, open_ids: Sequence[str],
     when, interp = newest
     hhmm = when.strftime("%H:%M UTC")
     if interp is None:
-        return ("your reply of %s was saved but never read (the reading call did not finish, "
-                "for example a usage limit); send it again" % hhmm)
+        return ("your reply of %s was saved but has not been read (the reading call is still running, or did "
+                "not finish, for example a usage limit); if this note stays, send it again" % hhmm)
     if not open_ids:
         return None
     note = "your reply of %s left %d question(s) open: %s" % (hhmm, len(open_ids), ", ".join(open_ids))

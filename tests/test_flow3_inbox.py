@@ -248,10 +248,10 @@ h.test_result("the unread reply is journalled",
 h.test_result("an unread reply releases nothing", status_of(REPO, 1) == "waiting_human"
               and not any(e.get("kind") == "answered" for e in f1.events()), status_of(REPO, 1))
 h.test_result("the inbox says the reply was saved but never read",
-              "saved but never read" in _q1()["note"], _q1()["note"])
+              "saved but has not been read" in _q1()["note"], _q1()["note"])
 rc, out, err = call(["inbox", "--repo", REPO])
 h.test_result("`inbox` prints the never-read note on a flow that still has open cards",
-              rc == 0 and "saved but never read" in out and "q-1-plan" in out, out)
+              rc == 0 and "saved but has not been read" in out and "q-1-plan" in out, out)
 
 replies = sorted((f1.path / "human").glob("*-reply.md"))
 (replies[-1].with_name(replies[-1].stem + ".interpretation.json")).write_text(
