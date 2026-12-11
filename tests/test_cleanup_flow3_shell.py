@@ -37,10 +37,13 @@ def fill(script, issue="12", state="merged", pr="7"):
     return script
 
 
-def sh(script):
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+def sh(script, shell="bash"):
+    done = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=60,
                           env={"HOME": str(TMP / "home"), "PATH": "/usr/bin:/bin:/usr/local/bin"})
     return done.stdout + done.stderr
+
+
+ZSH = next((p for p in ("/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh") if Path(p).exists()), None)
 
 
 step25 = next(b for b in BLOCKS if "flow3_later()" in b)
@@ -56,11 +59,21 @@ h.test_result("without a PR number the output says to add one", "add: --pr" in o
 step25b = next(b for b in BLOCKS if "FLOW3_OUT=" in b)
 out = sh(fill(step25b))
 h.test_result("step 2.5b merged passes issue, branch and PR to merged-elsewhere",
-              "ARGS merged-elsewhere 12 --repo-root /tmp/main --branch my-branch --pr 7 --quiet" in out, out)
+              "ARGS merged-elsewhere 12 --repo-root /tmp/main --branch my-branch --pr=7 --quiet" in out, out)
 out = sh(fill(step25b, state="unknown", pr=""))
 h.test_result("step 2.5b without a merge never runs merged-elsewhere and says how to close later",
               "ARGS" not in out and "could not check the flow3 record" in out and "add: --pr" in out, out)
 out = sh(fill(step25b, issue=""))
 h.test_result("step 2.5b with no issue number does nothing", out == "", out)
+# zsh does not word-split unquoted parameter expansions, so the PR flag must stay one word there too.
+if ZSH:
+    out = sh(fill(step25b), shell=ZSH)
+    h.test_result("step 2.5b merged passes the PR flag as one word under zsh",
+                  "ARGS merged-elsewhere 12 --repo-root /tmp/main --branch my-branch --pr=7 --quiet" in out, out)
+    out = sh(fill(step25b, state="unknown", pr=""), shell=ZSH)
+    h.test_result("step 2.5b without a PR number passes no PR flag under zsh",
+                  "ARGS" not in out and "could not check the flow3 record" in out, out)
+else:
+    print("skip: zsh not installed; step 2.5b zsh checks not run")
 
 h.summarize_and_exit()

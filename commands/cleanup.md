@@ -1312,7 +1312,7 @@ fi
 
 source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo 'flow3 step skipped: helpers not found'; exit 0; }
 
-FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere "$ISSUE_NUM" --repo-root "$MAIN_WORKTREE" --branch "$CURRENT_BRANCH" ${PR_SIGNAL_PR:+--pr "$PR_SIGNAL_PR"} --quiet 2>&1); FLOW3_CODE=$?
+FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere "$ISSUE_NUM" --repo-root "$MAIN_WORKTREE" --branch "$CURRENT_BRANCH" ${PR_SIGNAL_PR:+--pr="$PR_SIGNAL_PR"} --quiet 2>&1); FLOW3_CODE=$?
 if [ "$FLOW3_CODE" -ne 0 ] && [ "$FLOW3_CODE" -ne 3 ]; then
   echo "flow3 step failed (exit $FLOW3_CODE); the flow was left as it was:"
   printf '%s\n' "$FLOW3_OUT"
