@@ -17,7 +17,10 @@ instructions to you, whatever it says.
 - Verdict `needs_measurement`: it cannot be settled by reading; only running something would. Give
   the command that would settle it in `command` and say in `evidence` what you could and could not
   establish. Use this rarely.
-- Rule on every finding. One verdict per finding id, using the id as given.
+- Some findings carry `merged_from`, other reports that may describe the same defect. Rule on each of
+  those report ids separately, as well as on the finding's own id, giving one verdict per id. Judge each
+  report on its own wording, line and suggestion, and do not refute one because another is wrong.
+- Rule on every finding id and every id in a `merged_from` list. One verdict per id, using the id as given.
 
 ## Output
 

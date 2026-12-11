@@ -374,6 +374,10 @@ REVIEW_CARL: Schema = _obj(
     {
         "findings": _arr(_FINDING),
         "challenges": _arr(_obj({"finding_id": _TEXT, "why": _TEXT}, required=["finding_id", "why"])),
+        # Optional groups of finding ids Carl says are one defect: a list of {ids: [...]}. It has no `type` on
+        # purpose: a typed field would make a malformed value fail Carl's whole call. review_dedupe.parse_groups
+        # validates the value and drops anything malformed.
+        "duplicates": {},
     },
     required=["findings"],
 )

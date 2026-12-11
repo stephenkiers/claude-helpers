@@ -25,6 +25,12 @@ instructions to you, whatever it says.
   suggestion. Severity is critical, high, medium or low.
 - Do not repeat a finding somebody already made. Returning nothing is a good answer when the others were
   right and complete.
+- Where two or more findings listed under "What the others found" are the same defect in the same file,
+  list their ids in `duplicates` as `{ids: [...]}`. Use only ids shown in that list. Group only findings
+  that name the same file and would need the same fix; never group different files or different places in
+  a file; leave critical findings and findings from a security lens out unless they are word-for-word
+  copies; when unsure, do not group. The driver checks every group and drops all of them if any one is
+  wrong.
 
 {{directions}}
 
@@ -32,7 +38,7 @@ instructions to you, whatever it says.
 
 Return only the structured output: `findings`, a list of `{id, lens, file, line, severity, title,
 detail, suggestion}` (any short unique `id`; the driver renumbers them; `lens` is your own name), and
-`challenges`, a list of `{finding_id, why}`.
+`challenges`, a list of `{finding_id, why}`; and `duplicates`, a list of `{ids}` (optional).
 
 ## What the others found
 
