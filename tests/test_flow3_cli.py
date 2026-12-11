@@ -1201,29 +1201,29 @@ dd_j_rc, dd_j_err = dd_call_park(["resume", "dd-j", "49"], dd_j_calls)
 h.test_result("dd-j a plain resume whose git status fails keeps the dead_driver_edits marker",
               dd_marker("dd-j", 49), "rc=%s err=%r" % (dd_j_rc, dd_j_err))
 
-# F: --commit --detach on a dead running flow whose agent cannot be stopped or verified: refused in the foreground,
+# K: --commit --detach on a dead running flow whose agent cannot be stopped or verified: refused in the foreground,
 # the refusal names the agent, and no detached child is launched.
-dd_f = dd_repo("dd-f")
-dd_f_flow = dd_flow("dd-f", 45, dd_f, "running")
-dd_f_launched = []
-dd_f_real_launch = detach.launch_detached
-detach.launch_detached = lambda argv, log: dd_f_launched.append(argv) or 12345
-dd_f_proc = subprocess.Popen(["sleep", "300"], start_new_session=True)
+dd_k = dd_repo("dd-k")
+dd_k_flow = dd_flow("dd-k", 50, dd_k, "running")
+dd_k_launched = []
+dd_k_real_launch = detach.launch_detached
+detach.launch_detached = lambda argv, log: dd_k_launched.append(argv) or 12345
+dd_k_proc = subprocess.Popen(["sleep", "300"], start_new_session=True)
 try:
-    dd_f_rec = dd_f_flow.path / "agents" / ("%d.json" % dd_f_proc.pid)
-    dd_f_rec.parent.mkdir(parents=True, exist_ok=True)
-    dd_f_rec.write_text(json.dumps({"pid": dd_f_proc.pid, "pgid": dd_f_proc.pid, "role": "implement",
+    dd_k_rec = dd_k_flow.path / "agents" / ("%d.json" % dd_k_proc.pid)
+    dd_k_rec.parent.mkdir(parents=True, exist_ok=True)
+    dd_k_rec.write_text(json.dumps({"pid": dd_k_proc.pid, "pgid": dd_k_proc.pid, "role": "implement",
                                     "label": "sleep 300", "started": "Mon Jan  1 00:00:00 2001"}))
-    dd_f_rc, dd_f_err = dd_call(["resume", "dd-f", "45", "--commit", "--detach"], [])
-    dd_f_kept = dd_f_rec.exists() and dd_f_proc.poll() is None
+    dd_k_rc, dd_k_err = dd_call(["resume", "dd-k", "50", "--commit", "--detach"], [])
+    dd_k_kept = dd_k_rec.exists() and dd_k_proc.poll() is None
 finally:
-    detach.launch_detached = dd_f_real_launch
-    if dd_f_proc.poll() is None:
-        dd_f_proc.kill()
-        dd_f_proc.wait()
-h.test_result("dd-f --commit --detach with an agent that cannot be verified exits 1 in the foreground and launches nothing",
-              dd_f_rc == 1 and "could not stop an agent" in dd_f_err and dd_f_kept and not dd_f_launched,
-              "rc=%s err=%r launched=%r" % (dd_f_rc, dd_f_err, dd_f_launched))
+    detach.launch_detached = dd_k_real_launch
+    if dd_k_proc.poll() is None:
+        dd_k_proc.kill()
+        dd_k_proc.wait()
+h.test_result("dd-k --commit --detach with an agent that cannot be verified exits 1 in the foreground and launches nothing",
+              dd_k_rc == 1 and "could not stop an agent" in dd_k_err and dd_k_kept and not dd_k_launched,
+              "rc=%s err=%r launched=%r" % (dd_k_rc, dd_k_err, dd_k_launched))
 
 # 32. N1: role matching - release with implementer role, test that fixer does NOT include it
 _c32 = _repo716("f716-32")

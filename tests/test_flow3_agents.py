@@ -8,7 +8,6 @@ import os
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -17,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from _tempdirs import temp_dir  # noqa: E402
 from _test_harness import Harness, REPO_ROOT  # noqa: E402
 
 sys.path.insert(0, str(REPO_ROOT))
@@ -239,7 +239,7 @@ def test_runner_records(h: Harness, tmp: Path) -> None:
 
 def main() -> None:
     h = Harness("Flow v3 agents")
-    tmp = Path(tempfile.mkdtemp(prefix="flow3-agents-"))
+    tmp = Path(temp_dir(prefix="flow3-agents-"))
     test_stop_all(h, tmp)
     test_stop_all_sigkill(h, tmp)
     test_stop_all_permission(h, tmp)
