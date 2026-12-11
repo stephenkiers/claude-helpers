@@ -228,11 +228,22 @@ def _elapsed(ctx: Ctx) -> str:
     return "%dh %02dm" % (secs // 3600, secs % 3600 // 60)
 
 
+def _sweep_hold(ctx: Ctx) -> Optional[str]:
+    """The red-sweep hold (mainsweep.merge_hold): the screen's one read outside the record. A fault shows nothing."""
+    try:
+        return mainsweep.current_hold(Path(ctx.repo_root), int(ctx.cfg.check_sweep_every))
+    except Exception:
+        return None
+
+
 def screen(ctx: Ctx) -> str:
     """The merge gate text, rendered only from the record. Missing records show as `(nothing recorded)`."""
     ship = ctx.flow.data("ship")
     out = ["MERGE GATE  #%s  %s" % (ctx.flow.get("issue"), ctx.flow.get("title")),
            "Pull request: %s" % (ship.get("url") or "(none recorded)")]
+    hold = _sweep_hold(ctx)
+    if hold:
+        out += _section("Default branch", ["  " + hold, "  Merges are held until a sweep is green, or use --while-red."])
     out += _section("What changed", _plan_units(ctx) + _diff_stat(ctx))
     out += _section("Check", _last_check(ctx))
     out += _section("Findings", _findings(ctx))

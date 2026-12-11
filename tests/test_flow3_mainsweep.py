@@ -90,6 +90,25 @@ line = mainsweep.inbox_line({"repo": "r", "base": "main", "red": {"tip": "012345
 h.test_result("inbox_line wording", line == "r: main is red since the sweep at 0123456789ab: 2 suspect merge(s); "
               "see `python3 -m scripts.flow3 main-check --status`", repr(line))
 
+HOLD_RED = "The default branch is red: the full check failed on %s (%d merges since the last green sweep)."
+for label, state, every, want in [
+    ("no red", {"last_green": "x"}, 5, None),
+    ("empty state", {}, 5, None),
+    ("red", {"red": {"tip": "0123456789abcdef", "suspects": ["a", "b", "c"], "merges": 3}}, 5,
+     HOLD_RED % ("0123456789ab", 3)),
+    ("red, count from the suspects", {"red": {"tip": "0123456789abcdef", "suspects": ["a", "b"]}}, 5,
+     HOLD_RED % ("0123456789ab", 2)),
+    ("red with missing fields", {"red": {}}, 5, HOLD_RED % ("(unknown)", 0)),
+    ("red with a bad merge count", {"red": {"tip": "t", "merges": "lots", "suspects": ["a"]}}, 5,
+     HOLD_RED % ("t", 1)),
+    ("red that is not an object", {"red": "yes"}, 5, None),
+    ("red with sweep_every 0 (an old red is ignored)", {"red": {"tip": "t", "merges": 1}}, 0, None),
+]:
+    got = mainsweep.merge_hold(state, every)
+    h.test_result("merge_hold: %s" % label, got == want, repr(got))
+h.test_result("merge_hold defaults to the default sweep_every",
+              mainsweep.merge_hold({"red": {"tip": "t", "merges": 1}}) == HOLD_RED % ("t", 1))
+
 h.test_result("a sweep waits in the main lane", check_shape.lane_for(mainsweep.MODE, "just check") == "main")
 
 
@@ -289,6 +308,24 @@ bare.mkdir()
 sh(["git", "init", "-q", "-b", "main", str(bare)], TMP)
 code = mainsweep.run(bare, r.cfg, out=io.StringIO(), err=io.StringIO())
 h.test_result("no origin: exit 0, no state path", code == 0 and mainsweep.state_path(bare) is None)
+
+# current_hold: reads the state file and fails open.
+hold_repo = Repo("hold")
+hold_path = mainsweep.state_path(hold_repo.clone)
+assert hold_path is not None
+herr = io.StringIO()
+h.test_result("current_hold: no state file never holds",
+              mainsweep.current_hold(hold_repo.clone, 5, herr) is None and herr.getvalue() == "")
+mainsweep.write_state(hold_path, {"last_green": "a", "red": {"tip": "b" * 40, "merges": 4}})
+h.test_result("current_hold: a red state holds",
+              mainsweep.current_hold(hold_repo.clone, 5) == HOLD_RED % ("b" * 12, 4))
+h.test_result("current_hold: sweep_every 0 never holds", mainsweep.current_hold(hold_repo.clone, 0) is None)
+hold_path.write_text("{broken")
+herr = io.StringIO()
+h.test_result("current_hold: an unreadable state never holds, with one line on err",
+              mainsweep.current_hold(hold_repo.clone, 5, herr) is None
+              and len(herr.getvalue().strip().splitlines()) == 1 and "not held" in herr.getvalue(), herr.getvalue())
+h.test_result("current_hold: no origin never holds", mainsweep.current_hold(bare, 5) is None)
 
 # A git fault (base branch missing on origin): exit 2.
 miss = Repo("miss")
