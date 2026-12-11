@@ -96,9 +96,18 @@ on another machine. `~/.claude/principles.md` is then a link into the profile.
      user whether to create a private GitHub repo for it, and only on a yes add `--profile-remote`
      (with `--profile` or `--create-profile`, or alone for the profile already recorded). It runs
      `gh repo create <directory name> --private` under the account `gh` is signed in as, confirms the
-     repo reads back as private, and pushes. Never pass the flag unasked. Run from a terminal,
-     `install.sh` asks this itself (default no) after it creates a profile. If `gh` is missing or
-     signed out, or the create fails, it is a warning and the profile stays local-only.
+     repo reads back as private, and pushes. Never pass the flag unasked. It prints
+     `would create <account>/<name> (private)` first, then asks on a terminal (default no), even when
+     the flag is given; without a terminal it creates after printing only. Run from a terminal,
+     `install.sh` asks this itself (default no) after it creates a profile. Alone, for a recorded
+     profile, the flag runs the full setup (visibility check), which is stricter than the plain run's
+     relink: a public remote or a link blocked by a real file fails the install. If the profile already
+     has a remote, it says so and creates nothing. If `gh` is missing or signed out, or the user declines
+     or the create fails, it is a warning and the profile stays local-only. If the create failed but a
+     repo of that name now exists on GitHub, the warning says so and gives the manual `git remote add`
+     recipe; nothing is adopted automatically. If the new repo reads back as public, setup stops with an
+     error before linking or recording anything, and nothing is pushed. If its visibility cannot be
+     confirmed, it is a warning and `flow3 profile push` refuses until it can be.
 3. **Skip:** `./install.sh --skip-profile` records nothing and leaves `~/.claude/principles.md` as a
    plain local file. With no terminal and no profile flag, the step does nothing.
 4. **Adopt existing files:** if `~/.claude/principles.md` or `<config_home>/*.principles.md` already

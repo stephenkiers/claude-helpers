@@ -17,8 +17,14 @@ CALLER_PWD="$PWD"
 #   --create-profile PATH    Create a new profile repo at PATH, then record it.
 #   --profile-remote         If the profile repo has no remote, create a private GitHub repo for it
 #                            (named after its directory, under the account gh is signed in as) and
-#                            push, without asking. Works with --profile, --create-profile, or alone
-#                            for the recorded profile. Needs gh; a failure is a warning.
+#                            push. It prints the account and name first, then asks on a terminal
+#                            (default no); without a terminal it creates after printing only. Works
+#                            with --profile, --create-profile, or alone for the recorded profile.
+#                            Alone, for a recorded profile, it runs the full profile setup (network
+#                            visibility check; a public remote or a link blocked by a real file fails
+#                            the install), stricter than the plain run's offline relink. If the
+#                            profile already has a remote, it says so and creates nothing. Needs gh;
+#                            a failure is a warning. Cannot be combined with --skip-profile.
 #   --skip-profile           Do not set up a profile repo (no prompt, nothing recorded).
 #   With no profile flag, a recorded profile is only relinked (offline; blocked links are warnings),
 #   and an interactive run with no profile_repo: set explains the profile repo and asks for one
@@ -54,6 +60,11 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+if [ "$PROFILE_REMOTE" -eq 1 ] && [ "$SKIP_PROFILE" -eq 1 ]; then
+    echo "Error: --profile-remote cannot be used with --skip-profile" >&2
+    exit 1
+fi
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLAUDE_DIR="$HOME/.claude"
@@ -340,8 +351,9 @@ abs_profile_path() {
 run_profile_setup() {
     # The failure's own message says what to do (a missing directory, a public remote, or a
     # real file that needs --adopt), so no generic hint is printed here.
-    # --profile-remote: create the private GitHub repo without asking. Without it, setup itself
-    # offers one (default no) only for a profile it has just created, and only on a terminal.
+    # --profile-remote: create the private GitHub repo. Full setup is stricter than relink, and setup
+    # asks first on a terminal (default no). Without the flag, setup offers one only for a profile
+    # it has just created, and only on a terminal.
     if [ "$PROFILE_REMOTE" -eq 1 ]; then
         set -- "$@" --create-remote
     fi
@@ -356,8 +368,8 @@ if [ "$SKIP_PROFILE" -eq 0 ]; then
     elif [ -n "$CREATE_PROFILE_PATH" ]; then
         run_profile_setup --path "$(abs_profile_path "$CREATE_PROFILE_PATH")" --create
     elif [ "$PROFILE_REMOTE" -eq 1 ]; then
-        # Asked for by flag: full setup of the recorded profile (not the offline relink), so the
-        # private GitHub repo can be created. With no profile recorded, setup says what it needs.
+        # Asked for by flag: full setup of the recorded profile, stricter than the offline relink
+        # (visibility check), so the private GitHub repo can be created. Setup asks first on a terminal.
         run_profile_setup
     elif grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
         # A profile is already recorded: re-apply its links (new projects/<key>.md files pulled from
