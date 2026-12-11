@@ -293,6 +293,7 @@ Headings marked `###` are amendment-tagged subsection headings. The subsection `
 | 45 | Amendment (2026-11-23): zero-unit runs close the implement/fix hatch parity difference (#526) | The implement step no longer stops on a test-only plan; a zero-unit run (`SPLIT_BASIS: zero-units`, `UNITS: 0`) goes straight to Round 2, the fidelity audit does not treat it as a reduced run, and the implement/fix parity table has no remaining intentional difference | Layer 3 | port, pinned by tests/test_zero_unit_wiring.py (ledger render with zero-units, verifier plan cross-check, status and exemption tokens, audit carve-out); the driver does not build the verifier arguments, so its wiring has no test |
 | 46 | Amendment (2026-11-24): `/expert-flow --stale` read-only flow classifier | `--stale` classifies flow directories as ACTIVE, STALLED, DEAD or UNKNOWN through `cleanup classify-flows`; read-only, no teardown | Layer 3 | port, pinned by test |
 | 47 | Amendment (2026-11-24): every child wait is a background launch plus `wait-files.py` (#553) | No site launches with `run_in_background: false` (the interactive Agent tool has no such parameter); every child is launched in the background, writes a receipt file last, and is collected with `wait-files.py`, keeping per-id retry and stand-ins and adding a deadline at every site | Layer 3 | port, pinned by test (the rule lives in the step commands and `join-barrier-pattern.md`, which v2 steps run unchanged; `tests/test_step_agent_waits.py`, `tests/test_orchestrator_wait_wording.py`) |
+| 48 | Amendment (2026-12-04): hand-finished coverage gets a computed table (#644) | A taken-over implement/fix step gets a computed table from `flow-verify-receipt.py --coverage --hand-finished` on every resume, with no guard; an accepted implement/fix step gets one only when its coverage file is missing or a STUB. It is not a fidelity audit; `<step>:coverage-unavailable` only when no table can be produced, and stays always-asked. On implement/fix, Take over first overwrites the coverage file (and, for fix, the evidence file) with a STUB, before logging `taken-over`, so the hand-finished run recomputes against the human's tip. Take over therefore supersedes any real table from a completed audit or fix coverage step. An accepted step keeps an existing real table. | Layer 3 | port, pinned by test |
 
 Reference for the one `###` section-level amendment tag outside the amendment list:
 
@@ -300,6 +301,6 @@ Reference for the one `###` section-level amendment tag outside the amendment li
 |---|---|---|---|
 | ### 2.2 Receipts are verified against artifacts, not trusted (amendment 2026-10-14, #276) | Receipts are verified against artifacts | Layer 1 | port, pinned by test |
 
-Totals: 43 `##` amendment headings (rows 1 to 26 and 28 to 44), one `###` amendment heading (row 27), and
+Totals: 47 `##` amendment headings (rows 1 to 26 and 28 to 48), one `###` amendment heading (row 27), and
 the section-level `###` amendment tag under ADR section 2.2 (listed above). The ADR's `### Amending §1`
 subsection is not an amendment heading and is covered by row 14.
