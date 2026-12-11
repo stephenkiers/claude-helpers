@@ -178,8 +178,9 @@ def result_info(res: StageResult) -> Dict[str, Any]:
     return res.info
 
 
-# More changed lines than review.SMALL_DIFF_LINES, for the tests about a diff that is not small.
-BIG = "".join("filler_%d = %d\n" % (i, i) for i in range(review.SMALL_DIFF_LINES + 5))
+# More changed lines than a small first round (config.LIGHT_DIFF_LINES, which is above
+# review.SMALL_DIFF_LINES), for the tests about a diff that is not small and a flow off the light path.
+BIG = "".join("filler_%d = %d\n" % (i, i) for i in range(config.LIGHT_DIFF_LINES + 5))
 
 # ---- lens_groups ------------------------------------------------------------------------------
 
@@ -318,7 +319,7 @@ h.test_result("triage: a non-goal deferral stays deferred and is not asked again
 h.test_result("round is recorded: from base, to head, gut check, buckets on findings",
               rnd["round"] == 0 and rnd["from"] == box.base and rnd["to"] == sh(["git", "rev-parse", "HEAD"], box.clone), "")
 h.test_result("done with fix_needed true when there is a doing_it item",
-              res.kind == "done" and result_info(res) == {"fix_needed": True}
+              res.kind == "done" and result_info(res) == {"fix_needed": True, "last_round": True}
               and "current" not in data(box) and rnd["gut_check"] == "one shared premise: none"
               and fnd["r0-1"]["bucket"] == "doing_it" and fnd["r0-3"]["bucket"] == "deferred", str(res))
 rec = (box.flow.path / "steps").glob("*review*.md")
@@ -333,7 +334,7 @@ box.commit("src/a.py", "x = 1\n")
 script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding("only a note")]),
        verdicts({"r0-1": "confirmed"}), triage(deferred=["r0-1"])])
 res = review.run(box.ctx)
-h.test_result("fix_needed is false with nothing in doing_it", res.kind == "done" and res.info == {"fix_needed": False}, str(res))
+h.test_result("fix_needed is false with nothing in doing_it", res.kind == "done" and res.info == {"fix_needed": False, "last_round": True}, str(res))
 
 box = Box()
 box.commit("src/a.py", "x = 1\n")
@@ -341,14 +342,14 @@ box.flow.set_data("sendback", {"notes": "please redo the error text", "handled":
 script([])
 res = review.run(box.ctx)
 h.test_result("fix_needed is true with an unhandled sendback and no findings",
-              res.info == {"fix_needed": True} and counts().get("triage", 0) == 0 and counts().get("verifier", 0) == 0, str(res))
+              res.info == {"fix_needed": True, "last_round": True} and counts().get("triage", 0) == 0 and counts().get("verifier", 0) == 0, str(res))
 box.flow.set_data("sendback", {"notes": "please redo the error text", "handled": True})
 box2 = Box()
 box2.commit("src/a.py", "x = 1\n")
 box2.flow.set_data("sendback", {"notes": "done already", "handled": True})
 script([])
 res = review.run(box2.ctx)
-h.test_result("a handled sendback does not force a fix", res.info == {"fix_needed": False}, str(res))
+h.test_result("a handled sendback does not force a fix", res.info == {"fix_needed": False, "last_round": True}, str(res))
 
 # ---- empty diff -------------------------------------------------------------------------------
 
@@ -394,7 +395,7 @@ res = review.run(box.ctx)
 last = data(box)["rounds"][2]
 op = review.open_findings(box.flow)
 h.test_result("last allowed round: fix_needed true, no human_fix, doing_it open until fixed",
-              res.info == {"fix_needed": True} and last["last_round"] is True
+              res.info == {"fix_needed": True, "last_round": True} and last["last_round"] is True
               and [i["finding_id"] for i in last["triage"]["doing_it"]] == ["r2-1"]
               and [f["id"] for f in op] == ["r2-1"] and op[0]["reason"] == "not fixed", str(res) + str(op))
 box = Box()
@@ -409,7 +410,7 @@ res = review.run(box.ctx)
 questions.apply_reply(box.ctx, "r2-1: fix")
 res = review.run(box.ctx)
 h.test_result("last allowed round: a human `fix` answer is fixed like any doing-it item, with no human_fix",
-              res.kind == "done" and res.info == {"fix_needed": True}, str(res))
+              res.kind == "done" and res.info == {"fix_needed": True, "last_round": True}, str(res))
 
 h.test_result("human_fix_ids reads only human `fix` answers",
               review.human_fix_ids({"answers": {"a": {"option_id": "fix", "source": "human"},
@@ -441,7 +442,7 @@ res = review.run(box.ctx)
 after = counts()
 rnd = data(box)["rounds"][0]
 h.test_result("re-entry after answers: fix moves to doing_it, leave to deferred",
-              res.kind == "done" and res.info == {"fix_needed": True}
+              res.kind == "done" and res.info == {"fix_needed": True, "last_round": True}
               and [i["finding_id"] for i in rnd["triage"]["doing_it"]] == ["r0-1"]
               and [i["finding_id"] for i in rnd["triage"]["deferred"]] == ["r0-2"] and rnd["triage"]["needs_you"] == []
               and rnd["answers"]["r0-1"]["option_id"] == "fix" and rnd["answers"]["r0-2"]["source"] == "human"
@@ -460,7 +461,7 @@ box.flow.set_data("review", {"rounds": [], "phase": "promoted", "current": {
 script([verdicts({"r0-1": "confirmed"}), triage(doing=["r0-1"])])
 res = review.run(box.ctx)
 h.test_result("re-entry mid-round does not redo the sweep or promote",
-              counts() == {"review_carl": 1, "verifier": 1, "triage": 1} and res.info == {"fix_needed": True}
+              counts() == {"review_carl": 1, "verifier": 1, "triage": 1} and res.info == {"fix_needed": True, "last_round": True}
               and data(box)["rounds"][0]["findings"][0]["title"] == "saved finding", str(counts()))
 
 # ---- measurements -----------------------------------------------------------------------------
@@ -481,7 +482,7 @@ h.test_result("measurement: a read-only command is run in the worktree and recor
               and ms["r0-1"]["command"] == "git log --oneline", str(ms["r0-1"]))
 h.test_result("measurement: a non-allowlisted or not-read-only command is not run",
               ms["r0-2"]["ran"] is False and ms["r0-3"]["ran"] is False and ms["r0-2"]["exit_code"] is None, str(ms))
-h.test_result("measurement: no questions, fix_needed false", res.info == {"fix_needed": False}, str(res))
+h.test_result("measurement: no questions, fix_needed false", res.info == {"fix_needed": False, "last_round": True}, str(res))
 op = review.open_findings(box.flow)
 h.test_result("open_findings lists unrun measurements, not ones that ran",
               sorted(f["id"] for f in op) == ["r0-2", "r0-3"] and all(f["reason"] == "measurement not run" for f in op)
@@ -548,6 +549,55 @@ h.test_result("a diff that is not small: every lens with candidates gets a revie
               called == sorted(others + always) and data(box)["rounds"][0]["size"]["small"] is False
               and not [f for f in data(box)["rounds"][0]["findings"] if f.get("source") == "scout"], str(called))
 
+# ---- the light path (#945): a first round of config.LIGHT_DIFF_LINES or fewer is the only round --------
+
+def _lines(count: int) -> str:
+    return "".join("light_%d = %d\n" % (i, i) for i in range(count))
+
+
+box = Box()
+box.commit("src/a.py", _lines(config.LIGHT_DIFF_LINES))
+script(scouts({others[0]: [{"note": "a"}], others[1]: [{"note": "b"}, {"note": "b2"}],
+               others[3]: [{"note": "d"}, {"note": "d2"}, {"note": "d3"}], others[4]: [{"note": "e"}]})
+       + [triage(deferred=["r0-1"])])
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+called = reviewer_labels()
+text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
+h.test_result("light: a %d-line first round records light and is the last round" % config.LIGHT_DIFF_LINES,
+              rnd["size"]["lines"] == config.LIGHT_DIFF_LINES and rnd["size"]["light"] is True
+              and rnd["size"]["small"] is True and rnd["last_round"] is True and res.info.get("last_round") is True,
+              str(rnd["size"]) + str(res))
+h.test_result("light: the small panel (always-on plus the 3 lenses with most candidates) reads it",
+              called == sorted([others[0], others[1], others[3]] + always), str(called))
+h.test_result("light: the review record says the ticket took the light path",
+              "Light path" in text and "%d changed lines" % config.LIGHT_DIFF_LINES in text, text[:400])
+h.test_result("light: the triage prompt says this is the last round",
+              "This is the last review round" in invocations("triage")[0]["prompt"], "")
+
+box = Box()
+box.commit("src/a.py", _lines(config.LIGHT_DIFF_LINES + 1))
+script(scouts({n: [{"file": "src/a.py", "note": "n"}] for n in others})
+       + [reviewer(others[0], [finding("full-path finding", "low")]), verdicts({"r0-1": "confirmed"}),
+          triage(deferred=["r0-1"])])
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
+h.test_result("full: a %d-line first round records not light and is not the last round" % (config.LIGHT_DIFF_LINES + 1),
+              rnd["size"]["light"] is False and rnd["size"]["small"] is False and rnd["last_round"] is False
+              and res.info.get("last_round") is False and "Light path" not in text
+              and "This is the last review round" not in invocations("triage")[0]["prompt"], str(rnd["size"]) + str(res))
+
+box = Box()
+c0 = box.commit("src/a.py", "ROUND0 = 1\n")
+box.flow.set_data("review", {"rounds": [dict(stub, round=0, size={"lines": 1, "small": True, "light": True},
+                                             **{"from": box.base, "to": c0})]})
+box.commit("src/a.py", "ROUND0 = 1\n# a send-back fix\n")
+script(nick_scouts())
+res = review.run(box.ctx)
+h.test_result("light: a later round reads round 0's recorded decision and records none of its own",
+              data(box)["rounds"][1]["size"].get("light") is None and res.info.get("last_round") is True, str(res))
+
 box = Box()
 c0 = box.commit("src/a.py", "ROUND0 = 1\n")
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
@@ -588,7 +638,7 @@ res = review.run(box.ctx)
 rnd = data(box)["rounds"][0]
 doing = {i["finding_id"]: i for i in rnd["triage"]["doing_it"]}
 h.test_result("a human `fix` on it sends it to fix with the spec test file named",
-              res.info == {"fix_needed": True} and sorted(doing) == ["r0-1", "r0-2"]
+              res.info == {"fix_needed": True, "last_round": True} and sorted(doing) == ["r0-1", "r0-2"]
               and doing["r0-1"]["files"] == ["tests/test_spec_a.py"] and review.human_fix_ids(rnd) == ["r0-1"], str(doing))
 
 # ---- Carl after the others: his findings and his disputes -----------------------------------------
@@ -646,7 +696,7 @@ res = review.run(box.ctx)
 rnd = data(box)["rounds"][0]
 jr = (box.flow.path / "journal.md").read_text()
 h.test_result("`file_it`: the driver files the issue itself and the record carries its number",
-              res.kind == "done" and res.info == {"fix_needed": False} and len(filed_calls) == 1
+              res.kind == "done" and res.info == {"fix_needed": False, "last_round": True} and len(filed_calls) == 1
               and filed_calls[0][0] == "ISSUE-TITLE" and "ISSUE-BODY" in filed_calls[0][1]
               and rnd["triage"]["deferred"][0]["reason"] == "you chose to file it: filed as #77"
               and "Filed follow-up #77" in jr, str(rnd["triage"]) + str(filed_calls))
@@ -654,7 +704,7 @@ h.test_result("`file_it`: the driver files the issue itself and the record carri
 box = deferral_round([])  # the Triage Chief left the finding out altogether
 res = review.run(box.ctx)
 h.test_result("a high finding the Triage Chief left out is fixed, not deferred",
-              res.kind == "done" and res.info == {"fix_needed": True}, str(res))
+              res.kind == "done" and res.info == {"fix_needed": True, "last_round": True}, str(res))
 
 box = deferral_round([{"finding_id": "r0-1", "reason": "not worth it", "kind": "not_worth_it"}])
 res = review.run(box.ctx)
@@ -679,7 +729,7 @@ questions.apply_reply(box.ctx, "r0-1: fix")
 res = review.run(box.ctx)
 t = data(box)["rounds"][0]["triage"]
 h.test_result("`fix` on a deferral card sends the finding to the fixers",
-              res.info == {"fix_needed": True} and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
+              res.info == {"fix_needed": True, "last_round": True} and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
               and t["deferred"] == [], str(t))
 
 box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
@@ -688,7 +738,7 @@ questions.apply_reply(box.ctx, "r0-1: leave")
 res = review.run(box.ctx)
 t = data(box)["rounds"][0]["triage"]
 h.test_result("`leave` keeps it deferred with the human's answer as the reason",
-              res.info == {"fix_needed": False} and t["deferred"][0]["reason"].startswith("you answered"), str(t))
+              res.info == {"fix_needed": False, "last_round": True} and t["deferred"][0]["reason"].startswith("you answered"), str(t))
 
 many = review.MAX_DEFER_CARDS + 2
 box = deferral_round([{"finding_id": "r0-%d" % (i + 1), "reason": "later", "kind": "not_worth_it"} for i in range(many)],

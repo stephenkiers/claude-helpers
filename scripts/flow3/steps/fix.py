@@ -21,6 +21,9 @@ finding. Findings it does not call addressed get one more round (units rebuilt f
 more verify). A finding still unaddressed is left out of `fixed`, which is what review.open_findings reads
 to list it at the merge gate.
 
+Done carries {"after_last_review": bool}: true when the review round it fixed was the last one (its
+`last_round`) and no send-back drove this fix, so the driver ships instead of reviewing again (#945).
+
 The stage writes data.fix = {"rounds": [{review_round, fixed, open, head}]}, one entry per run. Its
 working state lives in data.fix_progress, which is empty between runs, so a resumed run does not redo a
 finished unit or a finished verify.
@@ -441,7 +444,10 @@ def publish(ctx: Ctx, p: Doc) -> StageResult:
         entry["review_round"], len(entry["fixed"]), len(entry["open"]),
         "; send-back notes handled" if p["sendback"] else ""))
     flow.set_data(PROGRESS, {})
-    return StageResult("done", {})
+    # The review round this fixed was the last one (light path or round cap) and no send-back drove it.
+    reviews = flow.data("review").get("rounds") or []
+    after_last = bool(reviews and reviews[-1].get("last_round")) and not p.get("sendback")
+    return StageResult("done", {"after_last_review": after_last})
 
 
 def _fresh(ctx: Ctx) -> Doc:

@@ -543,8 +543,8 @@ relies on the judge's own `edit_weakens` self-report.
 2. **Promote.** Lenses with candidates get a full blind reviewer call with the persona file and the
    diff. Code Rot Cody, the Consistency Checker, Security Sage and North Star Nick always get one,
    whatever the scouts found; Nick also gets the snapshot of open issues and pull requests. Reviewers
-   do not see each other's output or the scouts' candidates from other lenses. On a diff of 60 changed
-   lines or fewer, seats are limited to the always-on lenses plus the three lenses with the most scout
+   do not see each other's output or the scouts' candidates from other lenses. On a first-round diff of
+   300 changed lines or fewer (`LIGHT_DIFF_LINES`, #945), or a follow-up diff of 60 or fewer, seats are limited to the always-on lenses plus the three lenses with the most scout
    candidates; the candidates of the unseated lenses become findings, so the verifier still sees them
    (decision 53).
    **North Star scouts.** Nick's three scouts are reused unless the merge-base has moved or the stored plan has
@@ -611,7 +611,8 @@ release never covers a path in `protected_paths`, which stays protected (decisio
 
 Then the review runs again on the fix diff only (sweep, promote, verify, triage; on a fix diff of 60
 changed lines or fewer there is no sweep, decision 53), because fixes introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at
-two review rounds after the first. The last review round is followed by a fix round that is not reviewed
+two review rounds after the first, or at the first round alone when that round read 300 changed lines or fewer
+(the light path, #945; the decision is recorded on round 0 and never recomputed). The last review round is followed by a fix round that is not reviewed
 again (the check gate still runs); anything still open is listed at the merge gate.
 
 ### 7.7 Ship

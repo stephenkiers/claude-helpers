@@ -21,8 +21,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (config, gitops, heal, north_star, plan_interfaces, principles, prompts, questions, record,
-                           schemas, voice)
+from scripts.flow3 import (config, gitops, heal, light_path, north_star, plan_interfaces, principles, prompts,
+                           questions, record, schemas, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge
@@ -477,12 +477,12 @@ def _normalize(triage: Doc, findings: List[Doc]) -> Doc:
     return out
 
 
-def _triage(ctx: Ctx, n: int, findings: List[Doc]) -> Doc:
+def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool) -> Doc:
     live = [f for f in findings if f.get("status") != "refuted"]
     plan = dict(ctx.flow.data("plan").get("plan") or {})
     goal, plist = principles.load_for(ctx)
     last_text = ("This is the last review round: its doing_it fixes are made but not reviewed again, so keep "
-                 "doing_it to what is worth fixing unreviewed.") if n >= config.MAX_REVIEW_ROUNDS - 1 else ""
+                 "doing_it to what is worth fixing unreviewed.") if last else ""
     views = []
     for f in live:
         v = _finding_view(f)
@@ -1425,12 +1425,13 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
     if not size.get("small"):
         how = "%d lenses swept by scouts." % lens_count
     elif rnd["round"] == 0:
-        how = ("%d lenses swept by scouts. The diff is small (%d changed lines), so beyond the always-on "
-               "reviewers only the %d lenses with the most candidates got a full reviewer; the other lenses' "
-               "scout notes went to the verifier as findings." % (lens_count, size.get("lines", 0), SMALL_PANEL))
+        how = ("%d lenses swept by scouts. The diff is small (%d changed lines, %d or fewer), so beyond the always-on "
+               "reviewers only the %d lenses with the most candidates got a full reviewer; the other lenses' scout notes "
+               "went to the verifier as findings." % (lens_count, size.get("lines", 0), config.LIGHT_DIFF_LINES, SMALL_PANEL))
+        how += (" " + light_path.summary_line(size.get("lines", 0))) if size.get("light") else ""
     else:
-        how = ("no scout sweep. This follow-up diff is small (%d changed lines), so only the always-on "
-               "reviewers read it." % size.get("lines", 0))
+        how = ("no scout sweep. This follow-up diff is small (%d changed lines, %d or fewer), so only the always-on "
+               "reviewers read it." % (size.get("lines", 0), SMALL_DIFF_LINES))
     out: List[Tuple[str, str]] = [
         ("Round %d: what was reviewed" % rnd["round"], "Diff %s..%s; %s%s" % (
             rnd["from"][:10], rnd["to"][:10], how,
@@ -1530,7 +1531,7 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                              "; last round, so the fixes are not reviewed again" if last and doing else "")
                    + ((" You were asked %d cards for %d findings." % (rnd["cards_after_merge"], rnd["cards_before_merge"]))
                       if rnd["cards_before_merge"] > 0 else ""))
-    return StageResult("done", {"fix_needed": bool(doing or _unhandled_sendback(flow))})
+    return StageResult("done", {"fix_needed": bool(doing or _unhandled_sendback(flow)), "last_round": last})
 
 
 def _empty_round(ctx: Ctx, cur: Doc) -> StageResult:
@@ -1615,7 +1616,7 @@ def round_change(ctx: Ctx, cur: Doc) -> Tuple[str, List[str]]:
 
 def run(ctx: Ctx) -> StageResult:
     """
-    Run one review round, or resume it. Returns done with info {"fix_needed": bool}, or needs_human when
+    Run one review round, or resume it. Returns done with info {"fix_needed", "last_round"}, or needs_human when
     needs_you questions wait for the human (re-enter after they are answered).
     """
     flow = ctx.flow
@@ -1628,18 +1629,18 @@ def run(ctx: Ctx) -> StageResult:
         cur = {"round": n, "from": frm, "to": gitops.head_sha(ctx.worktree)}
         _save(flow, cur, "start")
     n = int(cur["round"])
-    last = n >= config.MAX_REVIEW_ROUNDS - 1
     diff, files = round_change(ctx, cur)
     if not diff.strip():
         return _empty_round(ctx, cur)
     lenses = [e for e in common.reviewers("review") if str(e.get("name")) != CARL]
 
-    # A small diff gets a smaller panel. A small follow-up diff (a fix round) skips the scouts too:
-    # the fix verifier has already ruled on each finding, so only the always-on reviewers read it.
+    # A small diff gets a smaller panel; a small follow-up diff skips the scouts too (the fix verifier has
+    # ruled on each finding). Round 0 records the light-path decision once (light_path, #945).
     if "size" not in cur:
         lines = changed_lines(diff)
-        cur["size"] = {"lines": lines, "small": lines <= SMALL_DIFF_LINES, "not_inline": _cut_diff(diff)[1]}
-    small = bool(cur["size"].get("small"))
+        cur["size"] = {"lines": lines, "small": light_path.small_panel(lines, n, SMALL_DIFF_LINES),
+                       "not_inline": _cut_diff(diff)[1], **({"light": light_path.is_light(lines)} if n == 0 else {})}
+    small, last = bool(cur["size"].get("small")), light_path.is_last_round(n, light_path.light_of(rounds, cur))
     if "sweep" not in cur:
         cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)
         _save(flow, cur, "swept")
@@ -1648,9 +1649,7 @@ def run(ctx: Ctx) -> StageResult:
                                                     {NICK: lambda: _north_star_extra(ctx, cur)})
         _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
-    if "carl" not in cur and cur.get("phase") != "verified" and cur.get("phase") != "triaged" \
-            and cur.get("phase") != "waiting_answers" and cur.get("phase") != "answered" \
-            and cur.get("phase") != "measured":
+    if "carl" not in cur and cur.get("phase") not in ("verified", "triaged", "waiting_answers", "answered", "measured"):
         cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
         cur["promoted"] = list(cur.get("promoted") or []) + [CARL + CARL_AFTER_SUFFIX]
         _save(flow, cur, "carl")
@@ -1660,7 +1659,7 @@ def run(ctx: Ctx) -> StageResult:
         cur["verified"] = True
         _save(flow, cur, "verified")
     if "triage" not in cur:
-        cur["triage"] = _triage(ctx, n, findings) if [f for f in findings if f.get("status") != "refuted"] else {
+        cur["triage"] = _triage(ctx, n, findings, last) if [f for f in findings if f.get("status") != "refuted"] else {
             "doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""}
         cur["answers"] = {}
         _spec_test_items(ctx, cur["triage"], {str(f["id"]): f for f in findings})

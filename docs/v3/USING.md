@@ -217,12 +217,16 @@ sizes both to the change:
   own spec tests run alone after implement and again after every round of review fixes, by exit code, and the
   whole suite runs once, in the full check before the merge gate. A fast check that also runs tests pays for
   the same tests several times. A red in the spec tests after a fix gets one fixer round, then stops the flow.
-- A diff of 60 changed lines or fewer gets a smaller review: the lenses that always run, plus the three
-  lenses the scouts found most for. What the scouts found for the lenses left out still becomes findings, and
-  the verifier still checks every finding, so nothing a scout saw is dropped. The review record says what was
-  skipped and why.
-- Review runs at most three rounds. The last review round is followed by a fix round that is not reviewed
-  again (its check still runs), so every doing-it finding gets a fixer before the merge gate.
+- A ticket whose first review reads 300 changed lines or fewer gets the light path (#945): a smaller
+  review (the lenses that always run, plus the three lenses the scouts found most for, then Contrarian Carl
+  after them), one review round, one fix round that is not reviewed again (its check still runs), then ship.
+  What the scouts found for the lenses left out still becomes findings, and the verifier still checks every
+  finding, so nothing a scout saw is dropped. The decision is made once, from the first round's diff, and
+  recorded on that round, so a resume never recomputes it. The review record says the ticket took the light
+  path and what was skipped. A send-back from the merge gate works as on any other ticket. The 300-line limit
+  is `LIGHT_DIFF_LINES` in `scripts/flow3/config.py`; it is not a repo setting.
+- Any other ticket gets at most three review rounds. The last review round is followed by a fix round that
+  is not reviewed again (its check still runs), so every doing-it finding gets a fixer before the merge gate.
 - A follow-up review round on a small diff (the fixes from the round before) runs Security Sage and North
   Star Nick, then Contrarian Carl, with no new scout sweep. Nick is briefed by three North Star scouts, one per
   lens (`adrs`, `docs`, `in-flight`). Before the plan, a scout that could not be used is shown as
