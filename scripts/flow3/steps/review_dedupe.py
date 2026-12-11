@@ -271,11 +271,11 @@ def _also_line(m: Mapping[str, Any]) -> str:
 
 def _merge(members: List[Doc], from_carl: bool) -> Doc:
     """
-    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion, lens, severity and detail as
-    the reviewer wrote them, so the verifier judges it on its own wording. Each absorbed copy is listed in merged_from,
-    once each. Each member's challenge is prefixed with its id, so Carl's doubt stays attached to the report it
-    disputed. finish_merged sets the group severity and the 'also reported as' lines from the live reports after
-    verification.
+    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion and lens as the reviewer wrote
+    them. Its severity is the group maximum, and its detail gets one 'also reported as' line per absorbed copy. Each
+    absorbed copy is listed in merged_from, once each. Each member's challenge is prefixed with its id, so Carl's doubt
+    stays attached to the report it disputed. finish_merged rebuilds severity, detail and the rest from the live reports
+    after verification.
     """
     s = pick_survivor(members)
     surv = dict(members[s])
@@ -297,6 +297,11 @@ def _merge(members: List[Doc], from_carl: bool) -> Doc:
     challenges = ['%s: %s' % (str(m.get('id') or ''), str(m.get('challenge'))) for m in members if m.get('challenge')]
     if challenges:
         surv['challenge'] = _CHALLENGE_SEP.join(challenges)
+    sevs = [str(m.get('severity') or '') for m in members if str(m.get('severity') or '') in _SEV]
+    if sevs:
+        surv['severity'] = min(sevs, key=lambda s: _SEV[s])
+    own_detail = str(surv.get('detail') or '')
+    surv['detail'] = '\n'.join(x for x in [own_detail] + [_also_line(d) for d in merged_from] if x)
     surv['merged'] = [str(m.get('id') or '') for m in others]
     surv['merged_by'] = 'carl' if from_carl else 'rule'
     surv['merged_lenses'] = merged_lenses
@@ -401,7 +406,10 @@ def finish_merged(f: Doc) -> None:
         f['severity'] = min(sevs, key=lambda s: _SEV[s])
     if rebuild or not rebased:
         own = str(f.get('detail') or '')
-        base = str(src.get('detail') or '') if rebuild else own
+        # Stage 1 already appended an 'also reported as' line per absorbed copy; drop those exact lines before rebuilding.
+        stage1 = {_also_line(entries[i]) for i in merged if i in entries}
+        own_base = '\n'.join(x for x in own.split('\n') if x not in stage1)
+        base = str(src.get('detail') or '') if rebuild else own_base
         also = [entries[i] for i in merged if i in live and i in entries and not (rebuild and i == pick)]
         f['detail'] = '\n'.join(x for x in [base] + [_also_line(m) for m in also] if x)
 
