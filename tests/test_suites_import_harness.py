@@ -98,10 +98,6 @@ def main():
             '"""Mentions _test_harness only in text."""\n'
             "# from _test_harness import Harness\n"
             "import sys\n")
-        (fixtures / "test_without_import.py").write_text(
-            '"""Mentions _test_harness only in text."""\n'
-            "# from _test_harness import Harness\n"
-            "import sys\n")
         (fixtures / "test_function_local_import.py").write_text(
             "def main():\n"
             "    import _test_harness\n")
