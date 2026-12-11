@@ -213,6 +213,70 @@ h.test_result("merge when not at the gate is refused", rc == 1 and "not at the m
 rc, out, err = call(["resume", REPO, "1"])
 h.test_result("resume of a human stop at the gate returns to the gate", rc == 0 and status_of(REPO, 1) == "merge_gate",
               out + err)
+# ---- the red-sweep hold on --merge (#792 part 3) ----------------------------------------------
+import dataclasses  # noqa: E402
+from scripts.flow3 import mainsweep  # noqa: E402
+
+
+def flow_files(f):
+    return {str(q): q.read_bytes() for q in sorted(f.path.rglob("*")) if q.is_file()}
+
+
+sweep_file = mainsweep.state_path(proj)
+assert sweep_file is not None
+mainsweep.write_state(sweep_file, {"last_green": "a" * 40, "red": {"tip": "c" * 40, "suspects": ["x 1"], "merges": 1}})
+fl = flow_of(REPO, 1)
+before = flow_files(fl)
+rc, out, err = call(["merge", "1", "--repo", REPO, "--merge"])
+h.test_result("--merge while the newest sweep is red is refused with the hold and how to lift it",
+              rc == 1 and "The default branch is red: the full check failed on cccccccccccc (1 merges since the last "
+              "green sweep). Merges are held." in err and "main-check --force" in err
+              and "--merge --while-red" in err, err)
+h.test_result("a held --merge records nothing: no merge_decision event, flow files and status unchanged",
+              flow_files(fl) == before and status_of(REPO, 1) == "merge_gate"
+              and not any(e["kind"] == "merge_decision" for e in fl.events()), err)
+rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "x", "--while-red"])
+h.test_result("--while-red without --merge is a usage error", rc == 1 and "--while-red goes with --merge" in err, err)
+h.test_result("--while-red without --merge records nothing", flow_files(fl) == before)
+
+launched = []
+detach.launch_detached = lambda args, log: launched.append((list(args), str(log))) or 4243
+try:
+    saved_sendback = fl.data("sendback")
+    rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "tighten the docs"])
+    h.test_result("--send-back is never held by a red sweep",
+                  rc == 0 and launched and "send_back" in launched[-1][0], out + err)
+    fl.set_data("sendback", saved_sendback)
+    launched.clear()
+    rc, out, err = call(["merge", "1", "--repo", REPO, "--merge", "--while-red"])
+    journal = (fl.path / "journal.md").read_text()
+    h.test_result("--merge --while-red proceeds and journals that the human merged while red",
+                  rc == 0 and launched and launched[-1][0][:4] == ["drive", REPO, "1", "merge_decision"]
+                  and "merge" in launched[-1][0]
+                  and "merged while the default branch was red" in journal and "cccccccccccc" in journal,
+                  out + err + journal[-300:])
+    launched.clear()
+    real_load = repoconfig.load
+    cli.repoconfig.load = lambda root: dataclasses.replace(real_load(root), check_sweep_every=0)  # type: ignore
+    try:
+        rc, out, err = call(["merge", "1", "--repo", REPO, "--merge"])
+    finally:
+        cli.repoconfig.load = real_load  # type: ignore
+    h.test_result("check.sweep_every 0 never holds, even with an old red in the file",
+                  rc == 0 and launched and "Merges are held" not in err, out + err)
+    launched.clear()
+    sweep_file.write_text("{not json")
+    rc, out, err = call(["merge", "1", "--repo", REPO, "--merge"])
+    h.test_result("an unreadable sweep state never holds: one stderr line, the merge goes ahead",
+                  rc == 0 and launched and len(err.strip().splitlines()) == 1 and "not held" in err, out + err)
+    launched.clear()
+    sweep_file.unlink()
+    rc, out, err = call(["merge", "1", "--repo", REPO, "--merge"])
+    h.test_result("no red sweep: --merge goes ahead as before", rc == 0 and launched and err == "", out + err)
+finally:
+    detach.launch_detached = real_launch
+h.test_result("the hold tests leave the flow at the gate", status_of(REPO, 1) == "merge_gate")
+
 rc, out, err = call(["merge", "1", "--repo", REPO, "--merge", "--wait"])
 h.test_result("--merge finishes the flow", rc == 0 and status_of(REPO, 1) == "done" and "done" in out, out + err)
 

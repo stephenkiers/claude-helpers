@@ -830,12 +830,18 @@ turns it off; set in `flow.yaml`). The human decisions:
   (or a timeout) records `red` with the tip, the suspects and the log, prints the report to stderr and exits 1.
 - **Lost anchor.** If `last_green` is no longer in the base's history (history was rewritten), the sweep is due at once,
   and the suspects are the merges since the newest commit both histories share.
-- **Reporting only.** A red sweep is shown loudly (`main-check --status`, a `DEFAULT BRANCH RED` block in the flow3
-  inbox) and changes nothing else. It does not stop merges, does not write `base-verified/<sha>`, and does not change
-  the queue's unverified-main detection or the meaning of `base-verified` in the 2026-12-03 amendment.
+- **Reporting, and a hold on flow3's merge decision.** A red sweep is shown loudly (`main-check --status`, a
+  `DEFAULT BRANCH RED` block in the flow3 inbox). It stops no running flow and no check. It does hold flow3's merge
+  decision (#792 part 3, a human decision: every merge made while red adds one more suspect): `flow3 merge <issue>
+  --merge` records nothing and exits 1 while the newest sweep is red, until a sweep is green or the human passes
+  `--while-red` for that one merge, which is journaled. The gate screen shows the hold. `--send-back` and `--stop` are
+  never held; `check.sweep_every: 0` never holds (an old red in the file is ignored), and an unreadable state file never
+  holds. Not held: merges made outside flow3 (`gh pr merge`, `/merge-and-cleanup`, `/queued-merge`, the merge queue).
+  A red sweep does not write `base-verified/<sha>`, and does not change the queue's unverified-main detection or the
+  meaning of `base-verified` in the 2026-12-03 amendment.
 
 **Scope and residuals.** The trigger is flow3's merge stage only: merges through `/queued-merge` or
 `/merge-and-cleanup` are counted by the next sweep, since the count comes from git, but they do not start one.
 `main-check --force` runs a sweep by hand. Tower does not yet show the red line; it would need to read
-`mainsweep.red_lines()` (or the inbox's `main_red`). A rule that stops merges while main is red is not part of this
-change.
+`mainsweep.red_lines()` (or the inbox's `main_red`). Tower's Merge button passes no `--while-red`, so while red it
+shows flow3's refusal as the command's error; the override is the flow3 command line only.
