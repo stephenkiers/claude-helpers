@@ -52,6 +52,23 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+test("a short-lane row carries a short label and a main-lane row does not", async () => {
+  rows = [
+    ticket({ label: "suite", lane: "main" }),
+    ticket({ label: "spec", lane: "short", key: "owner.alpha.short" }),
+  ];
+  show();
+  const running = await screen.findAllByTestId("lineup-running");
+  expect(running).toHaveLength(2);
+  expect(
+    within(running[0] as HTMLElement).queryByTestId("lineup-short"),
+  ).toBeNull();
+  expect(
+    within(running[1] as HTMLElement).getByTestId("lineup-short"),
+  ).toHaveTextContent("short");
+  expect(screen.getAllByTestId("lineup-short")).toHaveLength(1);
+});
+
 test("an empty queue says so", async () => {
   show();
   expect(await screen.findByText("No checks queued")).toBeInTheDocument();

@@ -412,6 +412,10 @@ to that repo's card. Hide is the only way to remove a repo for now.
   terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
   A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
   is refused with a plain reason; nothing is ever removed.
+  **Short lane.** Checks in a repo's short lane (its own queue, key `<owner>.<name>.short`) are listed with a
+  `short` label and can be moved within that lane like any other waiting check; the short lane's limit is set
+  in `flow.yaml` (`check.max_concurrent_short`) or the environment (`CLAUDE_CHECK_MAX_CONCURRENT_SHORT`),
+  not from Tower.
   **Concurrency limit.** The lineup header shows each repo's limit and where it came from. When the limit
   comes from the per-repo file or the default, you can set it to 0 to 8 (`POST /api/check-queue/limit`, a
   `check_limit` command that calls `check_queue.write_repo_limit`). It is read-only, with the reason, when

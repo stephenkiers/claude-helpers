@@ -182,6 +182,45 @@ test("Up posts the move and refreshes the queue", async () => {
   );
 });
 
+test("a short-lane waiter moves within its own lane and posts the short-lane key", async () => {
+  rows = [
+    row({ label: "suite", worktree: "/w/m", position: 1, lane: "main" }),
+    row({
+      label: "spec-a",
+      worktree: "/w/a",
+      position: 1,
+      lane: "short",
+      key: "owner.alpha.short",
+      ticket: "0000000005.json",
+      enqueued: 5,
+    }),
+    row({
+      label: "spec-b",
+      worktree: "/w/b",
+      position: 2,
+      lane: "short",
+      key: "owner.alpha.short",
+      ticket: "0000000006.json",
+      enqueued: 6,
+    }),
+  ];
+  show();
+  const waiting = await screen.findAllByTestId("lineup-waiting");
+  const main = within(waiting[0] as HTMLElement);
+  expect(main.getByRole("button", { name: "Down" })).toBeDisabled();
+  expect(main.queryByTestId("lineup-short")).toBeNull();
+  const specB = within(waiting[2] as HTMLElement);
+  expect(specB.getByTestId("lineup-short")).toHaveTextContent("short");
+  await userEvent.click(specB.getByRole("button", { name: "Up" }));
+  await waitFor(() => expect(posts("/api/check-queue/move")).toHaveLength(1));
+  expect(body(posts("/api/check-queue/move")[0] as unknown[])).toEqual({
+    key: "owner.alpha.short",
+    ticket: "0000000006.json",
+    enqueued: 6,
+    to: "up",
+  });
+});
+
 test("crossing a gate check asks first; Cancel sends nothing, Move anyway sends", async () => {
   rows = [
     row({ label: "merge-gate", priority: "gate", band: 1, position: 1 }),

@@ -506,6 +506,8 @@ export interface LineupTicket {
     issue: number | null;
   } | null;
   key?: string;
+  /** The queue's lane: "short" for the short lane (quick checks), else "main". */
+  lane?: "main" | "short";
   /** Ticket file name, e.g. "0000000012.json". */
   ticket?: string;
   enqueued?: number | null;
