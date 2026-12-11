@@ -6,8 +6,8 @@ split into linked tickets, and the human chooses split or continue. A proposed s
 accepted only when every plan unit lands in exactly one ticket, no ticket is itself over the limit, tickets only
 come after earlier tickets, and a unit's dependency sits in its own ticket or one its ticket comes after.
 
-Everything here is pure: no I/O, no model call, no provider. The plan stage does not call it yet (#944 part 1);
-part 2 asks the plan synthesis for the split, shows the card, files the tickets and stops the original flow.
+Everything here is pure: no I/O, no model call, no provider. steps/plan_split_step.py does the
+rest: it asks the plan synthesis for the split, shows the card, files the tickets and stops the original flow.
 """
 
 from typing import Any, Dict, List, Mapping, Optional, Set

@@ -169,7 +169,7 @@ class RepoConfig:
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
     # A plan with more units than this is offered a split into linked tickets (scripts/flow3/plan_split.py).
-    # 0 turns it off. Parsed and validated only: the plan stage does not act on it yet (#944).
+    # 0 turns it off. The plan stage acts on it in steps/plan_split_step.py.
     plan_split_over_units: int = 5
     # Where this config was read from. parse() always leaves these at their defaults; only load() sets them.
     source: ConfigSource = "external"
@@ -1043,8 +1043,6 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                                                        else "low (default)"))
         if cfg.questions_epic_answers != "suggest":
             lines.append("note questions.epic_answers is %s" % cfg.questions_epic_answers)
-        lines.append("note plan.split_over_units is %s; the plan stage does not act on it yet (#944)"
-                     % (cfg.plan_split_over_units or "0 (off)"))
     if ok and cfg.questions_consensus == "apply":
         lines.append("note questions.consensus is apply: plan questions may be answered by a unanimous panel "
                      "that includes Carl, listed at the merge gate with an overrule command. Config at %s" % config_file(repo_root))
