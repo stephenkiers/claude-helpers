@@ -8,12 +8,13 @@ lines, critical or security members only as exact duplicates), and on any failur
 only the text rule merges. The verifier rules on each absorbed report, and a merged finding is refuted only when
 every one of those reports is refuted.
 
-Merging runs in two stages. `collapse` (before verification) keeps the survivor's id and wording, takes the group's
-highest severity, appends an 'also reported as' line per absorbed copy to its detail, and lists each absorbed copy once
-in `merged_from`, so the verifier judges every report on its own wording. `finish_merged`
-(after verification) rebuilds the title, line, suggestion, severity, lens and detail from the reports that stood.
+Merging runs in two stages. `collapse` (before verification) keeps the survivor's id, wording, severity and detail as
+the reviewer wrote them, and lists each absorbed copy once in `merged_from`, so the verifier judges every report on its
+own wording. `finish_merged` (after verification) sets the title, line, suggestion, severity, lens, challenge and
+detail from the reports that stood, and appends an 'also reported as' line for each live absorbed copy.
 """
 
+import re
 from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from scripts.flow3 import followup_match
@@ -26,10 +27,18 @@ MIN_FIX_WORDS = 6
 _SEV = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}
 _OWNED = ('merged', 'merged_from', 'merged_lenses', 'merged_by')
 SUFFIX = 'also reported as '
+# Separator between per-id challenges on a merged finding. _merge joins with it; finish_merged parses it back, and
+# only splits where the next piece starts with a member id, so challenge text may contain it.
+_CHALLENGE_SEP = ' | '
 
 
 def protected(f: Mapping[str, Any]) -> bool:
     return not review_merge.mergeable(dict(f))
+
+
+def _ids_ok(ids: Sequence[str]) -> bool:
+    """True when every id is non-empty and none repeats. Merging keys on id, so collapse and carl_refusal both need it."""
+    return all(ids) and len(set(ids)) == len(ids)
 
 
 def _words(text: Any) -> FrozenSet[str]:
@@ -206,15 +215,19 @@ def _carl_join(rule: List[List[int]], proposed: Optional[Sequence[Sequence[str]]
 def carl_refusal(raw: object, findings: Sequence[Mapping[str, Any]]) -> str:
     """
     Why Carl's proposal would be refused, for the journal: '' when he proposed nothing or his joins are applied,
-    'malformed' when parse_groups gives nothing for a non-empty value, 'failed the check' when a check fails.
-    It makes the same decision group() makes.
+    'ids not unique' when an id is empty or repeated (collapse then merges nothing), 'malformed' when parse_groups
+    gives nothing for a non-empty value, 'failed the check' when a check fails. It delegates to _carl_join, the single
+    decision group() also uses.
     """
     if not raw:
         return ''
-    groups = parse_groups(raw, [str(f.get('id') or '') for f in findings])
+    ids = [str(f.get('id') or '') for f in findings]
+    if not _ids_ok(ids):
+        return 'ids not unique'
+    groups = parse_groups(raw, ids)
     if not groups:
         return 'malformed'
-    if not check_groups(groups, findings) or _carl_join(_rule_groups(findings), groups, findings) is None:
+    if _carl_join(_rule_groups(findings), groups, findings) is None:
         return 'failed the check'
     return ''
 
@@ -258,10 +271,10 @@ def _also_line(m: Mapping[str, Any]) -> str:
 
 def _merge(members: List[Doc], from_carl: bool) -> Doc:
     """
-    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion and lens. Its severity becomes
-    the group maximum, and its detail gets an 'also reported as' line for each absorbed copy. Absorbed copies also
-    appear in merged_from, once each, and the verifier reads them there. Each member's challenge is prefixed with its
-    id, so Carl's doubt stays attached to the report it disputed. finish_merged rebuilds the fields after verification.
+    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion, lens, severity and detail as
+    the reviewer wrote them. Absorbed copies appear in merged_from, once each, and the verifier reads them there. Each
+    member's challenge is prefixed with its id, so Carl's doubt stays attached to the report it disputed. finish_merged
+    sets the group severity and the 'also reported as' lines from the live reports after verification.
     """
     s = pick_survivor(members)
     surv = dict(members[s])
@@ -282,12 +295,7 @@ def _merge(members: List[Doc], from_carl: bool) -> Doc:
         merged_from.append(d)
     challenges = ['%s: %s' % (str(m.get('id') or ''), str(m.get('challenge'))) for m in members if m.get('challenge')]
     if challenges:
-        surv['challenge'] = ' | '.join(challenges)
-    sevs = [str(m.get('severity') or '') for m in members if str(m.get('severity') or '') in _SEV]
-    if sevs:
-        surv['severity'] = min(sevs, key=lambda s: _SEV[s])
-    also_lines = [_also_line(m) for m in others]
-    surv['detail'] = '\n'.join(x for x in [str(surv.get('detail') or '')] + also_lines if x)
+        surv['challenge'] = _CHALLENGE_SEP.join(challenges)
     surv['merged'] = [str(m.get('id') or '') for m in others]
     surv['merged_by'] = 'carl' if from_carl else 'rule'
     surv['merged_lenses'] = merged_lenses
@@ -298,8 +306,11 @@ def _merge(members: List[Doc], from_carl: bool) -> Doc:
 def collapse(findings: Sequence[Mapping[str, Any]],
              proposed: Optional[Sequence[Sequence[str]]] = None) -> List[Doc]:
     """
-    One finding per distinct defect, before verification (stage 1; see _merge). When an id is empty or repeated the ids
-    cannot key the merge, so nothing merges: every copy is returned unmerged (no 'merged' key), and nothing is raised.
+    One finding per distinct defect, before verification (stage 1; see _merge).
+
+    Returns: one dict per distinct defect, in list order. When an id is empty or repeated the ids cannot key the merge,
+    so nothing merges: every copy is returned unmerged (no 'merged' key), with its ids unchanged, and nothing is raised.
+    The caller is not told by the return value; carl_refusal reports it for Carl's proposal.
     """
     copies: List[Doc] = []
     for f in findings:
@@ -308,7 +319,7 @@ def collapse(findings: Sequence[Mapping[str, Any]],
             c.pop(k, None)
         copies.append(c)
     ids = [str(c.get('id') or '') for c in copies]
-    if not all(ids) or len(set(ids)) != len(ids):
+    if not _ids_ok(ids):
         return copies
     index = {i: k for k, i in enumerate(ids)}
     out: List[Tuple[int, Doc]] = []
@@ -332,11 +343,11 @@ def finish_merged(f: Doc) -> None:
     reports: the kept report's own severity when it is live, and each live absorbed copy. When the kept id is not live,
     its title, lens, line, suggestion and detail come from one copy, the first live absorbed copy: confirmed first, then
     needs_measurement, then any live one. The line and suggestion are cleared when that copy has none. Missing line and
-    suggestion are backfilled from live members only. The lens is that copy's lens, and merged_lenses keeps every
-    reporter's lens. The challenge keeps only the disputes of live ids. 'Also reported as' lines are appended for the
-    live absorbed copies, except the copy the finding was rebuilt from. merged, merged_by, merged_from and the kept id
-    are left as they are. When the copy to rebuild from is missing, the text fields are left unchanged. Does nothing
-    when nothing was absorbed.
+    suggestion are backfilled from live members only. The lens is that copy's lens, and merged_lenses keeps every other
+    reporter's lens, excluding the lens the finding now carries. The challenge keeps only the disputes of live ids, and
+    this applies whether or not the kept id is live. 'Also reported as' lines are appended for the live absorbed copies,
+    except the copy the finding was rebuilt from. merged, merged_by, merged_from and the kept id are left as they are.
+    When the copy to rebuild from is missing, the text fields are left unchanged. Does nothing when nothing was absorbed.
     """
     merged = [str(x) for x in f.get('merged') or []]
     if not merged:
@@ -369,9 +380,13 @@ def finish_merged(f: Doc) -> None:
                 f[key] = src[key]
             else:
                 f.pop(key, None)
-        kept_parts = [p for p in str(f.get('challenge') or '').split(' | ') if p.split(': ', 1)[0] in live]
+    if any(i not in live for i in ids):
+        # Split only before a piece that starts with a member id and ': ', so a challenge may contain the separator.
+        pieces = re.split(re.escape(_CHALLENGE_SEP) + r'(?=(?:%s): )' % '|'.join(re.escape(i) for i in ids),
+                          str(f.get('challenge') or ''))
+        kept_parts = [p for p in pieces if p.split(': ', 1)[0] in live]
         if kept_parts:
-            f['challenge'] = ' | '.join(kept_parts)
+            f['challenge'] = _CHALLENGE_SEP.join(kept_parts)
         else:
             f.pop('challenge', None)
     pool: List[Doc] = ([] if rebased else [f]) + [entries[i] for i in merged if i in live and i in entries]
@@ -380,18 +395,12 @@ def finish_merged(f: Doc) -> None:
             nxt = next((m.get(key) for m in pool if m.get(key) not in (None, '')), None)
             if nxt is not None:
                 f[key] = nxt
-    sevs = [str(m.get('severity')) for m in pool if str(m.get('severity') or '') in _SEV]
+    sevs = [str(m.get('severity') or '') for m in pool if str(m.get('severity') or '') in _SEV]
     if sevs:
         f['severity'] = min(sevs, key=lambda s: _SEV[s])
     if rebuild or not rebased:
-        stage1 = '\n'.join(x for x in (_also_line(entries[i]) for i in merged if i in entries) if x)
         cur = str(f.get('detail') or '')
-        own = cur
-        if stage1 and cur == stage1:
-            own = ''
-        elif stage1 and cur.endswith('\n' + stage1):
-            own = cur[:-len(stage1) - 1]
-        base = str(src.get('detail') or '') if rebuild else own
+        base = str(src.get('detail') or '') if rebuild else cur
         also = [entries[i] for i in merged if i in live and i in entries and not (rebuild and i == pick)]
         f['detail'] = '\n'.join(x for x in [base] + [_also_line(m) for m in also] if x)
 

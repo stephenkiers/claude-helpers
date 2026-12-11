@@ -158,5 +158,30 @@ h.test_result("carl journal: no duplicates writes no refusal line",
 valid_lines = run_carl([{'ids': ['r1-1', 'r1-2']}])
 h.test_result("carl journal: a valid group writes no refusal line",
               not any(REFUSED_LINE in ln for ln in valid_lines), str(valid_lines))
+h.test_result("carl_refusal: a proposal on findings that share an id is reported as ids not unique",
+              review_dedupe.carl_refusal([{'ids': ['r1-1', 'r1-2']}], [fd('r1-1'), fd('r1-1')]) == 'ids not unique')
+
+# ---- severity and challenges through the real collapse -> finish_merged path (not hand-built findings) ------------
+
+sev_kept = merged_of([fd('r1-1', lens='security', severity='medium', detail='d'),
+                      fd('r1-2', lens='security', severity='critical', detail='d')])
+sev_kept['member_verdicts'] = {'r1-1': 'confirmed', 'r1-2': 'refuted'}
+review_dedupe.finish_merged(sev_kept)
+h.test_result("stage 2: a confirmed medium kept report stays medium when a refuted critical copy was absorbed",
+              sev_kept['id'] == 'r1-1' and sev_kept['severity'] == 'medium', str(sev_kept))
+
+live_pipe = merged_of([fd('r1-1', lens='security', detail='d', challenge='x | y'),
+                       fd('r1-2', lens='security', detail='d')])
+live_pipe['member_verdicts'] = {'r1-1': 'confirmed', 'r1-2': 'confirmed'}
+review_dedupe.finish_merged(live_pipe)
+h.test_result("stage 2: a live member's challenge containing ' | ' survives whole",
+              live_pipe.get('challenge') == 'r1-1: x | y', str(live_pipe))
+
+refuted_copy = merged_of([fd('r1-1', lens='security', detail='d', challenge='Carl a'),
+                          fd('r1-2', lens='security', detail='d', challenge='Carl b')])
+refuted_copy['member_verdicts'] = {'r1-1': 'confirmed', 'r1-2': 'refuted'}
+review_dedupe.finish_merged(refuted_copy)
+h.test_result("stage 2: a refuted absorbed copy's challenge is dropped while the kept id is live",
+              refuted_copy.get('challenge') == 'r1-1: Carl a', str(refuted_copy))
 
 h.summarize_and_exit()
