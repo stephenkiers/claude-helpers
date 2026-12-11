@@ -11,6 +11,8 @@ rebuilds the table from the plan and the branch diff, ignoring the receipt's OUT
 - T4 unavailable path (plan missing) and the coverage-unavailable reason
 - T5 --coverage-out required; a missing receipt is allowed
 - T6 --coverage-out for implement without --hand-finished
+- T7 an unmodified planned file is uncovered and reaches the outstanding set
+- T8 an unresolvable --base gives unknown rows only
 
 Run with: python3 tests/test_flow_verify_receipt_hand_finished_coverage.py
 """
@@ -32,8 +34,8 @@ STUB_RECEIPT = "STUB: superseded before attempt"
 STUB_EVIDENCE = '{"format":1,"available":false,"reason":"superseded"}'
 
 
-def make_repo(repo: Path, files: List[str]) -> str:
-    """Base commit with `files`, then a branch commit modifying all of them; return the base SHA."""
+def make_repo(repo: Path, files: List[str], modify: Optional[List[str]] = None) -> str:
+    """Base commit with `files`, then a branch commit modifying `modify` (default: all of them); return the base SHA."""
     repo.mkdir(parents=True, exist_ok=True)
     def git(*a):
         return subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
@@ -46,7 +48,7 @@ def make_repo(repo: Path, files: List[str]) -> str:
     git("add", ".")
     git("commit", "-m", "base")
     base = git("rev-parse", "HEAD")
-    for f in files:
+    for f in (files if modify is None else modify):
         (repo / f).write_text(f"modified {f}")
     git("add", ".")
     git("commit", "-m", "branch")
@@ -264,6 +266,67 @@ def t6():
         return ok, f"exit={code} out={out!r} file={text!r} err={err!r}"
 
 
+def t7_uncovered_implement():
+    # Step 2 names a file the branch never touches: it must reach the outstanding set as uncovered.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        repo = root / "repo"
+        base = make_repo(repo, ["src/one.py", "src/never.py"], modify=["src/one.py"])
+        plan = root / "plan.md"
+        plan.write_text("# Plan\n\n### Step 1\n\nTouch `src/one.py`.\n\n### Step 2\n\nTouch `src/never.py`.\n",
+                        encoding="utf-8")
+        flow = root / "flow"
+        receipt, cov, _ = make_flow(flow, "2026-10-30T12:05:00Z implement taken-over", "implement",
+                                    STUB_RECEIPT, STUB_IMPLEMENT)
+        code, out, err = run(hand_args("implement", plan, receipt, repo, base, flow, cov))
+        text = cov.read_text()
+        ocode, oout = outstanding(flow)
+        ok = (code == 0 and text.startswith("UNITS:") and "Step 2 | uncovered |" in text
+              and ocode == 0 and "implement:Step 2" in oout)
+        return ok, f"exit={code} text={text!r} outstanding={oout!r} err={err!r}"
+
+
+def t7_uncovered_fix():
+    # Doing-it row D2 names a file the branch never touches: it must reach the outstanding set.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        repo = root / "repo"
+        base = make_repo(repo, ["src/one.py", "src/never.py"], modify=["src/one.py"])
+        plan = root / "plan.md"
+        plan.write_text(
+            "# Action plan\n\n## Doing it: 2\n\n| Item | File |\n|------|------|\n"
+            "| one | src/one.py |\n| two | src/never.py |\n\n## Deferred: 0\n",
+            encoding="utf-8",
+        )
+        flow = root / "flow"
+        receipt, cov, ev = make_flow(flow, "2026-10-30T12:05:00Z fix taken-over", "fix",
+                                     STUB_RECEIPT, STUB_IMPLEMENT, STUB_EVIDENCE)
+        code, out, err = run(hand_args("fix", plan, receipt, repo, base, flow, cov, ev))
+        text = cov.read_text()
+        ocode, oout = outstanding(flow)
+        ok = (code == 0 and text.startswith("UNITS:") and "D2 | uncovered |" in text
+              and ocode == 0 and "fix:D2" in oout)
+        return ok, f"exit={code} text={text!r} outstanding={oout!r} err={err!r}"
+
+
+def t8_bad_base(step: str):
+    # An unresolvable --base is a git failure: the table is still written, with unknown rows only.
+    with tempfile.TemporaryDirectory() as tmp:
+        root, repo, base, plan = setup(tmp, step)
+        flow = root / "flow"
+        receipt, cov, ev = make_flow(flow, f"2026-10-30T12:05:00Z {step} taken-over", step,
+                                     STUB_RECEIPT, STUB_IMPLEMENT,
+                                     STUB_EVIDENCE if step == "fix" else None)
+        code, out, err = run(hand_args(step, plan, receipt, repo, "no-such-base-ref", flow, cov,
+                                       ev if step == "fix" else None))
+        text = cov.read_text()
+        rows = [ln for ln in text.splitlines()[1:] if ln.strip()]
+        ok = (code == 0 and text.startswith("UNITS:") and len(rows) > 0
+              and all(" | unknown | " in ln for ln in rows)
+              and "| covered |" not in text and "| uncovered |" not in text)
+        return ok, f"exit={code} text={text!r} err={err!r}"
+
+
 CASES = [
     ("T1 implement hand-finished (taken-over log) writes a table", t1a),
     ("T1 implement hand-finished (accepted log) writes a table", t1b),
@@ -276,6 +339,10 @@ CASES = [
     ("T5 --hand-finished without --coverage-out exits 2", t5_requires_coverage_out),
     ("T5 missing receipt is allowed", t5_missing_receipt),
     ("T6 implement --coverage-out writes the stdout table", t6),
+    ("T7 implement unmodified step is uncovered and reaches the outstanding set", t7_uncovered_implement),
+    ("T7 fix unmodified Doing-it row is uncovered and reaches the outstanding set", t7_uncovered_fix),
+    ("T8 implement bad --base yields unknown rows only", lambda: t8_bad_base("implement")),
+    ("T8 fix bad --base yields unknown rows only", lambda: t8_bad_base("fix")),
 ]
 
 
