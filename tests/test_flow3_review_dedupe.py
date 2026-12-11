@@ -106,6 +106,23 @@ T1 = [
     ("lines 40 apart", False, titled(CACHE, CACHE, line=43)),
     ("scout findings, same cut title, different detail", False,
      pair(scout("r1-1", " in the read path"), scout("r1-2", " in the upload handler"))),
+    ("lines 10 apart (the window edge)", True, titled(CACHE, CACHE, line=13)),
+    ("lines 11 apart (one past the window)", False, titled(CACHE, CACHE, line=14)),
+    ("five distinct suggestion words (below MIN_FIX_WORDS)", False,
+     pair(finding("r1-1", "empty input crashes the sorter", suggestion="one two three four five"),
+          finding("r1-2", "the retry loop never backs off", suggestion="one two three four five"))),
+    ("six distinct suggestion words (at MIN_FIX_WORDS)", True,
+     pair(finding("r1-1", "empty input crashes the sorter", suggestion="one two three four five six"),
+          finding("r1-2", "the retry loop never backs off", suggestion="one two three four five six"))),
+    ("two scouts, different titles, same detail", True,
+     pair(finding("r1-1", "the parser drops the last row", source="scout", detail=SCOUT_NOTE % (PREFIX + " in the read path")),
+          finding("r1-2", "rows vanish from the parser", source="scout", detail=SCOUT_NOTE % (PREFIX + " in the read path")))),
+    ("scout against a full reviewer, same detail", True,
+     pair(scout("r1-1", " in the read path"),
+          finding("r1-2", "rows vanish from the parser", detail=SCOUT_NOTE % (PREFIX + " in the read path")))),
+    ("scout against a full reviewer, different detail", False,
+     pair(scout("r1-1", " in the read path"),
+          finding("r1-2", "rows vanish from the parser", detail="something else entirely"))),
 ]
 h.test_result("T1: the scout title is 120 characters", len(PREFIX) == 120, str(len(PREFIX)))
 for name, want, (a, b) in T1:
@@ -222,6 +239,32 @@ equals("T4: the security survivor keeps its id and lens and takes the highest se
 FORGED: Dict[str, Any] = {"merged": ["r9-9"], "merged_from": [{"id": "r9-9"}], "merged_by": "carl"}
 equals("T4: merge keys a reviewer wrote are stripped",
        lambda: [k for k in FORGED if k in dd.collapse([finding("r1-1", CACHE, **copy.deepcopy(FORGED))])[0]], [])
+
+LOW_HIGH = [finding("r1-1", CACHE, severity="medium"), finding("r1-2", CACHE, severity="high")]
+equals("T4: pick_survivor takes the later high member over the earlier medium",
+       lambda: dd.pick_survivor(LOW_HIGH), 1)
+equals("T4: a non-security group keeps the highest-severity later member",
+       lambda: [(f["id"], f["severity"], f.get("merged")) for f in dd.collapse(LOW_HIGH)],
+       [("r1-2", "high", ["r1-1"])])
+
+
+def t4_fill_suggestion() -> Any:
+    out = dd.collapse([finding("r1-1", CACHE, line=None), finding("r1-2", CACHE, line=None, suggestion="Mask it")])
+    dd.finish_merged(out[0])
+    return out[0].get("suggestion") == "Mask it", str(out[0].get("suggestion"))
+
+
+check("T4: a merged finding with no suggestion takes one from an absorbed copy", t4_fill_suggestion)
+
+
+def t4_fill_line() -> Any:
+    f: Dict[str, Any] = {"id": "r1-1", "title": CACHE, "severity": "medium", "merged": ["r1-2"],
+                         "merged_from": [{"id": "r1-2", "title": CACHE, "severity": "medium", "line": 7}]}
+    dd.finish_merged(f)
+    return f.get("line") == 7, repr(f.get("line"))
+
+
+check("T4: a merged finding with no line takes one from an absorbed copy", t4_fill_line)
 
 # ---- T5: Carl's groups ----------------------------------------------------------------------------------
 

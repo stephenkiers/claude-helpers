@@ -312,9 +312,10 @@ def t9() -> None:
     prompt = prompt_of("verifier")
     absorbed = fnds[0].get("merged") or []
     copies = fnds[0].get("merged_from") or []
-    h.test_result("T9: the verifier prompt holds each absorbed id and its title",
-                  len(absorbed) == 2 and sorted(c["id"] for c in copies) == sorted(absorbed)
-                  and all(token_spots(prompt, c["id"]) and c["title"] in prompt for c in copies),
+    key = prompt.find('"merged_from"')
+    h.test_result("T9: the verifier prompt holds a merged_from list with each absorbed id as an entry",
+                  len(absorbed) == 2 and sorted(c["id"] for c in copies) == sorted(absorbed) and key >= 0
+                  and all(prompt.find('"id": "%s"' % a, key) > key for a in absorbed),
                   "%s %s" % (shape(fnds), prompt[-2000:]))
     h.test_result("T9: the kept id refuted and an absorbed id confirmed leaves the finding confirmed",
                   len(fnds) == 1 and fnds[0]["status"] == "confirmed", str(fnds))
@@ -421,5 +422,40 @@ def t13() -> None:
 
 
 guarded("T13", t13)
+
+# ---- T14: the gate's Fixed and Deferred lines with merged findings ---------------------------------------------
+
+
+def t14() -> None:
+    box = Box()
+    fixed_kept = dict(finding(DROP_A), id="r0-1", lens="Uncle Bob", status="confirmed", evidence="e",
+                      bucket="doing_it", merged=["r0-2"], merged_by="rule", merged_lenses=["Rachel"],
+                      merged_from=[dict(finding(DROP_B), id="r0-2", lens="Rachel")])
+    deferred_kept = dict(finding("a different defect"), id="r0-3", lens="Uncle Bob", status="confirmed",
+                         evidence="e", bucket="deferred", merged=["r0-4"], merged_by="rule", merged_lenses=["Rachel"],
+                         merged_from=[dict(finding("a different defect"), id="r0-4", lens="Rachel")])
+    box.flow.set_data("review", {"phase": "done", "rounds": [{
+        "round": 0, "from": box.base, "to": box.head, "gut_check": "", "answers": {},
+        "findings": [fixed_kept, deferred_kept], "raw_count": 4, "distinct_count": 2, "carl_merges": [],
+        "triage": {"doing_it": [], "needs_you": [], "needs_measurement": [], "gut_check": "",
+                   "deferred": [{"finding_id": "r0-3", "reason": "later"}]},
+        "measurements": []}]})
+    # The fix round fixed both reports of the first defect; the absorbed id must not appear as its own item.
+    box.flow.set_data("fix", {"rounds": [{"fixed": ["r0-1", "r0-2"], "open": []}]})
+    screen = mergegate.screen(box.ctx)
+    rows = screen.splitlines()
+    fixed = [ln for ln in rows if ln.startswith("  Fixed: ")]
+    deferred = [ln for ln in rows if ln.startswith("  - r0-3 (")]
+    h.test_result("T14: Fixed names the kept finding once, with its absorbed id after 'also reported as '",
+                  len(fixed) == 1 and fixed[0].startswith("  Fixed: r0-1 (") and "also reported as r0-2" in fixed[0]
+                  and token_spots(fixed[0], "r0-2")[0] > fixed[0].index("also reported as "), screen)
+    h.test_result("T14: an absorbed id that was fixed is not listed as its own item",
+                  len(token_spots(screen, "r0-2")) == 1, screen)
+    h.test_result("T14: Deferred names the kept finding with its absorbed id and the reason",
+                  len(deferred) == 1 and "also reported as r0-4" in deferred[0] and deferred[0].endswith(": later")
+                  and len(token_spots(screen, "r0-4")) == 1, screen)
+
+
+guarded("T14", t14)
 
 h.summarize_and_exit()
