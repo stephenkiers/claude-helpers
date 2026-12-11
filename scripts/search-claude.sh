@@ -24,6 +24,7 @@ LIMIT="${SEARCH_CLAUDE_LIMIT:-10}"
 # Regex only (no [ -eq ]), so an oversized value cannot slip past a failed numeric test.
 if ! [[ "$LIMIT" =~ ^[1-9][0-9]{0,8}$ ]]; then
   echo "error: SEARCH_CLAUDE_LIMIT must be a positive integer (got '$LIMIT')" >&2
+  echo "SEARCH_CLAUDE_LIMIT must be between 1 and 999999999, with no leading zeros" >&2
   exit 1
 fi
 
