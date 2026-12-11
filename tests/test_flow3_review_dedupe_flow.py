@@ -122,8 +122,8 @@ T8_B = "T8 references a check.py that is not part of this change"
 
 
 def finding(title: str, severity: str = "high", file: str = "src/a.py", line: int = 3) -> Dict[str, Any]:
-    return {"file": file, "line": line, "severity": severity, "title": title, "detail": "detail of " + title,
-            "suggestion": "suggest " + title}
+    return {"id": "model-id", "lens": "Somebody Else", "file": file, "line": line, "severity": severity, "title": title,
+            "detail": "detail of " + title, "suggestion": "suggest " + title}
 
 
 def reviewer(name: str, *findings: Dict[str, Any]) -> Dict[str, Any]:
