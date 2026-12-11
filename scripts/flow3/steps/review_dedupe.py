@@ -8,8 +8,9 @@ lines, critical or security members only as exact duplicates), and on any failur
 only the text rule merges. The verifier rules on each absorbed report, and a merged finding is refuted only when
 every one of those reports is refuted.
 
-Merging runs in two stages. `collapse` (before verification) keeps the survivor's own report unchanged and lists
-each absorbed copy once in `merged_from`, so the verifier judges every report on its own wording. `finish_merged`
+Merging runs in two stages. `collapse` (before verification) keeps the survivor's id and wording, takes the group's
+highest severity, appends an 'also reported as' line per absorbed copy to its detail, and lists each absorbed copy once
+in `merged_from`, so the verifier judges every report on its own wording. `finish_merged`
 (after verification) rebuilds the title, line, suggestion, severity, lens and detail from the reports that stood.
 """
 
@@ -257,10 +258,10 @@ def _also_line(m: Mapping[str, Any]) -> str:
 
 def _merge(members: List[Doc], from_carl: bool) -> Doc:
     """
-    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion, lens, severity and detail,
-    unchanged. Absorbed copies appear only in merged_from, once each, and the verifier reads them there. Each member's
-    challenge is prefixed with its id, so Carl's doubt stays attached to the report it disputed. finish_merged sets the
-    severity, detail and text fields after verification.
+    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion and lens. Its severity becomes
+    the group maximum, and its detail gets an 'also reported as' line for each absorbed copy. Absorbed copies also
+    appear in merged_from, once each, and the verifier reads them there. Each member's challenge is prefixed with its
+    id, so Carl's doubt stays attached to the report it disputed. finish_merged rebuilds the fields after verification.
     """
     s = pick_survivor(members)
     surv = dict(members[s])
@@ -282,6 +283,11 @@ def _merge(members: List[Doc], from_carl: bool) -> Doc:
     challenges = ['%s: %s' % (str(m.get('id') or ''), str(m.get('challenge'))) for m in members if m.get('challenge')]
     if challenges:
         surv['challenge'] = ' | '.join(challenges)
+    sevs = [str(m.get('severity') or '') for m in members if str(m.get('severity') or '') in _SEV]
+    if sevs:
+        surv['severity'] = min(sevs, key=lambda s: _SEV[s])
+    also_lines = [_also_line(m) for m in others]
+    surv['detail'] = '\n'.join(x for x in [str(surv.get('detail') or '')] + also_lines if x)
     surv['merged'] = [str(m.get('id') or '') for m in others]
     surv['merged_by'] = 'carl' if from_carl else 'rule'
     surv['merged_lenses'] = merged_lenses
@@ -378,7 +384,14 @@ def finish_merged(f: Doc) -> None:
     if sevs:
         f['severity'] = min(sevs, key=lambda s: _SEV[s])
     if rebuild or not rebased:
-        base = str(src.get('detail') or '') if rebuild else str(f.get('detail') or '')
+        stage1 = '\n'.join(x for x in (_also_line(entries[i]) for i in merged if i in entries) if x)
+        cur = str(f.get('detail') or '')
+        own = cur
+        if stage1 and cur == stage1:
+            own = ''
+        elif stage1 and cur.endswith('\n' + stage1):
+            own = cur[:-len(stage1) - 1]
+        base = str(src.get('detail') or '') if rebuild else own
         also = [entries[i] for i in merged if i in live and i in entries and not (rebuild and i == pick)]
         f['detail'] = '\n'.join(x for x in [base] + [_also_line(m) for m in also] if x)
 
