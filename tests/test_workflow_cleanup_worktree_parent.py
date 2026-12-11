@@ -10,7 +10,6 @@ Run with: python3 tests/test_workflow_cleanup_worktree_parent.py
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +20,7 @@ import workflow.git as git_module
 from workflow.cleanup import plan_cleanup
 from workflow.safety import Unknown
 from _test_harness import Harness
+from _tempdirs import temp_dir  # noqa: E402
 
 
 def _porcelain(*entries):
@@ -61,7 +61,7 @@ if __name__ == "__main__":
     test_result = h.test_result
 
     original_home = os.environ.get("HOME")
-    tmp_root = Path(tempfile.mkdtemp())
+    tmp_root = Path(temp_dir())
     try:
         home = tmp_root / "home"
         unsafe_main = home / ".claude" / "thing"

@@ -193,7 +193,7 @@ def _still_stopped(path: Path, cls: str, since: str) -> bool:
     try:
         flow = FlowDir(path)
         stop = record.read_stop(flow) or {}
-        last = inbox._last_ts(flow.events(), "stop")
+        last = inbox.last_ts(flow.events(), "stop")
         return (flow.flow_state().status == "stopped" and str(stop.get("cls") or "") == cls
                 and (not last or last == since) and not _driver_running(path))
     except Exception:  # unreadable now: not sent this tick, and shown if it stays that way

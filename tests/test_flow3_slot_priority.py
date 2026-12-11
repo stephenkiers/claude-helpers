@@ -41,7 +41,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -51,7 +50,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from _test_harness import Harness, REPO_ROOT  # noqa: E402
 
-TMP = Path(tempfile.mkdtemp(prefix="flow3-slot-priority-"))
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-slot-priority-"))
 HOME = TMP / "flow3home"
 os.environ["FLOW3_HOME"] = str(HOME)
 os.environ["HOME"] = str(TMP / "userhome")

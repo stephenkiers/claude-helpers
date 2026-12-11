@@ -23,6 +23,7 @@ from workflow.cache import (
 from workflow.models import GitHubCacheData, IssueInfo, StackInfo, LocalTrackerData, LocalTrackerEntry
 from workflow.safety import Unknown
 from _test_harness import Harness
+from _tempdirs import temp_dir  # noqa: E402
 from unittest import mock
 
 
@@ -285,7 +286,7 @@ if __name__ == "__main__":
 
     print("[Section 9] read/write_local_tracker integration")
 
-    tmpdir = Path(tempfile.mkdtemp())
+    tmpdir = Path(temp_dir())
     try:
         tracker_path = tmpdir / "issues.json"
 

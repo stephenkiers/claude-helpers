@@ -9,14 +9,14 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 HOME = TMP / "home"
 os.environ["FLOW3_HOME"] = str(HOME)
 os.environ["HOME"] = str(TMP / "userhome")
@@ -163,7 +163,7 @@ h.test_result("T4: UnitUnfinished names the turns and the continuation count",
               isinstance(stop, heal.UnitUnfinished) and "ran out of turns" in stop.reason
               and str(CONT) in stop.reason, str(stop and stop.reason))
 
-# T5: the hard budget bounds the loop too
+# T5: the hard budget bounds the loop too, outside an admitted stage
 b = Box("t5", hard=1.0, soft=0.5)
 b.script([], default={"mode": "max_turns", "cost": 0.6, "run": "mkdir -p src && printf x >> src/a.py"})
 stop = stop_of(lambda: heal.write_call(b.ctx, b.spec(), [A], [], "unit 5"))

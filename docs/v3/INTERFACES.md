@@ -136,6 +136,7 @@ not a git tree id) and `released` (tuple of paths released for the attempt that 
 gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
 files load with these defaults. `Event.expect_head` (string, empty when none) is the commit approved by a `merge_decision`
 merge; `run_flow` writes it to the flow's `merge_expect` data under `.run.lock`, after checking the flow is at the merge gate.
+With no `expect_head`, `run_flow` writes `record.merge_reference` (the head the gate showed) instead.
 
 `resume_refusal` refuses, on a stopped flow, `--release` unless the stop is `other_file` at `implement` and the
 requested paths pass `work.release_refusal`. Without release, an `other_file` stop whose `head` and `tree` equal the
@@ -465,7 +466,8 @@ Stage data (state.json `data.<stage>`), the cross-stage contract:
 | `data.plan` | plan | `{"phase": "done", "plan": <schemas._PLAN object>, "experts": [names], "session": <synthesis session id>, "audit": {...}}` |
 | top-level `protected` | spec_tests | list of spec test paths (in addition to `cfg.protected_paths`) |
 | `data.spec_tests` | spec_tests | `{"files": [paths], "commit": sha or null, "skipped": reason or "", "done": {<file>: {"confirmed": bool, "summary": str (optional)}}}`. One test_author call per spec test file. A spec row with no test_file goes to the first per-file author call only, so it is written once. `done[f].confirmed` is true when neither the author call nor the confirm call ended at the turn cap; false when the confirm call itself hit the turn cap, even if the file is present (a self-reported `partial` skips the confirm call and is recorded true). The record gets an `Unconfirmed` row, and a `spec-tests-unconfirmed` event is emitted. While in progress the stage also keeps `start_head`, `rounds`, `phase`, `file` and `session` (the parked question round). Old-format parked state (`phase: waiting` with no `file`) is migrated to the first file not yet done. |
-| `data.implement` | implement | `{"done_units": [ids], "test_edits": [{"file","verdict","reason","applied": bool}], "judgements": [...], "phase": ...}` |
+| `data.implement` | implement | `{"done_units": [ids], "test_edits": [{"file","verdict","reason","applied": bool, "kept"?: true}] (a kept file is protected from then on), "judgements": [...], "phase": ...}` |
+| `data.fixer_test_edits` | implement, fix | `{"edits": [{"file","verdict":"keeps_or_tightens","reason","applied": true,"by"}]}`: existing tests a check fixer edited and the edit judge passed; listed at the merge gate. A weakening edit is reverted and the flow stops |
 | `data.review` | review | `{"rounds": [{"round": n, "from": sha, "to": sha, "findings": [finding + "status"], "triage": <schemas.TRIAGE object>, "measurements": [{"finding_id","command","exit_code","output","ran": bool}], "gut_check": str}], "phase": ...}`; a finding's `status` is one of `confirmed`, `refuted`, `needs_measurement` |
 | `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha}]}` |
 | `data.sendback` | cli (merge gate) | `{"notes": str, "handled": bool}`; fix turns unhandled notes into one fix unit |

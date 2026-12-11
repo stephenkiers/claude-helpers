@@ -11,7 +11,6 @@ Run with: python3 tests/test_verify_queue_worktree_parent.py
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +20,7 @@ import workflow.worktrees as worktrees_module
 import workflow.git as git_module
 import workflow.verify_queue as verify_queue
 from _test_harness import Harness
+from _tempdirs import temp_dir  # noqa: E402
 
 
 def _porcelain(*entries):
@@ -33,7 +33,7 @@ if __name__ == "__main__":
     test_result = h.test_result
 
     original_home = os.environ.get("HOME")
-    tmp_root = Path(tempfile.mkdtemp())
+    tmp_root = Path(temp_dir())
     try:
         home = tmp_root / "home"
         unsafe_main = home / ".claude" / "thing"

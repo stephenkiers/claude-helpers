@@ -30,10 +30,6 @@ _LIMIT_WORDING = re.compile(r"usage limit|rate limit|overloaded", re.IGNORECASE)
 _BACKOFF_FIRST_SECS = 60.0
 _BACKOFF_CAP_SECS = 1800.0
 
-_MISSING_DEP = re.compile(
-    r"ModuleNotFoundError|No module named|command not found|Cannot find module|ERR_MODULE_NOT_FOUND"
-    r"|node_modules[^\n]*(?:not found|missing|no such)|(?:missing|no such)[^\n]*node_modules",
-    re.IGNORECASE)
 # Name-extracting patterns for failed-test lines. checks.FAILED_TEST detects the same runners' failure
 # lines without extracting names. A new runner format must be added to both.
 _FAILED_TEST_LINES = (
@@ -204,7 +200,7 @@ def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure:
         return Failure("environment", "the check timed out", evidence=first.output_path,
                        detail={"kind": "timeout"})
     output = _read_output(first)
-    if first.exit_code == 127 or _MISSING_DEP.search(_read_tail(first)):
+    if first.exit_code == 127 or checks.missing_dependency(_read_tail(first)):
         return Failure("environment", "the check could not find a dependency or tool",
                        evidence=first.output_path, detail={"kind": "missing-dependency"})
     if rerun is not None and rerun.ok:
@@ -339,11 +335,62 @@ def _stop(ctx: Ctx, failure_cls: str, reason: str, evidence: Optional[str], trie
 # Budget
 # ---------------------------------------------------------------------------------------------
 
+def budget_source(cfg: Any) -> str:
+    """Where the hard ceiling in force came from, for the budget events and the stop (#940). The config is read again
+    for every stage, so an edit to the file changes the ceiling from the next stage on."""
+    where = "the repo's .claude/flow.yaml" if getattr(cfg, "source", "external") == "in_repo" \
+        else "the flow.yaml outside the repo"
+    for key, requested in getattr(cfg, "ignored", ()) or ():
+        if key == "budget.hard_usd":
+            where += " (it asked for %s; a repo's own file cannot raise the ceiling)" % requested
+    return where
+
+
+def admit_stage(flow: Any, stage: str, hard_usd: float, source: str = "") -> None:
+    """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end,
+    including across a park or a resume, unless its spend reaches the ceiling plus STAGE_OVERRUN (#940); the
+    ceiling stops the next one. Each decision is
+    logged with the ceiling in force and its source (#940)."""
+    held = flow.data("budget_admitted") or {}
+    if held.get("stage") != stage:
+        total = flow.total_cost()
+        admitted = total < hard_usd
+        flow.set_data("budget_admitted", {"stage": stage} if admitted else {})
+        flow.event("budget_admit", stage=stage, total_usd=round(total, 4), hard_usd=hard_usd, source=source,
+                   admitted=admitted)
+
+
+def end_stage(flow: Any) -> None:
+    """The stage finished: the next one, even the same stage again, must be under the ceiling to start."""
+    flow.set_data("budget_admitted", {})
+
+
+# How far past the hard ceiling a stage that started under it may spend to finish (#940).
+STAGE_OVERRUN = 0.25
+
+
 def _budget_hard(ctx: Ctx) -> None:
+    held = ctx.flow.data("budget_admitted") or {}
     total = ctx.flow.total_cost()
-    if total >= ctx.cfg.hard_usd:
-        raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD"
-                       % (total, ctx.cfg.hard_usd), evidence=str(ctx.flow.path / "events.jsonl"),
+    hard = ctx.cfg.hard_usd
+    source = budget_source(ctx.cfg)
+    # Every check is logged with the ceiling in force and where it came from, so a stop well over the ceiling can be
+    # traced to the ceiling each call actually ran under (#940).
+    ctx.flow.event("budget_check", total_usd=round(total, 4), hard_usd=hard, source=source,
+                   admitted_stage=str(held.get("stage") or ""))
+    if held:
+        # #940: an admitted stage may finish over the ceiling, but not without limit: past the ceiling plus
+        # STAGE_OVERRUN it stops before its next call.
+        cap = hard * (1 + STAGE_OVERRUN)
+        if total >= cap:
+            raise FlowStop("budget", "spend %.2f USD reached %.2f USD, the hard ceiling of %.2f USD plus %d%% that a "
+                           "stage already running (%s) may spend to finish; the ceiling is set in %s"
+                           % (total, cap, hard, round(STAGE_OVERRUN * 100), held.get("stage") or "?", source),
+                           evidence=str(ctx.flow.path / "events.jsonl"), resumable=True)
+        return
+    if total >= hard:
+        raise FlowStop("budget", "spend %.2f USD reached the hard ceiling of %.2f USD, set in %s"
+                       % (total, hard, source), evidence=str(ctx.flow.path / "events.jsonl"),
                        resumable=True)
 
 
@@ -576,6 +623,13 @@ def in_head(wt: Path, path: str, rev: str = "HEAD") -> bool:
         return True
     except gitops.GitError:
         return False
+
+
+def _exclude_file(wt: Path) -> str:
+    """The repo's local exclude file. In a linked worktree `.git` is a file, so `.git/info/exclude` does not exist
+    there; git keeps the file in the common git directory (#915)."""
+    out = gitops.git(["rev-parse", "--git-path", "info/exclude"], wt, check=False)
+    return str((wt / out).resolve()) if out else ".git/info/exclude"
 
 
 def allowed_status(wt: Path, allowed: Sequence[str], since: str) -> Tuple[List[str], List[str], bool]:
@@ -949,7 +1003,7 @@ def _settle_driver_changes(ctx: Ctx, source: str, keep: bool) -> Settled:
             guarded = work.guarded_paths(ctx)
             tracked = set(gitops.git(["diff", "--name-only", "HEAD"], wt).splitlines())
             # Only keep dependency manifests and lockfiles
-            keep_paths = [f for f in files if f in tracked and not gitops.match_any(f, guarded) and _is_manifest(f)]
+            keep_paths = [f for f in files if f in tracked and not gitops.match_protected(f, guarded) and _is_manifest(f)]
             left = [f for f in files if f not in keep_paths]
             if keep_paths:
                 before = _manifest_state(ctx, keep_paths)
@@ -1068,8 +1122,8 @@ def _run_check(ctx: Ctx, mode: str, command: str,
         if settled.reverted and not gitops.git(["ls-files", "--"] + settled.files, wt, check=False) and _was_clean(wt):
             # Only new files, such as a report or a cache: no code change can fix that, so no fixer is called.
             reason = ("the check passed but left new files that git does not ignore: %s. Add them to .gitignore "
-                      "(or .git/info/exclude), then resume. They were removed; copies are at %s"
-                      % (", ".join(settled.files[:_LISTED_FILES]), settled.saved))
+                      "(or %s), then resume. They were removed; copies are at %s"
+                      % (", ".join(settled.files[:_LISTED_FILES]), _exclude_file(wt), settled.saved))
             _check_event(ctx, mode, dataclasses.replace(run, ok=False, tree=""), rejected="changed-files")
             raise _stop(ctx, "environment", reason, run.output_path, [], resumable=True)
         # The check passed only with edits it made itself. Those are reverted, so this pass is of a tree nobody
@@ -1091,7 +1145,7 @@ def _check_event(ctx: Ctx, mode: str, run: CheckRun, rejected: str = "") -> None
     """The `check` event, written from the run's final verdict (after any driver-change settlement)."""
     extra: Dict[str, Any] = {"rejected": rejected} if rejected else {}
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
-                   tree=run.tree, output=run.output_path, **extra)
+                   tree=run.tree, output=run.output_path, **checks.timing_fields(run), **extra)
 
 
 def _changed_note(settled: Settled) -> str:
@@ -1336,12 +1390,15 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     if run.reused:
         # F12: the red is keyed by tree, and the base can move with the tree unchanged. A stale branch
         # can fail for that reason alone, so sync the base before spending fixer rounds on a reused red.
-        if _is_clean(wt) and _behind_base(ctx) and sync_base(ctx):
+        if _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
             tried.append("merged the base into the branch")
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
                 return _passed(ctx, rerun)
-            current = rerun
+            # The merge can bring in new dependencies, so the red after it gets the environment heal (#939).
+            current, installed = _heal_environment(ctx, rerun, mode, command, tried, priority)
+            if current.ok:
+                return _passed(ctx, current)
             _record_red(ctx, current)
         else:
             tried.append("used the failing result already recorded for this tree")
@@ -1354,7 +1411,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
 
         # A branch that fell behind the base can fail for that reason alone (some repos' checks refuse a
         # stale branch outright). Bring the base in once before spending re-runs or fixer calls on it.
-        synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx))
+        synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
             tried.append("merged the base into the branch")
         if synced or ctx.cfg.check_confirm_red:
@@ -1365,6 +1422,11 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                 return _passed(ctx, rerun)
             current = rerun
             tried.append("re-ran the check once; it failed again")
+            if synced and not installed:
+                # The merge can bring in new dependencies, so the red after it gets the environment heal (#939).
+                current, installed = _heal_environment(ctx, rerun, mode, command, tried, priority)
+                if current.ok:
+                    return _passed(ctx, current)
         _record_red(ctx, current)
 
     if fixer is not None:
@@ -1422,6 +1484,13 @@ def _install(ctx: Ctx) -> CheckRun:
     # change. They stay dirty, so the failure stop or the dirty stop names them.
     if clean and irun.ok:
         _settle_driver_changes(ctx, "install", keep=True)
+    if clean:
+        # Mark what a failed install left, so the stop and the resume refusal offer to restore it rather than
+        # commit it as the human's change; a passing install clears the mark (#915).
+        try:
+            record.mark_install_leftovers(ctx.flow, [] if irun.ok else gitops.changed_files(wt))
+        except (gitops.GitError, OSError):
+            pass
     return irun
 
 
@@ -1459,11 +1528,13 @@ def _behind_base(ctx: Ctx) -> bool:
         return False
 
 
-def sync_base(ctx: Ctx) -> bool:
+def sync_base(ctx: Ctx, red_before: bool = False) -> bool:
     """
     Merge base into the branch when it is behind. True when something was merged in, False when not
     behind. Conflicts get one resolver call and a check; otherwise the merge is undone and the flow
-    stops with class `conflict`.
+    stops with class `conflict`. With `red_before` (the caller's check was already red before the merge),
+    a red check after a resolved merge is not the merge's fault: the merge is kept and True is returned,
+    so the caller's fixer rounds see the red (#776).
     """
     wt = ctx.worktree
     gitops.fetch(wt)
@@ -1506,6 +1577,10 @@ def sync_base(ctx: Ctx) -> bool:
     run = check(ctx, "fast", raise_on_fail=False)
     if run.ok:
         _heal(ctx, "base-stale", "conflicts resolved and the check is green", files=conflicted)
+        return True
+    if red_before:
+        _heal(ctx, "base-stale", "conflicts resolved; the check was red before the merge too, so the merge is "
+                                 "kept and the fixer rounds follow", files=conflicted)
         return True
     tried.append("check after the merge failed")
     _undo_merge(wt, pre)

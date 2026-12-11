@@ -9,14 +9,14 @@ import json
 import multiprocessing
 import os
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-timings-bound-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="tower-timings-bound-")).resolve()
 os.environ["TOWER_HOME"] = str(TMP / "tower-home")
 os.environ["FLOW3_HOME"] = str(TMP / "flow3-home")
 os.environ["HOME"] = str(TMP / "userhome")

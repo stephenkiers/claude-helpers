@@ -141,7 +141,7 @@ Every failure is classified by `heal.py` before anything else happens:
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
 | `unit-shortfall` | an implementer or fixer ran out of turns before finishing its unit | a turn-cap stop that committed new in-bounds work continues on the same model, up to `SHORTFALL_CONTINUATIONS` (3), within `hard_usd`. Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on that model. If the continuations run out while each attempt is still making progress, the stage stops with `unit-shortfall` and does not escalate. When every file in the unit is present, the stage verifies (check, or the spec_tests confirm call) instead of continuing. That check is consulted only after a turn-cap stop and after the partial work is committed, and it must not raise. A directory or glob unit never satisfies it, so it always uses its continuations or the escalation. `blocked` is never retried | stop `implement` once the continuations and the escalation are spent, or once the continuations run out with progress (a fixer's unit instead leaves its findings open, decision 29) |
-| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command: no heal, the plan or task is at fault (stop `implement`; `flow3 say` to drop or move the run step, then resume, or abandon and re-plan). A human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
+| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it; an existing source file no unit owns is added for one attempt and listed at the merge gate (#923). An environment change: the install once. A shell command: no heal, the plan or task is at fault (stop `implement`; `flow3 say` to drop or move the run step, then resume, or abandon and re-plan). A human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
 | `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
@@ -290,8 +290,8 @@ resumed once to supply it):
   accepted costs (which criticisms it accepts as real), the remaining dissent, and what would change it.
 
 The panel parts (the post-round summary, criticisms, replies, and the recommendation's `relied_on`,
-accepted costs, dissent and what would change it) are required only on cards that went through the
-rebuttal round (section 7.2, step 4a). Other cards carry the one-line expert views as before. With
+accepted costs, dissent and what would change it) are required only on cards that went through a
+rebuttal round (section 7.2, step 4a, or section 7.5, step 4b). Other cards carry the one-line expert views as before. With
 `questions.panel_stances` on, every card carries one view per seated expert and Carl from the stance pass
 (section 7.2, step 4a): a view with its own argument and criticisms, or a typed `no_stance` view that says why the
 expert gave no stance. The card says how many experts answered, shows a `needs_human` reason as a line, and, where
@@ -385,6 +385,7 @@ Model defaults are in one table in `scripts/flow3/config.py`, overridable per re
 | spec-blind test author | sonnet |
 | implementer, fixer | haiku, escalating to sonnet |
 | review scouts | haiku |
+| North Star scouts (`north_star_scout`, three per run, plan and review) | haiku |
 | full reviewers, Contrarian Carl's review pass, verifier | sonnet |
 | Code Rot Cody, Consistency Checker (marked haiku in the index) | haiku |
 | triage | opus |
@@ -413,8 +414,13 @@ commit rather than from the base; `git show` of the driver commit is the place t
    seating, with the reason for each seat and whether the selector or the driver chose it, is saved
    and shown to the human. Each expert runs isolated, in parallel, read-only, and returns structured
    advice, risks, questions, and what it found beyond the ticket. Nick is also given a snapshot of the
-   repository's open issues and pull requests (`scripts/in-flight-snapshot.py`, github provider only);
-   when the snapshot cannot be made he is told he is blind.
+   repository's open issues and pull requests (github provider only; timestamped, and refreshed when more
+   than an hour old). Before Nick is called, three Haiku North Star scouts run, one per lens (`adrs`, `docs`,
+   `in-flight`). Each returns the sources it read, related entries with quotes, and what it could not read; the
+   driver checks every quote against its source. A scout that could not be used is **blind**. That is not the
+   same as **empty**, which is a scout that ran and found nothing. Each blind lens is listed under Worth a look
+   (`North Star Nick's <lens> scout was blind (<reason>)`), and Nick judges the plan without that source. The
+   stored final plan is stamped with a fingerprint, which the review stage uses for its reuse rule (7.5, step 2).
 2a. Contrarian Carl runs after the others (`plan_carl`, on opus) with all of their advice in front of
    him, and challenges it. His advice goes to the synthesis with the rest, and he takes part in the
    rebuttal round like any other seat.
@@ -467,7 +473,7 @@ commit rather than from the base; `git show` of the driver commit is the place t
    usable stance keeps the synthesis's own views and is classified as with the flag off (journaled). When a
    repair call rewrites a stance card, the driver re-attaches the stance views and checks each `favours`
    against the repaired options; one that names no option becomes `no_stance` and the drop is journaled. Review
-   runs the same pass after triage, with no rebuttal round (section 7.5, step 4b).
+   runs the same pass after triage, then the review rebuttal round on split questions (section 7.5, step 4b).
 5. Questions go through the resolver. Synthesis is resumed with the answers and returns the final plan.
 6. **Verification.** One independent auditor call, which did not take part in planning, checks the
    final plan against the ticket, the answers, the directions, and the principles: does it do what
@@ -541,6 +547,15 @@ relies on the judge's own `edit_weakens` self-report.
    lines or fewer, seats are limited to the always-on lenses plus the three lenses with the most scout
    candidates; the candidates of the unseated lenses become findings, so the verifier still sees them
    (decision 53).
+   **North Star scouts.** Nick's three scouts are reused unless the merge-base has moved or the stored plan has
+   changed, including plan-interface addenda from answered cards. The reuse key is the merge-base sha and the
+   plan fingerprint saved with the plan. A rerun saves the new key before the scouts are called, and shows Nick
+   what changed (the new and gone entries per lens, with the reason). Review gets the scouts' quotes only, without
+   the `touches` commentary. The open-work list is timestamped and refreshed when it is over an hour old. A blind
+   lens is retried; after two failed attempts it is raised at the merge gate under "North Star lenses Nick could
+   not read". This is a reuse rule, not a freshness guarantee against main. Before review the merge-base changes
+   mainly after a red check, when `heal.sync_base` merges the base in. A main that moved without that does not
+   force a rerun, so the scouts may judge the change against an older main.
 2a. **Contrarian Carl, after the others.** One call (`review_carl`) reads the diff and every finding
    the others returned. He adds what they walked past and names the findings he thinks are wrong,
    with his reason. A disputed finding carries that reason to the verifier, the Triage Chief and the
@@ -567,7 +582,15 @@ relies on the judge's own `edit_weakens` self-report.
    findings this round as its own advice, and no recommendation. The views replace the card's single-lens
    view; a card on which no expert gave a usable stance keeps the views it would have with the flag off, and
    the fallback is journaled. A panel against the recommendation is flagged on the card and in the journal.
-   There is no rebuttal round in review.
+   **Review rebuttal round (split-only, `questions.panel_stances`).** A question is split when its live views
+   favour two or more option ids, or one favours a non-option; the recommendation is not a party. Each seat that
+   holds a live view on any split *needs you* question gets one call (`review_rebuttal`), covering all of that seat's
+   split questions, that shows the other experts' live views. Each seat holds, moves, or withdraws. A withdrawal is a `no_stance` view with `absent_reason: withdrawn`
+   and is shown on the card as "withdrew from `was`". A seat that missed the call keeps its earlier view as `absent`
+   and it still counts. If every expert withdraws, the card's outcome says so and its reasoning cites a withdrawn
+   expert's argument with no option. Panel cards are not merged (step 4c) and are not consensus-eligible. The round
+   costs one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's
+   split questions, per review round. It is journaled and reported as "Round N: rebuttal".
 4c. **Merge cards.** After triage, overlapping *needs you* cards are merged. A small matcher call proposes
    groups of finding ids. The driver accepts a group only when every member has the same kind, option ids,
    recommended option and file set. CRITICAL and security findings are never merged. The round records
@@ -612,7 +635,9 @@ After approval, `mergegate.py`:
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
    repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most
    three times, then stop `merge-contended`.
-5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
+5. Confirms the provider reports the PR merged, removes the worktree, releases the line. The worktree and
+   branch are kept, with a warning naming the commits, when they hold a commit the gate did not judge. Hand
+   commits found on a resume are shipped back to the gate; on an already-merged PR they refuse the resume.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
 force-push. The shared helper reaps a dead holder's ticket. After a merge this stage performed (not a resumed, already-merged PR), flow3 records the new main sha as base-verified, best effort: a failed write is journaled, not fatal.
@@ -640,7 +665,8 @@ its card, the verbatim reply, and the step that acted on it.
 with step, role, and model. `flow3 status` and the inbox show cost and elapsed time per ticket, per
 step, and a running total for the day. A repo sets a soft budget per ticket (default 15 USD): crossing
 it adds a line to the inbox and does not stop the flow. A hard ceiling (default 40 USD) is a stop
-(`budget`). On a subscription these are notional figures; they are still the honest measure of which
+(`budget`) between stages: a stage that started under the ceiling runs to its end, including after a
+park or a resume, and may go over it by up to 25%; past the ceiling plus 25% it stops before its next call. The next stage that needs a model call stops. On a subscription these are notional figures; they are still the honest measure of which
 steps are expensive. Per-call limits (turns, wall clock) are in the config table.
 
 **Speed.** Experts run in parallel, reviewers run in parallel, tickets run in parallel. Mid-flow

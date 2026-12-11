@@ -4,12 +4,12 @@
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-_TMP = tempfile.mkdtemp(prefix="flow3-test-")
+from _tempdirs import temp_dir  # noqa: E402
+_TMP = temp_dir(prefix="flow3-test-")
 os.environ["FLOW3_HOME"] = _TMP
 
 from _test_harness import Harness  # noqa: E402
@@ -268,6 +268,45 @@ h.test_result("merged PR with a hand commit: resume refused, nothing runs",
               refused_msg is not None and "already merged" in refused_msg and "after confirm" in refused_msg
               and calls[before:] == [], str(refused_msg) + str(calls[before:]))
 
+# #915 (2): following the refusal's own remedy clears it: the saved branch keeps the commit, and the resume finishes.
+import re as _re  # noqa: E402
+steps = _re.findall(r"^  (git -C .*)$", refused_msg or "", _re.M)
+for line in steps:
+    subprocess.run(line.replace("<new-branch>", "saved-32").split(), check=True, capture_output=True)
+before = len(calls)
+act = engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}),
+                      lambda f: SimpleNamespace(flow=f, provider=MERGED))
+saved = _git(Path(_TMP) / "wt32", "log", "--format=%s", "-1", "saved-32")
+h.test_result("#915: following the refusal's remedy clears it; the resume finishes and the commit is kept",
+              len(steps) == 2 and calls[before:] == ["merge"] and act.kind == "finish" and saved == "after confirm",
+              str((steps, calls[before:], saved)))
+h.test_result("#915: the refusal also names merged-elsewhere as the way to close the flow as it is",
+              "merged-elsewhere 32" in (refused_msg or ""), str(refused_msg))
+
+# #915 (3): a merge run killed after it judged and pushed its own base sync, before its `finally` recorded the merge
+# head. What it leaves on disk: merge_run with its start, reference and judged, and no merge.head.
+def _killed(issue: int, provider: Any) -> Tuple[FlowDir, Any]:
+    build = lambda f: SimpleNamespace(flow=f, provider=provider)  # noqa: E731
+    f = _merge_stop(issue, _base_sync_then_stop, build)
+    shipped = str(f.data("ship")["head"])
+    f.set_data("merge", {})
+    f.set_data("merge_run", {"start": shipped, "reference": shipped,
+                             "judged": _git(Path(_TMP) / ("wt%d" % issue), "rev-parse", "HEAD")})
+    return f, build
+
+
+for issue, provider, label in ((47, MERGED, "merged PR"), (48, OPEN, "open PR")):
+    flow, build = _killed(issue, provider)
+    before = len(calls)
+    try:
+        act = engine.run_flow(flow, Event("resume"), make_stages({"ship": _ship_here}), build)
+        outcome = act.kind
+    except engine.ResumeRefused as exc:
+        outcome = "refused: %s" % exc
+    h.test_result("#915: after a killed merge run (%s), its own base sync is not a hand commit: merge reruns, no "
+                  "refusal, no re-ship" % label, calls[before:] == ["merge"] and outcome == "finish",
+                  str((calls[before:], outcome)))
+
 # 8b2. Merged but unconfirmed, HEAD still on the commit the merge stage recorded: the merged path reruns merge.
 flow = _merge_stop(34, _merged_unconfirmed, lambda f: SimpleNamespace(flow=f, provider=MERGED))
 before = len(calls)
@@ -347,5 +386,27 @@ _git(Path(_TMP) / "wt36", "checkout", "-q", "-b", "other")
 msg, unchanged = _refused(flow)
 h.test_result("clean wrong branch: resume refused, no stage runs", msg is not None and msg.startswith("resume refused")
               and unchanged, str(msg))
+
+# #915 (1): a merge decision without --expect-head still pins the head the gate showed, so a hand commit made at the
+# gate is shipped again and asked about, never merged unseen.
+from scripts.flow3.types import FlowState  # noqa: E402
+
+pinned: List[Any] = []
+gate = FlowDir.create("proj", 915, "Merge pin", ROOT)
+gate.set_flow_state(FlowState(stage="merge_gate", status="merge_gate"))
+gate.set_data("ship", {"head": "a" * 40, "pr": 1})
+engine.run_flow(gate, Event("merge_decision", decision="merge"), make_stages(
+    {"merge": lambda c: (pinned.append(c.data("merge_expect")), StageResult("done"))[1]}), ctx)
+h.test_result("#915: a plain merge decision pins the ship head as the approved head",
+              pinned == [{"head": "a" * 40}], str(pinned))
+gate = FlowDir.create("proj", 916, "Merge pin recorded", ROOT)
+gate.set_flow_state(FlowState(stage="merge_gate", status="merge_gate"))
+gate.set_data("ship", {"head": "a" * 40, "pr": 1})
+gate.set_data("merge", {"head": "b" * 40, "ship_head": "a" * 40})
+pinned.clear()
+engine.run_flow(gate, Event("merge_decision", decision="merge"), make_stages(
+    {"merge": lambda c: (pinned.append(c.data("merge_expect")), StageResult("done"))[1]}), ctx)
+h.test_result("#915: after an earlier merge run, the recorded merge head is the one pinned",
+              pinned == [{"head": "b" * 40}], str(pinned))
 
 h.summarize_and_exit()

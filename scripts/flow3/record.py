@@ -6,6 +6,7 @@ output paths, and the stop screen. Everything here is written by the driver, nev
 import dataclasses
 import json
 import re
+import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -192,6 +193,43 @@ def uncommitted(worktree: str) -> List[str]:
         return []
 
 
+def _blob(wt: Path, path: str) -> str:
+    """The git blob id of a worktree file's current bytes, or "" when the file is gone."""
+    return gitops.git(["hash-object", "--", path], wt) if (wt / path).is_file() else ""
+
+
+def mark_install_leftovers(flow: FlowDir, files: Sequence[str]) -> None:
+    """Record the files a failed install left in a tree that was clean before it, with their bytes, so a later
+    stop and resume refusal can tell them apart from the human's own edits (#915). An empty list clears it."""
+    wt = Path(str(flow.get("worktree") or ""))
+    marks: Dict[str, Dict[str, Any]] = {}
+    for f in files:
+        tracked = gitops._git_rc(["cat-file", "-e", "HEAD:" + f], wt)[0] == 0
+        marks[f] = {"blob": _blob(wt, f), "tracked": tracked}
+    flow.set_data("install_leftovers", {"paths": marks})
+
+
+def install_leftovers_restore(flow: FlowDir, files: Sequence[str]) -> str:
+    """The git commands that restore `files`, when every one of them is still exactly what a failed install left;
+    otherwise "" (a file the human has touched since is theirs, so nothing is offered). Never raises."""
+    try:
+        marks = (flow.data("install_leftovers") or {}).get("paths") or {}
+        wt = Path(str(flow.get("worktree") or ""))
+        if not files or not marks or any(f not in marks or _blob(wt, f) != marks[f].get("blob") for f in files):
+            return ""
+    except (gitops.GitError, OSError, AttributeError):
+        return ""
+
+    tracked = [f for f in files if marks[f].get("tracked")]
+    untracked = [f for f in files if not marks[f].get("tracked")]
+    cmds = []
+    if tracked:
+        cmds.append("git -C %s checkout HEAD -- %s" % (shlex.quote(str(wt)), " ".join(shlex.quote(f) for f in tracked)))
+    if untracked:
+        cmds.append("git -C %s clean -f -- %s" % (shlex.quote(str(wt)), " ".join(shlex.quote(f) for f in untracked)))
+    return " && ".join(cmds)
+
+
 def git_in_progress(flow: FlowDir) -> str:
     """What is unfinished in the flow's worktree (a merge, a rebase, a conflict, a detached HEAD), or "" when
     nothing is or git cannot say. Read-only."""
@@ -237,14 +275,16 @@ def merge_reference(flow: FlowDir) -> str:
 
 
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
-    """The subset of `files` that is protected: the flow's spec tests and the repo's flow.yaml
-    `protected_paths`. Never raises: when flow.yaml cannot be read, only the spec tests are matched."""
-    patterns: List[str] = []
+    """The subset of `files` that is protected: the flow's spec tests, the repo's flow.yaml `protected_paths`, and
+    the always-protected paths (the driver config and the principles file; #922). Never raises: when flow.yaml
+    cannot be read, only the spec tests and the driver config are matched."""
+    # Lazy import: repoconfig is not needed by the rest of this module.
+    from scripts.flow3 import repoconfig
+    patterns: List[str] = [repoconfig.CONFIG_RELPATH]
     try:
-        patterns = [str(p) for p in flow.get("protected") or []]
-        # Lazy import: repoconfig is not needed by the rest of this module.
-        from scripts.flow3 import repoconfig
-        patterns += list(repoconfig.load(Path(str(flow.get("repo_root")))).protected_paths)
+        patterns += [str(p) for p in flow.get("protected") or []]
+        cfg = repoconfig.load(Path(str(flow.get("repo_root"))))
+        patterns += list(cfg.protected_paths) + repoconfig.always_protected(cfg)
     except Exception:
         pass  # fall back to whatever could be determined
     return [f for f in files if gitops.match_protected(str(f), patterns)]
@@ -301,6 +341,9 @@ def stop_screen(flow: FlowDir) -> str:
             # Under an unfinished git operation --commit is refused, so the Git line above replaces this one.
             merge_note = (" This pushes the commit and the merge gate will ask again."
                           if stop.get("stage") in ("merge", "merge_gate") else "")
+            restore = install_leftovers_restore(flow, dirty)
+            if restore:
+                extra += f"Restore:   left by the failed install, not by you: {restore} && {resume_cmd}\n"
             extra += f"Commit:    {resume_cmd} --commit{merge_note}\n"
     stopped_at = next((str(r["ts"]) for r in reversed(flow.events()) if r.get("kind") == "stop" and r.get("ts")), "")
     if head_moved_since(flow, parse_ts(stopped_at)):

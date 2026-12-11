@@ -8,14 +8,14 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-mgtest-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-mgtest-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 
 from _test_harness import Harness  # noqa: E402
@@ -303,6 +303,17 @@ stop = stops(lambda: mergegate.run(b.ctx))
 h.test_result("pre_merge failure stops with class check", stop is not None and stop.cls == "check", str(stop))
 h.test_result("nothing merged after a failed pre_merge", "x.txt" not in b.main_files()
               and b.ctx.provider.pr_state(1) == "open")
+
+# -- 9b. a pre_merge command that writes files, then base moves: the next round still merges (#822)
+b = Box("g9b", ["pre_merge: [\"echo gen > generated.txt; echo changed >> README.md\"]"])
+state = {"n": 0}
+mergegate._base_moved = moved_once  # type: ignore[assignment]
+stop = stops(lambda: mergegate.run(b.ctx))
+mergegate._base_moved = real_moved  # type: ignore[assignment]
+h.test_result("#822: pre_merge changes do not stop the next merge round as uncommitted work", stop is None, str(stop))
+h.test_result("#822: the merge went round again and landed without the pre_merge command's changes",
+              (b.flow.data("merge") or {}).get("attempts") == 2 and "x.txt" in b.main_files()
+              and "generated.txt" not in b.main_files(), "%s %s" % (b.flow.data("merge"), b.main_files()))
 
 # -- 10. method: command runs under the lock with the env, and the provider must still confirm
 envfile = TMP / "g10-env.json"
@@ -649,3 +660,38 @@ finally:
 h.test_result("Test 33c: the gate shows the read-error note in the panel section",
               "Note: the decision log could not be read" in screen_err.partition("Decisions made without you")[0],
               screen_err)
+
+# #915 (4, 9): after the merge, the worktree and branch are removed only when they hold nothing unjudged.
+def _branches(b: Box) -> List[str]:
+    return sh(["git", "branch", "--list", b.branch], b.clone).split()
+
+
+def _extra_commit(b: Box) -> None:
+    (b.wt / "late.txt").write_text("late\n")
+    gitops.commit_all(b.wt, "after the gate")
+
+
+b = Box("g915-keep")
+judged = gitops.head_sha(b.wt)
+_extra_commit(b)
+warns = mergegate._post_merge(b.ctx, b.wt, b.branch, judged)
+h.test_result("#915: a worktree holding a commit the gate never judged is kept with its branch, and the warning says so",
+              b.wt.is_dir() and b.branch in _branches(b) and len(warns) == 1 and "kept the worktree" in warns[0]
+              and "after the gate" in warns[0], str(warns))
+
+b = Box("g915-gone")
+judged = gitops.head_sha(b.wt)
+gitops.remove_worktree(b.clone, b.wt)
+warns = mergegate._post_merge(b.ctx, b.wt, b.branch, judged)
+h.test_result("#915: with the worktree already gone and nothing unjudged, the local branch is deleted and nothing warns",
+              warns == [] and _branches(b) == [], "%s %s" % (warns, _branches(b)))
+
+b = Box("g915-gone-extra")
+judged = gitops.head_sha(b.wt)
+_extra_commit(b)
+gitops.remove_worktree(b.clone, b.wt)
+warns = mergegate._post_merge(b.ctx, b.wt, b.branch, judged)
+h.test_result("#915: with the worktree gone but the branch past the judged commit, the branch is kept and the warning "
+              "does not claim a worktree was kept",
+              b.branch in _branches(b) and len(warns) == 1 and "already gone" in warns[0]
+              and "kept the worktree" not in warns[0] and "after the gate" in warns[0], str(warns))

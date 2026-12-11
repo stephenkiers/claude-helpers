@@ -34,11 +34,31 @@ _FAILURE_DETAIL = re.compile(
     r"^\s*(?:error(?:\[\w+\])?:|Expected:|Received:|AssertionError|Traceback \(most recent|E  \s|\d+:\d+\s+error\b)"
     r"|\berror TS\d+|panicked at")
 _BEFORE, _AFTER = 14, 2
+# What a tool prints when it cannot find a dependency. Each form needs the punctuation the tool puts around
+# the words, because the words alone also appear in test titles: a suite that tests failure handling prints
+# "command not found" and "Cannot find module" on the lines of its passing tests (#625).
+_MISSING_DEP_LINE = re.compile(
+    r"(?:ModuleNotFoundError|ImportError|python[\d.]*): No module named "
+    r"|: command not found\s*$|^\s*zsh: command not found: \S"
+    r"|Cannot find (?:module|package) ['\"]|ERR_MODULE_NOT_FOUND"
+    r"|node_modules.*(?:not found|missing|no such)|(?:missing|no such).*node_modules",
+    re.IGNORECASE)
+# A line a runner prints for a test that passed. Whatever its title says, it reports no missing tool.
+_PASSED_TEST = re.compile(r"^\s*(?:✓|✔|√|\(pass\)|PASS(?:ED)?\b|ok\b)")
 
 
 def strip_ansi(text: str) -> str:
     """Text without terminal colour and cursor codes, which hide line starts from every pattern here."""
     return _ANSI.sub("", text)
+
+
+def missing_dependency(output: str) -> bool:
+    """
+    True when a line of `output` is a tool saying it could not find a module, package or command.
+    Lines that report a passed test never count. Pure: reads only the text given.
+    """
+    return any(_MISSING_DEP_LINE.search(ln) and not _PASSED_TEST.search(ln)
+               for ln in strip_ansi(output).splitlines())
 
 
 # Modes that set up or tidy the tree and do not run the repo's check or tests. They are never queued.
@@ -54,7 +74,7 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     Run `command` through the shell in cwd, streaming stdout and stderr to out_path. The process runs
     in its own session; on timeout the whole group is killed. When the repo limits concurrent checks
     (check.max_concurrent) this waits for a turn first, and that wait counts toward neither the timeout
-    nor the duration. install and format are not queued. The tree id is read once the turn is taken.
+    nor the duration; it is returned as queue_wait_secs (0.0 when unqueued). install and format are not queued. The tree id is read once the turn is taken.
     on_wait may take (position, limit) or (position, limit, ahead); slot picks the form by arity.
     on_start, when given, is called once the turn is held and before the command starts, so a caller
     can sample the worktree at the moment the command begins rather than while it queued.
@@ -63,7 +83,9 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     queued = mode not in UNQUEUED_MODES
     turn = (check_queue.slot(cwd, label=mode, on_wait=on_wait, priority=priority) if queued
             else contextlib.nullcontext({}))
+    asked = time.monotonic()
     with turn as held:
+        queue_wait = time.monotonic() - asked if queued else 0.0
         try:
             tree = gitops.tree_id(cwd)
         except (gitops.GitError, OSError):
@@ -96,7 +118,12 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     output = out_path.read_text(encoding="utf-8", errors="replace")
     return CheckRun(ok=(code == 0 and not timed_out), command=command, mode=mode, exit_code=code,
                     timed_out=timed_out, duration_secs=duration, tree=tree, output_path=str(out_path),
-                    trimmed=trim(output), reused=False)
+                    trimmed=trim(output), reused=False, queue_wait_secs=queue_wait)
+
+
+def timing_fields(run: CheckRun) -> Dict[str, float]:
+    """The run's command time and queue wait, in seconds rounded to 0.1, as fields for the `check` event."""
+    return {"duration_secs": round(run.duration_secs, 1), "queue_wait_secs": round(run.queue_wait_secs, 1)}
 
 
 def _windows(lines: List[str], pattern: "re.Pattern[str]", upto: int, taken: List[bool], budget: int) -> int:

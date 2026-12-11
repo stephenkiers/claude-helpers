@@ -10,7 +10,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -18,7 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
@@ -254,6 +254,17 @@ screen = record.stop_screen(flow)
 h.test_result("stop screen marks protected dirty files with (protected) suffix",
               SPEC + " (protected)" in screen and "src/unprotected.py" in screen
               and "src/unprotected.py (protected)" not in screen, screen)
+# #922: the always-protected driver config is marked too, with no entry in the flow's protected list.
+(clone / ".claude").mkdir(exist_ok=True)
+(clone / ".claude" / "flow.yaml").write_text((clone / ".claude" / "flow.yaml").read_text()
+                                             if (clone / ".claude" / "flow.yaml").exists() else "")
+with open(clone / ".claude" / "flow.yaml", "a") as fh:
+    fh.write("# hand edit\n")
+screen = record.stop_screen(flow)
+h.test_result("#922: the stop screen marks a dirty driver config as protected",
+              ".claude/flow.yaml (protected)" in screen, screen)
+h.test_result("#922: protected_dirty includes the always-protected driver config",
+              ".claude/flow.yaml" in record.protected_dirty(flow, [".claude/flow.yaml", "src/unprotected.py"]))
 
 # -- --commit at the merge stage creates a commit, re-ships it and asks the merge gate again ---------
 clone, flow = box("merge-commit")

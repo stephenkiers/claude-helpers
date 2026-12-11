@@ -6,13 +6,13 @@ import io
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")  # no personal git config or principles file leaks in
 (TMP / "userhome").mkdir()
@@ -277,11 +277,50 @@ def t12_run_warns_first():
                   repoconfig.config_source(quiet) == "external" and "WARN" not in err, err)
 
 
+def resume_and_record(repo):
+    """Run cmd_resume on a stub flow with the real drive stubbed. Returns stderr at drive time."""
+    err, seen = io.StringIO(), []
+
+    class StubFlow:
+        def get(self, key, default=None):
+            return str(repo) if key == "repo_root" else default
+
+    def drive(*args, **kwargs):
+        seen.append(err.getvalue())
+        return 0
+
+    saved = (cli._find, cli._drive, cli.engine.resume_refusal)
+    cli._find = lambda args, issue: StubFlow()
+    cli._drive = drive
+    cli.engine.resume_refusal = lambda flow, event, build_ctx: (None, None)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            args = cli._parser().parse_args(["resume", "7", "--repo-root", str(repo)])
+            cli.cmd_resume(args, {}, lambda flow: None)
+    finally:
+        cli._find, cli._drive, cli.engine.resume_refusal = saved
+    if len(seen) != 1:
+        raise AssertionError("expected one drive, got %d" % len(seen))
+    return seen[0]
+
+
+def t13_resume_warns_first():
+    # #922 r4-18: resume reads the config again, so widening keys the in-repo file asks for are lowered again.
+    repo = make_repo("t13resume", in_repo=WIDE)
+    before = resume_and_record(repo)
+    h.test_result("T13 resume warns on stderr before driving",
+                  "trust-widening key(s) ignored" in before and "WARN ignored budget.hard_usd" in before, before)
+    quiet = make_repo("t13quietresume", in_repo=WIDE, outside=WIDE)
+    before = resume_and_record(quiet)
+    h.test_result("T13 resume prints no WARN with an outside config",
+                  repoconfig.config_source(quiet) == "external" and "WARN" not in before, before)
+
+
 for fn in (t1_in_repo_widening_is_clamped, t2_outside_file_is_not_clamped, t3_safe_in_repo_values_are_kept,
            t4_invalid_in_repo_still_raises, t5_every_field_is_classified, t6_doctor_warns_loudly,
            t7_doctor_is_quiet_with_outside_config, t8_source_is_decided_by_the_file_existing,
            t9_config_and_principles_are_always_protected, t10_init_in_repo_notes_widening_keys,
-           t11_saving_a_tests_command_keeps_the_file, t12_run_warns_first):
+           t11_saving_a_tests_command_keeps_the_file, t12_run_warns_first, t13_resume_warns_first):
     case(fn)
 
 h.summarize_and_exit()

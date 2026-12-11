@@ -5,13 +5,13 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-group-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-group-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
@@ -439,8 +439,8 @@ def test_t19_a_grouped_answer_carries_no_reason_into_the_fleet_rulings():
     ctx = make_batch([agreed("Q1")])
     card = cards_of(ctx)["Q1"]
     captured: List[Dict[str, Any]] = []
-    real = (epic_rulings.fleet_of, epic_rulings.read_rulings, epic_rulings.add_ruling)
-    epic_rulings.fleet_of = lambda repo, issue: {"repo": "r", "id": "f1"}
+    real = (epic_rulings.group_of, epic_rulings.read_rulings, epic_rulings.add_ruling)
+    epic_rulings.group_of = lambda repo, issue: {"repo": "r", "id": "f1"}
     epic_rulings.read_rulings = lambda repo, fid: []
     epic_rulings.add_ruling = lambda repo, fid, row: captured.append(row) or "ruling-1"
     try:
@@ -449,7 +449,7 @@ def test_t19_a_grouped_answer_carries_no_reason_into_the_fleet_rulings():
         single = Answer("Q1", "a", "Option A", "human", reason="my own words", in_group=False)
         epic_rulings.note_answer(ctx, card, single, "b1")
     finally:
-        epic_rulings.fleet_of, epic_rulings.read_rulings, epic_rulings.add_ruling = real
+        epic_rulings.group_of, epic_rulings.read_rulings, epic_rulings.add_ruling = real
 
     assert len(captured) == 2
     assert captured[0]["reason"] == ""

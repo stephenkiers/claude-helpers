@@ -14,7 +14,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,7 +21,8 @@ from typing import Any, Dict, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-check-queue-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="tower-check-queue-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["HOME"] = str(TMP / "userhome")
@@ -152,7 +152,7 @@ text = json.dumps(raw)
 leaked = [k for r in rows for k in ("pid", "started", "child_pid", "child_started", "_file") if k in r]
 h.test_result("no row carries a pid or start time", not leaked and '"pid"' not in text and '"started"' not in text,
               repr(leaked))
-h.test_result("the pid value itself is not in the response", ("%d" % os.getpid()) not in text.replace("%.1f" % now, ""),
+h.test_result("the pid value itself is not in the response", ("%d" % os.getpid()) not in text.replace("%.1f" % now, "").replace(TMP.name, ""),  # temp_dir names the folder after the pid
               text[:200])
 
 # ---- auth -------------------------------------------------------------------------------------------
