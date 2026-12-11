@@ -722,3 +722,24 @@ h.test_result("#915: with the worktree gone but the branch past the judged commi
               "does not claim a worktree was kept",
               b.branch in _branches(b) and len(warns) == 1 and "already gone" in warns[0]
               and "kept the worktree" not in warns[0] and "after the gate" in warns[0], str(warns))
+
+# -- #648: the Check section says which checks ran on the tree the gate shows
+b = Box("g648-fast")
+b.flow.event("check", mode="fast", ok=True, tree="1234567890abcdef")
+check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
+h.test_result("#648: a gate whose only check was the fast check says the full check has not run on this tree "
+              "and that it runs when you choose merge",
+              "fast check passed on tree 1234567890ab" in check_text
+              and "The full check (`python3 %s/check.py %s full`) has not run on this tree" % (b.ctl, b.ctl) in check_text
+              and "It runs when you choose merge" in check_text
+              and "This ticket has no spec tests of its own." in check_text, check_text)
+
+b = Box("g648-reused-red")
+b.flow.event("check", mode="full", ok=False, tree="fedcba9876543210")
+b.flow.event("check_reused", mode="full", ok=False, tree="fedcba9876543210")
+check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
+h.test_result("#648: a reused failing full check reads FAILED on the gate, never passed",
+              "full check FAILED (recorded result reused) on tree fedcba987654" in check_text
+              and "passed" not in check_text, check_text)
+
+h.summarize_and_exit()
