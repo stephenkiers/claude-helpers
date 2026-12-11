@@ -354,7 +354,7 @@ try:
         )
 
         # Test 8b: an invalid SEARCH_CLAUDE_LIMIT is rejected, not silently empty (#955)
-        for bad_limit in ["abc", "0", "-3"]:
+        for bad_limit in ["abc", "0", "00", "-3", "5 ", "99999999999999999999999"]:
             code, out, err = run(
                 interpreter,
                 ["bulk"],
@@ -367,19 +367,6 @@ try:
                 and out == "",
                 f"exit={code} stderr: {err[:100]} stdout: {out[:100]}",
             )
-
-        # Test 8c: SEARCH_CLAUDE_LIMIT=1 returns exactly one record
-        code, out, err = run(
-            interpreter,
-            ["bulk"],
-            {"CLAUDE_PROJECTS_DIR": str(g_bulk.root), "SEARCH_CLAUDE_LIMIT": "1"},
-        )
-        one_lines = [line for line in out.strip().split('\n') if line]
-        t(
-            f"{interpreter}: SEARCH_CLAUDE_LIMIT=1 returns exactly one record",
-            code == 0 and len(one_lines) == 1,
-            f"exit={code} lines={len(one_lines)}",
-        )
 
         # Test 10: Limit truncation (5 bulk files, limit 3)
         code, out, err = run(

@@ -65,8 +65,10 @@ if [ ${#QUERY_WORDS[@]} -eq 0 ]; then
 fi
 
 # --- Validate limit ---
-if ! [[ "$LIMIT" =~ ^[0-9]+$ ]] || [ "$LIMIT" -eq 0 ]; then
-  echo "error: SEARCH_CLAUDE_LIMIT must be a positive integer" >&2
+# Regex only, with a digit cap: a numeric test would print bash noise and let
+# values past 2^63 through. Leading zeros stay valid, as with --days.
+if ! [[ "$LIMIT" =~ ^0*[1-9][0-9]{0,8}$ ]]; then
+  echo "error: SEARCH_CLAUDE_LIMIT must be a positive integer, got '$LIMIT'" >&2
   exit 1
 fi
 
