@@ -256,8 +256,23 @@ ticket), and says whether fixing it would widen the pull request. The driver the
   any round, or an open issue with the same marker key. On a match nothing new is filed. The merge gate's
   deferred list shows "filed as #N" or "already tracked as #N". A filing that fails keeps a draft in the
   flow's `followups/` folder and says it is not filed; the flow does not stop.
-- A deferred low finding outside the pull request's files, or one that would widen it, and any deferred
-  finding the triage gave no scope, become a card as before. A plan non-goal stays deferred as before.
+  When you answer "file it" on a deferral card, the same exact match runs first, and a card that says it
+  duplicates another ("Duplicate of r0-1", "File it together with r0-5") is recorded against that card's
+  issue when it is filed, so no second issue is filed. A filed body has each finding id replaced by its issue
+  number (`#N`), or marked "(not filed)", and carries the same follow-up marker.
+- A deferred low finding outside the pull request's files, or one that would widen it, goes on the repo's
+  low-severity tracker issue ("Low-severity review follow-ups"), with no card. The tracker is one standing
+  issue per repo: a checklist, one line per finding (its title, file, flow and pull request), each line keyed
+  by the finding's file and title, so the same finding raised again by any flow adds nothing, even after its
+  line is ticked. The first use creates the tracker; its number is kept in
+  `<config home>/<owner>.<name>.low-tracker.json`, and adds are serialised by a lock beside it. Tick or delete
+  lines on a low-hanging-fruit day. A low already tracked exactly as an open follow-up issue is not added, and
+  its reason names that issue. The merge gate's deferred list shows "added to the low-severity tracker #N" or
+  "already on the low-severity tracker #N". When the tracker cannot be updated (the provider fails, the body
+  would grow past 60,000 characters, or the edit does not read back after one retry), the failure is journalled
+  and those findings become cards as before; the flow does not stop.
+- Any deferred finding the triage gave no scope becomes a card as before. A plan non-goal stays deferred as
+  before.
 
 Each such card has three options: fix it here, file it, or leave it. If you choose "file it" the driver
 files the issue and the record carries its number. A round asks at most eight of these, worst first; any

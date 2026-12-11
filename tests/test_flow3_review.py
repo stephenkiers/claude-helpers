@@ -849,14 +849,77 @@ h.test_result("#981: a low inside the PR's files that does not widen it is fixed
               and "low-severity fix inside files this PR already changes" in t["doing_it"][0]["route"]["reason"]
               and t["deferred"] == [], str(t))
 
-box = route_round([finding("a nit in z", "low", file="src/z.py")],
-                  deferred=[{"finding_id": "r0-1", "reason": "small", "kind": "not_worth_it", "scope": "beyond"}])
+# An unrelated low goes on the repo's low-severity tracker issue, with no card (#981 part 4).
+from scripts.flow3 import low_tracker  # noqa: E402
+LOW_BEYOND = {"finding_id": "r0-1", "reason": "small", "kind": "not_worth_it", "scope": "beyond"}
+LOW_KEY = finding_key("src/z.py", "a nit in z")
+
+
+def tracker_issues(b: Box) -> List[Path]:
+    return [p for p in issue_files(b) if low_tracker.is_tracker(p.read_text())]
+
+
+box = route_round([finding("a nit in z", "low", file="src/z.py")], deferred=[dict(LOW_BEYOND)])
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+d0 = rnd["triage"]["deferred"][0] if rnd["triage"]["deferred"] else {}
+trk = tracker_issues(box)
+tnum = int(trk[0].stem) if trk else -1
+tbody = trk[0].read_text() if trk else ""
+h.test_result("#981: an unrelated low adds one line to the tracker (created on first use) and asks no card",
+              res.kind == "done" and questions.open_batch(box.flow) is None and len(trk) == 1
+              and low_tracker.keys_in(tbody) == {LOW_KEY} and "a nit in z (src/z.py:3; flow " in tbody
+              and d0.get("on_tracker") is True and d0["reason"].endswith("added to the low-severity tracker #%d" % tnum)
+              and len(issue_files(box)) == 2, str(d0) + tbody)
+h.test_result("#981: the merge gate's deferred list shows the tracker number",
+              any("low-severity tracker #%d" % tnum in line for line in mergegate._deferred(box.ctx)),
+              str(mergegate._deferred(box.ctx)))
+
+low_f = {"id": "r1-1", "file": "src/z.py", "title": "a nit in z", "severity": "low", "lens": "L", "detail": "d"}
+low_by = {"r1-1": low_f}
+RESUMED = {"low_tracker": {"intent": [LOW_KEY], "number": tnum, "present": []}}
+for label, cur0 in (("the same round on resume", RESUMED),
+                    ("a later round or another flow", {})):
+    item = {"finding_id": "r1-1", "route": {"action": "file", "reason": "R"}}
+    edits: List[int] = []
+    real_edit = box.ctx.provider.edit_issue_body
+    box.ctx.provider.edit_issue_body = lambda n, b: (edits.append(n), real_edit(n, b))  # type: ignore[method-assign]
+    done = review_route.track_lows(box.ctx, cur0, [item], low_by, [], lambda phase: None)
+    box.ctx.provider.edit_issue_body = real_edit  # type: ignore[method-assign]
+    h.test_result("#981: %s adds nothing to the tracker" % label,
+                  done == {"r1-1"} and edits == [] and trk[0].read_text() == tbody and item.get("on_tracker") is True
+                  and ("#%d" % tnum) in item["reason"] and tracker_issues(box) == trk, item["reason"])
+h.test_result("#981: a finding already on the tracker says so",
+              item["reason"] == "R; already on the low-severity tracker #%d" % tnum, item["reason"])
+trk[0].write_text(tbody.replace("- [ ]", "- [x]"))
+item = {"finding_id": "r1-1", "route": {"action": "file", "reason": "R"}}
+review_route.track_lows(box.ctx, {}, [item], low_by, [], lambda phase: None)
+h.test_result("#981: a ticked line counts as present: nothing is re-added",
+              trk[0].read_text() == tbody.replace("- [ ]", "- [x]") and "already on" in item["reason"], item["reason"])
+
+box = route_round([finding("a nit in y", "low", file="src/y.py")], deferred=[dict(LOW_BEYOND)])
+box.ctx.provider.create_issue("Tracked elsewhere", "Body.\n\n" + render_marker(
+    Marker(finding_key("src/y.py", "a nit in y"), "another-flow", 7, "low", ("src/y.py",))))
 before = issue_files(box)
 res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#981: an unrelated low already tracked as an open follow-up is not added; its reason names the issue",
+              res.kind == "done" and questions.open_batch(box.flow) is None and issue_files(box) == before
+              and "already tracked as #" in d0["reason"] and not tracker_issues(box), str(d0))
+
+
+def cannot_edit(number: int, body: str) -> None:
+    raise ProviderError("no network")
+
+
+box = route_round([finding("a nit in x", "low", file="src/x.py")], deferred=[dict(LOW_BEYOND)])
+box.ctx.provider.edit_issue_body = cannot_edit  # type: ignore[method-assign]
+res = review.run(box.ctx)
 cards = (questions.open_batch(box.flow) or {}).get("cards") or []
-h.test_result("#981: an unrelated low keeps its deferral card and is not filed",
-              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"] and issue_files(box) == before,
-              str(res))
+jr = (box.flow.path / "journal.md").read_text()
+h.test_result("#981: when the tracker cannot be updated the low stays a card, the flow goes on, and it is journalled",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"]
+              and "Could not update the low-severity tracker" in jr, str(res) + jr[-400:])
 
 box = route_round([finding("e is odd", "medium", file="src/e.py")],
                   deferred=[{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
@@ -875,6 +938,67 @@ t = data(box)["rounds"][0]["triage"]
 h.test_result("#981: a medium `beyond` the triage put in doing_it is moved out and filed, not fixed here",
               res.info.get("fix_needed") is False and t["doing_it"] == [] and questions.open_batch(box.flow) is None
               and "filed as #" in t["deferred"][0]["reason"], str(t))
+
+# ---- #780: a human-chosen "file it" never files a duplicate, and never says "the r0-N issue" -------------------
+for name, d1, d2 in (("the second card says it duplicates the first", {"reason": "later"},
+                      {"reason": "Duplicate of r0-1", "issue_body": "See the r0-1 issue"}),
+                     ("the first card says it goes together with the second", {"reason": "File it together with r0-2"},
+                      {"reason": "later"})):
+    box = deferral_round([dict(d1, finding_id="r0-1", kind="beyond_ticket"),
+                          dict(d2, finding_id="r0-2", kind="beyond_ticket")], n_findings=2)
+    review.run(box.ctx)
+    before = issue_files(box)
+    questions.apply_reply(box.ctx, "r0-1: file_it\nr0-2: file_it")
+    res = review.run(box.ctx)
+    rnd = data(box)["rounds"][0]
+    new = [p for p in issue_files(box) if p not in before]
+    nums = {fid: rec.get("issue") for fid, rec in rnd["filed"].items()}
+    gate = mergegate._deferred(box.ctx)
+    h.test_result("#780: two file_it cards, %s: one issue, both records name it, the gate shows it for both" % name,
+                  res.kind == "done" and len(new) == 1 and set(nums.values()) == {int(new[0].stem)}
+                  and sorted(nums) == ["r0-1", "r0-2"]
+                  and sum(("#%s" % new[0].stem) in line for line in gate) == 2
+                  and any("already tracked as #%s" % new[0].stem in line for line in gate), str(nums) + str(gate))
+
+box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket",
+                       "issue_body": "Relates to r0-7. See the r0-7 issue."}])
+review.run(box.ctx)
+before = issue_files(box)
+questions.apply_reply(box.ctx, "r0-1: file_it")
+review.run(box.ctx)
+rec = data(box)["rounds"][0]["filed"]["r0-1"]
+new = [p for p in issue_files(box) if p not in before]
+body = new[0].read_text() if new else ""
+mk = parse_marker(body)
+h.test_result("#780: a human-filed record stores its key, the body carries the marker, an unfiled id says so",
+              len(new) == 1 and rec.get("key") == finding_key("src/a.py", "thing 0") and mk is not None
+              and mk.key == rec["key"] and "r0-7 (not filed)" in body and "r0-7 (not filed) (not filed)" not in body,
+              str(rec) + body)
+
+box = route_round([finding("g is odd", "medium", file="src/g.py")], deferred=[dict(BEYOND)])
+review.run(box.ctx)
+auto = data(box)["rounds"][0]["filed"]["r0-1"]["issue"]
+calls: List[str] = []
+bodies: List[str] = []
+box.ctx.provider.create_issue = lambda title, body: (calls.append(title) or bodies.append(body) or 999)  # type: ignore[method-assign]
+cur = {}
+f1 = {"id": "r1-1", "file": "src/g.py", "title": "g is odd", "severity": "medium", "lens": "Uncle Bob", "detail": "d"}
+why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "later"}}, f1, lambda phase: None)
+h.test_result("#780: file_it on a finding auto-filed in an earlier round files nothing and names that issue",
+              calls == [] and why == "you chose to file it: already tracked as #%s" % auto
+              and cur["filed"]["r1-1"]["matched"] is True, why + str(cur))
+
+cur = {"filed": {"r0-1": {"issue": 31, "title": "t"}}}
+f2 = dict(f1, id="r1-2", title="h is odd", file="src/h.py")
+why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "Same as r0-1", "issue_body": "See r0-1"}},
+                                 f2, lambda phase: None)
+h.test_result("#780: a card that duplicates a filed card files nothing and names which card it duplicates",
+              calls == [] and why == "you chose to file it: already tracked as #31 (it duplicates r0-1)", why)
+why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "later", "issue_body": "Like r0-1, see r1-9"}},
+                                 dict(f1, id="r1-3", title="k is odd", file="src/k.py"), lambda phase: None)
+h.test_result("#780: a filed body has each filed id replaced by its number",
+              len(calls) == 1 and why == "you chose to file it: filed as #999" and "Like #31, see r1-9 (not filed)" in bodies[0]
+              and "r0-1" not in bodies[0], why + str(bodies))
 
 # ---- F35: Severity-order deferral with out-of-order input -----------
 # Test that deferrals are ordered by severity regardless of input order

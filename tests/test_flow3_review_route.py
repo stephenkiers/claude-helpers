@@ -150,6 +150,66 @@ h.test_result("existing_match: an open marker issue from another flow is found",
 h.test_result("existing_match: another file with the same title is not a match",
               rr.existing_match(fnd("x", file="src/z.py"), {}, cands[:1], opened) is None)
 
+# ---- unrelated_low_items: one row per case ----------------------------------------------------------------
+# (name, deferred items, findings, expected ids)
+LowRow = Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]], List[str]]
+LOW_ROWS: List[LowRow] = [
+    ("a low outside the PR's files", [{"finding_id": "l-out", "reason": "r", "scope": "beyond"}], [F_LOW_OUT],
+     ["l-out"]),
+    ("a low inside but widening", [{"finding_id": "l-in", "reason": "r", "scope": "beyond", "widens": True}],
+     [F_LOW_IN], ["l-in"]),
+    ("a related low (moved to doing_it) is not one", [{"finding_id": "l-in", "reason": "r", "scope": "beyond"}],
+     [F_LOW_IN], []),
+    ("a medium is not one (it is auto-filed)", [{"finding_id": "m-in", "reason": "r", "scope": "beyond"}],
+     [F_MED_IN], []),
+    ("an unscoped low is not one (it stays a card)", [{"finding_id": "l-out", "reason": "r"}], [F_LOW_OUT], []),
+    ("a low plan non-goal is not one",
+     [{"finding_id": "l-out", "reason": "r", "scope": "beyond", "kind": "non_goal", "non_goal": "N1"}], [F_LOW_OUT],
+     []),
+    ("a nit counts as low", [{"finding_id": "n", "reason": "r", "scope": "beyond"}],
+     [fnd("n", "nit", file="src/z.py")], ["n"]),
+]
+for name, deferred, findings, want in LOW_ROWS:
+    t = tri(deferred=deferred)
+    by = {f["id"]: f for f in findings}
+    rr.route_triage(t, by, CHANGED)
+    got_low = [i["finding_id"] for i in rr.unrelated_low_items(t, by)]
+    h.test_result("unrelated_low_items: " + name, got_low == want and not (set(got_low) & {
+        i["finding_id"] for i in rr.auto_file_items(t, by)}), str(t))
+
 h.test_result("FIX_GUARDS still names the related-low guard", finding_route.RELATED_LOW in finding_route.FIX_GUARDS)
+
+# ---- #780: duplicate references and their replacement ---------------------------------------------
+for text, want in (("Duplicate of r0-10", ["r0-10"]),
+                   ("File it together with r0-5", ["r0-5"]),
+                   ("Same as r1-2", ["r1-2"]),
+                   ("See the r0-10 issue", []),
+                   ("This is a duplicate of r0-3. See r0-4 for context.", ["r0-3"]),
+                   ("DUPLICATE: r0-1 and r0-2; unrelated r0-9", ["r0-1", "r0-2"]),
+                   ("same as r0-1, same as r0-1", ["r0-1"]),
+                   ("duplicate of pr0-1", []),
+                   ("", [])):
+    h.test_result("dup_refs(%r)" % text, rr.dup_refs(text) == want, str(rr.dup_refs(text)))
+
+for text, numbers, want in (("See the r0-10 issue", {"r0-10": 745}, "See #745"),
+                            ("Duplicate of r0-1", {"r0-1": 12}, "Duplicate of #12"),
+                            ("Relates to r0-3", {}, "Relates to r0-3 (not filed)"),
+                            ("Relates to r0-3 (not filed)", {}, "Relates to r0-3 (not filed)"),
+                            ("r0-1 and r0-2", {"r0-1": 7}, "#7 and r0-2 (not filed)"),
+                            ("The r1-1 issue covers it", {"r1-1": 3}, "#3 covers it"),
+                            ("no ids here", {"r0-1": 1}, "no ids here")):
+    h.test_result("replace_refs(%r)" % text, rr.replace_refs(text, numbers) == want, rr.replace_refs(text, numbers))
+
+rounds = [{"filed": {"r0-1": {"issue": 5, "title": "t"}, "r0-2": {"intent": "file", "title": "t"}}}]
+cur = {"filed": {"r1-1": {"issue": 8, "title": "t", "dup_of": ["r1-4"]}}}
+h.test_result("filed_numbers: every round's filed or matched issue, not an intent",
+              rr.filed_numbers(rounds, cur) == {"r0-1": 5, "r1-1": 8}, str(rr.filed_numbers(rounds, cur)))
+for name, fid, refs, want in (("a ref to an earlier round's filing", "r1-2", ["r0-1"], {"issue": 5, "card": "r0-1"}),
+                              ("a ref to an unfiled card", "r1-2", ["r0-2"], None),
+                              ("no refs", "r1-2", [], None),
+                              ("a card that an already-filed card says it duplicates", "r1-4", [],
+                               {"issue": 8, "card": "r1-1"})):
+    got = rr.dup_match(fid, refs, rounds, cur)
+    h.test_result("dup_match: %s" % name, got == want, str(got))
 
 h.summarize_and_exit()

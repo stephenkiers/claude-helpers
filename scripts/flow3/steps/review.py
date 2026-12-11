@@ -637,30 +637,7 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
 
 
 def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
-    """
-    File the issue for a deferral the human chose to track. Returns the reason line for the record.
-    Records intent first (before filing) so a crash does not lose the choice.
-    """
-    filed: Doc = cur.setdefault("filed", {})
-    fid = str(f["id"])
-    if fid not in filed:
-        d = item.get("deferral") or {}
-        title = str(d.get("issue_title") or "").strip() or str(f.get("title") or "")[:80]
-        where = "%s%s" % (f.get("file") or "", (":%s" % f["line"]) if f.get("line") else "")
-        raw_body = str(d.get("issue_body") or "").strip() or "%s\n\n%s" % (f.get("detail"), _fix_text(f))
-        body = "%s\n\nFound by %s while reviewing the change for #%s%s. Filed because the human chose to track it separately." % (
-            common.sanitize_body(raw_body), f.get("lens"), ctx.issue, " (%s)" % where if where else "")
-        # Record intent first, before filing, so a crash does not lose the choice
-        filed[fid] = {"intent": "file", "title": title}
-        _save(ctx.flow, cur, "filing")
-        # Now make the call and record the result
-        result = common.file_issue(ctx, fid, title, body, "review finding %s" % fid)
-        filed[fid] = result
-        _save(ctx.flow, cur, "filing")
-    got = filed[fid]
-    if got.get("issue"):
-        return "you chose to file it: filed as #%s" % got["issue"]
-    return "you chose to file it, but it could NOT be filed (%s); the draft is at %s" % (got.get("error"), got.get("draft"))
+    return review_route.file_deferral(ctx, cur, item, f, lambda phase: _save(ctx.flow, cur, phase))
 
 
 # -- needs_you -------------------------------------------------------------------------------
