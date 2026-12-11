@@ -24,7 +24,7 @@ SUFFIX = 'also reported as '
 
 
 def protected(f: Mapping[str, Any]) -> bool:
-    return not review_merge.mergeable(f)
+    return not review_merge.mergeable(dict(f))
 
 
 def _words(text: Any) -> FrozenSet[str]:
@@ -40,8 +40,9 @@ def _file(f: Mapping[str, Any]) -> str:
 
 
 def _line(f: Mapping[str, Any]) -> Optional[int]:
+    raw: Any = f.get('line')
     try:
-        return int(f.get('line'))
+        return int(raw)
     except (TypeError, ValueError):
         return None
 
@@ -158,8 +159,8 @@ def group(findings: Sequence[Mapping[str, Any]],
                 x = parent[x]
             return x
 
-        for g in proposed:
-            touched = [id_to_rule[i] for i in g]
+        for pg in proposed:
+            touched = [id_to_rule[i] for i in pg]
             for r in touched[1:]:
                 parent[root(r)] = root(touched[0])
         comps: Dict[int, List[int]] = {}
