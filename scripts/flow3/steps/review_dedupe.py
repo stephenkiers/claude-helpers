@@ -156,12 +156,8 @@ def pick_survivor(members: Sequence[Mapping[str, Any]]) -> int:
     return min(range(len(members)), key=lambda k: (_SEV.get(str(members[k].get('severity') or ''), 4), k))
 
 
-def group(findings: Sequence[Mapping[str, Any]],
-          proposed: Optional[Sequence[Sequence[str]]] = None) -> List[Tuple[List[str], bool]]:
-    """
-    (ids, from_carl) pairs. Text-rule groups first; Carl's checked groups may join them. Any failed check drops all
-    of Carl's joins (the text rule still merges) and nothing is raised; the caller sees only the groups returned.
-    """
+def _rule_groups(findings: Sequence[Mapping[str, Any]]) -> List[List[int]]:
+    """The text-rule groups, as finding indexes: each finding joins the first group whose members all match it."""
     rule: List[List[int]] = []
     for i, f in enumerate(findings):
         for g in rule:
@@ -170,34 +166,73 @@ def group(findings: Sequence[Mapping[str, Any]],
                 break
         else:
             rule.append([i])
+    return rule
+
+
+def _carl_join(rule: List[List[int]], proposed: Optional[Sequence[Sequence[str]]],
+               findings: Sequence[Mapping[str, Any]]) -> Optional[List[Tuple[List[int], bool]]]:
+    """
+    The joined groups that Carl's proposal makes over the rule groups, as (finding indexes, from_carl), or None when
+    the proposal or the joined groups fail the check. None means every one of Carl's joins is dropped.
+    """
+    if not proposed or not check_groups(proposed, findings):
+        return None
+    id_to_rule = {str(findings[j].get('id') or ''): r for r, g in enumerate(rule) for j in g}
+    parent = list(range(len(rule)))
+
+    def root(x: int) -> int:
+        while parent[x] != x:
+            x = parent[x]
+        return x
+
+    for pg in proposed:
+        touched = [id_to_rule[i] for i in pg]
+        for r in touched[1:]:
+            parent[root(r)] = root(touched[0])
+    comps: Dict[int, List[int]] = {}
+    for r in range(len(rule)):
+        comps.setdefault(root(r), []).append(r)
+    joined: List[Tuple[List[int], bool]] = []
+    for rs in comps.values():
+        idx = sorted(j for r in rs for j in rule[r])
+        joined.append((idx, len(rs) >= 2))
+    carl_groups = [[str(findings[j].get('id') or '') for j in idx] for idx, from_carl in joined if from_carl]
+    if not check_groups(carl_groups, findings):
+        return None
+    return joined
+
+
+def carl_refusal(raw: object, findings: Sequence[Mapping[str, Any]]) -> str:
+    """
+    Why Carl's proposal would be refused, for the journal: '' when he proposed nothing or his joins are applied,
+    'malformed' when parse_groups gives nothing for a non-empty value, 'failed the check' when a check fails.
+    It makes the same decision group() makes.
+    """
+    if not raw:
+        return ''
+    groups = parse_groups(raw, [str(f.get('id') or '') for f in findings])
+    if not groups:
+        return 'malformed'
+    if not check_groups(groups, findings) or _carl_join(_rule_groups(findings), groups, findings) is None:
+        return 'failed the check'
+    return ''
+
+
+def group(findings: Sequence[Mapping[str, Any]],
+          proposed: Optional[Sequence[Sequence[str]]] = None) -> List[Tuple[List[str], bool]]:
+    """
+    (ids, from_carl) pairs. Text-rule groups first; Carl's checked groups may join them. Any failed check drops all
+    of Carl's joins (the text rule still merges) and nothing is raised; the caller sees only the groups returned.
+    """
+    rule = _rule_groups(findings)
 
     def ids_of(idx: Sequence[int]) -> List[str]:
         return [str(findings[j].get('id') or '') for j in idx]
 
     chosen: List[Tuple[List[int], bool]] = [(sorted(g), False) for g in rule]
-    if proposed and check_groups(proposed, findings):
-        id_to_rule = {str(findings[j].get('id') or ''): r for r, g in enumerate(rule) for j in g}
-        parent = list(range(len(rule)))
-
-        def root(x: int) -> int:
-            while parent[x] != x:
-                x = parent[x]
-            return x
-
-        for pg in proposed:
-            touched = [id_to_rule[i] for i in pg]
-            for r in touched[1:]:
-                parent[root(r)] = root(touched[0])
-        comps: Dict[int, List[int]] = {}
-        for r in range(len(rule)):
-            comps.setdefault(root(r), []).append(r)
-        joined: List[Tuple[List[int], bool]] = []
-        for rs in comps.values():
-            idx = sorted(j for r in rs for j in rule[r])
-            joined.append((idx, len(rs) >= 2))
-        carl_groups = [ids_of(idx) for idx, from_carl in joined if from_carl]
-        if check_groups(carl_groups, findings):
-            chosen = joined
+    joined = _carl_join(rule, proposed, findings)
+    if joined is not None:
+        chosen = joined
 
     chosen.sort(key=lambda t: t[0][0])
     return [(ids_of(idx), from_carl) for idx, from_carl in chosen]
@@ -222,9 +257,8 @@ def _also_line(m: Mapping[str, Any]) -> str:
 
 def _merge(members: List[Doc], from_carl: bool) -> Doc:
     """
-    Stage 1, before verification. The survivor keeps its own title, line, suggestion, lens and detail, takes the
-    group's highest severity, and gets an 'also reported as' line for each absorbed copy appended to its detail.
-    Absorbed copies also go to merged_from once each, and the verifier reads them there. Each member's
+    Stage 1, before verification. The survivor keeps its own title, line, suggestion, lens, severity and detail.
+    Absorbed copies appear only in merged_from, once each, and the verifier reads them there. Each member's
     challenge is prefixed with its id, so Carl's doubt stays attached to the report it disputed.
     """
     s = pick_survivor(members)
@@ -247,12 +281,7 @@ def _merge(members: List[Doc], from_carl: bool) -> Doc:
     challenges = ['%s: %s' % (str(m.get('id') or ''), str(m.get('challenge'))) for m in members if m.get('challenge')]
     if challenges:
         surv['challenge'] = ' | '.join(challenges)
-    sevs = [str(m.get('severity')) for m in members if str(m.get('severity') or '') in _SEV]
-    if sevs:
-        surv['severity'] = min(sevs, key=lambda s: _SEV[s])
-    also_lines = [_also_line(m) for m in others]
-    surv['detail'] = '\n'.join(x for x in [str(surv.get('detail') or '').strip()] + also_lines if x)
-    surv['merged']= [str(m.get('id') or '') for m in others]
+    surv['merged'] = [str(m.get('id') or '') for m in others]
     surv['merged_by'] = 'carl' if from_carl else 'rule'
     surv['merged_lenses'] = merged_lenses
     surv['merged_from'] = merged_from
@@ -262,8 +291,8 @@ def _merge(members: List[Doc], from_carl: bool) -> Doc:
 def collapse(findings: Sequence[Mapping[str, Any]],
              proposed: Optional[Sequence[Sequence[str]]] = None) -> List[Doc]:
     """
-    One finding per distinct defect, before verification (stage 1; see _merge). Precondition: every id is unique
-    and non-empty; a duplicate or empty id raises ValueError, because the ids are the keys of the merge.
+    One finding per distinct defect, before verification (stage 1; see _merge). When an id is empty or repeated the ids
+    cannot key the merge, so nothing merges: every copy is returned unmerged (no 'merged' key), and nothing is raised.
     """
     copies: List[Doc] = []
     for f in findings:
@@ -273,7 +302,7 @@ def collapse(findings: Sequence[Mapping[str, Any]],
         copies.append(c)
     ids = [str(c.get('id') or '') for c in copies]
     if not all(ids) or len(set(ids)) != len(ids):
-        raise ValueError('finding ids must be unique and non-empty')
+        return copies
     index = {i: k for k, i in enumerate(ids)}
     out: List[Tuple[int, Doc]] = []
     for gids, from_carl in group(copies, proposed):
@@ -292,12 +321,15 @@ def finish_merged(f: Doc) -> None:
     """
     Stage 2, after verification: rebuild a merged finding from the reports that stood, in place. Live members are the
     ids whose member_verdicts entry is neither 'refuted' nor 'unruled'; when there are none, every member is live. A
-    finding with no member_verdicts (not verified) has every member live. When the kept id is not live, its title,
-    lens, line, suggestion and detail come from the first live absorbed copy: confirmed first, then needs_measurement,
-    then any live one. Its suggestion and line are cleared when that copy has none. Missing line and suggestion are
-    backfilled from live members only. Severity becomes the highest among live members. 'Also reported as' lines are
-    appended for the live absorbed copies, except the copy the finding was rebuilt from. merged, merged_by,
-    merged_from and the kept id are left as they are. Does nothing when nothing was absorbed.
+    finding with no member_verdicts (not verified) has every member live. Severity becomes the highest among the live
+    reports: the kept report's own severity when it is live, and each live absorbed copy. When the kept id is not live,
+    its title, lens, line, suggestion and detail come from one copy, the first live absorbed copy: confirmed first, then
+    needs_measurement, then any live one. The line and suggestion are cleared when that copy has none. Missing line and
+    suggestion are backfilled from live members only. The lens is that copy's lens, and merged_lenses keeps every
+    reporter's lens. The challenge keeps only the disputes of live ids. 'Also reported as' lines are appended for the
+    live absorbed copies, except the copy the finding was rebuilt from. merged, merged_by, merged_from and the kept id
+    are left as they are. When the copy to rebuild from is missing, the text fields are left unchanged. Does nothing
+    when nothing was absorbed.
     """
     merged = [str(x) for x in f.get('merged') or []]
     if not merged:
@@ -314,15 +346,27 @@ def finish_merged(f: Doc) -> None:
         pick = next((i for i in merged if i in live and mv.get(i) == 'confirmed'), '') or next(
             (i for i in merged if i in live and mv.get(i) == 'needs_measurement'), '') or next(
             (i for i in merged if i in live), '')
-        src = entries.get(pick, {})
-        sec = next((i for i in live if 'security' in str(entries.get(i, {}).get('lens') or '').lower()), pick)
+    rebuild = rebased and pick in entries
+    if rebuild:
+        src = entries[pick]
+        orig_lenses = [str(f.get('lens') or '')] + [str(entries[i].get('lens') or '') for i in merged if i in entries]
         f['title'] = str(src.get('title') or f.get('title') or '')
-        f['lens'] = str(entries.get(sec, {}).get('lens') or f.get('lens') or '')
+        f['lens'] = str(src.get('lens') or '')
+        kept_lenses: List[str] = []
+        for x in orig_lenses:
+            if x and x != f['lens'] and x not in kept_lenses:
+                kept_lenses.append(x)
+        f['merged_lenses'] = kept_lenses
         for key in ('line', 'suggestion'):
             if src.get(key) not in (None, ''):
                 f[key] = src[key]
             else:
                 f.pop(key, None)
+        kept_parts = [p for p in str(f.get('challenge') or '').split(' | ') if p.split(': ', 1)[0] in live]
+        if kept_parts:
+            f['challenge'] = ' | '.join(kept_parts)
+        else:
+            f.pop('challenge', None)
     pool: List[Doc] = ([] if rebased else [f]) + [entries[i] for i in merged if i in live and i in entries]
     for key in ('line', 'suggestion'):
         if f.get(key) in (None, ''):
@@ -332,20 +376,20 @@ def finish_merged(f: Doc) -> None:
     sevs = [str(m.get('severity')) for m in pool if str(m.get('severity') or '') in _SEV]
     if sevs:
         f['severity'] = min(sevs, key=lambda s: _SEV[s])
-    own = str(f.get('detail') or '')
-    own = '\n'.join(x for x in own.split('\n') if not x.startswith(SUFFIX[0].upper() + SUFFIX[1:]))
-    base = str(src.get('detail') or '') if rebased else own
-    also = [entries[i] for i in merged if i in live and i in entries and not (rebased and i == pick)]
-    f['detail'] = '\n'.join(x for x in [base] + [_also_line(m) for m in also] if x)
+    if rebuild or not rebased:
+        base = str(src.get('detail') or '') if rebuild else str(f.get('detail') or '')
+        also = [entries[i] for i in merged if i in live and i in entries and not (rebuild and i == pick)]
+        f['detail'] = '\n'.join(x for x in [base] + [_also_line(m) for m in also] if x)
 
 
 def group_verdict(f: Mapping[str, Any], ruled: Mapping[str, Mapping[str, Any]]) -> Optional[Doc]:
     """
-    The verdict for a finding and its merged copies, or None when no id in the group was ruled on (the caller then
-    counts the finding confirmed). When some id was ruled on, an id the verifier did not rule on is 'unruled' and is
-    left out of the decision: silence never confirms a finding the verifier refuted. Refuted when every ruled id is
-    refuted; otherwise confirmed when any ruled id is confirmed; otherwise needs_measurement, whose command comes
-    only from an id that needs measurement.
+    The verdict for a finding and its merged copies, or None when no id in the group gave a usable verdict (the caller
+    then counts the finding confirmed). An id the verifier did not rule on, or gave a verdict other than confirmed,
+    refuted or needs_measurement, is 'unruled' and is left out of the decision: silence never confirms a finding the
+    verifier refuted. Refuted when every decided id is refuted; otherwise confirmed when any decided id is confirmed;
+    otherwise needs_measurement, whose command comes only from an id that needs measurement. None when nothing is
+    decided.
     """
     fid = str(f.get('id') or '')
     merged = [str(x) for x in f.get('merged') or []]
@@ -362,8 +406,11 @@ def group_verdict(f: Mapping[str, Any], ruled: Mapping[str, Mapping[str, Any]]) 
     member_verdicts: Dict[str, str] = {}
     for i in ids:
         r = ruled.get(i)
-        member_verdicts[i] = 'unruled' if r is None else str(r.get('verdict') or '')
+        verdict = '' if r is None else str(r.get('verdict') or '')
+        member_verdicts[i] = verdict if verdict in ('confirmed', 'refuted', 'needs_measurement') else 'unruled'
     decided = [i for i in ids if member_verdicts[i] != 'unruled']
+    if not decided:
+        return None
     evidence = {i: str((ruled.get(i) or {}).get('evidence') or '') for i in ids}
 
     def part(i: str) -> str:

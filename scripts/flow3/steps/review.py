@@ -410,8 +410,8 @@ def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) ->
             f["severity"] = "medium"
         findings.append(f)
     groups = review_dedupe.parse_groups(out.get("duplicates"), by_id)
-    if out.get("duplicates") and not (groups and review_dedupe.check_groups(groups, findings)):
-        record.journal(ctx.flow, "Contrarian Carl proposed duplicate groups but they were refused (%s); only the text rule merged." % ("malformed" if not groups else "failed the check"))
+    if why := review_dedupe.carl_refusal(out.get("duplicates"), findings):
+        record.journal(ctx.flow, "Contrarian Carl proposed duplicate groups but they were refused (%s); only the text rule merged." % why)
     return disputed, groups
 
 
