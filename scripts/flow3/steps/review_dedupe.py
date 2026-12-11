@@ -222,8 +222,9 @@ def _also_line(m: Mapping[str, Any]) -> str:
 
 def _merge(members: List[Doc], from_carl: bool) -> Doc:
     """
-    Stage 1, before verification. The survivor keeps its own title, line, suggestion, severity, lens and detail
-    unchanged; absorbed copies go to merged_from once each, and the verifier reads them there. Each member's
+    Stage 1, before verification. The survivor keeps its own title, line, suggestion, lens and detail, takes the
+    group's highest severity, and gets an 'also reported as' line for each absorbed copy appended to its detail.
+    Absorbed copies also go to merged_from once each, and the verifier reads them there. Each member's
     challenge is prefixed with its id, so Carl's doubt stays attached to the report it disputed.
     """
     s = pick_survivor(members)
@@ -246,6 +247,11 @@ def _merge(members: List[Doc], from_carl: bool) -> Doc:
     challenges = ['%s: %s' % (str(m.get('id') or ''), str(m.get('challenge'))) for m in members if m.get('challenge')]
     if challenges:
         surv['challenge'] = ' | '.join(challenges)
+    sevs = [str(m.get('severity')) for m in members if str(m.get('severity') or '') in _SEV]
+    if sevs:
+        surv['severity'] = min(sevs, key=lambda s: _SEV[s])
+    also_lines = [_also_line(m) for m in others]
+    surv['detail'] = '\n'.join(x for x in [str(surv.get('detail') or '').strip()] + also_lines if x)
     surv['merged']= [str(m.get('id') or '') for m in others]
     surv['merged_by'] = 'carl' if from_carl else 'rule'
     surv['merged_lenses'] = merged_lenses
@@ -326,7 +332,9 @@ def finish_merged(f: Doc) -> None:
     sevs = [str(m.get('severity')) for m in pool if str(m.get('severity') or '') in _SEV]
     if sevs:
         f['severity'] = min(sevs, key=lambda s: _SEV[s])
-    base = str(src.get('detail') or '') if rebased else str(f.get('detail') or '')
+    own = str(f.get('detail') or '')
+    own = '\n'.join(x for x in own.split('\n') if not x.startswith(SUFFIX[0].upper() + SUFFIX[1:]))
+    base = str(src.get('detail') or '') if rebased else own
     also = [entries[i] for i in merged if i in live and i in entries and not (rebased and i == pick)]
     f['detail'] = '\n'.join(x for x in [base] + [_also_line(m) for m in also] if x)
 
@@ -334,9 +342,9 @@ def finish_merged(f: Doc) -> None:
 def group_verdict(f: Mapping[str, Any], ruled: Mapping[str, Mapping[str, Any]]) -> Optional[Doc]:
     """
     The verdict for a finding and its merged copies, or None when no id in the group was ruled on (the caller then
-    counts the finding confirmed). When some id was ruled on, an id the verifier did not rule on is 'unruled' and is
-    left out of the decision. Refuted only when every decided id is refuted; otherwise confirmed when any decided id
-    is confirmed; otherwise needs_measurement, whose command comes only from a decided id that needs measurement.
+    counts the finding confirmed). When some id was ruled on, an id the verifier did not rule on is 'unruled' and
+    counts as confirmed. Refuted only when every id is refuted; otherwise confirmed when any id is confirmed or
+    unruled; otherwise needs_measurement, whose command comes only from an id that needs measurement.
     """
     fid = str(f.get('id') or '')
     merged = [str(x) for x in f.get('merged') or []]
@@ -359,17 +367,16 @@ def group_verdict(f: Mapping[str, Any], ruled: Mapping[str, Mapping[str, Any]]) 
 
     def part(i: str) -> str:
         if member_verdicts[i] == 'unruled':
-            return '%s: not ruled on; left out of the decision' % i
+            return '%s: not ruled on; counted as confirmed' % i
         return '%s: %s' % (i, evidence[i]) if evidence[i] else i
 
-    confirmed = [i for i in decided if member_verdicts[i] == 'confirmed']
-    if all(member_verdicts[i] == 'refuted' for i in decided):
+    if all(member_verdicts[i] == 'refuted' for i in ids):
         return {'verdict': 'refuted', 'evidence': '; '.join(part(i) for i in ids),
                 'member_verdicts': member_verdicts}
-    if confirmed:
+    if any(member_verdicts[i] in ('confirmed', 'unruled') for i in ids):
         return {'verdict': 'confirmed', 'evidence': '; '.join(part(i) for i in ids),
                 'member_verdicts': member_verdicts}
-    command = next((str(ruled[i].get('command')) for i in decided
+    command = next((str(ruled[i].get('command')) for i in ids
                     if member_verdicts[i] == 'needs_measurement' and ruled[i].get('command')), '')
     return {'verdict': 'needs_measurement', 'command': command,
             'evidence': '; '.join(part(i) for i in ids),
