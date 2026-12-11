@@ -135,7 +135,7 @@ def t_malformed_row_is_overridden():
         profile.set_source_mode(root, KEY, "include")
         got = profile.source_mode(root, KEY)
         h.test_result("malformed row %r: mode include takes effect" % line, got == "include", repr(got))
-        rows = [l for l in (root / "sources.yaml").read_text().splitlines() if l.startswith("owner.repo")]
+        rows = [ln for ln in (root / "sources.yaml").read_text().splitlines() if ln.startswith("owner.repo")]
         h.test_result("malformed row %r: one row left" % line, rows == ["owner.repo: include"], repr(rows))
 
 
