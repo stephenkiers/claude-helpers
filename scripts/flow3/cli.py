@@ -155,6 +155,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--skip", action="store_true", help="use no profile repo")
     p.add_argument("--relink", action="store_true",
                    help="only repair the recorded profile's links: offline, and blocked links are warnings")
+    p.add_argument("--create-remote", dest="create_remote", action="store_true",
+                   help="when the profile has no remote: create a private GitHub repo for it and push "
+                        "(asks first on a terminal; says so and creates nothing when a remote exists; "
+                        "not valid with --skip or --relink)")
     pfsub.add_parser("check", help="report profile links that have drifted")
     p = pfsub.add_parser("mode", help="how a source repo's principles are shared")
     p.add_argument("mode", choices=("include", "principles-only", "exclude"))
@@ -652,13 +656,72 @@ def _default_key(args: Any) -> str:
         raise CliError(str(exc))
 
 
+_PROFILE_PROMPT_HELP = """\
+A profile repo is a private git repo that holds your principles (the rules you want Claude to apply
+across projects), so they follow you between machines. Answer with:
+  <path>       a profile repo you already have, for example one cloned from another machine
+  new:<path>   create one there, for example new:~/Repositories/claude-profile"""
+
+
+def _profile_remote_step(args: Any, root: Path, created: bool) -> Tuple[str, Optional[str], str]:
+    """For a profile with no remote: create a private GitHub repo for it, or offer to.
+
+    Runs only for a profile with no remote. Without --create-remote the offer is made only for a
+    profile created in this run. When gh is signed in, the line "would create <login>/<name> (private)"
+    is always printed first. On a terminal it always asks, with or without --create-remote; the default
+    is no, and EOF counts as no. Without a terminal it creates only when --create-remote was given.
+    A missing or signed-out gh, a declined question or a failed create leaves the profile local-only
+    and is a warning, not an error. Returns the (state, url, reason) that remote_visibility reports
+    afterwards, which can be "public" or "unknown" if the new repo does not read back as private;
+    the caller treats "public" as a hard failure.
+    """
+    none = ("none", None, "no remote 'origin'")
+    wanted = bool(getattr(args, "create_remote", False))
+    if not wanted:
+        if not created or not sys.stdin.isatty():
+            return none
+    login, why = profile_mod.gh_login()
+    if login is None:
+        if wanted:
+            print("warning: no GitHub repo was created: %s" % why)
+        return none
+    name_problem = profile_mod.repo_name_problem(root.name)
+    if name_problem is not None:
+        if wanted:
+            print("warning: %s" % name_problem)
+        return none
+    print("would create %s/%s (private)" % (login, root.name))
+    if sys.stdin.isatty():
+        try:
+            answer = input('Create a private GitHub repo %s/%s for this profile and push it, so your other '
+                           'machines can clone it? [y/N]: ' % (login, root.name)).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            answer = ""
+        if answer not in ("y", "yes"):
+            if wanted:
+                print("nothing created")
+            return none
+    try:
+        made = profile_mod.create_remote(root)
+    except profile_mod.ProfileError as exc:
+        print("warning: %s" % exc)
+        return profile_mod.remote_visibility(root)
+    print("created and pushed: %s (private)" % profile_mod._redact(made))
+    print("on another machine: clone it, then run ./install.sh --profile <path to the clone>")
+    return profile_mod.remote_visibility(root)
+
+
 def _profile_setup(args: Any) -> int:
+    if args.skip and getattr(args, "create_remote", False):
+        raise CliError("profile setup --skip sets up no profile, so --create-remote cannot apply; drop one of them")
     if args.skip:
         print("profile: skipped; ~/.claude/principles.md stays a plain local file")
         return 0
     if getattr(args, "relink", False):
-        if args.path or getattr(args, "create", False):
-            raise CliError("profile setup --relink uses the recorded profile; drop --path and --create")
+        if args.path or getattr(args, "create", False) or getattr(args, "create_remote", False):
+            raise CliError("profile setup --relink uses the recorded profile and stays offline; "
+                           "drop --path, --create and --create-remote")
         # No visibility check: relinking sends nothing anywhere, and push checks for itself.
         for st in profile_mod.apply_links(_require_profile(), adopt=args.adopt, strict=False):
             if st.state == "ok":
@@ -677,7 +740,8 @@ def _profile_setup(args: Any) -> int:
     if not path_arg:
         if not sys.stdin.isatty():
             raise CliError("profile setup needs --path or --skip")
-        path_arg = input("Profile repo path (a private git repo; created if empty, or new:<path>): ").strip()
+        print(_PROFILE_PROMPT_HELP)
+        path_arg = input("Profile repo path: ").strip()
         if not path_arg:
             raise CliError("profile setup needs --path or --skip")
         create = True  # the prompt promises the path is created when empty
@@ -690,10 +754,16 @@ def _profile_setup(args: Any) -> int:
     # Before anything moves or links: a path that cannot be recorded must change nothing.
     profile_mod.check_recordable(root)
     # A fresh clone of an empty repo holds only .git; that still counts as empty.
+    created = False
     if create and (not root.exists() or (root.is_dir() and all(p.name == ".git" for p in root.iterdir()))):
         profile_mod.init_layout(root)
+        created = True
     root = profile_mod.validate_root(root)
     state, url, reason = profile_mod.remote_visibility(root)
+    if state == "none":
+        state, url, reason = _profile_remote_step(args, root, created)
+    elif getattr(args, "create_remote", False):
+        print("the profile already has a remote 'origin' (%s); nothing created" % profile_mod._redact(url or ""))
     if state == "public":
         raise CliError("profile repo remote %s is public; make it private before using it"
                        % profile_mod._redact(url or ""))
@@ -701,7 +771,8 @@ def _profile_setup(args: Any) -> int:
         print("warning: cannot confirm profile remote %s is private (%s); `flow3 profile push` will refuse"
               % (profile_mod._redact(url or ""), reason))
     elif state == "none":
-        print("local-only profile (no remote)")
+        print("local-only profile (no remote). To keep it on GitHub as a private repo, run: "
+              "python3 -m scripts.flow3 profile setup --create-remote")
     # Link first, then record: a profile that is recorded but not linked would report success
     # for principles that never apply.
     for st in profile_mod.apply_links(root, adopt=args.adopt):
