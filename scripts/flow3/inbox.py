@@ -21,7 +21,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from scripts.flow3 import questions, record, state
+from scripts.flow3 import questions, record, reply_state, state
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
@@ -150,7 +150,12 @@ def item_for(flow: FlowDir, row: Dict[str, Any],
                         note="parked, but no open question batch is recorded")
         else:
             cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
-            note = "" if cards else "every question is answered; the flow continues when the answer is sent"
+            if cards:  # a reply on file that did not release the flow says why (#984)
+                note = reply_state.unreleased_reason(
+                    str(batch.get("created") or ""), [str(c.get("id") or "") for c in cards],
+                    reply_state.replies_on_file(flow.path)) or ""
+            else:
+                note = "every question is answered; the flow continues when the answer is sent"
             item.update(since=str(batch.get("created") or "") or row["last_activity"], cards=cards,
                         markdown=questions.render_md(batch), note=note)
         return ("questions", item)

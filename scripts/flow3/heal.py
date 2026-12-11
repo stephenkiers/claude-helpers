@@ -1174,8 +1174,8 @@ def _downgraded(run: CheckRun, note: str) -> CheckRun:
 def run_once(ctx: Ctx, mode: str, command: str) -> CheckRun:
     """
     Run `command` on the current tree, with no cache and no fixer, and return its result. A red that is
-    an environment failure (a timeout, a missing tool) gets its bounded heal first. Any red that is left
-    is confirmed by one immediate re-run: only a command that fails again is returned as red, and one
+    an environment failure (a timeout, a missing tool) gets its bounded heal first. A red left is re-run
+    once when `checks.confirm_red` says so: then only a command that fails again is returned as red, and one
     that passes on the re-run is returned as a pass, so a flaky or infrastructure exit is not a spec
     failure.
 
@@ -1186,7 +1186,7 @@ def run_once(ctx: Ctx, mode: str, command: str) -> CheckRun:
     if run.ok:
         return run
     run, _ = _heal_environment(ctx, run, mode, command, [])
-    if run.ok or not ctx.cfg.check_confirm_red:
+    if run.ok or not checks.confirm_red(ctx.flow, ctx.cfg.check_confirm_red, run, mode):
         return run
     rerun = _run_check(ctx, mode, command)
     if rerun.ok:
@@ -1362,8 +1362,8 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
           raise_on_fail: bool = True, priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     """
     Run the repo's check and heal what the table allows: reuse a recorded result for this tree (pass
-    or fail), install a missing dependency once, re-run a timeout once, re-run a failure once (flaky,
-    unless `check.confirm_red` is off), then two fixer rounds. A fixer that reports it is blocked
+    or fail), install a missing dependency once, re-run a timeout once, re-run a failure once (flaky; see
+    `checks.should_confirm_red` for when `check.confirm_red` skips it), then two fixer rounds. A fixer that reports it is blocked
     ends the rounds: see `Blocked`.
 
     Raises:
@@ -1414,7 +1414,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
         synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
             tried.append("merged the base into the branch")
-        if synced or ctx.cfg.check_confirm_red:
+        if synced or checks.confirm_red(ctx.flow, ctx.cfg.check_confirm_red, current, mode):
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
                 found = classify_check(run, rerun)

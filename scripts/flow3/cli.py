@@ -33,7 +33,7 @@ from scripts.flow3.paths import flow_home
 from scripts.flow3.repoconfig import ConfigError
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
-from scripts.flow3.types import Event
+from scripts.flow3.types import Event, FlowStop
 
 BuildCtx = Callable[[FlowDir], Any]
 # merged-elsewhere: exit code for a flow left in place, and how hard to try for the run lock.
@@ -879,7 +879,13 @@ def _apply(flow: FlowDir, text: str, build_ctx: BuildCtx) -> Tuple[str, bool]:
         voice.say(flow, text, source="answer")
         return ("%s: nothing was waiting on a question, so your words were kept as a direction that binds "
                 "every later step." % flow.name, False)
-    result = questions.apply_reply(build_ctx(flow), text)
+    try:
+        result = questions.apply_reply(build_ctx(flow), text)
+    except FlowStop as exc:  # the reply is on file but was not read (#984): say so, release nothing
+        record.journal(flow, "Reply saved but not read: %s" % exc.reason)
+        return ("%s: your reply was saved but not read (%s), so nothing was answered and the flow stays "
+                "parked. Send it again with `%s answer %s`." % (flow.name, exc.reason, DRIVER, flow.get("issue")),
+                False)
     msg = "%s:\n%s" % (flow.name, result["summary"])
     if not result["complete"]:
         return (msg + "\nSome questions are still open; answer them with `%s answer %s`."
