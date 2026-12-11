@@ -40,6 +40,7 @@ os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 from scripts.flow3 import cli, config, heal, provider, repoconfig, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
@@ -90,32 +91,21 @@ def make_sandbox(name, issues=(1,), yaml_extra="", principles=True, red_base=Fal
     redproj (Scenario C, red base) runs on the in-repo file alone: it stops before any model call."""
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / ".claude").mkdir()
     confirm = "questions: {confirm_plan: false}\n" if widened_trust else ""
     sandbox_text = ("provider: local\n" + confirm + "check:\n  full: 'python3 check.py'\n  tests: 'python3 check.py {files}'\n"
                     "  timeout_secs: 60\n" + yaml_extra)
-    (clone / ".claude" / "flow.yaml").write_text(sandbox_text)
+    files = {".claude/flow.yaml": sandbox_text, "check.py": CHECK_PY, "README.md": "calculator\n",
+             ".gitignore": "__pycache__/\n"}
+    if red_base:
+        files["tests/test_old.py"] = "assert 1 == 2\n"
+    if principles:
+        files["docs/principles.md"] = PRINCIPLES
+    seeded_repo(TMP, origin, clone, files, set_head=True)
+    (clone / "tests").mkdir(exist_ok=True)  # the sandbox always has a tests/ folder, empty unless red_base
     if widened_trust:
         # trust and confirm_plan only count from the outside file, so the same text goes there too
         repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
         repoconfig.external_config_file(clone).write_text(sandbox_text)
-    (clone / "check.py").write_text(CHECK_PY)
-    (clone / "README.md").write_text("calculator\n")
-    (clone / ".gitignore").write_text("__pycache__/\n")
-    (clone / "tests").mkdir()
-    if red_base:
-        (clone / "tests" / "test_old.py").write_text("assert 1 == 2\n")
-    if principles:
-        (clone / "docs").mkdir()
-        (clone / "docs" / "principles.md").write_text(PRINCIPLES)
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
-    sh(["git", "remote", "set-head", "origin", "main"], clone)
     idir = origin / "flow3" / "issues"
     idir.mkdir(parents=True)
     for n in issues:
