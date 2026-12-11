@@ -5,8 +5,9 @@ A selector states what the ticket puts at stake and seats every expert with a st
 North Star Nick always sits, and the experts advise in isolation. Contrarian Carl then reads all of their
 advice and challenges it. One synthesis call writes the plan (or the questions that must be answered
 first), one independent auditor checks it, and the driver validates it mechanically. What an expert found
-beyond the ticket is never decided by the panel: a same-bug sibling is fixed in the same change, anything
-wider becomes a card (fix here, file it, leave it). A plan that needed no answer from the human still
+beyond the ticket is never decided by the panel: a same-bug sibling is fixed in the same change; anything
+wider is filed or left as the synthesis recommends, and only a recommended fix here becomes a card (fix here,
+file it, leave it; steps/plan_beyond.py). A plan that needed no answer from the human still
 stops once and asks whether to continue, unless `questions.confirm_plan` is false. Every
 expensive piece is saved in `data.plan` as it finishes, so a re-entry after a park, a stop or a crash
 does not redo it.
@@ -30,7 +31,7 @@ from scripts.flow3 import (comments as issue_comments, config, consensus, heal, 
                            questions, record, schemas, siblings, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
-from scripts.flow3.steps import common, plan_split_step
+from scripts.flow3.steps import common, plan_beyond, plan_split_step
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
                                  ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode, Answer, CallResult, CallSpec, FlowStop,
                                  StageResult, absent_code, absent_text)
@@ -41,8 +42,6 @@ MAX_EXPERTS = 7
 ALWAYS_SEATED = "north star nick"
 # Always seated, and always last: he reads the others' advice before he writes his own.
 CARL = "contrarian carl"
-# Cards for findings beyond the ticket, per plan. More than this are listed under Worth a look instead.
-MAX_BEYOND_CARDS = 8
 CONFIRM_ID = "plan-confirm"
 READ_ONLY = ("Read", "Grep", "Glob")
 # Question rounds the synthesis may open before the step gives up (the first, and one more).
@@ -1269,89 +1268,6 @@ def _names(value: Any) -> str:
     return ", ".join(str(n) for n in value or [] if str(n).strip())
 
 
-def _beyond_question(bid: str, b: Dict[str, Any]) -> Dict[str, Any]:
-    """The card for one finding beyond the ticket. The options are the driver's; the words are the synthesis's."""
-    rec = str(b.get("recommended") or "")
-    if rec not in (common.FIX_OPTION, common.FILE_OPTION, common.LEAVE_OPTION):
-        rec = common.FILE_OPTION
-    where = str(b.get("where") or "").strip()
-    finding = str(b.get("finding") or "").strip()
-    raised = _names(b.get("raised_by")) or "the panel"
-    title = str(b.get("issue_title") or "").strip() or finding[:80]
-    leave = str(b.get("leave_risk") or "").strip() or "The finding stays as it is."
-    cost = str(b.get("fix_cost") or "").strip() or "This ticket grows to include the fix, and the change is larger to review."
-    options = [
-        {"id": common.FIX_OPTION, "label": "Fix it in this ticket", "consequence": cost},
-        {"id": common.FILE_OPTION, "label": "File it as its own issue",
-         "consequence": "This ticket stays as scoped. The driver will try to file a new issue titled \"%s\"; if "
-                        "filing fails, the draft is kept and you can file it by hand. Until that issue is done: %s" % (title, leave)},
-        {"id": common.LEAVE_OPTION, "label": "Leave it",
-         "consequence": "Nothing is changed and nothing is filed. %s" % leave},
-    ]
-    return common.decision_card(
-        "beyond-%s" % bid,
-        "Something was found%s that this ticket does not ask for. What should happen to it?" % (" in %s" % where if where else ""),
-        "%s Raised by %s. The ticket does not ask for this, and the panel does not decide scope, so it comes to you." % (finding, raised),
-        rec, options,
-        {common.FIX_OPTION: "The finding is fixed in this change.",
-         common.FILE_OPTION: "This ticket ships as scoped and a new issue tracks the finding.",
-         common.LEAVE_OPTION: "This ticket ships as scoped and the finding is left alone."},
-        [{"expert": "Plan synthesis", "favours": rec,
-          "why": str(b.get("reason") or "").strip() or "Recommended without a stated reason."}],
-        ["scope", "beyond-ticket"])
-
-
-def _beyond_pending(d: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Cards for the wider findings not yet put to the human, up to MAX_BEYOND_CARDS over the whole plan.
-    Prioritizes by severity (worst first). Findings that exceed the cap are listed under "Worth a look"."""
-    asked = list(d.get("beyond_asked") or [])
-    pending = []
-    for bid, b in (d.get("beyond") or {}).items():
-        if bid not in asked and not b.get("same_bug_sibling"):
-            # Sort by severity (critical > high > medium > low), then by id for stability.
-            severity = str(b.get("severity") or "").lower()
-            priority = _PRIORITY.get(severity, 999)
-            pending.append((priority, bid, b))
-    pending.sort()
-    out: List[Dict[str, Any]] = []
-    for _, bid, b in pending:
-        if len(asked) + len(out) >= MAX_BEYOND_CARDS:
-            break
-        out.append(_beyond_question(bid, b))
-    return out
-
-
-def _apply_beyond(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
-    """Record what the human chose for each finding beyond the ticket, and file the issues they asked for."""
-    outcomes: Dict[str, Any] = d.setdefault("beyond_out", {})
-    for bid, b in (d.get("beyond") or {}).items():
-        a = answers.get("beyond-%s" % bid)
-        if a is None or bid in outcomes:
-            continue
-        if a.option_id == common.FILE_OPTION:
-            _file_followup(ctx, d, bid, b)
-        outcomes[bid] = {"choice": a.option_id, "text": a.text, "reason": a.reason}
-        _save(ctx, d)
-
-
-def _file_followup(ctx: Ctx, d: Dict[str, Any], bid: str, b: Dict[str, Any]) -> None:
-    """File the follow-up issue the human chose. If it cannot be filed, the draft is kept and the record says so."""
-    filed: Dict[str, Any] = d.setdefault("filed", {})
-    if bid in filed:
-        return
-    # Record the intent first, before the effect, so a crash does not lose the finding.
-    finding = str(b.get("finding") or "").strip()
-    title = str(b.get("issue_title") or "").strip() or finding[:80]
-    filed[bid] = {"intent": "file", "title": title}
-    _save(ctx, d)
-    body = "%s\n\nFound while planning #%s%s. Raised by %s. Filed because the human chose to track it separately." % (
-        str(b.get("issue_body") or "").strip() or finding, ctx.issue,
-        " (%s)" % b["where"] if b.get("where") else "", _names(b.get("raised_by")) or "the planning panel")
-    result = common.file_issue(ctx, bid, title, body, "a finding beyond the ticket")
-    filed[bid] = result
-    _save(ctx, d)
-
-
 def _expert_questions(d: Dict[str, Any]) -> List[Tuple[str, str, str]]:
     """(expert, question id, question text) for every question an expert raised."""
     out: List[Tuple[str, str, str]] = []
@@ -1426,7 +1342,7 @@ def _worth_lines(d: Dict[str, Any]) -> List[str]:
         lines.append("- %s asked \"%s\" (%s), and the plan does not say what was done with it." % (who, text, qid or "no id"))
     asked = set(d.get("beyond_asked") or [])
     for bid, b in (d.get("beyond") or {}).items():
-        if bid not in asked and not b.get("same_bug_sibling"):
+        if bid not in asked and bid not in (d.get("beyond_out") or {}) and not b.get("same_bug_sibling"):
             lines.append("- Found beyond the ticket and not yet put to you: %s" % (b.get("finding") or bid))
     return lines
 
@@ -1613,22 +1529,8 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     sections.append(("What is at stake, and who advised", "\n".join(_seating_lines(d)) or "(not recorded)"))
     sections.append(("Decisions made for you", "\n".join(_decided_lines(d)) or "- Nothing was decided without you."))
     sections.append(("Worth a look", "\n".join(_worth_lines(d)) or "- Nothing."))
-    beyond_lines: List[str] = []
-    for bid, b in (d.get("beyond") or {}).items():
-        if b.get("same_bug_sibling"):
-            continue
-        out = (d.get("beyond_out") or {}).get(bid)
-        filed = (d.get("filed") or {}).get(bid) or {}
-        if out is None:
-            what = "not put to you (see Worth a look)"
-        elif filed.get("issue"):
-            what = "you chose to file it: filed as #%s" % filed["issue"]
-        elif filed:
-            what = "you chose to file it, but it could NOT be filed (%s); the draft is at %s" % (
-                filed.get("error"), filed.get("draft"))
-        else:
-            what = "you chose: %s" % (out.get("text") or out.get("choice"))
-        beyond_lines.append("- %s -> %s" % (b.get("finding") or bid, what))
+    beyond_lines = ["- %s -> %s" % (b.get("finding") or bid, plan_beyond.outcome_text(d, bid))
+                    for bid, b in (d.get("beyond") or {}).items() if not b.get("same_bug_sibling")]
     sections.append(("Found beyond the ticket", "\n".join(beyond_lines) or "- Nothing wider than the ticket was found."))
     sections.append(("Advised by", "\n".join(
         "- %s: %s" % (n, "; ".join(d["advice"][n].get("advice") or [])) for n in d["chosen"])))
@@ -1735,7 +1637,7 @@ def run(ctx: Ctx) -> StageResult:
                 plan_split_step.take_answer(ctx, d, answers, lambda dd: _save(ctx, dd))
             else:
                 _note_answers(d, answers)
-                _apply_beyond(ctx, d, answers)
+                plan_beyond.apply_answers(ctx, d, answers, lambda dd: _save(ctx, dd))
                 # The beyond-the-ticket cards in this batch are answered; mark them so they are not asked again
                 # and a re-listed finding is recognised by its id (see _take).
                 asked_now = list(d.get("beyond_asked") or [])
@@ -1752,7 +1654,8 @@ def run(ctx: Ctx) -> StageResult:
 
         syn = d["syn"]
         qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
-        extra = _beyond_pending(d)
+        plan_beyond.auto_decide(ctx, d, lambda dd: _save(ctx, dd))  # file or leave without a card (#1066)
+        extra = plan_beyond.pending(d)
         if syn.get("status") == "needs_answers" or qs or extra:
             if not qs and not extra:
                 raise FlowStop("runner", "the plan synthesis asked for answers but gave no questions",

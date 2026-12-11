@@ -185,8 +185,12 @@ edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from a
 written; that gap is open (#729).
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
-look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it); if you choose to
-file it, the driver files the issue and the plan record carries its number. The starter principles no longer
+look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it) only when the plan
+recommends fixing it here; if you choose to file it, the driver files the issue and the plan record carries its
+number. A finding the plan recommends filing is filed without a card (with the follow-up marker, and not at all when
+it exactly matches an open follow-up issue), and one it recommends leaving is left; the plan record's "Found beyond
+the ticket" section says "filed as #N (recommended, not asked)", "already tracked as #N" or "left (recommended, not
+asked)" for each. The starter principles no longer
 include "smallest change that meets the ticket". A repository whose principles file was written before
 2026-12-03 still has `P-smallest-change` in it: replace it by hand with `P-sibling-fix` ("Fix the same bug in a
 sibling in the same change. Anything wider is a question for the human. Experts never decide scope themselves.").

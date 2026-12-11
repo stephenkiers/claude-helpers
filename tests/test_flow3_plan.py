@@ -29,7 +29,8 @@ from scripts.flow3 import comments as issue_comments  # noqa: E402
 from scripts.flow3 import voice, context, heal, questions, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.provider import IssueComment  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.steps import plan, worktree  # noqa: E402
+from scripts.flow3.followup_match import Marker, finding_key, render_marker  # noqa: E402
+from scripts.flow3.steps import plan, plan_beyond, worktree  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 
 _REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
@@ -666,7 +667,14 @@ res = plan.run(ctx)
 h.test_result("a plan the human already answered a card for is not stopped a second time to confirm",
               res.kind == "done" and questions.open_batch(ctx.flow) is None, repr(res))
 
-# ---- findings beyond the ticket: a sibling is fixed, anything wider is the human's card ---------------
+# ---- findings beyond the ticket: a sibling is fixed, a recommended fix is a card, the rest is filed or left (#1066)
+AUTO_FILE = {"id": "f1", "finding": "FILE-FINDING the importer leaks a handle.", "where": "src/imp.py",
+             "same_bug_sibling": False, "recommended": "file_it", "reason": "REASON-F1",
+             "issue_title": "TITLE-F1 importer leaks a handle", "issue_body": "BODY-F1"}
+AUTO_LEAVE = {"id": "l1", "finding": "LEAVE-FINDING a log line is noisy.", "same_bug_sibling": False,
+              "recommended": "leave_it", "reason": "REASON-L1"}
+
+
 def synth_beyond():
     doc = good_plan()
     doc["settled"] = [{"question": "Name of the helper?", "chosen": "keep it", "basis": "detail", "ids": ["rachel-q1"],
@@ -674,9 +682,10 @@ def synth_beyond():
     doc["worth_a_look"] = [{"item": "WORTH-ITEM the cache is never cleared", "raised_by": ["Tara TypeSafe"], "why": "it grows"}]
     return {"role": "plan_synthesis", "output": {"status": "done", "plan": doc, "beyond_ticket": [
         {"id": "b1", "finding": "WIDER-FINDING the exporter drops rows.", "where": "src/export.py",
-         "raised_by": ["Rachel"], "same_bug_sibling": False, "recommended": "file_it", "reason": "REASON-B1 unrelated code",
+         "raised_by": ["Rachel"], "same_bug_sibling": False, "recommended": "fix_here", "reason": "REASON-B1 unrelated code",
          "fix_cost": "COST-B1 two more files", "leave_risk": "RISK-B1 exports stay short",
          "issue_title": "TITLE-B1 exporter drops rows", "issue_body": "BODY-B1 details"},
+        AUTO_FILE, AUTO_LEAVE,
         {"id": "s1", "finding": "SIBLING-FINDING the same slip in src/mod2.py.", "where": "src/mod2.py",
          "raised_by": ["Tara TypeSafe"], "same_bug_sibling": True, "recommended": "fix_here"}]}}
 
@@ -694,7 +703,15 @@ md = (ctx.flow.path / "questions.md").read_text()
 h.test_result("a finding wider than the ticket becomes a card with fix here, file it, leave it; the sibling does not",
               res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b1"]
               and [o["id"] for o in cards[0]["options"]] == ["fix", "file_it", "leave"]
-              and cards[0]["recommended"] == "file_it", repr(cards)[:600])
+              and cards[0]["recommended"] == "fix", repr(cards)[:600])
+data = ctx.flow.data("plan")
+f1 = (data.get("filed") or {}).get("f1") or {}
+f1_body = (ctx.provider.data / "issues" / ("%s.md" % f1.get("issue"))).read_text() if f1.get("issue") else ""
+h.test_result("a finding recommended file it is filed with the follow-up marker and its key, with no card",
+              "TITLE-F1" in f1_body and "BODY-F1" in f1_body and "flow3-followup" in f1_body and f1.get("key")
+              and data["beyond_out"]["f1"] == {"choice": "file_it", "auto": True, "reason": "REASON-F1"}, repr(data.get("filed")))
+h.test_result("a finding recommended leave it is recorded as left, with no card",
+              data["beyond_out"]["l1"] == {"choice": "leave", "auto": True, "reason": "REASON-L1"}, repr(data.get("beyond_out")))
 h.test_result("the card carries the finding, each option's cost or risk, and the reason for the recommendation",
               all(t in md for t in ("WIDER-FINDING", "COST-B1", "RISK-B1", "TITLE-B1", "REASON-B1")), md)
 h.test_result("the card says who backs the recommendation and who is against it",
@@ -716,12 +733,35 @@ h.test_result("choosing file it makes the driver file the issue, and the draft p
               res.kind == "done" and isinstance(filed.get("issue"), int) and issue_file.exists()
               and "TITLE-B1" in issue_file.read_text() and "BODY-B1" in issue_file.read_text()
               and len(invocations("plan_synthesis")) == 1, repr((res, filed)))
-h.test_result("the record says what was found beyond the ticket and where it was filed",
-              ("filed as #%s" % filed.get("issue")) in rec and "WIDER-FINDING" in rec, rec[-1500:])
+h.test_result("the record lists every outcome: the human's filing, the filing and the leave not asked",
+              ("you chose to file it: filed as #%s" % filed.get("issue")) in rec and "WIDER-FINDING" in rec
+              and ("FILE-FINDING the importer leaks a handle. -> filed as #%s (recommended, not asked)" % f1.get("issue")) in rec
+              and "LEAVE-FINDING a log line is noisy. -> left (recommended, not asked)" in rec, rec[-1500:])
 n_issues = len(list((ctx.provider.data / "issues").glob("*.md")))
-plan._file_followup(ctx, data, "b1", data["beyond"]["b1"])
+for bid in ("b1", "f1"):
+    data["beyond_out"].pop(bid)  # a resume after the filing, before the outcome was saved
+plan_beyond.auto_decide(ctx, data, lambda dd: None)
+plan_beyond.file_followup(ctx, data, "b1", data["beyond"]["b1"], lambda dd: None, "again")
 h.test_result("a follow-up already filed is not filed a second time",
               len(list((ctx.provider.data / "issues").glob("*.md"))) == n_issues)
+
+# A plan with only file and leave findings asks nothing about them; one that matches an open follow-up files nothing.
+ctx = make_ctx(confirm=True)
+key = finding_key("src/imp.py", "TITLE-F1 importer leaks a handle")
+tracked = ctx.provider.create_issue("Old wording", "x\n\n" + render_marker(Marker(key, "other", None, "", ())))
+only_auto = synth_beyond()
+only_auto["output"]["beyond_ticket"] = [AUTO_FILE, AUTO_LEAVE]
+script([router()] + experts() + [only_auto, AUDIT_PASS])
+n_issues = len(list((ctx.provider.data / "issues").glob("*.md")))
+res = plan.run(ctx)
+cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+data = ctx.flow.data("plan")
+h.test_result("only file and leave findings raise no card of their own; the plan goes straight to the confirm",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["plan-confirm"], repr((res, cards))[:600])
+h.test_result("a finding that exactly matches an open follow-up issue files nothing and is already tracked",
+              data["filed"]["f1"].get("matched") and data["filed"]["f1"]["issue"] == tracked
+              and len(list((ctx.provider.data / "issues").glob("*.md"))) == n_issues
+              and plan_beyond.outcome_text(data, "f1") == "already tracked as #%s" % tracked, repr(data.get("filed")))
 
 ctx = make_ctx()
 script([router()] + experts() + [synth_beyond()])
@@ -730,9 +770,9 @@ questions.apply_reply(ctx, "beyond-b1: fix")
 script([synth_done(), AUDIT_PASS])
 res = plan.run(ctx)
 syn = invocations("plan_synthesis")
-h.test_result("choosing fix here sends the answer back to the synthesis, and nothing is filed",
+h.test_result("choosing fix here sends the answer back to the synthesis, and nothing is filed for it",
               res.kind == "done" and len(syn) == 1 and "beyond-b1" in syn[0]["prompt"]
-              and not ctx.flow.data("plan").get("filed"), repr((res, len(syn))))
+              and "b1" not in ctx.flow.data("plan").get("filed"), repr((res, len(syn))))
 
 # A finding the human answered is not asked again when the resumed synthesis re-lists it with the same id.
 def synth_relist():
@@ -740,7 +780,7 @@ def synth_relist():
     lst = out["output"]["beyond_ticket"]
     lst[0] = dict(lst[0], finding="WIDER-FINDING reworded on the re-list", reason="The human chose leave it")
     lst.append({"id": "b2", "finding": "NEW-FINDING a second, different problem.", "where": "src/other.py",
-                "raised_by": ["Rachel"], "same_bug_sibling": False, "recommended": "leave_it", "reason": "REASON-B2",
+                "raised_by": ["Rachel"], "same_bug_sibling": False, "recommended": "fix_here", "reason": "REASON-B2",
                 "fix_cost": "COST-B2", "leave_risk": "RISK-B2"})
     return out
 
@@ -754,7 +794,7 @@ data = ctx.flow.data("plan")
 cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
 h.test_result("a finding answered in round 1 and re-listed with the same id is not asked again; a new one is",
               res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b2"]
-              and sorted(data["beyond"]) == ["b1", "b2", "s1"] and "b1-1" not in data["beyond"], repr((res, cards))[:600])
+              and sorted(data["beyond"]) == ["b1", "b2", "f1", "l1", "s1"], repr((res, cards))[:600])
 h.test_result("the re-listed finding keeps its recorded answer and its original text",
               data["beyond_out"]["b1"]["choice"] == "leave" and "reworded" not in data["beyond"]["b1"]["finding"],
               repr(data.get("beyond_out")))
@@ -777,7 +817,7 @@ for prefix in ("beyond-", "beyond-beyond-"):
     cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
     h.test_result("#848: an answered finding re-listed as %r is not asked again" % (prefix + "b1"),
                   res.kind == "done" and not [c for c in cards if "b1" in str(c.get("id"))]
-                  and sorted(data["beyond"]) == ["b1", "s1"] and data["beyond_out"]["b1"]["choice"] == "leave",
+                  and sorted(data["beyond"]) == ["b1", "f1", "l1", "s1"] and data["beyond_out"]["b1"]["choice"] == "leave",
                   repr((res, [c.get("id") for c in cards], sorted(data.get("beyond") or {})))[:600])
 
 ctx = make_ctx(trust="normal")
