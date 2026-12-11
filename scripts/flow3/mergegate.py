@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import checks, config, gitops, heal, mainsweep, north_star, panel_decided, record
+from scripts.flow3 import (checks, config, gate_checks, gitops, heal, mainsweep, north_star, panel_decided, record,
+                           repoconfig)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -56,14 +57,10 @@ def _diff_stat(ctx: Ctx) -> List[str]:
 
 
 def _last_check(ctx: Ctx) -> List[str]:
-    for ev in reversed(ctx.flow.events()):
-        if ev.get("kind") == "check":
-            return ["  %s check %s on tree %s" % (ev.get("mode"), "passed" if ev.get("ok") else "FAILED",
-                                                  str(ev.get("tree") or "")[:12] or "(unknown)")]
-        if ev.get("kind") == "check_reused":
-            return ["  %s check passed (recorded pass reused) on tree %s"
-                    % (ev.get("mode"), str(ev.get("tree") or "")[:12])]
-    return []
+    """The `Check` section: per kind, the newest recorded result and whether it is for the shown tree."""
+    return gate_checks.check_lines(ctx.flow.events(),
+                                   has_spec_files=bool(ctx.flow.data("spec_tests").get("files")),
+                                   has_tests_command=repoconfig.has_tests(ctx.cfg), full_command=ctx.cfg.check_full)
 
 
 def _finding_titles(ctx: Ctx) -> Dict[str, str]:
