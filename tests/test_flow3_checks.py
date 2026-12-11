@@ -190,4 +190,33 @@ finally:
 nres = checks.run('echo "held=${%s:-none}"' % check_queue.HELD_ENV, clone, "fast", 30, TMP / "logs" / "n.log")
 h.test_result("with no limit the environment is unchanged", "held=none" in nres.trimmed, nres.trimmed)
 
+# missing_dependency: a tool's own "cannot find it" line counts; the same words in a test title do not (#625)
+MISSING_DEP_CASES = [
+    ("python traceback", "ModuleNotFoundError: No module named 'yaml'", True),
+    ("pytest detail line", "E   ModuleNotFoundError: No module named 'yaml'", True),
+    ("python -m", "/usr/bin/python3: No module named mypy", True),
+    ("old ImportError", "ImportError: No module named requests", True),
+    ("bash", "bash: line 1: ruff: command not found", True),
+    ("sh", "sh: shellcheck: command not found", True),
+    ("zsh", "zsh: command not found: just", True),
+    ("node require", "Error: Cannot find module 'left-pad'", True),
+    ("node import", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vite' imported from /x/y.js", True),
+    ("node_modules gone", "error: node_modules/.bin/tsc: No such file or directory", True),
+    ("coloured line", "\x1b[31mbash: ruff: command not found\x1b[0m", True),
+    ("passing test title, command", "✓ infra marker alone (command not found): class is 'infra'", False),
+    ("passing test title, module", "✓ a log with ModuleNotFoundError: No module named 'x' is INCONCLUSIVE", False),
+    ("PASS line", "PASS reports bash: foo: command not found", False),
+    ("heading, command", "[Section 9] the words command not found alone give INCONCLUSIVE", False),
+    ("heading, module", "[Section 14] 'Cannot find module' pattern gives INCONCLUSIVE", False),
+    ("heading, node_modules", "[Section 8] node_modules error pattern gives INCONCLUSIVE", False),
+    ("prose", "No module named in the plan is on disk", False),
+    ("plain failure", "FAILED tests/x.py::t1 - assert 1 == 2", False),
+    ("empty", "", False),
+]
+bad = [name for name, line, want in MISSING_DEP_CASES
+       if checks.missing_dependency("start\n%s\nend\n" % line) is not want]
+h.test_result("missing_dependency: tool errors count, test titles and prose do not", not bad, str(bad))
+h.test_result("missing_dependency: one real line among passing-test lines still counts",
+              checks.missing_dependency("✓ handles command not found\nsh: just: command not found\n"))
+
 h.summarize_and_exit()

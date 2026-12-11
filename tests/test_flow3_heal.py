@@ -558,6 +558,12 @@ h.test_result("classify_check: a missing module far from the tail of a large log
 near_tail = _mk_check_log("near-tail", b"start\n", line_1k, 300, MISSING)
 h.test_result("classify_check: a missing module in the tail of a large log is an environment failure",
               heal.classify_check(_red_run_on(near_tail), None).cls == "environment")
+titles = _mk_check_log("titles", b"start\n", line_1k, 3,
+                        "\u2713 infra marker alone (command not found): class is 'infra'\n"
+                        "[Section 14] 'Cannot find module' pattern gives INCONCLUSIVE\n"
+                        "\u2717 a real failing test\n".encode("utf-8"))
+h.test_result("classify_check: a red whose passing tests only mention a missing tool is a work red (#625)",
+              heal.classify_check(_red_run_on(titles), None).cls == "check-work")
 
 # #939: a passing test whose name quotes a dependency error is not a missing dependency.
 passing_name = _mk_check_log("passing-name", b"start\n", "\u2713 Cannot find module pattern gives INCONCLUSIVE\n".encode(), 3, b"AGGREGATE SUMMARY\nSuites failed: 1\n  \xe2\x9c\x97 test_real.py\n")
