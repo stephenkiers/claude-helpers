@@ -411,10 +411,10 @@ def _launch(argv: List[str], spec: CallSpec, timeout: int,
     except OSError as exc:
         return {"stdout": "", "stderr": "could not launch %s: %s" % (argv[0], exc), "code": 127,
                 "timed_out": False, "wall_ms": 0}
-    if agents_dir is not None:
-        agents.record(agents_dir, proc.pid, spec.role, spec.label)
     timed_out = False
     try:
+        if agents_dir is not None:
+            agents.record(agents_dir, proc.pid, spec.role, spec.label)
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:

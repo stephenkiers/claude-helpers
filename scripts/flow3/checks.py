@@ -184,9 +184,9 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
             proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL,
                                     stdout=sink, stderr=subprocess.STDOUT, env=child_env,
                                     start_new_session=True)
-            if agents_dir is not None:
-                agents.record(agents_dir, proc.pid, role=mode, label=command[:80])
             try:
+                if agents_dir is not None:
+                    agents.record(agents_dir, proc.pid, role=mode, label=command[:80])
                 if held:
                     check_queue.attach_child(held, proc.pid)
                 try:
