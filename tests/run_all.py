@@ -4,7 +4,8 @@
 Each suite drives the shared Harness, which calls sys.exit() at the end — so the suites cannot be
 imported into a single process. Run them as subprocesses instead. A fork inherits coverage for free:
 every new test_*.py must ``import _test_harness`` at module top, before anything that touches HOME, the
-environment or the filesystem; tests/test_suites_import_harness.py enforces this.
+environment or the filesystem; tests/test_suites_import_harness.py enforces that only imports, a docstring,
+sys.path setup and path constants precede it, and does not check what those imports do.
 
 Every suite runs under its own temporary HOME (with PYTHONUSERBASE pinned to the real user base so
 user site-packages still resolve). After each suite the runner checks that nothing was written under
