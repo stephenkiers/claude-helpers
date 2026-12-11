@@ -192,6 +192,33 @@ def t22_outside_git():
                   "needs --key" in done.stderr, output(done))
 
 
+def t22_no_origin():
+    base = sandbox("t22-no-origin")
+    root = configured_profile(base)
+    source = base / "source"
+    source.mkdir()
+    git(source, "init", "-q")
+
+    head = git(root, "rev-parse", "HEAD")
+    done = cli(source, "mode", "exclude")
+    h.test_result("T22 mode without origin exits 1", done.returncode == 1, output(done))
+    h.test_result("T22 mode without origin says needs --key",
+                  "--key" in done.stderr, output(done))
+    h.test_result("T22 mode without origin records nothing",
+                  not (root / "sources.yaml").exists())
+    h.test_result("T22 mode without origin commits nothing",
+                  git(root, "rev-parse", "HEAD") == head)
+
+    done = cli(source, *add_args())
+    h.test_result("T22 add without origin exits 1", done.returncode == 1, output(done))
+    h.test_result("T22 add without origin says needs --key",
+                  "--key" in done.stderr, output(done))
+    h.test_result("T22 add without origin commits nothing",
+                  git(root, "rev-parse", "HEAD") == head)
+    h.test_result("T22 add without origin writes no project file",
+                  not (root / "projects" / "o.n.md").exists())
+
+
 CASES = [
     ("T21 skip", t21_skip),
     ("T21 create", t21_create),
@@ -199,6 +226,7 @@ CASES = [
     ("T21 push no remote", t21_push_no_remote),
     ("T22 key from cwd", t22_key_from_cwd),
     ("T22 outside git", t22_outside_git),
+    ("T22 no origin", t22_no_origin),
 ]
 
 for case_name, case in CASES:
