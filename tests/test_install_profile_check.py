@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from _tempdirs import temp_dir  # noqa: E402
 from _test_harness import REPO_ROOT, Harness
 
 INSTALL_SH = REPO_ROOT / "install.sh"
@@ -214,6 +215,44 @@ def test_plain_install_relinks_a_recorded_profile():
         return True, ""
 
 
+def test_plain_install_is_offline_and_survives_an_unadopted_file():
+    home, caller, env = sandbox(temp_dir(prefix="install-relink-"))
+    profile = caller / "profile"
+    config = home / ".claude" / "claude-helpers"
+    env["FLOW3_CONFIG_HOME"] = str(config)
+    result = install(env, "--from-worktree", "--create-profile", str(profile), cwd=str(caller))
+    if result.returncode != 0:
+        return False, f"setup install failed: {result.stdout}{result.stderr}"
+
+    # A GitHub origin (so a visibility check would call gh), a fake gh that logs calls, a real file
+    # where one project link belongs, and another project file that still needs its link.
+    subprocess.run(["git", "-C", str(profile), "remote", "add", "origin", "https://github.com/o/n"], check=True)
+    bin_dir = caller / "bin"
+    bin_dir.mkdir()
+    log = caller / "gh.log"
+    (bin_dir / "gh").write_text('#!/bin/sh\necho called >> "%s"\necho \'{"visibility":"PUBLIC"}\'\n' % log)
+    (bin_dir / "gh").chmod(0o755)
+    env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+    for key in ("o.blocked", "o.free"):
+        (profile / "projects" / (key + ".md")).write_text("# %s\n" % key)
+    config.mkdir(parents=True, exist_ok=True)
+    real = config / "o.blocked.principles.md"
+    real.write_text("local\n")
+
+    plain = install(env, "--from-worktree", cwd=str(caller))
+    if plain.returncode != 0:
+        return False, f"plain install failed over an unadopted file: {plain.stdout}{plain.stderr}"
+    if "is a real file" not in plain.stderr or "setup --adopt" not in plain.stderr:
+        return False, f"the unadopted file was not warned about: {plain.stderr!r}"
+    if real.is_symlink() or real.read_text() != "local\n":
+        return False, "the real file was touched"
+    if not (config / "o.free.principles.md").is_symlink():
+        return False, "the other project link was not made"
+    if log.exists():
+        return False, "plain install called gh"
+    return True, ""
+
+
 if __name__ == "__main__":
     h = Harness("INSTALL.SH PROFILE CHECK TEST SUITE")
 
@@ -237,5 +276,8 @@ if __name__ == "__main__":
 
     passed, msg = test_plain_install_relinks_a_recorded_profile()
     h.test_result("plain install re-links a recorded profile's projects/<key>.md", passed, msg)
+
+    passed, msg = test_plain_install_is_offline_and_survives_an_unadopted_file()
+    h.test_result("plain install is offline and does not fail on an unadopted file", passed, msg)
 
     h.summarize_and_exit()

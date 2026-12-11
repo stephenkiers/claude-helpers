@@ -13,6 +13,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,7 @@ _LOCK_POLL_S = 0.1
 _KEY_RE = re.compile(r'[A-Za-z0-9._-]+')
 _PROFILE_LINE_RE = re.compile(r'^profile_repo:\s*(.*)$')
 _SOURCES_HEADER = '# key: include|principles-only|exclude\n'
+_CHECKOUT = Path(__file__).resolve().parents[2]
 
 
 class ProfileError(Exception):
@@ -93,21 +95,26 @@ def profile_path(prefs: Optional[Path] = None) -> Optional[Path]:
     return None
 
 
+def check_recordable(path: Path) -> None:
+    """Raise when path could not be read back from preferences.yaml. Writes nothing."""
+    if not Path(path).is_absolute():
+        raise ProfileError(f'profile path must be absolute, got {path}')
+    text = str(path)
+    # profile_path reads the value back with _strip_value, which cuts at ' #' and strips quotes.
+    if ' #' in text or '\n' in text or '\r' in text or text[:1] in ('"', "'"):
+        raise ProfileError(
+            f'profile path {text!r} cannot be recorded: use a path without " #", '
+            'line breaks, or a leading quote character'
+        )
+
+
 def set_profile_path(path: Optional[Path], prefs: Optional[Path] = None) -> None:
     """Record (or clear, when path is None) the profile repo path."""
     prefs = prefs if prefs is not None else prefs_file()
     # Follow a symlinked preferences file so its real file is updated, not replaced.
     prefs = Path(os.path.realpath(prefs))
-    if path is not None and not Path(path).is_absolute():
-        raise ProfileError(f'profile path must be absolute, got {path}')
     if path is not None:
-        text_path = str(path)
-        # profile_path reads the value back with _strip_value, which cuts at ' #' and strips quotes.
-        if ' #' in text_path or '\n' in text_path or '\r' in text_path or text_path[:1] in ('"', "'"):
-            raise ProfileError(
-                f'profile path {text_path!r} cannot be recorded: use a path without " #", '
-                'line breaks, or a leading quote character'
-            )
+        check_recordable(path)
     new_line = f'profile_repo: {path}\n' if path is not None else 'profile_repo:\n'
 
     try:
@@ -259,8 +266,9 @@ def validate_root(root: Path) -> Path:
     resolved = Path(root).expanduser().resolve()
     if not resolved.is_dir():
         raise ProfileError(
-            f'profile repo {resolved} is not an existing directory. To create it, use '
-            f'--create-profile {resolved} (install.sh), or enter new:{resolved} at the prompt'
+            f'profile repo {resolved} is not an existing directory. If the repo moved, run '
+            './install.sh --profile <new path>; to start a new one, run '
+            './install.sh --create-profile <path>; --skip-profile carries on without it for one run'
         )
     probe = _git(resolved, ['rev-parse', '--is-inside-work-tree'])
     if probe.returncode != 0 or probe.stdout.strip() != 'true':
@@ -390,19 +398,43 @@ def _write_source_mode(root: Path, key: str, mode: str) -> None:
         _commit(root, ['sources.yaml'], f'profile: {key} -> {mode}')
     except BaseException:
         # Put the previous answer back, so a 'could not be recorded' note is true.
+        # File first: a git failure in the reset must not leave the new mode on disk.
         with contextlib.suppress(OSError, ProfileError):
-            _git(root, ['reset', '-q', '--', 'sources.yaml'])
             if previous is None:
                 with contextlib.suppress(FileNotFoundError):
                     path.unlink()
             else:
                 _atomic_write(path, previous)
+        with contextlib.suppress(ProfileError):
+            _git(root, ['reset', '-q', '--', 'sources.yaml'])
         raise
 
 
+def _invalid_rows(path: Path) -> List[str]:
+    """'line N: text' for each row of sources.yaml whose key is not a valid key."""
+    found: List[str] = []
+    for number, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        key = _source_row_key(raw)
+        if key is None:
+            continue
+        try:
+            validate_key(key)
+        except ProfileError:
+            found.append(f'line {number}: {raw.strip()!r}')
+    return found
+
+
 def set_source_mode(root: Path, key: str, mode: str) -> None:
+    """Record mode for key. Raises when the stored rows still give the key a different mode."""
     with lock(root):
         _write_source_mode(root, key, mode)
+        if source_mode(root, key) != mode:
+            path = Path(root) / 'sources.yaml'
+            rows = '; '.join(_invalid_rows(path))
+            raise ProfileError(
+                f'wrote "{key}: {mode}" to {path}, but it has no effect: invalid row(s) ({rows}) '
+                'make every source excluded. Fix or delete them by hand.'
+            )
 
 
 # ---------------------------------------------------------------- lock
@@ -562,30 +594,50 @@ def _make_link(link: Path, target: Path) -> None:
         raise ProfileError(f'cannot link {link} -> {target}: {exc}') from exc
 
 
-def _adopt(root: Path, link: Path, target: Path) -> None:
-    """Move the real file at link into the profile at target, committing only that path.
+def adopt_command(root: Path) -> str:
+    """A command that adopts real principles files into root, runnable from any directory."""
+    return (f'cd {shlex.quote(str(_CHECKOUT))} && python3 -m scripts.flow3 profile setup --adopt '
+            f'--path {shlex.quote(str(root))}')
 
+
+def _differs(link: Path, target: Path) -> bool:
+    """True when target already has content that is not the content of the file at link."""
+    try:
+        return (target.exists() and target.stat().st_size > 0
+                and link.read_bytes() != target.read_bytes())
+    except OSError as exc:
+        raise ProfileError(f'cannot compare {link} with {target}: {exc}') from exc
+
+
+def _differs_message(root: Path, link: Path, target: Path) -> str:
+    return (
+        f'{link} and {target} both have content and differ. Merge them into {target}, '
+        f'move {link} aside (e.g. to {link}.bak), then run `{adopt_command(root)}`'
+    )
+
+
+def _adopt(root: Path, link: Path, target: Path) -> None:
+    """Copy the real file at link into the profile at target, link it, and commit only that path.
+
+    The real file is replaced only by the link, atomically, once target holds its content.
     Re-checks the link under the lock, so a concurrent adopt that already linked it is a no-op.
     """
     with lock(root):
         if _status(link, target).state != 'not-a-link':
             return
-        if target.exists() and target.stat().st_size > 0:
-            if link.read_bytes() != target.read_bytes():
-                raise ProfileError(
-                    f'{link} and {target} both have content and differ. Merge them into {target}, '
-                    f'move {link} aside (e.g. to {link}.bak), then rerun `flow3 profile setup --adopt`'
-                )
-            # Same bytes: the profile already has this content, so only the local copy goes.
-            link.unlink()
-            _make_link(link, target)
-            return
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            # shutil.move falls back to copy-and-delete across filesystems (os.replace raises EXDEV).
-            shutil.move(str(link), str(target))
-        except OSError as exc:
-            raise ProfileError(f'cannot move {link} to {target}: {exc}') from exc
+        if _differs(link, target):
+            raise ProfileError(_differs_message(root, link, target))
+        if not (target.exists() and target.stat().st_size > 0):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Copy beside the target, then rename: a failed copy never leaves a partial target.
+            tmp = target.with_name(f'.{target.name}.tmp-{os.getpid()}')
+            try:
+                shutil.copy2(link, tmp)
+                os.replace(tmp, target)
+            except OSError as exc:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+                raise ProfileError(f'cannot copy {link} to {target}: {exc}') from exc
         # Link first, so a failed commit cannot leave the flows without their principles.
         _make_link(link, target)
         _commit(root, [str(target.relative_to(root))], f'profile: adopt {target.name}')
@@ -598,26 +650,45 @@ def _foreign_link_message(link: Path, target: Path) -> str:
     )
 
 
-def apply_links(root: Path, adopt: bool = False) -> List[LinkStatus]:
-    """Bring every planned link into place without destroying real files."""
+def _link_blockers(root: Path, pairs: List[Tuple[Path, Path]], adopt: bool) -> List[Tuple[Path, str]]:
+    """(link, message) for every pair that cannot be linked without a human. Writes nothing."""
+    found: List[Tuple[Path, str]] = []
+    for link, target in pairs:
+        state = _status(link, target).state
+        if state == 'wrong-link' and not _link_points_into(link, root):
+            found.append((link, _foreign_link_message(link, target)))
+        elif state == 'not-a-link':
+            if not link.is_file():
+                found.append((link, f'{link} is not a regular file or a link; move it aside by hand'))
+            elif not adopt:
+                found.append((link, f'{link} is a real file, not a profile link; run '
+                                    f'`{adopt_command(root)}` to move it into the profile, or merge by hand'))
+            elif _differs(link, target):
+                found.append((link, _differs_message(root, link, target)))
+    return found
+
+
+def apply_links(root: Path, adopt: bool = False, strict: bool = True) -> List[LinkStatus]:
+    """Bring every planned link into place without destroying real files.
+
+    Every pair is checked before anything changes. With strict, any blocker raises one error
+    listing them all. Without it, blockers are printed as warnings and the other links are made.
+    """
     root = Path(root)
-    for link, target in plan_links(root):
-        status = _status(link, target)
-        if status.state == 'ok':
+    pairs = plan_links(root)
+    blockers = _link_blockers(root, pairs, adopt)
+    if blockers and strict:
+        raise ProfileError('\n'.join(message for _, message in blockers))
+    for _, message in blockers:
+        _warn(message)
+    blocked = {link for link, _ in blockers}
+    for link, target in pairs:
+        if link in blocked:
             continue
-        if status.state in ('missing', 'dangling'):
+        state = _status(link, target).state
+        if state in ('missing', 'dangling', 'wrong-link'):
             _make_link(link, target)
-        elif status.state == 'wrong-link':
-            if _link_points_into(link, root):
-                _make_link(link, target)
-            else:
-                raise ProfileError(_foreign_link_message(link, target))
-        elif status.state == 'not-a-link':
-            if not adopt:
-                raise ProfileError(
-                    f'{link} is a real file, not a profile link; rerun with --adopt to move '
-                    'it into the profile, or merge by hand'
-                )
+        elif state == 'not-a-link':
             # _adopt links under the lock, and does nothing if the state changed meanwhile.
             _adopt(root, link, target)
     return [_status(link, target) for link, target in plan_links(root)]
@@ -635,7 +706,7 @@ def _blocker_for(root: Path, key: str) -> Optional[str]:
         return _foreign_link_message(link, target)
     return (
         f'{link} already exists and is not a profile link; '
-        'run `flow3 profile setup --adopt` to move it into the profile first'
+        f'run `{adopt_command(Path(root))}` to move it into the profile first'
     )
 
 
@@ -676,6 +747,28 @@ def check_report(prefs: Optional[Path] = None) -> Tuple[List[str], bool]:
         if st.state != 'ok'
     ]
     return lines, bool(lines)
+
+
+def check_hints(prefs: Optional[Path] = None) -> List[str]:
+    """What to run or fix for the drift check_report lists. Read-only."""
+    try:
+        path = profile_path(prefs)
+    except ProfileError:
+        return ['fix the profile_repo: line, or run `flow3 profile setup --path <path>`']
+    if path is None:
+        return []
+    try:
+        root = validate_root(path)
+    except ProfileError:
+        return ['if the profile repo moved, run `flow3 profile setup --path <new path>`; '
+                'otherwise fix the problem above']
+    pairs = plan_links(root)
+    blockers = _link_blockers(root, pairs, adopt=False)
+    blocked = {link for link, _ in blockers}
+    hints = [message for _, message in blockers]
+    if any(link not in blocked and _status(link, target).state != 'ok' for link, target in pairs):
+        hints.append('run `flow3 profile setup --relink` (or ./install.sh) to relink')
+    return hints
 
 
 # ---------------------------------------------------------------- visibility
@@ -773,14 +866,18 @@ def push(root: Path, remote: str = 'origin') -> str:
 
     # git applies url.*.insteadOf / pushInsteadOf to a URL given on the command line again, so a
     # matching rule could send the push somewhere gh never checked. Refuse rather than guess.
-    rules = _git(root, ['config', '--get-regexp', r'^url\..*\.(pushinsteadof|insteadof)$'])
-    if rules.returncode == 0:
-        for rule in rules.stdout.splitlines():
-            _name, _, value = rule.partition(' ')
-            if value and url.startswith(value):
-                raise ProfileRefused(
-                    f'refusing to push: a git url rewrite rule matches {_redact(url)}; push by hand'
-                )
+    # -z: newline separates key from value, so a space inside the rule's base URL cannot split it.
+    rules = _git(root, ['config', '-z', '--get-regexp', r'^url\..*\.(pushinsteadof|insteadof)$'])
+    if rules.returncode not in (0, 1):
+        raise ProfileRefused(
+            f'refusing to push: cannot read git url rewrite rules: {_redact(rules.stderr.strip())}'
+        )
+    for rule in rules.stdout.split('\0'):
+        _name, _, value = rule.partition('\n')
+        if value and url.startswith(value):
+            raise ProfileRefused(
+                f'refusing to push: a git url rewrite rule matches {_redact(url)}; push by hand'
+            )
 
     # Resolve the commit once: what is pushed and what is recorded as pushed must be the same.
     head_sha_result = _git(root, ['rev-parse', '--verify', 'HEAD^{commit}'])
@@ -857,8 +954,8 @@ def resolve_mode(root: Path, key: str, interactive: bool,
     if stored is not None:
         return stored
     if not interactive or answer is None:
-        print(f'note: {key} has no mode set; treating as principles-only. Set one with '
-              f'`flow3 profile mode <mode> --key {key}`', file=sys.stderr)
+        print(f'note: {key} has no mode set; treating as principles-only. The mode is the human\'s '
+              f'choice, recorded with `flow3 profile mode <mode> --key {key}`', file=sys.stderr)
         return 'principles-only'
     try:
         _write_source_mode(root, key, answer)
@@ -931,9 +1028,18 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
     """The only function that adds principle or evidence content from a source session.
 
     Preconditions, checked before anything is written: principle.id is a valid key
-    (no ':', whitespace or newline), and title, statement, spirit and revisit_if are
-    single lines. On any failure after the first write, the touched files are restored
-    and unstaged, so a retry of the same add can succeed.
+    (no ':', whitespace or newline); title, statement, spirit and revisit_if are
+    single lines; and evidence, when given, has a YYYY-MM-DD date, a session made of
+    A-Z a-z 0-9 . _ : - and a non-empty quote.
+
+    Raises ProfileError for a broken precondition, a duplicate id, a principles-only
+    principle that repeats the quote, a link blocked by a real file or a link that
+    points outside the profile, or a failed git step.
+
+    Besides the profile files, it creates or repoints the link the principle is read
+    through (the personal or the project link). On any failure after the first write,
+    the touched files are restored and unstaged and that link is put back, so a retry
+    of the same add can succeed.
     """
     root = validate_root(root)
     read_version(root)
@@ -969,9 +1075,9 @@ def add_principle(root: Path, principle: principles.Principle, scope: str, sourc
             if link_state.state == 'not-a-link':
                 raise ProfileError(
                     f'{link_path} is a real file, not a profile link, so a personal principle would never '
-                    'apply; run `flow3 profile setup --adopt` to move it into the profile first'
+                    f'apply; run `{adopt_command(root)}` to move it into the profile first'
                 )
-            if link_state.state == 'wrong-link':
+            if link_state.state == 'wrong-link' and not _link_points_into(link_path, root):
                 raise ProfileError(_foreign_link_message(link_path, target))
 
         text = target.read_text(encoding='utf-8') if target.exists() else ''
@@ -1051,12 +1157,15 @@ def _restore_link(link: Path, before: Optional[str]) -> None:
 
 # ---------------------------------------------------------------- leftovers
 
-def _evidence_blocks(path: Path) -> List[Tuple[str, str]]:
-    """(header, source) for each '## ' block in an evidence file; source is '' when it has none."""
+def _evidence_blocks(path: Path) -> Optional[List[Tuple[str, str]]]:
+    """(header, source) for each '## ' block in an evidence file; source is '' when it has none.
+
+    None when the file cannot be read, which is not the same as holding no blocks.
+    """
     try:
         text = path.read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError):
-        return []
+        return None
     blocks: List[Tuple[str, str]] = []
     header: Optional[str] = None
     source = ''
@@ -1073,18 +1182,16 @@ def _evidence_blocks(path: Path) -> List[Tuple[str, str]]:
 
 
 def _evidence_path(root: Path, pid: str, key: str) -> Path:
-    """Where key's quotes for principle pid go, never into a file holding another source's quotes.
-
-    That is evidence/<pid>.md, unless the file already holds something that is not a block tagged
-    'source: <key>' (principle ids are not unique across repos); then evidence/<key>/<pid>.md.
-    """
-    flat = Path(root) / 'evidence' / (pid + '.md')
-    if not flat.exists() or (flat.is_file() and flat.stat().st_size == 0):
-        return flat
-    blocks = _evidence_blocks(flat)
-    if blocks and all(source.casefold() == key.casefold() for _, source in blocks):
-        return flat
+    """Where key's quotes for principle pid go: one folder per source, since ids repeat across repos."""
     return Path(root) / 'evidence' / key / (pid + '.md')
+
+
+def _entries_named(directory: Path, name: str) -> List[Path]:
+    """Entries of directory called name, ignoring case (as source_mode does for keys)."""
+    if not directory.is_dir():
+        return []
+    wanted = name.casefold()
+    return sorted(entry for entry in directory.iterdir() if entry.name.casefold() == wanted)
 
 
 def leftovers_for(root: Path, key: str, mode: str) -> List[Tuple[Path, str]]:
@@ -1093,7 +1200,9 @@ def leftovers_for(root: Path, key: str, mode: str) -> List[Tuple[Path, str]]:
     Read-only; deletes nothing. For principles-only that is the quote blocks tagged
     'source: <key>' under evidence/. For exclude, also projects/<key>.md and its link. Each entry
     is (path, description): for a quote block the description is its '## <date> <session>'
-    header, plus a note when the file also holds another source's blocks.
+    header, plus a note when the file also holds another source's blocks. An evidence file that
+    cannot be read is always listed, since it may hold this source's quotes. Personal principles
+    carry no source, so they are never listed.
     """
     validate_key(key)
     if mode not in MODES:
@@ -1109,6 +1218,9 @@ def leftovers_for(root: Path, key: str, mode: str) -> List[Tuple[Path, str]]:
             if not path.is_file():
                 continue
             blocks = _evidence_blocks(path)
+            if blocks is None:
+                found.append((path, 'could not be read; check by hand'))
+                continue
             mine = [header for header, source in blocks if source.casefold() == wanted]
             if not mine:
                 continue
@@ -1117,10 +1229,10 @@ def leftovers_for(root: Path, key: str, mode: str) -> List[Tuple[Path, str]]:
             for header in mine:
                 found.append((path, header + note))
     if mode == 'exclude':
-        project_file = root / 'projects' / (key + '.md')
-        if project_file.is_file():
-            found.append((project_file, 'project principles file'))
-        link = project_link_path(key)
-        if link.is_symlink():
-            found.append((link, 'project link (points into the profile)'))
+        for project_file in _entries_named(root / 'projects', key + '.md'):
+            if project_file.is_file():
+                found.append((project_file, 'project principles file'))
+        for link in _entries_named(config_home(), key + _PRINCIPLES_SUFFIX):
+            if link.is_symlink():
+                found.append((link, 'project link (points into the profile)'))
     return found

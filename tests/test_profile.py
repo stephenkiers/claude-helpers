@@ -31,7 +31,7 @@ from scripts.flow3 import principles, profile  # noqa: E402
 
 h = Harness("Flow v3 profile: rollback, source rows, leftovers")
 
-KEY = "o.n"
+KEY = "owner.repo"
 QUOTE = "please keep the change as small as you can"
 SESSION = "sess-1"
 DATE = "2026-01-02"
@@ -84,7 +84,8 @@ def status(root):
 # -- r1-1, r1-4, r1-8, r1-13, r1-16, r1-22, r1-27, r1-35, r1-38, r1-42, r1-46 ---------------
 
 def t_link_failure_rolls_back():
-    root, home = sandbox("rollback")
+    root, home = sandbox("rollback", "include")
+    evid = root / "evidence" / KEY / "P-keep-it-small.md"
     link = profile.project_link_path(KEY)
     head_before = git(root, "rev-parse", "HEAD")
     real_link_project = profile.link_project
@@ -101,26 +102,36 @@ def t_link_failure_rolls_back():
     h.test_result("HEAD is unchanged after a failed link", git(root, "rev-parse", "HEAD") == head_before)
     h.test_result("working tree matches HEAD after a failed link", status(root) == "", repr(status(root)))
     h.test_result("no link is left behind", not link.is_symlink())
+    h.test_result("no evidence file is left behind", not evid.exists())
     retry = profile.add_principle(root, principle(), "project", KEY, evidence=evidence())
     h.test_result("a retry after the failed link commits", retry.committed is True, repr(retry))
+    h.test_result("the retry writes exactly one quote block", evid.read_text().count("## ") == 1)
 
 
 def t_failed_link_keeps_existing_link():
     root, home = sandbox("keep-link", "include")
     link = profile.project_link_path(KEY)
-    profile.link_project(root, KEY)  # the link already exists
+    # An existing link the add has to repoint (inside the profile, wrong file), so linking really runs.
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(str(root / "principles.md"), link)
     head_before = git(root, "rev-parse", "HEAD")
-    real_make_link = profile._make_link
+    real_commit = profile._commit
+    repointed = []
 
-    def boom(link_, target_):
-        raise profile.ProfileError("simulated link failure")
+    def boom(root_, paths, message):  # fails after the link has been repointed
+        repointed.append(os.readlink(link))
+        raise profile.ProfileError("simulated commit failure")
 
-    profile._make_link = boom
+    profile._commit = boom
     try:
-        error_of(lambda: profile.add_principle(root, principle(), "project", KEY, evidence=evidence()))
+        err = error_of(lambda: profile.add_principle(root, principle(), "project", KEY, evidence=evidence()))
     finally:
-        profile._make_link = real_make_link
-    h.test_result("a failed add keeps an existing link", link.is_symlink(), str(link))
+        profile._commit = real_commit
+    h.test_result("the add fails after repointing the link",
+                  err is not None and "simulated" in err
+                  and repointed == [str(root / "projects" / (KEY + ".md"))], repr((err, repointed)))
+    h.test_result("a failed add keeps an existing link",
+                  link.is_symlink() and os.readlink(link) == str(root / "principles.md"), str(link))
     h.test_result("HEAD unchanged when the link existed", git(root, "rev-parse", "HEAD") == head_before)
 
 
@@ -191,7 +202,7 @@ def t_leftovers_listed():
                   any(p == root / "projects" / (KEY + ".md") for p, _ in found_ex), repr(found_ex))
     h.test_result("include lists nothing", profile.leftovers_for(root, KEY, "include") == [])
     # A file that also holds another source's block is flagged so nobody deletes it whole.
-    shared = root / "evidence" / "P-keep-it-small.md"
+    shared = root / "evidence" / KEY / "P-keep-it-small.md"
     shared.write_text(shared.read_text() + "\n## 2026-01-03 sess-2\nsource: other.repo\n\n> other\n")
     found = profile.leftovers_for(root, KEY, "principles-only")
     h.test_result("a shared file is flagged in the listing",
@@ -206,7 +217,7 @@ def t_evidence_per_source():
     git(root, "commit", "-q", "-am", "two sources")
     profile.add_principle(root, principle(), "project", KEY, evidence=evidence())
     profile.add_principle(root, principle(), "project", "other.repo", evidence=evidence(session="sess-2"))
-    first = (root / "evidence" / "P-keep-it-small.md").read_text()
+    first = (root / "evidence" / KEY / "P-keep-it-small.md").read_text()
     second = root / "evidence" / "other.repo" / "P-keep-it-small.md"
     h.test_result("the first repo's file holds only its quotes", "other.repo" not in first, repr(first))
     h.test_result("the second repo gets its own file",

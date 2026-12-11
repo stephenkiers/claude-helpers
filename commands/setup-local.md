@@ -83,7 +83,9 @@ principles-only | exclude` line per repo). `~/.claude/principles.md` is then a l
 
 **Setup step (in `install.sh` and this command):**
 
-1. If `profile_repo:` is already set in `~/.claude/preferences.yaml`, nothing is asked.
+1. If `profile_repo:` is already set in `~/.claude/preferences.yaml`, nothing is asked. A plain
+   `./install.sh` only repairs the profile links (`profile setup --relink`). It works offline, and a
+   file that has not been adopted is a warning, not a failure.
 2. Otherwise ask the user for the path, or offer to create a new one. Blank means skip.
    - Existing repo: run `./install.sh --profile <path>`.
    - New repo: run `./install.sh --create-profile <path>`. This creates a local git repo with the fixed
@@ -93,9 +95,10 @@ principles-only | exclude` line per repo). `~/.claude/principles.md` is then a l
 4. **Adopt existing files:** if `~/.claude/principles.md` or `<config_home>/*.principles.md` already
    exist as real files, run `python3 -m scripts.flow3 profile setup --adopt` (add `--path <path>` if
    no profile is recorded yet). Adopt brings those existing principle files under the profile.
+   The module runs from the claude-helpers checkout; the error message prints the full command.
 
 If the profile step fails, install prints the error, finishes the rest, and exits 1. Fix the path
-and re-run with `--profile` or `--create-profile`.
+and re-run with `--profile <new path>` (the repo moved) or `--create-profile` (a new one).
 
 **Everyday commands** (`flow3` is `python3 -m scripts.flow3`):
 
@@ -114,10 +117,13 @@ and re-run with `--profile` or `--create-profile`.
   shared. The default is `include`. `principles-only` keeps the principles and drops the quotes;
   `exclude` keeps the repo out of the profile. Tightening a mode does not remove anything already
   committed. The command lists what is still in the profile for that key and warns about it. Remove
-  those items yourself if you want them gone.
-- **Quotes need a mode of `include`.** With `--quote` from a non-terminal (an agent or a script), set the
-  mode before adding: `profile mode include --key KEY`. If the mode is unset or `principles-only`, the
-  quote is not stored, and the command says so on stderr.
+  those items yourself if you want them gone. Personal principles are not tagged by source, so they
+  are not listed: check `principles.md` by hand. If a bad row in `sources.yaml` keeps the new mode from
+  taking effect, the command fails and names the row.
+- **Quotes need a mode of `include`, and the mode is the human's decision.** An agent never sets a
+  repo's mode to `include` itself: it raises the principle and the question with the human, who
+  approves both, and runs `profile mode` only with their answer. If the mode is unset or
+  `principles-only`, the quote is not stored, and the command says so on stderr.
 - `flow3 profile push` pushes the profile repo. It **refuses** unless GitHub confirms the remote is
   PRIVATE (it refuses on public or unknown visibility; there is no override). Non-GitHub remotes
   (GitLab, self-hosted) are **not** supported yet: push those by hand.
@@ -144,7 +150,7 @@ target is gone), `profile-not-a-link:` (a real file sits where a profile link sh
 `flow3 profile setup --adopt` to move it). With no profile configured there are no profile lines.
 Exit 0 means no drift, 1 means drift: tell the user to re-run `/setup-local` (or `./install.sh`, or
 `flow3 profile setup`), which relinks the profile repo once one is recorded. A plain `./install.sh`
-now does this too. Missing links are the usual reason North Star Nick's inputs are absent.
+relinks too; `profile check` names what to do for the cases relinking cannot fix. Missing links are the usual reason North Star Nick's inputs are absent.
 
 ## Optional: Option+Arrow word jumping (opt-in)
 
