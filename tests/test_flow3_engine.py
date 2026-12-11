@@ -74,7 +74,7 @@ calls.clear()
 flow = FlowDir.create("proj", 2, "Loop", ROOT)
 stages = make_stages({"review": lambda c: StageResult("done", {"fix_needed": True})})
 act = engine.run_flow(flow, Event("start"), stages, ctx)
-h.test_result("three reviews then ship", calls == ["worktree", "plan", "spec_tests", "implement", "review", "fix", "review", "fix", "review", "ship"]
+h.test_result("three reviews, a last fix, then ship", calls == ["worktree", "plan", "spec_tests", "implement", "review", "fix", "review", "fix", "review", "fix", "ship"]
               and act.kind == "merge_gate", str(calls))
 # send back: fix, one more review, ship
 calls.clear()
