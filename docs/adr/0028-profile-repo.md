@@ -25,6 +25,7 @@ projects/<owner>.<name>.md # one principles file per project, keyed by repo
 evidence/<key>/<id>.md     # the quotes behind each principle, one folder per source repo
 sources.yaml               # per-project source modes, one `key: mode` per line
 VERSION                    # layout version, content "1\n"
+README.md                  # what the repo is and how to use it on another machine (2026-12-10 amendment)
 ```
 
 - `LAYOUT_VERSION` is `1`. `read_version` reads `VERSION`; a repo with an unknown version is refused.
@@ -67,8 +68,8 @@ Rules:
 `add_principle` is the only path that adds principle or evidence content from a source session, and it
 applies the mode gate and the quote check. Other writers are narrower:
 
-- `init_layout` writes the initial layout files (`principles.md`, `sources.yaml`, `VERSION`, and the
-  `projects/` and `evidence/` directories).
+- `init_layout` writes the initial layout files (`principles.md`, `sources.yaml`, `VERSION`, `README.md`
+  (see the 2026-12-10 amendment), and the `projects/` and `evidence/` directories).
 - `profile mode` (`set_source_mode`) writes `sources.yaml`.
 - `setup --adopt` (`_adopt`) moves existing principle files into the profile verbatim and commits them.
   It skips only `exclude` keys and applies no quote check, so adopted content is not checked against the
@@ -129,7 +130,8 @@ are and are still listed. The block-level listing above marks a file that was mi
 ### 4. Commit and push are separate steps
 
 `add_principle` commits locally when it writes (`committed` in the result). Pushing is a separate command,
-`profile push`, and is never run as part of an add.
+`profile push`, and is never run as part of an add. The only other caller of `push()` is `create_remote`
+(the 2026-12-10 amendment), so its first push goes through the same gate.
 
 Push fails closed. Before pushing, `remote_visibility` must return `private` for the resolved push URL of
 the remote. Anything else (`public`, `unknown`, `none`) refuses the push with a message starting
@@ -176,3 +178,49 @@ push, so a repo made public after setup still cannot be pushed. Tests in
 - **Limits:** modes are per project key, not per principle. The one-time mode prompt is recorded in
   `sources.yaml`; changing a mode later goes through `profile mode`, not by editing the file by hand.
 - **Revisit:** GitLab and self-hosted remotes, once the manual push becomes a pain point.
+
+## Amendment 2026-12-10: a README in the layout, and an opt-in private remote at setup
+
+**Context.** The first real setup showed two gaps. The install prompt did not say what a profile repo
+is. And `--create` left a local-only repo with nothing in it to explain itself, so getting it to a
+second machine meant creating a GitHub repo by hand, which is the step where a repo is most easily
+made public by mistake.
+
+**Decision.**
+
+1. **README.** `init_layout` writes `README.md` with the rest of the layout, in the same commit. It
+   says what each path holds, that the repo must stay private, and how to use it on another machine.
+   It is not read by any tool and has no link. The layout version stays `1`: a profile without a
+   README is valid, an existing README is never overwritten, and setup never adds one to an existing
+   profile (a commit made on a second machine would diverge from the first).
+2. **Clearer prompts.** `install.sh` and `profile setup` explain the profile repo and the answers they
+   accept before asking for a path.
+3. **Opt-in private remote.** `profile setup --create-remote` (`./install.sh --profile-remote`), for a
+   profile with no `origin`, runs `gh repo create <directory name> --private --source <root> --remote
+   origin` under the account `gh` is signed in as, then pushes through the §4 push gate. So the first
+   push, like every later one, happens only after GitHub reports the repo as `PRIVATE`. `gh` runs with
+   `GH_HOST=github.com`.
+   - **Print first, then confirm.** Setup always prints `would create <account>/<name> (private)` before
+     it creates anything. On a terminal it then asks, default no, even when the flag is given. Without a
+     terminal, the flag creates after the printed line alone.
+   - **When it is offered without the flag:** only for a profile created in that run, on a terminal,
+     with `gh` signed in. The question names `<account>/<name>` and the default answer is no.
+   - **Never:** on `--relink` (which stays offline and refuses the flag), or with `--skip` (a usage error
+     together with `--create-remote`). For a profile that already has a remote, setup says so and
+     creates nothing.
+   - **Failure is a warning, with one hard stop.** A missing or signed-out `gh`, a declined question (Ctrl-C counts as no), or a
+     failed create is a warning: the profile stays local-only, setup still links and records it, and it
+     exits 0. If the create failed but a repo of that name now exists on GitHub, the warning says so and
+     gives the manual `git remote add` recipe (`git remote set-url` if the failed create already wrote the remote) only when a private repo of that name exists (a non-private repo of that name is named and must not be used); nothing is adopted automatically. A new repo that reads
+     back as public is a hard stop: setup exits with an error before linking or recording anything, and
+     nothing has been pushed. A repo whose visibility cannot be confirmed is a warning, and
+     `flow3 profile push` refuses until it can be confirmed.
+
+**Consequences.** Setup can now make one outward-facing call, which §2 did not have. It is bounded by
+the explicit yes or flag, the forced `--private`, and the unchanged push gate. The repo name is the
+directory name and the owner is always the signed-in account; an organisation or another name is still
+done by hand. §5 is unchanged: GitHub only.
+
+**Limits.** Without a terminal, `--create-remote` acts on the printed line alone, so an unattended run
+creates and pushes to whichever account `gh` is signed in as. The printed line is the only record of
+which account that was. Check `gh auth status` before running it unattended.

@@ -6,7 +6,7 @@ set -e
 CALLER_PWD="$PWD"
 
 # Usage: ./install.sh [--with-zsh-keybindings] [--with-telemetry] [--check] [--from-worktree]
-#                     [--profile PATH] [--create-profile PATH] [--skip-profile]
+#                     [--profile PATH] [--create-profile PATH] [--profile-remote] [--skip-profile]
 #   --check                  Read-only drift report: repo files not linked into ~/.claude, wrong or
 #                            stale links, and profile-* drift (flow3 profile check). Exit 0 = no
 #                            drift, 1 = drift. Changes nothing and makes no network calls.
@@ -15,9 +15,20 @@ CALLER_PWD="$PWD"
 #   --from-worktree          Allow installing from a linked git worktree (refused by default).
 #   --profile PATH           Use the existing profile repo at PATH (recorded in preferences.yaml).
 #   --create-profile PATH    Create a new profile repo at PATH, then record it.
+#   --profile-remote         If the profile repo has no remote, create a private GitHub repo for it
+#                            (named after its directory, under the account gh is signed in as) and
+#                            push. It prints the account and name first, then asks on a terminal
+#                            (default no); without a terminal it creates after printing only. Works
+#                            with --profile, --create-profile, or alone for the recorded profile.
+#                            Alone, for a recorded profile, it runs the full profile setup (network
+#                            visibility check; a public remote or a link blocked by a real file fails
+#                            the install), stricter than the plain run's offline relink. If the
+#                            profile already has a remote, it says so and creates nothing. Needs gh;
+#                            a failure is a warning. Cannot be combined with --skip-profile.
 #   --skip-profile           Do not set up a profile repo (no prompt, nothing recorded).
 #   With no profile flag, a recorded profile is only relinked (offline; blocked links are warnings),
-#   and an interactive run with no profile_repo: set asks for one (blank skips).
+#   and an interactive run with no profile_repo: set explains the profile repo and asks for one
+#   (blank skips). A profile created from a terminal also offers the private GitHub repo (default no).
 WITH_ZSH_KEYBINDINGS=0
 FROM_WORKTREE=0
 WITH_TELEMETRY=0
@@ -25,6 +36,7 @@ CHECK_ONLY=0
 PROFILE_PATH=""
 CREATE_PROFILE_PATH=""
 SKIP_PROFILE=0
+PROFILE_REMOTE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --with-zsh-keybindings) WITH_ZSH_KEYBINDINGS=1 ;;
@@ -32,6 +44,7 @@ while [ $# -gt 0 ]; do
         --check) CHECK_ONLY=1 ;;
         --from-worktree) FROM_WORKTREE=1 ;;
         --skip-profile) SKIP_PROFILE=1 ;;
+        --profile-remote) PROFILE_REMOTE=1 ;;
         --profile|--create-profile)
             if [ $# -lt 2 ]; then
                 echo "Error: $1 needs a PATH" >&2
@@ -47,6 +60,11 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+if [ "$PROFILE_REMOTE" -eq 1 ] && [ "$SKIP_PROFILE" -eq 1 ]; then
+    echo "Error: --profile-remote cannot be used with --skip-profile" >&2
+    exit 1
+fi
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLAUDE_DIR="$HOME/.claude"
@@ -333,6 +351,12 @@ abs_profile_path() {
 run_profile_setup() {
     # The failure's own message says what to do (a missing directory, a public remote, or a
     # real file that needs --adopt), so no generic hint is printed here.
+    # --profile-remote: create the private GitHub repo. Full setup is stricter than relink, and setup
+    # asks first on a terminal (default no). Without the flag, setup offers one only for a profile
+    # it has just created, and only on a terminal.
+    if [ "$PROFILE_REMOTE" -eq 1 ]; then
+        set -- "$@" --create-remote
+    fi
     if ! (cd "$REPO_DIR" && python3 -m scripts.flow3 profile setup "$@"); then
         echo "Error: profile setup failed (see above)." >&2
         PROFILE_FAILED=1
@@ -343,13 +367,27 @@ if [ "$SKIP_PROFILE" -eq 0 ]; then
         run_profile_setup --path "$(abs_profile_path "$PROFILE_PATH")"
     elif [ -n "$CREATE_PROFILE_PATH" ]; then
         run_profile_setup --path "$(abs_profile_path "$CREATE_PROFILE_PATH")" --create
+    elif [ "$PROFILE_REMOTE" -eq 1 ]; then
+        # Asked for by flag: full setup of the recorded profile, stricter than the offline relink
+        # (visibility check), so the private GitHub repo can be created. Setup asks first on a terminal.
+        run_profile_setup
     elif grep -Eq '^profile_repo:[[:space:]]*[^[:space:]]' "$CLAUDE_DIR/preferences.yaml" 2>/dev/null; then
         # A profile is already recorded: re-apply its links (new projects/<key>.md files pulled from
         # another machine, or repaired links) without asking again. Offline: no visibility check,
         # and a link blocked by a real file is a warning, not an install failure.
         run_profile_setup --relink
     elif [ -t 0 ]; then
-        echo 'Profile repo path (blank to skip, "new:<path>" to create):'
+        cat << 'PROFILE_HELP'
+
+Profile repo (optional)
+  A private git repo that holds your principles (the rules you want Claude to apply across
+  projects), so they follow you from machine to machine. See commands/setup-local.md, "Profile repo".
+    <path>       use a profile repo you already have, for example one cloned from another machine
+    new:<path>   create one there, for example new:~/Repositories/claude-profile
+                 (you are then offered a private GitHub repo for it, if gh is signed in)
+    (blank)      skip for now; you are asked again next time unless you pass --skip-profile
+PROFILE_HELP
+        printf 'Profile repo path: '
         read -r PROFILE_ANSWER || PROFILE_ANSWER=""
         case "$PROFILE_ANSWER" in
             "") ;;

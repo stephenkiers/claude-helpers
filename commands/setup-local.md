@@ -78,18 +78,36 @@ hook for all sessions. It is **not** a guardrail, and it is outside the control 
 ## Profile repo
 
 Your principles can live in a private profile repo instead of a plain file. Layout: `principles.md`,
-`projects/<owner>.<name>.md`, `evidence/`, `VERSION`, and `sources.yaml` (one `<repo-key>: include |
-principles-only | exclude` line per repo). `~/.claude/principles.md` is then a link into the profile.
+`projects/<owner>.<name>.md`, `evidence/`, `VERSION`, `sources.yaml` (one `<repo-key>: include |
+principles-only | exclude` line per repo), and a `README.md` that explains the repo and how to use it
+on another machine. `~/.claude/principles.md` is then a link into the profile.
 
 **Setup step (in `install.sh` and this command):**
 
 1. If `profile_repo:` is already set in `~/.claude/preferences.yaml`, nothing is asked. A plain
    `./install.sh` only repairs the profile links (`profile setup --relink`). It works offline, and a
    file that has not been adopted is a warning, not a failure.
-2. Otherwise ask the user for the path, or offer to create a new one. Blank means skip.
+2. Otherwise ask the user for the path, or offer to create a new one. Blank means skip. Say what a
+   profile repo is when you ask (the `install.sh` prompt does).
    - Existing repo: run `./install.sh --profile <path>`.
    - New repo: run `./install.sh --create-profile <path>`. This creates a local git repo with the fixed
      layout and records the path.
+   - **Private GitHub repo for it (optional).** A profile with no remote stays on one machine. Ask the
+     user whether to create a private GitHub repo for it, and only on a yes add `--profile-remote`
+     (with `--profile` or `--create-profile`, or alone for the profile already recorded). It runs
+     `gh repo create <directory name> --private` under the account `gh` is signed in as, confirms the
+     repo reads back as private, and pushes. Never pass the flag unasked. It prints
+     `would create <account>/<name> (private)` first, then asks on a terminal (default no), even when
+     the flag is given; without a terminal it creates after printing only. Run from a terminal,
+     `install.sh` asks this itself (default no) after it creates a profile. Alone, for a recorded
+     profile, the flag runs the full setup (visibility check), which is stricter than the plain run's
+     relink: a public remote or a link blocked by a real file fails the install. If the profile already
+     has a remote, it says so and creates nothing. If `gh` is missing or signed out, or the user declines
+     or the create fails, it is a warning and the profile stays local-only. If the create failed but a
+     repo of that name now exists on GitHub, the warning says so and gives the manual `git remote add`
+     recipe (`git remote set-url` if the failed create already wrote the remote) only when that repo is private (a non-private repo of that name is named and must not be used); nothing is adopted automatically. If the new repo reads back as public, setup stops with an
+     error before linking or recording anything, and nothing is pushed. If its visibility cannot be
+     confirmed, it is a warning and `flow3 profile push` refuses until it can be.
 3. **Skip:** `./install.sh --skip-profile` records nothing and leaves `~/.claude/principles.md` as a
    plain local file. With no terminal and no profile flag, the step does nothing.
 4. **Adopt existing files:** if `~/.claude/principles.md` or `<config_home>/*.principles.md` already
