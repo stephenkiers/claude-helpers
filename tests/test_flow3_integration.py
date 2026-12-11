@@ -282,9 +282,10 @@ h.test_result("A: status shows the flow at the gate", rc == 0 and "merge_gate" i
 rc, out, err = call(["inbox", "--repo", REPO])
 h.test_result("A: inbox lists the merge gate", rc == 0 and "MERGE GATES (1)" in out, out)
 roles = [r["role"] for r in invocations()]
-h.test_result("A: the stages ran in order with a fix round between two reviews",
+# A small ticket takes the light path (#945): one review round, one fix round that is not reviewed again, ship.
+h.test_result("A: the stages ran in order, light path: one review, then a fix round, then ship",
               roles.index("test_author") < roles.index("implementer") < roles.index("reviewer")
-              < roles.index("fixer") < len(roles) - 1 - roles[::-1].index("reviewer") < roles.index("pr_text")
+              < roles.index("fixer") < roles.index("pr_text") and "reviewer" not in roles[roles.index("fixer"):]
               and "fix_verify" in roles, str(roles))
 rc, out, err = call(["merge", "1", "--repo", REPO, "--merge", "--wait"])
 prov = provider.LocalProvider(origin, REPO)
