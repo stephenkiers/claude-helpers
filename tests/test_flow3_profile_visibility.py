@@ -189,6 +189,33 @@ def t10_private():
     h.test_result("T10 push goes to the push URL", "octo/push-target" in sent, repr(sent))
 
 
+def t12_rewrite():
+    # A rewrite rule whose prefix matches the resolved push URL would rewrite it again when git
+    # receives it on the command line, so the push must be refused and nothing may land.
+    for kind in ("pushInsteadOf", "insteadOf"):
+        root, bare = profile_with_bare("t12-match-" + kind.lower())
+        git(root, "remote", "add", "origin", "git@github.com:octo/prefs.git")
+        git(root, "config", "url.git@github.com:octo/.%s" % kind, "git@github.com:octo/")
+        before = commits(bare)
+        fake_gh(visibility_json("PRIVATE"))
+        message = refused(root)
+        h.test_result("T12 matching %s raises ProfileRefused" % kind,
+                      message is not None and message.startswith("refusing to push:")
+                      and "url rewrite" in message, repr(message))
+        h.test_result("T12 matching %s pushes nothing" % kind,
+                      commits(bare) == before and SSH_LOG.read_text() == "", repr(SSH_LOG.read_text()))
+
+    # A rule that does not match the push URL must not block a private push.
+    root, bare = profile_with_bare("t12-other")
+    git(root, "remote", "add", "origin", "git@github.com:octo/prefs.git")
+    git(root, "config", "url.ssh://elsewhere.example/.pushInsteadOf", "https://gitlab.com/")
+    fake_gh(visibility_json("PRIVATE"))
+    head = git(root, "rev-parse", "HEAD")
+    message = refused(root)
+    h.test_result("T12 non-matching rule still pushes", message is None and head in commits(bare),
+                  repr(message))
+
+
 def t11():
     for url in ("https://github.com/octo/my.prefs", "https://github.com/octo/my.prefs.git",
                 "git@github.com:octo/my.prefs", "git@github.com:octo/my.prefs.git",
@@ -214,6 +241,7 @@ CASES = [
     ("T10 no remote", lambda: t10_refused("no-remote", None, visibility_json("PRIVATE"))),
     ("T10 private", t10_private),
     ("T11", t11),
+    ("T12 url rewrite", t12_rewrite),
 ]
 
 for case_name, case in CASES:
