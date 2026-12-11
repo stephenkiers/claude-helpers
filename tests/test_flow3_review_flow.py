@@ -7,7 +7,8 @@ lens, challenge, detail), group_verdict on unknown verdicts, and the journal dec
 
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from types import SimpleNamespace
+from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -15,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3.steps import review_dedupe  # noqa: E402
+from scripts.flow3.steps import review, review_dedupe  # noqa: E402
 
 h = Harness("Flow v3 review merge fixes (#1053)")
 
@@ -117,5 +118,45 @@ h.test_result("carl_refusal: nothing proposed is not a refusal",
               review_dedupe.carl_refusal(None, carl_findings) == '' and review_dedupe.carl_refusal([], carl_findings) == '')
 h.test_result("carl_refusal: a malformed proposal is reported as malformed",
               review_dedupe.carl_refusal('junk', carl_findings) == 'malformed')
+
+# ---- the journal line for a refused Carl proposal (review._carl, with Carl's call and the journal stubbed) --------
+
+REFUSED_LINE = 'Contrarian Carl proposed duplicate groups but they were refused'
+
+
+def run_carl(duplicates: Any) -> List[str]:
+    """Run review._carl once with Carl answering `duplicates`; return the journal lines it wrote."""
+    lines: List[str] = []
+    saved = (review.record.journal, review.voice.directions_text, review.common.reviewers,
+             review.common.persona_text, review.prompts.render, review._call_all)
+    findings = [fd('r1-1', title='T8 points to a check.py that is not in the change', line=3),
+                fd('r1-2', title='T8 references a check.py that is not part of this change', line=3),
+                fd('r1-3', title='Unrelated thing', lens='style', line=3)]
+    try:
+        review.record.journal = lambda flow, text: lines.append(text)
+        review.voice.directions_text = lambda flow: ''
+        review.common.reviewers = lambda stage: [{'name': review.CARL}]
+        review.common.persona_text = lambda entry: ''
+        review.prompts.render = lambda name, **kw: 'prompt'
+        review._call_all = lambda ctx, specs: [{'findings': [], 'challenges': [], 'duplicates': duplicates}]
+        review._carl(SimpleNamespace(flow=None, worktree=Path('.')), 1, findings, '', [])
+    finally:
+        (review.record.journal, review.voice.directions_text, review.common.reviewers,
+         review.common.persona_text, review.prompts.render, review._call_all) = saved
+    return lines
+
+
+malformed_lines = run_carl('junk')
+h.test_result("carl journal: a malformed duplicates value writes the malformed refusal line",
+              any(REFUSED_LINE + ' (malformed)' in ln for ln in malformed_lines), str(malformed_lines))
+failed_lines = run_carl([{'ids': ['r1-1', 'r1-3']}])
+h.test_result("carl journal: a proposal that fails the check writes the failed-the-check refusal line",
+              any(REFUSED_LINE + ' (failed the check)' in ln for ln in failed_lines), str(failed_lines))
+none_lines = run_carl(None)
+h.test_result("carl journal: no duplicates writes no refusal line",
+              not any(REFUSED_LINE in ln for ln in none_lines), str(none_lines))
+valid_lines = run_carl([{'ids': ['r1-1', 'r1-2']}])
+h.test_result("carl journal: a valid group writes no refusal line",
+              not any(REFUSED_LINE in ln for ln in valid_lines), str(valid_lines))
 
 h.summarize_and_exit()
