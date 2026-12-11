@@ -38,7 +38,9 @@ _PROFILE_LINE_RE = re.compile(r'^profile_repo:\s*(.*)$')
 _SOURCES_HEADER = '# key: include|principles-only|exclude\n'
 _CHECKOUT = Path(__file__).resolve().parents[2]
 _GH_CREATE_TIMEOUT_S = 60
-_REPO_NAME_RE = re.compile(r'[A-Za-z0-9._-]+')
+_REPO_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+# GitHub logins: letters, digits and inner hyphens. A sanity filter, not GitHub's full rule.
+_LOGIN_RE = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?')
 _README = """\
 # Claude profile
 
@@ -58,6 +60,7 @@ claude-helpers tooling refuses to push it unless GitHub confirms the remote is p
 | `evidence/<owner>.<name>/<id>.md` | The quotes behind each principle, one folder per source repo. |
 | `sources.yaml` | How much each source repo may contribute: `include`, `principles-only` or `exclude`. |
 | `VERSION` | The layout version. Leave it alone. |
+| `README.md` | This file. Not read by any tool. |
 
 ## Use it on another machine
 
@@ -913,16 +916,61 @@ def gh_login() -> Tuple[Optional[str], str]:
     if result.returncode != 0:
         return None, f'gh is not signed in to github.com ({_gh_detail(result)})'
     login = result.stdout.strip()
-    if not _REPO_NAME_RE.fullmatch(login):
+    if not _LOGIN_RE.fullmatch(login):
         return None, 'gh returned no account name'
     return login, 'signed in'
+
+
+def _existing_repo_hint(root: Path, repo_name: str, remote: str) -> str:
+    """Extra error text when a repo of this name now exists on GitHub after a failed create. Never raises."""
+    try:
+        login, _why = gh_login()
+        if login is None:
+            return ''
+        try:
+            probe = _gh(['repo', 'view', f'{login}/{repo_name}', '--json', 'visibility',
+                         '--jq', '.visibility'], GH_TIMEOUT_S)
+        except ProfileError:
+            return f' Could not check whether {login}/{repo_name} now exists on GitHub; look before you retry.'
+        if probe.returncode != 0:
+            return ''
+        visibility = probe.stdout.strip()
+        if visibility.startswith('{'):
+            try:
+                data = json.loads(visibility)
+                visibility = str(data.get('visibility', '')) if isinstance(data, dict) else ''
+            except ValueError:
+                visibility = ''
+        if visibility.upper() == 'PRIVATE':
+            return (f' A private repo {login}/{repo_name} already exists on GitHub. To use it, run: '
+                    f'git -C {root} remote add {remote} https://github.com/{login}/{repo_name}.git, '
+                    'then `flow3 profile push`.')
+        return (f' A repo {login}/{repo_name} already exists on GitHub and is not private, so it must not '
+                'be used for a profile. Delete it or make it private first.')
+    except Exception:
+        return ''
 
 
 def create_remote(root: Path, name: Optional[str] = None, remote: str = 'origin') -> str:
     """Create a private GitHub repo for a local-only profile, add it as remote, and push.
 
-    The repo is always created private, under the account gh is signed in as. The push goes through
-    push(), so it happens only after GitHub confirms the new repo is private. Returns the remote URL.
+    The repo is always created private, under the account gh is signed in as (never an organisation).
+    The name is `name`, or else the directory name, and must match _REPO_NAME_RE (letters, digits,
+    ".", "_", "-", starting with a letter or digit). The push goes through push(), so it happens only
+    after GitHub confirms the new repo is private. Returns the remote URL.
+
+    Raises:
+        ProfileError, in order of the failure:
+        1. root is not a valid profile repo.
+        2. the remote already exists.
+        3. the name is not usable. Cases 1 to 3 leave no side effects, locally or on GitHub.
+        4. `gh repo create` failed or timed out. No remote is added and nothing is pushed, but the
+           repo may already exist on GitHub; the message says so when a probe finds it.
+        5. gh created the repo but added no remote. A GitHub repo exists; nothing is pushed.
+        6. the push was refused or failed (for example, the repo does not read back as PRIVATE).
+           A GitHub repo and the local remote exist and nothing is pushed; `flow3 profile push` retries.
+
+    A failure to set the upstream branch after a successful push is only a warning.
     """
     root = validate_root(root)
     if push_url(root, remote) is not None:
@@ -930,15 +978,23 @@ def create_remote(root: Path, name: Optional[str] = None, remote: str = 'origin'
     repo_name = root.name if name is None else name
     if not _REPO_NAME_RE.fullmatch(repo_name) or repo_name in ('.', '..'):
         raise ProfileError(
-            f'{repo_name!r} is not a usable GitHub repo name (letters, digits, ".", "_" and "-" only)'
+            f'{repo_name!r} is not a usable GitHub repo name (letters, digits, ".", "_" and "-" only, '
+            'starting with a letter or digit)'
         )
-    result = _gh(
-        ['repo', 'create', repo_name, '--private', '--source', str(root), '--remote', remote,
-         '--description', 'Private claude-helpers profile: my principles'],
-        _GH_CREATE_TIMEOUT_S, cwd=root,
-    )
+    try:
+        result = _gh(
+            ['repo', 'create', repo_name, '--private', '--source', str(root), '--remote', remote,
+             '--description', 'Private claude-helpers profile: my principles'],
+            _GH_CREATE_TIMEOUT_S, cwd=root,
+        )
+    except ProfileError as exc:
+        raise ProfileError(
+            f'gh repo create failed: {exc}.' + _existing_repo_hint(root, repo_name, remote)
+        ) from exc
     if result.returncode != 0:
-        raise ProfileError(f'gh repo create failed: {_gh_detail(result)}')
+        raise ProfileError(
+            f'gh repo create failed: {_gh_detail(result)}.' + _existing_repo_hint(root, repo_name, remote)
+        )
     url = push_url(root, remote)
     if url is None:
         raise ProfileError(
