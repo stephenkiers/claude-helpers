@@ -95,6 +95,17 @@ def should_confirm_red(setting: ConfirmRed, run_output: str, timed_out: bool) ->
     return setting is True
 
 
+def rerun_after_idle_fixer(red_tree: str, tree_now: str, clean: bool, already_rerun: bool) -> bool:
+    """
+    Whether the check is run fresh after a fixer round instead of reusing the red recorded for the tree.
+    True only when the worktree is clean, `tree_now` is known and is the very tree the red was measured on,
+    and no fresh re-run of a red has been made yet in this check call. A fixer that read the failure and
+    changed nothing is evidence the red may be flaky, and reusing the recorded red would never test that.
+    Once per call, so a red that fails again is reused by later rounds. Pure.
+    """
+    return clean and bool(tree_now) and tree_now == red_tree and not already_rerun
+
+
 def confirm_red(flow: FlowDir, setting: ConfirmRed, run: CheckRun, mode: str) -> bool:
     """
     `should_confirm_red` for a finished run, reading its whole output file. When `auto` skips the re-run,
