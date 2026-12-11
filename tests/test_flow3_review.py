@@ -849,14 +849,77 @@ h.test_result("#981: a low inside the PR's files that does not widen it is fixed
               and "low-severity fix inside files this PR already changes" in t["doing_it"][0]["route"]["reason"]
               and t["deferred"] == [], str(t))
 
-box = route_round([finding("a nit in z", "low", file="src/z.py")],
-                  deferred=[{"finding_id": "r0-1", "reason": "small", "kind": "not_worth_it", "scope": "beyond"}])
+# An unrelated low goes on the repo's low-severity tracker issue, with no card (#981 part 4).
+from scripts.flow3 import low_tracker  # noqa: E402
+LOW_BEYOND = {"finding_id": "r0-1", "reason": "small", "kind": "not_worth_it", "scope": "beyond"}
+LOW_KEY = finding_key("src/z.py", "a nit in z")
+
+
+def tracker_issues(b: Box) -> List[Path]:
+    return [p for p in issue_files(b) if low_tracker.is_tracker(p.read_text())]
+
+
+box = route_round([finding("a nit in z", "low", file="src/z.py")], deferred=[dict(LOW_BEYOND)])
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+d0 = rnd["triage"]["deferred"][0] if rnd["triage"]["deferred"] else {}
+trk = tracker_issues(box)
+tnum = int(trk[0].stem) if trk else -1
+tbody = trk[0].read_text() if trk else ""
+h.test_result("#981: an unrelated low adds one line to the tracker (created on first use) and asks no card",
+              res.kind == "done" and questions.open_batch(box.flow) is None and len(trk) == 1
+              and low_tracker.keys_in(tbody) == {LOW_KEY} and "a nit in z (src/z.py:3; flow " in tbody
+              and d0.get("on_tracker") is True and d0["reason"].endswith("added to the low-severity tracker #%d" % tnum)
+              and len(issue_files(box)) == 2, str(d0) + tbody)
+h.test_result("#981: the merge gate's deferred list shows the tracker number",
+              any("low-severity tracker #%d" % tnum in line for line in mergegate._deferred(box.ctx)),
+              str(mergegate._deferred(box.ctx)))
+
+low_f = {"id": "r1-1", "file": "src/z.py", "title": "a nit in z", "severity": "low", "lens": "L", "detail": "d"}
+low_by = {"r1-1": low_f}
+RESUMED = {"low_tracker": {"intent": [LOW_KEY], "number": tnum, "present": []}}
+for label, cur0 in (("the same round on resume", RESUMED),
+                    ("a later round or another flow", {})):
+    item = {"finding_id": "r1-1", "route": {"action": "file", "reason": "R"}}
+    edits: List[int] = []
+    real_edit = box.ctx.provider.edit_issue_body
+    box.ctx.provider.edit_issue_body = lambda n, b: (edits.append(n), real_edit(n, b))  # type: ignore[method-assign]
+    done = review_route.track_lows(box.ctx, cur0, [item], low_by, [], lambda phase: None)
+    box.ctx.provider.edit_issue_body = real_edit  # type: ignore[method-assign]
+    h.test_result("#981: %s adds nothing to the tracker" % label,
+                  done == {"r1-1"} and edits == [] and trk[0].read_text() == tbody and item.get("on_tracker") is True
+                  and ("#%d" % tnum) in item["reason"] and tracker_issues(box) == trk, item["reason"])
+h.test_result("#981: a finding already on the tracker says so",
+              item["reason"] == "R; already on the low-severity tracker #%d" % tnum, item["reason"])
+trk[0].write_text(tbody.replace("- [ ]", "- [x]"))
+item = {"finding_id": "r1-1", "route": {"action": "file", "reason": "R"}}
+review_route.track_lows(box.ctx, {}, [item], low_by, [], lambda phase: None)
+h.test_result("#981: a ticked line counts as present: nothing is re-added",
+              trk[0].read_text() == tbody.replace("- [ ]", "- [x]") and "already on" in item["reason"], item["reason"])
+
+box = route_round([finding("a nit in y", "low", file="src/y.py")], deferred=[dict(LOW_BEYOND)])
+box.ctx.provider.create_issue("Tracked elsewhere", "Body.\n\n" + render_marker(
+    Marker(finding_key("src/y.py", "a nit in y"), "another-flow", 7, "low", ("src/y.py",))))
 before = issue_files(box)
 res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#981: an unrelated low already tracked as an open follow-up is not added; its reason names the issue",
+              res.kind == "done" and questions.open_batch(box.flow) is None and issue_files(box) == before
+              and "already tracked as #" in d0["reason"] and not tracker_issues(box), str(d0))
+
+
+def cannot_edit(number: int, body: str) -> None:
+    raise ProviderError("no network")
+
+
+box = route_round([finding("a nit in x", "low", file="src/x.py")], deferred=[dict(LOW_BEYOND)])
+box.ctx.provider.edit_issue_body = cannot_edit  # type: ignore[method-assign]
+res = review.run(box.ctx)
 cards = (questions.open_batch(box.flow) or {}).get("cards") or []
-h.test_result("#981: an unrelated low keeps its deferral card and is not filed",
-              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"] and issue_files(box) == before,
-              str(res))
+jr = (box.flow.path / "journal.md").read_text()
+h.test_result("#981: when the tracker cannot be updated the low stays a card, the flow goes on, and it is journalled",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"]
+              and "Could not update the low-severity tracker" in jr, str(res) + jr[-400:])
 
 box = route_round([finding("e is odd", "medium", file="src/e.py")],
                   deferred=[{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])

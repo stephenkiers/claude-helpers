@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
-from scripts.flow3 import gitops
+from scripts.flow3 import gitops, low_tracker
 from scripts.flow3.followup_match import Candidate, parse_marker
 from scripts.flow3.repoconfig import RepoConfig, repo_name
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -121,6 +121,15 @@ class Provider:
     def list_followups(self, limit: int) -> List[Candidate]:
         """Up to `limit` open issues whose body carries a flow3 follow-up marker, with number, title and body.
         Raises ProviderError when the lookup fails."""
+        raise NotImplementedError
+
+    def find_tracker(self) -> Optional[Candidate]:
+        """The open issue whose body carries the low-severity tracker tag (scripts/flow3/low_tracker.py), the lowest
+        number when several do; None when there is none. Raises ProviderError when the lookup fails."""
+        raise NotImplementedError
+
+    def edit_issue_body(self, number: int, body: str) -> None:
+        """Replace the issue's body, keeping its title. Raises ProviderError when it fails."""
         raise NotImplementedError
 
     def sub_issues(self, number: int) -> list[int]:
@@ -303,6 +312,31 @@ class LocalProvider(Provider):
             if len(out) >= limit:
                 break
         return out
+
+    def find_tracker(self) -> Optional[Candidate]:
+        """The lowest-numbered open issue file whose body is a tracker; an unreadable file is skipped."""
+        issues_dir = self.data / "issues"
+        for n in sorted(int(p.stem) for p in issues_dir.glob("*.md") if p.stem.isdigit()):
+            if (issues_dir / ("%d.closed" % n)).exists():
+                continue
+            try:
+                first, _, rest = self._issue_file(n).read_text(encoding="utf-8").partition("\n")
+            except OSError:
+                continue
+            if low_tracker.is_tracker(rest):
+                title = first[1:].strip() if first.startswith("#") else first.strip()
+                return Candidate(number=n, title=title, body=rest.strip("\n"))
+        return None
+
+    def edit_issue_body(self, number: int, body: str) -> None:
+        """Rewrite `<number>.md` as its first (title) line, a blank line, then the body."""
+        with self._lock("issues"):
+            path = self._issue_file(number)
+            try:
+                first = path.read_text(encoding="utf-8").partition("\n")[0]
+            except OSError:
+                raise ProviderError("issue #%d not found" % number)
+            atomic_write_text(path, first + "\n\n" + body.strip("\n") + "\n")
 
     # -- pull requests -----------------------------------------------------------------------
     def list_open(self, limit: int) -> List[OpenItem]:
@@ -526,6 +560,18 @@ class GithubProvider(Provider):
             raise ProviderError("gh issue close failed (exit %d): %s" % (
                 proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
 
+    def edit_issue_body(self, number: int, body: str) -> None:
+        """`gh issue edit <n> --body-file -` with the body on stdin, never as an argument."""
+        argv = [self.gh_bin, "issue", "edit", str(number), "--body-file", "-", "-R", self.slug]
+        try:
+            proc = subprocess.run(argv, input=body.encode("utf-8"), stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=_GH_STATES_TIMEOUT_SECS)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProviderError("gh issue edit could not run: %s" % exc)
+        if proc.returncode != 0:
+            raise ProviderError("gh issue edit failed (exit %d): %s" % (
+                proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+
     def _api(self, args: List[str], what: str) -> str:
         """Run `gh api <args>` (no `-R`: `gh api` takes none) the way close_issue runs gh; stdout, or ProviderError."""
         try:
@@ -701,6 +747,18 @@ class GithubProvider(Provider):
             if parse_marker(body) is not None:
                 out.append(Candidate(number=number, title=str(row.get("title") or ""), body=body))
         return out
+
+    def find_tracker(self) -> Optional[Candidate]:
+        """One `gh issue list` search for open issues whose body names the tracker tag; the lowest-numbered row
+        whose body really carries the tag, or None."""
+        rows = self._json(["issue", "list", "--state", "open", "--search", "%s in:body" % low_tracker.TRACKER_TAG,
+                           "--json", "number,title,body", "--limit", "20"])
+        if not isinstance(rows, list):
+            raise ProviderError("gh issue list: unexpected gh output")
+        found = [Candidate(number=row["number"], title=str(row.get("title") or ""), body=str(row.get("body") or ""))
+                 for row in rows if isinstance(row, dict) and type(row.get("number")) is int and row["number"] > 0
+                 and low_tracker.is_tracker(str(row.get("body") or ""))]
+        return min(found, key=lambda c: c.number) if found else None
 
     def list_open(self, limit: int) -> List[OpenItem]:
         """Up to `limit` open issues, then up to `limit` open pull requests, from `gh ... list`.

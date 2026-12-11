@@ -31,7 +31,8 @@ import json, os, sys
 argv = sys.argv[1:]
 entry = {"argv": argv}
 if "--body-file" in argv:
-    entry["body_file_text"] = open(argv[argv.index("--body-file") + 1]).read()
+    src = argv[argv.index("--body-file") + 1]
+    entry["body_file_text"] = sys.stdin.read() if src == "-" else open(src).read()
 with open(os.environ["FAKE_GH_LOG"], "a") as fh:
     fh.write(json.dumps(entry) + "\\n")
 fixture = json.load(open(os.environ["FAKE_GH_FIXTURE"]))
@@ -250,6 +251,37 @@ h.test_result("list_followups failure is ProviderError",
               raises(lambda: prov.list_followups(5), ProviderError) is not None)
 fixture(issue_list=ok([]))
 h.test_result("list_followups with limit 0 calls nothing", prov.list_followups(0) == [] and calls() == [])
+
+# -- find_tracker and edit_issue_body (#981)
+from scripts.flow3 import low_tracker  # noqa: E402
+TB = low_tracker.new_body()
+fixture(issue_list=ok([{"number": 12, "title": "T", "body": TB}, {"number": 9, "title": "T", "body": "x " + TB},
+                       {"number": 5, "title": "names flow3-low-tracker only", "body": "flow3-low-tracker"},
+                       {"number": "3", "title": "bad", "body": TB}, "junk"]))
+tr = prov.find_tracker()
+argv = last_argv()
+h.test_result("find_tracker: the lowest-numbered row whose body really carries the tag",
+              tr is not None and tr.number == 9, repr(tr))
+h.test_result("find_tracker is one open-issue search for the tag, with bodies, limit 20",
+              len(calls()) == 1 and argv[:2] == ["issue", "list"] and argv[argv.index("--state") + 1] == "open"
+              and argv[argv.index("--search") + 1] == "flow3-low-tracker in:body"
+              and argv[argv.index("--json") + 1] == "number,title,body"
+              and argv[argv.index("--limit") + 1] == "20", repr(argv))
+fixture(issue_list=ok([]))
+h.test_result("find_tracker: no rows gives None", prov.find_tracker() is None)
+fixture(issue_list={"code": 1, "stderr": "boom"})
+h.test_result("find_tracker failure is ProviderError", raises(lambda: prov.find_tracker(), ProviderError) is not None)
+BODY = "Body with --body and $(not run) `x`\n- [ ] line"
+fixture(issue_edit={"code": 0, "stdout": ""})
+prov.edit_issue_body(12, BODY)
+c = calls()[-1]
+h.test_result("edit_issue_body sends the body on stdin through --body-file -, never as an argument",
+              c["argv"][:3] == ["issue", "edit", "12"] and c["argv"][c["argv"].index("--body-file") + 1] == "-"
+              and c.get("body_file_text") == BODY and BODY not in c["argv"] and "-R" in c["argv"], repr(c))
+fixture(issue_edit={"code": 1, "stderr": "denied"})
+err = raises(lambda: prov.edit_issue_body(12, BODY), ProviderError)
+h.test_result("edit_issue_body failure is ProviderError with the stderr", err is not None and "denied" in str(err),
+              repr(err))
 
 # -- a missing binary
 missing = GithubProvider(SLUG, gh_bin=str(TMP / "does-not-exist"))

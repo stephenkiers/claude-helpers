@@ -150,6 +150,33 @@ h.test_result("existing_match: an open marker issue from another flow is found",
 h.test_result("existing_match: another file with the same title is not a match",
               rr.existing_match(fnd("x", file="src/z.py"), {}, cands[:1], opened) is None)
 
+# ---- unrelated_low_items: one row per case ----------------------------------------------------------------
+# (name, deferred items, findings, expected ids)
+LowRow = Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]], List[str]]
+LOW_ROWS: List[LowRow] = [
+    ("a low outside the PR's files", [{"finding_id": "l-out", "reason": "r", "scope": "beyond"}], [F_LOW_OUT],
+     ["l-out"]),
+    ("a low inside but widening", [{"finding_id": "l-in", "reason": "r", "scope": "beyond", "widens": True}],
+     [F_LOW_IN], ["l-in"]),
+    ("a related low (moved to doing_it) is not one", [{"finding_id": "l-in", "reason": "r", "scope": "beyond"}],
+     [F_LOW_IN], []),
+    ("a medium is not one (it is auto-filed)", [{"finding_id": "m-in", "reason": "r", "scope": "beyond"}],
+     [F_MED_IN], []),
+    ("an unscoped low is not one (it stays a card)", [{"finding_id": "l-out", "reason": "r"}], [F_LOW_OUT], []),
+    ("a low plan non-goal is not one",
+     [{"finding_id": "l-out", "reason": "r", "scope": "beyond", "kind": "non_goal", "non_goal": "N1"}], [F_LOW_OUT],
+     []),
+    ("a nit counts as low", [{"finding_id": "n", "reason": "r", "scope": "beyond"}],
+     [fnd("n", "nit", file="src/z.py")], ["n"]),
+]
+for name, deferred, findings, want in LOW_ROWS:
+    t = tri(deferred=deferred)
+    by = {f["id"]: f for f in findings}
+    rr.route_triage(t, by, CHANGED)
+    got_low = [i["finding_id"] for i in rr.unrelated_low_items(t, by)]
+    h.test_result("unrelated_low_items: " + name, got_low == want and not (set(got_low) & {
+        i["finding_id"] for i in rr.auto_file_items(t, by)}), str(t))
+
 h.test_result("FIX_GUARDS still names the related-low guard", finding_route.RELATED_LOW in finding_route.FIX_GUARDS)
 
 # ---- #780: duplicate references and their replacement ---------------------------------------------

@@ -354,4 +354,36 @@ h.test_result("local list_followups with limit 0 is empty", prov.list_followups(
 h.test_result("the base provider raises NotImplementedError",
               isinstance(_raises_nie(), NotImplementedError))
 
+# find_tracker and edit_issue_body (#981): the low-severity tracker issue
+from scripts.flow3 import low_tracker  # noqa: E402
+h.test_result("local find_tracker: no tracker issue gives None", prov.find_tracker() is None)
+(issues_dir / "40.md").write_text("# Old tracker, closed\n\n" + low_tracker.new_body())
+(issues_dir / "40.closed").write_text("")
+(issues_dir / "42.md").write_text("# Second tracker\n\n" + low_tracker.new_body())
+(issues_dir / "41.md").write_text("# " + low_tracker.TRACKER_TITLE + "\n\n" + low_tracker.new_body())
+(issues_dir / "43.md").write_text("# Names the tag only\n\nflow3-low-tracker\n")
+tr = prov.find_tracker()
+h.test_result("local find_tracker: the lowest-numbered open issue whose body carries the tag",
+              tr is not None and tr.number == 41 and tr.title == low_tracker.TRACKER_TITLE
+              and low_tracker.is_tracker(tr.body), repr(tr))
+prov.edit_issue_body(41, "New body\n- [ ] x\n")
+got41 = prov.get_issue(41)
+h.test_result("local edit_issue_body replaces the body and keeps the title line",
+              got41.title == low_tracker.TRACKER_TITLE and got41.body == "New body\n- [ ] x"
+              and (issues_dir / "41.md").read_text().startswith("# " + low_tracker.TRACKER_TITLE + "\n\n"),
+              repr(got41))
+err_edit = None
+try:
+    prov.edit_issue_body(999, "x")
+except provider.ProviderError as exc:
+    err_edit = exc
+h.test_result("local edit_issue_body of a missing issue is ProviderError", err_edit is not None)
+for meth, args in (("find_tracker", ()), ("edit_issue_body", (1, "b"))):
+    try:
+        getattr(provider.Provider(), meth)(*args)
+        nie = False
+    except NotImplementedError:
+        nie = True
+    h.test_result("the base provider's %s raises NotImplementedError" % meth, nie)
+
 h.summarize_and_exit()
