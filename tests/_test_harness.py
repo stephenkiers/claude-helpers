@@ -49,10 +49,11 @@ def run_isolated(argv: list[str]) -> int:
     Signals the parent inherited as ignored (nohup, background jobs) stay ignored: no handler is
     installed for them, so the exec'd child inherits the ignore and the parent never forwards it.
     """
-    from run_all import suite_env  # tests/ is on sys.path when a suite is run directly
+    from _tempdirs import temp_dir  # tests/ is on sys.path when a suite is run directly
+    from run_all import suite_env
 
     main_file = str(Path(argv[0]).resolve())
-    tmp = Path(tempfile.mkdtemp(prefix="claude-test-iso-"))
+    tmp = Path(temp_dir(prefix="claude-test-iso-"))
     child = None
     pending: list = []
 

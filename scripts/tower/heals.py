@@ -2,8 +2,9 @@
 
 For every registry ticket:
 
-- Stop heal: a flow stopped with class ``limit`` is resumed once its stop is 15 minutes old, one stopped
-  with ``merge-contended`` once it is 2 minutes old. Each stop is resumed at most once, and each ticket at
+- Stop heal: a flow stopped with class ``limit`` is resumed once its stop is 15 minutes old, or, when the stop
+  records a later reset time (``resets_at``), ``RESET_SLACK_SECS`` after that (``resume_due_at``); one stopped
+  with ``merge-contended`` once it is 2 minutes old. A stop waiting for its time is ``pending``. Each stop is resumed at most once, and each ticket at
   most ``MAX_PER_CLASS`` times per class. A resume made by hand is not counted and does not reset the
   count. A send is recorded only when the gateway reports success (exit 0, not a dry run).
 - Answered heal: a flow parked on questions whose batch has cards and none open, with no driver running,
@@ -30,6 +31,7 @@ Tower never writes flow state here.
 
 Public API:
   group_of(repo, issue) -> the issue's epic group doc, or None
+  resume_due_at(cls, stop_mtime, resets_at) -> when a stop's first resume is due (epoch seconds)
   run(repo, snap, rows, gateway, now, paused, room) -> number of heals sent (each takes a slot)
   overlay(repo, snap, now) -> the snapshot as Needs you should see it (never raises)
 """
@@ -44,6 +46,7 @@ from typing import Any, Callable, Optional
 
 from scripts.flow3 import epic_matcher, epic_rulings, inbox, record
 from scripts.flow3.state import FlowDir
+from scripts.flow3.types import epoch_or_none
 
 from . import reader, tickets
 from .paths import repo_dir
@@ -52,6 +55,8 @@ from .util import exc_line, parse_iso
 
 COOLOFF_SECS = {"limit": 900, "merge-contended": 120}
 MAX_PER_CLASS = 2
+RESET_SLACK_SECS = 60  # a limit stop with a known reset time is resumed this long after it
+RESET_HORIZON_SECS = 7 * 24 * 3600  # a reset time further than this after the stop is treated as unknown
 ANSWERED_GRACE_SECS = 60
 MAX_ANSWERED = 2
 MAX_FAILED = 3  # failed resumes of one stop before Tower gives it to the human for good
@@ -193,11 +198,32 @@ def _still_stopped(path: Path, cls: str, since: str) -> bool:
     try:
         flow = FlowDir(path)
         stop = record.read_stop(flow) or {}
-        last = inbox._last_ts(flow.events(), "stop")
+        last = inbox.last_ts(flow.events(), "stop")
         return (flow.flow_state().status == "stopped" and str(stop.get("cls") or "") == cls
                 and (not last or last == since) and not _driver_running(path))
     except Exception:  # unreadable now: not sent this tick, and shown if it stays that way
         return False
+
+
+def resume_due_at(cls: str, stop_mtime: float, resets_at: Optional[float]) -> float:
+    """When a stop's first resume is due (epoch seconds). A ``limit`` stop whose reset time is later than the
+    cool-off, and no more than ``RESET_HORIZON_SECS`` after the stop, is due ``RESET_SLACK_SECS`` after the reset;
+    every other stop (an unknown, past or implausible reset time included) is due when its cool-off ends."""
+    due = stop_mtime + COOLOFF_SECS[cls]
+    if cls == "limit" and resets_at is not None and due < resets_at <= stop_mtime + RESET_HORIZON_SECS:
+        return resets_at + RESET_SLACK_SECS
+    return due
+
+
+def _resets_at(item: dict[str, Any], path: Path) -> Optional[float]:
+    """The stop's recorded reset time: the inbox item's ``resets_at`` if it carries one, else stop.json's."""
+    if item.get("resets_at") is not None:
+        return epoch_or_none(item.get("resets_at"))
+    try:
+        stop = read_json(path / "stop.json", {})
+    except (OSError, ValueError):
+        return None
+    return epoch_or_none(stop.get("resets_at")) if isinstance(stop, dict) else None
 
 
 def _stamp(item: dict[str, Any]) -> str:
@@ -248,8 +274,11 @@ def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok:
             continue
         path = _flow_path(repo, item)
         mtime = _mtime(path / "stop.json") if path is not None else None
-        # Mark pending only if cooling off (will be sent after cooloff) or if we're about to send it
-        in_cooloff = path is not None and mtime is not None and now.timestamp() - mtime < COOLOFF_SECS[cls]
+        # Mark pending only if cooling off (will be sent after cooloff) or if we're about to send it. A limit
+        # stop cools off until its reset time when that is known and later (resume_due_at).
+        due = resume_due_at(cls, mtime, _resets_at(item, path) if cls == "limit" else None) \
+            if path is not None and mtime is not None else None
+        in_cooloff = due is not None and now.timestamp() < due
         if in_cooloff and not fails:
             pending.append(issue)
             pending_stops[str(issue)] = stamp

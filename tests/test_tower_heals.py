@@ -15,14 +15,16 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-heals-test-")).resolve()
+
+from _tempdirs import temp_dir  # noqa: E402
+
+TMP = Path(temp_dir(prefix="tower-heals-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["HOME"] = str(TMP / "userhome")
@@ -334,18 +336,21 @@ def real_now():
 _STOPS = [0]
 
 
-def real_stop(repo, issue, cls, age):
-    """The ticket's flow in a new stop of class ``cls`` that is ``age`` seconds old (as the parity tests do)."""
+def real_stop(repo, issue, cls, age, resets_in=None):
+    """The ticket's flow in a new stop of class ``cls`` that is ``age`` seconds old (as the parity tests do).
+    ``resets_in``: the stop records a reset time this many seconds after the stop (``resets_at``)."""
     from scripts.flow3.types import FlowState
     flow = FlowDir.find(repo, issue) or FlowDir.create(repo, issue, "Ticket %d" % issue, TMP / "root")
     _STOPS[0] += 1
     flow.set_flow_state(FlowState(stage="plan", status="stopped"))
     path = flow.path / "stop.json"
-    path.write_text(json.dumps({"cls": cls, "reason": "fake %s stop" % cls, "evidence": "",
-                                "resume_command": "resume"}))
+    then = real_now().timestamp() - age
+    record_ = {"cls": cls, "reason": "fake %s stop" % cls, "evidence": "", "resume_command": "resume"}
+    if resets_in is not None:
+        record_["resets_at"] = then + resets_in
+    path.write_text(json.dumps(record_))
     flow.event("stop", cls=cls, reason="fake", stage="plan",
                ts=(real_now() - timedelta(seconds=10000 - _STOPS[0])).isoformat())
-    then = real_now().timestamp() - age
     os.utime(str(path), (then, then))
     return flow
 
@@ -506,7 +511,67 @@ def sweep_skips_a_ticket_that_left_the_group():
         check("sweep member: a ticket that left while the matcher ran takes no ruling", seen["apply"] == 0, seen)
 
 
-for fn in (overlay_cases, sweep_throttle, make_rule_refusals, lock_and_siblings,
+def resume_due_at_table():
+    """The pure rule: a later, plausible reset time moves a limit stop's first resume; nothing else does."""
+    t0, cool, slack = 1_000_000.0, heals.COOLOFF_SECS["limit"], heals.RESET_SLACK_SECS
+    week = heals.RESET_HORIZON_SECS
+    cases = [
+        ("limit, no reset time: the cool-off", "limit", None, t0 + cool),
+        ("limit, reset 3 h ahead: the reset plus slack", "limit", t0 + 3 * 3600, t0 + 3 * 3600 + slack),
+        ("limit, reset inside the cool-off: the cool-off", "limit", t0 + 60, t0 + cool),
+        ("limit, reset exactly at the cool-off's end: the cool-off", "limit", t0 + cool, t0 + cool),
+        ("limit, reset already past: the cool-off", "limit", t0 - 3600, t0 + cool),
+        ("limit, reset exactly 7 days on: the reset plus slack", "limit", t0 + week, t0 + week + slack),
+        ("limit, reset over 7 days on: treated as unknown", "limit", t0 + week + 1, t0 + cool),
+        ("merge-contended ignores a reset time", "merge-contended", t0 + 3 * 3600,
+         t0 + heals.COOLOFF_SECS["merge-contended"]),
+        ("merge-contended, no reset time: its cool-off", "merge-contended", None,
+         t0 + heals.COOLOFF_SECS["merge-contended"]),
+    ]
+    for name, cls, resets_at, want in cases:
+        got = heals.resume_due_at(cls, t0, resets_at)
+        check("resume_due_at: %s" % name, got == want, (got, want))
+
+
+def limit_stop_waits_for_its_reset_time():
+    repo, gw = "brk-reset", TickGateway()
+    real_stop(repo, 1, "limit", 960, resets_in=3 * 3600)
+    o = orch(repo, gw)
+    t = real_now()
+    o.tick(t)
+    doc = heals_doc(repo)
+    check("reset time: a limit stop 16 minutes old with a reset 3 h on is not resumed",
+          gw.named("resume") == [] and 1 in doc.get("pending", []), (gw.calls, doc))
+    check("reset time: while it waits it is not shown as needing the human", shown(repo, 1) is None,
+          shown(repo, 1))
+    o.tick(t + timedelta(seconds=3 * 3600 - 960 + heals.RESET_SLACK_SECS - 5))
+    check("reset time: still not resumed just before the reset plus slack", gw.named("resume") == [], gw.calls)
+    o.tick(t + timedelta(seconds=3 * 3600 - 960 + heals.RESET_SLACK_SECS + 5))
+    check("reset time: resumed once the reset plus slack has passed", len(gw.named("resume")) == 1,
+          (gw.calls, heals_doc(repo)))
+
+    repo, gw = "brk-reset-none", TickGateway()
+    real_stop(repo, 1, "limit", 840)
+    o = orch(repo, gw)
+    t = real_now()
+    o.tick(t)
+    check("no reset time: not resumed at 14 minutes", gw.named("resume") == [], gw.calls)
+    o.tick(t + timedelta(seconds=61))
+    check("no reset time: resumed at 15 minutes as before", len(gw.named("resume")) == 1, gw.calls)
+
+    repo, gw = "brk-reset-past", TickGateway()
+    real_stop(repo, 1, "limit", 901, resets_in=-60)
+    orch(repo, gw).tick(real_now())
+    check("past reset time: resumed after the cool-off as before", len(gw.named("resume")) == 1, gw.calls)
+
+    repo, gw = "brk-reset-mc", TickGateway()
+    real_stop(repo, 1, "merge-contended", 121, resets_in=3 * 3600)
+    orch(repo, gw).tick(real_now())
+    check("merge-contended: resumed after its 2-minute cool-off, a reset time notwithstanding",
+          len(gw.named("resume")) == 1, gw.calls)
+
+
+for fn in (resume_due_at_table, limit_stop_waits_for_its_reset_time, overlay_cases, sweep_throttle, make_rule_refusals, lock_and_siblings,
            failing_resume_is_shown_then_exhausted, malformed_heals_json_keeps_healing,
            overlay_hides_only_the_judged_stop, stop_changed_mid_tick_is_not_resumed, inflight_send_holds_its_slot,
            sweep_skips_a_ticket_that_left_the_group):

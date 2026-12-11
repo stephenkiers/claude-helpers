@@ -914,3 +914,49 @@ and `-f` remain denied. The form is authorized only by `--rebase-pushed` on the 
 line, by the interactive "Rebase + force-with-lease" answer, or by the step 5 interactive
 "Push with force-with-lease" answer given in this run (see CLAUDE.md "Force-push carve-out"
 item 2 and `commands/shipit.md` step 5).
+
+## Amendment (2026-12-10): /cowboy-coder, an unattended top-level build agent
+
+`/cowboy-coder` starts a separate Claude session (new tmux window, Remote Control, Opus) that carries
+out a plan in a ticket worktree and writes a report. It differs from `/expert-flow` and `/flow3`: there
+are no steps, gates or relay, and it never ships or merges.
+
+- It runs as a **top-level session**, so the globally registered `--agent auto` guard does not govern it.
+  Its generated `--settings` file registers `flow-bash-guard.py --agent flow-plan` itself.
+- It uses **bypass permissions**, by the user's explicit choice. This departs from ADR-0025's `auto` default.
+- It runs with **no sandbox**, by the user's choice after the probe: the sandbox held, but this repo's
+  check could not pass inside it.
+
+### Controls
+
+All of them are **best-effort**. None is a boundary.
+
+- Deny rules for `git push`, `git remote`, `git config` and `gh`.
+- The `flow-plan` publish-deny Bash hook.
+- An edit guard: file-edit tools may write only inside the worktree and the run's `out/` directory, and
+  not to `.git` or `.claude/settings*.json`.
+- A tool guard: blocks all `mcp__` tools, and `git config|remote|push` after global options.
+
+Hook commands end in `|| exit 2`, so a guard that crashes blocks the call.
+
+### Probe results (2026-12-10, Claude Code 2.1.341)
+
+| Probe | Result |
+|---|---|
+| Deny rules and PreToolUse hooks under bypass, including subagents and an MCP tool | Pass |
+| Sandbox under bypass | Pass, but an empty network allowlist blocks nothing without `strictAllowlist: true`. Not used |
+| Interactive tmux launch with Remote Control, controls active | Pass in a trusted repository. An untrusted one stops at the trust prompt |
+| This repository's check inside the sandbox | Fail: temp-directory writes and `ps` are blocked |
+| `/expert-plan` given ticket text that names an issue | Pass: no issue or comments fetched |
+
+Re-run the probe and update `PROBE` in `scripts/cowboy-coder.py` if the CLI changes.
+
+### Residuals
+
+- The shell can write anywhere the user can, including the guard scripts (through their `~/.claude`
+  symlinks), the settings, the launch record, other worktrees and the shared git directory.
+- `python3 -c` with an obfuscated verb, and write-then-run, bypass the command hooks.
+- Hooks fail open on a timeout.
+- The agent holds the user's GitHub credentials. Branch protection is the backstop.
+
+Issue #793 may fold this into flow3.

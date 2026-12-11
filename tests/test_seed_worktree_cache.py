@@ -33,6 +33,7 @@ from workflow.track import (
 from workflow.providers.local import LocalProvider
 from _test_harness import Harness
 from _git_fixture import GitFixture
+from _tempdirs import temp_dir  # noqa: E402
 
 
 def _track_claude_dir(fixture):
@@ -364,7 +365,7 @@ if __name__ == "__main__":
         fixture.create_initial_commit("Initial commit")
         _track_claude_dir(fixture)
 
-        tmpdir = Path(tempfile.mkdtemp())
+        tmpdir = Path(temp_dir())
         tracker_path = tmpdir / "issues.json"
         plans_dir = tmpdir / "plans"
 
@@ -431,7 +432,7 @@ if __name__ == "__main__":
         repo_cache = {"commands": {"check": "just check"}}
         (main_claude / "repo-cache.json").write_text(json.dumps(repo_cache))
 
-        tmpdir = Path(tempfile.mkdtemp())
+        tmpdir = Path(temp_dir())
         tracker_path = tmpdir / "issues.json"
         plans_dir = tmpdir / "plans"
 
@@ -1284,7 +1285,7 @@ if __name__ == "__main__":
         # Create an escaping symlink in main
         (main_claude / "repo-cache.json").symlink_to(external_file)
 
-        tmpdir = Path(tempfile.mkdtemp())
+        tmpdir = Path(temp_dir())
         tracker_path = tmpdir / "issues.json"
         plans_dir = tmpdir / "plans"
 

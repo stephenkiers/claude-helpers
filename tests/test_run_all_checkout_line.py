@@ -92,6 +92,7 @@ def _captured_run():
         tests = Path(tmp).resolve() / "tests"
         tests.mkdir()
         shutil.copy(str(ROOT / "tests" / "run_all.py"), str(tests / "run_all.py"))
+        shutil.copy(str(ROOT / "tests" / "_tempdirs.py"), str(tests / "_tempdirs.py"))  # run_all imports it
         (tests / "test_bad.py").write_text("raise SystemExit(1)\n")
         (tests / "test_good.py").write_text("print('fine')\n")
         return subprocess.run(

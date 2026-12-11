@@ -7,14 +7,14 @@ when it matches ^[0-9a-f]{7,64}$, else None (fake flow state only).
 import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-reader-head-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="tower-reader-head-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["HOME"] = str(TMP / "userhome")

@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from _test_harness import REPO_ROOT, Harness
+from _tempdirs import temp_dir
 
 # Load PR A's spike-manifest.py and telemetry_schema.py via importlib
 _spec_manifest = importlib.util.spec_from_file_location(
@@ -1076,7 +1077,7 @@ def main():
             for label, effort, models, pause, resume, experts, expect_bad, expect_pause in cases:
                 case = {"effort": effort, "models": models, "pause": pause, "resume": resume, "experts": experts}
                 script = _validation_script(case, val_blocks, valid_expert)
-                r = _run_bash(script, _sandbox(tempfile.mkdtemp()))
+                r = _run_bash(script, _sandbox(temp_dir()))
                 m = re.search(r"BAD=(\S*) PAUSE=(\S*)", r.stdout)
                 if not m:
                     got_bad, got_pause = None, None

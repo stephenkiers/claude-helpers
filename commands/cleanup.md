@@ -51,6 +51,27 @@ It is not a check: it never runs as part of validation. Only the main worktree's
   `cleanup:` line; otherwise cleanup proceeds as if there were no hook.
 - Absent: no change in behavior.
 
+**Preflight (`commands.cleanup_check`, optional):** declare a command that checks whether the
+teardown would succeed without changing anything (for example the teardown's `--check` mode):
+
+```yaml
+commands:
+  cleanup: npm run sandbox:down
+  cleanup_check: npm run sandbox:down-check --if-present
+```
+
+The check runs the *branch's* scripts, so point it at something a branch without check support
+skips (a dedicated script with `--if-present`), never at the teardown plus a new flag: an older
+teardown that ignores unknown flags would really tear down before the merge.
+
+`/merge-and-cleanup` runs it in the PR worktree before merging (`cleanup check-hook <worktree>`) and
+stops on a failure, so a teardown that would refuse is fixed while the PR is still open instead of
+stranding the merged worktree.
+
+Before running the validation checks, `cleanup apply` brings main's dependencies current with
+`deps ensure`, so a lockfile change pulled with main, or a missing install, does not read as a
+regression.
+
 The hook runs through the shell (`&&` chains work), with stdin closed, in its own process group
 (killed whole on timeout), inheriting the parent environment. Scripts it invokes live in the branch
 being cleaned up. The hook must be idempotent: a failed run is retried by re-running `/cleanup`. A
@@ -766,19 +787,8 @@ FLOW3_EOF
 ISSUE_NUM="<ISSUE_NUM or empty>"
 case "$ISSUE_NUM" in ''|*[!0-9]*) ISSUE_NUM='' ;; esac
 
-# Prints one command that closes the flow3 record later. ${1} is the verified PR number; when it is empty the
-# command omits --pr, and merged-elsewhere then uses the PR the flow recorded (or exits 3 if it has none).
-# It runs from anywhere: from the helpers directory when it is known, else via /flow3.
-flow3_close_cmd() {
-  L_PR_OPT=""
-  if [ -n "${1-}" ]; then L_PR_OPT=" --pr ${1}"; fi
-  if [ -n "${CLAUDE_HELPERS_DIR-}" ]; then
-    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q%s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
-  else
-    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
-  fi
-  if [ -z "${1-}" ]; then echo "(If flow3 recorded no PR for this ticket, add: --pr <merged PR number>)"; fi
-}
+# flow3_close_cmd prints one command that closes the flow3 record later (shared with step 2.5b).
+source "$HOME/.claude/scripts/flow3-close-cmd.sh" 2>/dev/null || flow3_close_cmd() { echo '/flow3 merged-elsewhere (run /setup-local to get the full command)'; }
 
 # Prints the exact command to close the flow3 record later. Never fails.
 # Used only on exits where the run really ends without step 2.5b.
@@ -1261,17 +1271,8 @@ case "$PR_SIGNAL_STATE" in merged|not_merged|unknown) ;; *) PR_SIGNAL_STATE=unkn
 PR_SIGNAL_PR="<the number after 'Verified merged PR:' from step 2.5, or empty when it says none>"
 case "$PR_SIGNAL_PR" in ''|*[!0-9]*) PR_SIGNAL_PR='' ;; esac
 
-# flow3_close_cmd prints one command that closes the flow later (same as in step 2.5). --pr is omitted when empty.
-flow3_close_cmd() {
-  L_PR_OPT=""
-  if [ -n "${1-}" ]; then L_PR_OPT=" --pr ${1}"; fi
-  if [ -n "${CLAUDE_HELPERS_DIR-}" ]; then
-    printf '(cd %q && PYTHONPATH=. python3 -m scripts.flow3 merged-elsewhere %s --repo-root %q --branch %q%s)\n' "$CLAUDE_HELPERS_DIR" "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
-  else
-    printf '/flow3 merged-elsewhere %s --repo-root %q --branch %q%s\n' "$ISSUE_NUM" "$MAIN_WORKTREE" "$CURRENT_BRANCH" "$L_PR_OPT"
-  fi
-  if [ -z "${1-}" ]; then echo "(If flow3 recorded no PR for this ticket, add: --pr <merged PR number>)"; fi
-}
+# flow3_close_cmd prints one command that closes the flow3 record later (shared with step 2.5).
+source "$HOME/.claude/scripts/flow3-close-cmd.sh" 2>/dev/null || flow3_close_cmd() { echo '/flow3 merged-elsewhere (run /setup-local to get the full command)'; }
 
 if [ "$PR_SIGNAL_STATE" != "merged" ]; then
   # Not merged: the flow is left alone. The user is told when a flow exists and is not done, or when the
@@ -1310,9 +1311,12 @@ except Exception:
   exit 0
 fi
 
-source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo 'flow3 step skipped: helpers not found'; exit 0; }
+source "$HOME/.claude/scripts/resolve-claude-helpers-dir.sh" || { echo 'flow3 step skipped: helpers not found'; printf 'if a flow is open for #%s, close it later with: ' "$ISSUE_NUM"; flow3_close_cmd "$PR_SIGNAL_PR"; exit 0; }
 
-FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere "$ISSUE_NUM" --repo-root "$MAIN_WORKTREE" --branch "$CURRENT_BRANCH" ${PR_SIGNAL_PR:+--pr="$PR_SIGNAL_PR"} --quiet 2>&1); FLOW3_CODE=$?
+# Optional args go in "$@" (not an unquoted ${VAR:+...}): zsh does not word-split that, so --pr would arrive as one argument.
+set --
+if [ -n "$PR_SIGNAL_PR" ]; then set -- --pr "$PR_SIGNAL_PR"; fi
+FLOW3_OUT=$(cd "$CLAUDE_HELPERS_DIR" && PYTHONPATH="$CLAUDE_HELPERS_DIR" python3 -m scripts.flow3 merged-elsewhere "$ISSUE_NUM" --repo-root "$MAIN_WORKTREE" --branch "$CURRENT_BRANCH" "$@" --quiet 2>&1); FLOW3_CODE=$?
 if [ "$FLOW3_CODE" -ne 0 ] && [ "$FLOW3_CODE" -ne 3 ]; then
   echo "flow3 step failed (exit $FLOW3_CODE); the flow was left as it was:"
   printf '%s\n' "$FLOW3_OUT"

@@ -371,11 +371,12 @@ export function StopActions(props: {
     branch,
     disabled,
   } = props;
-  // The server accepts a release only for the implement stage.
+  // The server accepts a release only for the implement stage, and only once for the same files.
   const offerRelease =
     stage === "implement" &&
     blocked?.needs === "other_file" &&
-    blocked.files.length > 0;
+    blocked.files.length > 0 &&
+    !blocked.released;
   if (gitInProgress)
     return <GitInProgressNote what={gitInProgress} branch={branch} />;
   if (dirty && dirty.length > 0)

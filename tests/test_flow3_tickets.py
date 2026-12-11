@@ -12,7 +12,6 @@ import io
 import json
 import os
 import sys
-import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -22,7 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-TMP = Path(tempfile.mkdtemp(prefix="flow3-tickets-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-tickets-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["HOME"] = str(TMP / "userhome")

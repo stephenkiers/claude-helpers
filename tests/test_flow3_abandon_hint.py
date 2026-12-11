@@ -7,13 +7,13 @@ import io
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-abandon-hint-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-abandon-hint-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 (TMP / "userhome").mkdir()

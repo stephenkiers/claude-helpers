@@ -3,15 +3,15 @@
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from _test_harness import Harness  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
-TMP = Path(tempfile.mkdtemp(prefix="repo-identity-")).resolve()
+TMP = Path(temp_dir(prefix="repo-identity-")).resolve()
 os.environ["HOME"] = str(TMP / "home")
 (TMP / "home").mkdir()
 for _name in ("FLOW3_HOME", "FLOW3_CONFIG_HOME", "CLAUDE_CHECK_QUEUE_DIR"):

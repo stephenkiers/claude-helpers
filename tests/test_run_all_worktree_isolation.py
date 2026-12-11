@@ -9,14 +9,14 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="run-all-isolation-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="run-all-isolation-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "config")
 # Drop any ambient check-queue setting (including a held turn), then turn the queue off.
@@ -74,6 +74,7 @@ def make_pair(name, suite=BARRIER_SUITE):
     (repo / "tests").mkdir(parents=True)
     meet.mkdir()
     shutil.copy(str(ROOT / "tests" / "run_all.py"), str(repo / "tests" / "run_all.py"))
+    shutil.copy(str(ROOT / "tests" / "_tempdirs.py"), str(repo / "tests" / "_tempdirs.py"))  # run_all imports it
     (repo / "tests" / "test_shared.py").write_text("print('shared ok')\n")
     git(base, "init", "-q", "-b", "main", str(repo))
     git(repo, "add", "-A")

@@ -10,6 +10,11 @@ set -u
 #   CLAUDE_CODE_SESSION_ID Session to exclude from results (default: empty, no exclusion)
 #   SEARCH_CLAUDE_LIMIT   Max results to return (default: 10)
 
+# Exit codes:
+#   0 = complete results
+#   1 = usage error / nothing ran
+#   3 = incomplete: some transcripts were not searched; the records printed are partial
+
 # --- Configuration ---
 PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}"
 EXCLUDE_SESSION="${CLAUDE_CODE_SESSION_ID:-}"
@@ -84,8 +89,13 @@ fi
 
 # --- Setup for parallel worker execution ---
 WORKER_SCRIPT="$(dirname "$0")/search-claude-worker.sh"
-WORKDIR=$(mktemp -d)
+[ -r "$WORKER_SCRIPT" ] || { echo "error: search-claude-worker.sh not found next to search-claude.sh ($WORKER_SCRIPT); re-run install.sh (/setup-local)" >&2; exit 1; }
+WORKDIR=$(mktemp -d) || { echo "error: cannot create temp dir" >&2; exit 1; }
 trap 'rm -rf "$WORKDIR"' EXIT
+# Worker output lives in its own directory so it stays apart from the
+# candidates and records files in $WORKDIR.
+OUTDIR="$WORKDIR/out"
+mkdir "$OUTDIR" || { echo "error: cannot create temp dir" >&2; exit 1; }
 
 # --- Determine worker count ---
 # Auto-detect from system if not set, but clamp to max of 8
@@ -157,10 +167,32 @@ FIND_EXTRA_ARGS=()
 if [ -n "$CUTOFF_ISO" ]; then
   FIND_EXTRA_ARGS=(-newermt "$CUTOFF_ISO")
 fi
-find "$PROJECTS_DIR" -name "*.jsonl" ${FIND_EXTRA_ARGS[@]+"${FIND_EXTRA_ARGS[@]}"} -print0 2>/dev/null | \
-  xargs -0 -P "$WORKERS" -I {} bash "$WORKER_SCRIPT" {} "$WORKDIR" "$LIMIT" "$EXCLUDE_SESSION" "$HAVE_TAC" "${QUERY_WORDS[@]}"
+#
+# -n 1 makes xargs append the path last, after the worker arguments. -I is not
+# used because BSD xargs caps a replaced argument at 255 bytes (long transcript
+# paths would fail) and also substitutes {} inside query words.
+#
+# Find and xargs run as separate commands so each exit status can be read.
+# Find's stderr is kept, so a listing error is visible to the caller.
+find "$PROJECTS_DIR" -name "*.jsonl" ${FIND_EXTRA_ARGS[@]+"${FIND_EXTRA_ARGS[@]}"} -print0 > "$WORKDIR/candidates"
+FIND_RC=$?
+xargs -0 -r -n 1 -P "$WORKERS" bash "$WORKER_SCRIPT" "$OUTDIR" "$LIMIT" "$EXCLUDE_SESSION" "$HAVE_TAC" "${#QUERY_WORDS[@]}" "${QUERY_WORDS[@]}" < "$WORKDIR/candidates"
+FANOUT_RC=$?
 
 # Collect results from all worker output files and pipe through jq + sort + limit
-find "$WORKDIR" -type f -exec cat {} + 2>/dev/null | jq -R -r --arg cutoff "$CUTOFF_ISO" "$JQ_BATCH_FILTER" 2>/dev/null | LC_ALL=C sort -t'|' -k2 -r | head -n "$LIMIT"
+# Each stage writes to its own file so every status is read directly.
+find "$OUTDIR" -type f -exec cat {} + > "$WORKDIR/all"
+CAT_RC=$?
+jq -R -r --arg cutoff "$CUTOFF_ISO" "$JQ_BATCH_FILTER" < "$WORKDIR/all" > "$WORKDIR/records"
+COLLECT_RC=$?
+LC_ALL=C sort -t'|' -k2 -r "$WORKDIR/records" > "$WORKDIR/sorted"
+SORT_RC=$?
+head -n "$LIMIT" "$WORKDIR/sorted"
+
+# Any non-zero status (xargs codes differ between BSD and GNU) means incomplete.
+if [ "$FIND_RC" -ne 0 ] || [ "$FANOUT_RC" -ne 0 ] || [ "$CAT_RC" -ne 0 ] || [ "$COLLECT_RC" -ne 0 ] || [ "$SORT_RC" -ne 0 ]; then
+  echo "warning: search incomplete; some transcripts were not searched, so matching sessions may be missing" >&2
+  exit 3
+fi
 
 exit 0

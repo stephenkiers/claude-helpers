@@ -181,7 +181,7 @@ def _status(args: argparse.Namespace) -> int:
     for key, groups in sorted(data.items()):
         first = (groups["running"] or groups["waiting"] or [{}])[0]
         repo = first.get("repo") or "-"
-        print("%s  (%s)" % (key, repo))
+        print("%s  (%s)  %s lane" % (key, repo, check_queue.lane_of_key(key)))
         for kind in ("running", "waiting"):
             for i, t in enumerate(groups[kind], 1):
                 enq = t.get("enqueued")

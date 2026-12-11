@@ -4,13 +4,13 @@ import _test_harness  # noqa: F401  (isolates direct runs)
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ.pop("FLOW3_CONFIG_HOME", None)  # this suite checks the default location; run_all pins it
 os.environ.pop("CLAUDE_CHECK_MAX_CONCURRENT", None)  # run_all pins it to 0; this suite asserts doctor's default and flow.yaml limit notes
@@ -118,19 +118,28 @@ h.test_result("budget.soft_usd .nan is rejected", raises("check: {full: x}\nbudg
 h.test_result("budget.hard_usd .inf is rejected", raises("check: {full: x}\nbudget: {hard_usd: .inf}\n", "budget.hard_usd"))
 
 # check.per_unit and check.confirm_red (#571)
-h.test_result("check.per_unit defaults off and check.confirm_red defaults on",
-              cfg.check_per_unit is False and cfg.check_confirm_red is True)
+h.test_result("check.per_unit defaults off and check.confirm_red defaults to auto (#983)",
+              cfg.check_per_unit is False and cfg.check_confirm_red == "auto")
+CONFIRM_VALUES = [("true", True), ("false", False), ("auto", "auto")]
+h.test_result("check.confirm_red accepts true, false and auto",
+              all(repoconfig.parse("check: {full: x, confirm_red: %s}\n" % text).check_confirm_red == want
+                  and type(repoconfig.parse("check: {full: x, confirm_red: %s}\n" % text).check_confirm_red) is type(want)
+                  for text, want in CONFIRM_VALUES))
+h.test_result("check.confirm_red rejects other words", all(raises("check: {full: x, confirm_red: %s}\n" % v, "check.confirm_red")
+                                                             for v in ("always", "Auto", "'yes-ish'")))
 knobs = repoconfig.parse("check: {full: x, per_unit: true, confirm_red: false}\n")
 h.test_result("check.per_unit and check.confirm_red parse", knobs.check_per_unit is True and knobs.check_confirm_red is False)
 h.test_result("wrong type: check.per_unit", raises("check: {full: x, per_unit: often}\n", "check.per_unit"))
 h.test_result("wrong type: check.confirm_red", raises("check: {full: x, confirm_red: 1}\n", "check.confirm_red"))
 plain = repoconfig.render({"check": {"full": "just check"}})
 h.test_result("the template explains both keys and sets neither by default",
-              "# per_unit: true" in plain and "# confirm_red: false" in plain
-              and repoconfig.parse(plain).check_per_unit is False and repoconfig.parse(plain).check_confirm_red is True, plain)
+              "# per_unit: true" in plain and "# confirm_red: auto (default)" in plain
+              and repoconfig.parse(plain).check_per_unit is False and repoconfig.parse(plain).check_confirm_red == "auto", plain)
 set_ = repoconfig.parse(repoconfig.render({"check": {"full": "just check", "per_unit": True, "confirm_red": False}}))
 h.test_result("render keeps per_unit and confirm_red when they are set",
               set_.check_per_unit is True and set_.check_confirm_red is False)
+h.test_result("render keeps confirm_red: true, no longer the default",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x", "confirm_red": True}})).check_confirm_red is True)
 # check.max_concurrent
 h.test_result("check.max_concurrent defaults to no limit",
               repoconfig.parse("check: {full: x}\n").check_max_concurrent is None)
@@ -144,6 +153,17 @@ h.test_result("the template explains max_concurrent and keeps it unset",
 h.test_result("render keeps max_concurrent when it is set",
               repoconfig.parse(repoconfig.render({"check": {"full": "just check", "max_concurrent": 1}}))
               .check_max_concurrent == 1)
+# check.max_concurrent_short (#983): the short lane's limit
+h.test_result("check.max_concurrent_short defaults to unset",
+              repoconfig.parse("check: {full: x}\n").check_max_concurrent_short is None)
+h.test_result("check.max_concurrent_short parses", repoconfig.parse("check: {full: x, max_concurrent_short: 3}\n")
+              .check_max_concurrent_short == 3)
+for bad in ("0", "-1", "true", "two", "1.5"):
+    h.test_result("bad check.max_concurrent_short: %s" % bad,
+                  raises("check: {full: x, max_concurrent_short: %s}\n" % bad, "check.max_concurrent_short"))
+h.test_result("render keeps max_concurrent_short when it is set",
+              repoconfig.parse(repoconfig.render({"check": {"full": "just check", "max_concurrent_short": 4}}))
+              .check_max_concurrent_short == 4)
 h.test_result("wrong type: protected_paths", raises("check: {full: x}\nprotected_paths: a\n", "protected_paths"))
 h.test_result("wrong type: check not a mapping", raises("check: just check\n", "check"))
 h.test_result("wrong type: budget", raises("check: {full: x}\nbudget: {soft_usd: lots}\n", "budget.soft_usd"))
@@ -173,6 +193,8 @@ h.test_result("render round trip with quoting and every section",
               and rt2.protected_paths == ("db/",) and rt2.models == {"*": "haiku"} and rt2.hard_usd == 7, str(rt2))
 text = repoconfig.render(vals)
 h.test_result("render is commented", text.count("#") >= 3)
+h.test_result("render states the intended check shape",
+              "fast = static checks only" in text and "full = the whole suite, run once at the merge gate" in text, text)
 h.test_result("render without a check command is rejected by parse", raises(repoconfig.render({"base": "main"}), "check.full"))
 
 # detect
@@ -191,6 +213,22 @@ pk2, _ = make_repo("pkg2", {"package.json": json.dumps({"scripts": {"test": "jes
 h.test_result("detect prefers scripts.check", repoconfig.detect(pk2)["check"]["full"] == "npm run check")
 mk, _ = make_repo("mk", {"Makefile": "test:\n\techo\n"})
 h.test_result("detect Makefile", repoconfig.detect(mk)["check"]["full"] == "make test")
+jstatic, _ = make_repo("justy-static", {"justfile": "check:\n    echo ok\n\nlint:\n    echo l\n\ntypecheck:\n    echo t\n"})
+h.test_result("detect justfile with lint and typecheck proposes a static fast",
+              repoconfig.detect(jstatic)["check"] == {"full": "just check", "fast": "just lint && just typecheck"},
+              str(repoconfig.detect(jstatic)["check"]))
+h.test_result("detect justfile with only check is unchanged",
+              repoconfig.detect(jf2)["check"] == {"full": "just check", "fast": "just check"})
+pk3, _ = make_repo("pkg3", {"package.json": json.dumps({"scripts": {"test": "jest", "lint": "eslint ."}})})
+h.test_result("detect package.json lint proposes npm run lint as fast",
+              repoconfig.detect(pk3)["check"] == {"full": "npm run test", "fast": "npm run lint"},
+              str(repoconfig.detect(pk3)["check"]))
+mk2, _ = make_repo("mk2", {"Makefile": "test:\n\techo\nlint:\n\techo\n"})
+h.test_result("detect Makefile lint proposes make lint as fast",
+              repoconfig.detect(mk2)["check"] == {"full": "make test", "fast": "make lint"},
+              str(repoconfig.detect(mk2)["check"]))
+h.test_result("detect Makefile without lint keeps fast equal to full",
+              repoconfig.detect(mk)["check"]["fast"] == "make test")
 nothing, _ = make_repo("nothing")
 h.test_result("detect nothing", repoconfig.detect(nothing)["check"] == {} and repoconfig.detect(nothing)["install"] is None)
 sh(["git", "remote", "set-url", "origin", "git@github.com:acme/widgets.git"], nothing)
@@ -246,9 +284,16 @@ h.test_result("doctor reports each step", any("install" in x for x in rep.lines)
               and any("skip checks" in x for x in rep.lines) and any("base" in x for x in rep.lines), str(rep.lines))
 h.test_result("doctor warns when fast and full are the same command",
               any(x.startswith("note check.fast") for x in rep.lines), str(rep.lines))
-h.test_result("doctor says a red mid-flow check is re-run once when the one command is also the full check",
-              any("check.confirm_red: false" in x for x in rep.lines)
+h.test_result("doctor says what check.confirm_red auto does when the one command is also the full check",
+              any("check.confirm_red is auto" in x and "names no failed test" in x for x in rep.lines)
+              and not any("check.confirm_red: false" in x for x in rep.lines)
               and not any("check.per_unit is on" in x for x in rep.lines), str(rep.lines))
+always, _ = make_repo("always-confirm", {"ok.txt": "yes\n"})
+write_cfg(always, "test -f ok.txt && echo green", "  confirm_red: true\n")
+arep = repoconfig.doctor(always)
+h.test_result("doctor keeps its advice for check.confirm_red: true",
+              any("check.confirm_red: false" in x for x in arep.lines)
+              and not any("check.confirm_red is auto" in x for x in arep.lines), str(arep.lines))
 h.test_result("check.base defaults to false and parses true",
               repoconfig.load(green).check_base is False)
 h.test_result("doctor notes the default limit 1 when check.max_concurrent is unset",
@@ -276,6 +321,25 @@ write_cfg(green, "test -f ok.txt && echo changed")
 h.test_result("doctor_passed flips false when flow.yaml changes", not repoconfig.doctor_passed(green))
 repoconfig.doctor(green)
 h.test_result("doctor_passed true again after re-running doctor", repoconfig.doctor_passed(green))
+
+# doctor notes a check.fast that runs a test suite
+def shape_notes(name, full, fast=None):
+    repo, _ = make_repo(name, {"ok.txt": "yes\n"})
+    write_cfg(repo, full, '  fast: "%s"\n' % fast if fast else "")
+    rep = repoconfig.doctor(repo)
+    return rep.ok, [x for x in rep.lines if "looks like it runs a test suite" in x], \
+        [x for x in rep.lines if "same command as check.full" in x]
+
+
+ok_t, suite, same = shape_notes("shape-pytest", "just check", "pytest -q")
+h.test_result("doctor notes a check.fast that runs a test suite",
+              ok_t and len(suite) == 1 and "pytest -q" in suite[0] and "check.tests" in suite[0] and not same,
+              str(suite))
+ok_s, suite, same = shape_notes("shape-ruff", "just check", "ruff check .")
+h.test_result("doctor has no test-suite note for a static check.fast", ok_s and not suite and not same, str(suite))
+ok_e, suite, same = shape_notes("shape-same", "pytest -q")
+h.test_result("doctor gives only the same-command note when check.fast equals check.full",
+              ok_e and not suite and len(same) == 1, str(suite + same))
 
 # the flow.yaml kept outside the repo
 h.test_result("repo_key is owner.name from the origin URL", repoconfig.repo_key(nothing) == "acme.other-thing",
@@ -373,8 +437,7 @@ rep = repoconfig.doctor(nt, run_checks=True)
 h.test_result("doctor FAILS when the check.tests program is missing", not rep.ok and any(x.startswith("FAIL tests:") for x in rep.lines),
               "\n".join(rep.lines))
 # -- round 2 (spec-blind author): F4 doctor runs check.tests once; F17 trust value is case-sensitive
-import tempfile as _tempfile  # noqa: E402
-cnt_dir = Path(_tempfile.mkdtemp(prefix="f4-count-")).resolve()
+cnt_dir = Path(temp_dir(prefix="f4-count-")).resolve()
 (cnt_dir / "count.py").write_text("open(%r, 'a').write('x')\n" % str(cnt_dir / "runs.txt"))
 write_tests_cfg(nt, "python3 %s {files}" % (cnt_dir / "count.py"))
 repoconfig.doctor(nt, run_checks=True)
@@ -737,6 +800,24 @@ h.test_result("doctor gives the opted-out note for env 0 and says the env overri
               rep.ok and "note check limit is 0 (from env): opted out, checks run without queueing" in rep.lines
               and "note CLAUDE_CHECK_MAX_CONCURRENT overrides flow.yaml and the per-repo file" in rep.lines,
               "\n".join(rep.lines))
+
+sz = limit_repo("shortzero")
+cfg_path = sz / ".claude" / "flow.yaml"
+cfg_path.write_text(cfg_path.read_text() + "  max_concurrent_short: 3\n")
+sh(["git", "commit", "-q", "-am", "short"], sz)
+sh(["git", "push", "-q", "origin", "main"], sz)
+rep_on = repoconfig.doctor(sz)
+os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
+try:
+    rep = repoconfig.doctor(sz)
+finally:
+    del os.environ["CLAUDE_CHECK_MAX_CONCURRENT"]
+short_note = ("note check.max_concurrent_short is 3 but the check limit is 0: short checks run without queueing "
+              "too, so the setting has no effect")
+h.test_result("doctor notes check.max_concurrent_short set while the check limit is 0",
+              rep.ok and short_note in rep.lines, "\n".join(rep.lines))
+h.test_result("no short-lane note while the check limit is above 0",
+              rep_on.ok and not any("max_concurrent_short" in x for x in rep_on.lines), "\n".join(rep_on.lines))
 
 fz = limit_repo("filezero")
 path0 = check_queue.write_repo_limit(fz, 0)

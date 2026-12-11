@@ -35,14 +35,14 @@ import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-reader-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="tower-reader-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "flow3")
 os.environ["TOWER_HOME"] = str(TMP / "tower")
 os.environ["HOME"] = str(TMP / "userhome")
@@ -284,6 +284,29 @@ rows_by_issue = {r.get("issue"): r for r in reader.snapshot("alpha")["flows"] if
 h.test_result("flows() reports alive False for parked flows",
               all(rows_by_issue[i].get("alive") is False for i in (1, 2, 3)), repr({i: rows_by_issue[i].get("alive") for i in rows_by_issue}))
 
+# ---- r0-13: a flow of another repo is skipped, even when its item cannot be read -------------------
+foreign = make_flow("alpha", 8, "Foreign stopped", "fix", "stopped")  # sits in alpha's folder
+foreign.set("repo", "beta")  # its state.json says it belongs to beta
+(foreign.path / "stop.json").write_text("{ malformed stop")
+real_item_for = reader.inbox.item_for
+
+
+def _broken_item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]) -> Any:
+    if flow.name == foreign.name:
+        raise ValueError("the stop cannot be read")
+    return real_item_for(flow, row, events)
+
+
+reader.inbox.item_for = _broken_item_for  # type: ignore[assignment]
+try:
+    snap_f = reader.snapshot("alpha")
+finally:
+    reader.inbox.item_for = real_item_for  # type: ignore[assignment]
+h.test_result("a foreign-repo flow with a bad item is not listed in this repo's snapshot (neither row nor unreadable)",
+              not any(r.get("name") == foreign.name for r in snap_f["flows"])
+              and not any(s.get("flow") == foreign.name for s in snap_f["stops"]),
+              repr([r.get("name") for r in snap_f["flows"]]))
+
 # -- #716: stopped items carry blocked and worktree (spec-blind round 2) -----------------------------
 from scripts.tower import reader as _reader716  # noqa: E402
 
@@ -304,6 +327,19 @@ h.test_result("716-36 a stopped item carries blocked with non-string files dropp
 _oi716 = _items716.get(_old716.path.name, {})
 h.test_result("716-36 an old stop item carries blocked null",
               "blocked" in _oi716 and _oi716.get("blocked") is None, repr(_oi716)[:300])
+
+# #915 §6: a stop whose blocked files were already released says so, so Tower does not offer the release again.
+_rel915 = make_flow("blk716", 6, "Released stop", "implement", "stopped", worktree="/w/rel915")
+(_rel915.path / "stop.json").write_text(json.dumps({
+    "cls": "human", "reason": "blocked again", "stage": "implement", "evidence": "", "tried": [],
+    "resume_command": "python3 -m scripts.flow3 resume blk716 6", "released": ["tests/test_a.py"],
+    "blocked": {"needs": "other_file", "what": "x", "files": ["tests/test_a.py"]}}))
+_items915 = {s.get("flow"): s for s in _reader716.snapshot("blk716")["stops"]}
+h.test_result("#915 a stop whose blocked files were all released carries blocked.released true",
+              (_items915.get(_rel915.path.name, {}).get("blocked") or {}).get("released") is True,
+              repr(_items915.get(_rel915.path.name))[:400])
+h.test_result("#915 a stop not yet released carries blocked.released false",
+              (_items915.get(_blk716.path.name, {}).get("blocked") or {}).get("released") is False)
 
 
 # -- r0-22: a stop's dirty files are split into dirty_protected (marked, never blocked) ---------------

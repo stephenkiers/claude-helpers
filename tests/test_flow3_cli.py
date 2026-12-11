@@ -6,22 +6,22 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from _test_harness import Harness  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
-TMP = Path(tempfile.mkdtemp(prefix="flow3-cli-")).resolve()
+TMP = Path(temp_dir(prefix="flow3-cli-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")  # no personal principles file leaks in
 (TMP / "userhome").mkdir()
 PLAN = TMP / "fake-plan.json"
 os.environ["FLOW3_FAKE_PLAN"] = str(PLAN)
 
-from scripts.flow3 import cli, detach, principles, repoconfig  # noqa: E402
+from scripts.flow3 import cli, codepin, detach, principles, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from tests import flow3_fake_stages  # noqa: E402
 
@@ -156,11 +156,24 @@ h.test_result("doctor passes on a good config", rc == 0 and "passed" in out, out
 
 # ---- run to the gate --------------------------------------------------------------------------
 plan({})
-rc, out, err = call(["run", "1", "--repo-root", str(proj)])
+real_head = codepin.checkout_head
+codepin.checkout_head = lambda: "c0ffee0000"  # never the real checkout's commit
+try:
+    rc, out, err = call(["run", "1", "--repo-root", str(proj)])
+finally:
+    codepin.checkout_head = real_head
 fl = flow_of(REPO, 1)
 h.test_result("run takes the title from the provider and reaches the merge gate",
               rc == 0 and fl is not None and fl.get("title") == "Ticket 1" and status_of(REPO, 1) == "merge_gate"
               and "gate 1" in out, out + err)
+starts = [e for e in fl.events() if e["kind"] == "driver_start"] if fl is not None else []
+h.test_result("#984: a driving run records one driver_start event with the code commit, before the first stage",
+              len(starts) == 1 and starts[0]["code_head"] == "c0ffee0000" and starts[0]["failed_imports"] == []
+              and [e["kind"] for e in fl.events()].index("driver_start")  # type: ignore[union-attr]
+              < [e["kind"] for e in fl.events()].index("stage_start"), str(starts))  # type: ignore[union-attr]
+call(["status", "--repo-root", str(proj)])
+h.test_result("#984: a read-only command records no driver_start",
+              len([e for e in fl.events() if e["kind"] == "driver_start"]) == 1)  # type: ignore[union-attr]
 rc, out, err = call(["run", "1", "--repo-root", str(proj)])
 h.test_result("run twice is refused", rc == 1 and "exists" in err, err)
 rc, out, err = call(["run", "99", "--repo-root", str(proj)])

@@ -16,7 +16,6 @@ import select
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -25,7 +24,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-mlinetest-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-mlinetest-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["CLAUDE_CHECK_QUEUE_DIR"] = str(TMP / "check-queue")
 os.environ.pop("CLAUDE_MERGE_LINE_HELD", None)
@@ -315,7 +315,7 @@ def _t14() -> None:
         queue_release(b, held)
 
     mergegate._sleep = release_on_first_sleep(release, log)  # type: ignore[assignment]
-    with in_dir(Path(tempfile.mkdtemp(prefix="unrelated-")).resolve()):
+    with in_dir(Path(temp_dir(prefix="unrelated-")).resolve()):
         res = mergegate.run(b.ctx)
     assert log, "flow3 did not wait for the queue holder from an unrelated cwd"
     assert seen.get("merged_early") is False

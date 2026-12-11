@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, str(Path(__file__).parent))
 
 from _test_harness import Harness, REPO_ROOT  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 sys.path.insert(0, str(REPO_ROOT))
 from scripts.flow3 import runner  # noqa: E402
@@ -59,7 +59,7 @@ def spec(cwd: Path, **kw: Any) -> CallSpec:
 
 def main() -> None:
     h = Harness("Flow v3 runner")
-    tmp = Path(tempfile.mkdtemp(prefix="flow3-runner-"))
+    tmp = Path(temp_dir(prefix="flow3-runner-"))
     home = tmp / "home"
     work = tmp / "work"
     work.mkdir()
@@ -182,6 +182,33 @@ def main() -> None:
     (home / "limit.json").write_text("garbage")
     h.test_result("corrupt limit file is zero", runner.limit_wait_remaining() == 0.0)
     (home / "limit.json").unlink()
+    h.test_result("no limit file: limit_until is zero", runner.limit_until() == 0.0)
+    runner.note_limit(1234567.0)
+    h.test_result("limit_until reads the recorded end", runner.limit_until() == 1234567.0)
+    (home / "limit.json").unlink()
+
+    # limit_resets_at: the call's resetsAt when future, else the shared back-off's end when future, else None (#984)
+    now = 1_000_000.0
+    resets_cases = [
+        ("future resetsAt wins", {"resetsAt": now + 3600}, now + 60, now + 3600),
+        ("future resetsAt wins over a later back-off", {"resetsAt": now + 60}, now + 3600, now + 60),
+        ("past resetsAt falls to the back-off", {"resetsAt": now - 5}, now + 600, now + 600),
+        ("no rate_limit falls to the back-off", None, now + 600, now + 600),
+        ("no resetsAt falls to the back-off", {"status": "rejected"}, now + 600, now + 600),
+        ("both past: unknown", {"resetsAt": now - 5}, now - 1, None),
+        ("resetsAt equal to now is not future", {"resetsAt": now}, 0.0, None),
+        ("nothing known", None, None, None),
+        ("no back-off recorded (0.0)", {}, 0.0, None),
+        ("bool resetsAt ignored", {"resetsAt": True}, None, None),
+        ("string resetsAt ignored", {"resetsAt": str(now + 60)}, None, None),
+        ("NaN resetsAt ignored", {"resetsAt": float("nan")}, now + 60, now + 60),
+        ("inf resetsAt ignored", {"resetsAt": float("inf")}, None, None),
+        ("int resetsAt read as float", {"resetsAt": int(now) + 7}, None, now + 7),
+    ]
+    for name, rate_limit, shared, want in resets_cases:
+        got = runner.limit_resets_at(rate_limit, shared, now)
+        h.test_result("limit_resets_at: %s" % name, got == want and (got is None or isinstance(got, float)),
+                      "%r != %r" % (got, want))
 
     # empty stdout
     script([{"mode": "empty", "exit": 1, "stderr": "No conversation found with session ID: X"}])

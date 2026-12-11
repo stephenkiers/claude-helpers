@@ -49,7 +49,6 @@ import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -57,7 +56,8 @@ from typing import Any, Dict, List, Optional
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="tower-precedents-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="tower-precedents-")).resolve()
 os.environ["TOWER_HOME"] = str(TMP / "tower-home")
 os.environ["FLOW3_HOME"] = str(TMP / "flow3-home")
 os.environ["HOME"] = str(TMP / "userhome")

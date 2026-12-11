@@ -3,29 +3,28 @@
 Minimum check selector for this repo: lint + typecheck + tests for changed files.
 
 Maps changed file paths to test files (matching tests/ names by module/path).
-Falls back to the full test suite when the base is unresolved or a changed path is unmappable.
+Falls back to the full test suite only when the base is unresolved or a changed non-suite file under tests/
+is given. An unmappable path does not run the full suite.
 
-Selector naming convention (how a changed file finds its tests):
-- scripts/<name>.py selects tests/test_<name>*.py, plus every tests/test_*.py that names the file by
-  path, file name or import (grep mapping). The file must exist for the grep to run.
-- scripts/workflow/<name>.py selects tests/test_workflow_<name>*.py, plus the same grep mapping.
-- scripts/<pkg>/.../<name>.py whose path parts are all identifiers also selects tests that mention its
-  dotted module path scripts.<pkg>...<name> ('scripts.' is optional when nested; a mention anywhere
-  counts, including patch strings) or import it with 'from <parent> import ... <name>', including the
-  parenthesised form. A <pkg>/__init__.py maps the same way using the package's dotted path, so tests
-  that import the package or any submodule are selected. Non-identifier names get no dotted mapping.
-- tests/test_*.py that exists selects itself. A deleted or renamed tests/ file is unmapped.
-- A Markdown file under docs/, commands/ or prompts/ (or a root *.md) selects every tests/test_*.py that
-  names it by path or file name, plus the suites that glob commands/ or prompts/. A doc no test names selects nothing
-  (the lint and typecheck gates still run), so a docs-only change never falls back to the full suite.
-- Any other file under docs/, prompts/ or tower-web/, and the gate configs mypy.ini and ruff.toml, select
-  every tests/test_*.py that names them by path or file name, and nothing else. Their other consumers are
-  gates that always run here: lint and typecheck, and `just web-check` (run by `just check-minimum` when
-  tower-web/ changed).
-- Any other non-Python file (install.sh, a scripts/*.sh) selects the tests that name it by full path. When
-  no test names it, it is unmapped.
-- Anything else (helpers and fixtures under tests/, tests/run_all.py, unknown scripts) is unmapped, which
-  runs the full suite.
+Selection is deliberately narrow: what a change owns, not everything that mentions it. The merge gate runs the
+full suite and is the authority, so a break this selection misses is found there.
+- tests/test_*.py that exists selects itself.
+- scripts/<name>.py selects tests/test_<name>.py and tests/test_<name>_*.py (hyphens read as underscores).
+  scripts/<pkg>/<name>.py (including workflow) selects tests/test_<pkg>_<name>.py and test_<pkg>_<name>_*.py.
+  A deeper module also matches without the middle directories (scripts/flow3/steps/plan.py: test_flow3_plan*.py).
+  _EXTRA_OWNERS adds explicit prefixes for modules whose suites do not follow the name (merge_queue, check_queue,
+  flow-bash-guard).
+- A module that owns no suite selects at most REFERENCE_LIMIT of the suites that reference it (path, file name
+  or import), preferring suites whose file name contains the module stem, then smallest file first, and prints
+  how many it left to the merge gate. A scripts module deleted or renamed by this change (absent here but present
+  at the check base) is searched the same way; a path that never existed is not.
+- Markdown, docs/, prompts/, tower-web/, mypy.ini, ruff.toml and other non-Python files select the suites that
+  name them (README.md and CLAUDE.md only count when a test builds the path from the repo's own copy or reads it
+  by name at the root through read("CLAUDE.md") or read_file("CLAUDE.md"); commands/ and prompts/ docs also run
+  the suites that glob those directories).
+- A helper, runner or fixture under tests/ can affect any suite, so it runs the full suite. So does an
+  unresolved base, where the changed set is unknown.
+- Any other path that selects nothing is printed as left to the merge gate; it does not run the full suite.
 
 Selected suites run through tests/run_all.py, so they run in parallel under the same temporary HOME and
 check-queue isolation as the full suite (a suite run directly would write into the real ~/.claude).
@@ -93,7 +92,12 @@ def _read_exported_changed_files(path: Path) -> Optional[tuple]:
 
 
 def get_check_base_and_files() -> tuple:
-    """Get base and changed files from env or compute them."""
+    """
+    Get base and changed files from CHECK_CHANGED_FILES or CHECK_BASE env vars, or compute them.
+
+    Returns (base_sha, changed_files_list). The base is a hex SHA or '' (unresolved). Handles malformed
+    CHECK_BASE (non-hex) and missing/unreadable CHECK_CHANGED_FILES gracefully by computing both.
+    """
     worktree = Path.cwd()
 
     # Check for override env vars
@@ -191,8 +195,21 @@ def _is_named_only(file_path: str) -> bool:
     return file_path.startswith(_NAMED_ONLY_PREFIXES) or file_path in _NAMED_ONLY_FILES
 
 
+_GENERIC_DOC_NAMES = ("README.md", "CLAUDE.md")
+
+
 def _naming_tests(file_path: str, test_texts: Dict[str, str], by_name: bool) -> Set[str]:
     """Tests that name file_path by full path, or (when by_name) by file name as a whole token."""
+    if Path(file_path).name in _GENERIC_DOC_NAMES:
+        # Fixtures write their own README.md and CLAUDE.md, so only a path built from the repo's copy counts.
+        # A root-level file is also read by name through a helper: read("CLAUDE.md") or read_file("CLAUDE.md").
+        parent = Path(file_path).parent.name
+        name = re.escape(Path(file_path).name)
+        lead = r"""['"]""" + re.escape(parent) + r"""['"]""" if parent else r"\b(?:REPO|ROOT)[A-Z_]*"
+        built = re.compile(lead + r"""\s*/\s*['"]""" + name + r"""['"]""")
+        helper = re.compile(r"""\bread(?:_file)?\(\s*['"]""" + name + r"""['"]""")
+        return {n for n, text in test_texts.items()
+                if built.search(text) or (parent and file_path in text) or (not parent and helper.search(text))}
     name_re = re.compile(r"(?<![\w/.-])" + re.escape(Path(file_path).name) + r"(?![\w-])")
     return {n for n, text in test_texts.items() if file_path in text or (by_name and name_re.search(text))}
 
@@ -203,13 +220,52 @@ def _is_doc(file_path: str) -> bool:
     return file_path.endswith(".md") and (len(parts) == 1 or parts[0] in ("docs", "commands", "prompts"))
 
 
-def map_files_to_tests(files: list) -> tuple:
+REFERENCE_LIMIT = 3
+
+
+_EXTRA_OWNERS = {
+    "scripts/workflow/merge_queue.py": ("test_merge_queue",),
+    "scripts/workflow/check_queue.py": ("test_check_queue",),
+    "scripts/flow-bash-guard.py": (
+        "test_flow_guard", "test_flow_hook_guards", "test_flow_plan_guard_blackbox",
+        "test_flow_plan_publish_deny", "test_flow_ship_merge_guard", "test_610_guard_shipit_lease_push",
+    ),
+}
+
+
+def _owned_tests(file_path: str, names: List[str]) -> Set[str]:
+    """
+    Suites named after the module: test_[<pkg>_]<name>.py or test_[<pkg>_]<name>_*.py, plus
+    explicit test suite names from _EXTRA_OWNERS (each matching <name>.py and <name>_*.py via regex).
+    """
+    parts = Path(file_path).with_suffix("").parts[1:]
+    # Deeper modules also match without the middle directories: flow3/steps/plan.py owns test_flow3_plan*.py.
+    prefixes = {"_".join(parts), "_".join(dict.fromkeys((parts[0], parts[-1])))}
+    alternatives = "|".join(re.escape(p.replace("-", "_")) for p in sorted(prefixes))
+    extras = [re.escape(p) for p in _EXTRA_OWNERS.get(file_path, ())]
+    owned = re.compile("(?:test_(?:" + alternatives + r")|" + "|".join(extras or ["(?!)"]) + r")(_.*)?\.py")
+    return {n for n in names if owned.fullmatch(n.replace("-", "_"))}
+
+
+def _existed_at_base(file_path: str, check_base: Optional[str]) -> bool:
+    """True when file_path exists at check_base. Git runs only for a hex SHA base, never for '' or '-...'."""
+    if not check_base or not _is_acceptable_base(check_base):
+        return False
+    result = subprocess.run(["git", "cat-file", "-e", f"{check_base}:{file_path}"], cwd=str(REPO_ROOT),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode == 0
+
+
+def map_files_to_tests(files: list, check_base: Optional[str] = None) -> tuple:
     """
     Map changed file paths to test files. Return (test_modules, unmapped_files).
 
-    A changed scripts/*.py file selects every tests/test_*.py that names it (by path, file name or
-    import) plus the test files named after it. A changed tests/test_*.py file selects itself. Anything
-    else, including a non-test file under tests/, is unmapped, which sends the caller to the full suite.
+    A changed scripts/*.py file selects the suites it owns (_owned_tests, including _EXTRA_OWNERS). A module
+    that owns none selects at most REFERENCE_LIMIT suites that reference it (by path, file name or import),
+    and only when the file exists here or existed at check_base (a deleted or renamed module). A changed
+    tests/test_*.py file selects itself. Markdown files select tests that name them and (for root-level
+    README.md/CLAUDE.md only) also tests that read them via read() or read_file() helpers. Anything else,
+    including a non-test file under tests/, is unmapped.
     """
     tests_dir = TESTS_DIR
     test_files: Set[str] = set()
@@ -223,18 +279,17 @@ def map_files_to_tests(files: list) -> tuple:
 
     for file_path in files:
         if file_path.startswith("scripts/") and file_path.endswith(".py"):
-            base_name = Path(file_path).stem
-            if file_path.startswith("scripts/workflow/"):
-                matching = {m.name for m in tests_dir.glob(f"test_workflow_{base_name}*.py")}
-            else:
-                matching = {m.name for m in tests_dir.glob(f"test_{base_name}*.py")}
-            # Only a file that exists can be referenced; a deleted or fake path is not grepped (the
-            # grep would otherwise match its own mention in a test's data) and stays unmapped.
-            if (REPO_ROOT / file_path).is_file():
+            matching = _owned_tests(file_path, list(test_texts))
+            # Only a file that exists here or existed at the base can be referenced; a fake path is not grepped.
+            if not matching and ((REPO_ROOT / file_path).is_file() or _existed_at_base(file_path, check_base)):
                 patterns = _reference_patterns(file_path)
-                for name, text in test_texts.items():
-                    if any(p.search(text) for p in patterns):
-                        matching.add(name)
+                referencing = [n for n, text in test_texts.items() if any(p.search(text) for p in patterns)]
+                stem = Path(file_path).stem.replace("-", "_")
+                referencing.sort(key=lambda n: (stem not in n.replace("-", "_"), len(test_texts[n]), n))
+                matching = set(referencing[:REFERENCE_LIMIT])
+                if len(referencing) > REFERENCE_LIMIT:
+                    print(f"[minimum] {file_path}: no suite of its own; {len(referencing) - REFERENCE_LIMIT} "
+                          "referencing suites left to the merge gate", file=sys.stderr)
             if matching:
                 test_files.update(matching)
             else:
@@ -273,12 +328,24 @@ def map_files_to_tests(files: list) -> tuple:
     return sorted(test_files), unmapped
 
 
+def _is_shared_test_support(file_path: str) -> bool:
+    """A non-suite file under tests/ (helper, runner, fixture). A deleted or renamed suite is not one."""
+    path = Path(file_path)
+    return path.parts[0] == "tests" and not (len(path.parts) == 2 and path.name.startswith("test_")
+                                             and path.suffix == ".py")
+
+
 def build_plan(check_base: Optional[str], changed_files: List[str]) -> Dict[str, Any]:
     """
     Pure selection: which test modules to run, or the full suite and why. Runs nothing.
 
     An unresolved base (None or empty) means the changed set is unknown, so the full suite runs.
-    An unmappable changed path also runs the full suite.
+    A changed helper under tests/ also runs the full suite. Any other unmappable path does not.
+
+    Return keys: check_base, changed_files, tests (suite file names to run), full_suite (bool),
+    fallback_reason (None, or why the full suite runs), and left_to_merge_gate (changed files that
+    selected no suite). left_to_merge_gate does NOT list referencing suites dropped by REFERENCE_LIMIT;
+    those are reported only on stderr.
     """
     if not check_base:
         return {
@@ -287,15 +354,18 @@ def build_plan(check_base: Optional[str], changed_files: List[str]) -> Dict[str,
             "tests": [],
             "full_suite": True,
             "fallback_reason": "base unresolved",
+            "left_to_merge_gate": [],
         }
-    tests, unmapped = map_files_to_tests(changed_files)
-    if unmapped:
+    tests, unmapped = map_files_to_tests(changed_files, check_base)
+    shared = [f for f in unmapped if _is_shared_test_support(f)]
+    if shared:
         return {
             "check_base": check_base,
             "changed_files": list(changed_files),
             "tests": [],
             "full_suite": True,
-            "fallback_reason": f"unmappable paths: {unmapped}",
+            "fallback_reason": f"shared test support changed: {shared}",
+            "left_to_merge_gate": list(unmapped),
         }
     return {
         "check_base": check_base,
@@ -303,6 +373,7 @@ def build_plan(check_base: Optional[str], changed_files: List[str]) -> Dict[str,
         "tests": tests,
         "full_suite": False,
         "fallback_reason": None,
+        "left_to_merge_gate": unmapped,
     }
 
 
@@ -351,6 +422,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return result.returncode
 
     test_modules = plan["tests"]
+    if plan["left_to_merge_gate"]:
+        print(f"[minimum] No suite selected for {plan['left_to_merge_gate']}; the merge gate covers them")
     if not test_modules:
         # Two cases reach here: nothing changed, or changed files that select no test module
         if not plan["changed_files"]:

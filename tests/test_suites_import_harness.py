@@ -103,7 +103,7 @@ def main():
             "    import _test_harness\n")
         (fixtures / "test_import_after_side_effect.py").write_text(
             "import tempfile\n"
-            "SCRATCH = tempfile.mkdtemp()\n"
+            "SCRATCH = tempfile.mkdtemp()\n"  # bare-mkdtemp-ok (fixture text, never run)
             "import _test_harness\n")
         (fixtures / "test_conditional_import.py").write_text(
             "if False:\n"

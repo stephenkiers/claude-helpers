@@ -24,11 +24,12 @@ from workflow.merge import (
     QueueGuardDecision,
 )
 from _test_harness import Harness
+from _tempdirs import temp_dir  # noqa: E402
 
 
 if __name__ == "__main__":
     # Redirect HOME so merge locks go to a temp dir
-    fake_home = tempfile.mkdtemp()
+    fake_home = temp_dir()
     os.environ["HOME"] = fake_home
 
     # Clear queue config env var

@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import traceback
 from pathlib import Path
 from typing import Any, Callable, List, Tuple
@@ -21,7 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-TMP = Path(tempfile.mkdtemp(prefix="freshen-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="freshen-")).resolve()
 # Keep the real user's git config and state out of the test repos.
 os.environ["HOME"] = str(TMP / "home")
 (TMP / "home").mkdir()

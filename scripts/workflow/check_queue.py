@@ -38,11 +38,31 @@ from . import repo_identity
 
 HELD_ENV = "CLAUDE_CHECK_QUEUE_HELD"
 LIMIT_ENV = "CLAUDE_CHECK_MAX_CONCURRENT"
+SHORT_LIMIT_ENV = "CLAUDE_CHECK_MAX_CONCURRENT_SHORT"
 ROOT_ENV = "CLAUDE_CHECK_QUEUE_DIR"
 MAX_WAIT_ENV = "CLAUDE_CHECK_QUEUE_MAX_WAIT"
 
 POLL_SECONDS = 1.0
 DEFAULT_LIMIT = 1
+DEFAULT_SHORT_LIMIT = 2
+
+# Lanes: each is its own queue for the repo (its own state directory and limit), so a short check (a static
+# check, a ticket's own spec tests) never waits behind a suite run, and the reverse. "main" is the queue every
+# caller used before lanes existed; its state directory is the repo's key, unchanged.
+LANE_MAIN = "main"
+LANE_SHORT = "short"
+LANES = (LANE_MAIN, LANE_SHORT)
+_LANE_SUFFIX = ".short"
+
+
+def lane_key(key: str, lane: str) -> str:
+    """The queue key (state directory name) of `lane` for the repo key `key`. An unknown lane is the main lane."""
+    return key + _LANE_SUFFIX if lane == LANE_SHORT else key
+
+
+def lane_of_key(key: str) -> str:
+    """The lane a queue key belongs to: 'short' for a short-lane key, else 'main'."""
+    return LANE_SHORT if key.endswith(_LANE_SUFFIX) else LANE_MAIN
 
 # Ticket priorities: a higher priority is granted before an older waiter of lower priority.
 PRIORITY_NORMAL: int = 0
@@ -121,7 +141,7 @@ def _held_keys(env: Mapping[str, str]) -> List[str]:
 
 def holds(cwd: Optional[Path], env: Mapping[str, str]) -> bool:
     """
-    True when `env` already holds the turn for the repo at `cwd` (its key is in HELD_ENV).
+    True when `env` already holds a turn for the repo at `cwd` in either lane (its key is in HELD_ENV).
 
     A caller that runs a check with an explicit env uses this to skip a second slot for a turn it
     already holds, since slot() reads HELD_ENV from os.environ. Never raises; False on any fault.
@@ -131,7 +151,7 @@ def holds(cwd: Optional[Path], env: Mapping[str, str]) -> bool:
         if not held_keys:
             return False
         key = queue_key(Path(cwd) if cwd is not None else Path.cwd())
-        return key is not None and key in held_keys
+        return key is not None and any(lane_key(key, lane) in held_keys for lane in LANES)
     except Exception:
         return False
 
@@ -147,9 +167,9 @@ def _log_event(state_dir: Path, event: Dict[str, Any]) -> None:
                 os.replace(str(events_file), str(state_dir / "events.jsonl.1"))
             except OSError:
                 pass
-        # Append the event
+        # Append the event, with the lane of the queue it belongs to
         with open(str(events_file), "a") as f:
-            f.write(json.dumps(event) + "\n")
+            f.write(json.dumps({**event, "lane": lane_of_key(state_dir.name)}) + "\n")
     except OSError:
         pass
 
@@ -274,16 +294,16 @@ def _limit_from_env() -> Optional[int]:
     return value
 
 
-def _limit_from_flow_yaml(root: Path) -> Optional[int]:
-    """flow.yaml's check.max_concurrent at the repo root `root` when it is a positive int, else None (a load fault warns)."""
+def _limit_from_flow_yaml(root: Path, field: str = "check_max_concurrent") -> Optional[int]:
+    """flow.yaml's `field` (check.max_concurrent) at the repo root `root` when it is a positive int, else None (a load fault warns)."""
     try:
         repoconfig = _import_repoconfig()
         if not repoconfig.config_file(root).is_file():
             return None
-        configured = getattr(repoconfig.load(root), "check_max_concurrent", None)
+        configured = getattr(repoconfig.load(root), field, None)
     except Exception as e:
-        _warn("could not read flow.yaml check.max_concurrent (%s: %s); using the next source"
-              % (type(e).__name__, str(e)[:200]))
+        _warn("could not read flow.yaml %s (%s: %s); using the next source"
+              % (field.replace("check_", "check.", 1), type(e).__name__, str(e)[:200]))
         return None
     if isinstance(configured, int) and not isinstance(configured, bool) and configured > 0:
         return configured
@@ -317,6 +337,44 @@ def resolve_limit(cwd: Path) -> ResolvedLimit:
         _warn("could not resolve check limit (%s: %s); using default %d"
               % (type(e).__name__, str(e)[:200], DEFAULT_LIMIT))
         return ResolvedLimit(DEFAULT_LIMIT, "default")
+
+
+def _short_limit_from_env() -> Optional[int]:
+    """CLAUDE_CHECK_MAX_CONCURRENT_SHORT as an integer >= 1, or None when unset or faulty (faulty warns)."""
+    raw = os.environ.get(SHORT_LIMIT_ENV)
+    if raw is None:
+        return None
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        value = 0
+    if value < 1:
+        _warn("ignoring %s=%r: not an integer >= 1; using the next source" % (SHORT_LIMIT_ENV, raw))
+        return None
+    return value
+
+
+def resolve_lane_limit(cwd: Path, lane: str = LANE_MAIN) -> ResolvedLimit:
+    """
+    The concurrent-check limit of `lane` for the repo at `cwd`. The main lane is resolve_limit. The short
+    lane is unqueued (0) when the main limit is 0 (the repo opted out of queueing); otherwise its sources in
+    order are CLAUDE_CHECK_MAX_CONCURRENT_SHORT, flow.yaml's check.max_concurrent_short, then
+    DEFAULT_SHORT_LIMIT. Never raises.
+    """
+    main = resolve_limit(cwd)
+    if lane != LANE_SHORT or main.value <= 0:
+        return main
+    try:
+        value = _short_limit_from_env()
+        if value is not None:
+            return ResolvedLimit(value, "env")
+        value = _limit_from_flow_yaml(_repo_root(Path(cwd)), "check_max_concurrent_short")
+        if value is not None:
+            return ResolvedLimit(value, "flow.yaml")
+    except Exception as e:
+        _warn("could not resolve short-lane limit (%s: %s); using default %d"
+              % (type(e).__name__, str(e)[:200], DEFAULT_SHORT_LIMIT))
+    return ResolvedLimit(DEFAULT_SHORT_LIMIT, "default")
 
 
 def limit_for(cwd: Path) -> Optional[int]:
@@ -836,7 +894,7 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
     Write this process's ticket under the lock and return its file name and the 'enqueued' value written.
 
     The ticket records the limit this waiter resolved ('limit'), where it came from
-    ('limit_source') and its 'priority'. A waiter keeps that snapshot for its whole wait.
+    ('limit_source'), its 'priority' and its 'lane' (read from the state directory's name). A waiter keeps that snapshot for its whole wait.
     The ticket gets a 'granted' timestamp later, when it is granted a slot.
 
     Earlier moves can leave a waiter of the same band with an `order` above the new sequence number;
@@ -869,7 +927,7 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
         name = "%010d.json" % number
         body = {"pid": pid, "started": start_time, "cwd": str(cwd), "label": label,
                 "enqueued": enqueue_time, "limit": limit, "limit_source": limit_source,
-                "priority": priority}
+                "priority": priority, "lane": lane_of_key(state_dir.name)}
         last = max((_ticket_order(t) for t in _read_tickets(state_dir)
                     if "granted" not in t and _ticket_band(t) == priority), default=0.0)
         if last >= highest + 1:
@@ -1133,7 +1191,8 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
          on_wait: Optional[OnWait] = None,
          max_wait: Optional[float] = None,
          env: Optional[Mapping[str, str]] = None,
-         priority: int = PRIORITY_NORMAL) -> Iterator[Held]:
+         priority: int = PRIORITY_NORMAL,
+         lane: str = LANE_MAIN) -> Iterator[Held]:
     """
     Wait for a turn, then yield the environment additions for the child.
 
@@ -1160,6 +1219,10 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
     - env: environment to read HELD_ENV from (default: os.environ)
     - priority: PRIORITY_NORMAL (0) or PRIORITY_GATE (1); a gate waiter is granted before older normal
       waiters. An invalid value is coerced to PRIORITY_NORMAL.
+    - lane: LANE_MAIN (default, the queue every caller used before lanes) or LANE_SHORT, a separate queue
+      of the same repo with its own limit (resolve_lane_limit). An unknown lane is the main lane. A caller
+      that already holds a turn of the repo in either lane runs at once, so a nested check in the other
+      lane cannot deadlock.
     """
     state_dir: Optional[Path] = None
     name = ""
@@ -1172,10 +1235,12 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
                 priority not in (PRIORITY_NORMAL, PRIORITY_GATE):
             priority = PRIORITY_NORMAL
         where = Path(cwd) if cwd is not None else Path.cwd()
+        if lane not in LANES:
+            lane = LANE_MAIN
         if limit is not None:
             resolved_limit = ResolvedLimit(limit, "override")
         else:
-            resolved_limit = resolve_limit(where)
+            resolved_limit = resolve_lane_limit(where, lane)
         resolved = resolved_limit.value
 
         # Use provided env or os.environ
@@ -1197,9 +1262,10 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
 
         # Check if we should queue
         if resolved > 0:
-            key = queue_key(where)
-            if key is not None and key in held_keys:
-                # The caller already holds this repo's turn: pass HELD on, hold nothing ourselves
+            repo_key = queue_key(where)
+            key = lane_key(repo_key, lane) if repo_key is not None else None
+            if repo_key is not None and any(lane_key(repo_key, ln) in held_keys for ln in LANES):
+                # The caller already holds a turn of this repo (in either lane): pass HELD on, hold nothing
                 result = Held({HELD_ENV: ",".join(held_keys)}, None, None)
             elif key is not None:
                 try:
@@ -1263,7 +1329,8 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
     """
     The live tickets per repo key as `{key: {"running": [...], "waiting": [...]}}`.
 
-    With a `cwd` only that repo's key is reported. With None (--all) every key is.
+    With a `cwd` only that repo's keys are reported, one per lane (the short lane's key ends in '.short').
+    With None (--all) every key is.
     Each ticket is classified with is_running, the same rule the waiter uses: a granted ticket runs,
     and a legacy ticket (no 'priority', no 'granted') runs when it is among the first N by file name
     (its recorded limit, or the repo's resolved limit when it has none). Waiting tickets are listed in grant order (grant_order). Each ticket carries
@@ -1274,7 +1341,7 @@ def status(cwd: Optional[Path] = None) -> Dict[str, Dict[str, List[Dict[str, obj
         root = queue_root()
         if cwd is not None:
             key = queue_key(Path(cwd))
-            keys = [key] if key else []
+            keys = [lane_key(key, lane) for lane in LANES] if key else []
         else:
             keys = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
         for key in keys:

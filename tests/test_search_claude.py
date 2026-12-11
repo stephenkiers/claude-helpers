@@ -28,11 +28,11 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
 from _test_harness import REPO_ROOT, Harness
+from _tempdirs import temp_dir
 
 SCRIPT = REPO_ROOT / "scripts" / "search-claude.sh"
 
@@ -110,7 +110,7 @@ h = Harness("SEARCH-CLAUDE SCRIPT TEST SUITE")
 t = h.test_result
 
 # --- Build fixture tree ---
-fixture_root = tempfile.mkdtemp(prefix="search-claude-test-")
+fixture_root = temp_dir(prefix="search-claude-test-")
 atexit.register(shutil.rmtree, fixture_root, ignore_errors=True)
 
 # Helper: generate ISO timestamp from seconds since epoch
@@ -705,6 +705,74 @@ t("Default g_multi results use pipe-delimited format (7+ fields)",
 t("Workers=100 g_multi results use pipe-delimited format (7+ fields)",
   verify_format(out_u_100),
   "format check failed")
+
+# --- T11 variant: caller ignores SIGPIPE; file has more than LIMIT matches and is larger than the pipe buffer ---
+big_root = Path(temp_dir(prefix="search-claude-sigpipe-"))
+try:
+    big_dir = big_root / "-Users-test-big"
+    big_dir.mkdir(parents=True)
+    padding = "x" * 1000
+    big_lines = "".join(
+        f'{{"type":"user","message":{{"content":"bigquery line {n} {padding}"}},"timestamp":"{ts_from_seconds(now)}"}}\n'
+        for n in range(300)
+    )
+    (big_dir / "big-session.jsonl").write_text(big_lines, encoding="utf-8")
+    os.utime(big_dir / "big-session.jsonl", (now, now))
+
+    big_env = os.environ.copy()
+    big_env.update({
+        "CLAUDE_PROJECTS_DIR": str(big_root),
+        "SEARCH_CLAUDE_LIMIT": "3",
+        "CLAUDE_CODE_SESSION_ID": "",
+    })
+    sig_result = subprocess.run(
+        ["/bin/bash", "-c", 'trap "" PIPE; exec /bin/bash "$0" "$@"', str(SCRIPT), "bigquery"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=big_env,
+        timeout=20,
+    )
+    sig_lines = [line for line in sig_result.stdout.strip().split("\n") if "bigquery" in line]
+    t(
+        "T11 (SIGPIPE ignored): large matching file exits 0",
+        sig_result.returncode == 0,
+        f"exit={sig_result.returncode}, stderr: {sig_result.stderr[:200]}",
+    )
+    t(
+        "T11 (SIGPIPE ignored): large matching file returns its records",
+        len(sig_lines) == 3,
+        f"got {len(sig_lines)} records",
+    )
+finally:
+    shutil.rmtree(big_root, ignore_errors=True)
+
+# --- Missing worker: search-claude.sh copied without search-claude-worker.sh beside it ---
+missing_root = Path(temp_dir(prefix="search-claude-noworker-"))
+try:
+    lone_script = missing_root / "search-claude.sh"
+    lone_script.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    (missing_root / "projects").mkdir()
+    nw_result = subprocess.run(
+        ["/bin/bash", str(lone_script), "anything"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "CLAUDE_PROJECTS_DIR": str(missing_root / "projects")},
+        timeout=10,
+    )
+    t(
+        "Missing worker: exits 1",
+        nw_result.returncode == 1,
+        f"exit={nw_result.returncode}",
+    )
+    t(
+        "Missing worker: message says to re-run install.sh",
+        "search-claude-worker.sh not found" in nw_result.stderr and "install.sh" in nw_result.stderr,
+        f"stderr: {nw_result.stderr[:200]}",
+    )
+finally:
+    shutil.rmtree(missing_root, ignore_errors=True)
 
 # Clean up fixture (deferred from finally block so parallelization tests can use it)
 shutil.rmtree(fixture_root, ignore_errors=True)

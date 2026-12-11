@@ -36,8 +36,14 @@ The script emits pipe-delimited records with: mtime, timestamp, cwd, session_id,
 include subagent hits only when they add signal for the query (this is a judgment call — feel free
 to omit noisy subagent rows). Always include the parent session id so the user can resume.
 
+The script exits 3 when the search was incomplete: some transcripts could not be read or scanned,
+so partial records are still printed on stdout and a `warning: search incomplete` line goes to
+stderr. The command keeps stderr out of the parsed records. When the output starts with
+`Incomplete search:`, repeat that warning to the user in your answer and do not tell them the
+session does not exist. Any other non-zero exit is fatal and its output is printed.
+
 When a query returns nothing, say plainly why (too narrow? too old?) and suggest ways to widen the
-search.
+search. If the search was incomplete and returned nothing, say the search did not finish instead.
 
 ```bash
 #!/usr/bin/env bash
@@ -81,18 +87,56 @@ if [ ${#DAYS_FLAG[@]} -gt 0 ]; then
 fi
 
 # --- Invoke the script ---
-if ! ~/.claude/scripts/search-claude.sh "${QUERY_WORDS[@]}" "${DAYS_FLAG[@]}" "${ALL_FLAG[@]}" > /tmp/search-results.$$ 2>&1; then
+tmpd=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmpd"' EXIT
+~/.claude/scripts/search-claude.sh "${QUERY_WORDS[@]}" "${DAYS_FLAG[@]}" "${ALL_FLAG[@]}" > "$tmpd/results" 2> "$tmpd/errors"
+rc=$?
+SCRIPT_OUTPUT=$(cat "$tmpd/results")
+SCRIPT_ERRORS=$(cat "$tmpd/errors")
+
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
   # Script failed (e.g., bad --days value)
-  cat /tmp/search-results.$$
-  rm -f /tmp/search-results.$$
+  echo "$SCRIPT_OUTPUT"
+  echo "$SCRIPT_ERRORS"
   exit 1
 fi
 
-SCRIPT_OUTPUT=$(cat /tmp/search-results.$$)
-rm -f /tmp/search-results.$$
-
 # --- Present results ---
+if [ "$rc" -eq 3 ]; then
+  echo "Incomplete search: some transcripts were not searched, so a matching session may be missing."
+  # Always show the script's summary warning; show at most 10 other stderr lines.
+  shown=0
+  skipped=0
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    case "$line" in
+      *"warning: search incomplete"*)
+        printf '  %s\n' "$line"
+        continue
+        ;;
+    esac
+    if [ "$shown" -lt 10 ]; then
+      printf '  %s\n' "$line"
+      shown=$((shown + 1))
+    else
+      skipped=$((skipped + 1))
+    fi
+  done <<< "$SCRIPT_ERRORS"
+  if [ "$skipped" -gt 0 ]; then
+    echo "  ... and $skipped more errors"
+  fi
+  echo ""
+fi
+
 if [ -z "$SCRIPT_OUTPUT" ]; then
+  if [ "$rc" -eq 3 ]; then
+    echo "Nothing found in the transcripts that were searched, but the search did not finish."
+    echo "Check the errors above, fix the cause, then run the search again."
+    if ! echo "$ARGS" | grep -q -- "--all" && ! echo "$ARGS" | grep -q -- "--days"; then
+      echo "Only the last 30 days were searched. Use --all to search all history."
+    fi
+    exit 0
+  fi
   # No matches found
   if echo "$ARGS" | grep -q "\--all"; then
     echo "No matches found for: $(echo "${QUERY_WORDS[@]}" | head -c 60)"

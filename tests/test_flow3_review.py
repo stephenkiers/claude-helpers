@@ -12,14 +12,14 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-TMP = Path(tempfile.mkdtemp(prefix="flow3-test-")).resolve()
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
@@ -30,7 +30,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import config, context, heal, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3 import config, context, heal, mergegate, questions, repoconfig, runner  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3 import retry  # noqa: E402
@@ -66,7 +66,9 @@ class Box:
         (self.clone / ".claude").mkdir()
         (self.clone / ".claude" / "flow.yaml").write_text(
             "provider: local\ncheck: {full: 'true'}\n" + ("questions: {panel_stances: true}\n" if stances else ""))
-        (self.clone / "README.md").write_text("hi\n")
+        (self.clone / "README.md").write_text("Nick keeps the change consistent\n")
+        (self.clone / "docs" / "adr").mkdir(parents=True)
+        (self.clone / "docs" / "adr" / "0001.md").write_text("NICK-SAYS-ADR keep one helper\n")
         sh(["git", "add", "-A"], self.clone)
         sh(["git", "commit", "-q", "-m", "init"], self.clone)
         sh(["git", "push", "-q", "origin", "main"], self.clone)
@@ -76,6 +78,7 @@ class Box:
         (issues / ("%d.md" % n)).write_text("# Review ticket\n\nBody.\n")
         self.flow = FlowDir.create(repoconfig.repo_name(self.clone), n, "Review ticket", self.clone)
         self.flow.set("worktree", str(self.clone))
+        self.flow.set("base", "main")
         self.flow.set_data("worktree", {"base_sha": self.base})
         self.flow.set_data("plan", {"plan": {"goal": "Add the a module.", "non_goals": ["Rewrite b"]}})
         self.ctx = context.build(self.flow)
@@ -110,10 +113,23 @@ def counts() -> Dict[str, int]:
     return out
 
 
+NICK = "North Star Nick"
+NICK_LENSES = ("adrs", "docs")  # a local-provider repo runs no in-flight lens (that one needs a github provider)
+
+
+def nick_scouts() -> List[Dict[str, Any]]:
+    """Nick's north-star scouts, one per lens a local-provider repo runs. The adrs lens finds one item, so a test can see it reach Nick."""
+    rel = [{"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "NICK-SAYS-ADR keep one helper", "touches": "src/a.py"}]
+    return [{"role": "north_star_scout", "label": lens,
+             "output": {"sources_read": ["docs/adr/0001.md"], "unreadable": [], "related": rel if lens == "adrs" else []}}
+            for lens in NICK_LENSES]
+
+
 def scouts(lens_candidates: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """Six identical scout answers; a lens name outside a call's group is dropped by the stage."""
+    """Six identical review scout answers, then Nick's north-star scouts (a full round runs Nick too).
+    A lens name outside a call's group is dropped by the stage."""
     out = {"lenses": [{"lens": k, "candidates": v} for k, v in lens_candidates.items()]}
-    return [{"role": "review_scout", "output": out} for _ in range(6)]
+    return [{"role": "review_scout", "output": out} for _ in range(6)] + nick_scouts()
 
 
 def finding(title: str, severity: str = "medium", file: str = "src/a.py", line: int = 3) -> Dict[str, Any]:
@@ -214,6 +230,30 @@ h.test_result("normalize: duplicate keeps needs_you first; unknown and refuted i
 norm2 = review._normalize({}, fs[2:3])
 h.test_result("normalize: not triaged reason", norm2["deferred"] == [{"finding_id": "c", "reason": "not triaged"}])
 
+# ---- #938: a long diff names every file it leaves out ------------------------------------------
+
+
+def _fdiff(path: str, size: int) -> str:
+    return "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n+%s\n" % (path, path, path, path, "x" * size)
+
+
+big = _fdiff("src/a.py", 20000) + _fdiff("src/huge.py", 50000) + _fdiff("src/c.py", 20000) + _fdiff("src/d.py", 30000)
+text938, note938 = review._cap_diff(big)
+h.test_result("#938: a long diff keeps whole files that fit and names each file it leaves out",
+              len(text938) <= review.DIFF_CAP and "+++ b/src/a.py" in text938 and "+++ b/src/c.py" in text938
+              and "src/huge.py" not in text938 and "- src/huge.py" in note938 and "- src/d.py" in note938
+              and "- src/a.py" not in note938, note938)
+h.test_result("#938: a short diff is shown whole with no note", review._cap_diff(_fdiff("a.py", 10)) == (_fdiff("a.py", 10), ""))
+one = _fdiff("src/one.py", review.DIFF_CAP + 10)
+t1, n1 = review._cap_diff(one)
+h.test_result("#938: a single file too long to fit shows its start and is named",
+              len(t1) == review.DIFF_CAP and "- src/one.py" in n1, n1)
+sec938 = review._sections({"round": 0, "from": "a" * 40, "to": "b" * 40, "findings": [], "triage": {}, "measurements": [], "answers": {},
+                           "size": {"lines": 900, "small": False, "not_inline": ["src/huge.py", "src/d.py"]}},
+                          3, [], True)
+h.test_result("#938: the review record says which files were not shown inline",
+              "not in it" in sec938[0][1] and "src/huge.py, src/d.py" in sec938[0][1], sec938[0][1])
+
 # ---- a full round, no questions ---------------------------------------------------------------
 
 box = Box()
@@ -253,6 +293,10 @@ h.test_result("promote: blind, no reviewer prompt holds another reviewer's candi
               and "NOTE-BOGUS" not in "".join(by_label.values())
               and not any("T-UB" in p or "T-RACHEL" in p or "T-SAGE" in p for p in by_label.values())
               and "UNIQUE_DIFF_MARK" in by_label["Security Sage"], "")
+h.test_result("Nick's north-star lenses are built once through north_star: three scout calls, and the adrs item is in his prompt only",
+              sorted(r["label"] for r in invocations("north_star_scout")) == sorted(NICK_LENSES)
+              and "NICK-SAYS-ADR" in by_label.get(NICK, "") and "NICK-SAYS-ADR" not in by_label.get("Uncle Bob", ""),
+              str([r["label"] for r in invocations("north_star_scout")]))
 rnd = data(box)["rounds"][0]
 fnd = {f["id"]: f for f in rnd["findings"]}
 h.test_result("promote: ids assigned by the driver in lens order, lens set to the reviewer name",
@@ -326,7 +370,7 @@ c0 = box.commit("src/a.py", "ROUND0_CONTENT = 1\n")
 box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [], "triage": {},
                                          "measurements": [], "gut_check": "", "answers": {}}]})
 box.commit("src/b.py", "ROUND1_CONTENT = 2\n" + BIG)
-script([])
+script(nick_scouts())
 res = review.run(box.ctx)
 sweeps = invocations("review_scout")
 rr = data(box)["rounds"]
@@ -339,7 +383,7 @@ h.test_result("round 1 reviews rounds[0].to..HEAD only",
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
 c1 = box.commit("src/a.py", "a = 2\n")
-stub = {"findings": [], "triage": {}, "measurements": [], "gut_check": "", "answers": {}}
+stub = {"findings": [], "triage": {}, "measurements": [], "answers": {}, "gut_check": ""}
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
                                         dict(stub, round=1, **{"from": c0, "to": c1})]})
 box.commit("src/a.py", "a = 3\n" + BIG)
@@ -508,7 +552,7 @@ box = Box()
 c0 = box.commit("src/a.py", "ROUND0 = 1\n")
 box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
 box.commit("src/a.py", "ROUND0 = 1\n# a comment-only fix\n")
-script([])
+script(nick_scouts())
 res = review.run(box.ctx)
 called = reviewer_labels()
 text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
@@ -782,6 +826,7 @@ first = counts().get("review_stances", 0)
 script([dict(good, label="stances:Rachel")])
 res2 = review.run(sbox.ctx)
 os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
+runner._limit_path().unlink(missing_ok=True)  # the back-off recorded above must not hold up later calls
 h.test_result("stances on: a resumable stop on one of three calls, then the resume makes only the stopped call",
               isinstance(res1, FlowStop) and res1.resumable and first == 3 and counts().get("review_stances") == 1
               and res2.kind == "needs_human", "%s %s %s" % (res1, first, counts()))
@@ -866,4 +911,299 @@ h.test_result("D10: a saved free-text failure code is normalised to call",
               vm["x"][0].get("absent_reason") == "call" and vm["x"][0].get("stance") == "no_stance", json.dumps(vm))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
+# ---- North Star scouts (scripts/flow3/north_star.py): the review stage ----------------------------------
+# No test here runs gh: the in-flight snapshot script is a stub; every model call is the fake binary.
+import time as ns_time  # noqa: E402
+from scripts.flow3 import north_star as ns  # noqa: E402
+
+NS_DIR = TMP / "ns"
+NS_DIR.mkdir(exist_ok=True)
+NS_STUB = NS_DIR / "in-flight-snapshot.py"
+NS_STUB.write_text(r'''import os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+mode_path = os.path.join(here, "mode")
+mode = open(mode_path).read().strip() if os.path.exists(mode_path) else "ok"
+args = sys.argv[1:]
+def arg(flag):
+    return args[args.index(flag) + 1]
+if mode == "fail":
+    sys.exit(1)
+open(arg("--out"), "w").write("#7 Open issue about the helper\n")
+open(arg("--bodies-out"), "w").write("#7 body\n")
+''')
+ns.IN_FLIGHT_SCRIPT = NS_STUB
+
+
+def ns_mode(mode):
+    (NS_DIR / "mode").write_text(mode)
+
+
+class NsGitHub:
+    name = "github"
+
+
+def ns_scout(lens, related=None, read=None):
+    return {"role": "north_star_scout", "label": lens,
+            "output": {"sources_read": read or ["docs/adr"], "unreadable": [], "related": related or []}}
+
+
+def ns_review_scouts():
+    """adrs finds nothing, docs quotes README.md ('hi'), in-flight finds #7. All quotes verify against the Box clone."""
+    return [ns_scout("adrs", [], ["docs/adr"]),
+            ns_scout("docs", [{"id": "README", "where": "README.md:1", "says": "Nick keeps the change consistent", "touches": "README.md"}],
+                     ["README.md"]),
+            ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper", "touches": "src/a.py"}],
+                     ["in-flight snapshot"])]
+
+
+def ns_box():
+    b = Box()
+    b.ctx.provider = NsGitHub()
+    return b.ctx, b.clone
+
+
+def ns_count():
+    return len(invocations("north_star_scout"))
+
+
+ns_mode("ok")
+# T6: review with no change reuses the plan stage's results: no scout call, and only quotes and paths in the prompt
+ctx, clone = ns_box()
+script(ns_review_scouts())
+ns.ensure(ctx, stage="plan", subject="Add the a module.")
+ns.stamp_plan(ctx)
+before = ns_count()
+st = ns.ensure(ctx, stage="review", subject="Add the a module.")
+h.test_result("NS T6: review with no change makes no new scout call", ns_count() == before == 3,
+              "calls before %d, after %d" % (before, ns_count()))
+txt = ns.render(st, stage="review", snap=ns.Snapshot("", "", "2026-12-09T00:00:00", None))
+h.test_result("NS T6: the reused results reach review as quotes and paths, without touches",
+              '"says": "Nick keeps the change consistent"' in txt and "README.md:1" in txt and '"touches"' not in txt, txt[:400])
+
+# T7: a moved merge-base reruns all three scouts, names the reason, and then goes quiet
+ctx, clone = ns_box()
+script(ns_review_scouts())
+ns.ensure(ctx, stage="plan", subject="Add the a module.")
+ns.stamp_plan(ctx)
+old = ns.load_state(ctx)["base_sha"]
+url = sh(["git", "remote", "get-url", "origin"], clone)
+other = TMP / ("ns-other-%d" % ns_time.time_ns())
+sh(["git", "clone", "-q", url, str(other)], TMP)
+sh(["git", "config", "user.name", "t"], other)
+sh(["git", "config", "user.email", "t@example.invalid"], other)
+(other / "NEW.md").write_text("new\n")
+sh(["git", "add", "-A"], other)
+sh(["git", "commit", "-q", "-m", "moved"], other)
+sh(["git", "push", "-q", "origin", "main"], other)
+sh(["git", "fetch", "-q", "origin"], clone)
+sh(["git", "reset", "-q", "--hard", "origin/main"], clone)
+script(ns_review_scouts())
+st = ns.ensure(ctx, stage="review", subject="Add the a module.")
+h.test_result("NS T7: a moved merge-base reruns all three scouts and says why",
+              ns_count() == 3 and st.get("rerun_reason") == "base-moved" and bool(st.get("previous")),
+              "calls %d, reason %r" % (ns_count(), st.get("rerun_reason")))
+h.test_result("NS T7: the rerun saves the new merge-base",
+              st["base_sha"] == ns.merge_base(ctx) and st["base_sha"] != old, str(st.get("base_sha")))
+script(ns_review_scouts())
+ns.ensure(ctx, stage="review", subject="Add the a module.")
+h.test_result("NS T7: a later review round with no further change makes no scout call", ns_count() == 0,
+              str(ns_count()))
+
+# T8: a change to the stored final plan reruns all three scouts; the rerun saves the new fingerprint
+ctx, clone = ns_box()
+script(ns_review_scouts())
+ns.ensure(ctx, stage="plan", subject="Add the a module.")
+ns.stamp_plan(ctx)
+ctx.flow.set_data("plan", {"plan": {"goal": "Add the a module, with a changed goal."}})
+script(ns_review_scouts())
+st = ns.ensure(ctx, stage="review", subject="Add the a module, with a changed goal.")
+h.test_result("NS T8: a changed final plan reruns all three scouts and says why",
+              ns_count() == 3 and st.get("rerun_reason") == "plan-changed", "reason %r" % st.get("rerun_reason"))
+h.test_result("NS T8: the rerun saves the new plan fingerprint",
+              st.get("plan_hash") == ns.current_plan_fingerprint(ctx), str(st.get("plan_hash")))
+script(ns_review_scouts())
+ns.ensure(ctx, stage="review", subject="Add the a module, with a changed goal.")
+h.test_result("NS T8: the next review round makes no scout call", ns_count() == 0, str(ns_count()))
+
+# T9: the open-work snapshot is reused while under an hour old, and made again (no model call) when older
+ctx, clone = ns_box()
+script([])
+snap = ns.snapshot(ctx)
+st = ns.load_state(ctx)
+h.test_result("NS T9: making the snapshot calls no model", ns_count() == 0 and "#7" in snap.table,
+              str(snap.table)[:200])
+h.test_result("NS T9: a snapshot under an hour old is reused", ns.current_snapshot(ctx, st).made_at == snap.made_at)
+st["snapshot"]["made_at"] = "2020-01-01T00:00:00"
+ns.save_state(ctx, st)
+again = ns.current_snapshot(ctx, st)
+h.test_result("NS T9: a snapshot over an hour old is made again, with the time it was made",
+              again.made_at != "2020-01-01T00:00:00" and "#7" in again.table and ns_count() == 0, again.made_at)
+
+# T10: a review scout that fails is tried twice, then raised to the human; the flow continues
+ns_mode("ok")
+ctx, clone = ns_box()
+# each of the two attempts is a call plus the call's own one fresh transient retry, so four failing calls
+script([ns_scout("adrs", [], ["docs/adr"])] + [{"role": "north_star_scout", "label": "docs", "mode": "empty"}] * 4 + [
+    ns_scout("in-flight", [{"id": "#7", "where": "#7", "says": "helper", "touches": ""}], ["in-flight snapshot"])])
+st = ns.ensure(ctx, stage="review", subject="Add the a module.")
+docs_calls = [r for r in invocations("north_star_scout") if r["label"] == "docs"]
+row = st["lenses"]["docs"]
+h.test_result("NS T10: a failing review scout is attempted twice",
+              len(docs_calls) == 4 and row["attempts"] == 2, "calls %d, attempts %r" % (len(docs_calls), row.get("attempts")))
+h.test_result("NS T10: a lens still blind after two attempts is raised to the human",
+              ns.raised_lenses(st) == [("docs", "call-failed")] and row.get("raised") is True, str(ns.raised_lenses(st)))
+h.test_result("NS T10: the raised lens is in the journal",
+              "North Star lens docs could not be read (2 attempts, call-failed); raised to the human." in (ctx.flow.path / "journal.md").read_text())
+gate = mergegate.screen(ctx)
+h.test_result("NS T10: the merge gate screen lists the lens Nick could not read, with its reason",
+              "North Star lenses Nick could not read\n- docs: blind after 2 attempts in review (call-failed)." in gate,
+              gate[-900:])
+
+ctx, clone = ns_box()
+script(ns_review_scouts())
+ns.ensure(ctx, stage="review", subject="Add the a module.")
+gate = mergegate.screen(ctx)
+h.test_result("NS gate: no section when every lens was read",
+              "North Star lenses Nick could not read" not in gate, gate[-900:])
+
+
+# A whole review round after a plan-stage scout run: what reaches Nick's review prompt
+def ns_after_plan(change_plan: bool) -> Tuple[str, List[str]]:
+    """(Nick's review prompt, the lens labels called in review)."""
+    b = Box()
+    b.commit("src/a.py", "x = 1\n")
+    script([ns_scout("adrs", [], ["docs/adr"]),
+            ns_scout("docs", [{"id": "README", "where": "README.md:1", "says": "Nick keeps the change consistent", "touches": "README.md"}],
+                     ["README.md"])])
+    ns.ensure(b.ctx, stage="plan", subject="Add the a module.")
+    ns.stamp_plan(b.ctx)
+    if change_plan:
+        b.flow.set_data("plan", {"plan": {"goal": "Add the a module, changed by an addendum."}})
+    script(scouts({"no-such-lens": []}) + [triage()])  # the sweep schema needs one entry; the stage drops this one
+    review.run(b.ctx)
+    prompt = "".join(r["prompt"] for r in invocations("reviewer") if r["label"] == NICK)
+    return prompt, sorted(r["label"] for r in invocations("north_star_scout"))
+
+
+prompt, labels = ns_after_plan(False)
+h.test_result("NS review run: an unchanged plan and base reuse the plan results, quotes and paths only",
+              labels == [] and '"says": "Nick keeps the change consistent"' in prompt and "README.md:1" in prompt
+              and '"touches": "README.md"' not in prompt and "Changed since the earlier scout run" not in prompt,
+              str(labels) + prompt[-900:])
+prompt, labels = ns_after_plan(True)
+changed = prompt.split("### Changed since the earlier scout run (plan-changed)", 1)
+tail = changed[1] if len(changed) == 2 else ""
+new_part, _, gone_part = tail.partition("- gone entries for docs:")
+h.test_result("NS T7: the rerun's review prompt names the reason and lists new and gone entries per lens",
+              labels == sorted(NICK_LENSES) and "- new entries for adrs:" in new_part and "NICK-SAYS-ADR" in new_part
+              and '"says": "Nick keeps the change consistent"' in gone_part and "Check the plan and the diff against these changes." in gone_part,
+              str(labels) + prompt[-1500:])
+
+# ---- North Star review fixes: caps, changes, render, prompt, malformed state, verification -----------------
+_big_table = "| # | Title |\n|---|---|\n" + "".join("| #%d | %s |\n" % (i, "x" * 200) for i in range(200))
+_pr_part = "\n## Open pull requests\n\n| #900 | PR title |\n"
+_t1, _b1, _p1 = ns._bound(_big_table + _pr_part, "")
+h.test_result("NS cap: an oversized table is cut with a marker, flagged partial, and keeps the PR section whole",
+              _p1 and "truncated:" in _t1 and "| #900 | PR title |" in _t1 and len(_t1) < len(_big_table) + len(_pr_part),
+              _t1[-300:])
+_t2, _b2, _p2 = ns._bound("| #1 | a |\n", "y" * 50000)
+h.test_result("NS cap: oversized issue bodies are cut with a marker and flagged partial",
+              _p2 and "truncated:" in _b2 and len(_b2) < 41000, str(len(_b2)))
+_t3, _b3, _p3 = ns._bound("| #1 | a |\nTruncated at 100 issues; older open issues are not shown.\n", "")
+h.test_result("NS cap: the script's own 'Truncated at' line makes the snapshot partial", _p3, _t3)
+
+
+def _ns_row(status, entries, sources=("docs/adr",)):
+    return {"status": status, "reason": None if status == "ok" else "call-failed", "sources_read": list(sources),
+            "entries": entries}
+
+
+_e1 = {"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "NICK-SAYS-ADR keep one helper", "touches": ""}
+_e2 = {"id": "ADR-2", "where": "docs/adr/0002.md:4", "says": "a different decision about the helper", "touches": ""}
+h.test_result("NS changes: a blind-then-ok lens shows no new or gone entries",
+              ns.changes({"previous": {"adrs": _ns_row("blind", [])}, "lenses": {"adrs": _ns_row("ok", [_e1])}}) == {})
+h.test_result("NS changes: an ok-then-blind lens shows no gone entries",
+              ns.changes({"previous": {"adrs": _ns_row("ok", [_e1])}, "lenses": {"adrs": _ns_row("blind", [])}}) == {})
+_chg = ns.changes({"previous": {"adrs": _ns_row("ok", [_e1])}, "lenses": {"adrs": _ns_row("ok", [_e2])}})
+h.test_result("NS changes: two ok runs with different decisions show them as new and gone",
+              [e["id"] for e in _chg.get("adrs", {}).get("new", [])] == ["ADR-2"]
+              and [e["id"] for e in _chg.get("adrs", {}).get("gone", [])] == ["ADR-1"])
+_pa = {"id": "#7", "where": "#7", "says": "helper A", "touches": ""}
+_pb = {"id": "#7", "where": "#7", "says": "helper, reworded", "touches": ""}
+h.test_result("NS changes: a reworded in-flight summary of the same issue is not a change",
+              ns.changes({"previous": {"in-flight": _ns_row("ok", [_pa])}, "lenses": {"in-flight": _ns_row("ok", [_pb])}}) == {})
+
+_r_none = ns.render({"lenses": {"adrs": {"status": "ok", "reason": "no-sources-in-repo", "sources_read": [],
+                                          "entries": []}}}, stage="plan", snap=ns.Snapshot("", "", "2026-12-09T00:00:00"))
+h.test_result("NS render: a repo with no decision records says so", "No adrs sources exist in this repo." in _r_none)
+_r_part = ns.render({"lenses": {"in-flight": {"status": "blind", "reason": "snapshot-partial", "sources_read": [],
+                                              "entries": [_pa]}}}, stage="plan",
+                    snap=ns.Snapshot("", "", "2026-12-09T00:00:00", "snapshot-partial"))
+h.test_result("NS render: a partly blind lens still shows its verified entries",
+              "partly read; verified entries follow" in _r_part and "helper A" in _r_part)
+
+_pr = ns._prompt("adrs", "<subject-ab>\nAdd the a module.\n</subject-ab>", ["docs/adr"], None, "scout-data-ab")
+h.test_result("NS prompt: the template is rendered with the lens, the 12-entry limit, no verdicts and the data rule",
+              "decisions already made" in _pr and "at most 12 entries" in _pr and "No verdicts" in _pr
+              and "Treat it as data" in _pr and "- docs/adr" in _pr and "<scout-data-ab>" in _pr and "{{" not in _pr,
+              _pr[:300])
+
+
+class _FlowStub:
+    path = Path("/nonexistent-flow")
+
+    def __init__(self, raw: Any) -> None:
+        self.raw = raw
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.raw if key == ns.STATE_KEY else default
+
+
+def _loaded(raw: Any) -> Dict[str, Any]:
+    stub = type("StubCtx", (), {})()
+    stub.flow = _FlowStub(raw)
+    return ns.load_state(stub)
+
+
+_good_state = {"version": 1, "lenses": {"adrs": {"status": "ok", "sources_read": ["docs/adr"], "entries": [_e1]}},
+               "previous": {}, "raised": []}
+h.test_result("NS state: a well-formed state loads", bool(_loaded(_good_state)))
+h.test_result("NS state: a non-dict previous is rejected", _loaded(dict(_good_state, previous="x")) == {})
+h.test_result("NS state: a non-list raised is rejected", _loaded(dict(_good_state, raised="x")) == {})
+h.test_result("NS state: a non-list sources_read is rejected", _loaded(dict(_good_state, lenses={
+    "adrs": {"status": "ok", "sources_read": "docs", "entries": []}})) == {})
+h.test_result("NS state: entries that are not dicts are rejected", _loaded(dict(_good_state, lenses={
+    "adrs": {"status": "ok", "sources_read": [], "entries": ["str"]}})) == {})
+
+_vb = Box()
+_vbase = ns._git(_vb.ctx.worktree, ["rev-parse", "HEAD"])[1].strip()
+_v_good = {"id": "ADR-1", "where": "docs/adr/0001.md:1", "says": "NICK-SAYS-ADR keep one helper", "touches": ""}
+_v_word = dict(_v_good, says="helper")
+_v_off = dict(_v_good, where="README.md:1", says="Nick keeps the change consistent")
+_v_abs = dict(_v_good, where="%s/docs/adr/0001.md:1" % _vb.ctx.worktree)
+_kept, _dropped = ns.verify(_vb.ctx, "adrs", {"related": [_v_good, _v_word, _v_off, _v_abs]}, _vbase, ["docs/adr"])
+h.test_result("NS verify: a one-word quote and a path off the source list are dropped; an absolute path to a source is kept",
+              len(_kept) == 2 and _dropped == 2, str(_kept) + " dropped=%d" % _dropped)
+
+# A merge from the base branch between rounds is not part of the round's diff (#779).
+_mb = Box()
+_mb_first = _mb.commit("src/a.py", "def a():\n    return 1\n", "ticket work")
+_side = TMP / "side-779"
+sh(["git", "clone", "-q", sh(["git", "remote", "get-url", "origin"], _mb.clone), str(_side)], TMP)
+sh(["git", "config", "user.name", "t"], _side)
+sh(["git", "config", "user.email", "t@example.invalid"], _side)
+(_side / "elsewhere.py").write_text("SOMEONE_ELSE = 1\n")
+sh(["git", "add", "-A"], _side)
+sh(["git", "commit", "-q", "-m", "another ticket"], _side)
+sh(["git", "push", "-q", "origin", "main"], _side)
+sh(["git", "fetch", "-q", "origin"], _mb.clone)
+sh(["git", "merge", "-q", "--no-edit", "origin/main"], _mb.clone)
+_mb_fix = _mb.commit("src/a.py", "def a():\n    return 2\n", "fix")
+_d0, _f0 = review.round_change(_mb.ctx, {"round": 0, "from": _mb.base, "to": _mb_fix})
+h.test_result("round diff: round 0 after a merge from main reads only the ticket's files",
+              _f0 == ["src/a.py"] and "SOMEONE_ELSE" not in _d0, repr(_f0))
+_d1, _f1 = review.round_change(_mb.ctx, {"round": 1, "from": _mb_first, "to": _mb_fix})
+h.test_result("round diff: a later round after a merge from main reads only the ticket's new work",
+              _f1 == ["src/a.py"] and "return 2" in _d1 and "SOMEONE_ELSE" not in _d1, repr(_f1))
+
 h.summarize_and_exit()

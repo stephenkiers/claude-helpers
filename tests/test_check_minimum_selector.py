@@ -137,8 +137,9 @@ def main():
 
         modules, unmapped = selector.map_files_to_tests(["scripts/workflow/checks.py"])
         test_result(
-            "a changed module also selects tests that reference it under another name (grep mapping)",
-            "test_seed_worktree_cache.py" in modules and "test_workflow_merge.py" in modules,
+            "a module with its own suites selects only those, not every suite that references it",
+            "test_workflow_checks.py" in modules and "test_seed_worktree_cache.py" not in modules
+            and all(m.startswith("test_workflow_checks") for m in modules),
             f"modules={modules}",
         )
 
@@ -361,7 +362,14 @@ def main():
 
     rc, calls = _run_main(["scripts/no-such-module-462.py"])
     test_result(
-        "an unmapped changed path runs lint, typecheck, then the full suite",
+        "an unknown path with no suite runs lint and typecheck only, leaving it to the merge gate",
+        rc == 0 and calls == [["just", "lint"], ["just", "typecheck"]],
+        f"rc={rc} calls={calls}",
+    )
+
+    rc, calls = _run_main(["tests/run_all.py"])
+    test_result(
+        "changed shared test support runs lint, typecheck, then the full suite",
         rc == 0 and calls == [["just", "lint"], ["just", "typecheck"], ["python3", "tests/run_all.py"]],
         f"rc={rc} calls={calls}",
     )
@@ -384,9 +392,27 @@ def main():
 
     plan = selector.build_plan("some-base", ["scripts/no-such-module-462.py"])
     test_result(
-        "build_plan with an unmappable path selects the full suite and says why",
-        plan["full_suite"] is True and plan["tests"] == [] and "unmappable" in (plan["fallback_reason"] or ""),
+        "build_plan with an unknown path lists it as left to the merge gate",
+        plan["full_suite"] is False and plan["tests"] == []
+        and plan["left_to_merge_gate"] == ["scripts/no-such-module-462.py"],
         f"plan={plan}",
+    )
+
+    plan = selector.build_plan("some-base", ["tests/_test_harness.py"])
+    test_result(
+        "build_plan with a changed test helper selects the full suite and says why",
+        plan["full_suite"] is True and "shared test support" in (plan["fallback_reason"] or ""),
+        f"plan={plan}",
+    )
+
+    plan = selector.build_plan("some-base", ["tests/test_deleted_zz.py"])
+    test_result("a deleted suite does not force the full run", plan["full_suite"] is False, f"plan={plan}")
+
+    modules, _ = selector.map_files_to_tests(["scripts/flow3/steps/review.py"])
+    test_result(
+        "a package module selects its prefixed suites",
+        "test_flow3_review_merge.py" in modules and all(m.startswith("test_flow3_review") for m in modules),
+        f"modules={modules}",
     )
 
     plan = selector.build_plan(None, ["tests/test_workflow_checks_cli.py"])
@@ -564,9 +590,9 @@ def main():
         rc_dry_unmapped = selector.main(["--dry-run"])
     dry_plan_unmapped = json.loads(buf.getvalue())
     test_result(
-        "--dry-run for an unmapped path prints full_suite true with the reason, exits 0, and runs no gate",
-        rc_dry_unmapped == 0 and dry_calls_unmapped == [] and dry_plan_unmapped["full_suite"] is True
-        and "unmappable" in dry_plan_unmapped["fallback_reason"],
+        "--dry-run for an unknown path lists it as left to the merge gate, exits 0, and runs no gate",
+        rc_dry_unmapped == 0 and dry_calls_unmapped == [] and dry_plan_unmapped["full_suite"] is False
+        and dry_plan_unmapped["left_to_merge_gate"] == ["scripts/no-such-module-462.py"],
         f"rc={rc_dry_unmapped} calls={dry_calls_unmapped} plan={dry_plan_unmapped}",
     )
 
@@ -579,6 +605,94 @@ def main():
         and "select no test modules" not in buf.getvalue(),
         f"rc={rc_none} out={buf.getvalue()!r}",
     )
+
+    print("[Section 5] Primary suite selection for key modules")
+    prev_cwd = os.getcwd()
+    os.chdir(REPO)
+    try:
+        # F1: check_queue.py selects its primary suite
+        modules, unmapped = selector.map_files_to_tests(["scripts/workflow/check_queue.py"])
+        test_result(
+            "check_queue.py selects its primary suite test_check_queue.py",
+            "test_check_queue.py" in modules,
+            f"modules={modules}",
+        )
+
+        # F1: merge_queue.py selects its primary suites (all test_merge_queue_*.py)
+        modules, unmapped = selector.map_files_to_tests(["scripts/workflow/merge_queue.py"])
+        test_result(
+            "merge_queue.py selects only test_merge_queue* files (not other suite references)",
+            all(m.startswith("test_merge_queue") or "merge_queue" in m for m in modules)
+            and all("merge_queue" in m for m in modules)
+            and len(modules) > 0,
+            f"modules={modules}",
+        )
+
+        # F1: flow-bash-guard.py selects bash_guard related suites
+        modules, unmapped = selector.map_files_to_tests(["scripts/flow-bash-guard.py"])
+        # Should select only flow_bash_guard prefixed tests
+        bash_guard_modules = [m for m in modules if "bash_guard" in m or "flow_bash" in m]
+        test_result(
+            "flow-bash-guard.py selects only bash_guard related tests",
+            len(bash_guard_modules) > 0,
+            f"bash_guard_modules={bash_guard_modules} all_modules={modules}",
+        )
+
+    finally:
+        os.chdir(prev_cwd)
+
+    print("[Section 6] root docs through read helpers, deleted modules, and the reference limit")
+    saved = (selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tests").mkdir()
+        (root / "scripts").mkdir()
+        selector.TESTS_DIR, selector.REPO_ROOT = root / "tests", root
+        try:
+            (root / "tests" / "test_reads_doc.py").write_text('read_file("CLAUDE.md")\n')
+            (root / "tests" / "test_unrelated.py").write_text('"CLAUDE.md"\n')
+            modules, unmapped = selector.map_files_to_tests(["CLAUDE.md"])
+            test_result(
+                "a root CLAUDE.md change selects the suite that reads it through a helper, and no other",
+                modules == ["test_reads_doc.py"] and unmapped == [],
+                f"modules={modules} unmapped={unmapped}",
+            )
+
+            (root / "tests" / "test_reads_doc.py").write_text('read("CLAUDE.md")\n')
+            modules, unmapped = selector.map_files_to_tests(["CLAUDE.md"])
+            test_result(
+                "the short read() helper form also selects the suite for a root CLAUDE.md change",
+                modules == ["test_reads_doc.py"] and unmapped == [],
+                f"modules={modules} unmapped={unmapped}",
+            )
+
+            (root / "tests" / "test_user.py").write_text('"scripts/gone.py"\n')
+            selector._existed_at_base = lambda path, base: path == "scripts/gone.py"
+            modules, unmapped = selector.map_files_to_tests(["scripts/gone.py"], check_base="abc1234")
+            test_result(
+                "a deleted module that a suite still references selects that suite",
+                modules == ["test_user.py"] and unmapped == [],
+                f"modules={modules} unmapped={unmapped}",
+            )
+
+            (root / "scripts" / "lonely.py").write_text("")
+            for count in (selector.REFERENCE_LIMIT, selector.REFERENCE_LIMIT + 1):
+                for i in range(count):
+                    (root / "tests" / f"test_ref{i}.py").write_text('"scripts/lonely.py"\n')
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    modules, _ = selector.map_files_to_tests(["scripts/lonely.py"])
+                over = count > selector.REFERENCE_LIMIT
+                test_result(
+                    f"{count} referencing suites select {selector.REFERENCE_LIMIT} and "
+                    f"{'report' if over else 'do not report'} the rest",
+                    len(modules) == selector.REFERENCE_LIMIT
+                    and ("left to the merge gate" in err.getvalue()) is over,
+                    f"modules={modules} err={err.getvalue()!r}",
+                )
+        finally:
+            selector.TESTS_DIR, selector.REPO_ROOT, selector._existed_at_base = saved
+
     print()
     h.summarize_and_exit()
 

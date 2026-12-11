@@ -11,7 +11,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -19,8 +18,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from _test_harness import Harness  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
-TMP = Path(tempfile.mkdtemp(prefix="check-queue-nearest-")).resolve()
+TMP = Path(temp_dir(prefix="check-queue-nearest-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "config")
 os.environ["CLAUDE_CHECK_QUEUE_DIR"] = str(TMP / "queue")
