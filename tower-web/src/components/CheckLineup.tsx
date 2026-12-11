@@ -428,6 +428,14 @@ export function CheckLineup({
                     </span>
                   </span>
                 )}
+                {t.lane === "short" ? (
+                  <span
+                    data-testid="lineup-short"
+                    className="rounded bg-slate-100 px-1 text-xs text-slate-700"
+                  >
+                    short
+                  </span>
+                ) : null}
                 {t.moved ? (
                   <span
                     data-testid="lineup-moved"
