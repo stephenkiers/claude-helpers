@@ -12,8 +12,10 @@ after that attempt's last unit (healed by the fixer rounds in work.check_fixer),
 the repo sets `check.per_unit`. The once-per-attempt check is followed by the flow's spec tests run alone
 (work.check_spec_tests), so `check.fast` may be a cheap lint and type check.
 
-A finding against one of the flow's own spec tests is fixed only when the human answered `fix` on the
-risk question review asks for it; that unit's fixer may then edit those test files, and no other.
+A finding that names some of the flow's own spec tests releases those files to its unit's fixer (#1067),
+whether or not it also names source files; a path the repo's flow.yaml protects is never released. Unless
+the human answered `fix` on it, the release is automatic: once the fixer is done, a released file whose edit
+would weaken the test (spec_weaken.weakened) is put back and the finding is left open with that reason.
 
 A fixer that reports it is blocked is not retried: its finding is left
 open for the merge gate with the fixer's own reason. Then ONE read-only `fix_verify` call rules on every
@@ -35,7 +37,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import gitops, heal, plan_interfaces, prompts, questions, record, schemas, voice
+from scripts.flow3 import gitops, heal, plan_interfaces, prompts, questions, record, schemas, spec_weaken, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
@@ -113,23 +115,17 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
             continue
         t = triage_items.get(fid, {})
         named = _clean_files(t.get("files")) or _clean_files([f.get("file")])
-        # A protected path (a spec test, a configured path) is never a fixer's to change. A finding
-        # that names only protected files is left open for the human instead of handing a fixer a
-        # unit that contradicts its own protected list.
+        # A protected path is never a fixer's to change, except this flow's own spec tests the finding names
+        # (spec_weaken.release_for): released for its unit only, automatically unless the human answered `fix`,
+        # and never a path the repo's flow.yaml protects. A finding left with no file to edit stays open.
         guarded = work.protected_paths(ctx)
-        files = [x for x in named if not gitops.match_protected(x, guarded)]
-        release: List[str] = []
+        spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
+        release, auto = spec_weaken.release_for(
+            named, spec, lambda x: gitops.match_protected(x, list(ctx.cfg.protected_paths)), fid in human_fix)
+        files = [x for x in named if x in release or not gitops.match_protected(x, guarded)]
         if named and not files:
-            # The one exception: the human answered `fix` on a finding against this flow's own spec
-            # tests (review asks that as a risk question). Those files are released for that unit only.
-            # A path the repo's flow.yaml protects is never released.
-            spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
-            if (fid in human_fix and all(x in spec for x in named)
-                    and not any(gitops.match_protected(x, list(ctx.cfg.protected_paths)) for x in named)):
-                files, release = list(named), list(named)
-            else:
-                blocked.append(fid)
-                continue
+            blocked.append(fid)
+            continue
         # A file the finding's own text names as part of the fix may be edited too (#767): a finding filed
         # against one file whose fix lies in another was otherwise blocked by the fixer's file list.
         fix_text = str(t.get("fix") or f.get("suggestion") or "")
@@ -139,7 +135,8 @@ def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
         items.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
                       "file": str(f.get("file") or ""), "line": f.get("line"),
                       "severity": str(f.get("severity") or ""),
-                      "fix": str(t.get("fix") or f.get("suggestion") or ""), "files": files, "release": release})
+                      "fix": str(t.get("fix") or f.get("suggestion") or ""), "files": files, "release": release,
+                      "auto_release": auto})
     return int(rnd.get("round", len(rounds) - 1)), items, blocked
 
 
@@ -166,7 +163,8 @@ def group_units(items: List[Doc], prefix: str) -> List[Doc]:
         first["files"].extend(f for f in files if f not in first["files"])
         first["items"].append(item)
     return [{"id": "%s-%d" % (prefix, n), "files": g["files"], "ids": [i["id"] for i in g["items"]],
-             "release": sorted({r for i in g["items"] for r in i.get("release") or []})}
+             "release": sorted({r for i in g["items"] for r in i.get("release") or []}),
+             "auto_release": sorted({r for i in g["items"] for r in i.get("auto_release") or []})}
             for n, g in enumerate(groups, 1)]
 
 
@@ -232,12 +230,14 @@ class _Stage:
     def run_unit(self, unit: Doc) -> bool:
         """Run one unit. True when the stage parked for the human."""
         uid = str(unit["id"])
-        # Spec test files the human released for this unit's findings stop being protected while the
+        # Spec test files released for this unit's findings (spec_weaken.release_for) stop being protected while the
         # unit's fixer runs (work.protected_paths reads this). The release ends when the unit ends, on every
         # exit except a park: the finally below clears it, so a stop or a crash cannot leave it set.
         released = list(unit.get("release") or [])
+        auto = list(unit.get("auto_release") or [])
         if released:
-            self.log("Fix %s may edit spec test file(s) the human released: %s." % (uid, ", ".join(released)))
+            self.log("Fix %s may edit spec test file(s) released %s: %s." % (
+                uid, "automatically" if auto else "by the human", ", ".join(released)))
         self._release(released)
         parked = False
         try:
@@ -278,6 +278,7 @@ class _Stage:
                 return True
             summary = str((result.output or {}).get("summary") or "")
         self._release([])
+        self.guard_spec(unit, u)
         head = gitops.head_sha(self.wt)
         u["done"] = True
         u["commit"] = head if head != u.get("base") else None
@@ -288,6 +289,33 @@ class _Stage:
             p["sendback_done"] = True
         self.save()
         return False
+
+    def guard_spec(self, unit: Doc, u: Doc) -> None:
+        """
+        Check each automatically released spec test file once the unit's fixer is done. An edit that would
+        weaken the test (spec_weaken.weakened) is put back to the file's content at the unit's start, keeping
+        the unit's other edits, and the unit's findings on that file are left open with the reason.
+        """
+        base, p = str(u.get("base") or ""), self.p
+        for path in unit.get("auto_release") or [] if base else []:
+            before = gitops.git(["show", "%s:%s" % (base, path)], self.wt, check=False)
+            f = Path(self.wt) / path
+            after = f.read_text(errors="replace") if f.is_file() else ""
+            if before.strip() == after.strip():
+                continue
+            reasons = spec_weaken.weakened(before, after, path)
+            if not reasons:
+                p.setdefault("auto_edited", []).append(path)
+                self.log("Fix %s edited spec test %s under an automatic release." % (unit["id"], path))
+                continue
+            gitops.git(["checkout", base, "--", path], self.wt)
+            gitops.commit_all(self.wt, "flow3 #%d fix %s: put back spec test %s" % (self.ctx.issue, unit["id"], path),
+                              paths=[path])
+            why = "spec test edit reverted: it would weaken the test (%s)" % "; ".join(reasons)
+            self.log("Fix %s: %s." % (unit["id"], why))
+            for i in unit["ids"]:
+                if path in p["items"][i].get("auto_release") or []:
+                    p.setdefault("reverted", {})[i] = why
 
     def _work_unit(self, unit: Doc, u: Doc) -> Optional[CallResult]:
         """The fixer call, its question rounds and the check. None when the stage parked for the human."""
@@ -389,6 +417,7 @@ class _Stage:
                     return StageResult("needs_human", {})
             self.check_attempt(units)
             attempt = str(p["attempt"])
+            p["todo"] = [i for i in p["todo"] if i not in (p.get("reverted") or {})]
             if p["todo"]:
                 if attempt not in p["verified"]:
                     p["verified"][attempt] = {i: list(v) for i, v in self.verify(list(p["todo"])).items()}
@@ -414,8 +443,10 @@ class _Stage:
 
     def finish(self) -> StageResult:
         ctx, p = self.ctx, self.p
-        entry = {"review_round": p["review_round"], "fixed": list(p["fixed"]), "open": list(p["todo"]) + list(p.get("blocked") or []),
-                 "head": gitops.head_sha(self.wt)}
+        reverted = dict(p.get("reverted") or {})
+        entry = {"review_round": p["review_round"], "fixed": list(p["fixed"]),
+                 "open": list(p["todo"]) + list(p.get("blocked") or []) + list(reverted),
+                 "head": gitops.head_sha(self.wt), "reasons": reverted, "spec_auto_edited": sorted(set(p.get("auto_edited") or []))}
         p["result"] = entry
         self.save()
         return publish(ctx, p)

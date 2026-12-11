@@ -605,9 +605,11 @@ Unaddressed findings get one more round, then are listed at the merge gate as op
 The fix stage also runs the flow's spec tests alone beside its fast check (`work.check_spec_tests`,
 section 7.4 step 1). A red spec test gets one fixer round, then a `check` stop (decision 53).
 
-A spec-test file may be edited by a fix unit only when the human released it: a finding against a spec
-test becomes a risk card ("fix" or "leave"), and "fix" releases that file for that one fix unit. A
-release never covers a path in `protected_paths`, which stays protected (decision 53).
+A spec-test file may be edited by a fix unit only when it is released to that unit: a finding that names
+a spec test releases that file for its one fix unit, with no card (#1067). Unless the human answered "fix", the
+release is automatic and an edit that would weaken the test (a test removed or renamed, fewer assertions, a new
+skip) is put back, leaving the finding open at the merge gate. A release never covers a path in
+`protected_paths`, which stays protected (decision 53).
 
 Then the review runs again on the fix diff only (sweep, promote, verify, triage; on a fix diff of 60
 changed lines or fewer there is no sweep, decision 53), because fixes introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at

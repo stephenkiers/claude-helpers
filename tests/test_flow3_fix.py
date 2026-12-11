@@ -25,7 +25,7 @@ os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, mergegate, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import fix, review, work  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
@@ -327,17 +327,42 @@ def allowed_of(prompt: str) -> str:
     return prompt.split("## Files you may change (and no others)")[1].split("## Protected paths")[0]
 
 
-b = Box("prot-only", [finding("r0-1", "tests/spec_test.py")])
-b.flow.set("protected", ["tests/spec_test.py"])
-b.script([])
+# #1067: a finding naming only a spec test releases it automatically; an edit that weakens it is put back.
+SPEC_PY = "def test_a():\n    assert f() == 1\n"
+
+
+def spec_box(name: str) -> Box:
+    box = Box(name, [finding("r0-1", "tests/spec_test.py"), finding("r0-2", "src/b.py")])
+    (box.clone / "tests").mkdir(exist_ok=True)
+    (box.clone / "tests" / "spec_test.py").write_text(SPEC_PY)
+    sh(["git", "add", "-A"], box.clone)
+    sh(["git", "commit", "-q", "-m", "spec"], box.clone)
+    box.flow.set("protected", ["tests/spec_test.py"])
+    return box
+
+
+b = spec_box("auto-tighten")
+b.script([w("unit-a1-1", "tests/spec_test.py", SPEC_PY + "    assert f() > 0\n"), w("unit-a1-2", "src/b.py"),
+          verdicts(("r0-1", True), ("r0-2", True))])
 res = fix.run(b.ctx)
-h.test_result("a finding only in a protected file gets no fixer call and is listed open",
-              res.kind == "done" and b.launches() == [] and b.rounds()[0]["fixed"] == []
-              and b.rounds()[0]["open"] == ["r0-1"], str(b.rounds()))
-h.test_result("review.open_findings still reports it", [f["id"] for f in review.open_findings(b.flow)] == ["r0-1"])
-h.test_result("the step record says it was left open because the file is protected",
-              any("protected" in x.read_text() for x in b.flow.path.rglob("*") if x.is_file() and "fix" in x.name),
-              str([x.name for x in b.flow.path.rglob("*")]))
+h.test_result("an automatic release: the fixer's edit adding an assertion is kept and the finding is fixed",
+              res.kind == "done" and b.rounds()[0]["fixed"] == ["r0-1", "r0-2"]
+              and "f() > 0" in (b.clone / "tests" / "spec_test.py").read_text()
+              and b.rounds()[0]["spec_auto_edited"] == ["tests/spec_test.py"], str(b.rounds()))
+
+b = spec_box("auto-weaken")
+b.script([w("unit-a1-1", "tests/spec_test.py", "def test_a():\n    f()\n"), w("unit-a1-2", "src/b.py"),
+          verdicts(("r0-2", True))])
+res = fix.run(b.ctx)
+rnd0 = b.rounds()[0]
+h.test_result("an automatic release: an edit deleting an assertion is put back and the finding is left open",
+              res.kind == "done" and (b.clone / "tests" / "spec_test.py").read_text() == SPEC_PY
+              and rnd0["fixed"] == ["r0-2"] and rnd0["open"] == ["r0-1"]
+              and "spec test edit reverted: it would weaken the test" in rnd0["reasons"].get("r0-1", "")
+              and "r0-1" not in [x for x in b.launches() if x["label"] == "fix-verify-1"][0]["prompt"], str(rnd0))
+h.test_result("the merge gate lists it open with the reverted reason",
+              [f["id"] for f in review.open_findings(b.flow)] == ["r0-1"]
+              and "spec test edit reverted" in mergegate.open_reason("r0-1", rnd0), str(rnd0))
 
 b = Box("prot-config", [finding("r0-1", "docs/spec.md")])
 b.script([])
@@ -345,8 +370,7 @@ fix.run(b.ctx)
 h.test_result("a path from protected_paths in flow.yaml blocks the same way",
               b.launches() == [] and b.rounds()[0]["open"] == ["r0-1"], str(b.rounds()))
 
-b = Box("prot-plus-normal", [finding("r0-1", "tests/spec_test.py"), finding("r0-2", "src/b.py")])
-b.flow.set("protected", ["tests/spec_test.py"])
+b = Box("prot-plus-normal", [finding("r0-1", "docs/spec.md"), finding("r0-2", "src/b.py")])
 b.script([w("unit-a1-1", "src/b.py"), verdicts(("r0-2", True))])
 res = fix.run(b.ctx)
 h.test_result("a protected-only finding beside a normal one: the normal one is fixed, the protected one is open",
@@ -388,15 +412,14 @@ b = Box("prot-mixed", [mixed])
 b.flow.set("protected", ["tests/spec_test.py"])
 rd = b.flow.data("review")
 rd["rounds"][0]["triage"]["doing_it"][0]["files"] = ["src/a.py", "tests/spec_test.py"]
+rd["rounds"][0]["answers"] = {"r0-1": {"option_id": "fix", "source": "human", "text": "Let a fixer edit the test"}}
 b.flow.set_data("review", rd)
 b.script([w("unit-a1-1", "src/a.py"), verdicts(("r0-1", True))])
 res = fix.run(b.ctx)
 al = allowed_of(b.launches()[0]["prompt"]) if b.launches() else ""
-h.test_result("a mixed finding keeps only its unprotected file in the fixer's allowed list",
-              res.kind == "done" and "src/a.py" in al and "tests/spec_test.py" not in al and b.rounds()[0]["open"] == [],
-              al)
-h.test_result("the protected file still appears under protected paths",
-              "tests/spec_test.py" in b.launches()[0]["prompt"].split("## Protected paths")[1])
+h.test_result("#1067: a human `fix` on a finding naming src.py and a spec test gives its unit both, the spec released",
+              res.kind == "done" and "src/a.py" in al and "tests/spec_test.py" in al and b.rounds()[0]["open"] == []
+              and "tests/spec_test.py" not in b.launches()[0]["prompt"].split("## Protected paths")[1], al)
 
 # -- one check per attempt, not one per fix unit (#571) ------------------------------------------
 b = Box("onecheck", [finding("r0-1", "src/a.py"), finding("r0-2", "src/b.py"), finding("r0-3", "src/c.py")])
@@ -515,10 +538,10 @@ h.test_result("a fix unit that stops leaves the release cleared: the spec test i
 b = Box("spec-not-human",[finding("r0-1", "tests/spec_test.py")])
 b.flow.set("protected", ["tests/spec_test.py"])
 human_fix(b, "r0-1", source="principle")
-b.script([])
-fix.run(b.ctx)
-h.test_result("an answer that is not the human's own releases nothing",
-              b.launches() == [] and b.rounds()[0]["open"] == ["r0-1"], str(b.rounds()))
+cand = fix.candidates(b.ctx)[1]
+h.test_result("an answer that is not the human's own gives an automatic release, which the weakening check guards",
+              [(i["release"], i["auto_release"]) for i in cand] == [(["tests/spec_test.py"], ["tests/spec_test.py"])],
+              str(cand))
 
 b = Box("config-never-released", [finding("r0-1", "docs/spec.md")])
 b.flow.set("protected", ["docs/spec.md"])
