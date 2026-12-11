@@ -277,6 +277,9 @@ export function CommitResume(props: {
   stage?: string | null;
   /** What is unfinished in the worktree (a merge, a conflict, a detached HEAD): Commit is not offered then. */
   gitInProgress?: string | null;
+  /** True when --commit is certain to be refused for the protected files (a dead driver's edits): no commit action
+   *  is offered; the protected files are committed or reverted by hand. */
+  commitRefused?: boolean | null;
   disabled?: boolean;
 }) {
   const {
@@ -287,6 +290,7 @@ export function CommitResume(props: {
     releaseFiles,
     stage,
     gitInProgress,
+    commitRefused,
     disabled,
   } = props;
   const refresh = useRefreshAfter(repo);
@@ -294,6 +298,22 @@ export function CommitResume(props: {
   const protectedSet = new Set(protectedFiles ?? []);
   const mergeStage = stage === "merge" || stage === "merge_gate";
   if (gitInProgress) return <GitInProgressNote what={gitInProgress} />;
+  if (commitRefused)
+    return (
+      <div className="space-y-1">
+        <p className="text-sm text-amber-800" data-testid="stop-commit-refused">
+          The worktree has uncommitted changes, including protected files that a dead driver&apos;s agent may have
+          written. Commit or revert the protected files by hand in the worktree, then resume.
+        </p>
+        <ul className="list-disc pl-5 text-xs" data-testid="stop-dirty-files">
+          {files.map((f) => (
+            <li key={f}>
+              <code>{protectedSet.has(f) ? `${f} (protected)` : f}</code>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
   return (
     <div className="space-y-1">
       <p className="text-sm text-amber-800">
@@ -354,6 +374,8 @@ export function StopActions(props: {
   dirtyProtected?: string[] | null;
   /** What is unfinished in the worktree, when anything is (see CommitResume). */
   gitInProgress?: string | null;
+  /** True when --commit is certain to be refused for the protected dirty files (see CommitResume). */
+  commitRefused?: boolean | null;
   /** Stop class (e.g. "answered", "check", "limit"). */
   cls?: string | null;
   /** The flow's branch name, for git advice. */
@@ -368,6 +390,7 @@ export function StopActions(props: {
     dirty,
     dirtyProtected,
     gitInProgress,
+    commitRefused,
     cls,
     branch,
     disabled,
@@ -390,6 +413,7 @@ export function StopActions(props: {
         releaseFiles={offerRelease && blocked ? blocked.files : null}
         stage={stage}
         gitInProgress={gitInProgress}
+        commitRefused={commitRefused}
         disabled={disabled}
       />
     );

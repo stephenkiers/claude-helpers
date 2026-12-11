@@ -293,6 +293,13 @@ def merge_reference(flow: FlowDir) -> str:
     return recorded if recorded and str(merge.get("ship_head") or "") == shipped else shipped
 
 
+def commit_refused_protected(flow: FlowDir, files: Sequence[str]) -> bool:
+    """True when a --commit of `files` is certain to be refused for protected files: the dead_driver_edits marker is
+    set and some of `files` is protected (engine.protected_commit_refusal). Then no Commit action is offered, and the
+    protected files are to be committed or reverted by hand."""
+    return bool(protected_dirty(flow, files)) and bool(flow.data("dead_driver_edits"))
+
+
 def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
     """The subset of `files` that is protected: the flow's spec tests, the repo's flow.yaml `protected_paths`,
     and the always-protected paths an agent may never edit (the driver's flow.yaml and the principles file,
@@ -364,7 +371,7 @@ def stop_screen(flow: FlowDir) -> str:
     refused_protected = False
     if dirty:
         protected = set(protected_dirty(flow, dirty))
-        refused_protected = bool(protected) and bool(flow.data("dead_driver_edits"))
+        refused_protected = commit_refused_protected(flow, dirty)
         # The Commit line is left out under an unfinished git operation, so the header says only that the files are
         # uncommitted; "commit these?" is asked only when a Commit line follows.
         header = "Uncommitted:" if busy else "Uncommitted (commit these?):"
