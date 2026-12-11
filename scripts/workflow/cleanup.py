@@ -519,7 +519,7 @@ def apply_cleanup(
                 tip = git.get_head_sha(cwd=target_worktree)
                 merged_head_oid = None
                 try:
-                    pr_data = git.pr_view_json(git.get_current_branch(cwd=target_worktree), ["headRefOid"], cwd=target_worktree)
+                    pr_data = git.pr_view_json(git.get_current_branch(cwd=target_worktree), ["state", "headRefOid"], cwd=target_worktree)
                     if pr_data and pr_data.get("state") == "MERGED":
                         merged_head_oid = pr_data.get("headRefOid")
                 except Exception:
@@ -841,7 +841,7 @@ def remove_worktree(
         merged_head_oid = None
         # Try to get merged PR's headRefOid if available
         try:
-            pr_data = git.pr_view_json(git.get_current_branch(cwd=path_obj), ["headRefOid"], cwd=path_obj)
+            pr_data = git.pr_view_json(git.get_current_branch(cwd=path_obj), ["state", "headRefOid"], cwd=path_obj)
             if pr_data and pr_data.get("state") == "MERGED":
                 merged_head_oid = pr_data.get("headRefOid")
         except Exception:
