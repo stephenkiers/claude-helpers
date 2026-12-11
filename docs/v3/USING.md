@@ -168,6 +168,7 @@ or red, is reused, and the journal says
 which tree it was keyed on. The one exception is a fresh red, which is run once more before a fixer is paid
 for, to catch a flaky test; `check.confirm_red: false` turns that off. Resuming a stopped flow forgets its red
 results, so whatever you changed by hand is measured again.
+`check.confirm_red` defaults to `auto`: that re-run happens only when the red output names no failed test, lint finding or type error (a crash, an unexplained exit, a timeout); `true` always re-runs, `false` never does.
 
 **Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
 sizes both to the change:
