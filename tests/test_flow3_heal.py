@@ -52,6 +52,7 @@ os.environ["FLOW3_CLAUDE_BIN"] = str(FAKE)
 os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import fresh_repo  # noqa: E402
 
 from scripts.flow3 import checks, context, gitops, heal, runner, schemas  # noqa: E402
 from scripts.flow3.steps import work  # noqa: E402
@@ -133,18 +134,7 @@ class Box:
         base.update(files or {})
         self.origin = TMP / (name + "-origin.git")
         self.clone = TMP / name
-        sh(["git", "init", "--bare", "-q", "-b", "main", str(self.origin)], TMP)
-        sh(["git", "clone", "-q", str(self.origin), str(self.clone)], TMP)
-        sh(["git", "config", "user.name", "t"], self.clone)
-        sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
-        for rel, text in base.items():
-            p = self.clone / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text)
-        sh(["git", "add", "-A"], self.clone)
-        sh(["git", "commit", "-q", "-m", "init"], self.clone)
-        sh(["git", "push", "-q", "origin", "main"], self.clone)
-        sh(["git", "remote", "set-head", "origin", "main"], self.clone)
+        fresh_repo(TMP, self.origin, self.clone, base, set_head=True)  # flow.yaml embeds this case's ctl path
         self.flow = FlowDir.create(name, 1, "Heal " + name, self.clone)
         self.flow.set("worktree", str(self.clone))
         self.flow.set("base", "main")

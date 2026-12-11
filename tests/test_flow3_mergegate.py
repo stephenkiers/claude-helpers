@@ -21,6 +21,7 @@ TMP = Path(temp_dir(prefix="flow3-mgtest-")).resolve()
 os.environ["FLOW3_HOME"] = str(TMP / "home")
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import fresh_repo  # noqa: E402
 
 from scripts.flow3 import config, context, gitops, heal, mergegate, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
@@ -63,17 +64,8 @@ class Box:
             yml += ["merge:"] + ["  " + ln for ln in merge_yaml]
         self.origin = TMP / (name + "-origin.git")
         self.clone = TMP / name
-        sh(["git", "init", "--bare", "-q", "-b", "main", str(self.origin)], TMP)
-        sh(["git", "clone", "-q", str(self.origin), str(self.clone)], TMP)
-        for k, v in (("user.name", "t"), ("user.email", "t@example.invalid")):
-            sh(["git", "config", k, v], self.clone)
-        (self.clone / ".claude").mkdir()
-        (self.clone / ".claude" / "flow.yaml").write_text("\n".join(yml) + "\n")
-        (self.clone / "README.md").write_text("hi\n")
-        sh(["git", "add", "-A"], self.clone)
-        sh(["git", "commit", "-q", "-m", "init"], self.clone)
-        sh(["git", "push", "-q", "origin", "main"], self.clone)
-        sh(["git", "remote", "set-head", "origin", "main"], self.clone)
+        fresh_repo(TMP, self.origin, self.clone, {".claude/flow.yaml": "\n".join(yml) + "\n", "README.md": "hi\n"},
+                   set_head=True)  # flow.yaml embeds this case's ctl path
         self.flow = FlowDir.create(name, 1, "Add feature X", self.clone)
         self.branch = "flow3/1-add-feature-x"
         self.wt = TMP / (name + "-wt")
