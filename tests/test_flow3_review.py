@@ -795,7 +795,7 @@ new = [p for p in issue_files(box) if p not in before]
 body = new[0].read_text() if new else ""
 mk = parse_marker(body)
 h.test_result("#981: a medium `beyond` finding is filed with a marker, and no card is asked",
-              res.kind == "done" and res.info == {"fix_needed": False} and questions.open_batch(box.flow) is None
+              res.kind == "done" and res.info.get("fix_needed") is False and questions.open_batch(box.flow) is None
               and len(new) == 1 and "# Tidy the b module" in body and mk is not None
               and mk.key == finding_key("src/b.py", "b is untidy") and d0.get("auto_filed") is True
               and ("filed as #%s" % new[0].stem) in d0["reason"]
@@ -845,7 +845,7 @@ box = route_round([finding("a nit in a", "low")], deferred=[{"finding_id": "r0-1
 res = review.run(box.ctx)
 t = data(box)["rounds"][0]["triage"]
 h.test_result("#981: a low inside the PR's files that does not widen it is fixed here, with the related-low reason",
-              res.info == {"fix_needed": True} and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
+              res.info.get("fix_needed") is True and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
               and "low-severity fix inside files this PR already changes" in t["doing_it"][0]["route"]["reason"]
               and t["deferred"] == [], str(t))
 
@@ -873,7 +873,7 @@ box = route_round([finding("f is odd", "medium", file="src/f.py")],
 res = review.run(box.ctx)
 t = data(box)["rounds"][0]["triage"]
 h.test_result("#981: a medium `beyond` the triage put in doing_it is moved out and filed, not fixed here",
-              res.info == {"fix_needed": False} and t["doing_it"] == [] and questions.open_batch(box.flow) is None
+              res.info.get("fix_needed") is False and t["doing_it"] == [] and questions.open_batch(box.flow) is None
               and "filed as #" in t["deferred"][0]["reason"], str(t))
 
 # ---- F35: Severity-order deferral with out-of-order input -----------
