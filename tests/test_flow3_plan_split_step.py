@@ -108,7 +108,7 @@ def big_plan(n=6):
             u["after"] = ["u%d" % (i - 1)]
         units.append(u)
     return {"goal": "Add many things", "non_goals": [], "acceptance_criteria": [{"id": "c1", "text": "It works"}],
-            "units": units, "interfaces": [], "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_m1.py"}]}
+            "units": units, "interfaces": [], "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_m1.py", "home": "tests/test_m1.py"}]}
 
 
 GOOD_SPLIT = {"tickets": [

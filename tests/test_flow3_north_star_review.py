@@ -186,7 +186,7 @@ def a_plan():
         "units": [{"id": "u1", "title": "Core", "files": ["src/mod.py"], "steps": ["write it"],
                    "acceptance": ["c1"]}],
         "interfaces": [],
-        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py"}],
+        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py", "home": "tests/test_mod.py"}],
     }
 
 
