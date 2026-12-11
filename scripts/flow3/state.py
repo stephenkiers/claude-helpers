@@ -128,6 +128,32 @@ def _stop_from_dict(raw: Dict[str, Any]) -> StopInfo:
     )
 
 
+def cost_of(events: List[Dict[str, Any]]) -> float:
+    """Sum of cost_usd over "call" events in an already-read events list; unrounded.
+
+    Values that cannot be read as a float are skipped. Does not touch the disk.
+    """
+    total = 0.0
+    for row in events:
+        if row.get("kind") == "call":
+            try:
+                total += float(row.get("cost_usd") or 0.0)
+            except (TypeError, ValueError):
+                continue
+    return total
+
+
+def flow_state_of(doc: Dict[str, Any]) -> FlowState:
+    """The FlowState held in a state.json document that is already loaded (its "flow" block)."""
+    raw = doc["flow"]
+    stop = raw.get("stop")
+    return FlowState(
+        stage=str(raw["stage"]), status=str(raw["status"]),
+        review_round=int(raw.get("review_round", 0)), sendbacks=int(raw.get("sendbacks", 0)),
+        stop=_stop_from_dict(stop) if isinstance(stop, dict) else None,
+    )
+
+
 class FlowDir:
     """One flow's directory and everything stored in it."""
 
@@ -276,13 +302,8 @@ class FlowDir:
         self.update(apply)
 
     def flow_state(self) -> FlowState:
-        raw = self._read()["flow"]
-        stop = raw.get("stop")
-        return FlowState(
-            stage=str(raw["stage"]), status=str(raw["status"]),
-            review_round=int(raw.get("review_round", 0)), sendbacks=int(raw.get("sendbacks", 0)),
-            stop=_stop_from_dict(stop) if isinstance(stop, dict) else None,
-        )
+        """The flow's current FlowState, read from state.json."""
+        return flow_state_of(self._read())
 
     def set_flow_state(self, st: FlowState) -> None:
         self.set("flow", dataclasses.asdict(st))
@@ -321,6 +342,12 @@ class FlowDir:
             pass
 
     def events(self) -> List[Dict[str, Any]]:
+        """Every event row in events.jsonl, oldest first; [] when the file does not exist.
+
+        Raises json.JSONDecodeError (a ValueError) on any malformed line, such as a half-written last
+        line after a crash, and UnicodeDecodeError on bytes that are not UTF-8. It does not skip bad
+        lines; callers that must survive a torn file (the inbox, `status`) catch it per flow.
+        """
         path = self.path / "events.jsonl"
         if not path.exists():
             return []
@@ -334,14 +361,7 @@ class FlowDir:
 
     def total_cost(self) -> float:
         """Sum of cost_usd over "call" events."""
-        total = 0.0
-        for row in self.events():
-            if row.get("kind") == "call":
-                try:
-                    total += float(row.get("cost_usd") or 0.0)
-                except (TypeError, ValueError):
-                    continue
-        return total
+        return cost_of(self.events())
 
     # -- calls --------------------------------------------------------------------------------
 

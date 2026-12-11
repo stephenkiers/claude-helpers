@@ -137,11 +137,11 @@ Every failure is classified by `heal.py` before anything else happens:
 | `schema` | output did not match the schema | resume the same session once with the validation error | stop `runner` |
 | `environment` | missing dependency, stale install, missing tool | the repo's install command once, re-run; its tracked, non-protected changes (for example a rewritten lockfile) are committed by the driver and recorded | stop `environment` |
 | `base-stale` | branch behind base, conflicts | merge base into branch; on conflict one resolver call, then check | stop `conflict` |
-| `check-flaky` | a test fails then passes on immediate re-run | re-run once (skipped when `check.confirm_red: false`); record the flaky test name | continue |
+| `check-flaky` | a test fails then passes on immediate re-run | re-run once (with the default `check.confirm_red: auto`, only when the output names no failed test, lint or type error; never when `false`); record the flaky test name | continue |
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
 | `unit-shortfall` | an implementer or fixer ran out of turns before finishing its unit | a turn-cap stop that committed new in-bounds work continues on the same model, up to `SHORTFALL_CONTINUATIONS` (3), within `hard_usd`. Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on that model. If the continuations run out while each attempt is still making progress, the stage stops with `unit-shortfall` and does not escalate. When every file in the unit is present, the stage verifies (check, or the spec_tests confirm call) instead of continuing. That check is consulted only after a turn-cap stop and after the partial work is committed, and it must not raise. A directory or glob unit never satisfies it, so it always uses its continuations or the escalation. `blocked` is never retried | stop `implement` once the continuations and the escalation are spent, or once the continuations run out with progress (a fixer's unit instead leaves its findings open, decision 29) |
-| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it. An environment change: the install once. A shell command: no heal, the plan or task is at fault (stop `implement`; `flow3 say` to drop or move the run step, then resume, or abandon and re-plan). A human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
+| `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it; an existing source file no unit owns is added for one attempt and listed at the merge gate (#923). An environment change: the install once. A shell command: no heal, the plan or task is at fault (stop `implement`; `flow3 say` to drop or move the run step, then resume, or abandon and re-plan). A human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
 | `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
@@ -340,6 +340,9 @@ Two files, both plain markdown, read whole by the models that need them:
   none, `~/.claude/claude-helpers/<owner>.<name>.principles.md`.
 - Personal: `~/.claude/principles.md`.
 
+Either file can be a link into a private profile repo, which holds the personal principles, the
+project principles and the per-source modes. The link layout and the profile commands are in ADR-0028.
+
 Project wins on conflict. Format:
 
 ```markdown
@@ -354,7 +357,7 @@ Revisit if: The type would cost more ceremony than the mistake it prevents.
 
 Principles are a lens the work is done through, not law: every use is cited, listed at the merge
 gate, and can be overruled there. `Revisit if` says when a principle should be reconsidered; it never
-switches the principle off by itself, and only the human edits the file. `flow3 principles init` writes a starter file from a short
+switches the principle off by itself. Only the human edits the file, and nothing is written to it unless the human has approved that principle. An agent that notices a possible principle raises it with the human; `flow3 profile add` (ADR-0028) runs only for a principle the human has accepted, and it writes that one principle to the personal or project file and commits it. `flow3 principles init` writes a starter file from a short
 interview (goal first), seeded with the themes in section 12.
 
 ### Learning
@@ -632,7 +635,9 @@ After approval, `mergegate.py`:
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
    repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most
    three times, then stop `merge-contended`.
-5. Confirms the provider reports the PR merged, removes the worktree, releases the line.
+5. Confirms the provider reports the PR merged, removes the worktree, releases the line. The worktree and
+   branch are kept, with a warning naming the commits, when they hold a commit the gate did not judge. Hand
+   commits found on a resume are shipped back to the gate; on an already-merged PR they refuse the resume.
 
 Because base is merged in rather than rebased, v3 never rewrites pushed history and needs no
 force-push. The shared helper reaps a dead holder's ticket. After a merge this stage performed (not a resumed, already-merged PR), flow3 records the new main sha as base-verified, best effort: a failed write is journaled, not fatal.
@@ -661,7 +666,7 @@ with step, role, and model. `flow3 status` and the inbox show cost and elapsed t
 step, and a running total for the day. A repo sets a soft budget per ticket (default 15 USD): crossing
 it adds a line to the inbox and does not stop the flow. A hard ceiling (default 40 USD) is a stop
 (`budget`) between stages: a stage that started under the ceiling runs to its end, including after a
-park or a resume, and may go over it; the next stage that needs a model call stops. On a subscription these are notional figures; they are still the honest measure of which
+park or a resume, and may go over it by up to 25%; past the ceiling plus 25% it stops before its next call. The next stage that needs a model call stops. On a subscription these are notional figures; they are still the honest measure of which
 steps are expensive. Per-call limits (turns, wall clock) are in the config table.
 
 **Speed.** Experts run in parallel, reviewers run in parallel, tickets run in parallel. Mid-flow

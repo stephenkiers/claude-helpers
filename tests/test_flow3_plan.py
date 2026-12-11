@@ -757,6 +757,27 @@ h.test_result("the re-listed finding keeps its recorded answer and its original 
               data["beyond_out"]["b1"]["choice"] == "leave" and "reworded" not in data["beyond"]["b1"]["finding"],
               repr(data.get("beyond_out")))
 
+# #848: the re-list hands back the card id, once or twice wrapped in "beyond-"; it is the same finding.
+def synth_relist_card_id(prefix: str):
+    out = synth_beyond()
+    lst = out["output"]["beyond_ticket"]
+    lst[0] = dict(lst[0], id=prefix + "b1", finding="WIDER-FINDING reworded under the card id")
+    return out
+
+for prefix in ("beyond-", "beyond-beyond-"):
+    ctx = make_ctx()
+    script([router()] + experts() + [synth_beyond()])
+    plan.run(ctx)
+    questions.apply_reply(ctx, "beyond-b1: leave")
+    script([synth_relist_card_id(prefix), AUDIT_PASS])
+    res = plan.run(ctx)
+    data = ctx.flow.data("plan")
+    cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+    h.test_result("#848: an answered finding re-listed as %r is not asked again" % (prefix + "b1"),
+                  res.kind == "done" and not [c for c in cards if "b1" in str(c.get("id"))]
+                  and sorted(data["beyond"]) == ["b1", "s1"] and data["beyond_out"]["b1"]["choice"] == "leave",
+                  repr((res, [c.get("id") for c in cards], sorted(data.get("beyond") or {})))[:600])
+
 ctx = make_ctx(trust="normal")
 script([router()] + experts() + [synth_asks_with_draft(q("d1", "detail", must_ask=True)), AUDIT_PASS])
 res = plan.run(ctx)

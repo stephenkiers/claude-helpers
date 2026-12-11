@@ -16,6 +16,11 @@ class GitError(Exception):
     """A git command failed. The message carries the command and its stderr."""
 
 
+# Paths in git's output come back as they are on disk, not C-quoted, so a non-ASCII name read from `diff
+# --name-only` or `ls-files` matches the same name read with `-z` (`changed_files`) or written in a plan (#915).
+_UNQUOTED = ["-c", "core.quotePath=false"]
+
+
 def git(args: List[str], cwd: Path, check: bool = True) -> str:
     """
     Run `git <args>` in cwd and return stripped stdout.
@@ -24,7 +29,7 @@ def git(args: List[str], cwd: Path, check: bool = True) -> str:
     stdout is returned whatever the exit code.
     """
     try:
-        proc = subprocess.run(["git"] + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
+        proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               universal_newlines=True)
     except OSError as exc:
@@ -40,7 +45,7 @@ def _git_rc(args: List[str], cwd: Path) -> Tuple[int, str, str]:
     comes back as exit code 127 with the error as stderr, never as an exception. 127 is not 1, so a caller
     that reads exit code 1 as a real git answer (symbolic-ref: detached HEAD) is not misled."""
     try:
-        proc = subprocess.run(["git"] + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
+        proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     except OSError as exc:
         return 127, "", str(exc)
@@ -283,6 +288,48 @@ def diff_names(cwd: Path, base_ref: str, head: str = "HEAD") -> List[str]:
     return [line for line in out.splitlines() if line]
 
 
+def _diff_between(cwd: Path, frm: str, to: str, paths: Optional[List[str]] = None) -> Tuple[str, List[str]]:
+    """The two-dot diff from the tree or commit `frm` to `to`, and the files it names."""
+    tail = (["--"] + list(paths)) if paths else []
+    proc = subprocess.run(["git", "diff", frm, to] + tail, cwd=str(cwd),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        raise GitError("git diff failed: %s" % proc.stderr.decode("utf-8", "replace").strip())
+    names = git(["diff", "--name-only", frm, to] + tail, cwd)
+    return proc.stdout.decode("utf-8", "replace"), [line for line in names.splitlines() if line]
+
+
+def own_change(cwd: Path, base_ref: str, since: Optional[str] = None,
+               head: str = "HEAD") -> Tuple[str, List[str]]:
+    """
+    The branch's own change up to `head`, as (diff, files): what the branch did, never what a merge
+    from `base_ref` brought in.
+
+    With no `since`, that is everything since the merge base with `base_ref`. With `since` (a commit
+    already looked at, such as the last reviewed head), it is only what the branch did after it:
+      - no base merge since then: the plain diff since..head;
+      - the base was merged in since then: `since` is first merged with the new merge base in memory
+        (git merge-tree, nothing is checked out), and head is diffed against that tree, so the base's
+        own changes cancel out;
+      - that in-memory merge conflicts: the diff since..head, limited to the files the branch itself
+        changed against the merge base. The base's edits to those same files show, its other files do not.
+    Raises GitError when `base_ref` and `head` share no history.
+    """
+    mb = git(["merge-base", base_ref, head], cwd)
+    if not since:
+        return _diff_between(cwd, mb, head)
+    if _git_rc(["merge-base", "--is-ancestor", mb, since], cwd)[0] == 0:
+        return _diff_between(cwd, since, head)
+    rc, out, _ = _git_rc(["merge-tree", "--write-tree", since, mb], cwd)
+    tree = out.splitlines()[0].strip() if out.strip() else ""
+    if rc == 0 and tree:
+        return _diff_between(cwd, tree, head)
+    own_files = _diff_between(cwd, mb, head)[1]
+    if not own_files:
+        return "", []
+    return _diff_between(cwd, since, head, own_files)
+
+
 def fetch(cwd: Path) -> None:
     git(["fetch", "--quiet", "origin"], cwd)
 
@@ -297,6 +344,8 @@ def merge_in(cwd: Path, base_ref: str) -> Tuple[bool, List[str]]:
     Merge base_ref into HEAD. Returns (True, []) when clean (including already up to date). On
     conflict returns (False, conflicted files) and leaves the merge in progress for the caller to
     resolve or abort_merge. Raises GitError for any failure that is not a conflict.
+    A conflict that git settled itself from a remembered resolution (rerere with autoupdate) is
+    clean: the merge is committed here, as git stops short of that (#984).
     """
     rc, _out, err = _git_rc(_identity_args(cwd) + ["merge", "--no-edit", base_ref], cwd)
     if rc == 0:
@@ -305,7 +354,24 @@ def merge_in(cwd: Path, base_ref: str) -> Tuple[bool, List[str]]:
                                        check=False).splitlines() if line]
     if conflicted:
         return False, conflicted
+    if _replayed_resolution(cwd):
+        git(_identity_args(cwd) + ["commit", "--no-edit"], cwd)
+        return True, []
     raise GitError("git merge %s failed: %s" % (base_ref, err.strip()))
+
+
+def _replayed_resolution(cwd: Path) -> bool:
+    """
+    True when a merge is in progress with every path staged and no conflict marker left in what is
+    staged. Precondition: the caller found no unmerged path. git prints its marker finding in
+    English only under the C locale, which `--check` is run with here.
+    """
+    if _git_rc(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd)[0] != 0:
+        return False
+    done = subprocess.run(["git", "diff", "--cached", "--check", "HEAD"], cwd=str(cwd),
+                          env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, universal_newlines=True)
+    return "leftover conflict marker" not in done.stdout
 
 
 def abort_merge(cwd: Path) -> None:

@@ -268,4 +268,86 @@ except (ProcessLookupError, ValueError):
 h.test_result("when the wait raises, the running group is killed", not still)
 h.test_result("when the wait raises, the record is removed", list(agents_b.glob("*.json")) == [])
 
+# missing_dependency: a tool's own "cannot find it" line counts; the same words in a test title do not (#625)
+MISSING_DEP_CASES = [
+    ("python traceback", "ModuleNotFoundError: No module named 'yaml'", True),
+    ("pytest detail line", "E   ModuleNotFoundError: No module named 'yaml'", True),
+    ("python -m", "/usr/bin/python3: No module named mypy", True),
+    ("old ImportError", "ImportError: No module named requests", True),
+    ("bash", "bash: line 1: ruff: command not found", True),
+    ("sh", "sh: shellcheck: command not found", True),
+    ("zsh", "zsh: command not found: just", True),
+    ("node require", "Error: Cannot find module 'left-pad'", True),
+    ("node import", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vite' imported from /x/y.js", True),
+    ("node_modules gone", "error: node_modules/.bin/tsc: No such file or directory", True),
+    ("coloured line", "\x1b[31mbash: ruff: command not found\x1b[0m", True),
+    ("passing test title, command", "✓ infra marker alone (command not found): class is 'infra'", False),
+    ("passing test title, module", "✓ a log with ModuleNotFoundError: No module named 'x' is INCONCLUSIVE", False),
+    ("PASS line", "PASS reports bash: foo: command not found", False),
+    ("heading, command", "[Section 9] the words command not found alone give INCONCLUSIVE", False),
+    ("heading, module", "[Section 14] 'Cannot find module' pattern gives INCONCLUSIVE", False),
+    ("heading, node_modules", "[Section 8] node_modules error pattern gives INCONCLUSIVE", False),
+    ("prose", "No module named in the plan is on disk", False),
+    ("plain failure", "FAILED tests/x.py::t1 - assert 1 == 2", False),
+    ("empty", "", False),
+]
+bad = [name for name, line, want in MISSING_DEP_CASES
+       if checks.missing_dependency("start\n%s\nend\n" % line) is not want]
+h.test_result("missing_dependency: tool errors count, test titles and prose do not", not bad, str(bad))
+h.test_result("missing_dependency: one real line among passing-test lines still counts",
+              checks.missing_dependency("✓ handles command not found\nsh: just: command not found\n"))
+
+
+# names_its_failures: a red that names a failed test, lint finding or type error skips the confirm re-run (#983)
+NAMED_CASES = [
+    ("pytest FAILED", "FAILED tests/test_x.py::test_one - assert 1 == 2", True),
+    ("repo runner cross mark", "  \u2717 test_flow3_heal.py", True),
+    ("harness failed test", "\u2717 check-work: fixer round 1 fixes", True),
+    ("unittest", "test_a (tests.T.test_a) ... FAILED", True),
+    ("ruff concise", "scripts/x.py:3:8: F401 [*] `os` imported but unused", True),
+    ("ruff full location", " --> scripts/x.py:1:8", True),
+    ("eslint unix", "/src/a.js:1:10: 'x' is defined but never used. [Error/no-unused-vars]", True),
+    ("mypy", "scripts/flow3/x.py:12: error: Incompatible types in assignment", True),
+    ("mypy with column", "scripts/flow3/x.py:12:5: error: Name \"y\" is not defined  [name-defined]", True),
+    ("tsc", "src/a.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.", True),
+    ("shellcheck", "     ^-- SC2086 (info): Double quote to prevent globbing and word splitting.", True),
+    ("shellcheck gcc", "b.sh:2:6: note: Double quote to prevent globbing. [SC2086]", True),
+    ("coloured FAILED", "\x1b[31mFAILED tests/test_x.py::t\x1b[0m", True),
+    ("passing test quoting an error", "\u2713 reports error TS2322 and FAILED lines verbatim", False),
+    ("PASS line quoting mypy", "PASS a.py:1: error: shown in the fixture", False),
+    ("bare traceback", "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n"
+                       "ValueError: boom", False),
+    ("exit with prose", "make: *** [check] Error 2", False),
+    ("timestamped log line", "2026-12-10:12:30: started [ok]", False),
+    ("empty", "", False),
+]
+bad = [name for name, text, want in NAMED_CASES if checks.names_its_failures("start\n%s\nend\n" % text) is not want]
+h.test_result("names_its_failures: failed tests, lint and type errors count; passes, crashes and prose do not",
+              not bad, str(bad))
+
+# should_confirm_red: every setting against a named red, an unnamed red and a timed-out run
+NAMED, UNNAMED = "FAILED tests/test_x.py::t\n", "Traceback (most recent call last):\nValueError\n"
+CONFIRM_CASES = [
+    (True, NAMED, False, True), (True, UNNAMED, False, True), (True, NAMED, True, True),
+    (False, NAMED, False, False), (False, UNNAMED, False, False), (False, NAMED, True, False),
+    ("auto", NAMED, False, False), ("auto", UNNAMED, False, True), ("auto", NAMED, True, True),
+]
+bad = [c for c in CONFIRM_CASES if checks.should_confirm_red(c[0], c[1], c[2]) is not c[3]]
+h.test_result("should_confirm_red: true always, false never, auto only for an unnamed or timed-out red",
+              not bad, str(bad))
+
+# rerun_after_idle_fixer: a fresh run only for a clean, unchanged, known tree, once per check call
+T1, T2 = "a" * 40, "b" * 40
+IDLE_CASES = [
+    ("unchanged, clean, first time", T1, T1, True, False, True),
+    ("unchanged, clean, already re-run", T1, T1, True, True, False),
+    ("unchanged, dirty worktree", T1, T1, False, False, False),
+    ("fixer moved the tree", T1, T2, True, False, False),
+    ("tree now unknown", T1, "", True, False, False),
+    ("both trees empty", "", "", True, False, False),
+    ("red tree unknown", "", T1, True, False, False),
+]
+bad = [c[0] for c in IDLE_CASES if checks.rerun_after_idle_fixer(c[1], c[2], c[3], c[4]) is not c[5]]
+h.test_result("rerun_after_idle_fixer: true only for a clean, known, unchanged tree not yet re-run", not bad, str(bad))
+
 h.summarize_and_exit()

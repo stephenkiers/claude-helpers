@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import logging
 import re
 import threading
 import time
@@ -21,7 +22,9 @@ from .paths import repo_dir, tower_home
 from .supervisor import Supervisor
 from .server import ensure_token, make_server as _default_make_server
 from .store import LockBusy, read_json
-from .util import one_line
+from .util import exc_line, one_line
+
+log = logging.getLogger("tower")
 
 DEFAULT_PORT = 8787
 
@@ -178,15 +181,36 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
             server.server_close()
 
 
+_ALERT_SUSTAINED_FAILURES = 3
+
+
 def _alert_loop(app: Any, poll_secs: float) -> None:
-    """Announce each new stop through a macOS notification; never raises."""
+    """Announce each new stop through a macOS notification; never raises.
+
+    A failing pass is logged once per distinct message (so a repeating failure does not spam the log),
+    and once more when it has failed several passes in a row, so a dead alerter is visible.
+    """
     from .stop_alert import StopAlerter
     alerter = StopAlerter()
+    seen: set[str] = set()
+    failures = 0
     while True:
         try:
-            alerter.poll((app.snapshot().get("needs") or {}).get("entries") or [])
-        except Exception:  # noqa: BLE001 - the alert loop must outlive any one bad snapshot
-            pass
+            snap = app.snapshot()
+            unreadable = [(repo, row.get("name")) for repo, rows in (snap.get("flows") or {}).items()
+                          for row in rows if row.get("status") == "unreadable"]
+            alerter.poll((snap.get("needs") or {}).get("entries") or [],
+                         snap.get("repo_errors") or (), unreadable)
+            failures = 0
+        except Exception as exc:  # noqa: BLE001 - the alert loop must outlive any one bad snapshot
+            failures += 1
+            message = exc_line(exc)
+            if message not in seen:
+                seen.add(message)
+                log.warning("tower: stop alert poll failed: %s", message)
+            if failures == _ALERT_SUSTAINED_FAILURES:
+                log.warning("tower: stop alert poll has failed %d passes in a row; stop alerts may be off",
+                            failures)
         time.sleep(max(5.0, float(poll_secs)))
 
 
