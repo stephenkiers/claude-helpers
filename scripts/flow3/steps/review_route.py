@@ -8,7 +8,10 @@ finding's severity and the files this PR changes, `finding_route.route` decides 
 - a `deferred` item routed to fix moves to `doing_it`;
 - a deferred item routed to file that is not low and not a plan non-goal is filed as a follow-up issue at once,
   with a follow-up marker, and is never put to the human as a card. Before filing, it is matched exactly against
-  what this flow already filed (any round) and the open issues that carry a marker; a match files nothing new.
+  what this flow already filed (any round) and the open issues that carry a marker; a match files nothing new;
+- a deferred item routed to file that is low and not a plan non-goal (an unrelated low) becomes one line on the
+  repo's low-severity tracker issue (scripts/flow3/low_tracker.py), with no card, unless it already matches an open
+  follow-up issue exactly. When the tracker cannot be updated, those items stay cards as before.
 
 A deferral the human chose to file ("file it" on a card, #780) goes through the same exact match, then is
 matched to a card it says it duplicates ("Duplicate of r0-1", "File it together with r0-5") when that card is
@@ -20,7 +23,7 @@ are questions the triage could not rule on and are never moved. Filing never sto
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
-from scripts.flow3 import finding_route, gitops, north_star, record
+from scripts.flow3 import finding_route, gitops, low_tracker, low_tracker_issue, north_star, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import Candidate, Marker, exact_match, finding_key, render_marker
 from scripts.flow3.provider import ProviderError
@@ -113,6 +116,18 @@ def auto_file_items(triage: Doc, by_id: Dict[str, Doc]) -> List[Doc]:
         if f is None or item.get("kind") == "non_goal":
             continue
         if (item.get("route") or {}).get("action") == finding_route.FILE and not finding_route.is_low(f.get("severity")):
+            out.append(item)
+    return out
+
+
+def unrelated_low_items(triage: Doc, by_id: Dict[str, Doc]) -> List[Doc]:
+    """The deferred items routed to file that are low and not a plan non-goal: these go on the low tracker."""
+    out = []
+    for item in triage["deferred"]:
+        f = by_id.get(str(item.get("finding_id")))
+        if f is None or item.get("kind") == "non_goal":
+            continue
+        if (item.get("route") or {}).get("action") == finding_route.FILE and finding_route.is_low(f.get("severity")):
             out.append(item)
     return out
 
@@ -315,14 +330,72 @@ def open_followups(ctx: Ctx) -> List[Candidate]:
         return []
 
 
+def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], found: List[Candidate],
+               save: Save) -> Set[str]:
+    """
+    Put the unrelated lows on the repo's low tracker in one edit, rewriting each one's reason, and return their ids.
+    One already tracked exactly as an open follow-up issue is not added; its reason names that issue. Intent is
+    recorded in `cur["low_tracker"]` before the edit and the result after it, so a resume reuses the result; the key
+    check on the tracker keeps a repeated edit from adding a line twice. When the tracker cannot be updated the
+    failure is journalled and the remaining items are left exactly as they were (they become cards).
+    """
+    done: Set[str] = set()
+    lines: Dict[str, str] = {}
+    rounds = ctx.flow.data(STAGE).get("rounds") or []
+    for item in items:
+        f = by_id[str(item["finding_id"])]
+        why = str((item.get("route") or {}).get("reason") or "an unrelated low-severity finding")
+        match = existing_match(f, item, filed_candidates(rounds, cur), found)
+        key = finding_key(str(f.get("file") or ""), str(f.get("title") or ""))
+        if match is not None:
+            item["reason"] = "%s; already tracked as #%d" % (why, match)
+            item["auto_filed"] = True
+            done.add(str(f["id"]))
+        elif key:
+            title = str(item.get("issue_title") or "").strip() or str(f.get("title") or "")
+            lines[str(f["id"])] = low_tracker.entry_line(key, title, str(f.get("file") or ""), f.get("line"),
+                                                         ctx.flow.path.name, _pr_number(ctx))
+    if not lines:
+        return done
+    keys = sorted({k for ln in lines.values() for k in low_tracker.keys_in(ln)})
+    rec = cur.get("low_tracker") or {}
+    if not (rec.get("intent") == keys and type(rec.get("number")) is int):
+        cur["low_tracker"] = {"intent": keys}
+        save("low-tracker")
+        try:
+            got = low_tracker_issue.add(ctx.provider, ctx.repo_root, list(lines.values()))
+        except (ProviderError, NotImplementedError, low_tracker_issue.TrackerError, OSError) as exc:
+            record.journal(ctx.flow, "Could not update the low-severity tracker (%s); its %d finding(s) are asked "
+                                     "as cards instead." % (exc or type(exc).__name__, len(lines)))
+            return done
+        rec = {"intent": keys, "number": got.number, "present": sorted(got.present)}
+        cur["low_tracker"] = rec
+        save("low-tracker")
+        record.journal(ctx.flow, "Added %d line(s) to the low-severity tracker #%d." % (len(got.added), got.number))
+    present = set(rec.get("present") or [])
+    for item in items:
+        fid = str(item["finding_id"])
+        if fid not in lines:
+            continue
+        why = str((item.get("route") or {}).get("reason") or "an unrelated low-severity finding")
+        on = "already on" if low_tracker.keys_in(lines[fid]) & present else "added to"
+        item["reason"] = "%s; %s the low-severity tracker #%d" % (why, on, rec["number"])
+        item["on_tracker"] = True
+        item.setdefault("kind", "beyond_ticket")
+        done.add(fid)
+    return done
+
+
 def settle(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], round_files: Iterable[str], save: Save) -> Set[str]:
-    """Route the triage, then file every auto-file item, rewriting its reason. Returns the ids filed (or matched,
-    or attempted), which must not be put to the human as cards."""
+    """Route the triage, file every auto-file item and put every unrelated low on the low tracker, rewriting each
+    one's reason. Returns the ids filed, tracked (or matched, or attempted), which must not be put to the human as
+    cards."""
     if not any(i.get("scope") in _SCOPES for b in ("doing_it", "deferred") for i in triage[b]):
         return set()
     route_triage(triage, by_id, pr_files(ctx, round_files))
     items = auto_file_items(triage, by_id)
-    if not items:
+    lows = unrelated_low_items(triage, by_id)
+    if not items and not lows:
         return set()
     found = open_followups(ctx)
     for item in items:
@@ -330,4 +403,4 @@ def settle(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], round_files: 
         item["reason"] = file_followup(ctx, cur, item, f, found, save)
         item["auto_filed"] = True
         item.setdefault("kind", "beyond_ticket")
-    return {str(i["finding_id"]) for i in items}
+    return {str(i["finding_id"]) for i in items} | (track_lows(ctx, cur, lows, by_id, found, save) if lows else set())
