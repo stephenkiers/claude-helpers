@@ -359,14 +359,21 @@ def stop_screen(flow: FlowDir) -> str:
         else:
             fix = "Finish or abort it"
         extra += f"Git:       {busy}. {fix}, then run: {resume_cmd}\n"
+    # While the dead_driver_edits marker is set, --commit refuses the protected files, so no Commit line is offered for
+    # them: they are to be committed or reverted by hand (engine.protected_commit_refusal).
+    refused_protected = False
     if dirty:
         protected = set(protected_dirty(flow, dirty))
+        refused_protected = bool(protected) and bool(flow.data("dead_driver_edits"))
         # The Commit line is left out under an unfinished git operation, so the header says only that the files are
         # uncommitted; "commit these?" is asked only when a Commit line follows.
         header = "Uncommitted:" if busy else "Uncommitted (commit these?):"
         extra += header + "\n" + "".join(
             f"  {f}{' (protected)' if f in protected else ''}\n" for f in dirty)
-        if not busy:
+        if refused_protected and not busy:
+            extra += ("By hand: a dead driver's agent may have written the protected files above, so --commit is "
+                      "refused for them. Commit or revert them in the worktree, then resume.\n")
+        if not busy and not refused_protected:
             # Under an unfinished git operation --commit is refused, so the Git line above replaces this one.
             merge_note = (" This pushes the commit and the merge gate will ask again."
                           if stop.get("stage") in ("merge", "merge_gate") else "")
@@ -378,7 +385,7 @@ def stop_screen(flow: FlowDir) -> str:
     if head_moved_since(flow, parse_ts(stopped_at)):
         extra += f"Note:      {STALE_NOTE}\n"
     # Under an unfinished git operation no resume is offered, so the Resume line is left out with the Git line.
-    resume_line = "" if busy else f"Resume:    {resume_cmd}{' --commit' if dirty else ''}\n"
+    resume_line = "" if busy else f"Resume:    {resume_cmd}{' --commit' if dirty and not refused_protected else ''}\n"
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"

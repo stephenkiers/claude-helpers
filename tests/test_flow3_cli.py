@@ -1088,6 +1088,106 @@ h.test_result("dd-e a pre-pin record that does not match is reported as could no
               not dd_e_stopped and any("could not verify" in f for f in dd_e_failures) and dd_e_kept and dd_e_alive,
               repr((dd_e_stopped, dd_e_failures)))
 
+
+class _ParkStages(_SpyStages):
+    """Every stage records its name and parks the flow, so a run ends at the first stage. Nothing here calls a model."""
+
+    def get(self, key, default=None):
+        def fn(ctx):
+            self.calls.append(key)
+            return StageResult(kind="needs_human")
+        return fn
+
+
+def dd_call_park(argv, calls):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(argv, stages=_ParkStages(calls), build_ctx=lambda f: f)
+    return rc, err.getvalue()
+
+
+def dd_marker(name, issue):
+    return bool(flow_of(name, issue).data("dead_driver_edits"))
+
+
+# F: --commit --detach while a live driver holds the run lock and the status reads stopped: busy, nothing signalled.
+dd_f = dd_repo("dd-f")
+dd_flow("dd-f", 45, dd_f, "stopped")
+(dd_f / DD_SPEC).write_text("edited by a live driver\n")
+dd_f_launched = []
+dd_f_real_launch = detach.launch_detached
+dd_f_proc = subprocess.Popen(["sleep", "300"], start_new_session=True)
+try:
+    agents_mod.record(flow_of("dd-f", 45).path / "agents", dd_f_proc.pid, role="implement", label="sleep 300")
+    detach.launch_detached = lambda argv, log: dd_f_launched.append(argv) or 12345
+    with nonblocking_flock(flow_of("dd-f", 45).path / ".run.lock"):
+        dd_f_rc, dd_f_err = dd_call(["resume", "dd-f", "45", "--commit", "--detach"], [])
+    dd_f_alive = dd_f_proc.poll() is None
+finally:
+    detach.launch_detached = dd_f_real_launch
+    if dd_f_proc.poll() is None:
+        dd_f_proc.kill()
+        dd_f_proc.wait()
+h.test_result("dd-f --commit --detach while another driver holds the lock says already running and signals no agent",
+              dd_f_rc == 1 and "already running" in dd_f_err and dd_f_alive and not dd_f_launched,
+              "rc=%s err=%r alive=%s" % (dd_f_rc, dd_f_err, dd_f_alive))
+
+# G: a second --commit after a refused one still refuses the protected file (the stopped agent's evidence persists).
+dd_g = dd_repo("dd-g")
+dd_flow("dd-g", 46, dd_g, "stopped")
+dd_g_head = dd_head(dd_g)
+(dd_g / DD_SPEC).write_text("tampered by a live orphan\n")
+dd_g_calls = []
+dd_g_proc = subprocess.Popen(["sleep", "300"], start_new_session=True)
+try:
+    agents_mod.record(flow_of("dd-g", 46).path / "agents", dd_g_proc.pid, role="implement", label="sleep 300")
+    dd_g_rc1, dd_g_err1 = dd_call(["resume", "dd-g", "46", "--commit"], dd_g_calls)
+    dd_g_rc2, dd_g_err2 = dd_call(["resume", "dd-g", "46", "--commit"], dd_g_calls)
+finally:
+    if dd_g_proc.poll() is None:
+        dd_g_proc.kill()
+        dd_g_proc.wait()
+h.test_result("dd-g a second --commit refuses the protected file that the first one refused, and commits nothing",
+              dd_g_rc1 == 1 and dd_g_rc2 == 1 and DD_SPEC in dd_g_err2 and "resume refused" in dd_g_err2
+              and dd_head(dd_g) == dd_g_head and dd_g_calls == [] and dd_marker("dd-g", 46),
+              "rc1=%s rc2=%s err2=%r" % (dd_g_rc1, dd_g_rc2, dd_g_err2))
+
+# H: a live orphan record with a clean tree at a step boundary keeps the marker (the orphan may still write).
+dd_h = dd_repo("dd-h")
+dd_flow("dd-h", 47, dd_h, "running")
+dd_h_calls = []
+dd_h_proc = subprocess.Popen(["sleep", "300"], start_new_session=True)
+try:
+    agents_mod.record(flow_of("dd-h", 47).path / "agents", dd_h_proc.pid, role="implement", label="sleep 300")
+    dd_h_rc, dd_h_err = dd_call_park(["resume", "dd-h", "47"], dd_h_calls)
+    dd_h_alive = dd_h_proc.poll() is None
+finally:
+    if dd_h_proc.poll() is None:
+        dd_h_proc.kill()
+        dd_h_proc.wait()
+h.test_result("dd-h a plain resume with a live orphan keeps the marker at a clean step boundary, and stops no agent",
+              dd_h_calls != [] and dd_marker("dd-h", 47) and dd_h_alive,
+              "calls=%r rc=%s err=%r alive=%s" % (dd_h_calls, dd_h_rc, dd_h_err, dd_h_alive))
+
+# I: run --detach on a brand-new flow (created at the worktree stage, status running) marks no dead driver.
+dd_i = dd_repo("dd-i")
+dd_i_flow = FlowDir.create("dd-i", 48, "Dead driver dd-i", dd_i)
+dd_i_flow.set("worktree", str(dd_i))
+dd_i_calls = []
+engine.run_flow(dd_i_flow, Event("resume"), _ParkStages(dd_i_calls), lambda f: f)
+h.test_result("dd-i run --detach on a new flow leaves no dead_driver_edits marker",
+              not dd_i_flow.data("dead_driver_edits"), "marker=%r" % (dd_i_flow.data("dead_driver_edits"),))
+
+# J: a git failure at the step boundary keeps the marker (the tree could not be read as clean).
+import shutil  # noqa: E402
+dd_j = dd_repo("dd-j")
+dd_flow("dd-j", 49, dd_j, "running")
+shutil.rmtree(dd_j / ".git")
+dd_j_calls = []
+dd_j_rc, dd_j_err = dd_call_park(["resume", "dd-j", "49"], dd_j_calls)
+h.test_result("dd-j a plain resume whose git status fails keeps the dead_driver_edits marker",
+              dd_marker("dd-j", 49), "rc=%s err=%r" % (dd_j_rc, dd_j_err))
+
 # F: --commit --detach on a dead running flow whose agent cannot be stopped or verified: refused in the foreground,
 # the refusal names the agent, and no detached child is launched.
 dd_f = dd_repo("dd-f")

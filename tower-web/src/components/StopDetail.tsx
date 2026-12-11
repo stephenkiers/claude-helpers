@@ -268,7 +268,8 @@ export function CommitResume(props: {
   repo: string;
   issue: number;
   files: string[];
-  /** Dirty files that are protected (spec tests, protected paths): marked, never blocked. */
+  /** Dirty files that are protected (spec tests, protected paths): marked. After a dead driver, --commit refuses
+   *  them (flow3 lists them and says to commit or revert by hand); they are not blocked otherwise. */
   protectedFiles?: string[] | null;
   /** Spec files released for one attempt when the stop qualifies for release; absent otherwise. */
   releaseFiles?: string[] | null;

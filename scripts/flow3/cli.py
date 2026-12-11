@@ -23,7 +23,6 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
 from scripts.flow3 import principles, questions, tickets, watch
-from scripts.flow3 import agents as agents_mod
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -186,9 +185,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--commit", action="store_true",
                    help="commit the uncommitted changes in the worktree, then resume. Works on stopped, merge_gate "
                         "and running flows. At merge or merge_gate it re-ships the commit and the merge gate asks "
-                        "again. On a running flow it first stops agents left by a dead driver. Refused during an "
-                        "unfinished git operation (merge, cherry-pick, revert, rebase, unmerged files), when the PR "
-                        "is already merged, and on done or parked flows")
+                        "again. It first stops agents left by a dead driver, whatever the flow's status; it is refused "
+                        "while a merge-stage command is still running, and for protected files a dead driver may have "
+                        "written (commit or revert those by hand). Refused during an unfinished git operation (merge, "
+                        "cherry-pick, revert, rebase, unmerged files), when the PR is already merged, and on done or "
+                        "parked flows")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
@@ -838,20 +839,20 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
     return _drive(flow, Event("resume") if args.detach else Event("start"), args.detach, stages, build_ctx)
 
 
-def _stop_dead_agents_for_detach(flow: FlowDir) -> Tuple[Optional[str], bool]:
-    """Stop the agents a dead driver left, as engine._run_flow does before a --commit, so that a --detach caller
-    sees the refusal in the foreground and not only in driver.log. Returns (refusal or None, any agent stopped).
-    The run-time check in engine._run_flow stays authoritative."""
-    stopped, failures = agents_mod.stop_all(flow.path / "agents")
-    for rec in stopped:
-        line = ("Stopped agent %s (pid %s) left running by the previous driver before committing."
-                % (rec.role, rec.pid))
-        record.journal(flow, line)
-        print(line, file=sys.stderr)
-    if failures:
-        return ("resume refused: could not stop an agent still running from the previous driver: %s. "
-                "Stop it by hand (or delete the record as above), then resume." % "; ".join(failures)), bool(stopped)
-    return None, bool(stopped)
+def _commit_precheck_locked(flow: FlowDir, event: Event, build_ctx: BuildCtx) -> Tuple[Optional[str], Optional[str]]:
+    """engine.commit_precheck, run in the foreground for every --commit (with or without --detach) so the caller sees the
+    refusal here, not only in driver.log. It holds the run lock, the same lock engine._run_flow holds: stopping an
+    agent is safe only under it (a live driver's agent must never be signalled). A second driver gets FlowBusy at once,
+    before anything is stopped. The lock is released before this returns, so a detached child can take it.
+    Returns (refusal or None, notice or None)."""
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            return None, engine.commit_precheck(flow, event, build_ctx)
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+    except engine.ResumeRefused as exc:
+        # The engine has journaled the refusal and recorded it on the stop (see engine._refuse).
+        return str(exc), None
 
 
 def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
@@ -872,34 +873,20 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     flow = _find(args, int(raw))
     event = Event("resume", release=release, release_paths=paths,
                   commit=bool(getattr(args, "commit", False)))
-    # A --commit resume of a running flow is only accepted if no driver holds the run lock. Probe it first, before
-    # any git state is read or journaled: a live driver's git operation is not the user's problem to abort.
-    if event.commit and flow.flow_state().status == "running":
-        _refuse_if_busy(flow)
-    refusal, notice = engine.resume_refusal(flow, event, build_ctx)
-    if refusal is not None:
-        print(refusal, file=sys.stderr)
-        # D6: Journal the refusal so the caller sees it in the detached child
-        try:
-            record.journal(flow, f"Resume refused: {refusal}")
-        except (OSError, KeyError, AttributeError):
-            pass  # flow may not be accessible yet
-        return 1
     if event.commit:
-        # The run-time check in engine._run_flow stays authoritative. Here it runs in the foreground, so a --detach
-        # caller sees the refusal and the protected files, not only driver.log.
-        status = flow.flow_state().status
-        commit_refusal = engine.merge_command_refusal(flow)
-        stopped = False
-        if commit_refusal is None and args.detach:
-            # The detached child would stop these agents and then refuse; a refusal there reaches only driver.log.
-            commit_refusal, stopped = _stop_dead_agents_for_detach(flow)
-        if commit_refusal is None and (status == "running" or stopped or flow.data(engine.DEAD_DRIVER_MARKER)):
-            commit_refusal = engine.protected_commit_refusal(flow, orphans=status == "running" or stopped)
-        if commit_refusal is not None:
-            print(commit_refusal, file=sys.stderr)
+        # Under the run lock, before any git state is read for a refusal or anything is journaled. A live driver holds
+        # the lock, so this refuses as busy and signals nothing (see _commit_precheck_locked).
+        refusal, notice = _commit_precheck_locked(flow, event, build_ctx)
+        if refusal is not None:
+            print(refusal, file=sys.stderr)
+            return 1
+    else:
+        refusal, notice = engine.resume_refusal(flow, event, build_ctx)
+        if refusal is not None:
+            print(refusal, file=sys.stderr)
+            # D6: Journal the refusal so the caller sees it in the detached child
             try:
-                record.journal(flow, f"Resume refused: {commit_refusal}")
+                record.journal(flow, f"Resume refused: {refusal}")
             except (OSError, KeyError, AttributeError):
                 pass  # flow may not be accessible yet
             return 1
