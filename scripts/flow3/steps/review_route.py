@@ -10,9 +10,14 @@ finding's severity and the files this PR changes, `finding_route.route` decides 
   with a follow-up marker, and is never put to the human as a card. Before filing, it is matched exactly against
   what this flow already filed (any round) and the open issues that carry a marker; a match files nothing new.
 
+A deferral the human chose to file ("file it" on a card, #780) goes through the same exact match, then is
+matched to a card it says it duplicates ("Duplicate of r0-1", "File it together with r0-5") when that card is
+filed; only then is a new issue filed, with each `r<round>-<n>` id in its body replaced by the real issue number.
+
 An item without `scope` (an old record, or one the model left it off) is left exactly as before. `needs_you` items
 are questions the triage could not rule on and are never moved. Filing never stops the flow.
 """
+import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 from scripts.flow3 import finding_route, gitops, north_star, record
@@ -28,6 +33,12 @@ STAGE = "review"
 # The most open follow-up issues read once per round to match against.
 FOLLOWUP_LIMIT = 200
 _SCOPES = {"own_change", "required", "beyond"}
+# A finding id the review gives its findings: round, then position.
+_REF_RE = re.compile(r"\br\d+-\d+\b")
+# Words that make an id named in the same sentence a duplicate reference, lower case.
+DUP_PHRASES = ("duplicate", "same as", "together with", "same issue as", "covered by")
+_SENTENCE_RE = re.compile(r"[.;!?\n]+(?:\s|$)")
+_NOT_FILED = " (not filed)"
 
 
 def fix_text(f: Doc) -> str:
@@ -141,12 +152,62 @@ def _pr_number(ctx: Ctx) -> Optional[int]:
         return None
 
 
-def _issue_body(ctx: Ctx, item: Doc, f: Doc, key: str, why: str) -> str:
+def dup_refs(text: str) -> List[str]:
+    """The finding ids (`r<round>-<n>`) named in a sentence of `text` that also holds a duplicate phrase
+    (DUP_PHRASES), in order, each once. An id in a sentence with no such phrase is not a duplicate reference."""
+    out: List[str] = []
+    for sentence in _SENTENCE_RE.split(str(text or "")):
+        if any(p in sentence.lower() for p in DUP_PHRASES):
+            out.extend(r for r in _REF_RE.findall(sentence) if r not in out)
+    return out
+
+
+def replace_refs(text: str, numbers: Dict[str, int]) -> str:
+    """Each `r<round>-<n>` id in `text` becomes `#N` when `numbers` has it; any other id is kept and followed by
+    " (not filed)" once. Then "the #N issue" becomes "#N"."""
+    def one(m: "re.Match[str]") -> str:
+        ref = m.group(0)
+        if ref in numbers:
+            return "#%d" % numbers[ref]
+        return ref if m.string.startswith(_NOT_FILED, m.end()) else ref + _NOT_FILED
+    out = _REF_RE.sub(one, str(text or ""))
+    return re.sub(r"\b[Tt]he (#\d+) issue\b", r"\1", out)
+
+
+def filed_numbers(rounds: Iterable[Doc], cur: Doc) -> Dict[str, int]:
+    """Finding id -> the issue that tracks it, for every finding this flow filed or matched (any round)."""
+    out: Dict[str, int] = {}
+    for rnd in list(rounds) + [cur]:
+        for fid, rec in (rnd.get("filed") or {}).items():
+            number = rec.get("issue") if isinstance(rec, dict) else None
+            if type(number) is int:
+                out[str(fid)] = number
+    return out
+
+
+def dup_match(fid: str, refs: Iterable[str], rounds: Iterable[Doc], cur: Doc) -> Optional[Doc]:
+    """The filed card this one duplicates, as {"issue", "card"}: the first of `refs` that is filed, else a filed card
+    whose own record says it duplicates `fid`; None when neither is filed."""
+    rounds = list(rounds)
+    numbers = filed_numbers(rounds, cur)
+    for ref in refs:
+        if ref != fid and ref in numbers:
+            return {"issue": numbers[ref], "card": ref}
+    for rnd in rounds + [cur]:
+        for other, rec in sorted((rnd.get("filed") or {}).items()):
+            if isinstance(rec, dict) and fid in (rec.get("dup_of") or []) and str(other) in numbers:
+                return {"issue": numbers[str(other)], "card": str(other)}
+    return None
+
+
+def _issue_body(ctx: Ctx, item: Doc, f: Doc, key: str, why: str, numbers: Optional[Dict[str, int]] = None) -> str:
     raw = str(item.get("issue_body") or "").strip() or "%s\n\n%s" % (f.get("detail"), fix_text(f))
+    if numbers is not None:
+        raw = replace_refs(raw, numbers)
     where = "%s%s" % (f.get("file") or "", (":%s" % f["line"]) if f.get("line") else "")
     marker = render_marker(Marker(key=key, flow=ctx.flow.path.name, pr=_pr_number(ctx),
                                   severity=str(f.get("severity") or ""), files=tuple(named_files(item, f))))
-    return "%s\n\nFound by %s while reviewing the change for #%s%s. Filed without asking: %s.\n\n%s" % (
+    return "%s\n\nFound by %s while reviewing the change for #%s%s. %s\n\n%s" % (
         common.sanitize_body(raw), f.get("lens"), ctx.issue, " (%s)" % where if where else "", why, marker)
 
 
@@ -170,7 +231,7 @@ def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Ca
         else:
             filed[fid] = {"intent": "file", "title": title, "key": key}
             save("filing")
-            result = dict(common.file_issue(ctx, fid, title, _issue_body(ctx, item, f, key, why),
+            result = dict(common.file_issue(ctx, fid, title, _issue_body(ctx, item, f, key, "Filed without asking: %s." % why),
                                             "review finding %s" % fid))
             result["key"] = key
             filed[fid] = result
@@ -181,6 +242,55 @@ def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Ca
     if "error" not in got:
         return "%s; filing stopped part way, so it may or may not be filed: check before filing it again" % why
     return "%s; it could NOT be filed (%s); the draft is at %s" % (why, got.get("error"), got.get("draft"))
+
+
+def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save) -> str:
+    """
+    File the issue for a deferral the human chose to track (#780) and return its reason line. Files nothing when an
+    issue already tracks the finding (the exact match of file_followup, this flow first, then the open follow-ups) or
+    when the card says it duplicates a card that is filed. Otherwise files with each finding id in the body replaced
+    by its issue number and the follow-up marker appended. Records intent first and saves after each change, and
+    re-checks `cur["filed"]` first, so a resume never files twice.
+    """
+    filed: Doc = cur.setdefault("filed", {})
+    fid = str(f["id"])
+    if fid not in filed:
+        d = item.get("deferral") or {}
+        key = finding_key(str(f.get("file") or ""), str(f.get("title") or ""))
+        title = str(d.get("issue_title") or "").strip() or str(f.get("title") or "")[:80]
+        refs = [r for r in dup_refs("\n".join(str(d.get(k) or "") for k in ("reason", "issue_title", "issue_body")))
+                if r != fid]
+        rounds = ctx.flow.data(STAGE).get("rounds") or []
+        match = existing_match(f, d, filed_candidates(rounds, cur), [])
+        dup = dup_match(fid, refs, rounds, cur) if match is None else None
+        if match is None and dup is None:
+            match = existing_match(f, d, [], open_followups(ctx))
+        if match is not None or dup is not None:
+            number = match if match is not None else int((dup or {})["issue"])
+            filed[fid] = {"issue": number, "title": title, "key": key, "matched": True}
+            if dup is not None:
+                filed[fid]["duplicates"] = dup["card"]
+            record.journal(ctx.flow, "Review finding %s is already tracked as #%d; not filed again." % (fid, number))
+            save("filing")
+        else:
+            filed[fid] = {"intent": "file", "title": title, "key": key, "dup_of": refs}
+            save("filing")
+            body = _issue_body(ctx, d, f, key, "Filed because the human chose to track it separately.",
+                               filed_numbers(rounds, cur))
+            result = dict(common.file_issue(ctx, fid, title, body, "review finding %s" % fid))
+            result.update(key=key, dup_of=refs)
+            filed[fid] = result
+            save("filing")
+    got = filed[fid]
+    if got.get("issue"):
+        if not got.get("matched"):
+            return "you chose to file it: filed as #%s" % got["issue"]
+        same = " (it duplicates %s)" % got["duplicates"] if got.get("duplicates") else ""
+        return "you chose to file it: already tracked as #%s%s" % (got["issue"], same)
+    if "error" not in got:
+        return "you chose to file it, but filing stopped part way, so it may or may not be filed: check before " \
+               "filing it again"
+    return "you chose to file it, but it could NOT be filed (%s); the draft is at %s" % (got.get("error"), got.get("draft"))
 
 
 def pr_files(ctx: Ctx, round_files: Iterable[str]) -> List[str]:

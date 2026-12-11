@@ -876,6 +876,67 @@ h.test_result("#981: a medium `beyond` the triage put in doing_it is moved out a
               res.info.get("fix_needed") is False and t["doing_it"] == [] and questions.open_batch(box.flow) is None
               and "filed as #" in t["deferred"][0]["reason"], str(t))
 
+# ---- #780: a human-chosen "file it" never files a duplicate, and never says "the r0-N issue" -------------------
+for name, d1, d2 in (("the second card says it duplicates the first", {"reason": "later"},
+                      {"reason": "Duplicate of r0-1", "issue_body": "See the r0-1 issue"}),
+                     ("the first card says it goes together with the second", {"reason": "File it together with r0-2"},
+                      {"reason": "later"})):
+    box = deferral_round([dict(d1, finding_id="r0-1", kind="beyond_ticket"),
+                          dict(d2, finding_id="r0-2", kind="beyond_ticket")], n_findings=2)
+    review.run(box.ctx)
+    before = issue_files(box)
+    questions.apply_reply(box.ctx, "r0-1: file_it\nr0-2: file_it")
+    res = review.run(box.ctx)
+    rnd = data(box)["rounds"][0]
+    new = [p for p in issue_files(box) if p not in before]
+    nums = {fid: rec.get("issue") for fid, rec in rnd["filed"].items()}
+    gate = mergegate._deferred(box.ctx)
+    h.test_result("#780: two file_it cards, %s: one issue, both records name it, the gate shows it for both" % name,
+                  res.kind == "done" and len(new) == 1 and set(nums.values()) == {int(new[0].stem)}
+                  and sorted(nums) == ["r0-1", "r0-2"]
+                  and sum(("#%s" % new[0].stem) in line for line in gate) == 2
+                  and any("already tracked as #%s" % new[0].stem in line for line in gate), str(nums) + str(gate))
+
+box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket",
+                       "issue_body": "Relates to r0-7. See the r0-7 issue."}])
+review.run(box.ctx)
+before = issue_files(box)
+questions.apply_reply(box.ctx, "r0-1: file_it")
+review.run(box.ctx)
+rec = data(box)["rounds"][0]["filed"]["r0-1"]
+new = [p for p in issue_files(box) if p not in before]
+body = new[0].read_text() if new else ""
+mk = parse_marker(body)
+h.test_result("#780: a human-filed record stores its key, the body carries the marker, an unfiled id says so",
+              len(new) == 1 and rec.get("key") == finding_key("src/a.py", "thing 0") and mk is not None
+              and mk.key == rec["key"] and "r0-7 (not filed)" in body and "r0-7 (not filed) (not filed)" not in body,
+              str(rec) + body)
+
+box = route_round([finding("g is odd", "medium", file="src/g.py")], deferred=[dict(BEYOND)])
+review.run(box.ctx)
+auto = data(box)["rounds"][0]["filed"]["r0-1"]["issue"]
+calls: List[str] = []
+bodies: List[str] = []
+box.ctx.provider.create_issue = lambda title, body: (calls.append(title) or bodies.append(body) or 999)  # type: ignore[method-assign]
+cur = {}
+f1 = {"id": "r1-1", "file": "src/g.py", "title": "g is odd", "severity": "medium", "lens": "Uncle Bob", "detail": "d"}
+why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "later"}}, f1, lambda phase: None)
+h.test_result("#780: file_it on a finding auto-filed in an earlier round files nothing and names that issue",
+              calls == [] and why == "you chose to file it: already tracked as #%s" % auto
+              and cur["filed"]["r1-1"]["matched"] is True, why + str(cur))
+
+cur = {"filed": {"r0-1": {"issue": 31, "title": "t"}}}
+f2 = dict(f1, id="r1-2", title="h is odd", file="src/h.py")
+why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "Same as r0-1", "issue_body": "See r0-1"}},
+                                 f2, lambda phase: None)
+h.test_result("#780: a card that duplicates a filed card files nothing and names which card it duplicates",
+              calls == [] and why == "you chose to file it: already tracked as #31 (it duplicates r0-1)", why)
+why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "later", "issue_body": "Like r0-1, see r1-9"}},
+                                 dict(f1, id="r1-3", title="k is odd", file="src/k.py"), lambda phase: None)
+h.test_result("#780: a filed body has each filed id replaced by its number",
+              len(calls) == 1 and why == "you chose to file it: filed as #999" and "Like #31, see r1-9 (not filed)" in bodies[0]
+              and "r0-1" not in bodies[0], why + str(bodies))
+
 # ---- F35: Severity-order deferral with out-of-order input -----------
 # Test that deferrals are ordered by severity regardless of input order
 # Create deferrals in mixed severity order and verify triage handles them in severity order
