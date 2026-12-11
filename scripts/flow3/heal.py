@@ -1214,15 +1214,15 @@ def _stop_check(ctx: Ctx, cls: str, run: CheckRun, reason: str, tried: List[str]
 def _measure(ctx: Ctx, mode: str, command: str,
              priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
     """
-    The result of `command` on the current tree: a recorded one when the worktree is clean and this
-    tree already has a result (pass or fail), else a fresh run. Every reuse is journalled with the tree.
+    The result of `command` on the current tree: a recorded one when the worktree is clean and this tree already has a
+    result (pass or fail; a full pass also counts for fast), else a fresh run. Each reuse is journalled with its tree.
     """
     wt = ctx.worktree
     tree = _tree(wt)
     if tree and _is_clean(wt):
-        if checks.passed_before(ctx.repo, tree, command):
-            ctx.flow.event("check_reused", mode=mode, tree=tree, ok=True)
-            record.journal(ctx.flow, "Check (%s) not re-run: tree %s already passed `%s`." % (mode, tree[:12], command))
+        if used := checks.pass_on_record(ctx.repo, tree, checks.satisfying_commands(mode, command, ctx.cfg.check_fast, ctx.cfg.check_full)):
+            ctx.flow.event("check_reused", mode=mode, tree=tree, ok=True, command=used)
+            record.journal(ctx.flow, "Check (%s) not re-run: tree %s already passed `%s`." % (mode, tree[:12], used))
             return CheckRun(ok=True, command=command, mode=mode, exit_code=0, timed_out=False,
                             duration_secs=0.0, tree=tree, output_path="", trimmed="", reused=True)
         red = checks.red_before(ctx.flow.path, tree, command)
