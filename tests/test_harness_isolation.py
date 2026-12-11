@@ -12,17 +12,19 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 
+import _test_harness  # noqa: E402
 from _test_harness import Harness  # noqa: E402
 
 h = Harness("Harness isolation for directly run suites")
 
 # The "started" line is written before the harness import, so there is one per process that runs.
 PROBE = """\
-import json, os, sys, time
+import json, os, signal, sys, time
 from pathlib import Path
 sys.path.insert(0, {root!r})
 sys.path.insert(0, {tests!r})
@@ -47,6 +49,8 @@ mode = sys.argv[1]
 if mode == "sleep":
     time.sleep(60)
     sys.exit(0)
+if mode == "selfkill":
+    os.kill(os.getpid(), signal.SIGKILL)
 sys.exit(int(mode))
 """
 
@@ -210,6 +214,86 @@ with tempfile.TemporaryDirectory() as base:
         except (ProcessLookupError, PermissionError):
             pass
         parent.wait()
+
+# ---- T7: a signal the parent inherited as ignored stays ignored --------------------------------------
+def ignore_hup():
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+
+with tempfile.TemporaryDirectory() as base:
+    case = Case(base)
+    parent = subprocess.Popen(case.command("sleep"), env=case.env, cwd=str(case.dir),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True,
+                              preexec_fn=ignore_hup)
+    try:
+        deadline = time.monotonic() + 30
+        while case.report() is None and parent.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        report = case.report()
+        h.test_result("T7: the suite runs in a child of the SIGHUP-ignoring process",
+                      report is not None and report["pid"] != parent.pid)
+        if report is not None and report["pid"] != parent.pid:
+            os.killpg(parent.pid, signal.SIGHUP)
+            time.sleep(1)
+            h.test_result("T7: SIGHUP does not stop the parent", parent.poll() is None,
+                          f"exit {parent.poll()}")
+            h.test_result("T7: SIGHUP does not stop the child", alive(report["pid"]))
+    finally:
+        try:
+            os.killpg(parent.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        parent.wait()
+
+# ---- T7b: a child killed by SIGKILL does not make the parent traceback --------------------------------
+with tempfile.TemporaryDirectory() as base:
+    case = Case(base)
+    result = case.run("selfkill")
+    h.test_result("T7b: the parent dies by SIGKILL (-9)", result.returncode == -signal.SIGKILL,
+                  f"exit {result.returncode}: {result.stderr}")
+    h.test_result("T7b: no traceback from the parent", "Traceback" not in result.stderr,
+                  result.stderr)
+
+# ---- T8: a SIGINT that arrives before the child exists is queued, even on a TTY ----------------------
+class _FakeTTY:
+    def isatty(self):
+        return True
+
+
+class _FakeChild:
+    def __init__(self):
+        self.signals = []
+
+    def send_signal(self, signum):
+        self.signals.append(signum)
+
+    def poll(self):
+        return 0
+
+    def wait(self):
+        return 0
+
+
+fake_child = _FakeChild()
+
+
+def _popen_after_sigint(*args, **kwargs):
+    # Raise SIGINT inside Popen, before it returns; the sleep lets the Python handler run now.
+    os.kill(os.getpid(), signal.SIGINT)
+    time.sleep(0.05)
+    return fake_child
+
+
+with mock.patch.object(_test_harness.subprocess, "Popen", _popen_after_sigint), \
+        mock.patch.object(sys, "stdin", _FakeTTY()):
+    try:
+        t8_code = _test_harness.run_isolated([__file__])
+    except KeyboardInterrupt:
+        t8_code = "KeyboardInterrupt"
+h.test_result("T8: run_isolated returns the child's exit code", t8_code == 0, str(t8_code))
+h.test_result("T8: the queued SIGINT reaches the child exactly once",
+              fake_child.signals == [signal.SIGINT], str(fake_child.signals))
 
 # ---- T6: already isolated ----------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as base:
