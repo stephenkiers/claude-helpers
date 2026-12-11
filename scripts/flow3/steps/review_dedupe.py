@@ -257,20 +257,14 @@ def _also_line(m: Mapping[str, Any]) -> str:
 
 def _merge(members: List[Doc], from_carl: bool) -> Doc:
     """
-    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion and lens. Its severity becomes
-    the group maximum, and its detail gets each absorbed copy's detail appended. Absorbed copies also appear in
-    merged_from, once each, and the verifier reads them there. Each member's challenge is prefixed with its id, so
-    Carl's doubt stays attached to the report it disputed.
+    Stage 1, before verification. The survivor keeps its own id, title, line, suggestion, lens, severity and detail,
+    unchanged. Absorbed copies appear only in merged_from, once each, and the verifier reads them there. Each member's
+    challenge is prefixed with its id, so Carl's doubt stays attached to the report it disputed. finish_merged sets the
+    severity, detail and text fields after verification.
     """
     s = pick_survivor(members)
     surv = dict(members[s])
     others = [m for k, m in enumerate(members) if k != s]
-    sevs = [str(m.get('severity') or '') for m in members if str(m.get('severity') or '') in _SEV]
-    if sevs:
-        surv['severity'] = min(sevs, key=lambda x: _SEV[x])
-    details = [str(m.get('detail') or '') for m in [members[s]] + others if m.get('detail')]
-    if details:
-        surv['detail'] = '\n'.join(details)
     lens_surv = str(surv.get('lens') or '')
     merged_lenses: List[str] = []
     for m in others:
