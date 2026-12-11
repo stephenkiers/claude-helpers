@@ -53,7 +53,8 @@ BENCH_STEER = (
 CLAUDE_FLAGS = ("--output-format", "json", "--permission-mode", "bypassPermissions", "--model", "sonnet",
                 "--append-system-prompt", BENCH_STEER)
 
-# A push URL no git transport can reach: a run can commit, but never publish.
+# A push URL no git transport can reach, so an accidental push fails. This stops accidental
+# publishing only; it is not a sandbox (a run can still reach GitHub with other credentials).
 BLOCKED_PUSH_URL = "file:///dev/null/bench-push-blocked"
 
 # Fixture choices: name -> directory under benchmarks/implement-with-haiku/ ("" is the top level).
