@@ -314,4 +314,65 @@ h.test_result("a failure building the inbox item is isolated and not blamed on s
               rows[4].get("unreadable") == "ValueError reading its question, stop or ship records"
               and 4 not in [s["issue"] for s in data["stops"]] and rows[5]["status"] == "merge_gate", str(rows.get(4)))
 
+# #984: a running flow whose driver died, past the grace period, is a stop; inside the grace period it is not
+dead_proj = make_repo("deadproj")
+DEAD = repoconfig.repo_name(dead_proj)
+dead = FlowDir.create(DEAD, 3, "Dead driver", dead_proj)
+dead.event("stage_start", stage="worktree")
+(dead.path / "driver.log").write_text("".join("log line %d\n" % i for i in range(1, 21)))
+last_at = record.parse_ts(dead.events()[-1]["ts"])
+inbox.collect(DEAD, now=last_at)  # the first probe creates .run.lock; the reads below must create nothing more
+
+
+def _tree(path):
+    return sorted((str(p.relative_to(path)), p.stat().st_size, p.stat().st_mtime_ns) for p in path.rglob("*"))
+
+
+home_before = _tree(Path(os.environ["FLOW3_HOME"]))
+late = inbox.collect(DEAD, now=last_at + timedelta(hours=1))
+home_after = _tree(Path(os.environ["FLOW3_HOME"]))
+dead_stops = [s for s in late["stops"] if s["issue"] == 3]
+item = dead_stops[0] if dead_stops else {}
+h.test_result("#984: a dead driver past the grace period is listed under stops as driver-died",
+              len(dead_stops) == 1 and item["cls"] == "driver-died" and item["stage"] == "worktree", json.dumps(late["stops"]))
+h.test_result("#984: the item names the last event, the log tail, the log as evidence and the resume command",
+              "last event: stage_start (worktree)" in item.get("reason", "")
+              and item.get("log_tail") == ["log line %d" % i for i in range(6, 21)]
+              and item.get("evidence") == str(dead.path / "driver.log")
+              and item.get("resume_command") == "python3 -m scripts.flow3 resume %s 3" % DEAD
+              and item.get("since") == dead.events()[-1]["ts"], json.dumps(item))
+h.test_result("#984: the item carries every key a recorded stop carries",
+              set(item) >= {"flow", "repo", "issue", "title", "stage", "since", "stale", "blocked", "worktree", "dirty",
+                            "git_in_progress", "last_refusal", "cls", "reason", "evidence", "resume_command",
+                            "dirty_protected"}, str(sorted(item)))
+h.test_result("#984: listing it writes nothing under the flow home", home_before == home_after)
+text = inbox.render(late)
+h.test_result("#984: the text shows the reason, at most 8 log lines indented, and the resume command",
+              "class: driver-died" in text and "the driver exited without recording a stop" in text
+              and "      log line 20" in text and "      log line 13" in text and "log line 12" not in text
+              and "resume: python3 -m scripts.flow3 resume %s 3" % DEAD in text, text)
+h.test_result("#984: the flow line keeps its no-live-process wording",
+              "running (no live process: resume it)" in inbox.status_table(late))
+early = inbox.collect(DEAD, now=last_at + timedelta(seconds=60))
+h.test_result("#984: inside the grace period the flow is not a stop", early["stops"] == [], json.dumps(early["stops"]))
+fresh = FlowDir.create(DEAD, 4, "Just started", dead_proj)
+fresh_created = record.parse_ts(fresh.get("created"))
+h.test_result("#984: a new flow with no events is dated by its creation, so a starting driver is not a stop",
+              4 not in [s["issue"] for s in inbox.collect(DEAD, now=fresh_created + timedelta(seconds=60))["stops"]]
+              and 4 in [s["issue"] for s in inbox.collect(DEAD, now=fresh_created + timedelta(hours=1))["stops"]])
+fd = os.open(str(dead.path / ".run.lock"), os.O_WRONLY | os.O_CREAT)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+try:
+    held = inbox.collect(DEAD, now=last_at + timedelta(hours=1))
+finally:
+    os.close(fd)
+h.test_result("#984: a running flow with a live driver is not a stop",
+              3 not in [s["issue"] for s in held["stops"]]
+              and [r["alive"] for r in held["flows"] if r["issue"] == 3] == [True], json.dumps(held["stops"]))
+(dead.path / "driver.log").unlink()
+gone = [s for s in inbox.collect(DEAD, now=last_at + timedelta(hours=1))["stops"] if s["issue"] == 3][0]
+h.test_result("#984: with no driver.log the item has no evidence and an empty tail, and says so",
+              gone["evidence"] is None and gone["log_tail"] == [] and "driver.log has no output" in gone["reason"]
+              and "evidence: none recorded" in inbox.render({**late, "stops": [gone]}), json.dumps(gone))
+
 h.summarize_and_exit()

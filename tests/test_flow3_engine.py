@@ -409,4 +409,24 @@ engine.run_flow(gate, Event("merge_decision", decision="merge"), make_stages(
 h.test_result("#915: after an earlier merge run, the recorded merge head is the one pinned",
               pinned == [{"head": "b" * 40}], str(pinned))
 
+# #984: a resume of a flow still marked running (its driver died) records one driver_died event, then runs the stage
+dead = FlowDir.create("proj", 984, "Dead driver", ROOT)
+dead.set_flow_state(FlowState(stage="implement", status="running"))
+dead.event("stage_start", stage="implement")
+(dead.path / "driver.log").write_text("starting implement\nKilled: 9\n")
+calls.clear()
+act = engine.run_flow(dead, Event("resume"), make_stages({}), ctx)
+died_rows = [e for e in dead.events() if e["kind"] == "driver_died"]
+h.test_result("#984: resuming a running flow records exactly one driver_died event with its last event and log tail",
+              len(died_rows) == 1 and died_rows[0]["stage"] == "implement" and died_rows[0]["last_event"] == "stage_start"
+              and died_rows[0]["last_ts"] and died_rows[0]["log_tail"] == ["starting implement", "Killed: 9"],
+              str(died_rows))
+kinds = [e["kind"] for e in dead.events()]
+h.test_result("#984: the event comes before the stage is re-run, and the stage then runs",
+              calls[:1] == ["implement"] and kinds.index("driver_died") < len(kinds) - 1 - kinds[::-1].index("stage_start")
+              and act.kind == "merge_gate", "%s %s" % (calls, kinds))
+h.test_result("#984: the death is journaled", "after a dead driver" in (dead.path / "journal.md").read_text())
+h.test_result("#984: a resume of a stopped flow records no driver_died",
+              not any(e["kind"] == "driver_died" for e in FlowDir.find("proj", 3).events()))  # type: ignore[union-attr]
+
 h.summarize_and_exit()

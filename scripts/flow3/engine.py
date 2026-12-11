@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-from scripts.flow3 import checks, driver, gitops, heal, record
+from scripts.flow3 import checks, dead_driver, driver, gitops, heal, record
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -535,6 +535,27 @@ class FlowBusy(Exception):
     """The flow is being driven by another live process."""
 
 
+def _record_dead_driver(flow: FlowDir) -> None:
+    """On a resume of a flow whose state is still `running`, record that the earlier driver exited without a stop.
+
+    Called under the run lock, so the driver that wrote `running` is gone. Writes one `driver_died` event (its
+    last event and the tail of driver.log) and a journal line; the stage is then re-run as before.
+    """
+    st = flow.flow_state()
+    if st.status != "running":
+        return
+    try:
+        events = flow.events()
+    except ValueError:  # a killed driver can leave a torn last line; the death is still recorded
+        events = []
+    last = events[-1] if events else {}
+    tail = dead_driver.log_tail(flow.path)
+    reason = dead_driver.describe(last, tail)
+    flow.event("driver_died", stage=st.stage, last_event=str(last.get("kind") or ""),
+               last_ts=str(last.get("ts") or ""), log_tail=tail)
+    record.journal(flow, "Resumed at %s after a dead driver: %s." % (st.stage, reason))
+
+
 def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
               build_ctx: Callable[[FlowDir], Any]) -> Action:
     pending_release: Optional[Tuple[str, ...]] = None
@@ -556,6 +577,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         refusal, notice = resume_refusal(flow, event, build_ctx)
         if refusal is not None:
             _refuse(flow, refusal)
+        _record_dead_driver(flow)
         if notice is not None:
             record.journal(flow, notice)
             print(notice, file=sys.stderr)
