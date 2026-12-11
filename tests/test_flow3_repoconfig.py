@@ -180,6 +180,8 @@ h.test_result("render round trip with quoting and every section",
               and rt2.protected_paths == ("db/",) and rt2.models == {"*": "haiku"} and rt2.hard_usd == 7, str(rt2))
 text = repoconfig.render(vals)
 h.test_result("render is commented", text.count("#") >= 3)
+h.test_result("render states the intended check shape",
+              "fast = static checks only" in text and "full = the whole suite, run once at the merge gate" in text, text)
 h.test_result("render without a check command is rejected by parse", raises(repoconfig.render({"base": "main"}), "check.full"))
 
 # detect
@@ -198,6 +200,22 @@ pk2, _ = make_repo("pkg2", {"package.json": json.dumps({"scripts": {"test": "jes
 h.test_result("detect prefers scripts.check", repoconfig.detect(pk2)["check"]["full"] == "npm run check")
 mk, _ = make_repo("mk", {"Makefile": "test:\n\techo\n"})
 h.test_result("detect Makefile", repoconfig.detect(mk)["check"]["full"] == "make test")
+jstatic, _ = make_repo("justy-static", {"justfile": "check:\n    echo ok\n\nlint:\n    echo l\n\ntypecheck:\n    echo t\n"})
+h.test_result("detect justfile with lint and typecheck proposes a static fast",
+              repoconfig.detect(jstatic)["check"] == {"full": "just check", "fast": "just lint && just typecheck"},
+              str(repoconfig.detect(jstatic)["check"]))
+h.test_result("detect justfile with only check is unchanged",
+              repoconfig.detect(jf2)["check"] == {"full": "just check", "fast": "just check"})
+pk3, _ = make_repo("pkg3", {"package.json": json.dumps({"scripts": {"test": "jest", "lint": "eslint ."}})})
+h.test_result("detect package.json lint proposes npm run lint as fast",
+              repoconfig.detect(pk3)["check"] == {"full": "npm run test", "fast": "npm run lint"},
+              str(repoconfig.detect(pk3)["check"]))
+mk2, _ = make_repo("mk2", {"Makefile": "test:\n\techo\nlint:\n\techo\n"})
+h.test_result("detect Makefile lint proposes make lint as fast",
+              repoconfig.detect(mk2)["check"] == {"full": "make test", "fast": "make lint"},
+              str(repoconfig.detect(mk2)["check"]))
+h.test_result("detect Makefile without lint keeps fast equal to full",
+              repoconfig.detect(mk)["check"]["fast"] == "make test")
 nothing, _ = make_repo("nothing")
 h.test_result("detect nothing", repoconfig.detect(nothing)["check"] == {} and repoconfig.detect(nothing)["install"] is None)
 sh(["git", "remote", "set-url", "origin", "git@github.com:acme/widgets.git"], nothing)
@@ -290,6 +308,25 @@ write_cfg(green, "test -f ok.txt && echo changed")
 h.test_result("doctor_passed flips false when flow.yaml changes", not repoconfig.doctor_passed(green))
 repoconfig.doctor(green)
 h.test_result("doctor_passed true again after re-running doctor", repoconfig.doctor_passed(green))
+
+# doctor notes a check.fast that runs a test suite
+def shape_notes(name, full, fast=None):
+    repo, _ = make_repo(name, {"ok.txt": "yes\n"})
+    write_cfg(repo, full, '  fast: "%s"\n' % fast if fast else "")
+    rep = repoconfig.doctor(repo)
+    return rep.ok, [x for x in rep.lines if "looks like it runs a test suite" in x], \
+        [x for x in rep.lines if "same command as check.full" in x]
+
+
+ok_t, suite, same = shape_notes("shape-pytest", "just check", "pytest -q")
+h.test_result("doctor notes a check.fast that runs a test suite",
+              ok_t and len(suite) == 1 and "pytest -q" in suite[0] and "check.tests" in suite[0] and not same,
+              str(suite))
+ok_s, suite, same = shape_notes("shape-ruff", "just check", "ruff check .")
+h.test_result("doctor has no test-suite note for a static check.fast", ok_s and not suite and not same, str(suite))
+ok_e, suite, same = shape_notes("shape-same", "pytest -q")
+h.test_result("doctor gives only the same-command note when check.fast equals check.full",
+              ok_e and not suite and len(same) == 1, str(suite + same))
 
 # the flow.yaml kept outside the repo
 h.test_result("repo_key is owner.name from the origin URL", repoconfig.repo_key(nothing) == "acme.other-thing",
