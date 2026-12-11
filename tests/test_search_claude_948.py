@@ -379,7 +379,7 @@ def test_t10c_later_word_grep_failure():
                 '  if [ "$a" = betaword ]; then echo "grep: broken" >&2; exit 2; fi\n'
                 'done\n'
                 f'exec {shlex.quote(grep)} "$@"\n'))
-    result, _ = run_worker(words, path, env, have_tac="1")
+    result, _ = run_worker(words, path, env)
     t("T10c worker: exit code is 1 when a later word's grep fails", result.returncode == 1,
       describe(result))
     t("T10c worker: reports error scanning", "error scanning" in result.stderr, describe(result))
@@ -390,7 +390,7 @@ def test_t10c_later_word_grep_failure():
                 f'  if [ "$a" = betaword ]; then rm -f {shlex.quote(str(gone))}; exit 2; fi\n'
                 'done\n'
                 f'exec {shlex.quote(grep)} "$@"\n'))
-    result, _ = run_worker(words, gone, env, have_tac="1")
+    result, _ = run_worker(words, gone, env)
     t("T10c vanished: exit code is 0 when the file vanished during a later grep",
       result.returncode == 0, describe(result))
     t("T10c vanished: no error scanning message", "error scanning" not in result.stderr,
