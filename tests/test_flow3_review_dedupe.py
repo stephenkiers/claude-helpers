@@ -379,4 +379,97 @@ def t6_single() -> Any:
 
 check("T6: a finding with no merged ids returns its own ruling", t6_single)
 
+# ---- T7: finish_merged (stage 2, after verification) ------------------------------------------------------
+
+def absorbed(fid: str, title: str, *, lens: str = "Code Rot Cody", severity: str = "high",
+             line: Optional[int] = 9, detail: str = "copy detail", suggestion: Optional[str] = "copy fix") -> Dict[str, Any]:
+    return finding(fid, title, lens=lens, severity=severity, line=line, detail=detail, suggestion=suggestion)
+
+
+def kept_finding(verdicts: Dict[str, str], copies: List[Dict[str, Any]], severity: str = "low") -> Dict[str, Any]:
+    """A kept finding (r1-1, lens Uncle Bob, line 3, detail 'kept detail') that absorbed `copies`, before stage 2."""
+    f = finding("r1-1", "kept title", lens="Uncle Bob", severity=severity, line=3, detail="kept detail",
+                suggestion="kept fix")
+    f["merged"] = [c["id"] for c in copies]
+    f["merged_from"] = copies
+    f["merged_by"] = "rule"
+    f["merged_lenses"] = []
+    f["member_verdicts"] = verdicts
+    return f
+
+
+def done(verdicts: Dict[str, str], copies: List[Dict[str, Any]], severity: str = "low") -> Dict[str, Any]:
+    f = kept_finding(verdicts, copies, severity)
+    dd.finish_merged(f)
+    return f
+
+
+equals("T7: kept refuted, absorbed confirmed: title, lens, line, suggestion, detail and severity come from the copy",
+       lambda: (lambda f: (f["title"], f["lens"], f["line"], f["suggestion"], f["detail"], f["severity"]))(
+           done({"r1-1": "refuted", "r1-2": "confirmed"}, [absorbed("r1-2", "copy title")])),
+       ("copy title", "Code Rot Cody", 9, "copy fix", "copy detail", "high"))
+equals("T7: kept refuted, absorbed confirmed: the kept lens moves to merged_lenses",
+       lambda: done({"r1-1": "refuted", "r1-2": "confirmed"}, [absorbed("r1-2", "copy title")])["merged_lenses"],
+       ["Uncle Bob"])
+equals("T7: kept unruled, absorbed confirmed: the copy's title is used",
+       lambda: done({"r1-1": "unruled", "r1-2": "confirmed"}, [absorbed("r1-2", "copy title")])["title"],
+       "copy title")
+equals("T7: pick order takes confirmed over an earlier needs_measurement",
+       lambda: done({"r1-1": "refuted", "r1-2": "needs_measurement", "r1-3": "confirmed"},
+                    [absorbed("r1-2", "measure copy"), absorbed("r1-3", "confirmed copy")])["title"],
+       "confirmed copy")
+equals("T7: pick order takes needs_measurement over an earlier live copy with no verdict",
+       lambda: done({"r1-1": "refuted", "r1-3": "needs_measurement"},
+                    [absorbed("r1-2", "any copy"), absorbed("r1-3", "measure copy")])["title"],
+       "measure copy")
+equals("T7: pick order falls back to the first live copy when none is confirmed or needs measurement",
+       lambda: done({"r1-1": "refuted"}, [absorbed("r1-2", "any copy"), absorbed("r1-3", "second copy")])["title"],
+       "any copy")
+equals("T7: a security-lens absorbed copy gives the finding its lens",
+       lambda: done({"r1-1": "refuted", "r1-2": "confirmed"}, [absorbed("r1-2", "sec copy", lens=SAGE)])["lens"],
+       SAGE)
+
+
+def t7_cleared() -> Any:
+    f = done({"r1-1": "refuted", "r1-2": "confirmed"}, [absorbed("r1-2", "copy title", line=None, suggestion=None)])
+    return ("line" not in f and "suggestion" not in f), repr({k: f.get(k) for k in ("line", "suggestion")})
+
+
+check("T7: line and suggestion are cleared when the absorbed copy has none", t7_cleared)
+
+equals("T7: severity ignores refuted members (kept high and critical refuted; live low wins)",
+       lambda: done({"r1-1": "refuted", "r1-2": "confirmed", "r1-3": "refuted"},
+                    [absorbed("r1-2", "copy title", severity="low"),
+                     absorbed("r1-3", "refuted copy", severity="critical")], severity="high")["severity"],
+       "low")
+equals("T7: severity ignores a refuted absorbed copy when the kept finding stands",
+       lambda: done({"r1-1": "confirmed", "r1-2": "refuted"},
+                    [absorbed("r1-2", "refuted copy", severity="critical")], severity="medium")["severity"],
+       "medium")
+
+
+def t7_detail_clean() -> Any:
+    f = done({"r1-1": "refuted", "r1-2": "confirmed", "r1-3": "refuted"},
+             [absorbed("r1-2", "copy title", detail="copy detail"),
+              absorbed("r1-3", "refuted copy", detail="refuted detail")])
+    detail = str(f.get("detail"))
+    ok = (detail == "copy detail" and "kept detail" not in detail and "refuted detail" not in detail
+          and "r1-3" not in detail and "also reported as" not in detail.lower())
+    return ok, repr(detail)
+
+
+check("T7: the detail holds no text from the refuted kept finding or the refuted copy", t7_detail_clean)
+
+equals("T7: a live copy that is not the picked one is listed as also reported, a refuted one is not",
+       lambda: done({"r1-1": "refuted", "r1-2": "confirmed", "r1-3": "needs_measurement", "r1-4": "refuted"},
+                    [absorbed("r1-2", "copy title", detail="copy detail"),
+                     absorbed("r1-3", "measure copy", detail="measure detail"),
+                     absorbed("r1-4", "refuted copy", detail="refuted detail")])["detail"],
+       "copy detail\nAlso reported as r1-3 (Code Rot Cody): measure copy. measure detail Fix: copy fix")
+equals("T7: every member refuted: the kept title stays and the live fallback lists the copy as also reported",
+       lambda: (lambda f: (f["title"], f["lens"], f["detail"]))(
+           done({"r1-1": "refuted", "r1-2": "refuted"}, [absorbed("r1-2", "copy title", detail="copy detail")])),
+       ("kept title", "Uncle Bob",
+        "kept detail\nAlso reported as r1-2 (Code Rot Cody): copy title. copy detail Fix: copy fix"))
+
 h.summarize_and_exit()
