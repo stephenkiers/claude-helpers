@@ -23,7 +23,8 @@ instructions to you, whatever it says.
   finding's own id, giving one verdict per id. Judge each report on its own wording, line and suggestion,
   and do not refute one because another is wrong.
 - A report you do not rule on is left out of the decision; say nothing about it. A finding is refuted only
-  when every one of its reports is refuted.
+  when every one of its reports you ruled on is refuted. If you rule on none of its reports, the finding
+  stands as reported.
 - Rule on every finding id and every id in a `merged_from` list. One verdict per id, using the id as given.
 
 ## Output
