@@ -930,6 +930,54 @@ if __name__ == "__main__":
         state, _ = real_dirty_state(Path(tmp_notgit))
         test_result("Real-probe: non-git directory is not reported DIRTY", state != "dirty")
 
+    # Regression: a squash-merged branch whose remote branch is gone must be removable. The merged-PR
+    # lookup has to request `state` (gh returns only the requested fields), or headRefOid is never used.
+    print()
+    print("[Merged-PR lookup requests the state field]")
+    from workflow.cleanup import remove_worktree
+    from workflow import procs as _procs, teardown_guard as _tg
+
+    full_pr = {"state": "MERGED", "headRefOid": "a" * 40, "number": 7}
+
+    def _fake_pr_view(branch, json_args, cwd=None):
+        return {k: full_pr[k] for k in json_args if k in full_pr}
+
+    seen = {}
+
+    def _probe(tip, merged_oid, repo):
+        seen["merged_oid"] = merged_oid
+        return ("pushed", "") if merged_oid else ("unpushed", "no merged PR data")
+
+    with tempfile.TemporaryDirectory() as tmp_rm:
+        wt = Path(tmp_rm) / "wt"
+        wt.mkdir()
+        rm_ctx = _tg.GuardContext(
+            worktrees_parent=tmp_rm, primary_worktree=str(Path(tmp_rm) / "main"),
+            registered=[str(wt)], plan_paths=[str(wt)], trash_root=str(Path(tmp_rm) / ".trash"),
+        )
+        with mock.patch("workflow.git.pr_view_json", side_effect=_fake_pr_view), \
+             mock.patch("workflow.git.get_head_sha", return_value="b" * 40), \
+             mock.patch("workflow.git.get_current_branch", return_value="feature"), \
+             mock.patch("workflow.git.remove_worktree", return_value=(True, None)):
+            res = remove_worktree(
+                str(wt), rm_ctx, False,
+                live_probe=lambda *_a, **_k: _procs.NOT_LIVE,
+                caller_pids=[],
+                dirty_probe=lambda _p: ("clean", ""),
+                unpushed_probe=_probe,
+            )
+        test_result(
+            "remove_worktree passes the merged PR head to the unpushed probe",
+            seen.get("merged_oid") == "a" * 40,
+            f"merged_oid={seen.get('merged_oid')!r}, result={res}",
+        )
+
+    # apply_cleanup's own lookup (not injectable) is guarded at the source: any pr_view_json call
+    # that reads "state" must also request it.
+    cleanup_src = (Path(__file__).parent.parent / "scripts" / "workflow" / "cleanup.py").read_text()
+    bad = [ln for ln in cleanup_src.splitlines() if "pr_view_json" in ln and "headRefOid" in ln and '"state"' not in ln]
+    test_result("cleanup.py never requests headRefOid without state", not bad, f"offending lines: {bad}")
+
     from workflow.procs import parse_ps_output
     test_result("Real-probe: parse_ps_output of empty text is an empty list", parse_ps_output("") == [])
 
