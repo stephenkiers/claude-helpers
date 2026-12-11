@@ -342,9 +342,10 @@ def finish_merged(f: Doc) -> None:
 def group_verdict(f: Mapping[str, Any], ruled: Mapping[str, Mapping[str, Any]]) -> Optional[Doc]:
     """
     The verdict for a finding and its merged copies, or None when no id in the group was ruled on (the caller then
-    counts the finding confirmed). When some id was ruled on, an id the verifier did not rule on is 'unruled' and
-    counts as confirmed. Refuted only when every id is refuted; otherwise confirmed when any id is confirmed or
-    unruled; otherwise needs_measurement, whose command comes only from an id that needs measurement.
+    counts the finding confirmed). When some id was ruled on, an id the verifier did not rule on is 'unruled' and is
+    left out of the decision: silence never confirms a finding the verifier refuted. Refuted when every ruled id is
+    refuted; otherwise confirmed when any ruled id is confirmed; otherwise needs_measurement, whose command comes
+    only from an id that needs measurement.
     """
     fid = str(f.get('id') or '')
     merged = [str(x) for x in f.get('merged') or []]
@@ -367,13 +368,13 @@ def group_verdict(f: Mapping[str, Any], ruled: Mapping[str, Mapping[str, Any]]) 
 
     def part(i: str) -> str:
         if member_verdicts[i] == 'unruled':
-            return '%s: not ruled on; counted as confirmed' % i
+            return '%s: not ruled on; left out of the decision' % i
         return '%s: %s' % (i, evidence[i]) if evidence[i] else i
 
-    if all(member_verdicts[i] == 'refuted' for i in ids):
+    if all(member_verdicts[i] == 'refuted' for i in decided):
         return {'verdict': 'refuted', 'evidence': '; '.join(part(i) for i in ids),
                 'member_verdicts': member_verdicts}
-    if any(member_verdicts[i] in ('confirmed', 'unruled') for i in ids):
+    if any(member_verdicts[i] == 'confirmed' for i in decided):
         return {'verdict': 'confirmed', 'evidence': '; '.join(part(i) for i in ids),
                 'member_verdicts': member_verdicts}
     command = next((str(ruled[i].get('command')) for i in ids

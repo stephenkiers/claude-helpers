@@ -355,7 +355,7 @@ T6 = [
     ("every id refuted", ruled(ruling("r1-1", "refuted"), ruling("r1-2", "refuted")),
      "refuted", {"r1-1": "refuted", "r1-2": "refuted"}),
     ("absorbed unruled, kept refuted", ruled(ruling("r1-1", "refuted")),
-     "confirmed", {"r1-1": "refuted", "r1-2": "confirmed"}),
+     "refuted", {"r1-1": "refuted", "r1-2": "unruled"}),
     ("refuted plus needs_measurement",
      ruled(ruling("r1-1", "refuted"), ruling("r1-2", "needs_measurement", COMMAND)),
      "needs_measurement", {"r1-1": "refuted", "r1-2": "needs_measurement"}),
