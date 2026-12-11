@@ -7,49 +7,15 @@ Kept in its own file because tests/test_expert_flow_hand_finished_coverage_docs.
 Run with: python3 tests/test_expert_flow_take_over_order_docs.py
 """
 
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _test_harness import Harness, REPO_ROOT
-
-DOC = (REPO_ROOT / "commands" / "expert-flow.md").read_text(encoding="utf-8")
-TAKE_OVER_MARKER = "**Take over** — leave everything as is."
-LOG_MARKER = "log `taken-over` for `<STEP>`"
-COV_STUB = "STUB: superseded by take over"
-EVIDENCE_STUB = "superseded by take over\"}"
-PAUSE_LEAD = "Then, for every step, set `status: paused`"
-FIX_ONLY_LEAD = "For `fix`, also overwrite the evidence file before logging"
-
-
-def take_over_bullet() -> str:
-    """The Take over bullet: from its marker line up to the next bullet item."""
-    lines = DOC.splitlines()
-    for i, line in enumerate(lines):
-        if TAKE_OVER_MARKER in line:
-            out = [line]
-            for nxt in lines[i + 1:]:
-                if not nxt.strip() or re.match(r"\s*- \*\*", nxt):
-                    break
-                out.append(nxt)
-            return "\n".join(out)
-    return ""
-
-
-def hand_finished_section() -> str:
-    """The 'Hand-finished coverage' section up to the next heading."""
-    lines = DOC.splitlines()
-    for i, line in enumerate(lines):
-        if "Hand-finished coverage" in line and line.startswith("#"):
-            out = [line]
-            for nxt in lines[i + 1:]:
-                if nxt.startswith("#"):
-                    break
-                out.append(nxt)
-            return "\n".join(out)
-    return ""
-
+from _test_harness import Harness
+from _take_over_support import (  # noqa: E402
+    COV_STUB, EVIDENCE_STUB, FIX_ONLY_LEAD, LOG_MARKER, PAUSE_LEAD,
+    hand_finished_section, take_over_bullet,
+)
 
 def t_coverage_before_log():
     bullet = take_over_bullet()
@@ -108,6 +74,15 @@ def t_guard_only_on_accepted_path():
     return ok, f"taken={taken} accepted={accepted} guard={guard}"
 
 
+def t_stub_before_every_verifier_run():
+    sec = hand_finished_section()
+    stub = sec.find("printf 'STUB: coverage unavailable: verifier did not complete")
+    run = sec.find("flow-verify-receipt.py\" --step implement")
+    evidence = sec.find('"reason":"verifier did not complete"')
+    ok = 0 <= stub < run and 0 <= evidence < run
+    return ok, f"coverage stub={stub} evidence stub={evidence} first verifier command={run}"
+
+
 CASES = [
     ("TO Take over writes the coverage stub before the taken-over log", t_coverage_before_log),
     ("TO Take over writes the fix evidence stub before the taken-over log", t_evidence_before_log),
@@ -116,6 +91,7 @@ CASES = [
     ("TO pause lead-in precedes status: paused and the merge reset follows it", t_pause_lead_before_status),
     ("TO taken-over path reruns the verifier on every resume", t_taken_over_reruns_every_resume),
     ("TO STUB-or-missing guard applies only to the accepted path", t_guard_only_on_accepted_path),
+    ("TO both files are stubbed before the verifier runs", t_stub_before_every_verifier_run),
 ]
 
 
