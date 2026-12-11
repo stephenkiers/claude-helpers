@@ -244,12 +244,26 @@ The lenses that always run in a first review round are Code Rot Cody, the Consis
 and North Star Nick. Contrarian Carl runs after them in every round, reads what they found, adds what they
 missed and disputes what he thinks is wrong; his reason is shown beside the finding.
 
-Nothing from the review is deferred without you. Each finding the triage would put off becomes a card with
-three options: fix it here, file it, or leave it. If you choose "file it" the driver files the issue and the
-record carries its number. A round asks at most eight of these, worst first; any beyond that are listed at
-the merge gate as deferred and not asked. The pull request body ends with a list, written by the driver from
-its records, of every review finding the change does not fix. A pull request that already exists keeps its
-old body when the flow ships again.
+**Where review findings go.** The Triage Chief marks each finding with a scope: `own_change` (this change
+caused it), `required` (the ticket cannot be done without it) or `beyond` (a real problem outside this
+ticket), and says whether fixing it would widen the pull request. The driver then decides, not the model:
+
+- A finding is fixed in this pull request when it is the change's own, is required, is high or critical, or
+  is a low-severity fix inside files the pull request already changes that does not widen it.
+- Any other medium finding is filed as a follow-up issue at once, with no card. The issue ends with a
+  follow-up marker (the flow, the pull request, the severity, the files, and a key made from the finding's
+  file and title). Before filing, the driver looks for an exact match: an issue this flow already filed in
+  any round, or an open issue with the same marker key. On a match nothing new is filed. The merge gate's
+  deferred list shows "filed as #N" or "already tracked as #N". A filing that fails keeps a draft in the
+  flow's `followups/` folder and says it is not filed; the flow does not stop.
+- A deferred low finding outside the pull request's files, or one that would widen it, and any deferred
+  finding the triage gave no scope, become a card as before. A plan non-goal stays deferred as before.
+
+Each such card has three options: fix it here, file it, or leave it. If you choose "file it" the driver
+files the issue and the record carries its number. A round asks at most eight of these, worst first; any
+beyond that are listed at the merge gate as deferred and not asked. The pull request body ends with a list,
+written by the driver from its records, of every review finding the change does not fix. A pull request that
+already exists keeps its old body when the flow ships again.
 
 A review finding against one of the flow's own spec tests is a question for you, because a fixer may not
 edit a spec test on its own. The card offers "fix" (recommended) and "leave". On "fix", that one fix unit may

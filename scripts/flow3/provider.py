@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from scripts.flow3 import gitops
+from scripts.flow3.followup_match import Candidate, parse_marker
 from scripts.flow3.repoconfig import RepoConfig, repo_name
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
@@ -101,7 +102,8 @@ class Provider:
         raise NotImplementedError
 
     def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
-        """File a new issue and return its number. Called only for a follow-up a human chose to file."""
+        """File a new issue and return its number. Called for a follow-up a human chose to file, or one the review
+        routing files on its own (scripts/flow3/steps/review_route.py)."""
         raise NotImplementedError
 
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:
@@ -114,6 +116,11 @@ class Provider:
     def issue_states(self, numbers: Sequence[int]) -> Dict[int, str]:
         """{number: "open" | "closed"} for the given issue numbers, in one lookup. Numbers it cannot find
         are omitted. Raises ProviderError when the lookup itself fails."""
+        raise NotImplementedError
+
+    def list_followups(self, limit: int) -> List[Candidate]:
+        """Up to `limit` open issues whose body carries a flow3 follow-up marker, with number, title and body.
+        Raises ProviderError when the lookup fails."""
         raise NotImplementedError
 
     def sub_issues(self, number: int) -> list[int]:
@@ -274,6 +281,28 @@ class LocalProvider(Provider):
         if not (self.data / "issues" / ("%d.md" % number)).is_file():
             raise ProviderError("issue #%d not found" % number)
         (self.data / "issues" / ("%d.closed" % number)).write_text("", encoding="utf-8")
+
+    def list_followups(self, limit: int) -> List[Candidate]:
+        """Open issue files whose body carries a follow-up marker, newest first, at most `limit`. An issue file
+        that cannot be read is skipped. `limit <= 0` returns an empty list."""
+        out: List[Candidate] = []
+        if limit <= 0:
+            return out
+        issues_dir = self.data / "issues"
+        for n in sorted((int(p.stem) for p in issues_dir.glob("*.md") if p.stem.isdigit()), reverse=True):
+            if (issues_dir / ("%d.closed" % n)).exists():
+                continue
+            try:
+                first, _, rest = self._issue_file(n).read_text(encoding="utf-8").partition("\n")
+            except OSError:
+                continue
+            if parse_marker(rest) is None:
+                continue
+            title = first[1:].strip() if first.startswith("#") else first.strip()
+            out.append(Candidate(number=n, title=title, body=rest.strip("\n")))
+            if len(out) >= limit:
+                break
+        return out
 
     # -- pull requests -----------------------------------------------------------------------
     def list_open(self, limit: int) -> List[OpenItem]:
@@ -651,6 +680,27 @@ class GithubProvider(Provider):
             if _BASE_MOVED.search(str(exc)):
                 raise BaseMoved(str(exc))
             raise
+
+    def list_followups(self, limit: int) -> List[Candidate]:
+        """One `gh issue list` search for open issues whose body names the follow-up marker; rows whose body
+        holds no readable marker, or no positive integer `number`, are skipped. `limit <= 0` calls nothing."""
+        if limit <= 0:
+            return []
+        rows = self._json(["issue", "list", "--state", "open", "--search", "flow3-followup in:body",
+                           "--json", "number,title,body", "--limit", str(limit)])
+        if not isinstance(rows, list):
+            raise ProviderError("gh issue list: unexpected gh output")
+        out: List[Candidate] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            number = row.get("number")
+            if type(number) is not int or number <= 0:
+                continue
+            body = str(row.get("body") or "")
+            if parse_marker(body) is not None:
+                out.append(Candidate(number=number, title=str(row.get("title") or ""), body=body))
+        return out
 
     def list_open(self, limit: int) -> List[OpenItem]:
         """Up to `limit` open issues, then up to `limit` open pull requests, from `gh ... list`.

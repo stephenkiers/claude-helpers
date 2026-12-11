@@ -229,6 +229,28 @@ err = raises(lambda: prov.add_sub_issue(3, 7), ProviderError)
 h.test_result("add_sub_issue: no numeric id is ProviderError and nothing is posted",
               err is not None and len(calls()) == 1, repr(err))
 
+# -- list_followups: one gh issue list search, rows without a readable marker skipped
+from scripts.flow3.followup_match import Marker, render_marker  # noqa: E402
+MARK = render_marker(Marker(key="abc123abc123", flow="f", pr=None, severity="medium", files=("a.py",)))
+fixture(issue_list=ok([{"number": 7, "title": "Marked", "body": "text\n\n" + MARK},
+                       {"number": 8, "title": "Names the tag only", "body": "flow3-followup mentioned"},
+                       {"number": "9", "title": "bad number", "body": MARK}, "junk"]))
+fu = prov.list_followups(20)
+argv = last_argv()
+h.test_result("list_followups keeps only rows with a readable marker and an integer number",
+              [(c.number, c.title) for c in fu] == [(7, "Marked")], repr(fu))
+h.test_result("list_followups is one open-issue search for the marker tag with bodies",
+              len(calls()) == 1 and argv[:2] == ["issue", "list"] and "--state" in argv
+              and argv[argv.index("--state") + 1] == "open"
+              and argv[argv.index("--search") + 1] == "flow3-followup in:body"
+              and argv[argv.index("--json") + 1] == "number,title,body"
+              and argv[argv.index("--limit") + 1] == "20", repr(argv))
+fixture(issue_list={"code": 1, "stderr": "boom"})
+h.test_result("list_followups failure is ProviderError",
+              raises(lambda: prov.list_followups(5), ProviderError) is not None)
+fixture(issue_list=ok([]))
+h.test_result("list_followups with limit 0 calls nothing", prov.list_followups(0) == [] and calls() == [])
+
 # -- a missing binary
 missing = GithubProvider(SLUG, gh_bin=str(TMP / "does-not-exist"))
 h.test_result("missing gh is ProviderError", raises(lambda: missing.pr_state(1), ProviderError) is not None)

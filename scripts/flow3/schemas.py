@@ -397,10 +397,18 @@ VERIFIER: Schema = _obj(
     }
 )
 
+# Optional on doing_it, needs_you and deferred items: what the finding is to the ticket, and whether its fix widens
+# behaviour. The driver routes fix versus file from them (steps/review_route.py); an item without `scope` is
+# handled as before.
+TRIAGE_SCOPES = ("own_change", "required", "beyond")
+_ROUTE_FIELDS: Dict[str, Schema] = {"scope": {"type": "string", "enum": list(TRIAGE_SCOPES)}, "widens": _BOOL}
+
 TRIAGE: Schema = _obj(
     {
-        "doing_it": _arr(_obj({"finding_id": _TEXT, "fix": _TEXT, "files": _arr(_STR)}, required=["finding_id", "fix"])),
-        "needs_you": _arr(_obj({"finding_id": _TEXT, "question": QUESTION})),
+        "doing_it": _arr(_obj({"finding_id": _TEXT, "fix": _TEXT, "files": _arr(_STR), **_ROUTE_FIELDS},
+                              required=["finding_id", "fix"])),
+        "needs_you": _arr(_obj({"finding_id": _TEXT, "question": QUESTION, **_ROUTE_FIELDS},
+                               required=["finding_id", "question"])),
         "needs_measurement": _arr(
             _obj(
                 {"finding_id": _TEXT, "command": _TEXT, "read_only": _BOOL, "confirms_if": _TEXT},
@@ -412,7 +420,7 @@ TRIAGE: Schema = _obj(
             "kind": {"type": "string", "enum": list(DEFER_KINDS)}, "non_goal": _STR,
             "recommended": {"type": "string", "enum": list(DEFER_OPTIONS)},
             "recommended_why": _STR, "fix_cost": _STR, "leave_risk": _STR,
-            "issue_title": _STR, "issue_body": _STR,
+            "issue_title": _STR, "issue_body": _STR, **_ROUTE_FIELDS,
         }, required=["finding_id", "reason"])),
         "gut_check": _STR,
     },
