@@ -208,8 +208,8 @@ def t4_chain() -> Any:
 
 check("T4: A and C are never in one group", t4_chain)
 
-PLAIN_HIGH = finding("r1-1", LEAK, severity="high")
-SAGE_MEDIUM = finding("r1-2", LEAK, lens=SAGE)
+PLAIN_HIGH = finding("r1-1", LEAK, severity="high", detail="the token reaches the log")
+SAGE_MEDIUM = finding("r1-2", LEAK, lens=SAGE, detail="the token reaches the log")
 equals("T4: pick_survivor prefers the security member (second)",
        lambda: dd.pick_survivor([PLAIN_HIGH, SAGE_MEDIUM]), 1)
 equals("T4: pick_survivor prefers the security member (first)",
