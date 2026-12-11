@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import checks, config, gitops, heal, north_star, panel_decided, record
+from scripts.flow3 import checks, config, gitops, heal, mainsweep, north_star, panel_decided, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -560,6 +560,7 @@ def run(ctx: Ctx) -> StageResult:
                     record.journal(ctx.flow, "Main was not marked verified: %s." % exc)
             else:
                 record.journal(ctx.flow, "Main was not marked verified: the new base sha is unknown.")
+        mainsweep.start_if_due(ctx)  # the regression sweep every check.sweep_every merges; never raises (#792)
         warnings = _post_merge(ctx, wt, branch, str(won["head"]))
         ctx.flow.set_data("merge", {"attempts": won["attempts"], "merged": True, "merged_sha": merged_sha,
                                     "warnings": warnings})
