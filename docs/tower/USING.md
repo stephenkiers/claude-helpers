@@ -266,13 +266,15 @@ of the `max_running` slots, and nothing is sent while the repo is paused.
 
 | Fault | Heal | Bound |
 |---|---|---|
-| A stop of class `limit` | `resume` once the stop is 15 min old | once per stop, twice per ticket for the class |
+| A stop of class `limit` | `resume` once the stop is 15 min old, or 60 s after the limit resets when the stop records a later reset time | once per stop, twice per ticket for the class |
 | A stop of class `merge-contended` | `resume` once the stop is 2 min old | once per stop, twice per ticket for the class |
 | Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace | twice per batch of questions |
 | The answered heal is used up and the ticket is still parked | shown in Needs you as a stop, `answered but not resumed` | - |
 
 A resume you make by hand is not counted and does not reset the count. A send counts only when flow3
-reports success (a dry run sends nothing). While a retry is pending, Needs you does not show the stop; once
+reports success (a dry run sends nothing). A `limit` stop records when the limit resets (`resets_at` in its
+`stop.json`) when the driver knows it; Tower waits for that time, so a long limit does not use up both resumes
+before it lifts. A reset time more than 7 days after the stop is ignored. While a retry is pending, Needs you does not show the stop; once
 the retries for that class are used up, the stop is shown with "Tower retried and will not again." Any
 other stop class is shown to you at once. The state is in `$TOWER_HOME/<repo>/heals.json`; when that file
 is more than two minutes old (no orchestrator ticking), Needs you shows every stop.

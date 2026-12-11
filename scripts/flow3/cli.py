@@ -316,7 +316,7 @@ def _read_stdin(what: str) -> str:
 
 
 def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
-    action = engine.run_flow(flow, event, stages, build_ctx)
+    action = engine.run_flow(flow, event, stages, build_ctx, pin=True)
     if action.kind == "stop":
         print(record.stop_screen(flow))
         return 2

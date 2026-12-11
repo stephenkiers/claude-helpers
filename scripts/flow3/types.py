@@ -5,6 +5,7 @@ Model outputs stay plain dicts (validated against scripts/flow3/schemas.py). The
 the driver's own vocabulary: calls, checks, failures, stops, stage results, and the state machine.
 """
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
@@ -79,6 +80,8 @@ class FlowStop(Exception):
         # Set by heal.call: what the stopped call used before it stopped.
         self.turns = 0
         self.cost_usd = 0.0
+        # Set by heal.call on a `limit` stop: when the limit resets (epoch seconds), None when unknown.
+        self.resets_at: Optional[float] = None
 
 
 # Why an expert did not answer a rebuttal round. plan.py stores one of these codes on the round; the card and
@@ -225,12 +228,22 @@ class StopInfo:
     tree: str = ""
     # The spec files released for the attempt that produced this stop (empty when none).
     released: Tuple[str, ...] = ()
+    # A `limit` stop: when the limit resets (epoch seconds), None when unknown. Tower resumes it after this.
+    resets_at: Optional[float] = None
+
+
+def epoch_or_none(value: Any) -> Optional[float]:
+    """`value` as epoch seconds when it is a finite positive number (not a bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
 
 
 def make_stop(cls: str, reason: str, stage: str, resume_command: str,
               evidence: Optional[str] = None, tried: Optional[List[str]] = None,
               blocked: Optional[Dict[str, Any]] = None, worktree: str = "", head: str = "",
-              tree: str = "", released: Optional[List[str]] = None) -> StopInfo:
+              tree: str = "", released: Optional[List[str]] = None,
+              resets_at: Optional[float] = None) -> StopInfo:
     """Build a StopInfo. Raises ValueError for an unknown class or an empty reason or resume command."""
     if cls not in STOP_CLASSES:
         raise ValueError(f"unknown stop class: {cls!r}")
@@ -241,7 +254,7 @@ def make_stop(cls: str, reason: str, stage: str, resume_command: str,
     return StopInfo(cls=cls, reason=reason.strip(), stage=stage, evidence=evidence,
                     tried=tuple(tried or ()), resume_command=resume_command,
                     blocked=blocked, worktree=worktree, head=head, tree=tree,
-                    released=tuple(released or ()))
+                    released=tuple(released or ()), resets_at=resets_at)
 
 
 @dataclass(frozen=True)
@@ -310,6 +323,8 @@ class Event:
     expect_head: str = ""
     # stage_failed: the blocked record the stage raised with (None when there is none).
     blocked: Optional[Dict[str, Any]] = None
+    # stage_failed: a `limit` stop's reset time (epoch seconds), None when unknown.
+    resets_at: Optional[float] = None
     # resume: release the blocked spec files for one stage attempt; release_paths narrows the set.
     commit: bool = False  # resume: commit what is uncommitted in the worktree first
     release: bool = False

@@ -151,6 +151,32 @@ h.test_result("records accumulate", checks.passed_before("r", "tree1", "just che
 checks.record_pass("r", "", "x")
 h.test_result("an empty tree is never recorded", not checks.passed_before("r", "", "x"))
 
+# satisfying_commands: a full pass also satisfies fast, never the reverse (#983)
+for mode, command, fast, full, want in [
+        ("fast", "f", "f", "F", ["f", "F"]),
+        ("full", "F", "f", "F", ["F"]),
+        ("fast", "f", "f", "f", ["f"]),
+        ("fast", "f", "f", "", ["f"]),
+        ("full", "f", "f", "f", ["f"]),
+        ("fast", "other", "f", "F", ["other"]),
+        ("tests", "t", "f", "F", ["t"]),
+        ("install", "i", "f", "F", ["i"]),
+]:
+    got = checks.satisfying_commands(mode, command, fast, full)
+    h.test_result("satisfying_commands(%s, %r, fast=%r, full=%r) is %r" % (mode, command, fast, full, want),
+                  got == want, repr(got))
+
+# pass_on_record: the first command with a recorded pass on the tree
+checks.record_pass("r", "tree3", "full")
+h.test_result("pass_on_record: the stronger command's pass is found",
+              checks.pass_on_record("r", "tree3", ["fast", "full"]) == "full")
+checks.record_pass("r", "tree3", "fast")
+h.test_result("pass_on_record: the check's own command comes first",
+              checks.pass_on_record("r", "tree3", ["fast", "full"]) == "fast")
+h.test_result("pass_on_record: nothing recorded is None",
+              checks.pass_on_record("r", "tree4", ["fast", "full"]) is None)
+h.test_result("pass_on_record: an empty tree is None", checks.pass_on_record("r", "", ["x"]) is None)
+
 # check queue (check.max_concurrent): the turn is taken before the clock starts, the held env reaches the
 # child, and install and format are never queued
 from contextlib import contextmanager  # noqa: E402

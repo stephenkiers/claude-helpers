@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-from scripts.flow3 import checks, dead_driver, driver, gitops, heal, record
+from scripts.flow3 import checks, codepin, dead_driver, driver, gitops, heal, record
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -457,21 +457,22 @@ def _note_merge_head(flow: FlowDir, start: str, reference: str) -> None:
 
 
 def _run_one(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
-             build_ctx: Callable[[FlowDir], Any]) -> Event:
+             build_ctx: Callable[[FlowDir], Any], code_head: str = "") -> Event:
     """Run one stage function and convert its outcome to the next event. At the merge stages the head is recorded
     at the end of the run, however it ends, but only when the run began on the reference (see _note_merge_head)."""
     if stage not in MERGE_STAGES:
-        return _run_stage(flow, stage, stages, build_ctx)
+        return _run_stage(flow, stage, stages, build_ctx, code_head)
     start, reference = _merge_run_start(flow)
     try:
-        return _run_stage(flow, stage, stages, build_ctx)
+        return _run_stage(flow, stage, stages, build_ctx, code_head)
     finally:
         _note_merge_head(flow, start, reference)
 
 
 def _run_stage(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
-               build_ctx: Callable[[FlowDir], Any]) -> Event:
-    """Run one stage function and convert its outcome to the next event."""
+               build_ctx: Callable[[FlowDir], Any], code_head: str = "") -> Event:
+    """Run one stage function and convert its outcome to the next event. `code_head` is the driver's code commit
+    at start ("" when not pinned): an unexpected error after the checkout moved says so in the stop's reason."""
     fn = stages.get(stage)
     if fn is None:
         return Event("stage_failed", stage=stage, stop_cls="runner",
@@ -487,29 +488,33 @@ def _run_stage(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
             raise TypeError(f"stage {stage!r} returned {type(result).__name__}, not StageResult")
     except FlowStop as stop:
         return Event("stage_failed", stage=stage, stop_cls=stop.cls, reason=stop.reason,
-                     evidence=stop.evidence, tried=tuple(stop.tried), blocked=_blocked_of(ctx, stop))
+                     evidence=stop.evidence, tried=tuple(stop.tried), blocked=_blocked_of(ctx, stop),
+                     resets_at=getattr(stop, "resets_at", None))
     except Exception as exc:  # a stage bug must become a recorded stop, never a lost traceback
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         errors = flow.path / "errors"
         errors.mkdir(exist_ok=True)
         path = errors / f"{stage}-{stamp}.txt"
         path.write_text(traceback.format_exc(), encoding="utf-8")
+        note = codepin.stop_note(code_head, codepin.checkout_head()) if code_head else ""
         return Event("stage_failed", stage=stage, stop_cls="runner",
-                     reason=f"{type(exc).__name__}: {exc}", evidence=str(path))
+                     reason=f"{type(exc).__name__}: {exc}{note}", evidence=str(path))
     if result.kind == "needs_human":
         return Event("stage_needs_human", stage=stage)
     return Event("stage_done", stage=stage, info=dict(result.info))
 
 
 def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
-             build_ctx: Callable[[FlowDir], Any]) -> Action:
+             build_ctx: Callable[[FlowDir], Any], pin: bool = False) -> Action:
     """Apply `event`, then run stages until an action that needs the process to exit. Returns it.
 
-    One process drives a flow at a time: a second caller gets `FlowBusy`.
+    One process drives a flow at a time: a second caller gets `FlowBusy`. With `pin` (a driving process), the
+    driver's code is loaded and its commit recorded under the lock before anything else (see _pin_driver).
     """
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
-            return _run_flow(flow, event, stages, build_ctx)
+            code_head = _pin_driver(flow) if pin else ""
+            return _run_flow(flow, event, stages, build_ctx, code_head)
     except LockHeld:
         raise FlowBusy("another process is already running %s" % flow.name) from None
     except FileNotFoundError:
@@ -535,6 +540,15 @@ class FlowBusy(Exception):
     """The flow is being driven by another live process."""
 
 
+def _pin_driver(flow: FlowDir) -> str:
+    """Load all of the driver's code and pinned files now, so an update of the checkout during the run cannot change
+    this process, and record the commit it started on as one `driver_start` event. Returns that commit."""
+    failed = codepin.preload()
+    head = codepin.checkout_head()
+    flow.event("driver_start", code_head=head, failed_imports=failed)
+    return head
+
+
 def _record_dead_driver(flow: FlowDir) -> None:
     """On a resume of a flow whose state is still `running`, record that the earlier driver exited without a stop.
 
@@ -557,7 +571,7 @@ def _record_dead_driver(flow: FlowDir) -> None:
 
 
 def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
-              build_ctx: Callable[[FlowDir], Any]) -> Action:
+              build_ctx: Callable[[FlowDir], Any], code_head: str = "") -> Action:
     pending_release: Optional[Tuple[str, ...]] = None
     if event.kind == "merge_decision" and event.decision == "merge":
         # Written under the run lock, so only the driver that will merge sets the approved head: a second
@@ -668,7 +682,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                     work.set_released(flow, list(this_release), owner="resume", role=blocked_role)
                     flow.event("release", paths=list(this_release), stage=action.stage)
                     record.journal(flow, "Released for one attempt: %s." % ", ".join(this_release))
-                event = _run_one(flow, action.stage, stages, build_ctx)
+                event = _run_one(flow, action.stage, stages, build_ctx, code_head)
             finally:
                 # N2: End the release only on done/error, not on park (stage_needs_human).
                 # A park leaves it in place so the worker can resume with the file still released.
