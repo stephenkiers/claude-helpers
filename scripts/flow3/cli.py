@@ -695,7 +695,7 @@ def _profile_remote_step(args: Any, root: Path, created: bool) -> Tuple[str, Opt
         try:
             answer = input('Create a private GitHub repo %s/%s for this profile and push it, so your other '
                            'machines can clone it? [y/N]: ' % (login, root.name)).strip().lower()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
             print()
             answer = ""
         if answer not in ("y", "yes"):

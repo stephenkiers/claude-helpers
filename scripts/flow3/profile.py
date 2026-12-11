@@ -942,8 +942,10 @@ def _existing_repo_hint(root: Path, repo_name: str, remote: str) -> str:
             except ValueError:
                 visibility = ''
         if visibility.upper() == 'PRIVATE':
+            # A create that failed late (a timeout, say) may already have written the remote.
+            verb = 'add' if push_url(root, remote) is None else 'set-url'
             return (f' A private repo {login}/{repo_name} already exists on GitHub. To use it, run: '
-                    f'git -C {root} remote add {remote} https://github.com/{login}/{repo_name}.git, '
+                    f'git -C {root} remote {verb} {remote} https://github.com/{login}/{repo_name}.git, '
                     'then `flow3 profile push`.')
         return (f' A repo {login}/{repo_name} already exists on GitHub and is not private, so it must not '
                 'be used for a profile. Delete it or make it private first.')
@@ -972,8 +974,9 @@ def create_remote(root: Path, name: Optional[str] = None, remote: str = 'origin'
         1. root is not a valid profile repo.
         2. the remote already exists.
         3. the name is not usable. Cases 1 to 3 leave no side effects, locally or on GitHub.
-        4. `gh repo create` failed or timed out. No remote is added and nothing is pushed, but the
-           repo may already exist on GitHub; the message says so when a probe finds it.
+        4. `gh repo create` failed or timed out. Nothing is pushed, but the repo may already exist
+           on GitHub, and gh may already have added the remote; the message says so when a probe
+           finds a private repo, with `git remote add` or, when the remote is there, `set-url`.
         5. gh created the repo but added no remote. A GitHub repo exists; nothing is pushed.
         6. the push was refused or failed (for example, the repo does not read back as PRIVATE).
            A GitHub repo and the local remote exist and nothing is pushed; `flow3 profile push` retries.

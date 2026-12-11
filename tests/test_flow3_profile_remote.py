@@ -334,6 +334,7 @@ if [ "$1" = "api" ]; then
     exit 0
 fi
 if [ "$1 $2" = "repo create" ]; then
+    [ -z "$LATE_ORIGIN_IN" ] || git -C "$LATE_ORIGIN_IN" remote add origin git@github.com:octo/half.git
     echo "boom: connection reset" >&2
     exit 1
 fi
@@ -377,6 +378,20 @@ def t10_late_failure_private_recipe():
     h.test_result("T10 the failed create adds no remote and pushes nothing",
                   profile.push_url(root) is None and commits(bare) == set() and SSH_LOG.read_text() == "",
                   repr(message))
+
+
+def t25_late_failure_with_remote_already_written():
+    root = new_profile("t25-late-origin")
+    os.environ["LATE_ORIGIN_IN"] = str(root)
+    try:
+        with late_gh(visibility="PRIVATE"):
+            message = error_of(lambda: profile.create_remote(root))
+    finally:
+        os.environ.pop("LATE_ORIGIN_IN", None)
+    h.test_result("T25 when the failed create left the remote behind, the recipe is set-url, not add",
+                  message is not None and profile.push_url(root) is not None
+                  and "remote set-url origin https://github.com/octo/t25-late-origin.git" in message
+                  and "remote add origin" not in message, repr(message))
 
 
 def t11_late_failure_public_or_no_probe():
@@ -469,7 +484,7 @@ def t17_flag_non_terminal_prints_then_creates():
     h.test_result("T17 the layout commit is pushed", git(target, "rev-parse", "HEAD") in commits(bare), out)
 
 
-def ask_capture(target, answer="", eof=False, create_remote=False):
+def ask_capture(target, answer="", eof=False, create_remote=False, interrupt=False):
     """Run setup in-process on a terminal; returns (return code, questions asked, whether gh created, output)."""
     reset_prefs()
     fake_gh()
@@ -479,6 +494,8 @@ def ask_capture(target, answer="", eof=False, create_remote=False):
         asked.append(prompt)
         if eof:
             raise EOFError
+        if interrupt:
+            raise KeyboardInterrupt
         return answer
 
     real_stdin, real_input = cli.sys.stdin, builtins.input
@@ -520,6 +537,20 @@ def t20_eof_at_question_is_no():
         rc, asked, made, out = ask_capture(TMP / ("t20-eof-" + label), eof=True, create_remote=create_remote)
         h.test_result("T20 EOF at the question (%s path) creates nothing and exits 0" % label,
                       rc == 0 and len(asked) == 1 and not made and "Traceback" not in out, repr((rc, out)))
+
+
+def t26_ctrl_c_at_question_is_no():
+    bare_for("t26")
+    for create_remote in (False, True):
+        label = "flag" if create_remote else "offer"
+        try:
+            rc, asked, made, out = ask_capture(TMP / ("t26-int-" + label), interrupt=True,
+                                               create_remote=create_remote)
+        except KeyboardInterrupt:
+            rc, asked, made, out = None, [], False, "KeyboardInterrupt escaped"
+        h.test_result("T26 Ctrl-C at the question (%s path) creates nothing and exits 0" % label,
+                      rc == 0 and len(asked) == 1 and not made, repr((rc, out)))
+    h.test_result("T26 Ctrl-C with the flag says nothing was created", "nothing created" in out, out)
 
 
 def t21_gh_login_rules():
@@ -586,6 +617,8 @@ CASES = [
     ("T22 README lists itself", t22_readme_lists_itself),
     ("T23 create_remote docstring", t23_create_remote_docstring_has_raises),
     ("T24 dash name CLI warns first", t24_dash_name_cli_warns_before_any_would_create),
+    ("T25 late failure, remote already written", t25_late_failure_with_remote_already_written),
+    ("T26 Ctrl-C is no", t26_ctrl_c_at_question_is_no),
 ]
 
 for case_name, case in CASES:
