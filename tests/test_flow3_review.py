@@ -29,6 +29,7 @@ os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 from scripts.flow3 import config, context, heal, mergegate, questions, repoconfig, runner  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
@@ -59,20 +60,12 @@ class Box:
         n = _COUNTER[0]
         origin = TMP / ("o%d.git" % n)
         self.clone = TMP / ("c%d" % n)
-        sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-        sh(["git", "clone", "-q", str(origin), str(self.clone)], TMP)
-        sh(["git", "config", "user.name", "t"], self.clone)
-        sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
-        (self.clone / ".claude").mkdir()
-        (self.clone / ".claude" / "flow.yaml").write_text(
-            "provider: local\ncheck: {full: 'true'}\n" + ("questions: {panel_stances: true}\n" if stances else ""))
-        (self.clone / "README.md").write_text("Nick keeps the change consistent\n")
-        (self.clone / "docs" / "adr").mkdir(parents=True)
-        (self.clone / "docs" / "adr" / "0001.md").write_text("NICK-SAYS-ADR keep one helper\n")
-        sh(["git", "add", "-A"], self.clone)
-        sh(["git", "commit", "-q", "-m", "init"], self.clone)
-        sh(["git", "push", "-q", "origin", "main"], self.clone)
-        self.base = sh(["git", "rev-parse", "HEAD"], self.clone)
+        self.base = seeded_repo(TMP, origin, self.clone, {
+            ".claude/flow.yaml":
+                "provider: local\ncheck: {full: 'true'}\n" + ("questions: {panel_stances: true}\n" if stances else ""),
+            "README.md": "Nick keeps the change consistent\n",
+            "docs/adr/0001.md": "NICK-SAYS-ADR keep one helper\n",
+        })
         issues = origin / "flow3" / "issues"
         issues.mkdir(parents=True)
         (issues / ("%d.md" % n)).write_text("# Review ticket\n\nBody.\n")
