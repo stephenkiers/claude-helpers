@@ -2,6 +2,13 @@
 """
 Tests that freshen rebases onto the commit it captured, not the moving origin/<base> ref (#921).
 Real git repos with a temp bare origin. Run with: python3 tests/test_workflow_freshen_race.py
+
+Cases:
+- S1 = origin/<base> moves between capture and rebase, so the rebase uses the captured sha
+- S2 = a conflicting rebase with a dirty worktree is recognised as ours and aborted, and the autostash is restored
+- S3 = the plain rebase argv is ['rebase', '--autostash', <sha>]
+- S4 = the captured sha is not 40-hex lowercase, so freshen skips with 'base unresolvable' and never rebases
+- S5 = the rev-parse that captures the sha raises, so freshen skips with 'internal error' and never rebases
 """
 
 import _test_harness  # noqa: F401  (isolates direct runs)
@@ -105,7 +112,12 @@ def origin_main(repo: Path) -> str:
 
 
 class Mover:
-    """Wraps the real run_git_command; moves origin/main right before `rebase --autostash` runs."""
+    """
+    Wraps the real run_git_command and records every `rebase --autostash` argv it sees.
+
+    move=True moves origin/main right before the rebase runs (the S1/S2 race).
+    move=False makes it a pure recorder of the rebase argv that does not move origin.
+    """
 
     def __init__(self, repo: Path, move: bool = True, name: str = "moved.txt", text: str = "m\n") -> None:
         self.repo, self.move, self.name, self.text = repo, move, name, text
@@ -164,7 +176,8 @@ def _s1() -> None:
 def _s2() -> None:
     repo = make_repo("README.md", "feature line\n")
     advance_base(repo, "README.md", "base line\n")
-    # an uncommitted tracked change, so --autostash makes a stash
+    # An uncommitted tracked change, so --autostash makes a stash. g.txt is dirty on purpose: it
+    # proves the autostash is restored after the abort and not left held in the stash stack.
     commit(repo, "g.txt", "g\n")
     (repo / "g.txt").write_text("dirty\n")
     before_head, before_stash = head(repo), stashes(repo)
@@ -190,6 +203,56 @@ def _s3() -> None:
     assert len(mover.rebase_calls) == 1, mover.rebase_calls
     assert mover.rebase_calls[0][:2] == ["rebase", "--autostash"]
     assert HEX40.match(mover.rebase_calls[0][-1]), mover.rebase_calls[0]
+
+
+class OntoFault:
+    """
+    Wraps the real run_git_command. The rev-parse that captures origin/<base>^{commit} returns
+    `output` (S4) or raises CalledProcessError (S5). Every rebase --autostash argv is recorded.
+    """
+
+    def __init__(self, output: str = "", raises: bool = False) -> None:
+        self.output, self.raises = output, raises
+        self.rebase_calls: List[List[str]] = []
+        self._real = wgit.run_git_command
+
+    def __call__(self, args, *a, **kw):
+        if args[:2] == ["rev-parse", "--verify"] and args[-1].endswith("^{commit}"):
+            if self.raises:
+                raise subprocess.CalledProcessError(128, args)
+            return self.output
+        if args and args[0] == "rebase" and "--autostash" in args:
+            self.rebase_calls.append(list(args))
+        return self._real(args, *a, **kw)
+
+    def run(self, repo: Path):
+        with mock.patch.object(wgit, "run_git_command", self):
+            return freshen(repo)
+
+
+@case("S4 a captured base sha that is not 40-hex skips as base unresolvable and never rebases")
+def _s4() -> None:
+    repo = make_repo()
+    advance_base(repo, "base.txt", "b\n")
+    fault = OntoFault(output="not-a-sha\n")
+    result = fault.run(repo)
+    assert result.action == "skipped", result
+    assert result.reason.startswith("base unresolvable"), result
+    assert not fault.rebase_calls, fault.rebase_calls
+
+
+@case("S5 a failing rev-parse of the base sha skips as internal error and never rebases")
+def _s5() -> None:
+    repo = make_repo()
+    advance_base(repo, "base.txt", "b\n")
+    fault = OntoFault(raises=True)
+    result = fault.run(repo)
+    assert result.action == "skipped", result
+    # freshen() catches the CalledProcessError before any rebase starts, so the reason is the
+    # generic internal-error text, not 'base unresolvable'.
+    assert result.reason.startswith("internal error"), result
+    assert "CalledProcessError" in result.reason, result
+    assert not fault.rebase_calls, fault.rebase_calls
 
 
 h.summarize_and_exit()
