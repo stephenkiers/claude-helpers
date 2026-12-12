@@ -88,7 +88,7 @@ def _group_problem(data: Mapping[str, Any]) -> Optional[str]:
     that way), so any other pgid is a group that was never verified. A reason otherwise."""
     pid = data.get("pid")
     pgid = data.get("pgid")
-    if not (_is_int(pid) and _is_int(pgid) and pid > 1 and pgid == pid):
+    if not (_is_int(pid) and _is_int(pgid) and pid is not None and pid > 1 and pgid == pid):
         return "pgid %r is not pid %r (above 1)" % (pgid, pid)
     return None
 
@@ -430,7 +430,7 @@ def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: S
     vanished = False  # a FileNotFoundError means an entry vanished during removal, from another sweeper or process
     try:
         common = _common_dir(Path(repo_root)) if repo_root is not None else None
-        if common is not None:
+        if common is not None and repo_root is not None:
             run = _repo_git({"repo_root": str(Path(repo_root))})
             if run is not None:
                 reason = _deregister_inside(run, path, common)
