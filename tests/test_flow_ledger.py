@@ -2,8 +2,8 @@
 """
 Tests for scripts/flow-ledger.py, the single owner of an expert-flow run's human.jsonl ledger (#287).
 
-Every case runs the real script as a subprocess against a temporary flow dir holding a stub
-state.json. Covered:
+Cases run the script in-process (tests/_inproc.py) against a temporary flow dir holding a stub
+state.json; the lock cases and two marked append cases run it as a real subprocess. Covered:
 1. append: seq assignment, the ten keys in ticket order, UTC ts, --text / --text-stdin handling,
    argument errors, transcript path rules, flow-dir validation
 2. supersede: `append --supersedes N` from pending, addressed and parked; refused from superseded
@@ -31,6 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _test_harness import Harness, REPO_ROOT
+from _inproc import run_python  # noqa: E402
 
 LEDGER = REPO_ROOT / "scripts" / "flow-ledger.py"
 KEYS = ["seq", "ts", "step", "attempt", "kind", "text", "transcript", "status", "addressed_by", "supersedes"]
@@ -46,26 +47,34 @@ def flow_dir(root, name):
     return flow
 
 
-def run(sub, flow, *args, stdin=None):
-    """Run `flow-ledger.py <sub> --flow-dir <flow> ...`. Returns (returncode, stdout, stderr)."""
-    cmd = [sys.executable, str(LEDGER), sub, "--flow-dir", str(flow), *args]
-    kwargs = {"capture_output": True, "timeout": 60}
-    if stdin is None:
-        kwargs["stdin"] = subprocess.DEVNULL
+def run(sub, flow, *args, stdin=None, e2e=False):
+    """Run `flow-ledger.py <sub> --flow-dir <flow> ...`. Returns (returncode, stdout, stderr).
+
+    In-process by default (tests/_inproc.py); `e2e=True` runs the real script as a subprocess so the
+    CLI entry point stays covered end to end. With no stdin, the subprocess gets DEVNULL and the
+    in-process run gets empty input, so a stdin read sees EOF either way.
+    """
+    argv = [str(LEDGER), sub, "--flow-dir", str(flow), *args]
+    if not e2e:
+        result = run_python(argv, input=b"" if stdin is None else stdin, text=False)
     else:
-        kwargs["input"] = stdin
-    result = subprocess.run(cmd, **kwargs)
+        kwargs = {"capture_output": True, "timeout": 60}
+        if stdin is None:
+            kwargs["stdin"] = subprocess.DEVNULL
+        else:
+            kwargs["input"] = stdin
+        result = subprocess.run([sys.executable, *argv], **kwargs)
     return result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
 
 
-def append(flow, kind="answer", text="a response", step="plan", attempt=1, extra=(), stdin=None):
+def append(flow, kind="answer", text="a response", step="plan", attempt=1, extra=(), stdin=None, e2e=False):
     """Run `append` with --text (or --text-stdin when stdin is given)."""
     args = ["--kind", kind, "--step", step, "--attempt", str(attempt), *extra]
     if stdin is None:
         args += ["--text", text]
-        return run("append", flow, *args)
+        return run("append", flow, *args, e2e=e2e)
     args += ["--text-stdin"]
-    return run("append", flow, *args, stdin=stdin)
+    return run("append", flow, *args, stdin=stdin, e2e=e2e)
 
 
 def mark(flow, seq, status, by=None):
@@ -175,7 +184,7 @@ def main():
 
         print("[Section 1] append")
         flow = flow_dir(root, "append-basic")
-        rc, out, err = append(flow, text="first")
+        rc, out, err = append(flow, text="first", e2e=True)  # real subprocess: CLI entry point
         h.test_result("first append exits 0", rc == 0, err)
         h.test_result("first append prints seq 1 on stdout", out.strip() == "1", repr(out))
         h.test_result("first append creates human.jsonl", ledger_path(flow).exists())
@@ -208,7 +217,7 @@ def main():
                       rc == 0 and load_records(flow)[-1]["text"] == "-x", err)
 
         flow = flow_dir(root, "append-stdin")
-        rc, _, err = append(flow, stdin=b"  lead\n\nmid  \n\n\n")
+        rc, _, err = append(flow, stdin=b"  lead\n\nmid  \n\n\n", e2e=True)  # real stdin pipe
         h.test_result("--text-stdin exits 0", rc == 0, err)
         h.test_result("--text-stdin strips exactly one trailing newline and keeps the rest",
                       load_records(flow)[0]["text"] == "  lead\n\nmid  \n\n",

@@ -16,6 +16,7 @@ os.environ.pop("FLOW3_CONFIG_HOME", None)  # this suite checks the default locat
 os.environ.pop("CLAUDE_CHECK_MAX_CONCURRENT", None)  # run_all pins it to 0; this suite asserts doctor's default and flow.yaml limit notes
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 
 def sh(args, cwd):
@@ -27,18 +28,7 @@ def make_repo(name, files=None):
     """A bare origin plus a clone with main pushed. Returns (clone, origin)."""
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    for rel, text in (files or {"README.md": "hi\n"}).items():
-        p = clone / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
-    sh(["git", "remote", "set-head", "origin", "main"], clone)
+    seeded_repo(TMP, origin, clone, files or {"README.md": "hi\n"}, set_head=True)
     return clone, origin
 
 

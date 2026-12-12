@@ -24,6 +24,7 @@ os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 from scripts.flow3 import context, principles, questions, record, repoconfig, schemas, voice  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
@@ -52,21 +53,14 @@ def make_ctx(with_principles=True, title="Questions ticket", trust="normal"):
     issue = _COUNTER[0]
     origin = TMP / ("o%d.git" % issue)
     clone = TMP / ("c%d" % issue)
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / ".claude").mkdir()
-    write_config(clone, "provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust)
-    (clone / "README.md").write_text("hi\n")
+    text = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s}\n" % trust
+    files = {".claude/flow.yaml": text, "README.md": "hi\n"}
     if with_principles:
-        (clone / "docs").mkdir()
-        (clone / "docs" / "principles.md").write_text(
+        files["docs/principles.md"] = (
             "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
             "Revisit if: The helper does not fit.\n")
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
+    seeded_repo(TMP, origin, clone, files)
+    write_config(clone, text)  # the in-repo copy is unchanged; this also writes the outside file
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     (issues / ("%d.md" % issue)).write_text("# %s\n\n\nThe first real line of the body.\nMore.\n" % title)
