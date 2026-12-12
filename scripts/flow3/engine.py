@@ -758,7 +758,12 @@ def _record_dead_driver(flow: FlowDir) -> None:
     except ValueError:  # a killed driver can leave a torn last line; the death is still recorded
         events = []
     rows = list(events)
+    own_pin = False  # only this resume's driver_start is skipped; an earlier driver's own driver_start is the last event
     while rows and _resume_bookkeeping(rows[-1]):
+        if rows[-1].get("kind") == "driver_start":
+            if own_pin:
+                break
+            own_pin = True
         rows.pop()
     last = rows[-1] if rows else {}
     tail = dead_driver.log_tail(flow.path)
