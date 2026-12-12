@@ -392,8 +392,6 @@ h.test_result("clean wrong branch: resume refused, no stage runs", msg is not No
 
 # #915 (1): a merge decision without --expect-head still pins the head the gate showed, so a hand commit made at the
 # gate is shipped again and asked about, never merged unseen.
-from scripts.flow3.types import FlowState  # noqa: E402
-
 pinned: List[Any] = []
 gate = FlowDir.create("proj", 915, "Merge pin", ROOT)
 gate.set_flow_state(FlowState(stage="merge_gate", status="merge_gate"))
