@@ -178,7 +178,7 @@ def _repo_git(marker: Mapping[str, Any]) -> Optional[_GitRun]:
     stdout on success and None on any failure; it never raises.
     """
     try:
-        repo = marker.get("repo_root")
+        repo: str = marker.get("repo_root") or ""
         common = marker.get("common_dir")
         argv: Optional[List[str]] = None
         # git walks up from a plain directory into any enclosing repo, so repo_root is accepted only when its common
