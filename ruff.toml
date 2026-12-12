@@ -3,5 +3,12 @@
 # unqualified default rule set has grown to include opinionated plugins (bugbear,
 # flake8-blind-except, flake8-executable, ...) that this repo hasn't opted into.
 # See CLAUDE.md's local-CI section for how this is wired into `just check`.
+#
+# One exception for tests (#1096): B011 (`assert False`, which `python -O` strips), applied to
+# tests/ only. F631 (assert on a tuple, always true) is already part of F. PT018 (split a composite
+# assert) stays off: it has many existing hits and splitting them changes failure messages.
 [lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "B011"]
+
+[lint.per-file-ignores]
+"!tests/**" = ["B011"]
