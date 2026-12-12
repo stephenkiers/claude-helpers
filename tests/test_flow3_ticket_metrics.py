@@ -23,8 +23,8 @@ def at(secs: float) -> str:
     return (BASE + timedelta(seconds=secs)).isoformat()
 
 
-def e(secs: float, kind: str, **fields: Any) -> Dict[str, Any]:
-    return {"ts": at(secs), "kind": kind, **fields}
+def e(t: float, kind: str, /, **fields: Any) -> Dict[str, Any]:
+    return {"ts": at(t), "kind": kind, **fields}
 
 
 def close_to(got: Any, want: float) -> bool:

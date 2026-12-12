@@ -537,9 +537,11 @@ died_t = [e for e in twice.events() if e.get("kind") == "driver_died"]
 h.test_result("r1-21: after a failed commit, the second driver_died still names the original last event",
               len(died_t) == 2 and died_t[-1].get("last_event") == "stage_start"
               and died_t[-1].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died_t))
-# r2-3 / r2-6: the second journalled reason keeps the original event's stage (stage_start (merge)).
+# r2-3 / r2-6: the second journalled reason keeps the original event's stage (stage_start (merge)). The fixture writes
+# the first driver_died straight into events.jsonl, so it has no journal line; only the second death, recorded by the
+# _record_dead_driver call above, is journalled.
 twice_lines = [ln for ln in (twice.path / "journal.md").read_text().splitlines() if "after a dead driver" in ln]
 h.test_result("r2-3: the second dead-driver reason keeps the stage of the original event",
-              len(twice_lines) == 2 and "stage_start (merge)" in twice_lines[-1], str(twice_lines))
+              len(twice_lines) == 1 and "stage_start (merge)" in twice_lines[-1], str(twice_lines))
 
 h.summarize_and_exit()

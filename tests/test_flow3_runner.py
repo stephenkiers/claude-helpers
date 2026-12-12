@@ -173,7 +173,7 @@ def main() -> None:
     # the back-off wait is recorded as a limit_wait event before the sleep (counts as idle in ticket_metrics)
     recorded_at_sleep: List[List[Dict[str, Any]]] = []
     slept_flow: List[float] = []
-    sink = Sink(home)
+    sink = Sink(tmp / "sink-backoff")
 
     def recording_sleep(s: float) -> None:
         slept_flow.append(s)
@@ -194,7 +194,7 @@ def main() -> None:
 
     # no back-off active: no limit_wait event and no sleep
     (home / "limit.json").unlink()
-    sink = Sink(home)
+    sink = Sink(tmp / "sink-no-backoff")
     slept_flow.clear()
     script([{"output": {"status": "done", "n": 1}}])
     runner.run(spec(work), flow=sink)  # type: ignore[arg-type]
