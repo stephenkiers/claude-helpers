@@ -46,7 +46,7 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   changed-file tests. The selector (`scripts/check-minimum.py`) maps each changed file to the suites it owns
   (`test_<name>*.py`), not every suite that mentions it; its docstring has the rules. The merge gate runs the full check and is the authoritative gate; a minimum pass never satisfies it.
 - `just lint` — `ruff check .` (rules pinned in `ruff.toml` to the narrow, non-stylistic
-  `E4`/`E7`/`E9`/`F` set — real errors like unused imports and undefined names, not style opinions)
+  `E4`/`E7`/`E9`/`F` set — real errors like unused imports and undefined names, not style opinions — plus `B011`, `assert False`, in `tests/` only)
   plus `shellcheck` on every tracked `*.sh` file.
 - `just typecheck` — `mypy` over the `files =` list in `mypy.ini`: `scripts/workflow/`,
   `scripts/flow-accept.py`, `scripts/spike-effort.py`, `scripts/precedent-log.py`,
@@ -73,7 +73,7 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   envs built by helpers, comprehensions, `pop` or positional passing are not checked and remain the author's responsibility.
 - `scripts/check-pseudonyms.py` (run by `just lint`) — fails with `file:line` only if a tracked file contains a term from the local, uncommitted `~/.claude/pseudonyms.txt` (override: `CLAUDE_PSEUDONYMS_FILE`); skips silently when the file is absent, so forks are unaffected.
 - `just fix` — `ruff check . --fix` for what's auto-fixable.
-- `just test-guard` — inform-only: counts what this branch adds to the tests against `origin/main` (new units small/large, test lines, misplaced suites, doc-only checks, patches) and prints each per-ticket cap (`scripts/testctl/`, #1077). Always exits 0 and is not part of `just check`; the flow3 merge gate shows the same numbers.
+- `just test-guard` — inform-only: counts what this branch adds to the tests against `origin/main` (new units small/large, test lines, misplaced suites, doc-only checks, patches; and on new units only: no check, more than 8 unlabelled checks, duplicate bodies, same-shape groups of 3+) and prints each per-ticket cap (`scripts/testctl/`, #1077). Always exits 0 and is not part of `just check`; the flow3 merge gate shows the same numbers.
 
 This is wired into `.claude/repo-cache.json` (`commands.check` = `"just check"`, etc.), the same
 cache `/shipit`, `/cleanup`, and `/merge-and-cleanup` already read generically for any project — so

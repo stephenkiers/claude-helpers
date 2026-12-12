@@ -483,9 +483,12 @@ the section says so: it runs when you choose merge, and a red stops the merge. I
 no spec tests, or when they were not run on their own because `check.tests` is not set.
 
 Under `Check`, the `Tests added (inform only)` section counts what the ticket adds to the tests against its
-base (`scripts/testctl`, also `just test-guard`): new test units split small and large, changed units, and five
+base (`scripts/testctl`, also `just test-guard`): new test units split small and large, changed units, and nine
 caps per ticket: large units (2), test lines (max(150, 1.5 x added code lines)), misplaced files (0: a new suite
-named after a pass or ticket, or split off a small owner suite), doc-only checks (3) and patches per unit (2). The
+named after a pass or ticket, or split off a small owner suite), doc-only checks (3), patches per unit (2), and four
+on new units only, each 0: units with no check, units with more than 8 checks that carry no message, units whose body
+(name, docstring aside) equals an existing unit's, and groups of 3 or more units in one file that differ only in
+literals (parametrize them). Each over cap lists its units under the cap line. The
 `tests:` key in `flow.yaml` sets `caps.<id>` and extra `large_markers`. A cap over its limit shows `OVER`; a reason
 of 8 words or more in `<flow dir>/test_budget.json` (`{"large": {"reason": "...", "by": "agent"}}`) is shown beside
 it, marked when the agent wrote it. The numbers are journalled once per base and head as a `test_guard` event. The
