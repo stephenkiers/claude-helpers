@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
-from scripts.flow3 import mainsweep, principles, questions, tickets, watch
+from scripts.flow3 import mainsweep, principles, questions, ticket_metrics, tickets, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -210,6 +210,12 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("inbox", help="everything waiting for you, oldest first")
     _common(p, root=False)
     p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("ticket-costs", help="one line per finished ticket: changed lines, spend, active, waiting and idle hours, check and queue minutes")
+    _common(p, root=False)
+    p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
+    p.add_argument("--since", default=None, metavar="YYYY-MM-DD", help="only tickets finished on or after this date")
+    p.add_argument("--sort", choices=("lines", "date"), default="lines")
     p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("answer", help="answer one flow's open questions (your words on stdin)")
@@ -1035,6 +1041,21 @@ def cmd_inbox(args: Any) -> int:
     return 0
 
 
+def cmd_ticket_costs(args: Any) -> int:
+    since = getattr(args, "since", None)
+    if since is not None:
+        try:
+            datetime.strptime(since, "%Y-%m-%d")
+        except ValueError:
+            raise CliError("--since takes a date as YYYY-MM-DD, got %r" % since)
+    rows = ticket_metrics.ticket_rows(flow_home(), _scope_repo(args), since)
+    if args.json:
+        print(json.dumps(ticket_metrics.rows_json(rows), indent=2, sort_keys=True))
+    else:
+        print(ticket_metrics.render(rows, args.sort), end="")
+    return 0
+
+
 def _open_cards(flow: FlowDir) -> List[Dict[str, Any]]:
     batch = questions.open_batch(flow)
     return [c for c in (batch or {}).get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
@@ -1589,6 +1610,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_status(args)
         if cmd == "inbox":
             return cmd_inbox(args)
+        if cmd == "ticket-costs":
+            return cmd_ticket_costs(args)
         if cmd == "answer":
             return cmd_answer(args, stage_map, ctx_fn)
         if cmd == "reply":

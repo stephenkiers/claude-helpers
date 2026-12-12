@@ -6,10 +6,13 @@ to report figures. It never changes a flow's outcome, and a failure to measure
 must never stop or fail ship or merge.
 """
 
-from dataclasses import dataclass
+import json
+import re
+import statistics
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import gitops, state
 from scripts.flow3.types import STOP_CLASSES
@@ -286,3 +289,339 @@ def flow_spend(events: Sequence[Mapping[str, Any]]) -> Spend:
         unpriced_calls=unpriced,
         calls=calls,
     )
+
+
+# -- per-ticket rows -------------------------------------------------------------------------
+
+ABANDONED = '_abandoned'
+LINE_KEYS = ('code_added', 'code_removed', 'test_added', 'test_removed', 'binary_files')
+
+
+@dataclass(frozen=True)
+class TicketRow:
+    repo: str
+    issue: int
+    title: str
+    finished: Optional[str]
+    attempts: int
+    lines: Optional[Dict[str, int]]
+    lines_at: Optional[str]
+    review_lines: Optional[int]
+    light: Optional[bool]
+    cost_usd: Optional[float]
+    plan_cost_usd: Optional[float]
+    unpriced_calls: int
+    active_secs: Optional[float]
+    person_wait_secs: Optional[float]
+    idle_secs: Optional[float]
+    check_secs: Optional[float]
+    queue_wait_secs: Optional[float]
+    check_unmeasured: int
+    merged_elsewhere: bool
+    code_head: Optional[str]
+    unreadable: Optional[str]
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _dig(doc: Any, *keys: str) -> Any:
+    cur = doc
+    for key in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return cur
+
+
+def _round0_size(doc: Any) -> Optional[Dict[str, Any]]:
+    rounds = _dig(doc, 'data', 'review', 'rounds')
+    if not isinstance(rounds, list) or not rounds or not isinstance(rounds[0], dict):
+        return None
+    size = rounds[0].get('size')
+    return size if isinstance(size, dict) else None
+
+
+def _counts_of(event: Mapping[str, Any]) -> Optional[Dict[str, int]]:
+    if not all(_is_int(event.get(k)) for k in LINE_KEYS):
+        return None
+    return {k: int(event[k]) for k in LINE_KEYS}
+
+
+def _lines_of(events: Sequence[Mapping[str, Any]], state_doc: Any) -> Tuple[Optional[Dict[str, int]], Optional[str]]:
+    """The changed-line counts for a flow: merge, else ship, else the round-0 review size (lines_at 'review0')."""
+    for at in ('merge', 'ship'):
+        last = None
+        for ev in events:
+            if ev.get('kind') == 'changed_lines' and ev.get('at') == at and 'error' not in ev:
+                last = ev
+        if last is not None:
+            counts = _counts_of(last)
+            if counts is not None:
+                return counts, at
+    size = _round0_size(state_doc)
+    if size is not None and _is_int(size.get('lines')):
+        return None, 'review0'
+    return None, None
+
+
+def _read_events(flow_dir: Path) -> List[Dict[str, Any]]:
+    try:
+        text = (flow_dir / 'events.jsonl').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return []
+    out: List[Dict[str, Any]] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue  # a torn line
+        if isinstance(ev, dict):
+            out.append(ev)
+    return out
+
+
+@dataclass(frozen=True)
+class _Flow:
+    repo: str
+    dir_name: str
+    issue: int
+    abandoned: bool
+    doc: Optional[Dict[str, Any]]
+    events: List[Dict[str, Any]]
+    error: Optional[str]
+
+
+def _issue_prefix(name: str) -> int:
+    m = re.match(r'(\d+)', name)
+    return int(m.group(1)) if m else 0
+
+
+def _load_flow(repo: str, flow_dir: Path, abandoned: bool) -> _Flow:
+    issue = _issue_prefix(flow_dir.name)
+    try:
+        doc = json.loads((flow_dir / 'state.json').read_text(encoding='utf-8'))
+        if not isinstance(doc, dict):
+            raise ValueError('state.json is not an object')
+    except (OSError, ValueError) as exc:
+        return _Flow(repo, flow_dir.name, issue, abandoned, None, [], str(exc) or type(exc).__name__)
+    if _is_int(doc.get('issue')):
+        issue = int(doc['issue'])
+    return _Flow(repo, flow_dir.name, issue, abandoned, doc, _read_events(flow_dir), None)
+
+
+def _flow_dirs(home: Path, repo: Optional[str]) -> List[Tuple[str, Path, bool]]:
+    """(repo name, flow directory, abandoned) for every flow directory that holds a state.json."""
+    found: List[Tuple[str, Path, bool]] = []
+    if not home.is_dir():
+        return found
+    for rdir in sorted(home.iterdir()):
+        if not rdir.is_dir():
+            continue
+        if rdir.name == ABANDONED:
+            for adir in sorted(rdir.iterdir()):
+                if not adir.is_dir() or (repo is not None and adir.name != repo):
+                    continue
+                for fdir in sorted(adir.iterdir()):
+                    if fdir.is_dir() and (fdir / 'state.json').exists():
+                        found.append((adir.name, fdir, True))
+            continue
+        if repo is not None and rdir.name != repo:
+            continue
+        for fdir in sorted(rdir.iterdir()):
+            if fdir.is_dir() and (fdir / 'state.json').exists():
+                found.append((rdir.name, fdir, False))
+    return found
+
+
+def _sum(values: Sequence[Optional[float]]) -> Optional[float]:
+    nums = [v for v in values if v is not None]
+    return float(sum(nums)) if nums else None
+
+
+def _date_of(ts: Optional[str]) -> Optional[str]:
+    dt = _parse_ts(ts)
+    return dt.date().isoformat() if dt is not None else None
+
+
+def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]) -> Optional[TicketRow]:
+    repo, issue = key
+    done = [f for f in flows if not f.abandoned and _dig(f.doc, 'flow', 'status') == 'done']
+    if not done:
+        return None
+    fin = done[-1]
+    finished = _date_of(flow_times(fin.events).finished_ts)
+    if since is not None and (finished is None or finished < since):
+        return None
+
+    counted = [fin] + [f for f in flows if f.abandoned]
+    times = [flow_times(f.events) for f in counted]
+    spends = [flow_spend(f.events) if f.events else None for f in counted]
+    lines, lines_at = _lines_of(fin.events, fin.doc)
+    size = _round0_size(fin.doc) or {}
+    review_lines = size.get('lines') if _is_int(size.get('lines')) else None
+    light = size.get('light') if isinstance(size.get('light'), bool) else None
+    code_head = None
+    for ev in fin.events:
+        if ev.get('kind') == 'driver_start' and isinstance(ev.get('code_head'), str):
+            code_head = ev['code_head'][:8] or None
+            break
+    title = fin.doc.get('title') if fin.doc else None
+    title = title if isinstance(title, str) and title else fin.dir_name
+
+    return TicketRow(
+        repo=repo,
+        issue=issue,
+        title=title,
+        finished=finished,
+        attempts=len(flows),
+        lines=lines,
+        lines_at=lines_at,
+        review_lines=review_lines,
+        light=light,
+        cost_usd=_sum([s.cost_usd if s else None for s in spends]),
+        plan_cost_usd=_sum([s.plan_cost_usd if s else None for s in spends]),
+        unpriced_calls=sum(s.unpriced_calls for s in spends if s),
+        active_secs=_sum([t.active_secs for t in times]),
+        person_wait_secs=_sum([t.person_wait_secs for t in times]),
+        idle_secs=_sum([t.idle_secs for t in times]),
+        check_secs=_sum([t.check_secs for t in times]),
+        queue_wait_secs=_sum([t.queue_wait_secs for t in times]),
+        check_unmeasured=sum(t.check_unmeasured for t in times),
+        merged_elsewhere=any(ev.get('kind') == 'merged_elsewhere' for ev in fin.events),
+        code_head=code_head,
+        unreadable=None,
+    )
+
+
+def ticket_rows(home: Path, repo: Optional[str] = None, since: Optional[str] = None) -> List[TicketRow]:
+    """One row per finished ticket (a group of flows with one live flow at status done), plus one
+    UNREADABLE row per flow whose state.json cannot be read. Abandoned attempts add to their ticket."""
+    groups: Dict[Tuple[str, int], List[_Flow]] = {}
+    broken: List[_Flow] = []
+    for repo_name, flow_dir, abandoned in _flow_dirs(Path(home), repo):
+        flow = _load_flow(repo_name, flow_dir, abandoned)
+        if flow.error is not None:
+            broken.append(flow)
+        else:
+            groups.setdefault((repo_name, flow.issue), []).append(flow)
+
+    rows: List[TicketRow] = []
+    for key in sorted(groups):
+        row = _finished_row(key, groups[key], since)
+        if row is not None:
+            rows.append(row)
+    for flow in broken:
+        rows.append(TicketRow(
+            repo=flow.repo, issue=flow.issue, title=flow.dir_name, finished=None, attempts=1,
+            lines=None, lines_at=None, review_lines=None, light=None, cost_usd=None, plan_cost_usd=None,
+            unpriced_calls=0, active_secs=None, person_wait_secs=None, idle_secs=None, check_secs=None,
+            queue_wait_secs=None, check_unmeasured=0, merged_elsewhere=False, code_head=None,
+            unreadable=flow.error,
+        ))
+    return rows
+
+
+_HEADERS = ('repo#issue', 'finished', 'lines(code +a/-r, test +a/-r)', 'spend$', 'plan$', 'active_h',
+            'you_h', 'idle_h', 'check_min', 'queue_min', 'tries', 'light', 'r0', 'flow3', 'title')
+
+
+def _total_lines(row: TicketRow) -> int:
+    lines = row.lines or {}
+    return sum(int(lines.get(k, 0)) for k in ('code_added', 'code_removed', 'test_added', 'test_removed'))
+
+
+def _order_key(sort: str) -> Callable[[TicketRow], Tuple[Any, ...]]:
+    if sort == 'date':
+        return lambda r: (r.finished is None, r.finished or '', r.repo, r.issue)
+
+    def size_key(r: TicketRow) -> Tuple[Any, ...]:
+        value: Optional[int] = _total_lines(r) if r.lines is not None else r.review_lines
+        return (value is None, -(value or 0), r.repo, r.issue)
+    return size_key
+
+
+def _hours(secs: Optional[float]) -> str:
+    return '-' if secs is None else '%.1f' % (secs / 3600.0)
+
+
+def _minutes(secs: Optional[float]) -> str:
+    return '-' if secs is None else '%.1f' % (secs / 60.0)
+
+
+def _lines_cell(row: TicketRow) -> str:
+    if row.lines is not None:
+        c = row.lines
+        cell = 'code +%d/-%d, test +%d/-%d' % (c['code_added'], c['code_removed'], c['test_added'], c['test_removed'])
+        return cell + (' @ship' if row.lines_at == 'ship' else '')
+    if row.lines_at == 'review0' and row.review_lines is not None:
+        return 'r0:%d' % row.review_lines
+    return '-'
+
+
+def _cells(row: TicketRow) -> List[str]:
+    ref = '%s#%d' % (row.repo, row.issue)
+    if row.unreadable is not None:
+        return [ref] + ['-'] * 13 + ['UNREADABLE: %s' % row.unreadable]
+    spend = '-' if row.cost_usd is None else '%.2f' % row.cost_usd
+    if row.cost_usd is not None and row.unpriced_calls > 0:
+        spend += '+%d' % row.unpriced_calls
+    check = _minutes(row.check_secs)
+    if row.check_unmeasured > 0:
+        check += ' (%d untimed)' % row.check_unmeasured
+    title = row.title[:40] + (' (elsewhere)' if row.merged_elsewhere else '')
+    light = '-' if row.light is None else ('yes' if row.light else 'no')
+    return [
+        ref,
+        row.finished or '-',
+        _lines_cell(row),
+        spend,
+        '-' if row.plan_cost_usd is None else '%.2f' % row.plan_cost_usd,
+        _hours(row.active_secs),
+        _hours(row.person_wait_secs),
+        _hours(row.idle_secs),
+        check,
+        _minutes(row.queue_wait_secs),
+        str(row.attempts),
+        light,
+        '-' if row.review_lines is None else str(row.review_lines),
+        row.code_head or '-',
+        title,
+    ]
+
+
+def _median_text(values: Sequence[Optional[float]], scale: float, fmt: str) -> str:
+    nums = [v / scale for v in values if v is not None]
+    return '-' if not nums else fmt % statistics.median(nums)
+
+
+def render(rows: List[TicketRow], sort: str = 'lines') -> str:
+    if not rows:
+        return 'No finished flows found.\n'
+    ok = sorted((r for r in rows if r.unreadable is None), key=_order_key(sort))
+    bad = [r for r in rows if r.unreadable is not None]
+    table = [list(_HEADERS)] + [_cells(r) for r in ok + bad]
+    last = len(_HEADERS) - 1
+    widths = [max(len(row[i]) for row in table) for i in range(last)]
+    out = []
+    for row in table:
+        parts = [row[i].ljust(widths[i]) for i in range(last)] + [row[last]]
+        out.append('  '.join(parts).rstrip())
+    out.append('%d finished ticket(s)' % len(ok))
+    out.append('medians: spend$ %s  plan$ %s  active_h %s  you_h %s  idle_h %s  check_min %s  queue_min %s' % (
+        _median_text([r.cost_usd for r in ok], 1, '%.2f'),
+        _median_text([r.plan_cost_usd for r in ok], 1, '%.2f'),
+        _median_text([r.active_secs for r in ok], 3600, '%.1f'),
+        _median_text([r.person_wait_secs for r in ok], 3600, '%.1f'),
+        _median_text([r.idle_secs for r in ok], 3600, '%.1f'),
+        _median_text([r.check_secs for r in ok], 60, '%.1f'),
+        _median_text([r.queue_wait_secs for r in ok], 60, '%.1f'),
+    ))
+    return '\n'.join(out) + '\n'
+
+
+def rows_json(rows: List[TicketRow]) -> List[Dict[str, Any]]:
+    return [asdict(r) for r in rows]
