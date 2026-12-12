@@ -555,5 +555,6 @@ def _record(flow: CallSink, spec: CallSpec, argv: List[str], stdout: str, struct
     (call_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     flow.event("call", role=spec.role, label=spec.label, model=result.model, cost_usd=result.cost_usd,
                duration_ms=result.duration_ms, num_turns=result.num_turns, ok=result.ok,
-               subtype=result.subtype, session_id=result.session_id, call_dir=call_dir.name)
+               subtype=result.subtype, session_id=result.session_id, call_dir=call_dir.name,
+               parsed=result.parsed, timed_out=result.timed_out)
     return CallResult(**{**result.__dict__, "call_dir": call_dir.name})
