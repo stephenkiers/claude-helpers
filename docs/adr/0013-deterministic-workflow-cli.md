@@ -481,7 +481,7 @@ Specifically:
 
 **Decision:** `scripts/workflow/freshen.py` is permitted these git operations, and only these, outside the `check_mutation_allowed()` funnel:
 - `git fetch` of the base (`merge.fetch_base`), through `run_git_command`. Its failure is reported as `fetch failed: <redacted reason>` and the run skips.
-- `git rebase --autostash origin/<base>`, through `run_git_command`. It runs only when the branch is stale against `origin/<base>`, is not stacked, is not mid-rebase or mid-merge, and is either unpushed or pushed with authorization. Authorization is the `--rebase-pushed` flag, or the human's answer to the interactive /shipit question.
+- `git rebase --autostash <onto_sha>`, through `run_git_command`. It runs only when the branch is stale against `origin/<base>`, is not stacked, is not mid-rebase or mid-merge, and is either unpushed or pushed with authorization. Authorization is the `--rebase-pushed` flag, or the human's answer to the interactive /shipit question. The rebase targets the `onto_sha` captured from `origin/<base>` before the lease record is written, not the ref itself, so a concurrent fetch cannot move the target and the abort check compares against the same sha (#921).
 - `git rebase --abort`, through `run_git_command`. It runs only when the rebase fails to start or conflicts. If the abort is verified, the run skips with `rebase failed and was aborted`; if not, it hard-stops with exit 1.
 
 **Gating conditions (all must hold before any rebase):**

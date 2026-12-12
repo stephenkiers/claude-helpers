@@ -479,6 +479,15 @@ for an earlier tree than the one shown is marked as such. When the full check ha
 the section says so: it runs when you choose merge, and a red stops the merge. It also says when the ticket has
 no spec tests, or when they were not run on their own because `check.tests` is not set.
 
+Under `Check`, the `Tests added (inform only)` section counts what the ticket adds to the tests against its
+base (`scripts/testctl`, also `just test-guard`): new test units split small and large, changed units, and five
+caps per ticket: large units (2), test lines (max(150, 1.5 x added code lines)), misplaced files (0: a new suite
+named after a pass or ticket, or split off a small owner suite), doc-only checks (3) and patches per unit (2). The
+`tests:` key in `flow.yaml` sets `caps.<id>` and extra `large_markers`. A cap over its limit shows `OVER`; a reason
+of 8 words or more in `<flow dir>/test_budget.json` (`{"large": {"reason": "...", "by": "agent"}}`) is shown beside
+it, marked when the agent wrote it. The numbers are journalled once per base and head as a `test_guard` event. The
+section never stops the gate or the merge; if the guard fails it prints one `test guard: unavailable (...)` line.
+
 While the newest default branch sweep is red (see "The default branch sweep" below), `merge --merge` is held: it
 records nothing, changes nothing and exits 1 with the red tip, the merges since the last green sweep, and how to lift
 the hold. The screen shows the same in a `Default branch` section just under the pull request line. A green sweep

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 TMP = Path(temp_dir(prefix="flow3-cli-")).resolve()
@@ -36,15 +37,7 @@ def sh(args, cwd):
 def make_repo(name, with_config=True):
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / "README.md").write_text("hi\n")
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
-    sh(["git", "remote", "set-head", "origin", "main"], clone)
+    seeded_repo(TMP, origin, clone, {"README.md": "hi\n"}, set_head=True)
     if with_config:
         cfg = clone / ".claude" / "flow.yaml"
         cfg.parent.mkdir(parents=True)
@@ -571,22 +564,11 @@ _YML716 = ("provider: local\ncheck:\n  fast: 'true'\n  full: 'true'\n  timeout_s
 def _repo716(name, protected=()):
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
     extra = ("protected_paths: [%s]\n" % ", ".join(protected)) if protected else ""
     files = {".claude/flow.yaml": _YML716 + extra, "README.md": "hi\n", "tests/test_a.py": "a = 1\n",
              "tests/test_b.py": "b = 1\n", "tests/test_c.py": "c = 1\n", "ci/gate.sh": "exit 0\n",
              "src/app.py": "x = 1\n"}
-    for rel, text in files.items():
-        p = clone / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
-    sh(["git", "remote", "set-head", "origin", "main"], clone)
+    seeded_repo(TMP, origin, clone, files, set_head=True)
     return clone
 
 

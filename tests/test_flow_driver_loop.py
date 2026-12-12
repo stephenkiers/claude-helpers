@@ -40,25 +40,44 @@ from typing import Any, Callable, Dict, List, Tuple
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import _flow_driver_loop_helpers as loop_helpers  # noqa: E402
 from _flow_driver_loop_helpers import (  # noqa: E402
     FakeGh,
     directive_text,
-    drive_happy_path,
     load_json,
     log_lines,
     make_home,
     next_line,
     pending_of,
-    run_cli,
-    start_flow,
+    run_cli_inproc,
     state_of,
     write_receipt,
 )
+from _flow_driver_loop_helpers import run_cli as run_cli_subprocess  # noqa: E402
 from _test_harness import REPO_ROOT, Harness  # noqa: E402
 from scripts.flow_driver import receipts, recovery, relay  # noqa: E402
 from scripts.flow_driver.state import ReceiptFingerprint, mutating  # noqa: E402
+import test_flow_driver_assess_loop  # noqa: E402
+import test_flow_driver_audit_loop  # noqa: E402
 from test_flow_driver_assess_loop import to_landed_verify  # noqa: E402
 from test_flow_driver_audit_loop import to_landed_plan  # noqa: E402
+
+# Speed (#974): the driver runs in-process (`_inproc.run_python`) for every case here except the
+# end-to-end ones that call `run_cli_subprocess` (Test 1's happy path and Test 10's refusal), which keep
+# the real interpreter start, `__main__` and exit-code path covered. The fixtures borrowed from the
+# assess and audit suites drive the CLI through their own module-level `run_cli`; point those at the
+# in-process runner too, for this process only.
+run_cli = run_cli_inproc
+test_flow_driver_assess_loop.run_cli = run_cli_inproc  # type: ignore[attr-defined]
+test_flow_driver_audit_loop.run_cli = run_cli_inproc  # type: ignore[attr-defined]
+
+
+def start_flow(home: Path, extra_env: Any = None, runner: Any = run_cli_inproc) -> Tuple[Path, Dict[str, Any]]:
+    return loop_helpers.start_flow(home, extra_env=extra_env, runner=runner)
+
+
+def drive_happy_path(*args: Any, runner: Any = run_cli_inproc, **kwargs: Any) -> Tuple[str, Path, List[str]]:
+    return loop_helpers.drive_happy_path(*args, runner=runner, **kwargs)
 
 DOC = REPO_ROOT / "commands" / "expert-flow-v2.md"
 HAPPY_ORDER = ["worktree", "plan", "track", "implement", "review", "fix", "verify", "ship"]
@@ -107,13 +126,14 @@ def test_01_landed_ship_parks_the_merge_gate_question(base: Path) -> None:
     home = make_home(base)
     gh = FakeGh(base, mode="nopr")
     env = gh.env()
-    flow, first = start_flow(home, extra_env=env)
+    # End to end: this case runs every driver call as a real subprocess (see run_cli_subprocess above).
+    flow, first = start_flow(home, extra_env=env, runner=run_cli_subprocess)
 
     def open_pr_before_final_next() -> None:
         env.update(gh_open_env(gh, worktree_head(home)))
 
     verb, directive, spawned = drive_happy_path(
-        home, flow, first, env, before_next={"ship": open_pr_before_final_next}
+        home, flow, first, env, before_next={"ship": open_pr_before_final_next}, runner=run_cli_subprocess
     )
     expect(spawned == HAPPY_ORDER, f"steps spawned were {spawned}, expected {HAPPY_ORDER}")
     expect(verb == "ASK", f"after ship the next directive was {verb}, expected ASK")
@@ -204,7 +224,7 @@ def test_07_unknown_event_label_is_stop(base: Path) -> None:
 def test_10_auto_merge_is_refused_before_any_state(base: Path) -> None:
     home = make_home(base)
     flow = home / ".claude" / "flows-v2" / "owner_name" / "486-refused-abc123"
-    code, out, err = run_cli(
+    code, out, err = run_cli_subprocess(  # end to end: the refusal through the real entry point
         home, "start", "--flow", str(flow), "--auto-merge", "--repo", "owner/name", "--mode", "interactive",
         "--wait-mode", "end-turn", "--step-minutes", "1",
     )

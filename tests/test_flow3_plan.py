@@ -24,6 +24,7 @@ os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 from scripts.flow3 import comments as issue_comments  # noqa: E402
 from scripts.flow3 import voice, context, heal, questions, repoconfig, runner, schemas  # noqa: E402
@@ -52,27 +53,17 @@ def make_ctx(trust="normal", confirm=False, stances=False):
     issue = _COUNTER[0]
     origin = TMP / ("o%d.git" % issue)
     clone = TMP / ("c%d" % issue)
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / ".claude").mkdir()
     text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s%s}\n"
             % (trust, "true" if confirm else "false", ", panel_stances: true" if stances else ""))
-    (clone / ".claude" / "flow.yaml").write_text(text)
+    seeded_repo(TMP, origin, clone, {
+        ".claude/flow.yaml": text, "README.md": "hi\n",
+        "docs/principles.md":
+            "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
+            "Revisit if: The helper does not fit.\n",
+        "docs/adr/0001.md": "NICK-SAYS-ADR keep one helper\n"})
     # trust and confirm_plan only count from the outside file
     repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
     repoconfig.external_config_file(clone).write_text(text)
-    (clone / "README.md").write_text("hi\n")
-    (clone / "docs").mkdir()
-    (clone / "docs" / "principles.md").write_text(
-        "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
-        "Revisit if: The helper does not fit.\n")
-    (clone / "docs" / "adr").mkdir()
-    (clone / "docs" / "adr" / "0001.md").write_text("NICK-SAYS-ADR keep one helper\n")
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     (issues / ("%d.md" % issue)).write_text("# Plan ticket\n\n\nAdd a thing to src/mod.py.\n")
@@ -139,7 +130,7 @@ def good_plan():
              "acceptance": ["c2"], "after": ["u1"]},
         ],
         "interfaces": [],
-        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py"}],
+        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py", "home": "tests/test_mod.py"}],
     }
 
 
@@ -218,6 +209,41 @@ e = broken(lambda p: p.update(test_spec=[]))
 h.test_result("validate_plan: no test_spec and no reason", has(e, "untestable_reason"), repr(e))
 e = broken(lambda p: p.update(test_spec=[], untestable_reason="pure documentation"))
 h.test_result("validate_plan: an untestable reason excuses an empty test_spec", e == [], repr(e))
+
+# ---- test_spec home: schema, stored plans, the owner-suite rule ------------------------------------------
+_syn_schema = schemas.BY_ROLE["plan_synthesis"]
+no_home = good_plan()
+del no_home["test_spec"][0]["home"]
+h.test_result("schema: a plan whose spec tests name a home validates",
+              schemas.validate({"status": "done", "plan": good_plan()}, _syn_schema) == [])
+h.test_result("schema: a model's plan without a spec test home fails",
+              any("home" in x for x in schemas.validate({"status": "done", "plan": no_home}, _syn_schema)))
+h.test_result("a stored plan without home still validates and renders, its home shown as unknown",
+              plan.validate_plan(no_home) == [] and plan.home_errors(no_home) == []
+              and "(tests/test_mod.py, home unknown)" in dict(plan._render_plan(no_home))["Test spec"])
+h.test_result("the rendered test spec shows home beside test_file",
+              "(tests/test_mod.py, home tests/test_mod.py)" in dict(plan._render_plan(good_plan()))["Test spec"])
+_home_cases = [  # (test_file, home, problem expected)
+    ("tests/test_x_new.py", "tests/test_flow3_plan.py", False),
+    ("tests/test_x_new.py", "tests/test_flow3_spec_tests.py", False),  # an owner whose name holds "spec"
+    ("tests/test_x_new.py", "tests/test_flow3_plan_rebuttal.py", False),  # a behaviour-area topic file
+    ("pkg/tests/unit/test_x.py", "pkg/tests/test_pkg.py", False),
+    ("tests/test_x_new.py", "tests/test_flow3_plan_spec.py", True),
+    ("tests/test_x_new.py", "tests/test_flow3_plan_spec_blind.py", True),
+    ("tests/test_x_new.py", "tests/test_spec_blind_plan.py", True),
+    ("tests/test_x_new.py", "tests/test_flow3_review_fixes.py", True),
+    ("tests/test_x_new.py", "tests/test_flow3_770_followups.py", True),
+    ("tests/test_x_new.py", "tests/test_1079_home.py", True),
+    ("tests/test_x_new.py", "src/test_mod.py", True),  # outside the tests root
+]
+_home_wrong = []
+for _tf, _home, _bad in _home_cases:
+    _p = good_plan()
+    _p["test_spec"][0].update(test_file=_tf, home=_home)
+    if bool(plan.home_errors(_p)) != _bad:
+        _home_wrong.append((_home, plan.home_errors(_p)))
+h.test_result("home_errors: pass- or issue-named homes and homes outside the tests root are caught, owners pass",
+              _home_wrong == [], repr(_home_wrong))
 
 # ---- seating -----------------------------------------------------------------------------------
 ctx = make_ctx()
@@ -500,6 +526,20 @@ exc = stop_of(ctx)
 h.test_result("a plan still invalid after one revision stops (runner)",
               exc is not None and exc.cls == "runner" and "c3" in exc.reason and len(invocations("plan_synthesis")) == 2, repr(exc))
 h.test_result("the invalid plan is not recorded as done", ctx.flow.data("plan").get("phase") != "done")
+
+# A pass-named home is sent back once; still bad after that, the plan is kept with a warning, not a stop.
+pass_home = good_plan()
+pass_home["test_spec"][0]["home"] = "tests/test_mod_spec_blind.py"
+ctx = make_ctx()
+script([router()] + experts() + [synth_done(pass_home), AUDIT_PASS, synth_done(pass_home)])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+d = ctx.flow.data("plan")
+h.test_result("a pass-named home is sent back once, then kept with a recorded warning, not a stop",
+              res.kind == "done" and len(syn) == 2 and "test_mod_spec_blind.py" in syn[1]["prompt"]
+              and len(d.get("home_warnings") or []) == 1 and "test_mod_spec_blind.py" in d["home_warnings"][0]
+              and "test_mod_spec_blind.py" in next((ctx.flow.path / "steps").glob("*-plan.md")).read_text(),
+              repr((res, len(syn), d.get("home_warnings"))))
 
 # ---- synthesis protocol errors ------------------------------------------------------------------------------
 ctx = make_ctx()
@@ -992,18 +1032,9 @@ def ns_make():
     n = _NS_N[0]
     origin = TMP / ("ns-o%d.git" % n)
     clone = TMP / ("ns-c%d" % n)
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / ".claude").mkdir()
-    (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck: {full: 'true'}\n")
-    (clone / "README.md").write_text("A small calculator for the team.\n")
-    (clone / "docs" / "adr").mkdir(parents=True)
-    (clone / "docs" / "adr" / "0001.md").write_text(ADR_TEXT)
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
+    seeded_repo(TMP, origin, clone, {".claude/flow.yaml": "provider: local\ncheck: {full: 'true'}\n",
+                                     "README.md": "A small calculator for the team.\n",
+                                     "docs/adr/0001.md": ADR_TEXT})
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     (issues / ("%d.md" % n)).write_text("# NS ticket\n\nBody.\n")
@@ -1058,11 +1089,16 @@ script([ns_scout("adrs", ADR_REL), {"role": "north_star_scout", "label": "docs",
 ctx = ns_make()
 stopped = None
 os.environ["FLOW3_LIMIT_CEILING_SECS"] = "0"  # a limit stops the flow now instead of waiting it out
+# The scouts run in parallel. When the docs scout's limit is recorded before a sibling scout starts, that
+# sibling would sleep out the shared back-off (about an hour) with the real sleep (#974). Skip the sleep.
+_t3_sleep = runner._sleep
+runner._sleep = lambda s: None  # type: ignore[assignment]
 try:
     ns.ensure(ctx, stage="plan", subject="Add the thing.")
 except FlowStop as exc:
     stopped = exc
 finally:
+    runner._sleep = _t3_sleep  # type: ignore[assignment]
     os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
     runner._limit_path().unlink(missing_ok=True)  # the resume below must not wait on the recorded back-off
 h.test_result("NS T3: a usage-limit stop during a scout still stops the flow", stopped is not None,

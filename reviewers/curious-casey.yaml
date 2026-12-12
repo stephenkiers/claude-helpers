@@ -16,6 +16,7 @@ principles:
   - "Identify onboarding friction: Before new hires hit it."
   - "Keep the team honest about complexity."
   - "Ask 'is this tested?' when others assume it is."
+  - "A missing test is a finding only when it names the behaviour or mutant the current tests would miss."
   - "Own the coverage gap: flag missing tests and hand off — Vera assumes you've already covered that ground and reviews only the tests that exist."
 
 codeReview:
@@ -24,7 +25,9 @@ codeReview:
 
     INVESTIGATE:
 
-    1. **Test Coverage**: Is new code tested? Are tests meaningful?
+    1. **Test Coverage**: Is new code tested? Are tests meaningful? A missing-test finding must name
+       the uncaught behaviour, or a mutant (a code change every current test would pass). Without one,
+       it is not a finding.
 
     2. **Error Path Testing**: Are error conditions tested? All error types?
 
@@ -44,3 +47,4 @@ planReview:
     - "Missing Context: Would a new team member understand why we're doing this?"
     - "Inconsistency: Does this match patterns used elsewhere? If not, why?"
     - "Onboarding Friction: How hard would this be to understand in 6 months?"
+    - "Missing Tests: Name the behaviour, or the mutant (a code change every planned test would pass), the tests would miss; a bare 'add more tests' is not a finding."

@@ -269,7 +269,7 @@ If `node_modules` missing (or `node_modules/.bun` for bun): run cached install c
 
 ## 2.5. Freshen
 
-Freshen brings a stale branch up to date with `origin/<base>` before checks run, so the check and the PR see current code. It is the deterministic CLI `checks freshen`, which decides everything in Python. A stale, unpushed, unstacked branch is rebased with `git rebase --autostash origin/<base>` and checked once. A stale branch that is already pushed is **not** rebased unless this run is authorized with `--rebase-pushed` or the interactive answer below. Every skip (detached HEAD, stacked branch, unresolvable base, fetch or `ls-remote` failure, rebase or merge in progress, remote ahead of HEAD) prints `FRESHEN: skipped (<reason>)`, exits 0, and runs today's check unchanged.
+Freshen brings a stale branch up to date with `origin/<base>` before checks run, so the check and the PR see current code. It is the deterministic CLI `checks freshen`, which decides everything in Python. A stale, unpushed, unstacked branch is rebased with `git rebase --autostash` onto the sha captured from `origin/<base>` and checked once. A stale branch that is already pushed is **not** rebased unless this run is authorized with `--rebase-pushed` or the interactive answer below. Every skip (detached HEAD, stacked branch, unresolvable base, fetch or `ls-remote` failure, rebase or merge in progress, remote ahead of HEAD) prints `FRESHEN: skipped (<reason>)`, exits 0, and runs today's check unchanged.
 
 Resolve `CLAUDE_HELPERS_DIR` (same pattern as step 3), then build the flags and run freshen:
 

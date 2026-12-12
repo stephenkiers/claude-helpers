@@ -26,6 +26,7 @@ os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
 os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import fresh_repo  # noqa: E402
 
 from scripts.flow3 import context, gitops, heal, questions, runner, voice  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
@@ -78,18 +79,7 @@ class Box:
         base.update(files or {})
         origin = TMP / (name + "-origin.git")
         self.clone = TMP / name
-        sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-        sh(["git", "clone", "-q", str(origin), str(self.clone)], TMP)
-        sh(["git", "config", "user.name", "t"], self.clone)
-        sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
-        for rel, text in base.items():
-            p = self.clone / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text)
-        sh(["git", "add", "-A"], self.clone)
-        sh(["git", "commit", "-q", "-m", "init"], self.clone)
-        sh(["git", "push", "-q", "origin", "main"], self.clone)
-        sh(["git", "remote", "set-head", "origin", "main"], self.clone)
+        fresh_repo(TMP, origin, self.clone, base, set_head=True)  # flow.yaml embeds this case's ctl path
         self.flow = FlowDir.create(name, 1, "Ticket " + name, self.clone)
         self.flow.set("worktree", str(self.clone))
         self.flow.set("base", "main")
@@ -488,6 +478,15 @@ h.test_result("after the crash the resume re-authors in full, not only the confi
               and sh(["git", "show", "HEAD:tests/test_a.py"], b.clone) == FRESH_BODY.rstrip("\n"),
               str([x["prompt"][-120:] for x in crash_resume]))
 h.test_result("the marker is cleared once the file is recorded done", "partial" not in b.flow.data("spec_tests"))
+
+# ---- the test budget: what the author left out is carried into the record, never hidden ----------------------------
+from scripts.flow3 import schemas  # noqa: E402
+from scripts.flow3.types import CallResult  # noqa: E402
+_over = {"status": "partial", "summary": "Wrote t1.", "over_budget_reason": "t2 needs a third sandbox"}
+h.test_result("the test author may say what the budget left out, and the record summary carries it",
+              schemas.validate(_over, schemas.BY_ROLE["test_author"]) == []
+              and spec_tests._summary_of(CallResult(ok=True, role="test_author", model="m", output=_over))
+              == "Wrote t1. Over budget: t2 needs a third sandbox")
 
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS

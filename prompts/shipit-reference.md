@@ -297,7 +297,7 @@ A skip never blocks the run. The reason is one of:
 
 ### Stale cases
 
-- **Stale, unpushed, unstacked**: `git rebase --autostash origin/<base>`, then the check runs once.
+- **Stale, unpushed, unstacked**: `git rebase --autostash` onto the sha captured from `origin/<base>`, then the check runs once.
 - **Stale, pushed, no flag**: exit 3, `needs_human`. Interactive `/shipit` asks once with
   `Rebase + force-with-lease` / `Ship on stale base (today)` / `Stop`. In a flow (`FLOW_DIR` set),
   write a FAILED receipt with `Reason: needs human: stale pushed branch, rebase needs force-push`.

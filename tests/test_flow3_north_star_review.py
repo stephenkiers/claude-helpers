@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 TMP = Path(temp_dir("flow3-test-")).resolve()
@@ -90,25 +91,16 @@ class Box:
         issue = _COUNTER[0]
         origin = TMP / ("o%d.git" % issue)
         self.clone = TMP / ("c%d" % issue)
-        sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-        sh(["git", "clone", "-q", str(origin), str(self.clone)], TMP)
-        sh(["git", "config", "user.name", "t"], self.clone)
-        sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
-        (self.clone / ".claude").mkdir()
         _cfg = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, confirm_plan: false}\n"
-        (self.clone / ".claude" / "flow.yaml").write_text(_cfg)
+        seeded_repo(TMP, origin, self.clone, {
+            ".claude/flow.yaml": _cfg,
+            "README.md": "# Tool\n\n%s\n\n%s\n" % (OLD["docs"]["says"], NEW["docs"]["says"]),
+            str(ADR_PATH): "# ADR-0001: Parser\n\n%s\n\n%s\n" % (OLD["adrs"]["says"], NEW["adrs"]["says"]),
+            "docs/principles.md":
+                "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
+                "Revisit if: The helper does not fit.\n"})
         repoconfig.external_config_file(self.clone).parent.mkdir(parents=True, exist_ok=True)
         repoconfig.external_config_file(self.clone).write_text(_cfg)
-        (self.clone / "README.md").write_text("# Tool\n\n%s\n\n%s\n" % (OLD["docs"]["says"], NEW["docs"]["says"]))
-        (self.clone / "docs" / "adr").mkdir(parents=True)
-        (self.clone / ADR_PATH).write_text(
-            "# ADR-0001: Parser\n\n%s\n\n%s\n" % (OLD["adrs"]["says"], NEW["adrs"]["says"]))
-        (self.clone / "docs" / "principles.md").write_text(
-            "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
-            "Revisit if: The helper does not fit.\n")
-        sh(["git", "add", "-A"], self.clone)
-        sh(["git", "commit", "-q", "-m", "init"], self.clone)
-        sh(["git", "push", "-q", "origin", "main"], self.clone)
         issues = origin / "flow3" / "issues"
         issues.mkdir(parents=True)
         (issues / ("%d.md" % issue)).write_text("# Plan ticket\n\n\n%s\n" % SUBJECT)
@@ -186,7 +178,7 @@ def a_plan():
         "units": [{"id": "u1", "title": "Core", "files": ["src/mod.py"], "steps": ["write it"],
                    "acceptance": ["c1"]}],
         "interfaces": [],
-        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py"}],
+        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py", "home": "tests/test_mod.py"}],
     }
 
 

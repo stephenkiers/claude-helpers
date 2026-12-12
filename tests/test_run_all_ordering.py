@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory() as tmp:
     run_all.save_timings(store, {"test_a.py": 3.0, "test_b.py": 9.0}, {"test_b.py": 4.04})
     saved = json.loads(store.read_text())
     h.test_result("save merges this run over the previous timings", saved == {"test_a.py": 3.0, "test_b.py": 4.0}, str(saved))
-    h.test_result("save leaves no temp file behind", sorted(p.name for p in Path(tmp).iterdir()) == [store.name])
+    h.test_result("save leaves no temp file behind (only the store and its lock file)",
+                  sorted(p.name for p in Path(tmp).iterdir()) == sorted([store.name, store.name + ".flock"]))
     run_all.save_timings(None, {}, {"test_a.py": 1.0})  # outside a git checkout: a no-op, never raises
     h.test_result("load_timings(None) is empty", run_all.load_timings(None) == {})
 
