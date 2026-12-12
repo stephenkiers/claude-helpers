@@ -189,7 +189,7 @@ def classify_repo(repo: Repo) -> Repo:
     repo.lang = "python" if py else "vitest" if js else "none"
     if repo.lang == "none":
         return _skip(repo, "no tests")
-    dirty = run(["git", "status", "--porcelain", "--untracked-files=no"], repo.path)
+    dirty = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], repo.path)
     if dirty.returncode != 0 or dirty.stdout.strip():
         return _skip(repo, "dirty default worktree")
     from scripts.workflow import checks
@@ -1125,7 +1125,10 @@ def _bisect_and_revert(wt: Path, state_dir: Path, state: Dict[str, Any], queue: 
         with mutation.low_priority_turn(wt, queue) as held, mutation.temp_worktree(wt, sha) as tmp:
             red = [s for s in sorted(green) if not run_suite_file(tmp, s, held)]
         if red:
-            git(wt, "revert", "--no-edit", sha)
+            if run(["git", "revert", "--no-edit", sha], wt).returncode != 0:
+                run(["git", "revert", "--abort"], wt)
+                raise StopForHuman("batch %d turned %s red but its revert conflicts: a human must look"
+                                   % (n, ", ".join(red)))
             state["reverted"].append(n)
             state["head"] = _head(wt)
             for b in state["batches"]:
@@ -1229,7 +1232,11 @@ def render_report(state: Mapping[str, Any]) -> List[str]:
     out.append("  full check: %s" % (check.get("result") or "not run (no new commits)"))
     if check.get("reverted"):
         out.append("  reverted batch %s after a red check" % check["reverted"])
-    committed = [b for b in state.get("batches", []) if b.get("commit")]
+    batches = state.get("batches", [])
+    committed = [b for b in batches if b.get("commit")]
+    last_round = batches[-len(BATCH_KINDS):]
+    if committed and last_round and all(b["status"] == "empty" for b in last_round):
+        out.append("  this run changed nothing: the branch already holds every mechanical tidy")
     if committed:
         out += ["  to push (a human runs these; the sweep never pushes):",
                 "    git -C %s log --oneline %s..HEAD" % (state["worktree"], state["base"][:12]),
