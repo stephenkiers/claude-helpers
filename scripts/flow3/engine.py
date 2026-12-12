@@ -749,7 +749,8 @@ def _record_dead_driver(flow: FlowDir) -> None:
         events = flow.events()
     except ValueError:  # a killed driver can leave a torn last line; the death is still recorded
         events = []
-    last = events[-1] if events else {}
+    rows = events[:-1] if events and events[-1].get('kind') == 'driver_start' else events
+    last = rows[-1] if rows else {}
     tail = dead_driver.log_tail(flow.path)
     reason = dead_driver.describe(last, tail)
     flow.event("driver_died", stage=st.stage, last_event=str(last.get("kind") or ""),
