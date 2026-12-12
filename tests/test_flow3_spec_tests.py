@@ -489,6 +489,15 @@ h.test_result("after the crash the resume re-authors in full, not only the confi
               str([x["prompt"][-120:] for x in crash_resume]))
 h.test_result("the marker is cleared once the file is recorded done", "partial" not in b.flow.data("spec_tests"))
 
+# ---- the test budget: what the author left out is carried into the record, never hidden ----------------------------
+from scripts.flow3 import schemas  # noqa: E402
+from scripts.flow3.types import CallResult  # noqa: E402
+_over = {"status": "partial", "summary": "Wrote t1.", "over_budget_reason": "t2 needs a third sandbox"}
+h.test_result("the test author may say what the budget left out, and the record summary carries it",
+              schemas.validate(_over, schemas.BY_ROLE["test_author"]) == []
+              and spec_tests._summary_of(CallResult(ok=True, role="test_author", model="m", output=_over))
+              == "Wrote t1. Over budget: t2 needs a third sandbox")
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

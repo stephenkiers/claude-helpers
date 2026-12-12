@@ -139,7 +139,7 @@ def good_plan():
              "acceptance": ["c2"], "after": ["u1"]},
         ],
         "interfaces": [],
-        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py"}],
+        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py", "home": "tests/test_mod.py"}],
     }
 
 
@@ -218,6 +218,41 @@ e = broken(lambda p: p.update(test_spec=[]))
 h.test_result("validate_plan: no test_spec and no reason", has(e, "untestable_reason"), repr(e))
 e = broken(lambda p: p.update(test_spec=[], untestable_reason="pure documentation"))
 h.test_result("validate_plan: an untestable reason excuses an empty test_spec", e == [], repr(e))
+
+# ---- test_spec home: schema, stored plans, the owner-suite rule ------------------------------------------
+_syn_schema = schemas.BY_ROLE["plan_synthesis"]
+no_home = good_plan()
+del no_home["test_spec"][0]["home"]
+h.test_result("schema: a plan whose spec tests name a home validates",
+              schemas.validate({"status": "done", "plan": good_plan()}, _syn_schema) == [])
+h.test_result("schema: a model's plan without a spec test home fails",
+              any("home" in x for x in schemas.validate({"status": "done", "plan": no_home}, _syn_schema)))
+h.test_result("a stored plan without home still validates and renders, its home shown as unknown",
+              plan.validate_plan(no_home) == [] and plan.home_errors(no_home) == []
+              and "(tests/test_mod.py, home unknown)" in dict(plan._render_plan(no_home))["Test spec"])
+h.test_result("the rendered test spec shows home beside test_file",
+              "(tests/test_mod.py, home tests/test_mod.py)" in dict(plan._render_plan(good_plan()))["Test spec"])
+_home_cases = [  # (test_file, home, problem expected)
+    ("tests/test_x_new.py", "tests/test_flow3_plan.py", False),
+    ("tests/test_x_new.py", "tests/test_flow3_spec_tests.py", False),  # an owner whose name holds "spec"
+    ("tests/test_x_new.py", "tests/test_flow3_plan_rebuttal.py", False),  # a behaviour-area topic file
+    ("pkg/tests/unit/test_x.py", "pkg/tests/test_pkg.py", False),
+    ("tests/test_x_new.py", "tests/test_flow3_plan_spec.py", True),
+    ("tests/test_x_new.py", "tests/test_flow3_plan_spec_blind.py", True),
+    ("tests/test_x_new.py", "tests/test_spec_blind_plan.py", True),
+    ("tests/test_x_new.py", "tests/test_flow3_review_fixes.py", True),
+    ("tests/test_x_new.py", "tests/test_flow3_770_followups.py", True),
+    ("tests/test_x_new.py", "tests/test_1079_home.py", True),
+    ("tests/test_x_new.py", "src/test_mod.py", True),  # outside the tests root
+]
+_home_wrong = []
+for _tf, _home, _bad in _home_cases:
+    _p = good_plan()
+    _p["test_spec"][0].update(test_file=_tf, home=_home)
+    if bool(plan.home_errors(_p)) != _bad:
+        _home_wrong.append((_home, plan.home_errors(_p)))
+h.test_result("home_errors: pass- or issue-named homes and homes outside the tests root are caught, owners pass",
+              _home_wrong == [], repr(_home_wrong))
 
 # ---- seating -----------------------------------------------------------------------------------
 ctx = make_ctx()
@@ -500,6 +535,20 @@ exc = stop_of(ctx)
 h.test_result("a plan still invalid after one revision stops (runner)",
               exc is not None and exc.cls == "runner" and "c3" in exc.reason and len(invocations("plan_synthesis")) == 2, repr(exc))
 h.test_result("the invalid plan is not recorded as done", ctx.flow.data("plan").get("phase") != "done")
+
+# A pass-named home is sent back once; still bad after that, the plan is kept with a warning, not a stop.
+pass_home = good_plan()
+pass_home["test_spec"][0]["home"] = "tests/test_mod_spec_blind.py"
+ctx = make_ctx()
+script([router()] + experts() + [synth_done(pass_home), AUDIT_PASS, synth_done(pass_home)])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+d = ctx.flow.data("plan")
+h.test_result("a pass-named home is sent back once, then kept with a recorded warning, not a stop",
+              res.kind == "done" and len(syn) == 2 and "test_mod_spec_blind.py" in syn[1]["prompt"]
+              and len(d.get("home_warnings") or []) == 1 and "test_mod_spec_blind.py" in d["home_warnings"][0]
+              and "test_mod_spec_blind.py" in next((ctx.flow.path / "steps").glob("*-plan.md")).read_text(),
+              repr((res, len(syn), d.get("home_warnings"))))
 
 # ---- synthesis protocol errors ------------------------------------------------------------------------------
 ctx = make_ctx()

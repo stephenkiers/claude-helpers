@@ -184,7 +184,7 @@ def good_plan():
              "after": ["u1"]},
         ],
         "interfaces": [],
-        "test_spec": [{"id": "t1", "behaviour": "add and run work", "test_file": "tests/test_calc.py"}],
+        "test_spec": [{"id": "t1", "behaviour": "add and run work", "test_file": "tests/test_calc.py", "home": "tests/test_calc.py"}],
     }
 
 

@@ -41,10 +41,23 @@ Write each behaviour into the file named for it. Do not touch any other file. Do
 the driver runs them. Write tests that check behaviour, not implementation details, and keep them
 small and readable.
 
+## Budget
+
+- At most 2 new tests that build a git sandbox, run a subprocess, or run a stage end to end.
+- Added test lines at most max(150, 1.5 x the change's added code lines).
+- Reuse the home suite's existing fixtures and helpers before writing new ones.
+- Put the edge cases of a pure function in one table-driven test on that function, not in a new
+  end-to-end run.
+- Write no check that only asserts prompt or doc wording unless a behaviour above asks for exactly that
+  wording.
+- If the budget cannot hold every behaviour, write the most important tests and set `over_budget_reason`:
+  what you left out, and why. Never exceed the budget silently.
+
 {{directions}}
 
 ## What to return
 
 Set `status` to `done` when every behaviour has a test, `partial` if you ran out of room (list what is
 left in `remaining`), or `needs_answers` if a behaviour is too unclear to test (put each question in
-`questions`, each with options, a recommendation, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). Put a short plain-words account of what you wrote in `summary`.
+`questions`, each with options, a recommendation, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). Put a short plain-words account of what you wrote in `summary`, and fill `over_budget_reason` only
+when the budget left a behaviour untested.
