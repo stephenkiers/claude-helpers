@@ -759,7 +759,12 @@ def _record_dead_driver(flow: FlowDir) -> None:
     if last.get("kind") == "driver_died":
         # An earlier resume wrote driver_died, and its commit then failed. That row names the dead driver's last event,
         # so carry it forward rather than naming driver_died.
-        last = {"kind": last.get("last_event"), "ts": last.get("last_ts")}
+        carried_kind, carried_ts = last.get("last_event"), last.get("last_ts")
+        # The original row (newest first) keeps its stage for the reason line; the driver_died row's own stage is the
+        # flow state's stage, so it is not used. Fall back to the two keys when no row matches.
+        original = next((e for e in reversed(events)
+                         if carried_kind and e.get("kind") == carried_kind and e.get("ts") == carried_ts), None)
+        last = original if original is not None else {"kind": carried_kind, "ts": carried_ts}
     tail = dead_driver.log_tail(flow.path)
     reason = dead_driver.describe(last, tail)
     flow.event("driver_died", stage=st.stage, last_event=str(last.get("kind") or ""),
