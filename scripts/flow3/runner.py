@@ -477,6 +477,9 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
 
     wait = limit_wait_remaining()
     if wait > 0:
+        # Recorded where the wait happens, so the time split counts it as idle, not active (ticket_metrics).
+        if flow is not None:
+            flow.event('limit_wait', secs=wait, role=spec.role)
         _sleep(wait)
     flow_path = getattr(flow, "path", None) if flow is not None else None
     agents_dir = Path(flow_path) / "agents" if flow_path is not None else None
