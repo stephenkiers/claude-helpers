@@ -160,7 +160,7 @@ def checks_of(events: List[Dict[str, Any]]) -> Any:
 timed = chk(150, duration_secs=60.0, queue_wait_secs=40.0, lane="main")
 skipped = [chk(160, "check_reused", duration_secs=7.0, queue_wait_secs=7.0),
            chk(170, reused=True, duration_secs=9.0, queue_wait_secs=9.0)]
-line = ev(200, "merge_line_wait", secs=15.0, got=True)
+line = {**ev(200, "merge_line_wait", got=True), "secs": 15.0}
 end = ev(300, "finish", stage="done")
 for name, rows, want in (
         ("queue wait leaves active alone", [tr(0), timed, end], (300, 60, 40, 0)),
@@ -212,7 +212,7 @@ def call(cost: float, **fields: Any) -> Dict[str, Any]:
 spend = tm.flow_spend([call(1.0), ev(2, "stage_start", stage="plan"), call(2.0, parsed=True, timed_out=False),
                        call(0.0, parsed=False, timed_out=False), ev(3, "stage_end", stage="plan", outcome="done"),
                        ev(4, "stage_start", stage="implement"), call(4.0, parsed=True, timed_out=True)])
-check("T11 spend", (spend.cost_usd, spend.plan_cost_usd, spend.unpriced_calls, spend.calls), (7.0, 2.0, 2, 5))
+check("T11 spend", (spend.cost_usd, spend.plan_cost_usd, spend.unpriced_calls, spend.calls), (7.0, 2.0, 2, 4))
 
 # T12
 home = Path(temp_dir(prefix="flow3-metrics-home-"))
