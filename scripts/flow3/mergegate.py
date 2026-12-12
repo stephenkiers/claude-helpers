@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from scripts.flow3 import (checks, config, finding_dedupe, gate_checks, gitops, heal, mainsweep, north_star,
-                           panel_decided, record, repoconfig)
+                           panel_decided, record, repoconfig, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -335,6 +335,14 @@ def _who(info: Dict[str, Any]) -> str:
     return "unknown"
 
 
+def _record_line_wait(ctx: Ctx, secs: float, got: bool) -> None:
+    """How long the merge stage waited for the merge line, and whether it got it. Never fails the merge."""
+    try:
+        ctx.flow.event('merge_line_wait', secs=round(float(secs), 1), got=got)
+    except Exception:
+        pass
+
+
 @contextlib.contextmanager
 def _line(ctx: Ctx) -> Iterator[Tuple[Path, merge_line.Turn]]:
     """Hold the shared merge line for this repo for the whole merge stage. Waits are bounded by LOCK_WAIT_SECS."""
@@ -378,7 +386,9 @@ def _line(ctx: Ctx) -> Iterator[Tuple[Path, merge_line.Turn]]:
                 state_dir, pr=pr, branch=branch, worktree=str(ctx.worktree), kind="flow3",
                 flow=ctx.flow.name, max_wait_secs=LOCK_WAIT_SECS, poll_secs=LOCK_POLL_SECS,
                 sleep=sleep, clock=clock, on_wait=on_wait, on_reap=on_reap))
+            _record_line_wait(ctx, clock(), True)
         except merge_line.LineTimeout as exc:
+            _record_line_wait(ctx, max(float(exc.waited_secs or 0), clock()), False)
             raise FlowStop("merge-contended",
                            "another merge held the merge line for %d s (%s)" % (int(exc.waited_secs), _who(exc.ahead)),
                            evidence=str(state_dir / "tickets"),
@@ -411,7 +421,7 @@ def _run_command(ctx: Ctx, command: str, cwd: Path, mode: str, env: Optional[Dic
     run = checks.run(command, cwd, mode, ctx.cfg.check_timeout_secs, out, env=env, on_wait=on_wait_callback,
                      agents_dir=ctx.flow.path / "agents")
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
-                   tree=run.tree, output=run.output_path, command=command)
+                   tree=run.tree, output=run.output_path, command=command, **checks.timing_fields(run))
     return run
 
 
@@ -518,6 +528,7 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
         # merge run, so the engine records it as the merge head only if the branch still sits on it at the end.
         head = gitops.head_sha(wt)
         ctx.flow.set_data("merge_run", {**(ctx.flow.data("merge_run") or {}), "judged": head})
+        ticket_metrics.record_changed_lines(ctx.flow, wt, 'origin/%s' % ctx.cfg.base, head, 'merge')
         gitops.push(wt, branch)
         if _base_moved(ctx):  # moved during the check
             record.journal(ctx.flow, "Merge attempt %d: base moved during the check; going round again." % attempts)
