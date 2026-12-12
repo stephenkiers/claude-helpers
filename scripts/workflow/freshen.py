@@ -2,6 +2,9 @@
 Pre-check freshen: decide whether the current branch needs a rebase onto origin/<base>
 before /shipit runs `checks validate`, and do it when that is safe.
 
+The rebase targets the sha captured from origin/<base> (not the ref), so a move of the ref
+during the run cannot change what is rebased onto.
+
 All decisions are made here in Python. Outcomes:
 
 - fresh       origin/<base> is already an ancestor of HEAD (no rebase needed)
@@ -17,6 +20,7 @@ The record is written before the rebase (rebased_head null) and rewritten after 
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -260,7 +264,8 @@ def _git_path_exists(worktree: Path, name: str) -> bool:
 def _marker_is_ours(worktree: Path, marker: str, pre_head: str, onto_sha: str, branch: str) -> bool:
     """
     True when this rebase marker was started by our rebase: orig-head is the HEAD we captured,
-    onto is the origin/<base> sha we rebased onto, and head-name (when present) is our branch.
+    onto is the sha captured from origin/<base> and passed explicitly to git rebase, so the
+    comparison holds even if the ref has moved since, and head-name (when present) is our branch.
     """
     try:
         path = _git_path(worktree, marker)
@@ -542,7 +547,16 @@ def _freshen(
 
     stash_before = _stash_snapshot(worktree)
     pre_head = git.get_head_sha(worktree)
-    onto_sha = git.run_git_command(["rev-parse", f"origin/{base}"], cwd=worktree).strip()
+    # Remote-tracking refs are shared across worktrees, so rebase onto this captured sha, not
+    # the ref; _marker_is_ours compares against the same value. ^{commit} peels tags; the
+    # length check accepts SHA-1 (40-hex) and SHA-256 (64-hex) object ids.
+    # A rev-parse that raises propagates to freshen(), which skips as "internal error" before any
+    # rebase starts. A malformed result reports "base unresolvable"; it also skips before any rebase.
+    onto_sha = git.run_git_command(
+        ["rev-parse", "--verify", f"origin/{base}^{{commit}}"], cwd=worktree
+    ).strip()
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", onto_sha) is None:
+        return _skip("base unresolvable" + note, base, *carried)
     if pushed and remote_sha is not None:
         # Record the remote sha before history changes. rebased_head is null until the rebase
         # succeeds, so an interrupted run never looks like a finished rebase.
@@ -554,7 +568,7 @@ def _freshen(
         state["lease_sha"] = remote_sha
     try:
         git.run_git_command(
-            ["rebase", "--autostash", f"origin/{base}"], cwd=worktree, timeout=REBASE_TIMEOUT
+            ["rebase", "--autostash", onto_sha], cwd=worktree, timeout=REBASE_TIMEOUT
         )
     except Exception as e:
         return _rebase_failed(

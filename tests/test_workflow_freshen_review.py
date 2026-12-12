@@ -242,7 +242,7 @@ def _r8_abort_fails() -> None:
             marker = git_path(repo, "rebase-merge")
             marker.mkdir(parents=True, exist_ok=True)
             (marker / "orig-head").write_text(head(repo) + "\n")
-            (marker / "onto").write_text(sh(["git", "rev-parse", "origin/main"], repo) + "\n")
+            (marker / "onto").write_text(args[-1] + "\n")
             (marker / "head-name").write_text("refs/heads/feature\n")
             raise RuntimeError("simulated rebase failure")
         if args[:1] == ["rebase"] and "--abort" in args:
