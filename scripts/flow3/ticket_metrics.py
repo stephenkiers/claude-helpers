@@ -610,7 +610,6 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
     for row in table:
         parts = [row[i].ljust(widths[i]) for i in range(last)] + [row[last]]
         out.append('  '.join(parts).rstrip())
-    out.append('%d finished ticket(s)' % len(ok))
     out.append('medians: spend$ %s  plan$ %s  active_h %s  you_h %s  idle_h %s  check_min %s  queue_min %s' % (
         _median_text([r.cost_usd for r in ok], 1, '%.2f'),
         _median_text([r.plan_cost_usd for r in ok], 1, '%.2f'),
@@ -620,6 +619,7 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
         _median_text([r.check_secs for r in ok], 60, '%.1f'),
         _median_text([r.queue_wait_secs for r in ok], 60, '%.1f'),
     ))
+    out.append('%d finished ticket(s)' % len(ok))
     return '\n'.join(out) + '\n'
 
 
