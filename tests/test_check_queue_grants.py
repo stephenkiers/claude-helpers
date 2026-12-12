@@ -112,6 +112,17 @@ h.test_result("T1: nothing is granted while the granted ticket exists", cq.next_
 got = cq.next_to_grant(live(), 1)
 h.test_result("T1: once it is gone the gate is granted, not the first ordinary waiter", got == gate_name, repr(got))
 
+# -- T1b: a low waiter (the mutation run) is granted after every newer normal waiter ------------
+reset()
+low_name = write(1, "low", priority=cq.PRIORITY_LOW)
+normal_name = write(2, "normal", priority=cq.PRIORITY_NORMAL)
+got = cq.next_to_grant(live(), 1)
+h.test_result("T1b: an older low waiter yields to a newer normal waiter", got == normal_name, repr(got))
+(state_dir / normal_name).unlink()
+got = cq.next_to_grant(live(), 1)
+h.test_result("T1b: with no other waiter the low waiter is granted", got == low_name, repr(got))
+h.test_result("T1b: 'low' is a named priority", cq.priority_from_name("low") == cq.PRIORITY_LOW)
+
 # -- T2: a granted ticket is never demoted behind a gate waiter --------------------------------
 reset()
 write(1, "gate", priority=cq.PRIORITY_GATE)
