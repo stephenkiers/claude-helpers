@@ -61,7 +61,7 @@ NOT_WIDENING: Tuple[str, ...] = (
     "merge_method", "merge_command", "pre_merge", "post_merge", "protected_paths", "principles", "models",
     "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent",
     "check_max_concurrent_short", "check_tests", "check_sweep_every",
-    "check_tests_by_pattern", "questions_panel_stances", "plan_split_over_units",
+    "check_tests_by_pattern", "questions_panel_stances", "plan_split_over_units", "tests_guard",
 )
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
