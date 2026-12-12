@@ -41,13 +41,6 @@ if str(ROOT) not in sys.path:
 from scripts.flow3.paths import flow_home  # noqa: E402
 from scripts.flow3.ticket_metrics import check_timed  # noqa: E402
 
-TIMING_FIELDS = ("duration_secs", "queue_wait_secs")
-
-
-def _measured(event: Dict[str, Any]) -> bool:
-    return check_timed(event)
-
-
 def _stats(minutes: List[float]) -> Dict[str, Optional[float]]:
     """Median and total, or None for both when no flow was measured (an unknown is not zero minutes)."""
     if not minutes:
@@ -85,7 +78,7 @@ def aggregate(events: Iterable[Dict[str, Any]], repo: Optional[str] = None,
         modes = per_flow.setdefault(r, {}).setdefault(mode, {})
         counts = unmeasured.setdefault(r, {})
         counts.setdefault(mode, 0)
-        if not _measured(ev):
+        if not check_timed(ev):
             counts[mode] += 1
             continue
         row = modes.setdefault(flow, [0.0, 0.0])
@@ -148,7 +141,7 @@ def lane_breakdown(events: Iterable[Dict[str, Any]], repo: Optional[str] = None,
             counts[mode] = counts.get(mode, 0) + 1
             runs.setdefault(r, {})
             continue
-        if not _measured(ev):
+        if not check_timed(ev):
             continue
         lane = str(ev.get("lane") or "main")
         cell = runs.setdefault(r, {}).setdefault(mode, {}).setdefault(lane, [[], []])
