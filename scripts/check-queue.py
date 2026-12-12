@@ -2,7 +2,7 @@
 """Run a command in the per-repo check queue, or show the queue.
 
 Usage:
-  check-queue.py run [--priority {gate,normal}] [--max N] [--label TEXT] -- <command...>
+  check-queue.py run [--priority {gate,low,normal}] [--max N] [--label TEXT] -- <command...>
   check-queue.py status [--all]
   check-queue.py limit [N]
   check-queue.py move <ticket> --to {front,up,down} [--enqueued T] [--cwd REPO]
