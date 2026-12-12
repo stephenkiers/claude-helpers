@@ -35,11 +35,9 @@ def counts(a: int) -> Dict[str, int]:
     return {"code_added": a, "code_removed": 0, "test_added": 0, "test_removed": 0, "binary_files": 0}
 
 
-# Mirrored constants must match the engine's.
-h.test_result("the refusal and commit-failed stages match the engine's",
-              ticket_metrics.REFUSED_STAGE == engine.REFUSED_STAGE
-              and ticket_metrics.COMMIT_FAILED_STAGE == engine.COMMIT_FAILED_STAGE,
-              "%r %r" % (ticket_metrics.REFUSED_STAGE, ticket_metrics.COMMIT_FAILED_STAGE))
+# One resume-bookkeeping predicate, shared by the engine and the time split.
+h.test_result("engine and ticket_metrics use the same resume_bookkeeping function",
+              engine.resume_bookkeeping is ticket_metrics.resume_bookkeeping)
 
 # r0-3 / r0-11 / r0-13 / r0-22 / r0-24: a refused resume between the death and the successful resume.
 refused = ticket_metrics.flow_times([
@@ -60,7 +58,7 @@ failed_commit = ticket_metrics.flow_times([
     e(0, "transition", status="running"),
     e(100, "stage_start", stage="merge"),
     e(200, "driver_start"),
-    e(200, "error", stage=ticket_metrics.COMMIT_FAILED_STAGE, reason="git"),
+    e(200, "error", stage=engine.COMMIT_FAILED_STAGE, reason="git"),
     e(300, "driver_start"),
     e(300, "driver_died", stage="merge", last_event="stage_start", last_ts=at(100)),
 ])
@@ -99,6 +97,50 @@ limited = ticket_metrics.flow_times([
 h.test_result("two overlapping limit waits: idle is their union (150 s), active the rest",
               close_to(limited.idle_secs, 150) and close_to(limited.active_secs, 850), str(limited))
 
+# r1-10: a limit wait cut short by a limit stop is clipped at the stop (the `min(e, end)` clip in _union_secs).
+cut_by_stop = ticket_metrics.flow_times([
+    e(0, "transition", status="running"),
+    e(100, "heal", cls="limit", action="waiting then retrying the same call", wait_secs=1000),
+    e(200, "stop", cls="limit", reason="usage limit"),
+    e(500, "transition", status="running"),
+    e(1000, "finish", stage="done"),
+])
+h.test_result("a limit stop inside a 1000 s wait: the sleep is counted once, the stop's idle is not double counted",
+              close_to(cut_by_stop.active_secs, 600) and close_to(cut_by_stop.idle_secs, 400)
+              and cut_by_stop.active_secs is not None and cut_by_stop.active_secs >= 0, str(cut_by_stop))
+
+# r1-10: a driver dies during a 1000 s limit sleep; the dead gap starts at its last real event (200 s).
+cut_by_death = ticket_metrics.flow_times([
+    e(0, "transition", status="running"),
+    e(100, "heal", cls="limit", action="waiting then retrying the same call", wait_secs=1000),
+    e(200, "stage_start", stage="implement"),
+    e(300, "driver_start"),
+    e(300, "driver_died", stage="implement", last_event="stage_start", last_ts=at(200)),
+    e(1000, "finish", stage="done"),
+])
+h.test_result("a driver that dies during a limit sleep: active 800 s, idle 200 s",
+              close_to(cut_by_death.active_secs, 800) and close_to(cut_by_death.idle_secs, 200)
+              and close_to(cut_by_death.person_wait_secs, 0), str(cut_by_death))
+
+# r1-18 / r1-27: a call that starts under a shared back-off writes limit_wait before it sleeps; that sleep is idle.
+shared_backoff = ticket_metrics.flow_times([
+    e(0, "transition", status="running"),
+    e(100, "limit_wait", secs=300, role="r"),
+    e(400, "finish", stage="done"),
+])
+h.test_result("a limit_wait under a shared back-off: 300 s idle, the rest active",
+              close_to(shared_backoff.idle_secs, 300) and close_to(shared_backoff.active_secs, 100), str(shared_backoff))
+
+# r1-18 / r1-23: a sibling call of the same flow still working during a limit sleep keeps that time active.
+sibling = ticket_metrics.flow_times([
+    e(0, "transition", status="running"),
+    e(100, "heal", cls="limit", action="waiting then retrying the same call", wait_secs=300),
+    e(300, "call", role="r", cost_usd=0.1, duration_ms=150000),
+    e(1000, "finish", stage="done"),
+])
+h.test_result("a sibling call running during a limit sleep: idle is only the part no call covers (150 s)",
+              close_to(sibling.idle_secs, 150) and close_to(sibling.active_secs, 850), str(sibling))
+
 # r0-29 / r0-41: a later successful ship supersedes an earlier merge record.
 picked, at_kind = ticket_metrics._lines_of([
     {"kind": "changed_lines", "at": "merge", **counts(1)},
@@ -118,9 +160,10 @@ finally:
 h.test_result("changed_lines counts src/foo.test.ts and pkg/x_test.go as test lines",
               split["test_added"] == 5 and split["test_removed"] == 1 and split["code_added"] == 5
               and split["code_removed"] == 0, str(split))
-h.test_result("paths.is_test_path names tests in any language, and leaves helpers in test dirs alone",
+h.test_result("paths.is_test_path names tests in any language, and counts helpers in test dirs as test lines",
               paths.is_test_path("src/foo.test.ts") and paths.is_test_path("pkg/x_test.go")
-              and paths.is_test_path("spec/a_spec.rb") and not paths.is_test_path("src/main.ts"))
+              and paths.is_test_path("spec/a_spec.rb") and not paths.is_test_path("src/main.ts")
+              and paths.is_test_path("tests/helpers.py"))
 
 # r0-8: control characters in a title cannot reach the table.
 row = TicketRow(repo="r", issue=1, title="bad\x1b[31m title\rwith\nbreaks" + "x" * 60, finished=None, attempts=1,

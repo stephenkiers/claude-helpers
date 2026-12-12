@@ -16,12 +16,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import gitops, state
 from scripts.flow3.paths import is_test_path
+from scripts.flow3.types import resume_bookkeeping
 from scripts.testctl.inventory import is_test_file
-
-# Mirrors engine.REFUSED_STAGE and engine.COMMIT_FAILED_STAGE (tests assert they are equal). Kept here so this
-# module does not import the engine.
-REFUSED_STAGE = 'resume_refused'
-COMMIT_FAILED_STAGE = 'resume_commit'
 
 
 def numstat_counts(numstat: str, is_test: Callable[[str], bool] = is_test_file) -> Dict[str, int]:
@@ -146,14 +142,6 @@ def _number(value: Any) -> Optional[float]:
     return float(value)
 
 
-def _resume_bookkeeping(ev: Mapping[str, Any]) -> bool:
-    """A row a resume writes before it knows whether it will run: the driver_start pin, and a refusal or a failed
-    commit. The dead driver's last real event is the last row that is not one of these (engine mirrors this)."""
-    if ev.get('kind') == 'driver_start':
-        return True
-    return ev.get('kind') == 'error' and ev.get('stage') in (REFUSED_STAGE, COMMIT_FAILED_STAGE)
-
-
 def _union_secs(spans: Sequence[Tuple[datetime, datetime]], start: datetime, end: datetime) -> float:
     """Seconds covered by the union of `spans`, clipped to start..end (overlaps count once)."""
     clipped = sorted((max(s, start), min(e, end)) for s, e in spans if min(e, end) > max(s, start))
@@ -172,6 +160,13 @@ def _union_secs(spans: Sequence[Tuple[datetime, datetime]], start: datetime, end
     return total
 
 
+def _minus_secs(spans: Sequence[Tuple[datetime, datetime]], cuts: Sequence[Tuple[datetime, datetime]],
+                start: datetime, end: datetime) -> float:
+    """Seconds of the union of `spans` that the union of `cuts` does not cover, clipped to start..end.
+    |A minus B| = |A or B| - |B|, so the union logic above serves both sets."""
+    return _union_secs(list(spans) + list(cuts), start, end) - _union_secs(cuts, start, end)
+
+
 def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     """Split one flow's wall time into active, person-wait and idle seconds, plus check and queue time.
 
@@ -185,6 +180,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     last_real_ts: Optional[datetime] = None
     before_start_ts: Optional[datetime] = None
     limit_spans: List[Tuple[datetime, datetime]] = []
+    call_spans: List[Tuple[datetime, datetime]] = []
     finished_ts: Optional[str] = None
     check_sum = 0.0
     queue_sum = 0.0
@@ -193,22 +189,25 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     unmeasured = 0
 
     def close(name: str, start: datetime, end: datetime) -> None:
-        """Add start..end to bucket `name`. Running time covered by a rate-limit wait goes to idle instead."""
+        """Add start..end to bucket `name`. Running time covered by a rate-limit wait goes to idle instead, except
+        where another call of the flow was running at the same time: that time is still working, so it stays active.
+        A retry sleep therefore counts as idle only while no other call of the flow was running."""
         total = _span(start, end)
         if name != 'running':
             buckets[name] += total
             return
-        held = _union_secs(limit_spans, start, end)
+        held = _minus_secs(limit_spans, call_spans, start, end)
         buckets['running'] += total - held
         buckets['idle'] += held
         limit_spans.clear()
+        call_spans.clear()
 
     for ev in events:
         dt = _parse_ts(ev.get('ts'))
         if dt is None:
             continue
         kind = ev.get('kind')
-        bookkeeping = _resume_bookkeeping(ev)
+        bookkeeping = resume_bookkeeping(ev)
 
         if kind == 'driver_start':
             # The last real event before the first pin since the last real event: a refused or repeated resume
@@ -224,6 +223,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
                 mode = 'running'
                 since = dt
                 limit_spans.clear()
+                call_spans.clear()
 
         elif kind in ('park', 'merge_gate'):
             if mode in (None, 'running'):
@@ -244,6 +244,18 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
             wait = _number(ev.get('wait_secs'))
             if mode == 'running' and ev.get('cls') == 'limit' and wait is not None and wait > 0:
                 limit_spans.append((dt, dt + timedelta(seconds=wait)))
+
+        elif kind == 'limit_wait':
+            # A sleep on the shared back-off before a call starts (runner.run). Same treatment as a heal limit wait.
+            secs = _number(ev.get('secs'))
+            if mode == 'running' and secs is not None and secs > 0:
+                limit_spans.append((dt, dt + timedelta(seconds=secs)))
+
+        elif kind == 'call':
+            # The call ran over [ts - duration, ts]. A limit sleep overlapping it is working time, not idle.
+            duration = _number(ev.get('duration_ms'))
+            if duration is not None and duration >= 0:
+                call_spans.append((dt - timedelta(milliseconds=duration), dt))
 
         elif kind == 'driver_died':
             if mode == 'running' and since is not None:
@@ -412,7 +424,8 @@ def _counts_of(event: Mapping[str, Any]) -> Optional[Dict[str, int]]:
 
 
 def _lines_of(events: Sequence[Mapping[str, Any]], state_doc: Any) -> Tuple[Optional[Dict[str, int]], Optional[str]]:
-    """The changed-line counts for a flow: merge, else ship, else the round-0 review size (lines_at 'review0')."""
+    """The changed-line counts from the latest successful merge or ship record in file order (a later ship supersedes
+    an earlier merge); else (None, 'review0') when a round-0 review size exists; else (None, None)."""
     # The last successful record in file order wins, so a later ship supersedes an earlier merge record.
     best: Optional[Tuple[Dict[str, int], str]] = None
     for ev in events:

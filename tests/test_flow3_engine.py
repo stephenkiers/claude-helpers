@@ -502,4 +502,40 @@ h.test_result("r0-16: after a crashed resume, driver_died names the dead driver'
               len(died_c) == 1 and died_c[0].get("last_event") == "stage_start"
               and died_c[0].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died_c))
 
+# r1-8 / r1-11: a failed --commit (COMMIT_FAILED_STAGE error) at the tail is bookkeeping, so it is skipped too.
+commit_failed = FlowDir.create("proj", 9503, "commit failed tail", ROOT)
+commit_failed.set_flow_state(FlowState(stage="merge", status="running"))
+commit_rows = [
+    {"ts": "2026-01-10T00:00:00+00:00", "kind": "transition", "status": "running"},
+    {"ts": "2026-01-10T00:01:00+00:00", "kind": "stage_start", "stage": "merge"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_start"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "error", "stage": engine.COMMIT_FAILED_STAGE, "reason": "git"},
+    {"ts": "2026-01-10T00:03:00+00:00", "kind": "driver_start"},
+]
+(commit_failed.path / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in commit_rows))
+engine._record_dead_driver(commit_failed)
+died_cf = [e for e in commit_failed.events() if e.get("kind") == "driver_died"]
+h.test_result("r1-8: a failed --commit at the tail is skipped, so driver_died names stage_start as last_event",
+              len(died_cf) == 1 and died_cf[0].get("last_event") == "stage_start"
+              and died_cf[0].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died_cf))
+
+# r1-21: dead driver, resume, failed --commit, resume again. The second driver_died must carry the original last event.
+twice = FlowDir.create("proj", 9504, "dead driver then failed commit", ROOT)
+twice.set_flow_state(FlowState(stage="merge", status="running"))
+twice_rows = [
+    {"ts": "2026-01-10T00:00:00+00:00", "kind": "transition", "status": "running"},
+    {"ts": "2026-01-10T00:01:00+00:00", "kind": "stage_start", "stage": "merge"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_start"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_died", "stage": "merge",
+     "last_event": "stage_start", "last_ts": "2026-01-10T00:01:00+00:00"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "error", "stage": engine.COMMIT_FAILED_STAGE, "reason": "hook"},
+    {"ts": "2026-01-10T00:03:00+00:00", "kind": "driver_start"},
+]
+(twice.path / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in twice_rows))
+engine._record_dead_driver(twice)
+died_t = [e for e in twice.events() if e.get("kind") == "driver_died"]
+h.test_result("r1-21: after a failed commit, the second driver_died still names the original last event",
+              len(died_t) == 2 and died_t[-1].get("last_event") == "stage_start"
+              and died_t[-1].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died_t))
+
 h.summarize_and_exit()

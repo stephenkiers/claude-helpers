@@ -17,7 +17,8 @@ from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import work
-from scripts.flow3.types import Action, Event, FlowStop, StageResult, StopInfo
+from scripts.flow3.types import (COMMIT_FAILED_STAGE, REFUSED_STAGE, Action, Event, FlowStop, StageResult, StopInfo,
+                                 resume_bookkeeping)
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
 __all__ = ["StageFn", "ResumeRefused", "resume_refusal", "run_flow", "resume_command", "protected_commit_refusal",
@@ -31,8 +32,6 @@ NOTE_NO_WORKTREE_STATE = ("note: this stop has no recorded worktree state, so re
                           "anything changed")
 NOTE_RELEASED_NOTHING = ("note: --release released nothing: this stop names no files to release, so this runs "
                          "as a plain resume")
-REFUSED_STAGE = "resume_refused"
-COMMIT_FAILED_STAGE = "resume_commit"
 MERGE_STAGES = ("merge", "merge_gate")
 # The agent roles of the merge-stage commands (mergegate passes these as the check mode). A dead driver's one may be
 # merging the PR or running a post-merge script, so --commit refuses rather than kills it.
@@ -735,14 +734,6 @@ def _pin_driver(flow: FlowDir) -> str:
     return head
 
 
-def _resume_bookkeeping(ev: Mapping[str, Any]) -> bool:
-    """A row a resume writes before it knows whether it will run: the driver_start pin, and a refusal or a failed
-    commit. ticket_metrics mirrors this predicate for the time split."""
-    if ev.get("kind") == "driver_start":
-        return True
-    return ev.get("kind") == "error" and ev.get("stage") in (REFUSED_STAGE, COMMIT_FAILED_STAGE)
-
-
 def _record_dead_driver(flow: FlowDir) -> None:
     """On a resume of a flow whose state is still `running` and whose earlier driver really ran, record that the
     earlier driver exited without a stop. A brand-new flow from `run --detach` is not one (see _dead_driver_possible).
@@ -760,11 +751,15 @@ def _record_dead_driver(flow: FlowDir) -> None:
     rows = list(events)
     # Every trailing resume bookkeeping row (driver_start pins, refusals, failed commits) is skipped, from this resume
     # and from any earlier refused or crashed resume, so `last` is the dead driver's last real event.
-    while rows and _resume_bookkeeping(rows[-1]):
+    while rows and resume_bookkeeping(rows[-1]):
         rows.pop()
     # A dead driver that wrote only its own driver_start leaves nothing after the skip; its last event is that pin.
     pins = [e for e in events if e.get("kind") == "driver_start"]
     last = rows[-1] if rows else (pins[0] if pins else {})
+    if last.get("kind") == "driver_died":
+        # An earlier resume wrote driver_died, and its commit then failed. That row names the dead driver's last event,
+        # so carry it forward rather than naming driver_died.
+        last = {"kind": last.get("last_event"), "ts": last.get("last_ts")}
     tail = dead_driver.log_tail(flow.path)
     reason = dead_driver.describe(last, tail)
     flow.event("driver_died", stage=st.stage, last_event=str(last.get("kind") or ""),

@@ -443,8 +443,9 @@ finished flow. `--sort lines` (the default) orders by changed lines; `--sort dat
 same rows as JSON. `--since` is a UTC date: it keeps tickets finished on or after that UTC day, and the Finished column is
 the UTC date of the finish, not your local date. Each column:
 
-- **Lines**: changed lines from the merge-base of `origin/<base>` to the judged head. Recorded at merge, else at last ship
-  (`@ship`), else the round-0 review size (`r0:`), else `-`. A test file is a path under a `test/`, `tests/`,
+- **Lines**: changed lines from the merge-base of `origin/<base>` to the judged head. Taken from the latest successful
+  recording, at merge or at ship (`@ship` when that latest one was taken at ship); if neither exists, the round-0
+  review size (`r0:`), else `-`. A test file is a path under a `test/`, `tests/`,
   `__tests__/`, `spec/` or `specs/` directory, or a file named `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, or `*Test.*`
   / `*Tests.*`; its lines are counted as test lines and every other line as code, whatever the repo's language.
 - **Spend**: flow3 driver call spend only, not the `/flow3` front-end session. `+N` means N calls were unparsed or timed
@@ -456,6 +457,7 @@ the UTC date of the finish, not your local date. Each column:
   measures you, not the ticket, since you may be doing other work.
 - **Idle**: limit waits (a stop, or a retry sleep inside the run, counted once where they overlap), merge-contended
   stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere`.
+  A retry sleep counts as idle only while no other call of the flow was running.
 - **Check** and **Queue** minutes: driver-run checks and the merge-line wait. They are part of Active and also shown on
   their own.
 - **Tries**: attempts, including abandoned ones.
