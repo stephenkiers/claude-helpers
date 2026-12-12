@@ -440,7 +440,7 @@ class LocalProvider(Provider):
         if tip != head_sha:
             raise ProviderError("head moved: remote %s is at %s, expected %s"
                                 % (branch, tip[:10] or "(missing)", head_sha[:10]))
-        with scratch.scratch_dir("flow3-merge-") as tmp:
+        with scratch.scratch_dir("flow3-merge-", sweep_first=False) as tmp:
             clone = tmp / "clone"
             gitops.git(["clone", "--quiet", str(self.origin), str(clone)], tmp)
             gitops.git(["config", "user.name", "flow3"], clone)
