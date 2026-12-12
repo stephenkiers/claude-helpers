@@ -4,6 +4,15 @@ Point a session at this file in any repository and say "Implement the test clean
 
 This is a prompt, not a registered command. Do not create anything under `commands/`.
 
+## Start with the sweep command
+
+For Python suites, run the sweep command first; it does the mechanical part of this cleanup without a model:
+
+- `python3 -m scripts.testctl sweep --level scan --all` (or `--repo <path>`), run from a claude-helpers checkout: one table across repos (units, test:code lines, large units, duplicates, same-shape groups, pass-named files, doc-only checks, CPU per suite, an estimated saving). It writes nothing.
+- `python3 -m scripts.testctl sweep --level mechanical --repo <path>`: on a new local branch `chore/test-tidy-<date>` in its own worktree, it deletes exact duplicates (keeping a named survivor), moves pass-named suites home, and folds same-shape groups only when a break-it check passes, one commit per batch; then one full check at low queue priority, reverting the batch that turned a suite red. It never pushes; it prints the push commands for you. Resumable; state under `~/.claude/testctl/sweeps/`.
+
+The steps below are still the route for judgment work the sweep does not do (`--level full` is not built yet), and for repos whose tests are not Python.
+
 ## What this driver does and does not automate
 
 - It creates the worktree, runs Phase 1, and runs the Opus review without asking, because all three are read-only with respect to the repository.
