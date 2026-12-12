@@ -25,6 +25,7 @@ import yaml  # type: ignore[import-untyped]
 
 from scripts.flow3 import check_shape, checks, config, gitops
 from scripts.flow3.paths import config_home, repo_dir
+from scripts.testctl import guard as test_guard
 from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
@@ -34,7 +35,7 @@ DRIVER = "python3 -m scripts.flow3"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
-             "budget", "models", "questions", "comments", "plan")
+             "budget", "models", "questions", "comments", "plan", "tests")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
                "max_concurrent_short", "sweep_every")
 _QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus")
@@ -171,6 +172,9 @@ class RepoConfig:
     # A plan with more units than this is offered a split into linked tickets (scripts/flow3/plan_split.py).
     # 0 turns it off. The plan stage acts on it in steps/plan_split_step.py.
     plan_split_over_units: int = 5
+    # The `tests:` mapping for the inform-only test guard at the merge gate (scripts/testctl/guard.py):
+    # `caps.<id>` and `large_markers`. Validated by testctl's own parser; {} keeps the defaults.
+    tests_guard: Dict[str, Any] = dataclasses.field(default_factory=dict)
     # Where this config was read from. parse() always leaves these at their defaults; only load() sets them.
     source: ConfigSource = "external"
     # (dotted key, requested value) for each trust-widening key the in-repo clamp lowered, in TRUST_WIDENING order.
@@ -435,6 +439,12 @@ def parse(text: str) -> RepoConfig:
             raise ConfigError("models.%s: must be one of %s, got %r" % (role, "/".join(_MODELS), model))
         models[role] = model
 
+    tests_guard = raw.get("tests")
+    try:
+        test_guard.parse_config(tests_guard)
+    except test_guard.ConfigError as exc:
+        raise ConfigError(str(exc))
+
     return RepoConfig(base=base, provider=provider, install=install, check_fast=fast, check_full=full,
                       check_timeout_secs=timeout, check_base=check_base, merge_method=method, merge_command=command,
                       pre_merge=pre, post_merge=post, protected_paths=protected,
@@ -449,7 +459,7 @@ def parse(text: str) -> RepoConfig:
                       questions_panel_stances=panel_stances,
                       questions_consensus=cast(Consensus, consensus),
                       comments_trust_org_members=comments_trust,
-                      plan_split_over_units=split_over)
+                      plan_split_over_units=split_over, tests_guard=dict(tests_guard or {}))
 
 
 def external_config_file(repo_root: Path) -> Path:

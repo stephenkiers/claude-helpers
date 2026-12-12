@@ -19,6 +19,7 @@ from scripts.flow3 import (checks, config, finding_dedupe, gate_checks, gitops, 
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
+from scripts.testctl import guard as test_guard
 from scripts.workflow import check_queue, merge_line
 
 def _d(value: Any) -> Dict[str, Any]:
@@ -61,6 +62,34 @@ def _last_check(ctx: Ctx) -> List[str]:
     return gate_checks.check_lines(ctx.flow.events(),
                                    has_spec_files=bool(ctx.flow.data("spec_tests").get("files")),
                                    has_tests_command=repoconfig.has_tests(ctx.cfg), full_command=ctx.cfg.check_full)
+
+
+TEST_BUDGET_FILE = "test_budget.json"
+
+
+def _tests_added(ctx: Ctx) -> List[str]:
+    """
+    The `Tests added (inform only)` section: the test guard against the ticket's base, with reasons from
+    <flow dir>/test_budget.json. Records one `test_guard` event per (base, head) with the numbers. Any fault
+    prints one line and never stops the gate.
+    """
+    try:
+        base = str(ctx.flow.get("base") or ctx.cfg.base or "").strip() or "main"
+        cfg = test_guard.parse_config(getattr(ctx.cfg, "tests_guard", None) or None)
+        budget = Path(ctx.flow.path) / TEST_BUDGET_FILE
+        report = test_guard.run_guard(Path(ctx.worktree), "origin/%s" % base, config=cfg,
+                                      reasons_path=budget if budget.exists() else None)
+    except Exception as exc:  # the guard informs; it must never stop the gate
+        return gate_checks.test_guard_lines(None, error="%s: %s" % (type(exc).__name__, exc))
+    numbers = test_guard.json_numbers(report)
+    try:
+        seen = any(ev.get("kind") == "test_guard" and ev.get("base") == numbers["base"]
+                   and ev.get("head") == numbers["head"] for ev in ctx.flow.events())
+        if not seen:
+            ctx.flow.event("test_guard", **numbers)
+    except (OSError, ValueError):
+        pass  # a torn events file must not hide the numbers
+    return gate_checks.test_guard_lines(report)
 
 
 def _finding_titles(ctx: Ctx) -> Dict[str, str]:
@@ -261,7 +290,10 @@ def _sweep_hold(ctx: Ctx) -> Optional[str]:
 
 
 def screen(ctx: Ctx) -> str:
-    """The merge gate text, rendered only from the record. Missing records show as `(nothing recorded)`."""
+    """
+    The merge gate text, rendered from the record. Missing records show as `(nothing recorded)`. Two reads sit
+    outside the record: the red-sweep hold and the test guard (which also records its numbers as an event).
+    """
     ship = ctx.flow.data("ship")
     out = ["MERGE GATE  #%s  %s" % (ctx.flow.get("issue"), ctx.flow.get("title")),
            "Pull request: %s" % (ship.get("url") or "(none recorded)")]
@@ -270,6 +302,7 @@ def screen(ctx: Ctx) -> str:
         out += _section("Default branch", ["  " + hold, "  Merges are held until a sweep is green, or use --while-red."])
     out += _section("What changed", _plan_units(ctx) + _diff_stat(ctx))
     out += _section("Check", _last_check(ctx))
+    out += _section("Tests added (inform only)", _tests_added(ctx))
     out += _section("Findings", _findings(ctx))
     unread = _north_star_unread(ctx)
     if unread:

@@ -988,4 +988,15 @@ h.test_result("the template comment says the outside file path, and not 'this re
               "(<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped"
               in repoconfig.render({"check": {"full": "x"}}) and "this repo file" not in repoconfig.render({"check": {"full": "x"}}))
 
+# #1077: the `tests:` mapping for the inform-only test guard, validated by testctl's own parser
+cfg = repoconfig.parse("check:\n  full: x\ntests:\n  caps:\n    large: 4\n  large_markers: [slow_fixture]\n")
+h.test_result("#1077: tests: caps and large_markers are kept for the merge gate's guard",
+              cfg.tests_guard == {"caps": {"large": 4}, "large_markers": ["slow_fixture"]}, repr(cfg.tests_guard))
+h.test_result("#1077: no tests: key leaves the guard on its defaults",
+              repoconfig.parse("check:\n  full: x\n").tests_guard == {})
+h.test_result("#1077: an unknown key under tests: is an error naming it",
+              raises("check:\n  full: x\ntests:\n  limits: 3\n", "limits"))
+h.test_result("#1077: an unknown cap under tests.caps: is an error naming it",
+              raises("check:\n  full: x\ntests:\n  caps:\n    huge: 1\n", "huge"))
+
 h.summarize_and_exit()

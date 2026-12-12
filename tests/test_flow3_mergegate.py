@@ -6,6 +6,7 @@ local provider with a temp bare origin. No network.
 
 import _test_harness  # noqa: F401  (isolates direct runs)
 import contextlib
+import dataclasses
 import json
 import os
 import subprocess
@@ -774,5 +775,47 @@ check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0
 h.test_result("#648: a reused failing full check reads FAILED on the gate, never passed",
               "full check FAILED (recorded result reused) on tree fedcba987654" in check_text
               and "passed" not in check_text, check_text)
+
+# -- #1077: the inform-only test guard at the gate
+b = Box("g1077")
+(b.wt / "tests").mkdir()
+(b.wt / "tests" / "test_feature_x.py").write_text(
+    "import subprocess\n\n\ndef test_runs():\n    assert subprocess.run(['true']).returncode == 0\n\n\n"
+    "def test_small():\n    assert 1 + 1 == 2\n")
+gitops.commit_all(b.wt, "Issue #1: tests")
+guard_text = mergegate.screen(b.ctx).split("\nTests added (inform only)\n", 1)[1].split("\n\n", 1)[0]
+h.test_result("#1077: the gate shows what the ticket adds to the tests, against the ticket's base",
+              "2 new test unit(s): 1 small, 1 large; 0 changed" in guard_text
+              and "large  ok (1 <= 2 large units)" in guard_text
+              and "large: tests/test_feature_x.py::test_runs" in guard_text, guard_text)
+mergegate.screen(b.ctx)
+guard_events = [ev for ev in b.flow.events() if ev.get("kind") == "test_guard"]
+h.test_result("#1077: one test_guard event holds the numbers, not repeated for the same base and head",
+              len(guard_events) == 1 and guard_events[0].get("new_units") == 2 and guard_events[0].get("large") == 1
+              and guard_events[0].get("caps", {}).get("large") == "ok", json.dumps(guard_events))
+(b.flow.path / "test_budget.json").write_text(json.dumps({"large": {
+    "reason": "the feature runs a real child process and needs one end to end test", "by": "agent"}}))
+b.ctx.cfg = dataclasses.replace(b.ctx.cfg, tests_guard={"caps": {"large": 0}})
+reasoned = mergegate.screen(b.ctx)
+h.test_result("#1077: the flow.yaml tests: caps apply, and a reason in <flow dir>/test_budget.json shows on the "
+              "over cap, marked as the agent's",
+              "large  OVER, reason: the feature runs a real child process" in reasoned
+              and "(written by the agent)" in reasoned, reasoned)
+real_run = mergegate.test_guard.run_guard
+
+
+def broken_guard(*a: Any, **k: Any) -> Any:
+    raise RuntimeError("index\nlocked")
+
+
+mergegate.test_guard.run_guard = broken_guard  # type: ignore[assignment]
+try:
+    crashed = mergegate.screen(b.ctx)
+finally:
+    mergegate.test_guard.run_guard = real_run  # type: ignore[assignment]
+section = crashed.split("\nTests added (inform only)\n", 1)[1].split("\n\n", 1)[0]
+h.test_result("#1077: a guard crash is one line and the gate still renders its choices",
+              section == "  test guard: unavailable (RuntimeError: index locked)"
+              and "merge  |  send back with notes  |  stop" in crashed, section)
 
 h.summarize_and_exit()

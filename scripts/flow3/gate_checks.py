@@ -7,6 +7,8 @@ ticket's own tests have not run on it.
 """
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from scripts.testctl import guard as test_guard
+
 # Event kinds that carry a check result.
 _RESULT_KINDS = ("check", "check_reused")
 # The order the section lists the kinds in.
@@ -90,3 +92,15 @@ def check_lines(events: Sequence[Mapping[str, Any]], *, has_spec_files: bool, ha
             lines.append("  The ticket's own tests were not run on their own (no check.tests is set); they ran "
                          "only if the fast check runs them.")
     return lines
+
+
+def test_guard_lines(report: Optional[Mapping[str, Any]], error: str = "") -> List[str]:
+    """
+    The `Tests added (inform only)` section from a guard report (scripts/testctl/guard.py). With no report, one
+    line naming why the guard did not run. Never a stop: the gate shows the numbers and the human decides.
+    """
+    if report is None:
+        reason = " ".join(str(error).split()) or "no report"
+        return ["  test guard: unavailable (%s)" % reason[:200]]
+    return ["  " + line for line in test_guard.render(report)]
+

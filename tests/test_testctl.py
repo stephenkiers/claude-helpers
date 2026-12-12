@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""
+Tests for scripts/testctl (#1077): the inform-only test guard. Most cases run the inventory and the signals on
+source strings in memory; one small git fixture covers diff mode and the CLI.
+"""
+import _test_harness  # noqa: F401  (isolates direct runs)
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from _tempdirs import temp_dir  # noqa: E402
+from _test_harness import Harness  # noqa: E402
+
+from scripts.testctl import guard, owners, signals  # noqa: E402
+from scripts.testctl import __main__ as cli  # noqa: E402
+from scripts.testctl.inventory import DictSource, parse_file, units_of  # noqa: E402
+
+h = Harness("testctl")
+
+
+def ids(path: str, text: str) -> List[str]:
+    info = parse_file(path, text)
+    return [u.id for u in units_of(info)] if info else []
+
+
+def classify(files: Dict[str, str], path: str, markers: List[str] = []) -> Dict[str, Dict[str, Any]]:
+    """{unit name: signals} for the units of `path`, reading helpers from `files`."""
+    info = parse_file(path, files[path])
+    assert info is not None
+    return {r["id"].split("::", 1)[1]: r for r in guard.classify(DictSource(files), units_of(info), markers)}
+
+
+# -- units -------------------------------------------------------------------------------------
+
+h.test_result("a top-level def test_* is a unit with id <path>::<name>",
+              ids("tests/test_a.py", "def test_one():\n    assert 1\n") == ["tests/test_a.py::test_one"])
+h.test_result("a def test_* inside a class is a unit named Class.method",
+              ids("tests/test_a.py", "class T:\n    def test_m(self):\n        self.assertEqual(1, 1)\n")
+              == ["tests/test_a.py::T.test_m"])
+harness_main = '''
+from _test_harness import Harness
+h = Harness("x")
+
+
+def main():
+    h.test_result("one", 1 + 1 == 2)
+    h.summarize_and_exit()
+
+
+if __name__ == "__main__":
+    main()
+'''
+h.test_result("a Harness main() with inline checks is the unit <file>::main",
+              ids("tests/test_b.py", harness_main) == ["tests/test_b.py::main"], repr(ids("tests/test_b.py", harness_main)))
+reached = '''
+h = Harness("x")
+
+
+def case_one():
+    h.test_result("one", 1 == 1)
+
+
+def unused():
+    h.test_result("never run", True)
+
+
+if __name__ == "__main__":
+    case_one()
+'''
+got = ids("tests/test_c.py", reached)
+h.test_result("a function reached from the entry and holding checks is a unit; one not reached is not",
+              "tests/test_c.py::case_one" in got and "tests/test_c.py::unused" not in got, repr(got))
+h.test_result("a helper with no checks is not a unit",
+              ids("tests/test_d.py", "def helper():\n    return 1\n\n\ndef test_x():\n    assert helper()\n")
+              == ["tests/test_d.py::test_x"])
+
+# -- size: each rule, positive and negative ------------------------------------------------------
+
+HELPER = '''
+import subprocess
+
+
+def make_repo(path):
+    subprocess.run(["git", "init", str(path)], check=True)
+'''
+SIZE_CASES = [
+    ("subprocess.run is large", "import subprocess\n\n\ndef test_x():\n    assert subprocess.run(['true'])\n", True),
+    ("pure arithmetic is small", "def test_x():\n    assert 1 + 1 == 2\n", False),
+    ("os.system is large", "import os\n\n\ndef test_x():\n    assert os.system('true') == 0\n", True),
+    ("a socket is large", "import socket\n\n\ndef test_x():\n    assert socket.socket()\n", True),
+    ("a git-named helper is large", "from h import run_git\n\n\ndef test_x():\n    assert run_git('status')\n", True),
+    ("a local named no_git is small",
+     "def test_x(tmp):\n    no_git = tmp\n    no_git.mkdir()\n    assert no_git\n", False),
+    ("building a subprocess.CompletedProcess is small",
+     "import subprocess\n\n\ndef test_x():\n    assert subprocess.CompletedProcess([], 0).returncode == 0\n", False),
+    ("the flow3 fake model is large", "def test_x(env):\n    env['X'] = 'flow3_fake_claude'\n    assert env\n", True),
+    ("a same-file helper that runs a process is large",
+     "import subprocess\n\n\ndef go():\n    subprocess.run(['true'])\n\n\ndef test_x():\n    go()\n    assert 1\n", True),
+    ("an imported tests/ helper that runs git is large",
+     "from _helpers import make_repo\n\n\ndef test_x(tmp):\n    make_repo(tmp)\n    assert tmp\n", True),
+    ("an imported tests/ helper reached by name is large",
+     "import _helpers\n\n\ndef test_x(tmp):\n    _helpers.make_repo(tmp)\n    assert tmp\n", True),
+    ("a module-level fixture built from a git function is large",
+     "from _helpers import make_repo\nfrom _inproc import RepoTemplate\nT = RepoTemplate(make_repo)\n\n\n"
+     "def test_x(tmp):\n    T.copy(tmp)\n    assert tmp\n", True),
+]
+for name, src, want in SIZE_CASES:
+    files = {"tests/test_s.py": src, "tests/_helpers.py": HELPER, "tests/_inproc.py": "class RepoTemplate:\n    pass\n"}
+    got = classify(files, "tests/test_s.py")["test_x"]
+    h.test_result("size: " + name, (got["size"] == "large") == want, repr(got))
+
+marker_src = "from fixtures import slow_world\n\n\ndef test_x():\n    assert slow_world()\n"
+h.test_result("size: a configured large marker makes a unit large, and is small without it",
+              classify({"tests/test_m.py": marker_src}, "tests/test_m.py", ["slow_world"])["test_x"]["size"] == "large"
+              and classify({"tests/test_m.py": marker_src}, "tests/test_m.py")["test_x"]["size"] == "small")
+main_only = '''
+import subprocess
+h = Harness("x")
+
+
+def test_slow():
+    assert subprocess.run(["true"])
+
+
+def main():
+    test_slow()
+    h.test_result("inline", 1 == 1)
+
+
+if __name__ == "__main__":
+    main()
+'''
+got = classify({"tests/test_mo.py": main_only}, "tests/test_mo.py")
+h.test_result("size: main is judged by its own code, not by the test_* units it runs",
+              got["main"]["size"] == "small" and got["test_slow"]["size"] == "large", repr(got))
+unittest_src = '''
+import subprocess
+import unittest
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        subprocess.run(["true"])
+
+    def test_x(self):
+        self.assertTrue(True)
+'''
+h.test_result("size: a setUp that runs a process makes each test method large",
+              classify({"tests/test_u.py": unittest_src}, "tests/test_u.py")["T.test_x"]["size"] == "large")
+
+# -- doc-only checks --------------------------------------------------------------------------
+
+DOC_CASES = [
+    ("a check on a markdown file's text is doc-only",
+     "from pathlib import Path\n\n\ndef test_x():\n    text = Path('docs/USING.md').read_text()\n"
+     "    assert 'merge gate' in text\n", 1),
+    ("a check on a function's result is not doc-only",
+     "from scripts import thing\n\n\ndef test_x():\n    assert thing.run() == 2\n", 0),
+    ("a check on a .py file's text is not doc-only",
+     "from pathlib import Path\n\n\ndef test_x():\n    assert 'def' in Path('scripts/a.py').read_text()\n", 0),
+]
+for name, src, want in DOC_CASES:
+    got = classify({"tests/test_doc.py": src}, "tests/test_doc.py")["test_x"]
+    h.test_result("doc-only: " + name, got["doc_only"] == want, repr(got))
+
+# -- patches ------------------------------------------------------------------------------------
+
+patch_src = '''
+from unittest import mock
+from scripts import a, b, c
+
+
+def test_three():
+    a.run = lambda: 1
+    with mock.patch("scripts.b.go"), mock.patch.object(c, "x", 1):
+        assert a.run()
+
+
+def test_stdlib_only():
+    with mock.patch("os.getcwd"):
+        assert True
+'''
+got = classify({"tests/test_p.py": patch_src}, "tests/test_p.py")
+h.test_result("patches: three internals patched counts 3; stdlib patches count 0",
+              got["test_three"]["patches"] == 3 and got["test_stdlib_only"]["patches"] == 0, repr(got))
+
+# -- caps: each trips at cap+1, not at cap ---------------------------------------------------------
+
+
+def unit(i: int, size: str = "small", doc: int = 0, patches: int = 0) -> Dict[str, Any]:
+    return {"id": "tests/test_a.py::test_%d" % i, "size": size, "why": "x" if size == "large" else "",
+            "doc_only": doc, "patches": patches, "lines": 3}
+
+
+def caps_of(units: List[Dict[str, Any]], test_lines: int = 0, code_lines: int = 0, misplaced: int = 0,
+            reasons: Optional[Dict[str, Dict[str, str]]] = None) -> Dict[str, str]:
+    mis = [owners.Misplaced("tests/test_x_%d.py" % i, "why") for i in range(misplaced)]
+    report = guard.evaluate(units, [], test_lines, code_lines, mis, guard.GuardConfig(), reasons or {})
+    return {k: v["status"] for k, v in report["caps"].items()}
+
+
+CAP_CASES = [
+    ("large", lambda n: caps_of([unit(i, "large") for i in range(n)]), 2),
+    ("ratio", lambda n: caps_of([], test_lines=n), 150),
+    ("owner", lambda n: caps_of([], misplaced=n), 0),
+    ("doc", lambda n: caps_of([unit(i, doc=1) for i in range(n)]), 3),
+    ("patch", lambda n: caps_of([unit(0, patches=n)]), 2),
+]
+for cap_id, at, limit in CAP_CASES:
+    h.test_result("cap %s: ok at %d, over at %d" % (cap_id, limit, limit + 1),
+                  at(limit)[cap_id] == "ok" and at(limit + 1)[cap_id] == "over",
+                  "%r %r" % (at(limit), at(limit + 1)))
+h.test_result("cap ratio: the limit is 1.5 x added code lines once that passes the floor",
+              caps_of([], test_lines=300, code_lines=200)["ratio"] == "ok"
+              and caps_of([], test_lines=301, code_lines=200)["ratio"] == "over")
+
+EIGHT = {"reason": "the feature spawns a real child process end to end", "by": "human"}
+SEVEN = {"reason": "the feature spawns a real child process", "by": "human"}
+over_all = [unit(i, "large", doc=1, patches=3) for i in range(4)]
+got = caps_of(over_all, test_lines=999, misplaced=1, reasons={"large": EIGHT})
+h.test_result("an 8-word reason lifts exactly its own cap",
+              got["large"] == "reasoned" and all(got[c] == "over" for c in ("ratio", "owner", "doc", "patch")), repr(got))
+report = guard.evaluate([unit(i, "large") for i in range(3)], [], 0, 0, [], guard.GuardConfig(), {"large": SEVEN})
+h.test_result("a 7-word reason does not lift the cap, and the line says it was ignored",
+              report["caps"]["large"]["status"] == "over" and "reason ignored" in guard.cap_line("large", report["caps"]["large"]),
+              guard.cap_line("large", report["caps"]["large"]))
+agent = dict(EIGHT, by="agent")
+report = guard.evaluate([unit(i, "large") for i in range(3)], [], 0, 0, [], guard.GuardConfig(), {"large": agent})
+h.test_result("an agent's reason renders with (written by the agent)",
+              guard.cap_line("large", report["caps"]["large"]).endswith("(written by the agent)"),
+              guard.cap_line("large", report["caps"]["large"]))
+h.test_result("render stays short: one count line, one line per cap",
+              len(guard.render(guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {}))) == 6)
+
+# -- config -------------------------------------------------------------------------------------
+
+cfg = guard.parse_config({"caps": {"large": 5, "ratio": {"floor": 10}}, "large_markers": ["m"]})
+h.test_result("config: caps and markers parse; an omitted ratio key keeps its default",
+              cfg.caps["large"] == 5 and cfg.caps["ratio"] == {"floor": 10, "factor": 1.5} and cfg.large_markers == ("m",))
+for bad, needle in [({"cap": {}}, "cap"), ({"caps": {"huge": 1}}, "huge"), ({"caps": {"large": -1}}, "large"),
+                    ({"large_markers": "m"}, "large_markers")]:
+    try:
+        guard.parse_config(bad)
+        ok = False
+        msg = "no error"
+    except guard.ConfigError as exc:
+        ok, msg = needle in str(exc), str(exc)
+    h.test_result("config: %r is an error naming %s" % (bad, needle), ok, msg)
+
+# -- owner family --------------------------------------------------------------------------------
+
+
+def misplaced(new: str, owner_lines: int, seconds: float = 0.0) -> List[str]:
+    files = {"scripts/foo.py": "x = 1\n", "tests/test_foo.py": "\n" * owner_lines, new: "def test_x():\n    assert 1\n"}
+    return [m.path for m in owners.misplaced_files([new], DictSource(files), {"test_foo.py": seconds})]
+
+
+h.test_result("owner: a new test_foo_spec.py is misplaced (named after the pass that wrote it)",
+              misplaced("tests/test_foo_spec.py", 5000) == ["tests/test_foo_spec.py"])
+h.test_result("owner: a new test_foo_parsing.py is misplaced while test_foo.py is small",
+              misplaced("tests/test_foo_parsing.py", 100) == ["tests/test_foo_parsing.py"])
+h.test_result("owner: test_foo_parsing.py is allowed once test_foo.py is over 1,500 lines",
+              misplaced("tests/test_foo_parsing.py", 1501) == [])
+h.test_result("owner: test_foo_parsing.py is allowed once test_foo.py takes 60 s or more",
+              misplaced("tests/test_foo_parsing.py", 100, 61.0) == [])
+h.test_result("owner: a new suite with no owner suite beside it is not misplaced",
+              misplaced("tests/test_bar.py", 100) == [])
+
+# -- diff mode and the CLI, on one git fixture --------------------------------------------------
+
+TMP = Path(temp_dir(prefix="testctl-")).resolve()
+REPO = TMP / "repo"
+REPO.mkdir()
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=str(REPO),
+                          check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
+
+
+def write(rel: str, text: str) -> None:
+    p = REPO / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+
+
+git("init", "-q", "-b", "main")
+write("scripts/foo.py", "def go():\n    return 1\n")
+write("tests/test_foo.py", "import subprocess\n\n\ndef test_slow():\n    assert subprocess.run(['true'])\n\n\n"
+      "def test_keep():\n    assert 1 == 1\n")
+write("tests/test_moved.py", "def test_m():\n    assert 2 == 2\n")
+git("add", "-A")
+git("commit", "-q", "-m", "base")
+base = git("rev-parse", "HEAD")
+write("tests/test_foo.py", "import subprocess\n\n\ndef test_slow():\n    assert subprocess.run(['true'])\n\n\n"
+      "def test_keep():\n    assert 1 == 2 - 1\n\n\ndef test_new():\n    assert 3 == 3\n")
+git("mv", "tests/test_moved.py", "tests/test_renamed.py")
+write("scripts/foo.py", "def go():\n    return 2\n")
+git("add", "-A")
+git("commit", "-q", "-m", "head")
+report = guard.run_guard(REPO, base, timings={})
+h.test_result("diff: only the new unit is new; an unchanged large unit does not count",
+              [u["id"] for u in report["new_units"]] == ["tests/test_foo.py::test_new"] and report["large"] == [],
+              json.dumps(report["new_units"]))
+h.test_result("diff: a changed body counts as changed, not new",
+              report["changed_units"] == ["tests/test_foo.py::test_keep"], repr(report["changed_units"]))
+h.test_result("diff: a renamed file with identical units adds nothing new",
+              not any("renamed" in u["id"] for u in report["new_units"]))
+h.test_result("diff: the report holds the merge base, head and a scan time",
+              report["base"] == base and report["head"] == git("rev-parse", "HEAD") and report["scan_seconds"] >= 0)
+
+write("tests/test_foo.py", (REPO / "tests/test_foo.py").read_text() + "".join(
+    "\n\ndef test_p%d():\n    assert subprocess.run(['true'])\n" % i for i in range(3)))
+git("add", "-A")
+git("commit", "-q", "-m", "three large")
+
+
+def run_cli(*args: str) -> Any:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        rc = cli.main(["guard", "--base", base, "--repo", str(REPO), *args])
+    return rc, out.getvalue()
+
+
+rc, out = run_cli("--inform")
+h.test_result("cli: --inform exits 0 on a breach and prints the over cap", rc == 0 and "large  OVER (3 > 2" in out, out)
+rc, out = run_cli()
+h.test_result("cli: without --inform an unexplained breach exits 1", rc == 1, out)
+reasons = TMP / "reasons.json"
+reasons.write_text(json.dumps({"large": {"reason": "three real child processes are the whole point here",
+                                         "by": "agent"}}))
+rc, out = run_cli("--reasons", str(reasons), "--json")
+data = json.loads(out)
+h.test_result("cli: a counted reason makes the run exit 0; --json carries every key",
+              rc == 0 and data["caps"]["large"]["status"] == "reasoned"
+              and all(k in data for k in ("caps", "new_units", "changed_units", "large", "added_test_lines",
+                                          "added_code_lines", "misplaced", "doc_only", "patch_heavy", "reasons")),
+              out[:400])
+rc, out = run_cli("--inform", "--head", "no-such-rev")
+h.test_result("cli: a bad revision under --inform is a one-line error and exit 0", rc == 0)
+
+# -- perf ---------------------------------------------------------------------------------------
+
+big = {"tests/test_f%03d.py" % i: "".join("def test_%d():\n    assert %d == %d\n\n\n" % (j, j, j) for j in range(10))
+       for i in range(200)}
+src = DictSource(big)
+started = time.monotonic()
+all_units = [u for p in big for u in units_of(parse_file(p, big[p]))]  # type: ignore[arg-type]
+guard.classify(src, all_units)
+elapsed = time.monotonic() - started
+h.test_result("perf: 200 files, 2,000 units classify in under 20 s (%.2f s)" % elapsed,
+              len(all_units) == 2000 and elapsed < 20.0)
+h.test_result("signals module exposes the default markers", "flow3_fake_claude" in signals.DEFAULT_LARGE_MARKERS)
+
+h.summarize_and_exit()
