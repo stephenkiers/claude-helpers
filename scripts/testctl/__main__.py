@@ -1,10 +1,13 @@
 """
 `python3 -m scripts.testctl guard --base <rev> [--reasons <path>] [--config <json>] [--json] [--inform]`
 `python3 -m scripts.testctl mutation [--paths ...] [--budget-min 30] [--new] [--report [RUN_FILE]]`
+`python3 -m scripts.testctl sweep [--level scan|mechanical|full] (--repo <path> | --all) [--max N] [--no-check]`
 
 `guard` reports what this branch adds to the test suite against the per-ticket caps (see guard.py). `scan`
 classifies every unit at a revision, for timing the scan and sampling precision. `mutation` runs (or continues) the
 periodic mutation run and prints its report (see mutation.py); `mutation --report` only prints the newest report.
+`sweep` is the cleanup command for any repo: `scan` prints one table and writes nothing, `mechanical` tidies the
+tests on a new local branch and never pushes (see sweep.py).
 """
 import argparse
 import json
@@ -12,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from scripts.testctl import guard, mutation
+from scripts.testctl import guard, mutation, sweep
 from scripts.testctl.inventory import GitError
 
 
@@ -50,10 +53,23 @@ def main(argv: Optional[List[str]] = None) -> int:
                    help="print the report of RUN_FILE (default: the newest run) and run nothing")
     m.add_argument("--json", action="store_true")
     m.add_argument("--quiet", action="store_true", help="no per-mutant progress lines")
+    w = sub.add_parser("sweep", help="test cleanup for any repo: scan (read-only) or mechanical (local branch)")
+    w.add_argument("--level", choices=sweep.LEVELS, default="scan")
+    where = w.add_mutually_exclusive_group(required=True)
+    where.add_argument("--repo", help="one repo (any checkout of it)")
+    where.add_argument("--all", action="store_true", help="every repo under $CLAUDE_REPOS_ROOT (~/Repositories)")
+    w.add_argument("--max", type=int, default=None, help="at most N actions per batch (mechanical)")
+    w.add_argument("--no-check", action="store_true", help="skip the final full check (mechanical)")
+    w.add_argument("--no-queue", action="store_true", help="do not take turns of the repo's check queue")
+    w.add_argument("--worktree-dir", help="parent directory of the new sweep worktree (default: beside the repo's)")
+    w.add_argument("--json", action="store_true", help="scan rows as JSON")
     args = ap.parse_args(argv)
 
     if args.cmd == "mutation":
         return _mutation(args)
+    if args.cmd == "sweep":
+        return sweep.main(args.level, args.repo, args.all, args.max, run_check=not args.no_check,
+                          worktree_dir=args.worktree_dir, as_json=args.json, queue=not args.no_queue)
 
     if args.cmd == "scan":
         try:
