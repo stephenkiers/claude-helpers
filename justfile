@@ -32,6 +32,11 @@ check-minimum:
     python3 scripts/check-minimum.py
     @if git diff --quiet "$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD)" -- tower-web; then echo "web-check: no tower-web changes, skipped"; else just web-check; fi
 
+# Inform-only test guard (#1077): what this branch adds to the tests against the per-ticket caps
+# (scripts/testctl/guard.py). Always exits 0. Not part of `just check`.
+test-guard:
+    python3 -m scripts.testctl guard --inform --base origin/main
+
 # Tower web UI: Biome lint, tsc, Vitest and build (tower-web/package.json "check"). Not part of `just check`.
 # Skips with a message when tower-web/node_modules is absent (run `cd tower-web && npm ci` first).
 web-check:
