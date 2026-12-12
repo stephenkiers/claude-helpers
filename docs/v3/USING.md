@@ -32,7 +32,7 @@ an owner lock. Each `doctor` run, and each `run`, `start` or `resume`, removes t
 with their worktree registration. An orphaned install or check command gets its check timeout and is then stopped, but
 only when flow3 can fully re-verify it as the process it recorded; otherwise it is left alone and a warning is printed.
 Unmarked folders left by older versions are listed on every sweep and `doctor` run (count, total size, oldest age) and
-are deleted once untouched for 7 days. Folders under a `TMPDIR` that this repo never registered are not found.
+are deleted once untouched for 7 days. Every flow3 temp folder in the current temp directory is checked, whichever repo made it. Folders under a different `TMPDIR` are found only if this repo has a worktree registered inside them.
 
 The principles files can also be links into a private profile repo (`profile setup`, `profile check`).
 `profile add` writes a principle only after the human has accepted it, and nothing is added without that.
