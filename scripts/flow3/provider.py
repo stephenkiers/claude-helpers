@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
-from scripts.flow3 import gitops, low_tracker
+from scripts.flow3 import gitops, low_tracker, scratch
 from scripts.flow3.followup_match import Candidate, parse_marker
 from scripts.flow3.repoconfig import RepoConfig, repo_name
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -441,8 +441,7 @@ class LocalProvider(Provider):
         if tip != head_sha:
             raise ProviderError("head moved: remote %s is at %s, expected %s"
                                 % (branch, tip[:10] or "(missing)", head_sha[:10]))
-        tmp = Path(tempfile.mkdtemp(prefix="flow3-merge-"))
-        try:
+        with scratch.scratch_dir("flow3-merge-") as tmp:
             clone = tmp / "clone"
             gitops.git(["clone", "--quiet", str(self.origin), str(clone)], tmp)
             gitops.git(["config", "user.name", "flow3"], clone)
@@ -461,8 +460,6 @@ class LocalProvider(Provider):
             except gitops.GitError as exc:
                 raise BaseMoved("push to %s was rejected, base moved: %s" % (base, exc))
             gitops.git(["push", "--quiet", "origin", "--delete", branch], clone, check=False)
-        finally:
-            shutil.rmtree(str(tmp), ignore_errors=True)
         self._mark_merged(rec)
 
 
