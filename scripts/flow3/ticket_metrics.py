@@ -187,7 +187,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
             if mode != 'person' and mode != 'idle':
                 if mode is not None and since is not None:
                     buckets[mode] += _span(since, dt)
-                mode = STOP_BUCKET.get(ev.get('cls'), 'person')
+                mode = STOP_BUCKET.get(str(ev.get('cls')), 'person')
                 since = dt
 
         elif kind == 'driver_died':
@@ -283,7 +283,7 @@ def flow_spend(events: Sequence[Mapping[str, Any]]) -> Spend:
                 unpriced += 1
 
     return Spend(
-        cost_usd=state.cost_of(list(events)),
+        cost_usd=state.cost_of([dict(ev) for ev in events]),
         plan_cost_usd=plan_cost,
         unpriced_calls=unpriced,
         calls=calls,
