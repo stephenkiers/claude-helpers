@@ -189,6 +189,16 @@ def test_scan_reports_all_and_writes_nothing() -> None:
     shutil.rmtree(str(base), ignore_errors=True)
 
 
+def test_nested_python_tests_skipped() -> None:
+    base = Path(temp_dir("sweep-nested-"))
+    wt = make_repo(base / "repos", "nested", {"tools/x/tests/test_a.py": "def test_a():\n    assert 1\n"})
+    repo = sweep.classify_repo(sweep.Repo("nested", wt, "main"))
+    h.test_result("classify: python tests outside a top-level tests/ are skipped with that reason",
+                  (repo.lang, repo.status) == ("python", "skipped") and "outside a top-level tests/" in repo.reason,
+                  repo.reason)
+    shutil.rmtree(str(base), ignore_errors=True)
+
+
 def test_full_level_not_yet() -> None:
     rc, _out, err = call_main("full", ".", False, None)
     h.test_result("full: exits 2 with a not-yet message", rc == 2 and "not built yet" in err, err)
@@ -332,6 +342,7 @@ def test_dups_keep_referenced_units() -> None:
 
 test_home_suite()
 test_scan_reports_all_and_writes_nothing()
+test_nested_python_tests_skipped()
 test_full_level_not_yet()
 test_mechanical()
 test_kill_and_resume()

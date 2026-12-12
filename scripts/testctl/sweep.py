@@ -184,10 +184,13 @@ def classify_repo(repo: Repo) -> Repo:
         repo.tracked = [p for p in git(repo.path, "ls-files").splitlines() if p]
     except SweepError as exc:
         return _skip(repo, "not a git checkout (%s)" % exc)
-    py = [p for p in repo.tracked if PY_TEST_NAME.search(p)]
+    py = [p for p in repo.tracked if is_test_file(p)]
     js = [p for p in repo.tracked if VITEST_FILE.search(p)]
     repo.lang = "python" if py else "vitest" if js else "none"
     if repo.lang == "none":
+        if any(PY_TEST_NAME.search(p) for p in repo.tracked):
+            repo.lang = "python"
+            return _skip(repo, "python tests outside a top-level tests/ (that layout is not supported yet)")
         return _skip(repo, "no tests")
     dirty = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], repo.path)
     if dirty.returncode != 0 or dirty.stdout.strip():
@@ -198,7 +201,8 @@ def classify_repo(repo: Repo) -> Repo:
     except Exception as exc:  # resolution reads config files; any fault means "no check"
         return _skip(repo, "no resolvable check command (%s)" % exc)
     if not res.command:
-        return _skip(repo, "no resolvable check command (%s)" % (res.failure_reason or "none"))
+        first = (res.failure_reason or "none").strip().splitlines()[0]
+        return _skip(repo, "no resolvable check command (%s)" % first.rstrip("."))
     repo.check = res.command
     try:
         kind: Any = "project.yaml" if res.source == "project.yaml" else "repo-cache"
