@@ -477,6 +477,9 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
 
     wait = limit_wait_remaining()
     if wait > 0:
+        # Recorded where the wait happens, so the time split counts it as idle, not active (ticket_metrics).
+        if flow is not None:
+            flow.event("limit_wait", secs=wait, role=spec.role)
         _sleep(wait)
     flow_path = getattr(flow, "path", None) if flow is not None else None
     agents_dir = Path(flow_path) / "agents" if flow_path is not None else None
@@ -555,5 +558,6 @@ def _record(flow: CallSink, spec: CallSpec, argv: List[str], stdout: str, struct
     (call_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     flow.event("call", role=spec.role, label=spec.label, model=result.model, cost_usd=result.cost_usd,
                duration_ms=result.duration_ms, num_turns=result.num_turns, ok=result.ok,
-               subtype=result.subtype, session_id=result.session_id, call_dir=call_dir.name)
+               subtype=result.subtype, session_id=result.session_id, call_dir=call_dir.name,
+               parsed=result.parsed, timed_out=result.timed_out)
     return CallResult(**{**result.__dict__, "call_dir": call_dir.name})

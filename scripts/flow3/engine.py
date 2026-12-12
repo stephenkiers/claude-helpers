@@ -17,7 +17,8 @@ from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import work
-from scripts.flow3.types import Action, Event, FlowStop, StageResult, StopInfo
+from scripts.flow3.types import (COMMIT_FAILED_STAGE, REFUSED_STAGE, Action, Event, FlowStop, StageResult, StopInfo,
+                                 resume_bookkeeping)
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
 __all__ = ["StageFn", "ResumeRefused", "resume_refusal", "run_flow", "resume_command", "protected_commit_refusal",
@@ -31,8 +32,6 @@ NOTE_NO_WORKTREE_STATE = ("note: this stop has no recorded worktree state, so re
                           "anything changed")
 NOTE_RELEASED_NOTHING = ("note: --release released nothing: this stop names no files to release, so this runs "
                          "as a plain resume")
-REFUSED_STAGE = "resume_refused"
-COMMIT_FAILED_STAGE = "resume_commit"
 MERGE_STAGES = ("merge", "merge_gate")
 # The agent roles of the merge-stage commands (mergegate passes these as the check mode). A dead driver's one may be
 # merging the PR or running a post-merge script, so --commit refuses rather than kills it.
@@ -749,7 +748,23 @@ def _record_dead_driver(flow: FlowDir) -> None:
         events = flow.events()
     except ValueError:  # a killed driver can leave a torn last line; the death is still recorded
         events = []
-    last = events[-1] if events else {}
+    rows = list(events)
+    # Every trailing resume bookkeeping row (driver_start pins, refusals, failed commits) is skipped, from this resume
+    # and from any earlier refused or crashed resume, so `last` is the dead driver's last real event.
+    while rows and resume_bookkeeping(rows[-1]):
+        rows.pop()
+    # A dead driver that wrote only its own driver_start leaves nothing after the skip; its last event is that pin.
+    pins = [e for e in events if e.get("kind") == "driver_start"]
+    last = rows[-1] if rows else (pins[0] if pins else {})
+    if last.get("kind") == "driver_died":
+        # An earlier resume wrote driver_died, and its commit then failed. That row names the dead driver's last event,
+        # so carry it forward rather than naming driver_died.
+        carried_kind, carried_ts = last.get("last_event"), last.get("last_ts")
+        # The original row (newest first) keeps its stage for the reason line; the driver_died row's own stage is the
+        # flow state's stage, so it is not used. Fall back to the two keys when no row matches.
+        original = next((e for e in reversed(events)
+                         if carried_kind and e.get("kind") == carried_kind and e.get("ts") == carried_ts), None)
+        last = original if original is not None else {"kind": carried_kind, "ts": carried_ts}
     tail = dead_driver.log_tail(flow.path)
     reason = dead_driver.describe(last, tail)
     flow.event("driver_died", stage=st.stage, last_event=str(last.get("kind") or ""),

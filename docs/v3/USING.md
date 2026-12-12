@@ -436,6 +436,38 @@ from an earlier run on the same tree (not timed, never counted as runs), then on
 check time spent waiting. A high share in one lane means that lane's limit is too low for the work it gets.
 It writes nothing.
 
+### Per-ticket costs
+
+`python3 -m scripts.flow3 ticket-costs [--repo R] [--since YYYY-MM-DD] [--sort lines|date] [--json]` lists one row per
+finished flow. `--sort lines` (the default) orders by changed lines; `--sort date` orders by finish date. `--json` prints the
+same rows as JSON. `--since` is a UTC date: it keeps tickets finished on or after that UTC day, and the Finished column is
+the UTC date of the finish, not your local date. Each column:
+
+- **Lines**: changed lines from the merge-base of `origin/<base>` to the judged head. Taken from the latest successful
+  recording, at merge or at ship (`@ship` when that latest one was taken at ship); if neither exists, the round-0
+  review size (`r0:`), else `-`. A test file is a path under a `test/`, `tests/`,
+  `__tests__/`, `spec/` or `specs/` directory, or a file named `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, or `*Test.*`
+  / `*Tests.*`; its lines are counted as test lines and every other line as code, whatever the repo's language.
+- **Spend**: flow3 driver call spend only, not the `/flow3` front-end session. `+N` means N calls were unparsed or timed
+  out, so their cost may be missing or partial.
+- **Plan**: spend in the plan stages.
+- **Active**: time flow3 was running, including after your answer arrives and including check run time and queue wait. It
+  never includes time waiting on you or idle time, so ticket cost and duration can be compared on active time alone.
+- **You**: from a card being raised (park, or a stop that needs you) or the merge gate until the flow runs again. It
+  measures you, not the ticket, since you may be doing other work.
+- **Idle**: limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap), merge-contended
+  stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere`.
+  A limit sleep counts as idle only while no other call of the flow was running.
+- **Check** and **Queue** minutes: driver-run checks and the merge-line wait. They are part of Active and also shown on
+  their own.
+- **Tries**: attempts, including abandoned ones.
+- **Light**: whether the flow took the light path (a small round-0 diff). **r0**: the round-0 review size. The medians line
+  covers all finished tickets; to compare light with non-light, filter the `--json` output on `light`.
+- **flow3**: `code_head`.
+
+`-` means not measured, never zero. A merged-elsewhere wait ends when the close command ran. The figures feed no routing
+or budget.
+
 ## Answering
 
 Questions arrive as cards with options. Only a question a person alone can answer becomes a card: one about

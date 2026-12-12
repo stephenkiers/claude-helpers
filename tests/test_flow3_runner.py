@@ -170,6 +170,39 @@ def main() -> None:
                   str(slept))
     (home / "limit.json").unlink()
 
+    # the back-off wait is recorded as a limit_wait event before the sleep (counts as idle in ticket_metrics)
+    recorded_at_sleep: List[List[Dict[str, Any]]] = []
+    slept_flow: List[float] = []
+    sink = Sink(home)
+
+    def recording_sleep(s: float) -> None:
+        slept_flow.append(s)
+        recorded_at_sleep.append(list(sink.events))
+
+    runner._sleep = recording_sleep  # type: ignore[assignment]
+    runner.note_limit(time.time() + 5000)
+    script([{"output": {"status": "done", "n": 1}}])
+    runner.run(spec(work), flow=sink)  # type: ignore[arg-type]
+    limit_waits = [e for e in sink.events if e.get("kind") == "limit_wait"]
+    limit_wait_before_sleep = bool(recorded_at_sleep) and any(
+        e.get("kind") == "limit_wait" for e in recorded_at_sleep[0])
+    h.test_result("back-off wait records one limit_wait event with secs and role",
+                  len(limit_waits) == 1 and len(slept_flow) == 1
+                  and limit_waits[0].get("secs") == slept_flow[0]
+                  and limit_waits[0].get("role") == spec(work).role, repr(sink.events))
+    h.test_result("limit_wait is recorded before the sleep", limit_wait_before_sleep, repr(recorded_at_sleep))
+
+    # no back-off active: no limit_wait event and no sleep
+    (home / "limit.json").unlink()
+    sink = Sink(home)
+    slept_flow.clear()
+    script([{"output": {"status": "done", "n": 1}}])
+    runner.run(spec(work), flow=sink)  # type: ignore[arg-type]
+    h.test_result("no back-off: no limit_wait event and no sleep",
+                  not any(e.get("kind") == "limit_wait" for e in sink.events) and slept_flow == [],
+                  repr(sink.events))
+    runner._sleep = real_sleep
+
     # note_limit round trip
     h.test_result("no limit file: zero", runner.limit_wait_remaining() == 0.0)
     runner.note_limit(time.time() + 100)
