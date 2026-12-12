@@ -214,7 +214,7 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ticket-costs", help="one line per finished ticket: changed lines, spend, active, waiting and idle hours, check and queue minutes")
     _common(p, root=False)
     p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
-    p.add_argument("--since", default=None, metavar="YYYY-MM-DD", help="only tickets finished on or after this date")
+    p.add_argument("--since", default=None, metavar="YYYY-MM-DD", help="only tickets finished on or after this UTC date")
     p.add_argument("--sort", choices=("lines", "date"), default="lines")
     p.add_argument("--json", action="store_true")
 
@@ -1045,7 +1045,8 @@ def cmd_ticket_costs(args: Any) -> int:
     since = getattr(args, "since", None)
     if since is not None:
         try:
-            datetime.strptime(since, "%Y-%m-%d")
+            # Keep the parsed date: strptime accepts 2026-1-5, but finish dates compare as zero-padded text.
+            since = datetime.strptime(since, "%Y-%m-%d").date().isoformat()
         except ValueError:
             raise CliError("--since takes a date as YYYY-MM-DD, got %r" % since)
     rows = ticket_metrics.ticket_rows(flow_home(), _scope_repo(args), since)

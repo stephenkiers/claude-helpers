@@ -10,12 +10,18 @@ import json
 import re
 import statistics
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import gitops, state
+from scripts.flow3.paths import is_test_path
 from scripts.testctl.inventory import is_test_file
+
+# Mirrors engine.REFUSED_STAGE and engine.COMMIT_FAILED_STAGE (tests assert they are equal). Kept here so this
+# module does not import the engine.
+REFUSED_STAGE = 'resume_refused'
+COMMIT_FAILED_STAGE = 'resume_commit'
 
 
 def numstat_counts(numstat: str, is_test: Callable[[str], bool] = is_test_file) -> Dict[str, int]:
@@ -55,7 +61,7 @@ def changed_lines(repo: Path, base_ref: str, head: str) -> Dict[str, int]:
         ['diff', '--numstat', '--no-color', '--no-renames', '%s...%s' % (base_ref, head)],
         repo,
     )
-    return numstat_counts(output)
+    return numstat_counts(output, is_test_path)
 
 
 def record_changed_lines(flow: Any, repo: Path, base_ref: str, head: str, at: str) -> None:
@@ -140,6 +146,32 @@ def _number(value: Any) -> Optional[float]:
     return float(value)
 
 
+def _resume_bookkeeping(ev: Mapping[str, Any]) -> bool:
+    """A row a resume writes before it knows whether it will run: the driver_start pin, and a refusal or a failed
+    commit. The dead driver's last real event is the last row that is not one of these (engine mirrors this)."""
+    if ev.get('kind') == 'driver_start':
+        return True
+    return ev.get('kind') == 'error' and ev.get('stage') in (REFUSED_STAGE, COMMIT_FAILED_STAGE)
+
+
+def _union_secs(spans: Sequence[Tuple[datetime, datetime]], start: datetime, end: datetime) -> float:
+    """Seconds covered by the union of `spans`, clipped to start..end (overlaps count once)."""
+    clipped = sorted((max(s, start), min(e, end)) for s, e in spans if min(e, end) > max(s, start))
+    total = 0.0
+    cur_s: Optional[datetime] = None
+    cur_e: Optional[datetime] = None
+    for s, e in clipped:
+        if cur_e is None or s > cur_e:
+            if cur_s is not None and cur_e is not None:
+                total += (cur_e - cur_s).total_seconds()
+            cur_s, cur_e = s, e
+        else:
+            cur_e = max(cur_e, e)
+    if cur_s is not None and cur_e is not None:
+        total += (cur_e - cur_s).total_seconds()
+    return total
+
+
 def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     """Split one flow's wall time into active, person-wait and idle seconds, plus check and queue time.
 
@@ -150,8 +182,9 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     saw_transition = False
     mode: Optional[str] = None
     since: Optional[datetime] = None
-    prev_ts: Optional[datetime] = None
+    last_real_ts: Optional[datetime] = None
     before_start_ts: Optional[datetime] = None
+    limit_spans: List[Tuple[datetime, datetime]] = []
     finished_ts: Optional[str] = None
     check_sum = 0.0
     queue_sum = 0.0
@@ -159,36 +192,58 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     saw_queue = False
     unmeasured = 0
 
+    def close(name: str, start: datetime, end: datetime) -> None:
+        """Add start..end to bucket `name`. Running time covered by a rate-limit wait goes to idle instead."""
+        total = _span(start, end)
+        if name != 'running':
+            buckets[name] += total
+            return
+        held = _union_secs(limit_spans, start, end)
+        buckets['running'] += total - held
+        buckets['idle'] += held
+        limit_spans.clear()
+
     for ev in events:
         dt = _parse_ts(ev.get('ts'))
         if dt is None:
             continue
         kind = ev.get('kind')
+        bookkeeping = _resume_bookkeeping(ev)
 
         if kind == 'driver_start':
-            before_start_ts = prev_ts
+            # The last real event before the first pin since the last real event: a refused or repeated resume
+            # does not move the gap start.
+            if before_start_ts is None:
+                before_start_ts = last_real_ts
 
         elif kind == 'transition':
             saw_transition = True
             if ev.get('status') == 'running':
                 if mode is not None and since is not None:
-                    buckets[mode] += _span(since, dt)
+                    close(mode, since, dt)
                 mode = 'running'
                 since = dt
+                limit_spans.clear()
 
         elif kind in ('park', 'merge_gate'):
             if mode in (None, 'running'):
                 if mode is not None and since is not None:
-                    buckets[mode] += _span(since, dt)
+                    close(mode, since, dt)
                 mode = 'person'
                 since = dt
 
         elif kind == 'stop':
             if mode != 'person' and mode != 'idle':
                 if mode is not None and since is not None:
-                    buckets[mode] += _span(since, dt)
+                    close(mode, since, dt)
                 mode = STOP_BUCKET.get(str(ev.get('cls')), 'person')
                 since = dt
+
+        elif kind == 'heal':
+            # An in-process rate-limit sleep: the wait runs while the flow stays running, so it is split out later.
+            wait = _number(ev.get('wait_secs'))
+            if mode == 'running' and ev.get('cls') == 'limit' and wait is not None and wait > 0:
+                limit_spans.append((dt, dt + timedelta(seconds=wait)))
 
         elif kind == 'driver_died':
             if mode == 'running' and since is not None:
@@ -201,13 +256,19 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
                         gap_start = last_ts
                 if gap_start is None:
                     gap_start = since
-                buckets['running'] += _span(since, gap_start)
+                close('running', since, gap_start)
                 buckets['idle'] += _span(gap_start, dt)
                 since = dt
 
         elif kind in ('finish', 'merged_elsewhere'):
             if mode is not None and since is not None:
-                buckets[mode] += _span(since, dt)
+                if (kind == 'merged_elsewhere' and mode == 'running' and ev.get('previous_status') == 'running'
+                        and last_real_ts is not None and last_real_ts >= since):
+                    # A dead driver's flow closed by hand: the gap after its last real event is idle, not active.
+                    close('running', since, last_real_ts)
+                    buckets['idle'] += _span(last_real_ts, dt)
+                else:
+                    close(mode, since, dt)
             mode = None
             since = None
             finished_ts = ev.get('ts')
@@ -229,7 +290,9 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
                 queue_sum += secs
                 saw_queue = True
 
-        prev_ts = dt
+        if not bookkeeping:
+            last_real_ts = dt
+            before_start_ts = None
 
     if not saw_transition:
         active = person = idle = None
@@ -350,15 +413,16 @@ def _counts_of(event: Mapping[str, Any]) -> Optional[Dict[str, int]]:
 
 def _lines_of(events: Sequence[Mapping[str, Any]], state_doc: Any) -> Tuple[Optional[Dict[str, int]], Optional[str]]:
     """The changed-line counts for a flow: merge, else ship, else the round-0 review size (lines_at 'review0')."""
-    for at in ('merge', 'ship'):
-        last = None
-        for ev in events:
-            if ev.get('kind') == 'changed_lines' and ev.get('at') == at and 'error' not in ev:
-                last = ev
-        if last is not None:
-            counts = _counts_of(last)
-            if counts is not None:
-                return counts, at
+    # The last successful record in file order wins, so a later ship supersedes an earlier merge record.
+    best: Optional[Tuple[Dict[str, int], str]] = None
+    for ev in events:
+        if ev.get('kind') != 'changed_lines' or 'error' in ev or ev.get('at') not in ('merge', 'ship'):
+            continue
+        counts = _counts_of(ev)
+        if counts is not None:
+            best = (counts, str(ev.get('at')))
+    if best is not None:
+        return best
     size = _round0_size(state_doc)
     if size is not None and _is_int(size.get('lines')):
         return None, 'review0'
@@ -498,7 +562,10 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
 
 def ticket_rows(home: Path, repo: Optional[str] = None, since: Optional[str] = None) -> List[TicketRow]:
     """One row per finished ticket (a group of flows with one live flow at status done), plus one
-    UNREADABLE row per flow whose state.json cannot be read. Abandoned attempts add to their ticket."""
+    UNREADABLE row per flow whose state.json cannot be read. Abandoned attempts add to their ticket.
+
+    `since`, when given, must be a zero-padded YYYY-MM-DD string: finish dates (UTC) are compared to it as text.
+    The CLI normalises the user's value before calling this."""
     groups: Dict[Tuple[str, int], List[_Flow]] = {}
     broken: List[_Flow] = []
     for repo_name, flow_dir, abandoned in _flow_dirs(Path(home), repo):
@@ -561,17 +628,23 @@ def _lines_cell(row: TicketRow) -> str:
     return '-'
 
 
+def _printable(text: str) -> str:
+    """Text with every non-printable character (an ESC, a CR, a newline) replaced by a space, so it cannot
+    recolour or break the table. Titles come from state.json, which anyone who can write an issue can change."""
+    return ''.join(c if c.isprintable() else ' ' for c in text)
+
+
 def _cells(row: TicketRow) -> List[str]:
     ref = '%s#%d' % (row.repo, row.issue)
     if row.unreadable is not None:
-        return [ref] + ['-'] * 13 + ['UNREADABLE: %s' % row.unreadable]
+        return [ref] + ['-'] * 13 + ['UNREADABLE: %s' % _printable(row.unreadable)]
     spend = '-' if row.cost_usd is None else '%.2f' % row.cost_usd
     if row.cost_usd is not None and row.unpriced_calls > 0:
         spend += '+%d' % row.unpriced_calls
     check = _minutes(row.check_secs)
     if row.check_unmeasured > 0:
         check += ' (%d untimed)' % row.check_unmeasured
-    title = row.title[:40] + (' (elsewhere)' if row.merged_elsewhere else '')
+    title = _printable(row.title)[:40] + (' (elsewhere)' if row.merged_elsewhere else '')
     light = '-' if row.light is None else ('yes' if row.light else 'no')
     return [
         ref,

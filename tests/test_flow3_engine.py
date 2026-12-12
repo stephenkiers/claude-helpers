@@ -3,6 +3,7 @@
 
 import _test_harness  # noqa: F401  (isolates direct runs)
 
+import json
 import os
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from typing import Any, Dict, List, Tuple  # noqa: E402
 
 from scripts.flow3 import cli, codepin, engine, record, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.types import Event, FlowStop, StageResult  # noqa: E402
+from scripts.flow3.types import Event, FlowState, FlowStop, StageResult  # noqa: E402
 
 h = Harness("flow3 engine")
 ROOT = Path(_TMP) / "proj"
@@ -468,5 +469,23 @@ unpinned = FlowDir.create("proj", 9844, "Not pinned", ROOT)
 engine.run_flow(unpinned, Event("start"), make_stages({}), ctx)
 h.test_result("#984: an engine run without pin records no driver_start",
               not any(e["kind"] == "driver_start" for e in unpinned.events()))
+
+# r0-3 / r0-24: a refused resume (driver_start, error, driver_start) after a dead driver. The dead driver's last
+# real event is stage_start, not the refusal's error or the driver_start rows.
+dead_last = FlowDir.create("proj", 9501, "dead driver last", ROOT)
+dead_last.set_flow_state(FlowState(stage="implement", status="running"))
+dead_rows = [
+    {"ts": "2026-01-10T00:00:00+00:00", "kind": "transition", "status": "running"},
+    {"ts": "2026-01-10T00:01:00+00:00", "kind": "stage_start", "stage": "implement"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_start"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "error", "stage": engine.REFUSED_STAGE, "reason": "dirty tree"},
+    {"ts": "2026-01-10T00:03:00+00:00", "kind": "driver_start"},
+]
+(dead_last.path / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in dead_rows))
+engine._record_dead_driver(dead_last)
+died = [e for e in dead_last.events() if e.get("kind") == "driver_died"]
+h.test_result("r0-3: after a refused resume, driver_died names the dead driver's stage_start as last_event",
+              len(died) == 1 and died[0].get("last_event") == "stage_start"
+              and died[0].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died))
 
 h.summarize_and_exit()

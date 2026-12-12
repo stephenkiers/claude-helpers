@@ -735,6 +735,14 @@ def _pin_driver(flow: FlowDir) -> str:
     return head
 
 
+def _resume_bookkeeping(ev: Mapping[str, Any]) -> bool:
+    """A row a resume writes before it knows whether it will run: the driver_start pin, and a refusal or a failed
+    commit. ticket_metrics mirrors this predicate for the time split."""
+    if ev.get("kind") == "driver_start":
+        return True
+    return ev.get("kind") == "error" and ev.get("stage") in (REFUSED_STAGE, COMMIT_FAILED_STAGE)
+
+
 def _record_dead_driver(flow: FlowDir) -> None:
     """On a resume of a flow whose state is still `running` and whose earlier driver really ran, record that the
     earlier driver exited without a stop. A brand-new flow from `run --detach` is not one (see _dead_driver_possible).
@@ -749,7 +757,9 @@ def _record_dead_driver(flow: FlowDir) -> None:
         events = flow.events()
     except ValueError:  # a killed driver can leave a torn last line; the death is still recorded
         events = []
-    rows = events[:-1] if events and events[-1].get('kind') == 'driver_start' else events
+    rows = list(events)
+    while rows and _resume_bookkeeping(rows[-1]):
+        rows.pop()
     last = rows[-1] if rows else {}
     tail = dead_driver.log_tail(flow.path)
     reason = dead_driver.describe(last, tail)
