@@ -486,4 +486,20 @@ h.test_result("r0-3: after a refused resume, driver_died names the dead driver's
               len(died) == 1 and died[0].get("last_event") == "stage_start"
               and died[0].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died))
 
+# r0-16: a crashed resume left a driver_start with no driver_died; the next resume's pin is the second one.
+crashed = FlowDir.create("proj", 9502, "crashed resume", ROOT)
+crashed.set_flow_state(FlowState(stage="implement", status="running"))
+crashed_rows = [
+    {"ts": "2026-01-10T00:00:00+00:00", "kind": "transition", "status": "running"},
+    {"ts": "2026-01-10T00:01:00+00:00", "kind": "stage_start", "stage": "implement"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_start"},
+    {"ts": "2026-01-10T00:03:00+00:00", "kind": "driver_start"},
+]
+(crashed.path / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in crashed_rows))
+engine._record_dead_driver(crashed)
+died_c = [e for e in crashed.events() if e.get("kind") == "driver_died"]
+h.test_result("r0-16: after a crashed resume, driver_died names the dead driver's stage_start as last_event",
+              len(died_c) == 1 and died_c[0].get("last_event") == "stage_start"
+              and died_c[0].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died_c))
+
 h.summarize_and_exit()
