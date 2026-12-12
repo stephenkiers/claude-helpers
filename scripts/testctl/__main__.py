@@ -1,8 +1,10 @@
 """
 `python3 -m scripts.testctl guard --base <rev> [--reasons <path>] [--config <json>] [--json] [--inform]`
+`python3 -m scripts.testctl mutation [--paths ...] [--budget-min 30] [--new] [--report [RUN_FILE]]`
 
 `guard` reports what this branch adds to the test suite against the per-ticket caps (see guard.py). `scan`
-classifies every unit at a revision, for timing the scan and sampling precision.
+classifies every unit at a revision, for timing the scan and sampling precision. `mutation` runs (or continues) the
+periodic mutation run and prints its report (see mutation.py); `mutation --report` only prints the newest report.
 """
 import argparse
 import json
@@ -10,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from scripts.testctl import guard
+from scripts.testctl import guard, mutation
 from scripts.testctl.inventory import GitError
 
 
@@ -30,7 +32,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     s.add_argument("--rev", default="HEAD")
     s.add_argument("--repo", default=".")
     s.add_argument("--summary", action="store_true", help="counts and scan time only")
+    m = sub.add_parser("mutation", help="periodic mutation run: pseudo-tested functions, survivors, idle suites")
+    m.add_argument("--repo", default=".")
+    m.add_argument("--rev", default="HEAD", help="the revision a new run mutates (a resumed run keeps its own)")
+    m.add_argument("--paths", nargs="*", default=[], help="scope to these scripts/ files or directories")
+    m.add_argument("--functions", nargs="*", default=[], help="scope to these <path>::<qualname> functions")
+    m.add_argument("--budget-min", type=float, default=mutation.DEFAULT_BUDGET_MIN,
+                   help="CPU minutes of the suite children per invocation (default 30)")
+    m.add_argument("--jobs", type=int, default=mutation.DEFAULT_JOBS, help="suites run at once per mutant")
+    m.add_argument("--max-per-function", type=int, default=mutation.DEFAULT_MAX_PER_FUNCTION)
+    m.add_argument("--slice", type=int, default=mutation.DEFAULT_SLICE,
+                   help="modules in the rotating slice when no function changed since the last run")
+    m.add_argument("--new", action="store_true", help="plan a new run even when the newest one is unfinished")
+    m.add_argument("--no-queue", action="store_true", help="do not take turns of the repo's check queue")
+    m.add_argument("--store", type=Path, help="run files directory (default ~/.claude/testctl/mutation/<owner>.<name>)")
+    m.add_argument("--report", nargs="?", const="", default=None, metavar="RUN_FILE",
+                   help="print the report of RUN_FILE (default: the newest run) and run nothing")
+    m.add_argument("--json", action="store_true")
+    m.add_argument("--quiet", action="store_true", help="no per-mutant progress lines")
     args = ap.parse_args(argv)
+
+    if args.cmd == "mutation":
+        return _mutation(args)
 
     if args.cmd == "scan":
         try:
@@ -63,6 +86,40 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.inform:
         return 0
     return 1 if guard.breached(report) else 0
+
+
+def _mutation(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    if args.report is not None:
+        store = mutation.store_dir(repo, args.store)
+        path = Path(args.report) if args.report else mutation.latest_run(store)
+        if path is None or not path.is_file():
+            print("mutation: no run file in %s" % store, file=sys.stderr)
+            return 2
+        run = mutation.load_run(path)
+    else:
+        opts = mutation.Options(paths=args.paths, functions=args.functions,
+                                max_per_function=args.max_per_function, slice_modules=args.slice)
+        log = (lambda s: None) if args.quiet else (lambda s: print("mutation: " + s, file=sys.stderr, flush=True))
+        try:
+            result = mutation.execute(repo, store=args.store, rev=args.rev, opts=opts,
+                                      budget_seconds=args.budget_min * 60, jobs=args.jobs, new=args.new,
+                                      queue=not args.no_queue, log=log)
+        except RuntimeError as exc:
+            print("mutation: %s" % exc, file=sys.stderr)
+            return 2
+        path, run = result.path, result.run
+        if result.stopped == "budget":
+            print("mutation: budget reached after %d mutant(s); the next run continues %s" % (result.ran, path.name),
+                  file=sys.stderr)
+    summary = mutation.summarize(run)
+    summary["file"] = str(path)
+    if args.json:
+        print(json.dumps(summary, indent=1, sort_keys=True))
+    else:
+        print("\n".join(mutation.render(summary)))
+        print("(%s)" % path)
+    return 0
 
 
 if __name__ == "__main__":

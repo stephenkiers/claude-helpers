@@ -37,6 +37,12 @@ check-minimum:
 test-guard:
     python3 -m scripts.testctl guard --inform --base origin/main
 
+# Read-only, under a CPU budget (default 30 min; resumes an unfinished run), in the repo's check queue at low
+# priority. Not part of `just check`. Extra args pass through; docs/testctl-mutation.md has a weekly schedule.
+# Periodic mutation run (#1097): pseudo-tested functions and surviving mutants
+mutation-run *ARGS:
+    python3 -m scripts.testctl mutation {{ARGS}}
+
 # Tower web UI: Biome lint, tsc, Vitest and build (tower-web/package.json "check"). Not part of `just check`.
 # Skips with a message when tower-web/node_modules is absent (run `cd tower-web && npm ci` first).
 web-check:

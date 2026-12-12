@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Tests for scripts/testctl (#1077): the inform-only test guard. Most cases run the inventory and the signals on
-source strings in memory; one small git fixture covers diff mode and the CLI.
+Tests for scripts/testctl: the inform-only test guard (#1077) and the mutation run (#1097). Most guard cases run
+the inventory and the signals on source strings in memory; one small git fixture covers diff mode and the CLI, and
+a second (a three-function package with a plain-script suite) covers the mutation run end to end.
 """
 import _test_harness  # noqa: F401  (isolates direct runs)
+import ast
 import contextlib
 import io
 import json
@@ -20,7 +22,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from _tempdirs import temp_dir  # noqa: E402
 from _test_harness import Harness  # noqa: E402
 
-from scripts.testctl import guard, owners, signals  # noqa: E402
+from scripts.testctl import guard, mutation, owners, signals  # noqa: E402
 from scripts.testctl import __main__ as cli  # noqa: E402
 from scripts.testctl.inventory import DictSource, parse_file, units_of  # noqa: E402
 
@@ -471,6 +473,134 @@ h.test_result("a reason lifts the shape cap and leaves the dup cap over",
 h.test_result("render names each flagged unit under the cap lines",
               any("same shape: 3 units in tests/test_a.py" in line for line in guard.render(
                   guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {}, shapes=groups))))
+
+# -- mutation (#1097) ---------------------------------------------------------------------------
+
+
+def ret(annotation: str) -> str:
+    fn = ast.parse("def f() -> %s:\n    pass\n" % annotation).body[0]
+    assert isinstance(fn, ast.FunctionDef)
+    return mutation.default_return(fn.returns)
+
+
+h.test_result("mutation: the default return follows the annotation",
+              [ret(a) for a in ("int", "str", "bool", "List[str]", "Dict[str, int]", "Optional[int]", "Path")]
+              == ["0", '""', "False", "[]", "{}", "None", "None"])
+found = [f.qualname for f, _ in mutation.find_functions(
+    "scripts/m.py", "def one():\n    x = 1\n    return x\n\n\ndef stub():\n    ...\n\n\n"
+    "def gen():\n    x = 1\n    yield x\n\n\nclass C:\n    def m(self) -> int:\n        y = 2\n        return y\n")]
+h.test_result("mutation: functions and methods are found; stubs and generators are not", found == ["one", "C.m"],
+              repr(found))
+
+MREPO = TMP / "mrepo"
+MSTORE = TMP / "mstore"
+MREPO.mkdir()
+
+
+def mgit(*args: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=str(MREPO),
+                          check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
+
+
+CALC = (
+    "def add(a: int, b: int) -> int:\n    total = a + b\n    return total\n\n\n"
+    "def is_big(n: int) -> bool:\n    limit = 10\n    return n > limit\n\n\n"
+    "def log_it(msg: str) -> None:\n    line = msg.strip()\n    print(line)\n"
+)
+(MREPO / "scripts").mkdir()
+(MREPO / "tests").mkdir()
+(MREPO / "scripts" / "calc.py").write_text(CALC)
+(MREPO / "scripts" / "util.py").write_text("def double(x: int) -> int:\n    y = x * 2\n    return y\n")
+# add is checked exactly; is_big only far from its limit (the limit constant survives); log_it is called, never checked
+(MREPO / "tests" / "test_calc.py").write_text(
+    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent.parent))\n"
+    "from scripts import calc\nassert calc.add(2, 3) == 5\nassert calc.is_big(50) is True\n"
+    "assert calc.is_big(1) is False\ncalc.log_it(' x ')\n")
+mgit("init", "-q", "-b", "main")
+mgit("add", "-A")
+mgit("commit", "-q", "-m", "calc")
+head_before = mgit("rev-parse", "HEAD")
+
+one_module = mutation.plan_run(MREPO, TMP / "unused-store", mutation.Options(slice_modules=1))
+h.test_result("mutation: a run covers only its slice of modules (scope by module)",
+              sorted(one_module["functions"]) == ["scripts/calc.py::add", "scripts/calc.py::is_big",
+                                                  "scripts/calc.py::log_it"]
+              and one_module["coverage"] == {"modules_in_scope": 2, "modules_covered": 1},
+              repr((sorted(one_module["functions"]), one_module.get("coverage"))))
+
+first = mutation.execute(MREPO, store=MSTORE, budget_seconds=0.0, queue=False)
+h.test_result("mutation: a zero budget stops cleanly after one mutant and leaves the run partial",
+              first.stopped == "budget" and first.ran == 1 and first.run["status"] == "partial"
+              and mutation.load_run(first.path)["status"] == "partial" and len(first.run["pending"]) > 0,
+              repr((first.stopped, first.ran, first.run.get("status"))))
+second = mutation.execute(MREPO, store=MSTORE, queue=False)
+h.test_result("mutation: the next invocation resumes the same run file and completes it",
+              second.path == first.path and second.stopped == "done" and second.run["status"] == "complete"
+              and second.ran == len(first.run["pending"]) and len(second.run["invocations"]) == 2,
+              repr((second.path, first.path, second.stopped, second.ran)))
+summary = mutation.summarize(second.run)
+survivors = {t["function"]: t["survived"] for t in summary["top_survivors"]}
+h.test_result("mutation: the pseudo-tested function is reported as pseudo-tested",
+              summary["pseudo_tested"] == ["scripts/calc.py::log_it"], repr(summary["pseudo_tested"]))
+h.test_result("mutation: the function with a surviving constant mutant is a top survivor, not pseudo-tested",
+              survivors.get("scripts/calc.py::is_big", 0) >= 1, repr(survivors))
+h.test_result("mutation: the well-tested function has no survivor", "scripts/calc.py::add" not in survivors,
+              repr(survivors))
+h.test_result("mutation: a function no suite refers to is reported as untested, not as pseudo-tested",
+              summary["untested"] == ["scripts/util.py::double"], repr(summary["untested"]))
+h.test_result("mutation: the owner suite killed mutants and is the only one, so it has unique kills",
+              summary["suites"].get("test_calc.py", {}).get("unique", 0) > 0 and summary["no_unique_kill"] == [],
+              repr(summary["suites"]))
+h.test_result("mutation: nothing under the synthetic repo is modified after the run",
+              mgit("status", "--porcelain") == "" and mgit("rev-parse", "HEAD") == head_before
+              and (MREPO / "scripts" / "calc.py").read_text() == CALC
+              and len(mgit("worktree", "list", "--porcelain").split("worktree ")) == 2,
+              mgit("worktree", "list"))
+
+(MREPO / "scripts" / "calc.py").write_text(CALC.replace("total = a + b", "total = b + a"))
+mgit("commit", "-q", "-am", "touch add")
+planned = mutation.plan_run(MREPO, MSTORE, mutation.Options(slice_modules=1))
+h.test_result("mutation: after a run, only functions changed since it are selected for operator mutants",
+              planned["selection"] == "changed since the last run"
+              and [f for f, i in planned["functions"].items() if i["selected"]] == ["scripts/calc.py::add"]
+              and sorted(planned["functions"]) == ["scripts/calc.py::add", "scripts/calc.py::is_big",
+                                                   "scripts/calc.py::log_it"],
+              repr((planned["selection"], planned["functions"])))
+
+prio: List[int] = []
+
+
+@contextlib.contextmanager
+def fake_slot(cwd: Any, label: str = "", priority: int = 0, **kw: Any) -> Any:
+    prio.append(priority)
+    yield {"CLAUDE_CHECK_QUEUE_HELD": "1"}
+
+
+from scripts.workflow import check_queue  # noqa: E402
+
+real_slot = check_queue.slot
+check_queue.slot = fake_slot  # type: ignore[assignment]
+try:
+    with mutation.low_priority_turn(MREPO, True) as held_env:
+        pass
+finally:
+    check_queue.slot = real_slot  # type: ignore[assignment]
+h.test_result("mutation: suites run under a low-priority turn of the repo's check queue",
+              prio == [check_queue.PRIORITY_LOW] and held_env == {"CLAUDE_CHECK_QUEUE_HELD": "1"}, repr(prio))
+
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+    rc = cli.main(["mutation", "--repo", str(MREPO), "--store", str(MSTORE), "--report"])
+h.test_result("cli: mutation --report prints the newest run without running anything",
+              rc == 0 and "pseudo-tested functions" in out.getvalue() and "scripts/calc.py::log_it" in out.getvalue(),
+              out.getvalue()[:400])
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+    rc = cli.main(["mutation", "--repo", str(MREPO), "--store", str(MSTORE), "--report", "--json"])
+data = json.loads(out.getvalue())
+h.test_result("cli: mutation --report --json carries the summary and the run file",
+              rc == 0 and data["pseudo_tested"] == ["scripts/calc.py::log_it"] and data["file"].endswith(".json"),
+              out.getvalue()[:400])
 
 # -- perf ---------------------------------------------------------------------------------------
 
