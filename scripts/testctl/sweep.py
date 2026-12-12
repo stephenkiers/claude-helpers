@@ -960,7 +960,21 @@ def _batch_dups(wt: Path, opts: Options) -> Tuple[List[Action], List[str]]:
         if acts:
             (wt / path).write_text(new, encoding="utf-8")
             actions.extend(acts)
+    cross = _cross_file_dups(texts)
+    if cross:
+        skipped.append("%d duplicate unit(s) across files: not handled at this level (pick a survivor by hand; "
+                       "--level full is a follow-up)" % cross)
     return actions, skipped
+
+
+def _cross_file_dups(texts: Mapping[str, str]) -> int:
+    """Units that duplicate a unit in another file (the scan counts these; mechanical deletes same-file ones only)."""
+    units: List[Unit] = []
+    for path, text in texts.items():
+        info = parse_file(path, text)
+        if info is not None:
+            units.extend(units_of(info))
+    return sum(len(g) - 1 for g in dup_groups(units) if len({u.path for u in g}) > 1)
 
 
 def _batch_moves(wt: Path, opts: Options) -> Tuple[List[Action], List[str]]:
@@ -1255,7 +1269,7 @@ def render_report(state: Mapping[str, Any]) -> List[str]:
 # -- entry -----------------------------------------------------------------------------------------------------
 
 def main(level: str, repo_path: Optional[str], all_repos: bool, max_actions: Optional[int], run_check: bool = True,
-         worktree_dir: Optional[str] = None, as_json: bool = False, queue: bool = True) -> int:
+         worktree_dir: Optional[str] = None, as_json: bool = False, queue: bool = True, deps: bool = True) -> int:
     if level == "full":
         print("sweep: --level full is not built yet (judgment deletes and merges are a follow-up); "
               "use scan or mechanical", file=sys.stderr)
@@ -1281,7 +1295,7 @@ def main(level: str, repo_path: Optional[str], all_repos: bool, max_actions: Opt
             print("\n".join(render_scan(rows)))
         return 0
     opts = Options(max_actions=max_actions if max_actions else 10 ** 6, run_check=run_check,
-                   worktree_dir=Path(worktree_dir) if worktree_dir else None, queue=queue)
+                   worktree_dir=Path(worktree_dir) if worktree_dir else None, queue=queue, deps=deps)
     rc = 0
     for r in repos:
         if r.status != "ready" or r.lang != "python":

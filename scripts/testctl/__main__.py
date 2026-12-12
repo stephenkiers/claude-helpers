@@ -62,6 +62,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     w.add_argument("--no-check", action="store_true", help="skip the final full check (mechanical)")
     w.add_argument("--no-queue", action="store_true", help="do not take turns of the repo's check queue")
     w.add_argument("--worktree-dir", help="parent directory of the new sweep worktree (default: beside the repo's)")
+    w.add_argument("--no-deps", action="store_true",
+                   help="skip deps ensure in the new worktree (it refuses a worktree outside the repo's worktree parent)")
     w.add_argument("--json", action="store_true", help="scan rows as JSON")
     args = ap.parse_args(argv)
 
@@ -69,7 +71,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _mutation(args)
     if args.cmd == "sweep":
         return sweep.main(args.level, args.repo, args.all, args.max, run_check=not args.no_check,
-                          worktree_dir=args.worktree_dir, as_json=args.json, queue=not args.no_queue)
+                          worktree_dir=args.worktree_dir, as_json=args.json, queue=not args.no_queue,
+                          deps=not args.no_deps)
 
     if args.cmd == "scan":
         try:

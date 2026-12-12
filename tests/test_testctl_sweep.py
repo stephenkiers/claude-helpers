@@ -340,6 +340,13 @@ def test_dups_keep_referenced_units() -> None:
     h.test_result("dups: a duplicate referenced by name is kept", new == text and not actions and skipped, skipped)
 
 
+def test_cross_file_dups_are_counted_not_deleted() -> None:
+    texts = {"tests/test_%s.py" % n: "def test_%s():\n    assert 2 * 3 == 6\n" % n for n in ("a", "b")}
+    edits = [sweep.plan_dups(p, t, texts, 10)[1] for p, t in texts.items()]
+    h.test_result("dups: a duplicate in another file is counted for the report and neither file is edited",
+                  sweep._cross_file_dups(texts) == 1 and edits == [[], []], edits)
+
+
 test_home_suite()
 test_scan_reports_all_and_writes_nothing()
 test_nested_python_tests_skipped()
@@ -350,4 +357,5 @@ test_red_check_reverts_the_batch()
 test_fold_skipped_without_a_break()
 test_plan_move_refuses_script_style()
 test_dups_keep_referenced_units()
+test_cross_file_dups_are_counted_not_deleted()
 h.summarize_and_exit()
