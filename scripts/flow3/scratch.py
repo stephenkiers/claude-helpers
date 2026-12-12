@@ -83,11 +83,25 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _group_problem(data: Mapping[str, Any]) -> Optional[str]:
+    """None only when pid is an int above 1 and pgid equals it: each agent leads its own group (record() writes it
+    that way), so any other pgid is a group that was never verified. A reason otherwise."""
+    pid = data.get("pid")
+    pgid = data.get("pgid")
+    if not (_is_int(pid) and _is_int(pgid) and pid > 1 and pgid == pid):
+        return "pgid %r is not pid %r (above 1)" % (pgid, pid)
+    return None
+
+
+def _identity_problem(raw: Mapping[str, Any]) -> Optional[str]:
+    """Why a record cannot be signalled right now: its group is not its own, or the leader's identity does not verify."""
+    return _group_problem(raw) or agents.strict_identity_problem(raw)
+
+
 def _valid_record(data: Mapping[str, Any]) -> bool:
-    """The fields agents._read needs, with the types it needs: pid and pgid are ints (not bool), and role, label
-    and started are strings. A record that fails this is unreadable, so it counts as in use."""
-    return (_is_int(data.get("pid")) and _is_int(data.get("pgid"))
-            and all(isinstance(data.get(k), str) for k in ("role", "label", "started")))
+    """The fields agents._read needs, with the types it needs: pid and pgid are ints (not bool), pgid == pid > 1, and
+    role, label and started are strings. A record that fails this is unreadable, so it counts as in use."""
+    return _group_problem(data) is None and all(isinstance(data.get(k), str) for k in ("role", "label", "started"))
 
 
 def _remedy(folder: Path, pgid: Any = None) -> str:
@@ -142,19 +156,32 @@ def _read_marker(fd: int) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _repo_git(marker: Mapping[str, Any]) -> Optional[_GitRun]:
-    """A runner for git commands in the recorded repo, or None when the repo is gone.
+def _git_works(argv: List[str], args: List[str]) -> bool:
+    try:
+        out = subprocess.run(argv + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+    except Exception:  # noqa: BLE001
+        return False
+    return out.returncode == 0
 
-    The runner returns stdout on success and None on any failure; it never raises.
+
+def _repo_git(marker: Mapping[str, Any]) -> Optional[_GitRun]:
+    """A runner for git commands in the recorded repo, or None when there is no repo to talk to.
+
+    repo_root is used only when git works there; otherwise the recorded common dir, when git works there. Neither
+    working means there are no registrations to drop, so the caller goes ahead with deletion. The runner returns
+    stdout on success and None on any failure; it never raises.
     """
     try:
         repo = marker.get("repo_root")
         common = marker.get("common_dir")
-        if repo and Path(repo).is_dir():
+        argv: Optional[List[str]] = None
+        if repo and Path(repo).is_dir() and _git_works(["git", "-C", str(repo)], ["rev-parse", "--git-common-dir"]):
             argv = ["git", "-C", str(repo)]
-        elif common and Path(common).exists():
+        elif common and Path(common).exists() and _git_works(["git", "--git-dir=" + str(common)],
+                                                             ["rev-parse", "--git-dir"]):
             argv = ["git", "--git-dir=" + str(common)]
-        else:
+        if argv is None:
             return None
     except Exception:  # noqa: BLE001
         return None
@@ -284,7 +311,8 @@ def scratch_dir(prefix: str, repo_root: Optional[Path] = None, *, root: Optional
     try:
         tmp = folder / _TMP_LOCK
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _CLOEXEC | _NOFOLLOW, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Blocking: a sweeper's setup probe may hold this file for a moment, and must not make us fail.
+        fcntl.flock(fd, fcntl.LOCK_EX)
         view = memoryview((json.dumps(marker) + "\n").encode())
         while view:
             written = os.write(fd, view)
@@ -344,6 +372,41 @@ def _unknown_entries(path: Path) -> List[str]:
         return ["<unreadable>"]
 
 
+def _outside_risk(folder: Path, repo_root: Optional[Path]) -> Optional[str]:
+    """Why an aged unmarked folder outside the sweep root must be kept: a worktree registered in it is locked or has
+    uncommitted changes, or git cannot say. None when every registration is unlocked and clean, or there is none."""
+    if repo_root is None:
+        return "has no repo to check its worktrees"
+    run = _repo_git({"repo_root": str(Path(repo_root))})
+    if run is None:
+        return "could not check its worktrees"
+    listed = _listed_inside(run, folder)
+    if listed is None:
+        return "could not list its worktrees"
+    if not listed:
+        return None
+    porcelain = run(["worktree", "list", "--porcelain"])
+    if porcelain is None:
+        return "could not list its worktrees"
+    for block in porcelain.split("\n\n"):
+        lines = block.splitlines()
+        raw = next((ln[len("worktree "):] for ln in lines if ln.startswith("worktree ")), None)
+        if raw is None or raw not in listed:
+            continue
+        if any(ln == "locked" or ln.startswith("locked ") for ln in lines):
+            return "has a locked worktree %s" % raw
+        try:
+            st = subprocess.run(["git", "-C", raw, "status", "--porcelain"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True)
+        except Exception:  # noqa: BLE001
+            return "could not check worktree %s" % raw
+        if st.returncode != 0:
+            return "could not check worktree %s" % raw
+        if st.stdout.strip():
+            return "has uncommitted changes in worktree %s" % raw
+    return None
+
+
 def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: SweepResult, base: Path) -> None:
     size, newest = _tree_stats(path)
     age = max(0.0, now - newest) if newest is not None else 0.0
@@ -358,13 +421,19 @@ def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: S
             result.warnings.append("leftover %s is outside %s and holds entries flow3 does not make (%s); "
                                    "not deleted" % (path, base, ", ".join(extra)))
             return
+        risk = _outside_risk(path, repo_root)
+        if risk is not None:
+            result.kept.append(path)
+            result.warnings.append("leftover %s is outside %s and %s; not deleted" % (path, base, risk))
+            return
     reason: Optional[str] = None
-    vanished = False  # a FileNotFoundError means another sweeper is removing entries under the folder
+    vanished = False  # a FileNotFoundError means an entry vanished during removal, from another sweeper or process
     try:
-        if repo_root is not None:
+        common = _common_dir(Path(repo_root)) if repo_root is not None else None
+        if common is not None:
             run = _repo_git({"repo_root": str(Path(repo_root))})
             if run is not None:
-                reason = _deregister_inside(run, path, _common_dir(Path(repo_root)))
+                reason = _deregister_inside(run, path, common)
         if reason is None:
             shutil.rmtree(str(path))
     except FileNotFoundError:
@@ -374,8 +443,10 @@ def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: S
     gone = not os.path.lexists(str(path))
     if gone and reason is None:
         entry.deleted = True
-    elif gone or vanished:
-        result.unmarked.remove(entry)  # another sweeper removed it, or is removing it: not a failure, not reported
+    elif gone:
+        result.unmarked.remove(entry)  # another sweeper removed it: not a failure, not reported
+    elif vanished:
+        result.failed.append((path, "deletion interrupted: an entry vanished during removal; will retry on a later sweep"))
     else:
         result.failed.append((path, reason or "folder still exists"))
 
@@ -422,7 +493,7 @@ def _verify_record(path: Path) -> Optional[str]:
         return "record is unreadable"
     if not isinstance(raw, dict):
         return "record is not an object"
-    return agents.strict_identity_problem(raw)
+    return _identity_problem(raw)
 
 
 def _sweep_marked(path: Path, lock_fd: int, now: float, result: SweepResult) -> None:
@@ -443,7 +514,7 @@ def _sweep_marked(path: Path, lock_fd: int, now: float, result: SweepResult) -> 
     if state == "expired":
         problems: List[str] = []
         for raw in raws:
-            problem = agents.strict_identity_problem(raw)
+            problem = _identity_problem(raw)
             if problem is not None:
                 problems.append("leftover %s: command pid %s passed its timeout but could not be verified (%s); "
                                 "not signalled, kept; %s"
@@ -464,20 +535,21 @@ def _sweep_marked(path: Path, lock_fd: int, now: float, result: SweepResult) -> 
         result.failed.append((path, reason))
 
 
-def _being_set_up(path: Path) -> bool:
-    """True when owner.lock.tmp exists and another process holds its flock: the folder is being created."""
+def _setup_state(path: Path) -> Tuple[str, Optional[OSError]]:
+    """Probe owner.lock.tmp: 'busy' when another process holds its flock (the folder is being created), 'free' when
+    nothing holds it or there is no such file, and 'error' with the cause when the probe itself fails."""
     try:
         fd = os.open(str(path / _TMP_LOCK), os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
     except OSError:
-        return False
+        return "free", None
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return True
-        except OSError:
-            return True
-        return False
+            return "busy", None
+        except OSError as e:
+            return "error", e
+        return "free", None
     finally:
         os.close(fd)
 
@@ -489,8 +561,14 @@ def _sweep_one(path: Path, repo_root: Optional[Path], now: float, result: SweepR
     except FileNotFoundError:
         if not os.path.lexists(str(path)):
             return  # the folder vanished during the sweep
-        if _being_set_up(path):
+        state, probe_err = _setup_state(path)
+        if state == "busy":
             return  # a new folder whose owner is still creating it
+        if state == "error":
+            result.kept.append(path)
+            result.warnings.append("%s: could not probe its setup lock (%s); kept; %s"
+                                   % (path, probe_err, _remedy(path)))
+            return
         _sweep_unmarked(path, repo_root, now, result, base)
         return
     try:
@@ -574,6 +652,7 @@ def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: 
             result.warnings.append("could not list git worktrees: %s" % e)
         common = _common_dir(repo)
         seen_main = False
+        rejected = set()  # parents judged not ours, by name or by containing the repo: never candidates
         for line in (out or "").splitlines():
             if not line.startswith("worktree "):
                 continue
@@ -583,10 +662,14 @@ def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: 
                 continue
             parent = _worktree_candidate(raw, repo, common, result)
             if parent is None:
+                rejected.add(_key(Path(raw).parent))
                 continue
             key = _key(parent)
             candidates.setdefault(key, parent)
             worktrees.setdefault(key, []).append(raw)
+        # A folder under the temp root with the same name must not be deleted as an unmarked leftover either.
+        for key in rejected:
+            candidates.pop(key, None)
     for key, path in candidates.items():
         try:
             _sweep_candidate(path, repo_root, worktrees.get(key, []), now, result, base)
