@@ -455,9 +455,9 @@ the UTC date of the finish, not your local date. Each column:
   never includes time waiting on you or idle time, so ticket cost and duration can be compared on active time alone.
 - **You**: from a card being raised (park, or a stop that needs you) or the merge gate until the flow runs again. It
   measures you, not the ticket, since you may be doing other work.
-- **Idle**: limit waits (a stop, or a retry sleep inside the run, counted once where they overlap), merge-contended
+- **Idle**: limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap), merge-contended
   stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere`.
-  A retry sleep counts as idle only while no other call of the flow was running.
+  A limit sleep counts as idle only while no other call of the flow was running.
 - **Check** and **Queue** minutes: driver-run checks and the merge-line wait. They are part of Active and also shown on
   their own.
 - **Tries**: attempts, including abandoned ones.
