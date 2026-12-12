@@ -550,11 +550,14 @@ def _freshen(
     # Remote-tracking refs are shared across worktrees, so rebase onto this captured sha, not
     # the ref; _marker_is_ours compares against the same value. ^{commit} peels tags; the
     # length check accepts SHA-1 (40-hex) and SHA-256 (64-hex) object ids.
-    # A failing rev-parse is not "base unresolvable": it propagates to freshen(), which skips
-    # as an internal error before any rebase starts.
-    onto_sha = git.run_git_command(
-        ["rev-parse", "--verify", f"origin/{base}^{{commit}}"], cwd=worktree
-    ).strip()
+    # A missing or unresolvable origin/<base> (rev-parse fails) and a malformed result both
+    # report "base unresolvable"; both skip before any rebase starts.
+    try:
+        onto_sha = git.run_git_command(
+            ["rev-parse", "--verify", f"origin/{base}^{{commit}}"], cwd=worktree
+        ).strip()
+    except Exception:
+        return _skip("base unresolvable" + note, base, *carried)
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", onto_sha) is None:
         return _skip("base unresolvable" + note, base, *carried)
     if pushed and remote_sha is not None:
