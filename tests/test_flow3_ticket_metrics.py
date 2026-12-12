@@ -193,4 +193,29 @@ for label, line, nonzero in numstat_table:
     got = ticket_metrics.numstat_counts(line)
     h.test_result("numstat: %s" % label, got == want, "%r -> %r" % (line, got))
 
+# light / non-light median lines under the table: unknowns skipped, n= is the group size, light=None in neither group.
+def costs_row(issue: int, light: Any, cost: Any, plan: Any, active: Any, lines: Any) -> TicketRow:
+    return TicketRow(repo="r", issue=issue, title="t", finished="2026-01-10", attempts=1,
+                     lines=None if lines is None else {**counts(lines)}, lines_at=None, review_lines=None,
+                     light=light, cost_usd=cost, plan_cost_usd=plan, unpriced_calls=0, active_secs=active,
+                     person_wait_secs=None, idle_secs=None, check_secs=None, queue_wait_secs=None,
+                     check_unmeasured=0, merged_elsewhere=False, code_head=None, unreadable=None)
+
+
+split_text = ticket_metrics.render([
+    costs_row(1, True, 1.0, 0.5, 3600, 10),
+    costs_row(2, True, 3.0, None, 7200, 30),
+    costs_row(3, True, None, 0.7, None, None),
+    costs_row(4, False, 10.0, 2.0, 36000, 200),
+    costs_row(5, None, 99.0, 99.0, 360000, 9999),
+])
+split_lines = split_text.splitlines()
+h.test_result("ticket-costs prints a light median line with unknowns skipped and n= the light rows",
+              "light medians (n=3): spend$ 2.00  plan$ 0.60  active_h 1.5  lines 20" in split_lines, split_text)
+h.test_result("ticket-costs prints a non-light median line; a row with unknown light is in neither group",
+              "non-light medians (n=1): spend$ 10.00  plan$ 2.00  active_h 10.0  lines 200" in split_lines, split_text)
+h.test_result("an empty group prints n=0 and dashes",
+              "non-light medians (n=0): spend$ -  plan$ -  active_h -  lines -"
+              in ticket_metrics.render([costs_row(1, True, 1.0, None, None, None)]).splitlines())
+
 h.summarize_and_exit()

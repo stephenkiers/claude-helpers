@@ -702,6 +702,18 @@ def _median_text(values: Sequence[Optional[float]], scale: float, fmt: str) -> s
     return '-' if not nums else fmt % statistics.median(nums)
 
 
+def _group_median_line(label: str, group: Sequence[TicketRow]) -> str:
+    """One median line for a light / non-light group; unknown values are skipped, n= is the group's row count."""
+    return '%s medians (n=%d): spend$ %s  plan$ %s  active_h %s  lines %s' % (
+        label,
+        len(group),
+        _median_text([r.cost_usd for r in group], 1, '%.2f'),
+        _median_text([r.plan_cost_usd for r in group], 1, '%.2f'),
+        _median_text([r.active_secs for r in group], 3600, '%.1f'),
+        _median_text([float(_total_lines(r)) if r.lines is not None else None for r in group], 1, '%.0f'),
+    )
+
+
 def render(rows: List[TicketRow], sort: str = 'lines') -> str:
     if not rows:
         return 'No finished flows found.\n'
@@ -723,6 +735,8 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
         _median_text([r.check_secs for r in ok], 60, '%.1f'),
         _median_text([r.queue_wait_secs for r in ok], 60, '%.1f'),
     ))
+    out.append(_group_median_line('light', [r for r in ok if r.light is True]))
+    out.append(_group_median_line('non-light', [r for r in ok if r.light is False]))
     out.append('%d finished ticket(s)' % len(ok))
     return '\n'.join(out) + '\n'
 
