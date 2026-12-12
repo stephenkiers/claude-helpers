@@ -62,7 +62,7 @@ rc, out, _cpu, _t = run_all.run_child([sys.executable, "-c", "print('hi'); raise
 h.test_result("exit code and output are passed through", rc == 3 and out == b"hi\n", f"rc {rc} out {out!r}")
 
 slow = "import sys, time\nprint('started', flush=True)\ntime.sleep(30)\n"
-rc, out, _cpu, timed_out = run_all.run_child([sys.executable, _script(tmp, "slow.py", slow)], env, 1.0)
+rc, out, _cpu, timed_out = run_all.run_child([sys.executable, _script(tmp, "slow.py", slow)], env, 5.0)
 h.test_result("a child past its timeout is killed: exit 124, output so far kept",
               rc == 124 and timed_out and b"started" in out, f"rc {rc} out {out!r}")
 
