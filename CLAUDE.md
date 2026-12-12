@@ -46,7 +46,7 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   changed-file tests. The selector (`scripts/check-minimum.py`) maps each changed file to the suites it owns
   (`test_<name>*.py`), not every suite that mentions it; its docstring has the rules. The merge gate runs the full check and is the authoritative gate; a minimum pass never satisfies it.
 - `just lint` — `ruff check .` (rules pinned in `ruff.toml` to the narrow, non-stylistic
-  `E4`/`E7`/`E9`/`F` set — real errors like unused imports and undefined names, not style opinions)
+  `E4`/`E7`/`E9`/`F` set — real errors like unused imports and undefined names, not style opinions — plus `B011`, `assert False`, in `tests/` only)
   plus `shellcheck` on every tracked `*.sh` file.
 - `just typecheck` — `mypy` over the `files =` list in `mypy.ini`: `scripts/workflow/`,
   `scripts/flow-accept.py`, `scripts/spike-effort.py`, `scripts/precedent-log.py`,
