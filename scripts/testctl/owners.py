@@ -116,3 +116,20 @@ def misplaced_files(new_files: Sequence[str], head: Source, timings: Dict[str, f
         if lines < max_lines and seconds < max_seconds:
             out.append(Misplaced(path, "owner %s is %d lines, %.0f s: add the tests there" % (owner, lines, seconds)))
     return out
+
+
+def home_suite(path: str, suites: Sequence[str]) -> Optional[str]:
+    """The suite a pass- or issue-named file belongs in: the same name with the pass suffix (`_spec`, `_round2`,
+    ...) or issue prefix (`test_1234_`) taken off, in the same directory, when that suite is in `suites`."""
+    p = Path(path)
+    stem = p.stem
+    home = re.sub(r"^test_\d{3,4}_", "test_", stem)
+    while True:
+        m = PASS_NAME.search(home)
+        if m is None or m.start() == 0 or not m.group(0).startswith("_"):
+            break
+        home = home[:m.start()]
+    if home == stem or home in ("", "test"):
+        return None
+    cand = str(p.with_name(home + p.suffix))
+    return cand if cand in suites else None
