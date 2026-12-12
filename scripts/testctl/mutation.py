@@ -11,9 +11,12 @@ Two passes, one plan:
 - Pseudo-tested pass (every function in scope): replace the body with a default return (`None`, `""`, `0`,
   `False`, `[]`, ... from the return annotation). A function whose owner suites all still pass is pseudo-tested.
 - Mutation pass (selected functions): negate a comparison, swap `and`/`or`, change an int or bool constant, drop a
-  statement. The pseudo mutant doubles as the "return default" operator. Selected are the functions whose source
-  changed since the last run, or, when none changed (or there is no earlier run), a rotating slice of the modules
-  mutated longest ago.
+  statement. The pseudo mutant doubles as the "return default" operator. Selected are the functions changed since a
+  run last covered their module, topped up with the modules covered longest ago (a rotating slice).
+
+Scope by module: the owner suites take seconds to minutes each, so one pseudo pass over every function costs about a
+day of CPU. A run without --paths or --functions covers only its selected modules (both passes); the whole-repo
+pseudo pass accrues across runs, and the report says how many modules have been covered.
 
 Safety: every mutant is written into a temporary `git worktree` of the run's revision, never the checkout the
 command runs from, and the original file is written back after each mutant. Children run with
@@ -483,43 +486,54 @@ def collect(root: Path, opts: Options) -> Dict[str, List[Tuple[Func, _FuncNode]]
     return out
 
 
-def _history(store: Path, exclude: Optional[Path]) -> Tuple[Dict[str, str], Dict[str, str]]:
-    """(digest per function id from the newest earlier run, last time each module was operator-mutated)."""
+def _history(store: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """(newest recorded digest per function id, last time each module was in a run), over every run file."""
     digests: Dict[str, str] = {}
-    mutated: Dict[str, str] = {}
+    covered: Dict[str, str] = {}
     for path in run_files(store):
-        if exclude is not None and path == exclude:
-            continue
         try:
             run = load_run(path)
         except (OSError, ValueError):
             continue
         fns = run.get("functions", {})
-        if isinstance(fns, dict) and fns:
-            digests = {k: v.get("digest", "") for k, v in fns.items() if isinstance(v, dict)}
-        for module in run.get("mutated_modules", []):
-            mutated[module] = str(run.get("started", ""))
-    return digests, mutated
+        if not isinstance(fns, dict):
+            continue
+        for fid, info in fns.items():
+            if isinstance(info, dict):
+                digests[fid] = str(info.get("digest", ""))
+                covered[fid.split("::", 1)[0]] = str(run.get("started", ""))
+    return digests, covered
 
 
 def plan_run(root: Path, store: Path, opts: Options) -> Dict[str, Any]:
-    """A new run record: every in-scope function gets a pseudo mutant; selected functions also operator mutants."""
+    """
+    A new run record. Its modules get a pseudo mutant per function; its selected functions also get operator mutants.
+
+    Selected: the named functions; else the functions changed since a run last covered their module, plus every
+    function of the modules covered longest ago (never covered first), up to `slice_modules` modules in all. Without
+    --paths a run covers only the selected modules, so the whole-repo pseudo pass accrues over successive runs (one
+    pass over every module costs about a day of CPU on this repo; see docs/testctl-mutation.md).
+    """
     modules = collect(root, opts)
-    digests, mutated = _history(store, None)
-    changed = {f.id for fs in modules.values() for f, _ in fs if digests and digests.get(f.id) != f.digest}
+    digests, covered = _history(store)
     if opts.functions:
         selected = {f.id for fs in modules.values() for f, _ in fs}
+        scope = sorted(modules)
         reason = "named functions"
-    elif changed:
-        selected = changed
-        reason = "changed since the last run"
     else:
-        rotation = sorted(modules, key=lambda m: (mutated.get(m, ""), m))[:opts.slice_modules]
-        selected = {f.id for m in rotation for f, _ in modules[m]}
-        reason = "rotating slice of %d module(s)" % len(rotation)
+        changed = {f.id for m, fs in modules.items() if m in covered for f, _ in fs
+                   if digests.get(f.id) != f.digest}
+        changed_mods = sorted({fid.split("::", 1)[0] for fid in changed})
+        rest = sorted((m for m in modules if m not in changed_mods), key=lambda m: (covered.get(m, ""), m))
+        fill = rest[:max(0, opts.slice_modules - len(changed_mods))]
+        selected = changed | {f.id for m in fill for f, _ in modules[m]}
+        scope = sorted(modules) if opts.paths else changed_mods + fill
+        parts = (["changed since the last run"] if changed else []) + (
+            ["rotating slice of %d module(s)" % len(fill)] if fill else [])
+        reason = " + ".join(parts) or "nothing to select"
     sel_modules = sorted({fid.split("::", 1)[0] for fid in selected})
-    # changed and selected modules first, then the rest in rotation order
-    order = sorted(modules, key=lambda m: (m not in sel_modules, mutated.get(m, ""), m))
+    # selected modules first, then the rest of the scope, covered longest ago first
+    order = sorted(scope, key=lambda m: (m not in sel_modules, covered.get(m, ""), m))
     texts = suite_texts(root)
     functions: Dict[str, Dict[str, Any]] = {}
     pending: List[str] = []
@@ -534,6 +548,7 @@ def plan_run(root: Path, store: Path, opts: Options) -> Dict[str, Any]:
     return {"schema": SCHEMA, "status": "partial", "started": _now(), "selection": reason,
             "options": {"paths": list(opts.paths), "functions": list(opts.functions),
                         "max_per_function": opts.max_per_function, "slice_modules": opts.slice_modules},
+            "coverage": {"modules_in_scope": len(modules), "modules_covered": len(set(covered) | set(order))},
             "functions": functions, "mutated_modules": sel_modules, "pending": pending, "mutants": {},
             "baseline": {}, "invocations": [], "cpu_seconds": 0.0, "wall_seconds": 0.0}
 
@@ -745,6 +760,7 @@ def summarize(run: Dict[str, Any], top: int = 10) -> Dict[str, Any]:
         "suites": {s: {"kills": suite_kills.get(s, 0), "unique": suite_unique.get(s, 0)} for s in sorted(suites_used)},
         "no_unique_kill": sorted(s for s in suites_used if suite_unique.get(s, 0) == 0),
         "broken_baseline": sorted(s for s, b in run.get("baseline", {}).items() if b.get("status") != "pass"),
+        "coverage": dict(run.get("coverage", {})),
     }
 
 
@@ -754,6 +770,10 @@ def render(summary: Dict[str, Any], limit: int = 15) -> List[str]:
                  summary["mutants_run"], summary["killed"], summary["survived"], summary["pending"],
                  "-" if summary["score"] is None else "%.0f%%" % (100 * summary["score"]),
                  summary["cpu_seconds"], summary["wall_seconds"])]
+    cov = summary.get("coverage") or {}
+    if cov:
+        lines.append("  modules covered by some run so far: %d of %d in scope" % (
+            cov.get("modules_covered", 0), cov.get("modules_in_scope", 0)))
 
     def section(title: str, items: List[str]) -> None:
         lines.append("%s (%d)" % (title, len(items)))

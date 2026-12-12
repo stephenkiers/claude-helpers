@@ -510,6 +510,7 @@ CALC = (
 (MREPO / "scripts").mkdir()
 (MREPO / "tests").mkdir()
 (MREPO / "scripts" / "calc.py").write_text(CALC)
+(MREPO / "scripts" / "util.py").write_text("def double(x: int) -> int:\n    y = x * 2\n    return y\n")
 # add is checked exactly; is_big only far from its limit (the limit constant survives); log_it is called, never checked
 (MREPO / "tests" / "test_calc.py").write_text(
     "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent.parent))\n"
@@ -519,6 +520,13 @@ mgit("init", "-q", "-b", "main")
 mgit("add", "-A")
 mgit("commit", "-q", "-m", "calc")
 head_before = mgit("rev-parse", "HEAD")
+
+one_module = mutation.plan_run(MREPO, TMP / "unused-store", mutation.Options(slice_modules=1))
+h.test_result("mutation: a run covers only its slice of modules (scope by module)",
+              sorted(one_module["functions"]) == ["scripts/calc.py::add", "scripts/calc.py::is_big",
+                                                  "scripts/calc.py::log_it"]
+              and one_module["coverage"] == {"modules_in_scope": 2, "modules_covered": 1},
+              repr((sorted(one_module["functions"]), one_module.get("coverage"))))
 
 first = mutation.execute(MREPO, store=MSTORE, budget_seconds=0.0, queue=False)
 h.test_result("mutation: a zero budget stops cleanly after one mutant and leaves the run partial",
@@ -538,6 +546,8 @@ h.test_result("mutation: the function with a surviving constant mutant is a top 
               survivors.get("scripts/calc.py::is_big", 0) >= 1, repr(survivors))
 h.test_result("mutation: the well-tested function has no survivor", "scripts/calc.py::add" not in survivors,
               repr(survivors))
+h.test_result("mutation: a function no suite refers to is reported as untested, not as pseudo-tested",
+              summary["untested"] == ["scripts/util.py::double"], repr(summary["untested"]))
 h.test_result("mutation: the owner suite killed mutants and is the only one, so it has unique kills",
               summary["suites"].get("test_calc.py", {}).get("unique", 0) > 0 and summary["no_unique_kill"] == [],
               repr(summary["suites"]))
@@ -549,10 +559,12 @@ h.test_result("mutation: nothing under the synthetic repo is modified after the 
 
 (MREPO / "scripts" / "calc.py").write_text(CALC.replace("total = a + b", "total = b + a"))
 mgit("commit", "-q", "-am", "touch add")
-planned = mutation.plan_run(MREPO, MSTORE, mutation.Options())
+planned = mutation.plan_run(MREPO, MSTORE, mutation.Options(slice_modules=1))
 h.test_result("mutation: after a run, only functions changed since it are selected for operator mutants",
               planned["selection"] == "changed since the last run"
-              and [f for f, i in planned["functions"].items() if i["selected"]] == ["scripts/calc.py::add"],
+              and [f for f, i in planned["functions"].items() if i["selected"]] == ["scripts/calc.py::add"]
+              and sorted(planned["functions"]) == ["scripts/calc.py::add", "scripts/calc.py::is_big",
+                                                   "scripts/calc.py::log_it"],
               repr((planned["selection"], planned["functions"])))
 
 prio: List[int] = []
