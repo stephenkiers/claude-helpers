@@ -548,15 +548,15 @@ def _freshen(
     stash_before = _stash_snapshot(worktree)
     pre_head = git.get_head_sha(worktree)
     # Remote-tracking refs are shared across worktrees, so rebase onto this captured sha, not
-    # the ref; _marker_is_ours compares against the same value. ^{commit} peels tags; the 40-hex
-    # check assumes SHA-1 object ids, as git.py's _FULL_SHA_RE does.
+    # the ref; _marker_is_ours compares against the same value. ^{commit} peels tags; the
+    # length check accepts SHA-1 (40-hex) and SHA-256 (64-hex) object ids.
     try:
         onto_sha = git.run_git_command(
             ["rev-parse", "--verify", f"origin/{base}^{{commit}}"], cwd=worktree
         ).strip()
     except Exception:
         return _skip("base unresolvable" + note, base, *carried)
-    if re.fullmatch(r"[0-9a-f]{40}", onto_sha) is None:
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", onto_sha) is None:
         return _skip("base unresolvable" + note, base, *carried)
     if pushed and remote_sha is not None:
         # Record the remote sha before history changes. rebased_head is null until the rebase
