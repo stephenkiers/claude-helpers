@@ -15,6 +15,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -976,7 +977,13 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     except Exception:  # noqa: BLE001 - a broken sweep must not fail the doctor
         sweep_result = scratch.SweepResult(removed=[], kept=[], failed=[], unmarked=[], warnings=[])
     notes = tuple("note leftovers: " + line for line in scratch.report_lines(sweep_result))
-    rep = _doctor_body(repo_root, run_checks)
+    try:
+        rep = _doctor_body(repo_root, run_checks)
+    except BaseException:
+        # The sweep may already have deleted leftovers; the notes would be lost with the raise, so say them now.
+        for line in scratch.report_lines(sweep_result):
+            sys.stderr.write("flow3: " + line + "\n")
+        raise
     return dataclasses.replace(rep, lines=rep.lines + notes)
 
 

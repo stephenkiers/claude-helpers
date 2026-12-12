@@ -998,4 +998,47 @@ h.test_result("the template comment says the outside file path, and not 'this re
               "(<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped"
               in repoconfig.render({"check": {"full": "x"}}) and "this repo file" not in repoconfig.render({"check": {"full": "x"}}))
 
+# -- doctor reports the leftovers it deleted even when the doctor body raises (r0-14, r0-25, r0-28, r0-45)
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import tempfile  # noqa: E402
+import time as _time  # noqa: E402
+
+_raise_repo, _ = make_repo("doctor_raises")
+write_cfg(_raise_repo, "true", '  tests: "pytest {files}"\n')
+_leftover_root = TMP / "doctor-raises-root"
+_leftover_root.mkdir()
+_old_folder = _leftover_root / "flow3-doctor-old"
+_old_folder.mkdir()
+(_old_folder / "data").write_text("x")
+_stamp = _time.time() - 8 * 86400
+os.utime(str(_old_folder / "data"), (_stamp, _stamp))
+os.utime(str(_old_folder), (_stamp, _stamp))
+_real_body = repoconfig._doctor_body
+
+
+def _boom(repo_root, run_checks):
+    raise RuntimeError("body raised")
+
+
+_saved_tempdir = tempfile.tempdir
+tempfile.tempdir = str(_leftover_root)
+_err = io.StringIO()
+_raised = False
+try:
+    repoconfig._doctor_body = _boom
+    with contextlib.redirect_stderr(_err):
+        try:
+            repoconfig.doctor(_raise_repo)
+        except RuntimeError:
+            _raised = True
+finally:
+    repoconfig._doctor_body = _real_body
+    tempfile.tempdir = _saved_tempdir
+h.test_result("T20 doctor body raising propagates the exception", _raised)
+h.test_result("T20 doctor body raising still reports the deleted unmarked leftover on stderr",
+              "flow3: deleted unmarked leftover " in _err.getvalue() and _old_folder.name in _err.getvalue(),
+              _err.getvalue())
+h.test_result("T20 the aged unmarked folder was deleted by the sweep", not _old_folder.exists())
+
 h.summarize_and_exit()
