@@ -17,11 +17,30 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from scripts.flow3 import gitops, state
 from scripts.flow3.paths import is_test_path
 from scripts.flow3.types import resume_bookkeeping
-from scripts.testctl.inventory import is_test_file
 
 
-def numstat_counts(numstat: str, is_test: Callable[[str], bool] = is_test_file) -> Dict[str, int]:
-    """Sum `git diff --numstat` output into test/code added/removed and binary file counts."""
+_BRACE_RENAME = re.compile(r'\{([^{}]*) => ([^{}]*)\}')
+
+
+def numstat_path(path: str) -> str:
+    """The new path of a `git diff --numstat` path column.
+
+    A rename shows as `old => new` or `dir/{old => new}/rest`; the new side is returned, with the doubled slash
+    an empty side leaves (`a/{ => b}/c`) collapsed. Any other path is returned unchanged.
+    """
+    if '{' in path and ' => ' in path:
+        new = _BRACE_RENAME.sub(lambda m: m.group(2), path)
+        return new.replace('//', '/').lstrip('/')
+    if ' => ' in path:
+        return path.split(' => ', 1)[1]
+    return path
+
+
+def numstat_counts(numstat: str, is_test: Callable[[str], bool] = is_test_path) -> Dict[str, int]:
+    """Sum `git diff --numstat` output into test/code added/removed and binary file counts.
+
+    Renamed rows are classified by their new path; binary rows (`-\t-\tpath`) count no lines.
+    """
     counts = {
         'code_added': 0,
         'code_removed': 0,
@@ -42,7 +61,7 @@ def numstat_counts(numstat: str, is_test: Callable[[str], bool] = is_test_file) 
             r = int(removed)
         except ValueError:
             continue
-        if is_test(path):
+        if is_test(numstat_path(path)):
             counts['test_added'] += a
             counts['test_removed'] += r
         else:

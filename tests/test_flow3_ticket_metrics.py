@@ -176,4 +176,21 @@ h.test_result("a title with ESC, CR and newline prints as one printable line, at
               all(c.isprintable() for c in title_cell) and len(title_cell) <= 40 and "\x1b" not in title_cell,
               repr(title_cell))
 
+# numstat rename and binary rows: classification uses the new path; a binary row counts no lines.
+numstat_table = [
+    # (label, numstat line, expected nonzero counts)
+    ("plain code row", "3\t1\tsrc/a.py", {"code_added": 3, "code_removed": 1}),
+    ("whole-path rename into tests", "2\t0\tsrc/old.py => tests/test_new.py", {"test_added": 2}),
+    ("whole-path rename out of tests", "2\t1\ttests/test_old.py => src/new.py", {"code_added": 2, "code_removed": 1}),
+    ("brace rename into tests", "4\t0\t{src => tests}/test_x.py", {"test_added": 4}),
+    ("brace rename out of tests", "4\t2\t{tests => src}/helper.py", {"code_added": 4, "code_removed": 2}),
+    ("brace rename with an empty side", "1\t0\tpkg/{ => tests}/test_y.py", {"test_added": 1}),
+    ("binary row", "-\t-\ttests/fixture.bin", {"binary_files": 1}),
+    ("binary rename", "-\t-\t{a => tests}/img.png", {"binary_files": 1}),
+]
+for label, line, nonzero in numstat_table:
+    want = {"code_added": 0, "code_removed": 0, "test_added": 0, "test_removed": 0, "binary_files": 0, **nonzero}
+    got = ticket_metrics.numstat_counts(line)
+    h.test_result("numstat: %s" % label, got == want, "%r -> %r" % (line, got))
+
 h.summarize_and_exit()
