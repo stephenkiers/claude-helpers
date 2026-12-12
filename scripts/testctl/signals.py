@@ -1,5 +1,6 @@
 """
-Per-unit signals: size class (`large` or `small`), doc-only checks, and patched internals.
+Per-unit signals: size class (`large` or `small`), doc-only checks, patched internals, and assertion quality
+(no check, assertion roulette, duplicate bodies, same-shape groups).
 
 Size class, after the Google test-size idea: a unit is `large` when its call closure reaches a subprocess,
 `os.system`, git, a socket or the flow3 fake model. The closure follows calls into same-file functions and
@@ -9,12 +10,13 @@ names git, such as `gitops.git(...)`, is still seen by its name). Every file is 
 """
 import ast
 import builtins
+import copy
 import re
 import sys
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from scripts.testctl.inventory import FileInfo, Source, Unit, call_name, check_of, parse_file
+from scripts.testctl.inventory import CHECK_HELPERS, FileInfo, Source, Unit, call_name, check_conditions, check_of, parse_file
 
 STDLIB = frozenset(sys.stdlib_module_names)
 
@@ -498,26 +500,44 @@ class DocCheck:
 
 def _enclosing_checks(nodes: Sequence[ast.AST]) -> List[Tuple[ast.AST, Optional[ast.AST]]]:
     """(condition, innermost enclosing function or None) for every check under the unit's nodes."""
-    out: List[Tuple[ast.AST, Optional[ast.AST]]] = []
+    return [(cond, fn) for _node, cond, fn in _checks_with_scope(nodes)]
+
+
+def _checks_with_scope(nodes: Sequence[ast.AST]) -> List[Tuple[ast.AST, ast.AST, Optional[ast.AST]]]:
+    """(check node, condition, innermost enclosing function or None) for every check under the unit's nodes."""
+    out: List[Tuple[ast.AST, ast.AST, Optional[ast.AST]]] = []
     stack: List[Tuple[ast.AST, Optional[ast.AST]]] = [(n, None) for n in reversed(nodes)]
     while stack:
         node, fn = stack.pop()
         here = node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn
         cond = check_of(node)
         if cond is not None:
-            out.append((cond, here))
+            out.append((node, cond, here))
         stack.extend((child, here) for child in ast.iter_child_nodes(node))
     return out
 
 
 def doc_only_checks(info: FileInfo, unit: Unit, dc: Optional[DocCheck] = None) -> int:
     """How many of the unit's checks depend only on text read from non-code files (and literals)."""
+    return unit_checks(info, unit, dc)[0]
+
+
+def unit_checks(info: FileInfo, unit: Unit, dc: Optional[DocCheck] = None,
+                plain: Optional[Set[str]] = None) -> Tuple[int, int, int]:
+    """(doc-only checks, checks, checks with no message or name) in one walk of the unit. Calls to `plain`
+    helpers (see plain_helpers) are not counted as checks."""
     dc = dc or DocCheck(info)
-    count = 0
-    for cond, fn in _enclosing_checks(unit.nodes):
+    plain = plain or set()
+    doc = total = unlabelled = 0
+    for node, cond, fn in _checks_with_scope(unit.nodes):
         if dc.kind(cond, dc.scope(fn)) == "doc":
-            count += 1
-    return count
+            doc += 1
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in plain:
+            continue
+        total += 1
+        if not _labelled(node):
+            unlabelled += 1
+    return doc, total, unlabelled
 
 
 def check_kinds(info: FileInfo, unit: Unit, dc: Optional[DocCheck] = None) -> List[Tuple[ast.AST, str]]:
@@ -587,3 +607,266 @@ def patch_count(info: FileInfo, unit: Unit) -> int:
                     if hit:
                         seen.add(hit)
     return len(seen)
+
+
+# -- assertion quality (#1096) -------------------------------------------------------------------
+#
+# Every check here is recognised by `inventory.check_of`, the same test unit discovery uses. A Harness helper or a
+# `main` is a unit only when it holds checks, so `nocheck` can only fire on `def test_*` functions and `test*`
+# methods. `dup` and `shape` look at function units only; the entry code (`<path>::main`) is never compared.
+
+ROULETTE_LIMIT = 8
+# unittest asserts that take one value before the optional message; the rest take two.
+_ONE_ARG_ASSERTS = frozenset(("assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assert_"))
+_TWO_ARG_HELPERS = frozenset(("eq", "assert_eq", "check_eq", "assert_in"))
+# A call to a helper with one of these prefixes is taken as a check made elsewhere (a configured assert helper).
+_HELPER_PREFIXES = ("assert", "check", "expect", "verify")
+
+
+def _labelled(node: ast.AST) -> bool:
+    """True when a check carries a message or a name that says which check failed."""
+    if isinstance(node, ast.Assert):
+        return node.msg is not None
+    if not isinstance(node, ast.Call):
+        return False
+    nm = call_name(node)
+    if nm == "test_result":
+        if len(node.args) > 2 or node.keywords:
+            return True
+        first = node.args[0] if node.args else None
+        return not (isinstance(first, ast.Constant) and not str(first.value).strip())
+    if any(k.arg in ("msg", "message") for k in node.keywords):
+        return True
+    if nm.startswith("assert") and isinstance(node.func, ast.Attribute):
+        return len(node.args) > (1 if nm in _ONE_ARG_ASSERTS else 2)
+    if nm == "raises":
+        return False
+    if nm in _TWO_ARG_HELPERS:
+        return len(node.args) > 2
+    if nm == "check" and node.args and isinstance(node.args[0], (ast.Constant, ast.JoinedStr)) \
+            and len(node.args) > 1:
+        return True  # check(name, cond)
+    return len(node.args) > 1 or bool(node.keywords)  # expect(cond, msg), ok(cond, msg)
+
+
+def plain_helpers(info: FileInfo) -> Set[str]:
+    """Top-level functions named like a check helper (`check`, `ok`, ...) that hold no check themselves:
+    `def ok(obj): return {...}` builds a fake response, it checks nothing."""
+    return {name for name, fn in info.funcs.items()
+            if name in CHECK_HELPERS and not any(check_of(x) is not None for x in ast.walk(fn))}
+
+
+def check_counts(unit: Unit, plain: Optional[Set[str]] = None) -> Tuple[int, int]:
+    """(checks, checks with no message or name) in the unit's own code. Calls to `plain` helpers are not checks."""
+    plain = plain or set()
+    total = unlabelled = 0
+    for top in unit.nodes:
+        for node, _cond in check_conditions(top):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in plain:
+                continue
+            total += 1
+            if not _labelled(node):
+                unlabelled += 1
+    return total, unlabelled
+
+
+def _calls(node: ast.AST) -> Iterable[ast.Call]:
+    return (n for n in ast.walk(node) if isinstance(n, ast.Call))
+
+
+def check_aliases(info: FileInfo) -> Set[str]:
+    """Names bound to a check anywhere in the file: `t = h.test_result`, `eq = self.assertEqual`."""
+    return _file_facts(info)[0]
+
+
+def _file_facts(info: FileInfo) -> Tuple[Set[str], Set[str]]:
+    """(check aliases, names used inside a check) in one walk of the file."""
+    aliases: Set[str] = set()
+    checked: Set[str] = set()
+    for n in ast.walk(info.tree):
+        if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Attribute, ast.Name)):
+            attr = n.value.attr if isinstance(n.value, ast.Attribute) else n.value.id
+            if attr == "test_result" or attr in CHECK_HELPERS or attr.startswith("assert"):
+                aliases.update(t.id for t in n.targets if isinstance(t, ast.Name))
+        elif check_of(n) is not None:
+            for sub in ast.walk(n):
+                if isinstance(sub, ast.Call):
+                    checked.add(call_name(sub))
+                elif isinstance(sub, ast.Name):
+                    checked.add(sub.id)  # ok = test_x(); check(ok)
+    return aliases, checked
+
+
+def checks_reached(info: FileInfo, unit: Unit, aliases: Optional[Set[str]] = None) -> bool:
+    """True when the unit holds a check, calls a same-file function or method that does (transitively), or calls
+    a helper named assert*/check*/expect*/verify* (imported assert helpers) or a name bound to a check."""
+    for top in unit.nodes:
+        if any(check_of(n) is not None for n in ast.walk(top)):
+            return True
+    aliases = check_aliases(info) if aliases is None else aliases
+    methods = info.methods
+    seen: Set[int] = set()
+    stack: List[ast.AST] = list(unit.nodes)
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        for n in ast.walk(node):
+            if check_of(n) is not None:
+                return True
+        for call in _calls(node):
+            nm = call_name(call)
+            if nm.lower().startswith(_HELPER_PREFIXES) or (isinstance(call.func, ast.Name) and nm in aliases):
+                return True
+            if isinstance(call.func, ast.Name) and nm in info.funcs:
+                stack.append(info.funcs[nm])
+            elif isinstance(call.func, ast.Attribute) and nm in methods:
+                stack.extend(fn for _cls, fn in methods[nm])
+    return False
+
+
+def checked_names(info: FileInfo) -> Set[str]:
+    """Names used inside a check anywhere in the file: `h.test_result("x", *test_x())` checks what test_x
+    returns, so test_x is checked by its caller."""
+    return _file_facts(info)[1]
+
+
+def _reports_to_runner(info: FileInfo, unit: Unit, name: str) -> bool:
+    """True when the unit returns a value and is named elsewhere in its file: a runner table such as
+    `[(test_x, "label"), ...]` calls it and checks the (ok, message) it returns."""
+    returns = any(isinstance(n, ast.Return) and n.value is not None
+                  and not (isinstance(n.value, ast.Constant) and n.value.value is None)
+                  for top in unit.nodes for n in ast.walk(top))
+    return returns and info.text.count(name) > 1 \
+        and len(re.findall(r"\b%s\b" % re.escape(name), info.text)) > 1
+
+
+def no_check_units(units: Sequence[Unit], infos: Mapping[str, FileInfo]) -> List[str]:
+    """Ids of the units with no check: none in their body, none in a same-file helper they call, no call to an
+    assert helper, and their result is not checked by a caller in the same file."""
+    facts: Dict[str, Tuple[Set[str], Set[str]]] = {}
+    out = []
+    for u in units:
+        info = infos.get(u.path)
+        if info is None:
+            continue
+        if u.path not in facts:
+            facts[u.path] = _file_facts(info)
+        aliases, checked = facts[u.path]
+        name = u.name.split(".")[-1]
+        if name in checked or _reports_to_runner(info, u, name) or checks_reached(info, u, aliases):
+            continue
+        out.append(u.id)
+    return out
+
+
+def roulette_units(units: Sequence[Unit], infos: Optional[Mapping[str, FileInfo]] = None,
+                   limit: int = ROULETTE_LIMIT) -> List[Dict[str, Any]]:
+    """Units with more than `limit` checks that carry no message or name (Assertion Roulette)."""
+    out = []
+    plain: Dict[str, Set[str]] = {}
+    for u in units:
+        info = (infos or {}).get(u.path)
+        if u.path not in plain:
+            plain[u.path] = plain_helpers(info) if info is not None else set()
+        total, unlabelled = check_counts(u, plain[u.path])
+        if unlabelled > limit:
+            out.append({"id": u.id, "checks": total, "unlabelled": unlabelled})
+    return out
+
+
+def _function(unit: Unit) -> Optional[ast.AST]:
+    if unit.name == "main" or len(unit.nodes) != 1:
+        return None
+    node = unit.nodes[0]
+    return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+
+
+def _stripped(fn: ast.AST) -> ast.AST:
+    """A shallow copy of the function with its name and docstring removed."""
+    out = copy.copy(fn)
+    body = list(getattr(fn, "body", []))
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body = body[1:]
+    out.name = ""  # type: ignore[attr-defined]
+    out.body = body  # type: ignore[attr-defined]
+    return out
+
+
+def normalized_body(fn: ast.AST) -> str:
+    """The function's AST dump with its name, docstring and line info removed."""
+    return ast.dump(_stripped(fn))
+
+
+class _Placeholders(ast.NodeTransformer):
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        return ast.Constant(value="_")
+
+
+def shape_key(fn: ast.AST) -> str:
+    """The normalized dump with every literal replaced by one placeholder."""
+    return ast.dump(_Placeholders().visit(copy.deepcopy(_stripped(fn))))
+
+
+def dup_units(new: Sequence[Unit], others: Iterable[Unit]) -> List[Dict[str, str]]:
+    """New units whose normalized body equals another unit's (`others` is every unit to compare against)."""
+    keys: Dict[str, str] = {}
+    for u in new:
+        fn = _function(u)
+        if fn is not None:
+            keys[u.id] = normalized_body(fn)
+    if not keys:
+        return []
+    wanted = set(keys.values())
+    seen: Dict[str, List[str]] = {}
+    for o in others:
+        fn = _function(o)
+        if fn is None:
+            continue
+        k = normalized_body(fn)
+        if k in wanted:
+            seen.setdefault(k, []).append(o.id)
+    out = []
+    for uid, k in keys.items():
+        same = sorted(x for x in seen.get(k, []) if x != uid)
+        if same:
+            out.append({"id": uid, "same_as": same[0]})
+    return out
+
+
+def shape_groups(new: Sequence[Unit], all_units: Iterable[Unit], min_size: int = 3) -> List[Dict[str, Any]]:
+    """Groups of `min_size` or more function units in one file whose ASTs match once literals are placeholders,
+    holding at least one new unit (parametrize candidates)."""
+    new_ids = {u.id for u in new}
+    paths = {u.path for u in new}
+    groups: Dict[Tuple[str, str], List[str]] = {}
+    for u in all_units:
+        if u.path not in paths:
+            continue
+        fn = _function(u)
+        if fn is not None:
+            groups.setdefault((u.path, shape_key(fn)), []).append(u.id)
+    out = []
+    for (path, _k), ids in sorted(groups.items()):
+        if len(ids) >= min_size and new_ids & set(ids):
+            out.append({"path": path, "ids": sorted(ids), "new": sorted(new_ids & set(ids))})
+    return out
+
+
+def probe_line(unit: Unit, info: FileInfo) -> Optional[str]:
+    """The longest stripped source line of the unit's body (docstring left out): a cheap text filter for files
+    that may hold a copy of it."""
+    fn = _function(unit)
+    if fn is None:
+        return None
+    body = _stripped(fn).body  # type: ignore[attr-defined]
+    best = ""
+    for stmt in body:
+        start, end = getattr(stmt, "lineno", None), getattr(stmt, "end_lineno", None)
+        if isinstance(start, int) and isinstance(end, int):
+            for ln in info.lines[start - 1:end]:
+                if len(ln.strip()) > len(best):
+                    best = ln.strip()
+    return best or None

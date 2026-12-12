@@ -64,14 +64,17 @@ def lane_of_key(key: str) -> str:
     """The lane a queue key belongs to: 'short' for a short-lane key, else 'main'."""
     return LANE_SHORT if key.endswith(_LANE_SUFFIX) else LANE_MAIN
 
-# Ticket priorities: a higher priority is granted before an older waiter of lower priority.
+# Ticket priorities: a higher priority is granted before an older waiter of lower priority. PRIORITY_LOW is for
+# background work (the periodic mutation run), which waits behind every normal and gate waiter.
+PRIORITY_LOW: int = -1
 PRIORITY_NORMAL: int = 0
 PRIORITY_GATE: int = 1
-PRIORITY_NAMES: Dict[str, int] = {'normal': PRIORITY_NORMAL, 'gate': PRIORITY_GATE}
+PRIORITY_NAMES: Dict[str, int] = {'low': PRIORITY_LOW, 'normal': PRIORITY_NORMAL, 'gate': PRIORITY_GATE}
+_PRIORITIES = (PRIORITY_LOW, PRIORITY_NORMAL, PRIORITY_GATE)
 
 
 def priority_from_name(name: str) -> int:
-    """The priority number for a name ('normal' or 'gate'); ValueError on any other name."""
+    """The priority number for a name ('low', 'normal' or 'gate'); ValueError on any other name."""
     if name not in PRIORITY_NAMES:
         raise ValueError("unknown priority %r; expected one of: %s"
                          % (name, ", ".join(sorted(PRIORITY_NAMES))))
@@ -561,7 +564,7 @@ def _read_tickets(state_dir: Path) -> List[Dict[str, object]]:
 def _ticket_priority(t: Dict[str, object]) -> int:
     """The ticket's priority; a missing or invalid value on disk reads as PRIORITY_NORMAL."""
     value = t.get("priority")
-    if isinstance(value, int) and not isinstance(value, bool) and value in (PRIORITY_NORMAL, PRIORITY_GATE):
+    if isinstance(value, int) and not isinstance(value, bool) and value in _PRIORITIES:
         return value
     return PRIORITY_NORMAL
 
@@ -1217,8 +1220,9 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
       still supported; the arity is detected once.
     - max_wait: maximum seconds to wait; None uses CLAUDE_CHECK_QUEUE_MAX_WAIT env (default 3600)
     - env: environment to read HELD_ENV from (default: os.environ)
-    - priority: PRIORITY_NORMAL (0) or PRIORITY_GATE (1); a gate waiter is granted before older normal
-      waiters. An invalid value is coerced to PRIORITY_NORMAL.
+    - priority: PRIORITY_LOW (-1), PRIORITY_NORMAL (0) or PRIORITY_GATE (1); a gate waiter is granted before
+      older normal waiters, and a low waiter after every normal and gate waiter. An invalid value is coerced to
+      PRIORITY_NORMAL.
     - lane: LANE_MAIN (default, the queue every caller used before lanes) or LANE_SHORT, a separate queue
       of the same repo with its own limit (resolve_lane_limit). An unknown lane is the main lane. A caller
       that already holds a turn of the repo in either lane runs at once, so a nested check in the other
@@ -1231,8 +1235,7 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
     holder: List[str] = []
 
     try:
-        if isinstance(priority, bool) or not isinstance(priority, int) or \
-                priority not in (PRIORITY_NORMAL, PRIORITY_GATE):
+        if isinstance(priority, bool) or not isinstance(priority, int) or priority not in _PRIORITIES:
             priority = PRIORITY_NORMAL
         where = Path(cwd) if cwd is not None else Path.cwd()
         if lane not in LANES:

@@ -12,6 +12,14 @@ Caps (per ticket; `tests.caps` in flow.yaml, or `--config`, can change each one)
 - owner: new misplaced test files <= 0.
 - doc: new checks that depend only on text from non-code files (or literals) <= 3.
 - patch: each new unit patches <= 2 distinct internals (module attribute assignment, mock.patch, setattr).
+- nocheck: new units with no check (none in the body, in a same-file helper it calls, or in a caller that checks
+  what it returns) <= 0.
+- roulette: new units with more than 8 checks that carry no message or name <= 0.
+- dup: new units whose body (name, docstring and line info left out) equals another unit's at head <= 0.
+- shape: groups of 3+ units in one file, at least one new, whose ASTs match once literals are placeholders <= 0.
+
+`dup` compares against units in every suite file at head that contains the new unit's longest body line (a cheap
+text filter), so a copy reformatted beyond that line is missed.
 
 A breach is lifted by a reason of 8 words or more in the reasons file, `{"<cap>": {"reason": ..., "by": "human"|
 "agent"}}`. Reasons are printed, never judged. Exit 1 on a breach without a reason; `--inform` always exits 0.
@@ -25,15 +33,17 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from scripts.testctl import owners, signals
 from scripts.testctl.inventory import FileInfo, GitError, GitSource, Source, Unit, git, is_test_file, parse_file, units_of
 
-CAP_IDS = ("large", "ratio", "owner", "doc", "patch")
+CAP_IDS = ("large", "ratio", "owner", "doc", "patch", "nocheck", "roulette", "dup", "shape")
 DEFAULT_CAPS: Dict[str, Any] = {"large": 2, "ratio": {"floor": 150, "factor": 1.5}, "owner": 0, "doc": 3,
-                                "patch": 2}
+                                "patch": 2, "nocheck": 0, "roulette": 0, "dup": 0, "shape": 0}
 CONFIG_KEYS = ("caps", "large_markers")
 MIN_REASON_WORDS = 8
 CODE_SUFFIXES = frozenset((".py", ".sh", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rs", ".go", ".swift",
                            ".rb", ".java", ".kt", ".c", ".h", ".cc", ".cpp", ".hpp"))
 CAP_LABELS = {"large": "large units", "ratio": "test lines", "owner": "misplaced files", "doc": "doc-only checks",
-              "patch": "patches per unit"}
+              "patch": "patches per unit", "nocheck": "units with no check",
+              "roulette": "units with >%d unlabelled checks" % signals.ROULETTE_LIMIT,
+              "dup": "duplicate bodies", "shape": "same-shape groups"}
 
 
 class ConfigError(ValueError):
@@ -205,6 +215,7 @@ def classify(head: Source, units: Sequence[Unit], large_markers: Sequence[str] =
             analyzer.add_file(info)
     names: Dict[str, List[str]] = {}
     doc_checks: Dict[str, signals.DocCheck] = {}
+    plain: Dict[str, Any] = {}
     out: List[Dict[str, Any]] = []
     for u in units:
         if u.path not in infos:
@@ -217,15 +228,23 @@ def classify(head: Source, units: Sequence[Unit], large_markers: Sequence[str] =
             continue
         if u.path not in doc_checks:
             doc_checks[u.path] = signals.DocCheck(info)
+            plain[u.path] = signals.plain_helpers(info)
         others: List[str] = []
         if u.name == "main":
             if u.path not in names:
                 names[u.path] = [x.name for x in units_of(info)]
             others = names[u.path]
         large = analyzer.large(u, info, others)
+        doc_only, checks, unlabelled = signals.unit_checks(info, u, doc_checks[u.path], plain[u.path])
         out.append({"id": u.id, "size": "large" if large else "small", "why": large.reason if large else "",
-                    "doc_only": signals.doc_only_checks(info, u, doc_checks[u.path]),
-                    "patches": signals.patch_count(info, u), "lines": u.lines})
+                    "doc_only": doc_only,
+                    "patches": signals.patch_count(info, u), "lines": u.lines,
+                    "checks": checks, "unlabelled": unlabelled, "nocheck": False})
+    known = {p: i for p, i in infos.items() if i is not None}
+    no_direct = {row["id"] for row in out if not row["checks"]}
+    nocheck = set(signals.no_check_units([u for u in units if u.id in no_direct and u.path in known], known))
+    for row in out:
+        row["nocheck"] = row["id"] in nocheck
     return out
 
 
@@ -248,8 +267,10 @@ def _cap_entry(cap_id: str, value: float, limit: float, reasons: Mapping[str, Ma
 
 def evaluate(units: List[Dict[str, Any]], changed: List[str], test_lines: int, code_lines: int,
              misplaced: List[owners.Misplaced], config: GuardConfig,
-             reasons: Mapping[str, Mapping[str, str]]) -> Dict[str, Any]:
-    """The report for already classified new units. Pure: no git, no files."""
+             reasons: Mapping[str, Mapping[str, str]], dups: Sequence[Mapping[str, Any]] = (),
+             shapes: Sequence[Mapping[str, Any]] = ()) -> Dict[str, Any]:
+    """The report for already classified new units, with the `dup` and `shape` findings computed across units
+    (signals.dup_units, signals.shape_groups). Pure: no git, no files."""
     caps = config.caps
     large = [{"id": u["id"], "why": u["why"]} for u in units if u["size"] == "large"]
     doc_only = [{"id": u["id"], "count": u["doc_only"]} for u in units if u["doc_only"]]
@@ -259,6 +280,9 @@ def evaluate(units: List[Dict[str, Any]], changed: List[str], test_lines: int, c
     ratio_limit = max(float(ratio["floor"]), float(ratio["factor"]) * code_lines)
     ratio_limit = int(ratio_limit) if ratio_limit == int(ratio_limit) else round(ratio_limit, 1)
     worst_patch = max([u["patches"] for u in units] or [0])
+    nocheck = [u["id"] for u in units if u.get("nocheck")]
+    roulette = [{"id": u["id"], "checks": u.get("checks", 0), "unlabelled": u["unlabelled"]} for u in units
+                if u.get("unlabelled", 0) > signals.ROULETTE_LIMIT]
     report_caps = {
         "large": _cap_entry("large", len(large), int(caps["large"]), reasons),
         "ratio": _cap_entry("ratio", test_lines, ratio_limit, reasons,
@@ -267,6 +291,10 @@ def evaluate(units: List[Dict[str, Any]], changed: List[str], test_lines: int, c
         "doc": _cap_entry("doc", sum(d["count"] for d in doc_only), int(caps["doc"]), reasons),
         "patch": _cap_entry("patch", worst_patch, patch_cap, reasons,
                             "%d unit(s) over" % len(patch_heavy) if patch_heavy else ""),
+        "nocheck": _cap_entry("nocheck", len(nocheck), int(caps["nocheck"]), reasons),
+        "roulette": _cap_entry("roulette", len(roulette), int(caps["roulette"]), reasons),
+        "dup": _cap_entry("dup", len(dups), int(caps["dup"]), reasons),
+        "shape": _cap_entry("shape", len(shapes), int(caps["shape"]), reasons),
     }
     return {
         "caps": report_caps,
@@ -278,6 +306,10 @@ def evaluate(units: List[Dict[str, Any]], changed: List[str], test_lines: int, c
         "misplaced": [{"path": m.path, "why": m.why} for m in misplaced],
         "doc_only": doc_only,
         "patch_heavy": patch_heavy,
+        "nocheck": nocheck,
+        "roulette": roulette,
+        "dup": [dict(d) for d in dups],
+        "shape": [dict(g) for g in shapes],
         "reasons": {k: dict(v) for k, v in reasons.items()},
     }
 
@@ -310,15 +342,37 @@ def run_guard(repo: Path, base: str, *, config: Optional[GuardConfig] = None, re
             elif (u.name, u.body_hash) not in gone:
                 new.append(u)
         units = classify(head_src, new, config.large_markers, parsed)
+        dups = signals.dup_units(new, _dup_candidates(head_src, new, parsed, head_units))
+        shapes = signals.shape_groups(new, head_units.values())
         if timings is None:
             timings = owners.load_timings(repo)
         misplaced = owners.misplaced_files(diff.added_files, head_src, timings)
     test_lines, code_lines = added_lines(repo, mb, head_sha)
-    report = evaluate(units, sorted(changed), test_lines, code_lines, misplaced, config, reasons)
+    report = evaluate(units, sorted(changed), test_lines, code_lines, misplaced, config, reasons, dups, shapes)
     report["base"] = mb
     report["head"] = head_sha
     report["scan_seconds"] = round(time.monotonic() - started, 2)
     return report
+
+
+def _dup_candidates(src: Source, new: Sequence[Unit], parsed: Mapping[str, FileInfo],
+                    head_units: Mapping[str, Unit]) -> List[Unit]:
+    """Units a new unit may duplicate: every unit in the changed files, plus the units of any other suite file at
+    head whose text holds one of the new units' longest body lines."""
+    out = list(head_units.values())
+    probes = {p for p in (signals.probe_line(u, parsed[u.path]) for u in new if u.path in parsed) if p}
+    if not probes:
+        return out
+    for path in src.files("tests/"):
+        if path in parsed or not is_test_file(path):
+            continue
+        text = src.read(path)
+        if text is None or not any(p in text for p in probes):
+            continue
+        info = parse_file(path, text)
+        if info is not None:
+            out.extend(units_of(info))
+    return out
 
 
 def _units(source: Source, paths: Sequence[str],
@@ -377,7 +431,33 @@ def render(report: Mapping[str, Any], limit: int = 3) -> List[str]:
         lines.append("  ... %d more misplaced" % (len(report["misplaced"]) - limit))
     for item in report["patch_heavy"][:2]:
         lines.append("  patches %d internals: %s" % (item["patches"], item["id"]))
+    lines.extend(_finding_lines(report))
     return lines
+
+
+def _more(items: Sequence[str]) -> str:
+    return items[0] + (" (+%d more)" % (len(items) - 1) if len(items) > 1 else "")
+
+
+def _finding_lines(report: Mapping[str, Any]) -> List[str]:
+    """One line per assertion-quality cap that is over (or reasoned), naming the first offender."""
+    out: List[str] = []
+    caps = report["caps"]
+    if report.get("nocheck") and caps["nocheck"]["status"] != "ok":
+        out.append("  no check: " + _more(report["nocheck"]))
+    if report.get("roulette") and caps["roulette"]["status"] != "ok":
+        first = report["roulette"][0]
+        out.append("  roulette: " + _more(["%s (%d unlabelled checks)" % (first["id"], first["unlabelled"])]
+                                          + [r["id"] for r in report["roulette"][1:]]))
+    if report.get("dup") and caps["dup"]["status"] != "ok":
+        first = report["dup"][0]
+        out.append("  duplicate: " + _more(["%s = %s" % (first["id"], first["same_as"])]
+                                           + [d["id"] for d in report["dup"][1:]]))
+    if report.get("shape") and caps["shape"]["status"] != "ok":
+        first = report["shape"][0]
+        out.append("  same shape: " + _more(["%d units in %s, parametrize them" % (len(first["ids"]), first["path"])]
+                                            + [g["path"] for g in report["shape"][1:]]))
+    return out
 
 
 def breached(report: Mapping[str, Any]) -> List[str]:
@@ -393,6 +473,8 @@ def json_numbers(report: Mapping[str, Any]) -> Dict[str, Any]:
         "large": len(report["large"]), "added_test_lines": report["added_test_lines"],
         "added_code_lines": report["added_code_lines"], "misplaced": len(report["misplaced"]),
         "doc_only": sum(d["count"] for d in report["doc_only"]), "patch_heavy": len(report["patch_heavy"]),
+        "nocheck": len(report["nocheck"]), "roulette": len(report["roulette"]), "dup": len(report["dup"]),
+        "shape": len(report["shape"]),
         "caps": {c: report["caps"][c]["status"] for c in CAP_IDS},
     }
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Tests for scripts/testctl (#1077): the inform-only test guard. Most cases run the inventory and the signals on
-source strings in memory; one small git fixture covers diff mode and the CLI.
+Tests for scripts/testctl: the inform-only test guard (#1077) and the mutation run (#1097). Most guard cases run
+the inventory and the signals on source strings in memory; one small git fixture covers diff mode and the CLI, and
+a second (a three-function package with a plain-script suite) covers the mutation run end to end.
 """
 import _test_harness  # noqa: F401  (isolates direct runs)
+import ast
 import contextlib
 import io
 import json
@@ -20,7 +22,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from _tempdirs import temp_dir  # noqa: E402
 from _test_harness import Harness  # noqa: E402
 
-from scripts.testctl import guard, owners, signals  # noqa: E402
+from scripts.testctl import guard, mutation, owners, signals  # noqa: E402
 from scripts.testctl import __main__ as cli  # noqa: E402
 from scripts.testctl.inventory import DictSource, parse_file, units_of  # noqa: E402
 
@@ -239,7 +241,7 @@ h.test_result("an agent's reason renders with (written by the agent)",
               guard.cap_line("large", report["caps"]["large"]).endswith("(written by the agent)"),
               guard.cap_line("large", report["caps"]["large"]))
 h.test_result("render stays short: one count line, one line per cap",
-              len(guard.render(guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {}))) == 6)
+              len(guard.render(guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {}))) == 1 + len(guard.CAP_IDS))
 
 # -- config -------------------------------------------------------------------------------------
 
@@ -318,8 +320,11 @@ h.test_result("diff: a renamed file with identical units adds nothing new",
 h.test_result("diff: the report holds the merge base, head and a scan time",
               report["base"] == base and report["head"] == git("rev-parse", "HEAD") and report["scan_seconds"] >= 0)
 
+# three large units with distinct bodies, so only the large cap is over (not dup or shape)
 write("tests/test_foo.py", (REPO / "tests/test_foo.py").read_text() + "".join(
-    "\n\ndef test_p%d():\n    assert subprocess.run(['true'])\n" % i for i in range(3)))
+    "\n\ndef test_p%d():\n    assert %s\n" % (i, call) for i, call in enumerate(
+        ("subprocess.call(['true']) == 0", "subprocess.check_call(['true']) == 0",
+         "not subprocess.check_output(['true'])"))))
 git("add", "-A")
 git("commit", "-q", "-m", "three large")
 
@@ -343,10 +348,259 @@ data = json.loads(out)
 h.test_result("cli: a counted reason makes the run exit 0; --json carries every key",
               rc == 0 and data["caps"]["large"]["status"] == "reasoned"
               and all(k in data for k in ("caps", "new_units", "changed_units", "large", "added_test_lines",
-                                          "added_code_lines", "misplaced", "doc_only", "patch_heavy", "reasons")),
+                                          "added_code_lines", "misplaced", "doc_only", "patch_heavy", "reasons",
+                                          "nocheck", "roulette", "dup", "shape"))
+              and all(data["caps"][c]["status"] == "ok" for c in ("nocheck", "roulette", "dup", "shape")),
               out[:400])
 rc, out = run_cli("--inform", "--head", "no-such-rev")
 h.test_result("cli: a bad revision under --inform is a one-line error and exit 0", rc == 0)
+
+# -- assertion quality (#1096) ------------------------------------------------------------------
+
+
+def checks_of(path: str, text: str) -> Dict[str, Dict[str, Any]]:
+    """{unit name: {checks, unlabelled, nocheck}} for the units of one file."""
+    return {k: {"checks": v["checks"], "unlabelled": v["unlabelled"], "nocheck": v["nocheck"]}
+            for k, v in classify({path: text}, path).items()}
+
+
+got = checks_of("tests/test_a.py", "def test_empty():\n    x = 1\n\n\ndef test_full():\n    assert 1 == 1\n")
+h.test_result("nocheck: a unit with no check is flagged; one with an assert is not",
+              got["test_empty"]["nocheck"] and not got["test_full"]["nocheck"], repr(got))
+reported = '''
+from _test_harness import Harness
+h = Harness("x")
+t = h.test_result
+
+
+def test_returns():
+    return 1 + 1 == 2, "sum"
+
+
+def test_helper():
+    _expect_two(2)
+
+
+def _expect_two(n):
+    assert n == 2
+
+
+def test_alias():
+    t("alias", True)
+
+
+if __name__ == "__main__":
+    h.test_result("returns", *test_returns())
+'''
+got = checks_of("tests/test_a.py", reported)
+h.test_result("nocheck: a result returned to a runner, a same-file helper's check and an aliased check all count",
+              not any(v["nocheck"] for v in got.values()), repr(got))
+got = checks_of("tests/test_a.py", harness_main)
+h.test_result("checks: a Harness main() with inline checks counts its checks",
+              got["main"]["checks"] == 1 and not got["main"]["nocheck"], repr(got))
+
+nine_bare = "def test_many():\n" + "".join("    assert %d == %d\n" % (i, i) for i in range(9))
+nine_said = "def test_many():\n" + "".join("    assert %d == %d, 'step %d'\n" % (i, i, i) for i in range(9))
+eight_bare = "def test_many():\n" + "".join("    assert %d == %d\n" % (i, i) for i in range(8))
+bare, said, eight = (checks_of("tests/test_a.py", s)["test_many"] for s in (nine_bare, nine_said, eight_bare))
+h.test_result("roulette: nine unlabelled checks count 9; labelled ones count 0; eight bare count 8",
+              (bare["unlabelled"], said["unlabelled"], eight["unlabelled"]) == (9, 0, 8), repr((bare, said, eight)))
+h.test_result("checks: a named test_result is labelled, a bare self.assertTrue is not, pytest.raises counts",
+              checks_of("tests/test_a.py", '''
+import pytest
+from _test_harness import Harness
+h = Harness("x")
+
+
+class T:
+    def test_m(self):
+        h.test_result("named", True)
+        self.assertTrue(True)
+        self.assertEqual(1, 1, "said")
+        with pytest.raises(ValueError):
+            int("x")
+''')["T.test_m"] == {"checks": 4, "unlabelled": 2, "nocheck": False})
+
+
+def flagged(rows: List[Dict[str, Any]]) -> Dict[str, str]:
+    return {k: v["status"] for k, v in guard.evaluate(rows, [], 0, 0, [], guard.GuardConfig(), {})["caps"].items()}
+
+
+row = dict(unit(0), checks=0, unlabelled=0, nocheck=True)
+h.test_result("cap nocheck: ok with none flagged, over at one", flagged([unit(0)])["nocheck"] == "ok"
+              and flagged([row])["nocheck"] == "over")
+row = dict(unit(0), checks=9, unlabelled=9, nocheck=False)
+h.test_result("cap roulette: ok at 8 unlabelled checks, over at 9",
+              flagged([dict(row, unlabelled=8)])["roulette"] == "ok" and flagged([row])["roulette"] == "over")
+
+
+def units_in(path: str, text: str) -> List[Any]:
+    info = parse_file(path, text)
+    assert info is not None
+    return units_of(info)
+
+
+body = "    data = {'a': 1}\n    assert data['a'] == 1\n"
+old = units_in("tests/test_a.py", "def test_one():\n%s\n\ndef test_two():\n%s" % (body, body))
+copy = units_in("tests/test_b.py", "def test_copy():\n    \"\"\"Another name, same body.\"\"\"\n%s" % body)
+other = units_in("tests/test_b.py", "def test_other():\n    data = {'a': 2}\n    assert data['a'] == 2\n")
+h.test_result("dup: an existing duplicate pair is not flagged when neither is new",
+              signals.dup_units([], old) == [])
+h.test_result("dup: a new copy of an existing body is flagged, ignoring its name and docstring",
+              [d["id"] for d in signals.dup_units(copy, old)] == ["tests/test_b.py::test_copy"])
+h.test_result("dup: a body that differs only in a literal is not a duplicate", signals.dup_units(other, old) == [])
+h.test_result("cap dup: ok with none, over with one",
+              guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {})["caps"]["dup"]["status"] == "ok"
+              and guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {},
+                                 dups=signals.dup_units(copy, old))["caps"]["dup"]["status"] == "over")
+
+three = "".join("def test_v%d():\n    assert parse('%d.0') == (%d, 0)\n\n\n" % (i, i, i) for i in range(3))
+shaped = units_in("tests/test_a.py", three)
+groups = signals.shape_groups(shaped[2:], shaped)
+h.test_result("shape: three units that differ only in literals form one group when one is new",
+              len(groups) == 1 and len(groups[0]["ids"]) == 3, repr(groups))
+h.test_result("shape: two such units are not a group, nor three with none new",
+              signals.shape_groups(shaped[1:2], shaped[:2]) == [] and signals.shape_groups([], shaped) == [])
+mixed = units_in("tests/test_a.py", three.replace("assert parse('2.0') == (2, 0)", "assert len(parse('2.0')) == 2"))
+h.test_result("shape: a unit with a different call shape breaks the group",
+              signals.shape_groups(mixed[2:], mixed) == [])
+report = guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {"shape": EIGHT}, shapes=groups)
+h.test_result("a reason lifts the shape cap and leaves the dup cap over",
+              report["caps"]["shape"]["status"] == "reasoned"
+              and guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {"shape": EIGHT}, shapes=groups,
+                                 dups=signals.dup_units(copy, old))["caps"]["dup"]["status"] == "over",
+              repr(report["caps"]["shape"]))
+h.test_result("render names each flagged unit under the cap lines",
+              any("same shape: 3 units in tests/test_a.py" in line for line in guard.render(
+                  guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {}, shapes=groups))))
+
+# -- mutation (#1097) ---------------------------------------------------------------------------
+
+
+def ret(annotation: str) -> str:
+    fn = ast.parse("def f() -> %s:\n    pass\n" % annotation).body[0]
+    assert isinstance(fn, ast.FunctionDef)
+    return mutation.default_return(fn.returns)
+
+
+h.test_result("mutation: the default return follows the annotation",
+              [ret(a) for a in ("int", "str", "bool", "List[str]", "Dict[str, int]", "Optional[int]", "Path")]
+              == ["0", '""', "False", "[]", "{}", "None", "None"])
+found = [f.qualname for f, _ in mutation.find_functions(
+    "scripts/m.py", "def one():\n    x = 1\n    return x\n\n\ndef stub():\n    ...\n\n\n"
+    "def gen():\n    x = 1\n    yield x\n\n\nclass C:\n    def m(self) -> int:\n        y = 2\n        return y\n")]
+h.test_result("mutation: functions and methods are found; stubs and generators are not", found == ["one", "C.m"],
+              repr(found))
+
+MREPO = TMP / "mrepo"
+MSTORE = TMP / "mstore"
+MREPO.mkdir()
+
+
+def mgit(*args: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=str(MREPO),
+                          check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
+
+
+CALC = (
+    "def add(a: int, b: int) -> int:\n    total = a + b\n    return total\n\n\n"
+    "def is_big(n: int) -> bool:\n    limit = 10\n    return n > limit\n\n\n"
+    "def log_it(msg: str) -> None:\n    line = msg.strip()\n    print(line)\n"
+)
+(MREPO / "scripts").mkdir()
+(MREPO / "tests").mkdir()
+(MREPO / "scripts" / "calc.py").write_text(CALC)
+(MREPO / "scripts" / "util.py").write_text("def double(x: int) -> int:\n    y = x * 2\n    return y\n")
+# add is checked exactly; is_big only far from its limit (the limit constant survives); log_it is called, never checked
+(MREPO / "tests" / "test_calc.py").write_text(
+    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent.parent))\n"
+    "from scripts import calc\nassert calc.add(2, 3) == 5\nassert calc.is_big(50) is True\n"
+    "assert calc.is_big(1) is False\ncalc.log_it(' x ')\n")
+mgit("init", "-q", "-b", "main")
+mgit("add", "-A")
+mgit("commit", "-q", "-m", "calc")
+head_before = mgit("rev-parse", "HEAD")
+
+one_module = mutation.plan_run(MREPO, TMP / "unused-store", mutation.Options(slice_modules=1))
+h.test_result("mutation: a run covers only its slice of modules (scope by module)",
+              sorted(one_module["functions"]) == ["scripts/calc.py::add", "scripts/calc.py::is_big",
+                                                  "scripts/calc.py::log_it"]
+              and one_module["coverage"] == {"modules_in_scope": 2, "modules_covered": 1},
+              repr((sorted(one_module["functions"]), one_module.get("coverage"))))
+
+first = mutation.execute(MREPO, store=MSTORE, budget_seconds=0.0, queue=False)
+h.test_result("mutation: a zero budget stops cleanly after one mutant and leaves the run partial",
+              first.stopped == "budget" and first.ran == 1 and first.run["status"] == "partial"
+              and mutation.load_run(first.path)["status"] == "partial" and len(first.run["pending"]) > 0,
+              repr((first.stopped, first.ran, first.run.get("status"))))
+second = mutation.execute(MREPO, store=MSTORE, queue=False)
+h.test_result("mutation: the next invocation resumes the same run file and completes it",
+              second.path == first.path and second.stopped == "done" and second.run["status"] == "complete"
+              and second.ran == len(first.run["pending"]) and len(second.run["invocations"]) == 2,
+              repr((second.path, first.path, second.stopped, second.ran)))
+summary = mutation.summarize(second.run)
+survivors = {t["function"]: t["survived"] for t in summary["top_survivors"]}
+h.test_result("mutation: the pseudo-tested function is reported as pseudo-tested",
+              summary["pseudo_tested"] == ["scripts/calc.py::log_it"], repr(summary["pseudo_tested"]))
+h.test_result("mutation: the function with a surviving constant mutant is a top survivor, not pseudo-tested",
+              survivors.get("scripts/calc.py::is_big", 0) >= 1, repr(survivors))
+h.test_result("mutation: the well-tested function has no survivor", "scripts/calc.py::add" not in survivors,
+              repr(survivors))
+h.test_result("mutation: a function no suite refers to is reported as untested, not as pseudo-tested",
+              summary["untested"] == ["scripts/util.py::double"], repr(summary["untested"]))
+h.test_result("mutation: the owner suite killed mutants and is the only one, so it has unique kills",
+              summary["suites"].get("test_calc.py", {}).get("unique", 0) > 0 and summary["no_unique_kill"] == [],
+              repr(summary["suites"]))
+h.test_result("mutation: nothing under the synthetic repo is modified after the run",
+              mgit("status", "--porcelain") == "" and mgit("rev-parse", "HEAD") == head_before
+              and (MREPO / "scripts" / "calc.py").read_text() == CALC
+              and len(mgit("worktree", "list", "--porcelain").split("worktree ")) == 2,
+              mgit("worktree", "list"))
+
+(MREPO / "scripts" / "calc.py").write_text(CALC.replace("total = a + b", "total = b + a"))
+mgit("commit", "-q", "-am", "touch add")
+planned = mutation.plan_run(MREPO, MSTORE, mutation.Options(slice_modules=1))
+h.test_result("mutation: after a run, only functions changed since it are selected for operator mutants",
+              planned["selection"] == "changed since the last run"
+              and [f for f, i in planned["functions"].items() if i["selected"]] == ["scripts/calc.py::add"]
+              and sorted(planned["functions"]) == ["scripts/calc.py::add", "scripts/calc.py::is_big",
+                                                   "scripts/calc.py::log_it"],
+              repr((planned["selection"], planned["functions"])))
+
+prio: List[int] = []
+
+
+@contextlib.contextmanager
+def fake_slot(cwd: Any, label: str = "", priority: int = 0, **kw: Any) -> Any:
+    prio.append(priority)
+    yield {"CLAUDE_CHECK_QUEUE_HELD": "1"}
+
+
+from scripts.workflow import check_queue  # noqa: E402
+
+real_slot = check_queue.slot
+check_queue.slot = fake_slot  # type: ignore[assignment]
+try:
+    with mutation.low_priority_turn(MREPO, True) as held_env:
+        pass
+finally:
+    check_queue.slot = real_slot  # type: ignore[assignment]
+h.test_result("mutation: suites run under a low-priority turn of the repo's check queue",
+              prio == [check_queue.PRIORITY_LOW] and held_env == {"CLAUDE_CHECK_QUEUE_HELD": "1"}, repr(prio))
+
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+    rc = cli.main(["mutation", "--repo", str(MREPO), "--store", str(MSTORE), "--report"])
+h.test_result("cli: mutation --report prints the newest run without running anything",
+              rc == 0 and "pseudo-tested functions" in out.getvalue() and "scripts/calc.py::log_it" in out.getvalue(),
+              out.getvalue()[:400])
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+    rc = cli.main(["mutation", "--repo", str(MREPO), "--store", str(MSTORE), "--report", "--json"])
+data = json.loads(out.getvalue())
+h.test_result("cli: mutation --report --json carries the summary and the run file",
+              rc == 0 and data["pseudo_tested"] == ["scripts/calc.py::log_it"] and data["file"].endswith(".json"),
+              out.getvalue()[:400])
 
 # -- perf ---------------------------------------------------------------------------------------
 
