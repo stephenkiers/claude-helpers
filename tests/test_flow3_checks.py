@@ -252,7 +252,7 @@ worker.start()
 seen = None
 deadline = time.monotonic() + 10
 while time.monotonic() < deadline:
-    files = sorted(agents_a.glob("*.json"))
+    files = sorted(f for f in agents_a.glob("*.json") if not f.name.startswith("pending-"))
     if files:
         seen = files
         break
@@ -263,6 +263,11 @@ if seen and len(seen) == 1:
     rec_ok = rec_data.get("role") == "tests" and seen[0].name == "%d.json" % rec_data.get("pid")
 h.test_result("while the check runs, agents_dir holds one record for its pid with the mode as role",
               rec_ok, str(seen))
+pending_deadline = time.monotonic() + 5
+while list(agents_a.glob("pending-*.json")) and time.monotonic() < pending_deadline:
+    time.sleep(0.05)
+h.test_result("once recorded, the check's placeholder is gone", list(agents_a.glob("pending-*.json")) == [],
+              str(list(agents_a.iterdir())))
 release.write_text("go")
 worker.join(30)
 h.test_result("check finishes ok once released", not worker.is_alive() and box.get("res") is not None

@@ -1,9 +1,11 @@
 """Registry of agent processes that a flow has running.
 
 Each agent starts its own session, so its process group id equals its pid. A record is one JSON file,
-<agents_dir>/<pid>.json. A record counts as live only while its process group exists and the process
-still has the start time that was recorded; this guards against a reused pid. Nothing here raises
-on I/O trouble, except where noted: problems are printed to stderr or reported in the return value.
+<agents_dir>/<pid>.json. A `pending-*.json` file in the same directory is a placeholder written by checks.run
+before its command starts (see is_placeholder); it is never read as a record and never signalled. A record counts
+as live only while its process group exists and the process still has the start time that was recorded; this guards
+against a reused pid. Nothing here raises on I/O trouble, except where noted: problems are printed to stderr or
+reported in the return value.
 """
 import json
 import os
@@ -14,7 +16,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 # The `started` text written by this code: ps output under TZ=UTC and LC_ALL=C. A record without this marker
 # was written by an earlier version in local time, so its mismatch proves nothing about a reused pid.
@@ -28,6 +30,15 @@ class AgentRecord:
     role: str
     label: str
     started: str
+
+
+PLACEHOLDER_PREFIX = "pending-"
+
+
+def is_placeholder(path: Path) -> bool:
+    """True for a placeholder file (`pending-<owner pid>-<hex>.json`, or its `.tmp` while being written). Every reader
+    of the registry skips these: they hold no pid to check or signal."""
+    return path.name.startswith(PLACEHOLDER_PREFIX)
 
 
 def _record_path(agents_dir: Path, pid: int) -> Path:
@@ -136,9 +147,10 @@ def _boot() -> Tuple[str, str]:
     return "", ""
 
 
-def record(agents_dir: Path, pid: int, role: str, label: str) -> AgentRecord:
+def record(agents_dir: Path, pid: int, role: str, label: str, *, timeout_secs: Optional[int] = None) -> AgentRecord:
     """Record a newly started agent. Never raises; an OSError is printed to stderr. The JSON also carries
-    `started_fmt` (the UTC/C-locale start text), `boot` and `boot_fmt` (see _boot); AgentRecord does not."""
+    `started_fmt` (the UTC/C-locale start text), `boot` and `boot_fmt` (see _boot), `started_at` (epoch when this
+    is called) and `timeout_secs`; AgentRecord does not."""
     rec = AgentRecord(pid=pid, pgid=pid, role=role, label=label, started=_lstart(pid))
     try:
         agents_dir.mkdir(parents=True, exist_ok=True)
@@ -149,11 +161,20 @@ def record(agents_dir: Path, pid: int, role: str, label: str) -> AgentRecord:
             "pid": rec.pid, "pgid": rec.pgid, "role": rec.role,
             "label": rec.label, "started": rec.started,
             "started_fmt": STARTED_FMT, "boot": boot, "boot_fmt": boot_fmt,
+            "started_at": time.time(), "timeout_secs": timeout_secs,
         }))
         os.replace(tmp, target)
     except OSError as e:
         print("flow3: could not record agent %d (%s): %s" % (pid, role, e), file=sys.stderr)
     return rec
+
+
+def has_record(agents_dir: Path, pid: int) -> bool:
+    """True when a record file for pid exists. Never raises."""
+    try:
+        return _record_path(agents_dir, pid).is_file()
+    except OSError:
+        return False
 
 
 def forget(agents_dir: Path, pid: int) -> None:
@@ -193,6 +214,65 @@ def _raw(path: Path) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def read_raw(agents_dir: Path) -> List[Tuple[Path, Optional[Dict[str, Any]]]]:
+    """One entry per record in agents_dir: (path, parsed JSON object), or (path, None) when the file cannot be
+    read or parsed, is not a JSON object, or is a half-written `.<pid>.json.tmp`. Placeholders are skipped. Never deletes; never raises;
+    a missing directory gives []."""
+    out: List[Tuple[Path, Optional[Dict[str, Any]]]] = []
+    try:
+        if not agents_dir.is_dir():
+            return out
+        paths = sorted(agents_dir.glob("*.json")) + sorted(agents_dir.glob(".*.json.tmp"))
+    except OSError:
+        return out
+    for path in paths:
+        if is_placeholder(path):
+            continue
+        if path.name.startswith(".") and path.name.endswith(".json.tmp"):
+            out.append((path, None))
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            out.append((path, None))
+            continue
+        out.append((path, data if isinstance(data, dict) else None))
+    return out
+
+
+def strict_identity_problem(raw: Mapping[str, Any]) -> Optional[str]:
+    """None only when the record's leader is verifiably the same process: its current start time is non-empty and
+    equals the recorded one (both in STARTED_FMT), and the recorded and current boot ids are both non-empty, equal
+    and in the same format. Otherwise a short reason. Never raises; never deletes."""
+    try:
+        pid = raw.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            return "record has no integer pid"
+        if raw.get("started_fmt") != STARTED_FMT:
+            return "start time was recorded in an older format"
+        started = str(raw.get("started") or "")
+        if not started:
+            return "record has no start time"
+        now = _lstart(pid)
+        if not now:
+            return "leader exited, start time cannot be re-checked"
+        if now != started:
+            return "leader's start time differs from the recorded one (pid reused?)"
+        boot = str(raw.get("boot") or "")
+        if not boot:
+            return "record has no boot id"
+        current_boot, current_fmt = _boot()
+        if not current_boot:
+            return "current boot id is unknown"
+        if boot != current_boot:
+            return "record is from another boot"
+        if str(raw.get("boot_fmt") or "") != current_fmt:
+            return "boot id was recorded in a different format"
+        return None
+    except Exception:  # noqa: BLE001 - the contract is never to raise
+        return "record could not be checked"
+
+
 def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
     """Split the live records into (verified, unverified).
 
@@ -212,6 +292,8 @@ def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
     unverified: List[AgentRecord] = []
     current_boot, current_fmt = _boot()
     for path in sorted(agents_dir.glob("*.json")):
+        if is_placeholder(path):
+            continue
         rec = _read(path)
         if rec is None:
             _drop(path)
@@ -252,11 +334,14 @@ def live(agents_dir: Path) -> List[AgentRecord]:
     return verified + unverified
 
 
-def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], List[str]]:
+def stop_all(agents_dir: Path, grace: float = 5.0, *,
+             verify: Optional[Callable[[Path], Optional[str]]] = None) -> Tuple[List[AgentRecord], List[str]]:
     """Stop every live agent: SIGTERM its group, SIGKILL after the grace period if still alive.
 
     Returns (stopped, failures). A failure names the pid and role of an agent that could not be stopped;
-    its record is kept so the agent stays visible.
+    its record is kept so the agent stays visible. When `verify` is given, it is called with the record path
+    right before each SIGTERM and again right before each SIGKILL; a non-None result means no signal is sent
+    and the reason is added to the failures.
     """
     stopped: List[AgentRecord] = []
     failures: List[str] = []
@@ -268,6 +353,13 @@ def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], L
             % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid))
         )
     for rec in verified:
+        path = _record_path(agents_dir, rec.pid)
+        if verify is not None:
+            problem = verify(path)
+            if problem is not None:
+                failures.append("agent %s (pid %d, group %d) not signalled: %s; kept"
+                                % (rec.role, rec.pid, rec.pgid, problem))
+                continue
         try:
             os.killpg(rec.pgid, signal.SIGTERM)
         except ProcessLookupError:
@@ -285,6 +377,12 @@ def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], L
         while _members_live(rec.pgid) and time.time() < end:
             time.sleep(0.05)
         if _members_live(rec.pgid):
+            if verify is not None:
+                problem = verify(path)
+                if problem is not None:
+                    failures.append("agent %s (pid %d, group %d) still running after SIGTERM and not signalled "
+                                    "again: %s; kept" % (rec.role, rec.pid, rec.pgid, problem))
+                    continue
             try:
                 os.killpg(rec.pgid, signal.SIGKILL)
             except ProcessLookupError:
