@@ -3,13 +3,14 @@
 scratch_dir() makes a folder and holds an exclusive flock on <folder>/owner.lock for its whole life. The sweep
 removes a marked folder only when its lock can be taken (no live owner), it is a real directory owned by this
 uid, and no agent recorded in <folder>/agents is still in use. Unmarked leftovers (no owner.lock) are deleted once
-untouched for UNMARKED_MAX_AGE_SECS, and are always reported. Nothing here raises into the command that calls it,
-and sweep output goes to stderr only.
+untouched for UNMARKED_MAX_AGE_SECS, and are always reported. Worktree-derived candidates are accepted only in
+flow3's own layout. Nothing here raises into the command that calls it, and sweep output goes to stderr only.
 """
 import contextlib
 import fcntl
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -32,6 +33,10 @@ _MB = 1024 * 1024
 _TMP_LOCK = "owner.lock.tmp"
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+# The worktree basename each prefix's site creates. flow3-merge- uses a clone, so it has no worktree shape.
+_LEAF_FOR_PREFIX = {"flow3-main-check-": "tip", "flow3-doctor-": "base", "flow3-testscheck-": "base"}
+# Entries a flow3 folder may hold. Anything else in an unmarked folder outside the sweep root is not deleted.
+_KNOWN_ENTRIES = frozenset({"base", "tip", "clone", "logs", "agents", LOCK_NAME, _TMP_LOCK})
 
 _GitRun = Callable[[List[str]], Optional[str]]
 
@@ -57,6 +62,10 @@ class SweepResult:
     warnings: List[str] = field(default_factory=list)
 
 
+class _DroppedRegistration(type(Path())):  # type: ignore[misc]
+    """A SweepResult.removed entry whose folder was already gone: only its worktree registrations were dropped."""
+
+
 def _warn(err: Optional[TextIO], msg: str) -> None:
     try:
         stream = err if err is not None else sys.stderr
@@ -68,6 +77,23 @@ def _warn(err: Optional[TextIO], msg: str) -> None:
 
 def _is_num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _valid_record(data: Mapping[str, Any]) -> bool:
+    """The fields agents._read needs, with the types it needs: pid and pgid are ints (not bool), and role, label
+    and started are strings. A record that fails this is unreadable, so it counts as in use."""
+    return (_is_int(data.get("pid")) and _is_int(data.get("pgid"))
+            and all(isinstance(data.get(k), str) for k in ("role", "label", "started")))
+
+
+def _remedy(folder: Path, pgid: Any = None) -> str:
+    if _is_int(pgid):
+        return "check with `ps -g %d`; if nothing there is a flow3 command, delete %s" % (pgid, folder)
+    return "if no flow3 install/check command is still running for this repo, delete %s" % folder
 
 
 def _common_dir(repo_root: Path) -> Optional[str]:
@@ -144,11 +170,11 @@ def _repo_git(marker: Mapping[str, Any]) -> Optional[_GitRun]:
     return run
 
 
-def _listed_inside(run: _GitRun, folder: Path) -> List[str]:
-    """Raw paths of worktrees the repo lists at, or under, folder."""
+def _listed_inside(run: _GitRun, folder: Path) -> Optional[List[str]]:
+    """Raw paths of worktrees the repo lists at, or under, folder. None when `git worktree list` fails."""
     out = run(["worktree", "list", "--porcelain"])
     if out is None:
-        return []
+        return None
     target = folder.resolve()
     inside = []
     for line in out.splitlines():
@@ -161,11 +187,25 @@ def _listed_inside(run: _GitRun, folder: Path) -> List[str]:
     return inside
 
 
-def _deregister_inside(run: _GitRun, folder: Path) -> None:
-    """Unlock and force-remove every worktree registration at or under folder. Never prunes the whole repo."""
-    for raw in _listed_inside(run, folder):
+def _deregister_inside(run: _GitRun, folder: Path, common: Optional[str]) -> Optional[str]:
+    """Unlock and force-remove every worktree registration at or under folder, then check that none is left.
+    Never prunes the whole repo. Returns None when the registrations are verifiably gone, or the reason."""
+    wts = _listed_inside(run, folder)
+    if wts is None:
+        return "could not list worktrees"
+    for raw in wts:
         run(["worktree", "unlock", raw])
         run(["worktree", "remove", "--force", "--force", raw])
+    left = _listed_inside(run, folder)
+    if left:
+        if common is not None:
+            _drop_admin_dirs(Path(common), folder)
+        left = _listed_inside(run, folder)
+    if left is None:
+        return "could not list worktrees"
+    if left:
+        return "worktree registration still listed"
+    return None
 
 
 def _drop_admin_dirs(common_dir: Path, folder: Path) -> None:
@@ -192,21 +232,28 @@ def _drop_admin_dirs(common_dir: Path, folder: Path) -> None:
 
 def _remove(folder: Path, marker: Mapping[str, Any]) -> Optional[str]:
     """Deregister worktrees inside folder, then remove its contents and the folder. Returns None on success, or
-    the error text. Never raises. owner.lock is removed last, so a failed removal leaves the marker for a retry."""
+    the error text. Never raises. owner.lock is removed last, so a failed removal leaves the marker for a retry.
+    A child that cannot be removed does not stop the others; the first error is returned."""
     try:
         run = _repo_git(marker)
-        common = marker.get("common_dir")
         if run is not None:
-            _deregister_inside(run, folder)
+            err = _deregister_inside(run, folder, marker.get("common_dir"))
+            if err is not None:
+                return err
+        first: Optional[str] = None
         for child in list(folder.iterdir()):
             if child.name == LOCK_NAME:
                 continue
-            if child.is_dir() and not child.is_symlink():
-                shutil.rmtree(str(child))
-            else:
-                child.unlink()
-        if run is not None and common and Path(common).exists() and _listed_inside(run, folder):
-            _drop_admin_dirs(Path(common), folder)
+            try:
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(str(child))
+                else:
+                    child.unlink()
+            except Exception as e:  # noqa: BLE001 - keep going with the other children
+                if first is None:
+                    first = str(e) or type(e).__name__
+        if first is not None:
+            return first
         with contextlib.suppress(FileNotFoundError):
             (folder / LOCK_NAME).unlink()
         folder.rmdir()
@@ -218,11 +265,21 @@ def _remove(folder: Path, marker: Mapping[str, Any]) -> Optional[str]:
 @contextlib.contextmanager
 def scratch_dir(prefix: str, repo_root: Optional[Path] = None, *, root: Optional[Path] = None,
                 sweep_first: bool = True, err: Optional[TextIO] = None) -> Iterator[Path]:
+    """Make a scratch folder under root (default: the temp dir) and hold its owner.lock for the folder's life.
+
+    With sweep_first=True (the default) a sweep runs first. That sweep can delete other folders and can stop
+    expired orphaned commands, so pass sweep_first=False to skip it. The flocked owner.lock is held until exit.
+    OSError is raised if the folder or its lock cannot be created. On exit, worktree registrations under the folder
+    are dropped and everything inside it is deleted, so callers must copy anything they want to keep elsewhere.
+    Teardown never raises: a failure is printed to err as a warning and the folder is left for a later sweep.
+    Commands run inside must be recorded in agents_dir(folder) (checks.run(agents_dir=...)); otherwise a later
+    sweep may delete the folder under them after the owner dies.
+    """
     if sweep_first:
         sweep(repo_root, root=root, err=err)
     base = root if root is not None else Path(tempfile.gettempdir())
-    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=str(base)))
     marker = _new_marker(repo_root)
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=str(base)))
     fd: Optional[int] = None
     try:
         tmp = folder / _TMP_LOCK
@@ -271,24 +328,51 @@ def _key(path: Path) -> str:
         return str(path)
 
 
-def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: SweepResult) -> None:
+def _inside(path: Path, parent: Path) -> bool:
+    return path == parent or parent in path.parents
+
+
+def _outside(path: Path, base: Path) -> bool:
+    """True when path is not a direct child of the sweep root base."""
+    return _key(path.parent) != _key(base)
+
+
+def _unknown_entries(path: Path) -> List[str]:
+    try:
+        return sorted(c.name for c in path.iterdir() if c.name not in _KNOWN_ENTRIES)
+    except OSError:
+        return ["<unreadable>"]
+
+
+def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: SweepResult, base: Path) -> None:
     size, newest = _tree_stats(path)
     age = max(0.0, now - newest) if newest is not None else 0.0
     entry = Leftover(path=path, size_bytes=size, age_secs=age, deleted=False)
     result.unmarked.append(entry)
     if age < UNMARKED_MAX_AGE_SECS:
         return  # younger than the limit: kept, reported, not deleted
+    if _outside(path, base):
+        extra = _unknown_entries(path)
+        if extra:
+            result.kept.append(path)
+            result.warnings.append("leftover %s is outside %s and holds entries flow3 does not make (%s); "
+                                   "not deleted" % (path, base, ", ".join(extra)))
+            return
     reason: Optional[str] = None
     try:
         if repo_root is not None:
             run = _repo_git({"repo_root": str(Path(repo_root))})
             if run is not None:
-                _deregister_inside(run, path)
-        shutil.rmtree(str(path))
+                reason = _deregister_inside(run, path, _common_dir(Path(repo_root)))
+        if reason is None:
+            shutil.rmtree(str(path))
     except Exception as e:  # noqa: BLE001 - one folder must not stop the others
         reason = str(e) or type(e).__name__
-    if reason is None and not os.path.lexists(str(path)):
-        entry.deleted = True
+    if not os.path.lexists(str(path)):
+        if reason is None:
+            entry.deleted = True
+        else:
+            result.unmarked.remove(entry)  # another sweeper removed it first: not a failure, not reported
     else:
         result.failed.append((path, reason or "folder still exists"))
 
@@ -296,21 +380,22 @@ def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: S
 def _commands_state(folder: Path, t: float) -> Tuple[str, List[str], List[Dict[str, Any]]]:
     """('idle' | 'busy' | 'expired', warnings, raw dicts of the live records) for the commands recorded in folder.
 
-    Unreadable or half-written records are busy. Liveness is group-wide (agents.live). A live record without a
-    recorded start time or timeout is busy. A live record still inside its deadline makes the folder busy; only
-    when every live record is past its deadline is the state expired.
+    Unreadable, half-written or incomplete records are busy, and agents.live is not called while one is present, so
+    nothing is dropped. Liveness is group-wide (agents.live). A live record without a recorded start time or timeout
+    is busy. A live record still inside its deadline makes the folder busy; only when every live record is past its
+    deadline is the state expired.
     """
     adir = agents_dir(folder)
     entries = agents.read_raw(adir)
-    if any(data is None for _path, data in entries):
-        return "busy", ["leftover %s: a command record is unreadable or half-written; kept" % folder], []
+    for _path, data in entries:
+        if data is None or not _valid_record(data):
+            pgid = data.get("pgid") if data is not None else None
+            return "busy", ["leftover %s: a command record is unreadable, half-written or incomplete; kept; %s"
+                            % (folder, _remedy(folder, pgid))], []
     raw_by_pid: Dict[int, Dict[str, Any]] = {}
     for _path, data in entries:
-        if data is None:
-            continue
-        pid = data.get("pid")
-        if isinstance(pid, int) and not isinstance(pid, bool):
-            raw_by_pid[pid] = data
+        if data is not None:
+            raw_by_pid[data["pid"]] = data
     live_recs = agents.live(adir)
     if not live_recs:
         return "idle", [], []
@@ -318,21 +403,34 @@ def _commands_state(folder: Path, t: float) -> Tuple[str, List[str], List[Dict[s
     for rec in live_recs:
         raw = raw_by_pid.get(rec.pid)
         if raw is None or not (_is_num(raw.get("started_at")) and _is_num(raw.get("timeout_secs"))):
-            return "busy", ["leftover %s: command pid %d has no recorded start time or timeout; kept"
-                            % (folder, rec.pid)], []
+            return "busy", ["leftover %s: command pid %d has no recorded start time or timeout; kept; %s"
+                            % (folder, rec.pid, _remedy(folder, rec.pgid))], []
         raws.append(raw)
     if any(t <= raw["started_at"] + raw["timeout_secs"] for raw in raws):
         return "busy", [], []
     return "expired", [], raws
 
 
-def _sweep_marked(path: Path, lock_fd: int, repo_root: Optional[Path], now: float, result: SweepResult) -> None:
+def _verify_record(path: Path) -> Optional[str]:
+    """Re-read one command record and check its identity right now. None only when it verifies; otherwise a reason."""
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "record is unreadable"
+    if not isinstance(raw, dict):
+        return "record is not an object"
+    return agents.strict_identity_problem(raw)
+
+
+def _sweep_marked(path: Path, lock_fd: int, now: float, result: SweepResult) -> None:
     """Sweep a folder whose owner.lock is open read-only at lock_fd. Caller closes lock_fd."""
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         result.kept.append(path)  # a live owner holds the lock
         return
+    if os.fstat(lock_fd).st_nlink == 0 or not os.path.lexists(str(path)):
+        return  # another sweeper removed it while we waited for the lock
     marker = _read_marker(lock_fd)
     state, warnings, raws = _commands_state(path, now)
     result.warnings.extend(warnings)
@@ -345,12 +443,13 @@ def _sweep_marked(path: Path, lock_fd: int, repo_root: Optional[Path], now: floa
             problem = agents.strict_identity_problem(raw)
             if problem is not None:
                 problems.append("leftover %s: command pid %s passed its timeout but could not be verified (%s); "
-                                "not signalled, kept" % (path, raw.get("pid"), problem))
+                                "not signalled, kept; %s"
+                                % (path, raw.get("pid"), problem, _remedy(path, raw.get("pgid"))))
         if problems:
             result.warnings.extend(problems)
             result.kept.append(path)
             return
-        _stopped, failures = agents.stop_all(agents_dir(path))
+        _stopped, failures = agents.stop_all(agents_dir(path), verify=_verify_record)
         if failures:
             result.warnings.extend(failures)
             result.kept.append(path)
@@ -358,52 +457,95 @@ def _sweep_marked(path: Path, lock_fd: int, repo_root: Optional[Path], now: floa
     reason = _remove(path, marker)
     if reason is None:
         result.removed.append(path)
-    else:
+    elif os.path.lexists(str(path)):
         result.failed.append((path, reason))
 
 
-def _sweep_one(path: Path, repo_root: Optional[Path], now: float, result: SweepResult) -> None:
-    lock = path / LOCK_NAME
+def _being_set_up(path: Path) -> bool:
+    """True when owner.lock.tmp exists and another process holds its flock: the folder is being created."""
     try:
-        fd = os.open(str(lock), os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
-    except FileNotFoundError:
-        _sweep_unmarked(path, repo_root, now, result)
-        return
+        fd = os.open(str(path / _TMP_LOCK), os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
+    except OSError:
+        return False
     try:
-        _sweep_marked(path, fd, repo_root, now, result)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return True
+        return False
     finally:
         os.close(fd)
 
 
-def _forget_missing(folder: Path, wts: List[str], repo_root: Path, result: SweepResult) -> None:
+def _sweep_one(path: Path, repo_root: Optional[Path], now: float, result: SweepResult, base: Path) -> None:
+    lock = path / LOCK_NAME
+    try:
+        fd = os.open(str(lock), os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
+    except FileNotFoundError:
+        if not os.path.lexists(str(path)):
+            return  # the folder vanished during the sweep
+        if _being_set_up(path):
+            return  # a new folder whose owner is still creating it
+        _sweep_unmarked(path, repo_root, now, result, base)
+        return
+    try:
+        _sweep_marked(path, fd, now, result)
+    finally:
+        os.close(fd)
+
+
+def _forget_missing(folder: Path, repo_root: Path, result: SweepResult) -> None:
     """A worktree the repo lists under a folder that no longer exists: no live owner can exist without its folder,
-    so unlock and force-remove the registrations and drop their admin dirs."""
+    so unlock and force-remove the registrations and drop their admin dirs. The folder is reported as removed only
+    when its registrations are verifiably gone; otherwise it is a failure."""
     run = _repo_git({"repo_root": str(repo_root)})
     if run is None:
         result.failed.append((folder, "recorded repo is gone"))
         return
-    for raw in wts:
-        run(["worktree", "unlock", raw])
-        run(["worktree", "remove", "--force", "--force", raw])
-    if _listed_inside(run, folder):
-        common = _common_dir(Path(repo_root))
-        if common is not None:
-            _drop_admin_dirs(Path(common), folder)
-    result.removed.append(folder)
+    err = _deregister_inside(run, folder, _common_dir(repo_root))
+    if err is not None:
+        result.failed.append((folder, err))
+        return
+    result.removed.append(_DroppedRegistration(folder))
 
 
-def _sweep_candidate(path: Path, repo_root: Optional[Path], wts: List[str], now: float,
-                     result: SweepResult) -> None:
+_SHAPE_TAIL = r"[A-Za-z0-9_]{8}"  # the suffix mkdtemp adds
+
+
+def _worktree_candidate(raw: str, repo_root: Path, common: Optional[str], result: SweepResult) -> Optional[Path]:
+    """The parent folder of a non-main worktree, if it has flow3's own layout: the worktree basename matches what the
+    prefix's site creates, the parent is exactly the prefix plus mkdtemp's suffix, and the parent does not contain
+    the repo or its common dir. Otherwise None, and nothing is touched. A name that matches a prefix but not the
+    layout is warned about."""
+    parent = Path(raw).parent
+    prefix = next((p for p in PREFIXES if parent.name.startswith(p)), None)
+    if prefix is None:
+        return None
+    shape = (_LEAF_FOR_PREFIX.get(prefix) == Path(raw).name
+             and re.fullmatch(re.escape(prefix) + _SHAPE_TAIL, parent.name) is not None)
+    if not shape:
+        result.warnings.append("%s has a flow3 name but not the flow3 layout; not touched" % parent)
+        return None
+    parent_r = parent.resolve()
+    if _inside(repo_root.resolve(), parent_r) or (common is not None and _inside(Path(common), parent_r)):
+        return None
+    return parent
+
+
+def _sweep_candidate(path: Path, repo_root: Optional[Path], wts: List[str], now: float, result: SweepResult,
+                     base: Path) -> None:
     try:
         st = os.lstat(str(path))
     except FileNotFoundError:
         if wts and repo_root is not None:
-            _forget_missing(path, wts, Path(repo_root), result)
+            _forget_missing(path, Path(repo_root), result)
         return
     if not (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) and st.st_uid == os.getuid()):
         result.kept.append(path)
         return
-    _sweep_one(path, repo_root, now, result)
+    _sweep_one(path, repo_root, now, result, base)
 
 
 def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: SweepResult) -> None:
@@ -420,25 +562,31 @@ def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: 
             path = base / name
             candidates.setdefault(_key(path), path)
     if repo_root is not None:
+        repo = Path(repo_root)
         try:
-            run = _repo_git({"repo_root": str(Path(repo_root))})
+            run = _repo_git({"repo_root": str(repo)})
             out = run(["worktree", "list", "--porcelain"]) if run is not None else None
         except Exception as e:  # noqa: BLE001
             out = None
             result.warnings.append("could not list git worktrees: %s" % e)
+        common = _common_dir(repo)
+        seen_main = False
         for line in (out or "").splitlines():
             if not line.startswith("worktree "):
                 continue
             raw = line[len("worktree "):]
-            parent = Path(raw).parent
-            if not parent.name.startswith(PREFIXES):
+            if not seen_main:
+                seen_main = True  # the first entry is the main worktree, which is never a candidate
+                continue
+            parent = _worktree_candidate(raw, repo, common, result)
+            if parent is None:
                 continue
             key = _key(parent)
             candidates.setdefault(key, parent)
             worktrees.setdefault(key, []).append(raw)
     for key, path in candidates.items():
         try:
-            _sweep_candidate(path, repo_root, worktrees.get(key, []), now, result)
+            _sweep_candidate(path, repo_root, worktrees.get(key, []), now, result, base)
         except Exception as e:  # noqa: BLE001 - one folder must not stop the others
             result.failed.append((path, str(e) or type(e).__name__))
 
@@ -462,10 +610,15 @@ def sweep(repo_root: Optional[Path] = None, *, root: Optional[Path] = None, now:
 
 
 def report_lines(result: SweepResult) -> List[str]:
-    """Plain lines (no 'flow3: ' prefix): removals, unmarked leftovers, their deletions, failures and warnings."""
+    """Plain lines (no 'flow3: ' prefix): removals, registration-only drops, unmarked leftovers, their deletions,
+    failures and warnings."""
     lines: List[str] = []
-    if result.removed:
-        lines.append("removed %d temp folder(s) left by killed flow3 runs" % len(result.removed))
+    removed = [p for p in result.removed if not isinstance(p, _DroppedRegistration)]
+    dropped = [p for p in result.removed if isinstance(p, _DroppedRegistration)]
+    if removed:
+        lines.append("removed %d temp folder(s) left by killed flow3 runs" % len(removed))
+    if dropped:
+        lines.append("dropped %d stale worktree registration(s) for missing temp folders" % len(dropped))
     unmarked = result.unmarked
     if unmarked:
         total = sum(u.size_bytes for u in unmarked) / _MB

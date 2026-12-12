@@ -14,7 +14,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 # The `started` text written by this code: ps output under TZ=UTC and LC_ALL=C. A record without this marker
 # was written by an earlier version in local time, so its mismatch proves nothing about a reused pid.
@@ -311,11 +311,14 @@ def live(agents_dir: Path) -> List[AgentRecord]:
     return verified + unverified
 
 
-def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], List[str]]:
+def stop_all(agents_dir: Path, grace: float = 5.0, *,
+             verify: Optional[Callable[[Path], Optional[str]]] = None) -> Tuple[List[AgentRecord], List[str]]:
     """Stop every live agent: SIGTERM its group, SIGKILL after the grace period if still alive.
 
     Returns (stopped, failures). A failure names the pid and role of an agent that could not be stopped;
-    its record is kept so the agent stays visible.
+    its record is kept so the agent stays visible. When `verify` is given, it is called with the record path
+    right before each SIGTERM and again right before each SIGKILL; a non-None result means no signal is sent
+    and the reason is added to the failures.
     """
     stopped: List[AgentRecord] = []
     failures: List[str] = []
@@ -327,6 +330,13 @@ def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], L
             % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid))
         )
     for rec in verified:
+        path = _record_path(agents_dir, rec.pid)
+        if verify is not None:
+            problem = verify(path)
+            if problem is not None:
+                failures.append("agent %s (pid %d, group %d) not signalled: %s; kept"
+                                % (rec.role, rec.pid, rec.pgid, problem))
+                continue
         try:
             os.killpg(rec.pgid, signal.SIGTERM)
         except ProcessLookupError:
@@ -344,6 +354,12 @@ def stop_all(agents_dir: Path, grace: float = 5.0) -> Tuple[List[AgentRecord], L
         while _members_live(rec.pgid) and time.time() < end:
             time.sleep(0.05)
         if _members_live(rec.pgid):
+            if verify is not None:
+                problem = verify(path)
+                if problem is not None:
+                    failures.append("agent %s (pid %d, group %d) still running after SIGTERM and not signalled "
+                                    "again: %s; kept" % (rec.role, rec.pid, rec.pgid, problem))
+                    continue
             try:
                 os.killpg(rec.pgid, signal.SIGKILL)
             except ProcessLookupError:

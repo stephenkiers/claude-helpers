@@ -4,6 +4,7 @@
 Run with: python3 tests/test_flow3_scratch.py
 """
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -320,8 +321,8 @@ def test_initializing_lock(h: Harness, tmp: Path) -> None:
 
 def test_missing_main_check(h: Harness, tmp: Path) -> None:
     repo = make_repo(tmp, "repo")
-    folder = Path(temp_dir(prefix="flow3-main-check-")).resolve()
-    add_worktree(repo, folder / "base")
+    folder = new_dir(tmp, "flow3-main-check-a1b2c3d4").resolve()
+    add_worktree(repo, folder / "tip")
     shutil.rmtree(folder)
     h.test_result("T8 registered before the sweep", len(registered(repo, folder)) == 1)
     sweep(repo, new_dir(tmp, "empty"))
@@ -418,11 +419,19 @@ def check_kept_with_warning(h: Harness, label: str, folder: Path, root: Path) ->
 
 
 def test_unverifiable_records(h: Harness, tmp: Path) -> None:
-    for label, name in (("T15 garbage json", "123.json"), ("T15 half-written record", ".123.json.tmp")):
-        root = new_dir(tmp, name.strip("."))
+    incomplete = json.dumps({"pid": "x", "pgid": 123, "role": "check", "label": "x", "started": "s",
+                             "started_at": time.time(), "timeout_secs": 30})
+    cases = (
+        ("T15 garbage json", "123.json", "{not json"),
+        ("T15 half-written record", ".123.json.tmp", "{not json"),
+        ("T15 empty object", "123.json", "{}"),
+        ("T15 non-numeric pid", "123.json", incomplete),
+    )
+    for label, name, content in cases:
+        root = new_dir(tmp, label.replace(" ", "-"))
         folder = dead_folder(tmp, root)
         scratch.agents_dir(folder).mkdir(exist_ok=True)
-        (scratch.agents_dir(folder) / name).write_text("{not json")
+        (scratch.agents_dir(folder) / name).write_text(content)
         check_kept_with_warning(h, label, folder, root)
 
     for label in ("T15 no started_at or timeout_secs", "T15 start time mismatch without started_fmt"):
@@ -494,6 +503,182 @@ def test_record_helpers(h: Harness, tmp: Path) -> None:
         stop(proc)
 
 
+def test_user_worktrees_survive(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    home = new_dir(tmp, "home")
+    now = time.time()
+    queue = new_dir(home, "flow3-merge-queue")
+    wt = queue / "wt"
+    add_worktree(repo, wt)
+    (queue / "sibling.txt").write_text("keep")
+    set_age(queue, now, 8)
+    result = sweep(repo, new_dir(tmp, "root"), now=now)
+    h.test_result("T20 user worktree kept on disk", (wt / "README").exists(), repr(result))
+    h.test_result("T20 sibling file kept", (queue / "sibling.txt").exists())
+    h.test_result("T20 registration kept", len(registered(repo, queue)) == 1, repr(registered(repo, queue)))
+
+
+def test_main_checkout_survives(h: Harness, tmp: Path) -> None:
+    parent = new_dir(tmp, "flow3-doctor-fix")
+    repo = make_repo(parent, "main")
+    now = time.time()
+    set_age(parent, now, 8)
+    sweep(repo, new_dir(tmp, "root"), now=now)
+    h.test_result("T21 main checkout kept", (repo / "README").exists())
+    h.test_result("T21 parent kept", parent.exists())
+
+
+def test_shaped_outside_root(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    other = new_dir(tmp, "elsewhere")
+    folder = new_dir(other, "flow3-doctor-a1b2c3d4").resolve()
+    add_worktree(repo, folder / "base")
+    set_age(folder, now, 8)
+    result = sweep(repo, root, now=now)
+    h.test_result("T22 shaped folder outside root removed", not folder.exists(), repr(result))
+    h.test_result("T22 registration gone", registered(repo, folder) == [], repr(registered(repo, folder)))
+
+
+def test_found_through_registration(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root_a = new_dir(tmp, "root-a")
+    root_b = new_dir(tmp, "root-b")
+    dead = dead_folder(tmp, root_a, repo, "flow3-doctor-")
+    result = sweep(repo, root_b)
+    h.test_result("T23 dead folder under another root removed", dead in resolved(result.removed) and not dead.exists(),
+                  repr(result))
+    h.test_result("T23 registration gone", registered(repo, dead) == [], repr(registered(repo, dead)))
+
+
+def test_expired_stop_failure(h: Harness, tmp: Path) -> None:
+    root = new_dir(tmp, "root")
+    folder = dead_folder(tmp, root)
+    with recorded_sleeper(folder) as proc:
+        edit_record(folder, proc.pid, started_at=time.time() - 100)
+        real = agents.stop_all
+        agents.stop_all = lambda adir, grace=5.0, **kwargs: ([], ["agent check (stub) could not be stopped"])
+        try:
+            result = sweep(None, root)
+        finally:
+            agents.stop_all = real
+        h.test_result("T24 folder kept", folder.exists() and folder in resolved(result.kept), repr(result))
+        h.test_result("T24 folder not in removed", folder not in resolved(result.removed), repr(result))
+        h.test_result("T24 stop failure in warnings", any("stub" in w for w in result.warnings), repr(result.warnings))
+
+
+def test_verifier_fails_before_kill(h: Harness, tmp: Path) -> None:
+    root = new_dir(tmp, "root")
+    folder = dead_folder(tmp, root)
+    # The shell ignores SIGTERM, and so does its child, so the group survives TERM and reaches the KILL step.
+    proc = subprocess.Popen(["sh", "-c", 'trap "" TERM; sleep 60'], start_new_session=True)
+    try:
+        agents.record(scratch.agents_dir(folder), proc.pid, "check", "stubborn", timeout_secs=30)
+        edit_record(folder, proc.pid, started_at=time.time() - 100)
+        calls: List[Path] = []
+        real = scratch._verify_record
+
+        def flaky(path: Path) -> Optional[str]:
+            calls.append(path)
+            if len(calls) == 1:
+                return None  # verified before SIGTERM
+            return "leader's start time differs (pid reused?)"  # fails before SIGKILL
+
+        scratch._verify_record = flaky
+        try:
+            result = sweep(None, root)
+        finally:
+            scratch._verify_record = real
+        h.test_result("T25 folder kept", folder.exists() and folder in resolved(result.kept), repr(result))
+        h.test_result("T25 warning carries the verifier reason",
+                      any("pid reused" in w for w in result.warnings), repr(result.warnings))
+        h.test_result("T25 no KILL: group still running", proc.poll() is None and agents._members_live(proc.pid))
+        h.test_result("T25 verifier ran before TERM and before KILL", len(calls) == 2, repr(calls))
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+def test_teardown_keeps_going(h: Harness, tmp: Path) -> None:
+    root = new_dir(tmp, "root")
+    folder = new_dir(root, "flow3-merge-teardown")
+    stuck = new_dir(folder, "stuck")
+    (stuck / "f").write_text("x")
+    other = new_dir(folder, "other")
+    (other / "f").write_text("x")
+    (folder / "loose").write_text("x")
+    real = shutil.rmtree
+
+    def picky(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if os.path.basename(str(path)) == "stuck":
+            raise PermissionError("denied")
+        return real(path, *args, **kwargs)
+
+    shutil.rmtree = picky
+    try:
+        reason = scratch._remove(folder, {"repo_root": None, "common_dir": None})
+    finally:
+        shutil.rmtree = real
+    h.test_result("T26 error returned", reason is not None, repr(reason))
+    h.test_result("T26 other child removed", not other.exists())
+    h.test_result("T26 loose file removed", not (folder / "loose").exists())
+    h.test_result("T26 undeletable child kept", stuck.exists())
+    h.test_result("T26 folder kept", folder.exists())
+
+
+def test_failed_deregistration(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    folder = new_dir(root, "flow3-doctor-a1b2c3d4").resolve()
+    add_worktree(repo, folder / "base")
+    shutil.rmtree(folder)
+    real_repo_git = scratch._repo_git
+    real_drop = scratch._drop_admin_dirs
+
+    def failing(marker: Any) -> Any:
+        run = real_repo_git(marker)
+        if run is None:
+            return None
+
+        def wrapped(args: List[str]) -> Optional[str]:
+            if args[:2] in (["worktree", "unlock"], ["worktree", "remove"]):
+                return None  # the registration cannot be removed
+            return run(args)
+
+        return wrapped
+
+    scratch._repo_git = failing
+    scratch._drop_admin_dirs = lambda common, folder: None
+    try:
+        result = sweep(repo, root)
+    finally:
+        scratch._repo_git = real_repo_git
+        scratch._drop_admin_dirs = real_drop
+    h.test_result("T27 folder lands in failed", folder in resolved(p for p, _ in result.failed), repr(result.failed))
+    h.test_result("T27 not reported as removed", folder not in resolved(result.removed), repr(result.removed))
+    h.test_result("T27 registration still listed", len(registered(repo, folder)) == 1)
+
+
+def test_being_created(h: Harness, tmp: Path) -> None:
+    root = new_dir(tmp, "root")
+    now = time.time()
+    folder = unmarked_folder(root, "flow3-merge-creating", now, 8)
+    holder = os.open(str(folder / "owner.lock.tmp"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        set_age(folder, now, 8)
+        result = sweep(None, root, now=now)
+        h.test_result("T28 folder kept", folder.exists(), repr(result))
+        h.test_result("T28 not reported as an unmarked leftover",
+                      not any(Path(u.path).resolve() == folder for u in result.unmarked), repr(result.unmarked))
+        h.test_result("T28 not in failed", not any(Path(p).resolve() == folder for p, _ in result.failed),
+                      repr(result.failed))
+    finally:
+        os.close(holder)
+
+
 def main() -> None:
     h = Harness("Flow v3 scratch folders")
     tmp = Path(temp_dir(prefix="scratch-suite-")).resolve()
@@ -502,6 +687,9 @@ def main() -> None:
         test_initializing_lock, test_missing_main_check, test_no_repo, test_scratch_dir_exit,
         test_orphaned_command, test_group_liveness, test_expired_leaderless, test_expired_no_boot,
         test_unverifiable_records, test_sweep_never_raises, test_record_helpers,
+        test_user_worktrees_survive, test_main_checkout_survives, test_shaped_outside_root,
+        test_found_through_registration, test_expired_stop_failure, test_verifier_fails_before_kill,
+        test_teardown_keeps_going, test_failed_deregistration, test_being_created,
     )
     for test in tests:
         try:
